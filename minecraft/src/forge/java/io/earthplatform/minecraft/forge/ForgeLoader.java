@@ -46,7 +46,9 @@ public final class ForgeLoader implements Loader {
     @Override public boolean hasClass(String className) {
         String path = className.replace('.', '/') + ".class";
         try {
-            for (ModFileInfo file : FMLLoader.getLoadingModList().getModFiles()) {
+            // No loading mod list outside FML (the unit tests): then only the class path is asked.
+            var loading = FMLLoader.getLoadingModList();
+            if (loading != null) for (ModFileInfo file : loading.getModFiles()) {
                 Path found = file.getFile().findResource(path);
                 if (found != null && Files.exists(found)) return true;
             }

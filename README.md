@@ -10,7 +10,7 @@
 - **See for kilometers.** Distant terrain is drawn as textured voxels out to about 94 km (58 miles), so you see the far side of the valley and the ranges beyond it, not fog. The pause menu takes it from 37 to 201 km, and extreme settings for very powerful computers reach 397 km.
 - **Fly anywhere.** In creative, press **N** for the travel map: click a spot on the globe and the camera climbs out over the planet and comes back down there. In survival, **N** opens a map that points your compass at any spot, famous place or friend; use `/earth visit` and `/earth goto`, glide an elytra above Y 9,200 and let the jet stream carry you across a continent in under an hour, or sprint a boat out on the open sea and ride an ocean current across an ocean in an hour or two.
 - **Ordinary survival.** Mine, craft, build and die as usual. Caves, ores, villages and other vanilla structures generate, and the Nether and the End work through normal portals. An Earth tab of advancements adds goals for going places, from Death Valley and the date line to the top of Everest and all the way round the world.
-- **Shaders.** Works with Iris and shader packs made for Voxy, such as the stock Photon download, which light near blocks and far terrain alike, Macs included.
+- **Shaders.** Works with Oculus (Forge and NeoForge) or Iris (Fabric) and shader packs made for Voxy, such as the stock Photon download, which light near blocks and far terrain alike, Macs included.
 - **Servers and other mods.** Runs on a dedicated server where everyone shares the same Earth. Create, Mekanism, Waystones, CC: Tweaked, the Twilight Forest, Replay Mod and the popular map mods work in the Earth world; see the [FAQ](docs/FAQ.md#which-other-mods-work).
 
 There are no cities: built-up land becomes the wild land around it. Vanilla villages and structures still appear.
@@ -25,8 +25,10 @@ There are no cities: built-up land becomes the wild land around it. Vanilla vill
 
 ## Get started
 
-1. Install [NeoForge 21.1.259](https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.259/neoforge-21.1.259-installer.jar) (any 21.1.256 or newer works) for Minecraft 1.21.1, or [Fabric](https://fabricmc.net/use/installer/) with [Fabric API](https://modrinth.com/mod/fabric-api).
-2. Download the newest Earth Platform jar from [Releases](https://github.com/pirut/earth-platform/releases/latest) (`earthplatform-fabric-…` for Fabric) and put it in your `mods` folder. Give the game at least 4 GB of memory, or at least 6 GB with shaders such as Photon.
+This is the `mc/1.20.1` branch, the Minecraft 1.20.1 port (Java 17). `main` is the Minecraft 1.21.1 line.
+
+1. Install [Forge 47.4.29](https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.29/forge-1.20.1-47.4.29-installer.jar) (any 47.1 or newer works) or [NeoForge 47.1.106](https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar) for Minecraft 1.20.1, or [Fabric](https://fabricmc.net/use/installer/) 0.16.14 or newer with [Fabric API](https://modrinth.com/mod/fabric-api/version/0.92.12+1.20.1) 0.92 or newer.
+2. Download the newest 1.20.1 Earth Platform jar from [Releases](https://github.com/pirut/earth-platform/releases?q=mc1.20.1&expanded=true) (tagged `combined-NN-mc1.20.1`; `earthplatform-fabric-…` for Fabric, the other jar for Forge and NeoForge) and put it in your `mods` folder. For shaders add Embeddium and Oculus on Forge and NeoForge, or Sodium and Iris on Fabric; see the [install guide](docs/INSTALL.md#shaders-optional). Give the game at least 4 GB of memory, or at least 6 GB with shaders such as Photon.
 3. Singleplayer → Create New World. The world type is already **Earth**; press **Customize** to choose where you start from a list of famous places, a globe, or any latitude and longitude.
 
 The first visit to a place downloads its terrain, so you need an internet connection. Places you have been stay on your computer (up to 8 GB by default) and work offline afterwards.

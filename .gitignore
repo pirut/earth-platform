@@ -14,3 +14,5 @@
 .env.*
 recovered-snapshot/
 **/.gradle-home/
+# Forge's log4j setup writes logs/ next to the unit tests
+/minecraft/logs/

@@ -5,7 +5,6 @@ import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicPoiClaims;
 import io.earthplatform.minecraft.cubic.CubicSpawns;
 import io.earthplatform.minecraft.cubic.compat.PortalReturn;
-import io.earthplatform.minecraft.cubic.compat.SableWind;
 import io.earthplatform.minecraft.cubic.compat.axiom.AxiomCubes;
 import io.earthplatform.minecraft.cubic.earth.ImageryCalibration;
 import io.earthplatform.minecraft.cubic.play.EarthAdmin;
@@ -84,7 +83,6 @@ public final class ForgeEvents {
     @SubscribeEvent public static void levelTick(TickEvent.LevelTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
         CubicEvents.tick(event.level);
-        SableWind.tick(event.level);
     }
 
     @SubscribeEvent public static void sleptThrough(SleepFinishedTimeEvent event) { EarthBasics.sleptThrough(event.getLevel(), event.getNewTime()); }

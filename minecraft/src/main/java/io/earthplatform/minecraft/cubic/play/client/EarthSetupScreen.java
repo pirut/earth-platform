@@ -42,7 +42,7 @@ public final class EarthSetupScreen extends Screen {
     @Override protected void init() {
         int listTop = 26 + 10 * font.split(Component.translatable("earthplatform.setup.hint"), width - 40).size() + 4, listBottom = height - 132;
         list = new PlaceList(minecraft, Math.min(340, width - 20), Math.max(40, listBottom - listTop), listTop);
-        list.setLeftPos(width / 2 - list.getWidth() / 2);
+        list.setLeftPos(width / 2 - list.listWidth() / 2);
         addRenderableWidget(list);
 
         EarthWorlds.Choice chosen = EarthWorlds.chosen();
@@ -204,7 +204,10 @@ public final class EarthSetupScreen extends Screen {
 
         void scrollTo(PlaceEntry entry) { if (entry != null) centerScrollOn(entry); }
 
-        @Override public int getRowWidth() { return getWidth() - 20; }
+        // Vanilla 1.20.1 has only the width field; getWidth() is Forge's addition.
+        int listWidth() { return width; }
+
+        @Override public int getRowWidth() { return width - 20; }
     }
 
     private final class PlaceEntry extends ObjectSelectionList.Entry<PlaceEntry> {

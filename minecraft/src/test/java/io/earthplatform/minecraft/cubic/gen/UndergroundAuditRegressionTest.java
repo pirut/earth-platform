@@ -1538,6 +1538,8 @@ class UndergroundAuditRegressionTest {
         }
 
         @Override @Nullable public Entity getVehicle() { return stubVehicle; }
+        // 1.20.1's addPassenger sends a mount game event to the level, which a stub has none of.
+        @Override public void gameEvent(net.minecraft.world.level.gameevent.GameEvent event, @Nullable Entity cause) {}
         @Override protected void defineSynchedData() {}
         @Override protected void readAdditionalSaveData(CompoundTag tag) {}
         @Override protected void addAdditionalSaveData(CompoundTag tag) {}

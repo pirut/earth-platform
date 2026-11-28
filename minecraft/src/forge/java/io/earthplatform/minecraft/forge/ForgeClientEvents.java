@@ -50,7 +50,7 @@ public final class ForgeClientEvents {
             ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
                     () -> new ConfigScreenHandler.ConfigScreenFactory((minecraft, parent) -> ClientPlatform.INSTANCE.configScreen(parent)));
             if (Loader.INSTANCE.hasClass("org.embeddedt.embeddium.api.OptionGUIConstructionEvent"))
-                io.earthplatform.minecraft.cubic.play.client.SodiumOptions.registerEmbeddium();
+                EmbeddiumOptions.register();
             event.enqueueWork(Flawless::offer);
         }
 

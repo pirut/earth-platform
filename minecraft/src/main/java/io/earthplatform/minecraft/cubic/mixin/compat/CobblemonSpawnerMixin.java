@@ -13,10 +13,10 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 
-/** Cobblemon's spawner interface picks where to spawn; see {@link CobblemonSpawningMixin}. */
+/** Cobblemon's AreaSpawner (an abstract class in 1.5, the 1.20.1 line) picks where to spawn; see {@link CobblemonSpawningMixin}. */
 @Pseudo
 @Mixin(targets = "com.cobblemon.mod.common.api.spawning.spawner.AreaSpawner", remap = false)
-interface CobblemonSpawnerMixin {
+abstract class CobblemonSpawnerMixin {
     @WrapOperation(method = "constrainArea", require = 0,
             at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/server/level/ServerLevel;getMinBuildHeight()I"))
     private int earthplatform$areaBottom(ServerLevel level, Operation<Integer> original) {

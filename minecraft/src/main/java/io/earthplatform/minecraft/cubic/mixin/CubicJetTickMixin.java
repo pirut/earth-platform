@@ -20,10 +20,13 @@ import org.spongepowered.asm.mixin.injection.At;
  */
 @Mixin(ServerLevel.class)
 abstract class CubicJetTickMixin {
-    // The entity tick lambda: Forge keeps its source name, Fabric's named jar its intermediary one.
-    @WrapOperation(method = {"lambda$tick$6(Lnet/minecraft/util/profiling/ProfilerFiller;Lnet/minecraft/world/entity/Entity;)V",
-            "method_31420(Lnet/minecraft/util/profiling/ProfilerFiller;Lnet/minecraft/world/entity/Entity;)V"},
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/DistanceManager;inEntityTickingRange(J)Z"))
+    // The entity tick lambda (ProfilerFiller, Entity), named in each environment because the annotation processor cannot
+    // see synthetic methods to map them: its source name in Forge's dev jar, its SRG name in Forge and NeoForge 1.20.1 at
+    // runtime, and its intermediary name in Fabric's dev and runtime jars. Names only: unmapped descriptors would keep
+    // Mojang class names, which Fabric's runtime does not use. Each name is the only method so called in ServerLevel.
+    @SuppressWarnings("target") // the processor cannot see synthetic lambdas; the names above are checked by hand
+    @WrapOperation(remap = false, method = {"lambda$tick$6", "m_184063_", "method_31420"},
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/server/level/DistanceManager;inEntityTickingRange(J)Z"))
     private boolean earthplatform$tickJetRiders(DistanceManager manager, long chunk, Operation<Boolean> original,
                                                 ProfilerFiller profiler, Entity entity) {
         return original.call(manager, chunk) || entity instanceof ServerPlayer player && JetStream.aboveTerrain(player) || OceanCurrent.carried(entity);

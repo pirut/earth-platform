@@ -1,32 +1,33 @@
-# Builds the mod jar and publishes it as a GitHub release.
-# A normal merge to main does not release. Merge fix pull requests freely.
+# Builds the Minecraft 1.20.1 jars (one for Forge and NeoForge, one for Fabric) on the mc/1.20.1
+# branch and publishes them as a GitHub release. main has its own copy of this workflow for 1.21.1.
+# 1.20.1 releases are tagged combined-NN-mc1.20.1, are never marked Latest (that stays the 1.21.1
+# release), and their Modrinth version numbers end in +mc1.20.1, so they never collide with main's.
+# A normal merge to mc/1.20.1 does not release. Merge fix pull requests freely.
 # To ship, open a pull request that bumps mod_version in minecraft/gradle.properties to the next
-# 0.1.0-alpha.N (Fabric reads that same line; if fabric/gradle.properties ever has its own
+# 0.1.0-beta.N (Fabric reads that same line; if fabric/gradle.properties ever has its own
 # mod_version, bump that too), adds docs/release/notes/combined-N.md, and has the "build" label.
-# Merging that pull request into main releases it. The highest docs/release/notes/combined-NN.md
-# names the tag. When that release already exists the run only makes sure it is the repository's
-# Latest release (so the Releases box on the repository page shows it) and stops.
-# The merged pull request is checked out and tagged at its merge commit on main.
+# Merging that pull request into mc/1.20.1 releases it. The highest docs/release/notes/combined-NN.md
+# names the tag (combined-NN-mc1.20.1). When that release already exists the run stops.
+# The merged pull request is checked out and tagged at its merge commit on mc/1.20.1.
 # Open the build pull request from a branch in this repository. A pull_request run from a fork
 # gets no secrets and a read-only token, so it cannot publish.
-# Releases are full releases marked Latest, not pre-releases: GitHub leaves pre-releases out of the
-# Releases box, so a pre-release made the repository page show only "1 tag".
+# Releases are full releases, not pre-releases, but not Latest: main's 1.21.1 release keeps that.
 # Third-party actions are pinned to full commit SHAs (the tag each SHA was taken from is in the comment).
-# A pushed combined-NN tag, or a run by hand from the Actions tab with a tag name, still works too.
+# A pushed combined-NN-mc1.20.1 tag, or a run by hand from the Actions tab with a tag name, still works too.
 name: Release
 
 on:
   pull_request:
     types: [closed]
     branches:
-      - main
+      - mc/1.20.1
   push:
     tags:
-      - 'combined-*'
+      - 'combined-*-mc1.20.1'
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to release (for example combined-34). Builds the chosen branch and creates the tag there if it does not exist yet.
+        description: Tag to release (for example combined-88-mc1.20.1). Builds the chosen branch and creates the tag there if it does not exist yet.
         required: true
       curseforge:
         description: Upload to CurseForge too. Untick when CurseForge already has this build, since a re-run would add the files a second time.
@@ -60,24 +61,27 @@ jobs:
           version=$(sed -n 's/^mod_version=//p' minecraft/gradle.properties)
           echo "VERSION=$version" >> "$GITHUB_ENV"
           name_for() {
-            case "$1" in combined-*) build="build ${1#combined-}" ;; *) build="$1" ;; esac
-            case "$version" in *prototype*) echo "Earth Platform $build" ;; *) echo "Earth Platform $version ($build)" ;; esac
+            case "$1" in combined-*) build="build $(n="${1#combined-}"; echo "${n%-mc1.20.1}")" ;; *) build="$1" ;; esac
+            case "$version" in *prototype*) echo "Earth Platform $build for 1.20.1" ;; *) echo "Earth Platform $version for 1.20.1 ($build)" ;; esac
           }
           if [ -n "$INPUT_TAG" ]; then tag="$INPUT_TAG"
           elif [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"
           else
             tag=$(ls docs/release/notes | sed -n 's/^\(combined-[0-9][0-9]*\)\.md$/\1/p' | sort -t- -k2 -n | tail -1)
-            if [ -z "$tag" ]; then echo "No release notes on main; nothing to release."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            if [ -z "$tag" ]; then echo "No release notes on mc/1.20.1; nothing to release."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            tag="$tag-mc1.20.1"
             if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease=false --draft=false --latest
-              echo "$tag is already released; marked it Latest, nothing else to do."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+              echo "$tag is already released; nothing to do."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
+          # A 1.20.1 tag must end in -mc1.20.1, so it can't take a 1.21.1 release's name.
+          case "$tag" in combined-*-mc1.20.1) ;; *) echo "::error::$tag is not a 1.20.1 tag (combined-NN-mc1.20.1)."; exit 1 ;; esac
           # A public version 0.1.0-alpha.N (or beta.N) must name the same build N as the combined-N tag.
           n="${version##*[.-]}"
+          tag_build="${tag#combined-}"; tag_build="${tag_build%-mc1.20.1}"
           case "$version:$tag" in
             *-alpha.*:combined-*|*-beta.*:combined-*)
-              if [ "$n" != "${tag#combined-}" ]; then
+              if [ "$n" != "$tag_build" ]; then
                 echo "::error::mod_version $version does not match $tag. Set mod_version to the same build number as the newest docs/release/notes/combined-NN.md."
                 exit 1
               fi ;;
@@ -86,11 +90,14 @@ jobs:
           echo "TAG=$tag" >> "$GITHUB_ENV"
           echo "TITLE=$(name_for "$tag")" >> "$GITHUB_ENV"
 
+      # Gradle runs on Java 21; the mod compiles with a Java 17 toolchain, as Minecraft 1.20.1 runs on 17.
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         if: steps.tag.outputs.skip != 'true'
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: |
+            17
+            21
 
       # The repository ignores gradle-wrapper.jar, so use a pinned Gradle instead of ./gradlew.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
@@ -98,27 +105,24 @@ jobs:
         with:
           gradle-version: '9.2.1'
 
-      # The build compiles against Iris and Sodium and checks the stock Photon pack, all supplied
+      # The build compiles against Embeddium and Oculus and checks the stock Photon pack, all supplied
       # from outside and verified by SHA-256 (verifyOfficialShaderInputs). None of them is bundled.
       - name: Fetch the external build inputs
         if: steps.tag.outputs.skip != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/inputs" && cd "$RUNNER_TEMP/inputs"
-          curl -fsSLo iris.jar 'https://cdn.modrinth.com/data/YL57xq9U/versions/KduFYu4t/iris-neoforge-1.8.14-beta.1%2Bmc1.21.1.jar'
-          curl -fsSLo sodium.jar 'https://cdn.modrinth.com/data/AANobbMI/versions/iw5APcWy/sodium-neoforge-0.8.12-beta.1%2Bmc1.21.1.jar'
+          curl -fsSLo embeddium.jar 'https://cdn.modrinth.com/data/sk9rgfiA/versions/UTbfe5d1/embeddium-0.3.31%2Bmc1.20.1.jar'
+          curl -fsSLo oculus.jar 'https://cdn.modrinth.com/data/GchcoXML/versions/iQ1SwGc3/oculus-mc1.20.1-1.8.0.jar'
           curl -fsSLo photon_v1.3b.zip 'https://cdn.modrinth.com/data/lLqFfGNs/versions/gUv7fBPN/photon_v1.3b.zip'
-          curl -fsSLo bugcourier-neoforge.jar 'https://github.com/pirut/mc-mods/releases/download/bug-courier-v0.1.0/bugcourier-neoforge-1.21.1-0.1.0.jar'
           sha256sum -c - <<'SUMS'
-          60d5f8bf52f25e9986440f4a4270a6bd986d9cff994510e1108ac1547063b314  iris.jar
-          dc2838d5538db39414171fe86586ab89d1a30d2fd97f59229cc44cf3777f569d  sodium.jar
+          eed3d1325f2acc2fd4e69bb495e5ccb91d962126ac5330f0582ebc2a3daf47fb  embeddium.jar
+          0945df0cba0f62b3901dd80c3268e5311b770ece78c78037a45db12ac0425fef  oculus.jar
           120897768eaa8cb1f14a3e98f88dff009ae3204ee3b96904a4fe8586edfc1ead  photon_v1.3b.zip
-          a5498561e0e5297f21ed5dfda515c929944d98104be362dd6f5cf3b055ee3890  bugcourier-neoforge.jar
           SUMS
           {
-            echo "EARTH_INSTALLED_IRIS_JAR=$PWD/iris.jar"
-            echo "EARTH_INSTALLED_SODIUM_JAR=$PWD/sodium.jar"
+            echo "EARTH_INSTALLED_EMBEDDIUM_JAR=$PWD/embeddium.jar"
+            echo "EARTH_INSTALLED_OCULUS_JAR=$PWD/oculus.jar"
             echo "EARTH_INSTALLED_SHADER_PACK=$PWD/photon_v1.3b.zip"
-            echo "EARTH_BUG_COURIER_JAR=$PWD/bugcourier-neoforge.jar"
           } >> "$GITHUB_ENV"
 
       - name: Build and test
@@ -129,7 +133,7 @@ jobs:
           # ModDevGradle skips recompiling Minecraft when CI=true, and then the merged game jar that
           # the pinned-bytecode tests read (earthplatform.test.minecraftJar) is never made.
           CI: 'false'
-        run: gradle --no-daemon --console=plain jar test
+        run: gradle --no-daemon --console=plain jar test -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
 
       # The Fabric jar is the same game code with the Fabric loader glue; Loom needs Gradle 9.5+.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
@@ -142,17 +146,15 @@ jobs:
         working-directory: fabric
         run: |
           mkdir -p "$RUNNER_TEMP/inputs" && cd "$RUNNER_TEMP/inputs"
-          curl -fsSLo iris-fabric.jar 'https://cdn.modrinth.com/data/YL57xq9U/versions/bAo1Qhte/iris-fabric-1.8.14-beta.1%2Bmc1.21.1.jar'
-          curl -fsSLo sodium-fabric.jar 'https://cdn.modrinth.com/data/AANobbMI/versions/SMxNOGZ6/sodium-fabric-0.8.13%2Bmc1.21.1.jar'
-          curl -fsSLo bugcourier-fabric.jar 'https://github.com/pirut/mc-mods/releases/download/bug-courier-v0.1.0/bugcourier-fabric-1.21.1-0.1.0.jar'
+          curl -fsSLo iris-fabric.jar 'https://cdn.modrinth.com/data/YL57xq9U/versions/s5eFLITc/iris-1.7.6%2Bmc1.20.1.jar'
+          curl -fsSLo sodium-fabric.jar 'https://cdn.modrinth.com/data/AANobbMI/versions/OihdIimA/sodium-fabric-0.5.13%2Bmc1.20.1.jar'
           sha256sum -c - <<'SUMS'
-          0ceb694040b4628bf3fa02286cfe5f0db833195669ab07f8caa4001359763eff  iris-fabric.jar
-          3d43c14985a4deb19c654aad3393b454cf57e1ebcbba86c4ae6a98dfc60eca2d  sodium-fabric.jar
-          d082b37978957872c2ef681660c6ce069f4964a31d8e8d444c5f548c484e85ab  bugcourier-fabric.jar
+          9eb15e563e0c9ae6eff15b7863f8432dd290cf9f724c7373e9b15b14aa829ed5  iris-fabric.jar
+          688c26029ce69f0b1f7cf936866656ca6723228ac46c4aef5b5f793b1e6abd22  sodium-fabric.jar
           SUMS
-          export EARTH_INSTALLED_FABRIC_IRIS_JAR="$PWD/iris-fabric.jar" EARTH_INSTALLED_FABRIC_SODIUM_JAR="$PWD/sodium-fabric.jar" EARTH_BUG_COURIER_FABRIC_JAR="$PWD/bugcourier-fabric.jar"
+          export EARTH_INSTALLED_FABRIC_IRIS_JAR="$PWD/iris-fabric.jar" EARTH_INSTALLED_FABRIC_SODIUM_JAR="$PWD/sodium-fabric.jar"
           cd "$GITHUB_WORKSPACE/fabric"
-          gradle --no-daemon --console=plain build "-PearthBuildCommit=$(git rev-parse HEAD)"
+          gradle --no-daemon --console=plain build "-PearthBuildCommit=$(git rev-parse HEAD)" -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
 
       - name: Collect the release files
         if: steps.tag.outputs.skip != 'true'
@@ -162,14 +164,15 @@ jobs:
           cp "minecraft/build/libs/earthplatform-$version.jar" "dist/earthplatform-$TAG.jar"
           cp "fabric/build/libs/earthplatform-fabric-$version.jar" "dist/earthplatform-fabric-$TAG.jar"
           cp LICENSE COPYING THIRD_PARTY_NOTICES.md CREDITS.md dist/
-          # One-click install packs (.mrpack) for launchers: this build's jar inside, and Sodium, Iris and
-          # Photon named by their own Modrinth downloads (see minecraft/scripts/modpack.py).
+          # One-click install packs (.mrpack) for launchers: this build's jar inside, and Embeddium and Oculus
+          # (Forge) or Sodium and Iris (Fabric) and Photon named by their own Modrinth downloads
+          # (see minecraft/scripts/modpack.py).
           python3 minecraft/scripts/modpack.py "$version" "dist/earthplatform-$TAG.jar" "dist/earthplatform-fabric-$TAG.jar" dist "$TAG"
           ( cd dist && sha256sum "earthplatform-$TAG.jar" > "earthplatform-$TAG.jar.sha256" \
             && sha256sum "earthplatform-fabric-$TAG.jar" > "earthplatform-fabric-$TAG.jar.sha256" )
           notes="docs/release/notes/$TAG.md"
           if [ -f "$notes" ]; then cp "$notes" release-notes.md; else echo "Earth Platform $TAG" > release-notes.md; fi
-          { echo; echo "Mod version $version, for Minecraft 1.21.1: \`earthplatform-$TAG.jar\` for NeoForge, \`earthplatform-fabric-$TAG.jar\` for Fabric (with Fabric API). Built from $(git rev-parse --short HEAD)."; echo; echo '```'; cat dist/*.jar.sha256; echo '```'; } >> release-notes.md
+          { echo; echo "Mod version $version, for Minecraft 1.20.1 and Java 17: \`earthplatform-$TAG.jar\` for Forge and NeoForge, \`earthplatform-fabric-$TAG.jar\` for Fabric (with Fabric API). Built from $(git rev-parse --short HEAD)."; echo; echo '```'; cat dist/*.jar.sha256; echo '```'; } >> release-notes.md
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         id: github_release
@@ -180,16 +183,17 @@ jobs:
           name: ${{ env.TITLE }}
           body_path: release-notes.md
           prerelease: false
-          make_latest: 'true'
+          make_latest: 'false'
           files: dist/*
 
-      # Uploads the jars to Modrinth (project earth-platform) as betas for Minecraft 1.21.1, with the
-      # build's notes as the changelog: the NeoForge jar as version N, the Fabric jar as N+fabric
-      # (needing Fabric API). Each jar runs on both client and server.
+      # Uploads the jars to Modrinth (project earth-platform) as betas for Minecraft 1.20.1, with the
+      # build's notes as the changelog: the Forge and NeoForge jar as version N+mc1.20.1, the Fabric jar
+      # as N+mc1.20.1-fabric (needing Fabric API). The +mc1.20.1 keeps them apart from main's 1.21.1
+      # versions N and N+fabric. Each jar runs on both client and server.
       # Needs the MODRINTH_TOKEN secret (a Modrinth personal access token with "Create versions");
       # without it the step says so and the GitHub release stands on its own. A version already on
       # Modrinth is left alone, so re-running a release never uploads twice. To retry a failed upload,
-      # run this workflow from the Actions tab with the tag (for example combined-63).
+      # run this workflow from the Actions tab with the tag (for example combined-88-mc1.20.1).
       - name: Upload to Modrinth
         if: steps.tag.outputs.skip != 'true'
         env:
@@ -214,7 +218,7 @@ jobs:
             jq -n --arg project "$MODRINTH_PROJECT" --arg name "$2" --arg number "$1" \
               --arg changelog "$changelog" --arg type "$type" --argjson loaders "$4" --argjson deps "$5" \
               '{project_id: $project, name: $name, version_number: $number, changelog: $changelog,
-                version_type: $type, loaders: $loaders, game_versions: ["1.21.1"], dependencies: $deps,
+                version_type: $type, loaders: $loaders, game_versions: ["1.20.1"], dependencies: $deps,
                 featured: false, status: "listed", file_parts: ["jar"], primary_file: "jar"}' > modrinth-version.json
             curl -sS --fail-with-body -A "$agent" -H "Authorization: $MODRINTH_TOKEN" \
               -F "data=<modrinth-version.json;type=application/json" \
@@ -223,14 +227,15 @@ jobs:
               || { cat modrinth-response.json; echo; echo "::error::Modrinth upload of $1 failed."; exit 1; }
             echo "Uploaded $1 to Modrinth: https://modrinth.com/mod/earth-platform/version/$(jq -r .id modrinth-response.json)"
           }
-          upload "$VERSION" "$TITLE" "earthplatform-$TAG.jar" '["neoforge"]' '[]'
+          upload "$VERSION+mc1.20.1" "$TITLE (Forge/NeoForge)" "earthplatform-$TAG.jar" '["forge", "neoforge"]' '[]'
           # Fabric API's Modrinth project id is P7dR8mSH.
-          upload "$VERSION+fabric" "$TITLE for Fabric" "earthplatform-fabric-$TAG.jar" '["fabric", "quilt"]' \
+          upload "$VERSION+mc1.20.1-fabric" "$TITLE (Fabric)" "earthplatform-fabric-$TAG.jar" '["fabric", "quilt"]' \
             '[{"project_id": "P7dR8mSH", "dependency_type": "required"}]'
 
-      # Uploads the jars to CurseForge as betas for Minecraft 1.21.1, with the build's notes as the
-      # changelog: the NeoForge jar as one file, the Fabric jar (Fabric and Quilt, needing Fabric API)
-      # as another. Both are marked for client and server and Java 21. Sodium and Iris are optional.
+      # Uploads the jars to CurseForge as betas for Minecraft 1.20.1, with the build's notes as the
+      # changelog: the Forge and NeoForge jar as one file (Embeddium and Oculus optional), the Fabric jar
+      # (Fabric and Quilt, needing Fabric API; Sodium and Iris optional) as another. Both are marked for
+      # client and server and Java 17.
       # Needs the CURSEFORGE_TOKEN secret (an API token from CurseForge → Account settings → API tokens)
       # and the CURSEFORGE_PROJECT repository variable (the project's numeric id, shown on the project
       # page under About Project). Without either, the step says so and skips. It runs even when the

@@ -6,7 +6,6 @@ import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicPoiClaims;
 import io.earthplatform.minecraft.cubic.CubicSpawns;
-import io.earthplatform.minecraft.cubic.compat.SableWind;
 import io.earthplatform.minecraft.cubic.earth.ImageryCalibration;
 import io.earthplatform.minecraft.cubic.net.CubePayloads;
 import io.earthplatform.minecraft.cubic.play.EarthAdmin;
@@ -75,10 +74,7 @@ public final class EarthPlatformFabric implements ModInitializer {
         // Levels
         ServerWorldEvents.LOAD.register((server, level) -> CubicEvents.load(level));
         ServerWorldEvents.UNLOAD.register((server, level) -> CubicEvents.unload(level));
-        ServerTickEvents.END_WORLD_TICK.register(level -> {
-            CubicEvents.tick(level);
-            SableWind.tick(level);
-        });
+        ServerTickEvents.END_WORLD_TICK.register(CubicEvents::tick);
         ServerEntityEvents.ENTITY_LOAD.register(CubicPoiClaims::join);
 
         // Commands

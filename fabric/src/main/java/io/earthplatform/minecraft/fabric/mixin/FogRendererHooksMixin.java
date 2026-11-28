@@ -19,7 +19,7 @@ abstract class FogRendererHooksMixin {
     @Shadow private static float fogBlue;
 
     /** The deep sea darkens: the final fog colour, just before vanilla clears the screen with it. */
-    @Inject(method = "setupColor", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;clearColor(FFFF)V", ordinal = 1))
+    @Inject(method = "setupColor", at = @At(value = "INVOKE", remap = false, target = "Lcom/mojang/blaze3d/systems/RenderSystem;clearColor(FFFF)V", ordinal = 1))
     private static void earthplatform$fogColour(Camera camera, float partialTick, ClientLevel level, int renderDistance, float darken, CallbackInfo info) {
         float light = CubicClient.waterFogLight(camera);
         if (light == 1.0F) return;

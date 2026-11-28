@@ -3,7 +3,6 @@ package io.earthplatform.minecraft.cubic.play.client;
 import com.google.common.collect.ImmutableList;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
 import io.earthplatform.minecraft.cubic.play.EngineToggles;
-import io.earthplatform.minecraft.platform.Loader;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -21,7 +20,11 @@ import me.jellysquid.mods.sodium.client.gui.options.storage.OptionStorage;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.common.ForgeConfigSpec;
 
-/** The option API shared by Sodium 0.5.13 and Embeddium 0.3.31. */
+/**
+ * The option API shared by Sodium 0.5.13 and Embeddium 0.3.31. Each loader adds the page its own way:
+ * Embeddium's event in the Forge glue ({@code forge/EmbeddiumOptions}), a mixin into Sodium's options
+ * screen on Fabric ({@code fabric/mixin/SodiumOptionsGuiMixin}).
+ */
 public final class SodiumOptions {
     private SodiumOptions() {}
     private static final OptionStorage<ForgeConfigSpec> STORAGE = new OptionStorage<>() {
@@ -86,13 +89,6 @@ public final class SodiumOptions {
                 .setBinding((spec, value) -> set.accept(value), spec -> get.get()).setImpact(OptionImpact.HIGH);
         if (restart) builder.setFlags(OptionFlag.REQUIRES_GAME_RESTART);
         return builder.build();
-    }
-    /** Forge-only hook. Embeddium linkage stays in the guarded helper. */
-    public static void registerEmbeddium() {
-        if (Loader.INSTANCE.hasClass("org.embeddedt.embeddium.api.OptionGUIConstructionEvent")) Embeddium.register();
-    }
-    private static final class Embeddium {
-        static void register() { org.embeddedt.embeddium.api.OptionGUIConstructionEvent.BUS.addListener(event -> addPage(event.getPages())); }
     }
     static String distance(int detail) {
         int km = EarthConfig.distanceKm(detail);

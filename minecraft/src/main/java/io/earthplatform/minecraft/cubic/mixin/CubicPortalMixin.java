@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.mixin;
 
 import io.earthplatform.minecraft.cubic.portal.CubicPortals;
+import io.earthplatform.minecraft.cubic.portal.NetherPortalInfo;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
@@ -35,6 +36,6 @@ abstract class CubicPortalMixin {
         CubicPortals.Exit exit = earthplatform$exit;
         earthplatform$exit = null;
         if (exit == null || exit.level() != destination) return;
-        result.setReturnValue(NetherPortalAccess.earthplatform$portalInfo((Entity) (Object) this, exit));
+        result.setReturnValue(NetherPortalInfo.of((Entity) (Object) this, exit));
     }
 }

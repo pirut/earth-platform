@@ -31,8 +31,13 @@ abstract class CubicWaterTintMixin {
             // Lakes fed by glaciers are milky turquoise with rock flour, as Lake Louise and Moraine Lake are.
             ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", "glacial_lake")), 0x52B8BE);
 
-    // The water colour resolver lambda: NeoForge keeps its source name, Fabric's named jar its intermediary one.
-    @WrapOperation(method = {"lambda$static$1(Lnet/minecraft/world/level/biome/Biome;DD)I", "method_23790(Lnet/minecraft/world/level/biome/Biome;DD)I"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/biome/Biome;getWaterColor()I"))
+    // The water colour resolver lambda (Biome, double, double), named in each environment because the annotation
+    // processor cannot see synthetic methods to map them: its source name in Forge's dev jar, its SRG name in Forge and
+    // NeoForge 1.20.1 at runtime, and its intermediary name in Fabric's dev and runtime jars. Names only: unmapped
+    // descriptors would keep Mojang class names, which Fabric's runtime does not use.
+    @SuppressWarnings("target") // the processor cannot see synthetic lambdas; the names above are checked by hand
+    @WrapOperation(remap = false, method = {"lambda$static$1", "m_108800_", "method_23790"},
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/biome/Biome;getWaterColor()I"))
     private static int earthplatform$darkSea(Biome biome, Operation<Integer> original) {
         ClientLevel level = Minecraft.getInstance().level;
         if (level == null || CubicLevel.of(level) == null) return original.call(biome);

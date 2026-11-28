@@ -19,11 +19,10 @@
               },
               "equipment": {
                 "chest": {
-                  "items": "minecraft:elytra"
+                  "items": [
+                    "minecraft:elytra"
+                  ]
                 }
-              },
-              "flags": {
-                "is_flying": true
               }
             }
           }

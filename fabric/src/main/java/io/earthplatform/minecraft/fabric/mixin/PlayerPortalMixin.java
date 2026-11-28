@@ -1,6 +1,8 @@
-package io.earthplatform.minecraft.cubic.mixin;
+package io.earthplatform.minecraft.fabric.mixin;
 
+import io.earthplatform.minecraft.cubic.mixin.NetherPortalAccess;
 import io.earthplatform.minecraft.cubic.portal.CubicPortals;
+import io.earthplatform.minecraft.cubic.portal.NetherPortalInfo;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -13,13 +15,16 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Fabric's player override of Entity.changeDimension; Forge uses the inherited wrapper. */
+/**
+ * Fabric's player override of Entity.changeDimension, which skips the Entity hook in CubicPortalMixin. Forge's
+ * ServerPlayer has only the teleporter overload and goes through the inherited wrapper, so this is Fabric-only.
+ */
 @Mixin(ServerPlayer.class)
-abstract class CubicPlayerPortalMixin {
+abstract class PlayerPortalMixin {
     @Unique private CubicPortals.Exit earthplatform$playerExit;
 
     @ModifyVariable(method = "changeDimension(Lnet/minecraft/server/level/ServerLevel;)Lnet/minecraft/world/entity/Entity;",
-            at = @At("HEAD"), argsOnly = true, require = 0)
+            at = @At("HEAD"), argsOnly = true)
     private ServerLevel earthplatform$destination(ServerLevel destination) {
         ServerPlayer player = (ServerPlayer) (Object) this;
         earthplatform$playerExit = null;
@@ -35,6 +40,6 @@ abstract class CubicPlayerPortalMixin {
         CubicPortals.Exit exit = earthplatform$playerExit;
         earthplatform$playerExit = null;
         if (exit != null && exit.level() == destination)
-            result.setReturnValue(NetherPortalAccess.earthplatform$portalInfo((Entity) (Object) this, exit));
+            result.setReturnValue(NetherPortalInfo.of((Entity) (Object) this, exit));
     }
 }

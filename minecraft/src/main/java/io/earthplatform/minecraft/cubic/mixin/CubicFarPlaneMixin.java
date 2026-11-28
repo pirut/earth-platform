@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
  */
 @Mixin(GameRenderer.class)
 abstract class CubicFarPlaneMixin {
-    @ModifyArg(method = "getProjectionMatrix", at = @At(value = "INVOKE", target = "Lorg/joml/Matrix4f;setPerspective(FFFF)Lorg/joml/Matrix4f;"), index = 3)
+    @ModifyArg(method = "getProjectionMatrix", at = @At(value = "INVOKE", remap = false, target = "Lorg/joml/Matrix4f;setPerspective(FFFF)Lorg/joml/Matrix4f;"), index = 3)
     private float earthplatform$farTerrainDepth(float far) {
         return ClientCubeWorld.current() != null ? Math.max(far, FarRenderer.depthFar()) : far;
     }
