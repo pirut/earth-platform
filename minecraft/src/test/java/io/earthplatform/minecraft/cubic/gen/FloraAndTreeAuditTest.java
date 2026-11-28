@@ -68,7 +68,7 @@ class FloraAndTreeAuditTest {
         tags.put(BlockTags.LOGS, holders(Blocks.OAK_LOG, Blocks.BIRCH_LOG, Blocks.SPRUCE_LOG, Blocks.JUNGLE_LOG,
                 Blocks.ACACIA_LOG, Blocks.DARK_OAK_LOG, Blocks.MANGROVE_LOG, Blocks.CHERRY_LOG));
         tags.put(BlockTags.LEAVES, blocks.stream().filter(b -> b instanceof LeavesBlock).map(blocks::wrapAsHolder).toList());
-        tags.put(BlockTags.REPLACEABLE_BY_TREES, holders(Blocks.SHORT_GRASS, Blocks.FERN, Blocks.VINE, Blocks.GLOW_LICHEN));
+        tags.put(BlockTags.REPLACEABLE_BY_TREES, holders(Blocks.GRASS, Blocks.FERN, Blocks.VINE, Blocks.GLOW_LICHEN));
         tags.put(BlockTags.MANGROVE_ROOTS_CAN_GROW_THROUGH, holders(Blocks.MUD, Blocks.MUDDY_MANGROVE_ROOTS, Blocks.MANGROVE_ROOTS));
         tags.put(BlockTags.MANGROVE_LOGS_CAN_GROW_THROUGH, holders(Blocks.MUD, Blocks.MUDDY_MANGROVE_ROOTS, Blocks.MANGROVE_ROOTS, Blocks.MANGROVE_LOG));
         blocks.bindTags(tags);

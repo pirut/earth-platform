@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import java.awt.image.BufferedImage;
 import java.nio.file.Path;
@@ -47,7 +48,7 @@ public final class ImageryProbe {
                 double x = cx - size / 2 + (i + 0.5) * step, z = cz - size / 2 + (j + 0.5) * step;
                 elevation.sample(x, z, slope);
                 double steep = Math.hypot(slope[0], slope[1]);
-                double light = Math.clamp(1 + (slope[0] + slope[1]) * 0.35, 0.55, 1.25);
+                double light = Java17.clamp(1 + (slope[0] + slope[1]) * 0.35, 0.55, 1.25);
                 GeoPoint p = grid.geographic(x, z);
                 int code = cover.code(p.latitude(), p.longitude(), 0);
                 double px = grid.pixelX(x, ImagerySource.MAX_ZOOM), py = grid.pixelY(z, ImagerySource.MAX_ZOOM);

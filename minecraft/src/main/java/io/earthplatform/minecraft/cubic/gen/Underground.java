@@ -616,7 +616,7 @@ final class Underground {
                         section.setBlockState(lx, ly - 1, lz, roll < 30 ? CLAY : MOSS, false);
                         if (roll < 30 && lx > 0 && lx < 15 && lz > 0 && lz < 15 && enclosed(section, lx, ly - 1, lz)) section.setBlockState(lx, ly - 1, lz, WATER, false);
                         else if (roll < 330) section.setBlockState(lx, ly, lz, Blocks.MOSS_CARPET.defaultBlockState(), false);
-                        else if (roll < 450) section.setBlockState(lx, ly, lz, Blocks.SHORT_GRASS.defaultBlockState(), false);
+                        else if (roll < 450) section.setBlockState(lx, ly, lz, Blocks.GRASS.defaultBlockState(), false);
                         else if (roll < 490) section.setBlockState(lx, ly, lz, Blocks.AZALEA.defaultBlockState(), false);
                         else if (roll < 510) section.setBlockState(lx, ly, lz, Blocks.FLOWERING_AZALEA.defaultBlockState(), false);
                         else if (roll < 524) smallDripleaf(section, lx, ly, lz, random);

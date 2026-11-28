@@ -90,14 +90,14 @@ class FarSurfacePacketTest {
         assertThrows(IOException.class, () -> FarSurfacePacket.decode(new byte[FarSurfacePacket.MAX_BYTES + 1], ids));
     }
     @Test void immutableBaseOwnsInputsAndLargeEditOverlaysRequireDenseFallback() throws Exception {
-        var registry = SurfacePacketFixtures.biomes(); var initial = registry.getAny().orElseThrow();
+        var registry = SurfacePacketFixtures.biomes(); var initial = registry.holders().findFirst().orElseThrow();
         java.util.List<net.minecraft.core.Holder<Biome>> biomes = new java.util.ArrayList<>(java.util.Collections.nCopies(16, initial));
         short[] drops = new short[256];
         List<List<FarSurfacePacket.Run>> columns = new ArrayList<>();
         BlockState stone = Blocks.STONE.defaultBlockState();
         for (int i=0;i<256;i++) columns.add(new ArrayList<>(List.of(new FarSurfacePacket.Run(1024, stone))));
         FarSurfacePacket base = new FarSurfacePacket(8, -32, 1024, drops, initial, biomes, columns);
-        columns.getFirst().set(0,new FarSurfacePacket.Run(1024,Blocks.GOLD_BLOCK.defaultBlockState())); drops[0]=77; biomes.clear();
+        columns.get(0).set(0,new FarSurfacePacket.Run(1024,Blocks.GOLD_BLOCK.defaultBlockState())); drops[0]=77; biomes.clear();
         assertSame(stone,base.block(0,1023,0)); assertEquals(0,base.drop(0));
         List<FarSurfacePacket.Edit> changes=new ArrayList<>();
         for(int i=0;i<=FarSurfacePacket.MAX_EDITS;i++) changes.add(new FarSurfacePacket.Edit(i&15,i>>8,i>>4&15,Blocks.CAVE_AIR.defaultBlockState()));
@@ -109,7 +109,7 @@ class FarSurfacePacketTest {
     }
 
     @Test void compactCodecRoundTripsVariedRegistryStatesPropertiesAndUnsignedDrops() throws Exception {
-        var registry=SurfacePacketFixtures.biomes(); var ids=registry.asHolderIdMap(); var biome=registry.getAny().orElseThrow();
+        var registry=SurfacePacketFixtures.biomes(); var ids=registry.asHolderIdMap(); var biome=registry.holders().findFirst().orElseThrow();
         Random random=new Random(167); short[] drops=new short[256]; List<List<FarSurfacePacket.Run>> columns=new ArrayList<>();
         for(int i=0;i<256;i++) {
             drops[i]=(short)random.nextInt(65536);

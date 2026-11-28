@@ -20,7 +20,6 @@ import java.time.Duration;
 import javax.imageio.ImageIO;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -50,11 +49,11 @@ class CoarseDirtToggleTest {
         Bootstrap.bootStrap();
         MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         var registries = VanillaRegistries.createLookup();
-        registries.lookupOrThrow(Registries.BIOME).listElements().forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+        registries.lookupOrThrow(Registries.BIOME).listElements().forEach(h -> r.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
         try (var in = CoarseDirtToggleTest.class.getResourceAsStream("/data/earthplatform/worldgen/biome/glacial_lake.json")) {
             var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-            Biome glacial = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registries), json).getOrThrow();
-            r.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")), glacial, RegistrationInfo.BUILT_IN);
+            Biome glacial = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registries), json).getOrThrow(false, message -> { throw new IllegalStateException(message); });
+            r.register(ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", "glacial_lake")), glacial, com.mojang.serialization.Lifecycle.stable());
         }
         biomes = r.freeze();
         BufferedImage flat = new BufferedImage(256, 256, BufferedImage.TYPE_INT_RGB);

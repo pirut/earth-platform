@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
@@ -744,7 +745,7 @@ public final class GlobeTest {
         byte[] detailedZ = deflate(detailed), coarseZ = deflate(coarse);
         var out = new java.io.ByteArrayOutputStream();
         int[] counts = new int[levels];
-        for (int k = 0; k < levels; k++) { int across = Math.ceilDiv(widths[k], 1024); counts[k] = across * across; blocks += counts[k]; }
+        for (int k = 0; k < levels; k++) { int across = Java17.ceilDiv(widths[k], 1024); counts[k] = across * across; blocks += counts[k]; }
         // Header: magic, then each IFD (11 entries) followed by its two arrays; data after all of them.
         int ifdSize = 2 + 11 * 12 + 4;
         int[] ifdAt = new int[levels];
@@ -867,7 +868,7 @@ public final class GlobeTest {
             int w = size >> level;
             width[level] = w;
             firstBlock[level] = blocks.size();
-            int across = Math.ceilDiv(w, tile);
+            int across = Java17.ceilDiv(w, tile);
             for (int br = 0; br < across; br++) for (int bc = 0; bc < across; bc++) {
                 byte[] raw = new byte[tile * tile * 4];
                 for (int y = 0; y < tile; y++) {
@@ -895,7 +896,7 @@ public final class GlobeTest {
         int headerEnd = 8;
         int[] ifdAt = new int[levels], arraysAt = new int[levels];
         for (int level = 0; level < levels; level++) {
-            int n = Math.ceilDiv(width[level], tile) * Math.ceilDiv(width[level], tile);
+            int n = Java17.ceilDiv(width[level], tile) * Java17.ceilDiv(width[level], tile);
             ifdAt[level] = headerEnd;
             arraysAt[level] = headerEnd + ifdBytes;
             headerEnd += ifdBytes + n * 8;
@@ -908,7 +909,7 @@ public final class GlobeTest {
         int[] blockAt = new int[blocks.size()];
         for (int i = 0; i < blocks.size(); i++) { blockAt[i] = data; data += blocks.get(i).length; }
         for (int level = 0; level < levels; level++) {
-            int n = Math.ceilDiv(width[level], tile) * Math.ceilDiv(width[level], tile);
+            int n = Java17.ceilDiv(width[level], tile) * Java17.ceilDiv(width[level], tile);
             file.position(ifdAt[level]);
             file.putShort((short) entries);
             int[][] tags = {{256, 4, 1, width[level]}, {257, 4, 1, width[level]}, {258, 3, 1, 32}, {259, 3, 1, 8}, {277, 3, 1, 1},
@@ -1853,7 +1854,7 @@ public final class GlobeTest {
         List<List<byte[]>> blocks = new ArrayList<>();
         for (int level = 0; level < 2; level++) {
             List<byte[]> list = new ArrayList<>();
-            int across = Math.ceilDiv(sizes[level], block);
+            int across = Java17.ceilDiv(sizes[level], block);
             for (int by = 0; by < across; by++) for (int bx = 0; bx < across; bx++) list.add(remaBlock(images[level], sizes[level], sizes[level], bx, by, block));
             blocks.add(list);
         }

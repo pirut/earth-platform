@@ -82,7 +82,7 @@ final class VanillaCaves {
     }
 
     private static DensityFunction function(HolderGetter<DensityFunction> functions, String name) {
-        return functions.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, ResourceLocation.withDefaultNamespace(name))).value();
+        return functions.getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, new ResourceLocation("minecraft", name))).value();
     }
 
     /**

@@ -25,7 +25,6 @@ import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree;
 import java.time.Duration;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -53,12 +52,12 @@ class EarthSurfaceRulesTest {
         MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         var registries = VanillaRegistries.createLookup();
         var lookup = registries.lookupOrThrow(Registries.BIOME);
-        lookup.listElements().forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+        lookup.listElements().forEach(h -> r.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
         try (var in = EarthSurfaceRulesTest.class.getResourceAsStream("/data/earthplatform/worldgen/biome/glacial_lake.json")) {
             var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-            Biome glacial = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registries), json).getOrThrow();
-            r.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")),
-                    glacial, RegistrationInfo.BUILT_IN);
+            Biome glacial = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registries), json).getOrThrow(false, message -> { throw new IllegalStateException(message); });
+            r.register(ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", "glacial_lake")),
+                    glacial, com.mojang.serialization.Lifecycle.stable());
         }
         biomes = r.freeze();
         // Local loopback server returning a flat 256x256 Terrarium tile so cone/slope checks need no internet.

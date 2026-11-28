@@ -11,6 +11,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.RandomSource;
@@ -125,14 +126,22 @@ final class Vegetation {
             if (!section.getBlockState(lx, ly, lz).is(Blocks.BEE_NEST)) continue;
             int x = x0 + lx, y = y0 + ly, z = z0 + lz;
             RandomSource random = RandomSource.create(BlockPos.asLong(x, y, z) * 0x9E3779B97F4A7C15L);
-            List<BeehiveBlockEntity.Occupant> bees = new ArrayList<>();
-            for (int b = 2 + random.nextInt(2); b > 0; b--) bees.add(BeehiveBlockEntity.Occupant.create(random.nextInt(599)));
+            ListTag bees = new ListTag();
+            for (int b = 2 + random.nextInt(2); b > 0; b--) {
+                // 1.20.1's BeeData layout: the bee's entity tag, its ticks in the hive and the least it stays.
+                CompoundTag bee = new CompoundTag(), entity = new CompoundTag();
+                entity.putString("id", "minecraft:bee");
+                bee.put("EntityData", entity);
+                bee.putInt("TicksInHive", random.nextInt(599));
+                bee.putInt("MinOccupationTicks", 600);
+                bees.add(bee);
+            }
             CompoundTag tag = new CompoundTag();
             tag.putString("id", id);
             tag.putInt("x", x);
             tag.putInt("y", y);
             tag.putInt("z", z);
-            tag.put("bees", BeehiveBlockEntity.Occupant.LIST_CODEC.encodeStart(NbtOps.INSTANCE, bees).getOrThrow());
+            tag.put("Bees", bees);
             blockEntities.add(tag);
         }
     }
@@ -167,7 +176,7 @@ final class Vegetation {
         } else if ((top == COARSE_DIRT || s.scrub() || top.is(Blocks.PACKED_MUD) || top.is(Blocks.LIGHT_GRAY_TERRACOTTA)) && ModdedBiomes.isArid(biome)) {
             // Dry scrub on bare dirt: sagebrush and saltbush stand-ins, with a few tufts of grass.
             if (roll < s.grass() / 5) plant = state(Blocks.DEAD_BUSH);
-            else if (roll < s.grass() / 3 && (top == COARSE_DIRT || s.scrub())) plant = state(Blocks.SHORT_GRASS);
+            else if (roll < s.grass() / 3 && (top == COARSE_DIRT || s.scrub())) plant = state(Blocks.GRASS);
         } else if (top.is(Blocks.WATER)) {
             // Marsh pools level with the ground: freeze in cold biomes, lily pads in warm ones.
             if (snowy || gen.iced(s, x, z)) {
@@ -191,7 +200,7 @@ final class Vegetation {
             else if (top == GRASS && !snowy && !jungle && Math.floorMod(region, 90) == 3 && patch < 6) plant = state(Blocks.PUMPKIN);
             else if (roll < s.grass()) {
                 boolean fern = s.ferns() && roll % 3 == 0, tall = Math.floorMod(r >>> 24, 6) == 0;
-                plant = fern ? state(tall ? Blocks.LARGE_FERN : Blocks.FERN) : state(tall ? Blocks.TALL_GRASS : Blocks.SHORT_GRASS);
+                plant = fern ? state(tall ? Blocks.LARGE_FERN : Blocks.FERN) : state(tall ? Blocks.TALL_GRASS : Blocks.GRASS);
             } else if (roll < s.flowers()) plant = flower(biome, x, z, r);
             else if (shade && roll < s.flowers() + (top == MYCELIUM ? 60 : 8))
                 plant = state((r >>> 44) % 3 == 0 ? Blocks.RED_MUSHROOM : Blocks.BROWN_MUSHROOM);

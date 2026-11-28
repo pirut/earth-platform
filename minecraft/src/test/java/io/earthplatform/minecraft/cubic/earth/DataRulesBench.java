@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
@@ -19,7 +20,6 @@ import javax.imageio.ImageIO;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -58,21 +58,21 @@ class DataRulesBench {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         String merged = System.getProperty("earthplatform.test.minecraftJar");
-        try (var jar = new java.util.zip.ZipFile(merged.replace("-merged.jar", "-client-extra-aka-minecraft-resources.jar"))) {
+        try (var jar = new java.util.zip.ZipFile(merged.replaceFirst("forge-(.*)-merged\\.jar$", "client-extra-$1.jar"))) {
             net.minecraft.world.level.GrassColor.init(colours(jar, "grass"));
             net.minecraft.world.level.FoliageColor.init(colours(jar, "foliage"));
         }
-        blockTags(merged.replace("-merged.jar", "-client-extra-aka-minecraft-resources.jar"));
+        blockTags(merged.replaceFirst("forge-(.*)-merged\\.jar$", "client-extra-$1.jar"));
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder ->
-                biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+                biomes.register(holder.key(), holder.value(), com.mojang.serialization.Lifecycle.stable()));
         for (String name : List.of("glacial_lake")) {
             try (var in = DataRulesBench.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + name + ".json")) {
                 var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-                Biome biome = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow();
-                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("earthplatform", name)),
-                        biome, RegistrationInfo.BUILT_IN);
+                Biome biome = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow(false, message -> { throw new IllegalStateException(message); });
+                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, new net.minecraft.resources.ResourceLocation("earthplatform", name)),
+                        biome, com.mojang.serialization.Lifecycle.stable());
             }
         }
         TerrariumTileSource tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache.resolve(TerrariumTileSource.DATASET_ID),
@@ -122,7 +122,7 @@ class DataRulesBench {
     private static void blockTags(String merged) throws java.io.IOException {
         Map<String, List<String>> raw = new TreeMap<>();
         try (var jar = new java.util.zip.ZipFile(merged)) {
-            String root = "data/minecraft/tags/block/";
+            String root = "data/minecraft/tags/blocks/";
             for (var entries = jar.entries(); entries.hasMoreElements(); ) {
                 var entry = entries.nextElement();
                 if (!entry.getName().startsWith(root) || !entry.getName().endsWith(".json")) continue;
@@ -145,9 +145,9 @@ class DataRulesBench {
                 String next = open.pop();
                 if (!seen.add(next)) continue;
                 if (next.startsWith("#")) open.addAll(raw.getOrDefault(next.substring(1), List.of()).stream().map(v -> v.startsWith("#") ? v : v).toList());
-                else blocks.getOptional(net.minecraft.resources.ResourceLocation.parse(next)).ifPresent(block -> members.add(blocks.wrapAsHolder(block)));
+                else blocks.getOptional(new net.minecraft.resources.ResourceLocation(next)).ifPresent(block -> members.add(blocks.wrapAsHolder(block)));
             }
-            tags.put(net.minecraft.tags.TagKey.create(Registries.BLOCK, net.minecraft.resources.ResourceLocation.parse(name)), members);
+            tags.put(net.minecraft.tags.TagKey.create(Registries.BLOCK, new net.minecraft.resources.ResourceLocation(name)), members);
         }
         blocks.bindTags(tags);
     }
@@ -172,7 +172,7 @@ class DataRulesBench {
             Surface surface = earth.surface(x, z, y, water, slope, voxel, null);
             int d = Math.max(1, (int) step);
             double dx = earth.surfaceY(x + d, z) - earth.surfaceY(x - d, z), dz = earth.surfaceY(x, z + d) - earth.surfaceY(x, z - d);
-            double light = Math.clamp(1 + (dx + dz) / (2.0 * d) * 0.35, 0.55, 1.25);
+            double light = Java17.clamp(1 + (dx + dz) / (2.0 * d) * 0.35, 0.55, 1.25);
             int rgb = wet ? 0x2B4F8C : ImageryCalibration.colour(surface, x, z);
             // Giant groves in magenta, so they show among the other woods.
             if (!wet && surface.broadleaf() == SurfaceGenerator.Tree.SEQUOIA) { rgb = 0xC030C0; giants++; }
@@ -251,7 +251,7 @@ class DataRulesBench {
                     if (!log && !leaf) continue;
                     int wy = ((column.bottom + s) * 16 + y) * v;
                     int above = wy - earth.surfaceY(cx * width + x * v + v / 2, cz * width + z * v + v / 2);
-                    int band = Math.clamp(above / 16, 0, 7);
+                    int band = Java17.clamp(above / 16, 0, 7);
                     (log ? logs : leaves)[band] += (long) v * v * v;
                 }
             }

@@ -223,7 +223,7 @@ public final class ModdedBiomes {
                                            Temperature temperature, int[] matches, String... ids) {
         if (!enabled) return fallback;
         for (String id : ids) {
-            Optional<Holder.Reference<Biome>> found = biomes.getHolder(ResourceKey.create(Registries.BIOME, ResourceLocation.parse(id)));
+            Optional<Holder.Reference<Biome>> found = biomes.getHolder(ResourceKey.create(Registries.BIOME, new ResourceLocation(id)));
             if (found.isEmpty()) continue;
             float baseTemp = found.get().value().getBaseTemperature();
             if (temperature == Temperature.SNOWY && baseTemp >= 0.15f) continue;
@@ -238,7 +238,7 @@ public final class ModdedBiomes {
                                         BlockState fallback, int[] matches, String... ids) {
         if (!enabled) return fallback;
         for (String id : ids) {
-            Optional<Block> found = blocks.apply(ResourceLocation.parse(id));
+            Optional<Block> found = blocks.apply(new ResourceLocation(id));
             if (found.isEmpty()) continue;
             Block block = found.get();
             if (block == Blocks.AIR) continue;

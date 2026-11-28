@@ -16,7 +16,6 @@ import java.util.concurrent.Future;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.server.Bootstrap;
@@ -36,9 +35,9 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  */
 class CalibrateBench {
     private static int[] colourMap(String name) throws java.io.IOException {
-        // The client's resources sit beside the merged game jar the tests run on.
+        // The client's resources sit beside the merged Forge game jar (client-extra-*.jar) the tests run on.
         String merged = System.getProperty("earthplatform.test.minecraftJar");
-        try (var jar = new java.util.zip.ZipFile(merged.replace("-merged.jar", "-client-extra-aka-minecraft-resources.jar"))) {
+        try (var jar = new java.util.zip.ZipFile(merged.replaceFirst("forge-(.*)-merged\\.jar$", "client-extra-$1.jar"))) {
             var entry = jar.getEntry("assets/minecraft/textures/colormap/" + name + ".png");
             java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(jar.getInputStream(entry));
             return image.getRGB(0, 0, 256, 256, null, 0, 256);
@@ -59,14 +58,14 @@ class CalibrateBench {
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder ->
-                biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+                biomes.register(holder.key(), holder.value(), com.mojang.serialization.Lifecycle.stable()));
         // The mod's own biomes, from its data pack.
         for (String name : List.of("glacial_lake")) {
             try (var in = CalibrateBench.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + name + ".json")) {
                 var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-                Biome biome = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow();
-                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("earthplatform", name)),
-                        biome, RegistrationInfo.BUILT_IN);
+                Biome biome = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow(false, message -> { throw new IllegalStateException(message); });
+                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, new net.minecraft.resources.ResourceLocation("earthplatform", name)),
+                        biome, com.mojang.serialization.Lifecycle.stable());
             }
         }
         TerrariumTileSource tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache.resolve(TerrariumTileSource.DATASET_ID),

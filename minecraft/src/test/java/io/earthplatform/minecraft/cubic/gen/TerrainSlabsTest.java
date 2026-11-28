@@ -34,7 +34,7 @@ class TerrainSlabsTest {
         assertSame(Blocks.AIR.defaultBlockState(), edge.section.getBlockState(15, 5, 8));
 
         edge.water[Fixture.COLUMN - 18] = SurfaceGenerator.DRY;
-        BlockState grass = Blocks.SHORT_GRASS.defaultBlockState();
+        BlockState grass = Blocks.GRASS.defaultBlockState();
         edge.section.setBlockState(15, 5, 8, grass, false);
         edge.slabs.decorate(edge.section, 96, edge.height, edge.water, edge.cover);
         assertSame(grass, edge.section.getBlockState(15, 5, 8));

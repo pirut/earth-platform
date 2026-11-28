@@ -131,7 +131,7 @@ class VegetationTest {
         for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) {
             var state = section.getBlockState(x, 1, z);
             if (state.is(Blocks.DEAD_BUSH)) bushes++;
-            else if (state.is(Blocks.SHORT_GRASS)) grass++;
+            else if (state.is(Blocks.GRASS)) grass++;
             else if (state.is(Blocks.CACTUS)) cacti++;
         }
         return new int[]{bushes, grass, cacti};

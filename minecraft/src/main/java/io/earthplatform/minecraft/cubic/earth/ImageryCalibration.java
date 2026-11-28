@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.brigadier.CommandDispatcher;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -58,7 +59,7 @@ public final class ImageryCalibration {
     private static final Map<BlockState, Integer> GROUND_RGB = new HashMap<>();
     static {
         for (GroundPalette.Ground ground : GroundPalette.Ground.values())
-            GROUND_RGB.put(BuiltInRegistries.BLOCK.get(ResourceLocation.withDefaultNamespace(ground.id())).defaultBlockState(), ground.rgb);
+            GROUND_RGB.put(BuiltInRegistries.BLOCK.get(new ResourceLocation("minecraft", ground.id())).defaultBlockState(), ground.rgb);
     }
 
     private ImageryCalibration() {}
@@ -251,11 +252,11 @@ public final class ImageryCalibration {
 
     private static double shade(EarthGenerator earth, int x, int z, int d) {
         double dx = earth.surfaceY(x + d, z) - earth.surfaceY(x - d, z), dz = earth.surfaceY(x, z + d) - earth.surfaceY(x, z - d);
-        return Math.clamp(1 + (dx + dz) / (2.0 * d) * 0.35, 0.55, 1.25);
+        return Java17.clamp(1 + (dx + dz) / (2.0 * d) * 0.35, 0.55, 1.25);
     }
 
     private static int heat(double off) {
-        double t = Math.clamp(off / (2 * OFF), 0, 1);
+        double t = Java17.clamp(off / (2 * OFF), 0, 1);
         return (int) (40 + 215 * t) << 16 | (int) (60 + 80 * (1 - Math.abs(2 * t - 1))) << 8 | (int) (200 * (1 - t));
     }
 
@@ -280,7 +281,7 @@ public final class ImageryCalibration {
     private static int rgb(double[] linear) {
         int r = (int) Math.round(255 * GroundPalette.srgb(linear[0])), g = (int) Math.round(255 * GroundPalette.srgb(linear[1])),
                 b = (int) Math.round(255 * GroundPalette.srgb(linear[2]));
-        return Math.clamp(r, 0, 255) << 16 | Math.clamp(g, 0, 255) << 8 | Math.clamp(b, 0, 255);
+        return Java17.clamp(r, 0, 255) << 16 | Java17.clamp(g, 0, 255) << 8 | Java17.clamp(b, 0, 255);
     }
 
     private static String hex(int rgb) { return String.format(Locale.ROOT, "#%06X", rgb); }

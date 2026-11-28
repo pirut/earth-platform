@@ -15,7 +15,7 @@ class FarSurfacePacketBench {
         var g = new SurfacePacketFixtures.Country(0); var ids = SurfacePacketFixtures.biomes().asHolderIdMap();
         var bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
         if (bean.isThreadAllocatedMemorySupported()) bean.setThreadAllocatedMemoryEnabled(true);
-        long tid = Thread.currentThread().threadId();
+        long tid = Thread.currentThread().getId();
         // First-touch columns are separately disclosed, not presented as independent fresh JVMs.
         for (int level : new int[] {3, 5, 8}) {
             long start = System.nanoTime(); FarColumn dense = g.column(level, 0, 0, false); long denseCold = System.nanoTime() - start;

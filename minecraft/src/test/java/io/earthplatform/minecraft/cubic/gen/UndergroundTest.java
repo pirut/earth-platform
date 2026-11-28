@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -34,7 +33,7 @@ class UndergroundTest {
         Bootstrap.bootStrap();
         MappedRegistry<Biome> registry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).listElements()
-                .forEach(h -> registry.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+                .forEach(h -> registry.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
         biomes = registry.freeze();
     }
 
@@ -112,7 +111,7 @@ class UndergroundTest {
                 cubes++;
                 // Every block entity a cube starts with sits on a block that takes it.
                 for (CompoundTag tag : blockEntities.subList(before, blockEntities.size())) {
-                    var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(net.minecraft.resources.ResourceLocation.parse(tag.getString("id")));
+                    var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(new net.minecraft.resources.ResourceLocation(tag.getString("id")));
                     assertTrue(type != null && type.isValid(section.getBlockState(tag.getInt("x") & 15, tag.getInt("y") & 15, tag.getInt("z") & 15)), "block under " + tag);
                 }
                 for (int i = 0; i < 4096; i++) {

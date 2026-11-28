@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.Lifecycle;
-import com.mojang.serialization.MapCodec;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.CubeWorld;
@@ -31,7 +30,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
@@ -64,7 +62,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
@@ -256,7 +254,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 64, z),
                         b -> b.addPiece(new SettlingSurfacePiece(initial))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess registries = singleStructureRegistries("test_settling_hut", hut);
         VanillaStructures structures = new VanillaStructures(null, registries, randomState, true, hostOf((x, z) -> earthGround), 1L);
@@ -314,7 +312,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 64, z),
                         b -> b.addPiece(new SettlingSurfacePiece(initial))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess registries = singleStructureRegistries("test_reload_settling_hut", hut);
         Thread server = Thread.currentThread();
@@ -368,7 +366,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 64, z),
                         b -> b.addPiece(new SettlingSurfacePiece(initial))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess registries = singleStructureRegistries("test_known_race_hut", hut);
         Thread server = Thread.currentThread();
@@ -409,7 +407,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 64, z),
                         b -> b.addPiece(new SettlingSurfacePiece(initial))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess registries = singleStructureRegistries("test_evict_resettling_hut", hut);
         Thread server = Thread.currentThread();
@@ -470,7 +468,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 64, z),
                         b -> b.addPiece(new SettlingSurfacePiece(initial))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess registries = singleStructureRegistries("test_server_startsat_settle_hut", hut);
         Thread server = Thread.currentThread();
@@ -514,7 +512,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 64, z),
                         b -> b.addPiece(new SettlingSurfacePiece(initial))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess registries = singleStructureRegistries("test_startof_retry_overlay_hut", hut);
         Thread server = Thread.currentThread();
@@ -594,7 +592,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 100, z),
                         b -> b.addPiece(new BuriedTreasurePieces.BuriedTreasurePiece(new BlockPos(x, 100, z)))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess fullRegs = singleStructureRegistries("test_nbt_full_clone", serializable);
         VanillaStructures fullStructures = new VanillaStructures(null, fullRegs, randomState, true, hostOf((x, z) -> 100), 1L);
@@ -625,7 +623,7 @@ class UndergroundAuditRegressionTest {
                     }));
                 }));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess partialRegs = singleStructureRegistries("test_nbt_partial_clone", partial);
         VanillaStructures partialStructures = new VanillaStructures(null, partialRegs, randomState, true, hostOf((x, z) -> 100), 1L);
@@ -650,7 +648,7 @@ class UndergroundAuditRegressionTest {
                 BoundingBox box = new BoundingBox(x, 100, z, x + 8, 108, z + 8);
                 return Optional.of(new GenerationStub(new BlockPos(x, 100, z), b -> b.addPiece(new StatefulFountainPiece(box))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         RegistryAccess failRegs = singleStructureRegistries("test_nbt_failed_fallback", oneShot);
         VanillaStructures failStructures = new VanillaStructures(null, failRegs, randomState, true, hostOf((x, z) -> 100), 1L);
@@ -714,7 +712,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 100, z),
                         b -> b.addPiece(new SimplePiece(box, (lvl, bx) -> {}))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         VanillaStructures singleFlight = new VanillaStructures(null,
                 singleStructureRegistries("single_flight", gated), randomState, true, hostOf((x, z) -> 100), 1L);
@@ -757,7 +755,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, y, z),
                         b -> b.addPiece(new SimplePiece(box, (lvl, bx) -> {}))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         VanillaStructures resilient = new VanillaStructures(null,
                 singleStructureRegistries("missing_terrain_retry", simple), randomState, true,
@@ -806,7 +804,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, y, z),
                         b -> b.addPiece(new SimplePiece(box, (lvl, bx) -> {}))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         Thread server = Thread.currentThread();
         VanillaStructures structures = new VanillaStructures(null,
@@ -856,7 +854,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 100, z),
                         b -> b.addPiece(new SimplePiece(box, (lvl, bx) -> {}))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         // Non-RandomSpreadStructurePlacement so kind.spread == null (exercises custom-placement path in locate & startOf).
         StructurePlacement flakyPlacement = new StructurePlacement(
@@ -867,16 +865,16 @@ class UndergroundAuditRegressionTest {
                 if (mode == 2) throw new RuntimeException("wrapped", new MissingTerrainException("custom placement wrapped missing"));
                 return chunkX == 0 && chunkZ == 0;
             }
-            @Override public StructurePlacementType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructurePlacementType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
 
-        ResourceLocation id = ResourceLocation.fromNamespaceAndPath("test", "custom_placement_structure");
+        ResourceLocation id = new ResourceLocation("test", "custom_placement_structure");
         MappedRegistry<Structure> structureReg = new MappedRegistry<>(Registries.STRUCTURE, Lifecycle.stable());
-        Holder.Reference<Structure> holder = structureReg.register(ResourceKey.create(Registries.STRUCTURE, id), custom, RegistrationInfo.BUILT_IN);
+        Holder.Reference<Structure> holder = structureReg.register(ResourceKey.create(Registries.STRUCTURE, id), custom, com.mojang.serialization.Lifecycle.stable());
         structureReg.freeze();
         MappedRegistry<StructureSet> setReg = new MappedRegistry<>(Registries.STRUCTURE_SET, Lifecycle.stable());
         setReg.register(ResourceKey.create(Registries.STRUCTURE_SET, id),
-                new StructureSet(List.of(StructureSet.entry(holder)), flakyPlacement), RegistrationInfo.BUILT_IN);
+                new StructureSet(List.of(StructureSet.entry(holder)), flakyPlacement), com.mojang.serialization.Lifecycle.stable());
         setReg.freeze();
         RegistryAccess registries = new RegistryAccess.ImmutableRegistryAccess(List.of(structureReg, setReg)).freeze();
 
@@ -922,7 +920,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 100, z),
                         b -> b.addPiece(new SimplePiece(box, (lvl, bx) -> {}))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         VanillaStructures selfWorld = new VanillaStructures(null,
                 singleStructureRegistries("test_self_reentry", selfReentrant), randomState, true, hostOf((x, z) -> 100), 1L);
@@ -964,7 +962,7 @@ class UndergroundAuditRegressionTest {
                 return Optional.of(new GenerationStub(new BlockPos(x, 100, z),
                         b -> b.addPiece(new SimplePiece(box, (lvl, bx) -> {}))));
             }
-            @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+            @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
         };
         VanillaStructures pairWorld = new VanillaStructures(null,
                 singleStructureRegistries("test_lock_inversion", crossReentrant), randomState, true, hostOf((x, z) -> 100), 1L);
@@ -1031,7 +1029,7 @@ class UndergroundAuditRegressionTest {
                 String id = tag.getString("id");
                 assertNull(emitted.put(pos, id), "duplicate block entity at " + pos);
                 BlockState state = section.getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
-                var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(ResourceLocation.parse(id));
+                var type = BuiltInRegistries.BLOCK_ENTITY_TYPE.get(new ResourceLocation(id));
                 assertNotNull(type, "valid block entity type for " + id);
                 assertTrue(type.isValid(state), "block entity " + id + " must match block " + state + " at " + pos);
             }
@@ -1125,7 +1123,7 @@ class UndergroundAuditRegressionTest {
                         .generationSettings(settings.build())
                         .build();
             }
-            customBiomes.register(holder.key(), biome, RegistrationInfo.BUILT_IN);
+            customBiomes.register(holder.key(), biome, com.mojang.serialization.Lifecycle.stable());
         });
         Registry<Biome> frozen = customBiomes.freeze();
         Holder<Biome> customPlains = frozen.getHolderOrThrow(Biomes.PLAINS);
@@ -1218,7 +1216,7 @@ class UndergroundAuditRegressionTest {
                         .generationSettings(settings.build())
                         .build();
             }
-            customBiomes.register(holder.key(), biome, RegistrationInfo.BUILT_IN);
+            customBiomes.register(holder.key(), biome, com.mojang.serialization.Lifecycle.stable());
         });
         Registry<Biome> frozen = customBiomes.freeze();
         Holder<Biome> customPlains = frozen.getHolderOrThrow(Biomes.PLAINS);
@@ -1424,16 +1422,16 @@ class UndergroundAuditRegressionTest {
     // Helpers --------------------------------------------------------------------------------------
 
     private static RegistryAccess singleStructureRegistries(String name, Structure structure) {
-        ResourceLocation id = ResourceLocation.fromNamespaceAndPath("minecraft", name);
+        ResourceLocation id = new ResourceLocation("minecraft", name);
         MappedRegistry<Structure> structures = new MappedRegistry<>(Registries.STRUCTURE, Lifecycle.stable());
-        Holder.Reference<Structure> holder = structures.register(ResourceKey.create(Registries.STRUCTURE, id), structure, RegistrationInfo.BUILT_IN);
+        Holder.Reference<Structure> holder = structures.register(ResourceKey.create(Registries.STRUCTURE, id), structure, com.mojang.serialization.Lifecycle.stable());
         structures.freeze();
 
         MappedRegistry<StructureSet> sets = new MappedRegistry<>(Registries.STRUCTURE_SET, Lifecycle.stable());
         StructureSet set = new StructureSet(
                 List.of(StructureSet.entry(holder)),
                 new RandomSpreadStructurePlacement(1, 0, RandomSpreadType.LINEAR, 12345));
-        sets.register(ResourceKey.create(Registries.STRUCTURE_SET, id), set, RegistrationInfo.BUILT_IN);
+        sets.register(ResourceKey.create(Registries.STRUCTURE_SET, id), set, com.mojang.serialization.Lifecycle.stable());
         sets.freeze();
 
         return new RegistryAccess.ImmutableRegistryAccess(List.of(structures, sets)).freeze();
@@ -1465,7 +1463,7 @@ class UndergroundAuditRegressionTest {
             return Optional.of(new GenerationStub(new BlockPos(x, y, z), b -> b.addPiece(new StatefulFountainPiece(box))));
         }
 
-        @Override public StructureType<?> type() { return () -> MapCodec.unit(this); }
+        @Override public StructureType<?> type() { return () -> com.mojang.serialization.Codec.unit(this); }
     }
 
     /** Mimics stateful vanilla pieces (Mineshaft, Mansion, RuinedPortal) that mutate fields during postProcess. */
@@ -1539,12 +1537,8 @@ class UndergroundAuditRegressionTest {
             addPassenger(passenger);
         }
 
-        @Override public RegistryAccess registryAccess() {
-            return RegistryAccess.fromRegistryOfRegistries(net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
-        }
-        @Override public void gameEvent(Holder<net.minecraft.world.level.gameevent.GameEvent> event, @Nullable Entity entity) {}
         @Override @Nullable public Entity getVehicle() { return stubVehicle; }
-        @Override protected void defineSynchedData(SynchedEntityData.Builder builder) {}
+        @Override protected void defineSynchedData() {}
         @Override protected void readAdditionalSaveData(CompoundTag tag) {}
         @Override protected void addAdditionalSaveData(CompoundTag tag) {}
     }

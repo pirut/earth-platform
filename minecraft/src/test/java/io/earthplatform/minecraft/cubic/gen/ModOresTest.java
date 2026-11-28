@@ -9,7 +9,6 @@ import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -53,7 +52,7 @@ class ModOresTest {
         PlacedFeature ore = ore();
         vanilla.listElements().forEach(holder -> {
             Biome biome = holder.is(Biomes.PLAINS) ? withOre(holder.value(), ore) : holder.value();
-            registry.register(holder.key(), biome, RegistrationInfo.BUILT_IN);
+            registry.register(holder.key(), biome, com.mojang.serialization.Lifecycle.stable());
         });
         biomes = registry.freeze();
     }

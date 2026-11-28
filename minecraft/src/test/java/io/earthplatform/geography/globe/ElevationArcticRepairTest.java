@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
@@ -56,7 +57,7 @@ class ElevationArcticRepairTest {
             width[level] = w;
             height[level] = h;
             firstBlock[level] = blocks.size();
-            int across = Math.ceilDiv(w, tile), down = Math.ceilDiv(h, tile);
+            int across = Java17.ceilDiv(w, tile), down = Java17.ceilDiv(h, tile);
             for (int br = 0; br < down; br++) for (int bc = 0; bc < across; bc++) {
                 byte[] raw = new byte[tile * tile * 4];
                 for (int y = 0; y < tile; y++) {
@@ -85,7 +86,7 @@ class ElevationArcticRepairTest {
         int headerEnd = 8;
         int[] ifdAt = new int[levels], arraysAt = new int[levels];
         for (int level = 0; level < levels; level++) {
-            int n = Math.ceilDiv(width[level], tile) * Math.ceilDiv(height[level], tile);
+            int n = Java17.ceilDiv(width[level], tile) * Java17.ceilDiv(height[level], tile);
             ifdAt[level] = headerEnd;
             arraysAt[level] = headerEnd + ifdBytes;
             headerEnd += ifdBytes + n * 8;
@@ -98,7 +99,7 @@ class ElevationArcticRepairTest {
         int[] blockAt = new int[blocks.size()];
         for (int i = 0; i < blocks.size(); i++) { blockAt[i] = data; data += blocks.get(i).length; }
         for (int level = 0; level < levels; level++) {
-            int n = Math.ceilDiv(width[level], tile) * Math.ceilDiv(height[level], tile);
+            int n = Java17.ceilDiv(width[level], tile) * Java17.ceilDiv(height[level], tile);
             file.position(ifdAt[level]);
             file.putShort((short) entries);
             int[][] tags = {

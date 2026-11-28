@@ -23,7 +23,6 @@ import java.util.Map;
 import java.util.Optional;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -102,12 +101,12 @@ class ModdedBiomesTest {
     private static Registry<Biome> registryWith(Map<String, Float> extras) {
         MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).listElements()
-                .forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
-        r.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")),
-                syntheticBiome(0.2f), RegistrationInfo.BUILT_IN);
+                .forEach(h -> r.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
+        r.register(ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", "glacial_lake")),
+                syntheticBiome(0.2f), com.mojang.serialization.Lifecycle.stable());
         for (var entry : extras.entrySet()) {
-            ResourceKey<Biome> key = ResourceKey.create(Registries.BIOME, ResourceLocation.parse(entry.getKey()));
-            r.register(key, syntheticBiome(entry.getValue()), RegistrationInfo.BUILT_IN);
+            ResourceKey<Biome> key = ResourceKey.create(Registries.BIOME, new ResourceLocation(entry.getKey()));
+            r.register(key, syntheticBiome(entry.getValue()), com.mojang.serialization.Lifecycle.stable());
         }
         return r.freeze();
     }
@@ -272,11 +271,11 @@ class ModdedBiomesTest {
     @Test void disabledToggleRevertsAllSlotsAndBlocksToVanilla() {
         Registry<Biome> bop = bopRegistry();
         Map<ResourceLocation, Block> fakeBlocks = Map.of(
-                ResourceLocation.parse("biomesoplenty:white_sand"), Blocks.CALCITE,
-                ResourceLocation.parse("biomesoplenty:black_sand"), Blocks.BASALT,
-                ResourceLocation.parse("biomesoplenty:dried_salt"), Blocks.QUARTZ_BLOCK,
-                ResourceLocation.parse("biomesoplenty:redwood_wood"), Blocks.ACACIA_WOOD,
-                ResourceLocation.parse("biomesoplenty:redwood_leaves"), Blocks.DARK_OAK_LEAVES);
+                new ResourceLocation("biomesoplenty:white_sand"), Blocks.CALCITE,
+                new ResourceLocation("biomesoplenty:black_sand"), Blocks.BASALT,
+                new ResourceLocation("biomesoplenty:dried_salt"), Blocks.QUARTZ_BLOCK,
+                new ResourceLocation("biomesoplenty:redwood_wood"), Blocks.ACACIA_WOOD,
+                new ResourceLocation("biomesoplenty:redwood_leaves"), Blocks.DARK_OAK_LEAVES);
 
         ModdedBiomes enabled = ModdedBiomes.resolve(bop, id -> Optional.ofNullable(fakeBlocks.get(id)), true);
         assertTrue(enabled.active());
