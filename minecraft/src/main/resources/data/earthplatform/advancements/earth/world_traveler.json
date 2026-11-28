@@ -1,5 +1,5 @@
 {
-  "parent": "earthplatform:earth/antipodes",
+  "parent": "earthplatform:earth/globetrotter",
   "criteria": {
     "1": {
       "trigger": "minecraft:impossible"
@@ -108,20 +108,61 @@
     },
     "36": {
       "trigger": "minecraft:impossible"
+    },
+    "37": {
+      "trigger": "minecraft:impossible"
+    },
+    "38": {
+      "trigger": "minecraft:impossible"
+    },
+    "39": {
+      "trigger": "minecraft:impossible"
+    },
+    "40": {
+      "trigger": "minecraft:impossible"
+    },
+    "41": {
+      "trigger": "minecraft:impossible"
+    },
+    "42": {
+      "trigger": "minecraft:impossible"
+    },
+    "43": {
+      "trigger": "minecraft:impossible"
+    },
+    "44": {
+      "trigger": "minecraft:impossible"
+    },
+    "45": {
+      "trigger": "minecraft:impossible"
+    },
+    "46": {
+      "trigger": "minecraft:impossible"
+    },
+    "47": {
+      "trigger": "minecraft:impossible"
+    },
+    "48": {
+      "trigger": "minecraft:impossible"
+    },
+    "49": {
+      "trigger": "minecraft:impossible"
+    },
+    "50": {
+      "trigger": "minecraft:impossible"
     }
   },
   "display": {
     "icon": {
-      "id": "minecraft:recovery_compass",
-      "count": 1
+      "item": "minecraft:filled_map"
     },
     "title": {
-      "translate": "advancements.earthplatform.earth.around_the_world.title",
-      "fallback": "Around the World"
+      "translate": "advancements.earthplatform.earth.world_traveler.title",
+      "fallback": "World Traveler"
     },
     "description": {
-      "translate": "advancements.earthplatform.earth.around_the_world.description",
-      "fallback": "Go all the way around the Earth in one trip, without teleporting"
+      "translate": "advancements.earthplatform.earth.world_traveler.description",
+      "fallback": "Visit 50 countries"
     },
     "frame": "challenge"
   },
@@ -233,9 +274,51 @@
     ],
     [
       "36"
+    ],
+    [
+      "37"
+    ],
+    [
+      "38"
+    ],
+    [
+      "39"
+    ],
+    [
+      "40"
+    ],
+    [
+      "41"
+    ],
+    [
+      "42"
+    ],
+    [
+      "43"
+    ],
+    [
+      "44"
+    ],
+    [
+      "45"
+    ],
+    [
+      "46"
+    ],
+    [
+      "47"
+    ],
+    [
+      "48"
+    ],
+    [
+      "49"
+    ],
+    [
+      "50"
     ]
   ],
   "rewards": {
-    "experience": 500
+    "experience": 250
   }
 }

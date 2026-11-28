@@ -34,8 +34,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:map",
-      "count": 1
+      "item": "minecraft:map"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.globetrotter.title",

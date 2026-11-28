@@ -134,7 +134,7 @@ public final class EarthPlayClient {
         } else if (now.downloading() > 0 || now.recent() > 0) {
             Component line = Component.translatable("earthplatform.status.downloading", ".".repeat((int) (Util.getMillis() / 400 % 4)));
             // Top left: toasts take the top right, and the debug screen hides this anyway.
-            if (!minecraft.getDebugOverlay().showDebugScreen()) gui.drawString(font, line, 6, 6, 0xFFBBBBBB);
+            if (!minecraft.options.renderDebug) gui.drawString(font, line, 6, 6, 0xFFBBBBBB);
         }
     }
 }

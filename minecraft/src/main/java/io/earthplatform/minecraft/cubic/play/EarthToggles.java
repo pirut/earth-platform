@@ -15,16 +15,16 @@ import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
 
 /**
  * The server features operators switch on and off in game with {@code /earth settings}: each is a
  * setting in earthplatform-common.toml, saved there and in effect at once, as an edit to the file is.
  */
 final class EarthToggles {
-    private record Toggle(String name, ModConfigSpec.BooleanValue value, String what) {}
-    private record Number(String name, ModConfigSpec.IntValue value, int min, int max, String what) {}
-    private record Text(String name, ModConfigSpec.ConfigValue<String> value, Predicate<String> valid, String rule, String what) {}
+    private record Toggle(String name, ForgeConfigSpec.BooleanValue value, String what) {}
+    private record Number(String name, ForgeConfigSpec.IntValue value, int min, int max, String what) {}
+    private record Text(String name, ForgeConfigSpec.ConfigValue<String> value, Predicate<String> valid, String rule, String what) {}
 
     private static final List<Toggle> TOGGLES = List.of(
             new Toggle("homes", EarthConfig.ANYONE_CAN_USE_HOMES, "players use /earth sethome, home and spawn"),

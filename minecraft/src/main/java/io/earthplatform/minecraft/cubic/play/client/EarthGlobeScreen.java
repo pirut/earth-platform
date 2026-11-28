@@ -38,7 +38,7 @@ public final class EarthGlobeScreen extends Screen {
     private static final double LIMIT = 80;
     private static final double MAX_ZOOM = 12.5;
     private static final int TOP = 24, BOTTOM = 56;
-    private static final ResourceLocation TEXTURE = ResourceLocation.fromNamespaceAndPath("earthplatform", "dynamic/globe_picker");
+    private static final ResourceLocation TEXTURE = new ResourceLocation("earthplatform", "dynamic/globe_picker");
     /** Translation keys of the survival map. */
     static final String LOOK = "earthplatform.map.look";
 
@@ -52,6 +52,7 @@ public final class EarthGlobeScreen extends Screen {
     private double pinLat, pinLon;
     private boolean pinned;
     private boolean dirty = true, dragging, moved;
+    private int pointerX, pointerY;
     private long lastChange, lastDraw;
     private double pressX, pressY;
     private Component warning;
@@ -159,7 +160,12 @@ public final class EarthGlobeScreen extends Screen {
     private boolean look() { return LOOK.equals(keys); }
 
     /** Whether the player has a compass for the survival map to point. */
-    private boolean compass() { return minecraft.player != null && minecraft.player.getInventory().contains(stack -> stack.is(Items.COMPASS)); }
+    private boolean compass() {
+        if (minecraft.player == null) return false;
+        var inventory = minecraft.player.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) if (inventory.getItem(slot).is(Items.COMPASS)) return true;
+        return false;
+    }
 
     /** The globe a trip flies over; it fades in over the world and back out again. */
     static EarthGlobeScreen flight(EarthFlight flight) {
@@ -206,10 +212,10 @@ public final class EarthGlobeScreen extends Screen {
     // Drawing ----------------------------------------------------------------------------------------
 
     @Override public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        if (flight != null) {
-            renderBackground(gui, mouseX, mouseY, partialTick);
-            return;
-        }
+        pointerX = mouseX;
+        pointerY = mouseY;
+        renderBackground(gui);
+        if (flight != null) return;
         if (done != null && look()) done.active = pinned && compass();
         super.render(gui, mouseX, mouseY, partialTick);
         gui.drawCenteredString(font, title, width / 2, 8, 0xFFFFFF);
@@ -235,7 +241,8 @@ public final class EarthGlobeScreen extends Screen {
     }
 
     /** The globe, its markers and the bars behind the buttons; widgets draw over this. */
-    @Override public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+    @Override public void renderBackground(GuiGraphics gui) {
+        int mouseX = pointerX, mouseY = pointerY;
         if (flight != null) {
             renderFlight(gui);
             return;
@@ -672,8 +679,8 @@ public final class EarthGlobeScreen extends Screen {
         pinned = true;
     }
 
-    @Override public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (scrollY == 0 || !overGlobe(mouseY)) return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    @Override public boolean mouseScrolled(double mouseX, double mouseY, double scrollY) {
+        if (scrollY == 0 || !overGlobe(mouseY)) return super.mouseScrolled(mouseX, mouseY, scrollY);
         zoomBy(scrollY > 0 ? 0.5 : -0.5, mouseX, mouseY);
         return true;
     }

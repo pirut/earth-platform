@@ -89,7 +89,7 @@ public final class EarthPostcardScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
     @Override public boolean shouldCloseOnEsc() { return false; }
     // No blur, no dimming: the world is the picture.
-    @Override public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {}
+    @Override public void renderBackground(GuiGraphics gui) {}
 
     @Override public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         int lines = place.isEmpty() ? 1 : 2, band = 12 * lines + 12;

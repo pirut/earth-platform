@@ -1,18 +1,20 @@
 package io.earthplatform.minecraft.cubic.play;
 
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.codecs.RecordCodecBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonSyntaxException;
+import net.minecraft.util.GsonHelper;
+import net.minecraft.advancements.critereon.AbstractCriterionTriggerInstance;
+import net.minecraft.advancements.critereon.DeserializationContext;
+import net.minecraft.advancements.critereon.SerializationContext;
 import io.earthplatform.minecraft.EarthPlatformMod;
-import java.util.Optional;
 import net.minecraft.advancements.critereon.ContextAwarePredicate;
-import net.minecraft.advancements.critereon.EntityPredicate;
 import net.minecraft.advancements.critereon.MinMaxBounds;
 import net.minecraft.advancements.critereon.SimpleCriterionTrigger;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
- * The advancement criterion {@code earthplatform:reached_place}: a player is standing at a real
+ * The advancement criterion {@code earthplatform:place}: a player is standing at a real
  * latitude and longitude, whichever Earth world they are in. Datapacks and quest mods name the
  * place in degrees, so the same advancement is right in a world that started in Yosemite and one
  * that started at the equator, where the same landmark is at different blocks.
@@ -24,8 +26,8 @@ import net.minecraft.server.level.ServerPlayer;
  * stretched the map is at that latitude. Height is in real metres above sea level: a block of height
  * is a metre everywhere ({@link EarthStretch}).
  */
-public final class PlaceTrigger extends SimpleCriterionTrigger<PlaceTrigger.Instance> {
-    public static final ResourceLocation ID = ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "reached_place");
+public final class PlaceTrigger extends SimpleCriterionTrigger<PlaceTrigger.TriggerInstance> {
+    public static final ResourceLocation ID = new ResourceLocation(EarthPlatformMod.MOD_ID, "place");
     public static final PlaceTrigger INSTANCE = new PlaceTrigger();
 
     /** The radius a criterion gets when it names none, in metres. */
@@ -40,11 +42,24 @@ public final class PlaceTrigger extends SimpleCriterionTrigger<PlaceTrigger.Inst
 
     private PlaceTrigger() {}
 
-    @Override public Codec<Instance> codec() { return Instance.CODEC; }
+    @Override public ResourceLocation getId() { return ID; }
+
+    @Override public TriggerInstance createInstance(JsonObject json, ContextAwarePredicate player, DeserializationContext context) {
+        return fromJson(json, player);
+    }
+
+    static TriggerInstance fromJson(JsonObject json, ContextAwarePredicate player) {
+        double lat = GsonHelper.getAsDouble(json, "latitude");
+        double lon = GsonHelper.getAsDouble(json, "longitude");
+        double radius = GsonHelper.getAsDouble(json, "radius_m", DEFAULT_RADIUS_METRES);
+        if (!Double.isFinite(lat) || lat < -90 || lat > 90 || !Double.isFinite(lon) || lon < -180 || lon > 180
+                || !Double.isFinite(radius) || radius <= 0 || radius > MAX_RADIUS_METRES) throw new JsonSyntaxException("Invalid Earth place coordinates or radius");
+        return new TriggerInstance(player, lat, lon, radius, MinMaxBounds.Doubles.fromJson(json.get("elevation_m")));
+    }
 
     /**
      * Looks at a player standing at {@code latitude} and {@code longitude}, {@code elevation} metres above sea
-     * level, and grants every {@code reached_place} criterion they have met.
+     * level, and grants every {@code place} criterion they have met.
      */
     public void fire(ServerPlayer player, double latitude, double longitude, double elevation) {
         trigger(player, instance -> instance.matches(latitude, longitude, elevation));
@@ -62,15 +77,31 @@ public final class PlaceTrigger extends SimpleCriterionTrigger<PlaceTrigger.Inst
      * A criterion's conditions. {@code latitude} and {@code longitude} are degrees, {@code radiusMetres} the real
      * horizontal distance that counts as there and {@code elevation} bounds the metres above sea level (any by default).
      */
-    public record Instance(Optional<ContextAwarePredicate> player, double latitude, double longitude, double radiusMetres,
-                           MinMaxBounds.Doubles elevation) implements SimpleInstance {
-        public static final Codec<Instance> CODEC = RecordCodecBuilder.create(builder -> builder.group(
-                EntityPredicate.ADVANCEMENT_CODEC.optionalFieldOf("player").forGetter(Instance::player),
-                Codec.doubleRange(-90, 90).fieldOf("latitude").forGetter(Instance::latitude),
-                Codec.doubleRange(-180, 180).fieldOf("longitude").forGetter(Instance::longitude),
-                Codec.doubleRange(Double.MIN_NORMAL, MAX_RADIUS_METRES).optionalFieldOf("radius_m", DEFAULT_RADIUS_METRES).forGetter(Instance::radiusMetres),
-                MinMaxBounds.Doubles.CODEC.optionalFieldOf("elevation_m", MinMaxBounds.Doubles.ANY).forGetter(Instance::elevation)
-        ).apply(builder, Instance::new));
+    public static final class TriggerInstance extends AbstractCriterionTriggerInstance {
+        private final double latitude, longitude, radiusMetres;
+        private final MinMaxBounds.Doubles elevation;
+
+        public TriggerInstance(ContextAwarePredicate player, double latitude, double longitude, double radiusMetres, MinMaxBounds.Doubles elevation) {
+            super(ID, player);
+            this.latitude = latitude;
+            this.longitude = longitude;
+            this.radiusMetres = radiusMetres;
+            this.elevation = elevation;
+        }
+
+        public double latitude() { return latitude; }
+        public double longitude() { return longitude; }
+        public double radiusMetres() { return radiusMetres; }
+        public MinMaxBounds.Doubles elevation() { return elevation; }
+
+        @Override public JsonObject serializeToJson(SerializationContext context) {
+            JsonObject json = super.serializeToJson(context);
+            json.addProperty("latitude", latitude);
+            json.addProperty("longitude", longitude);
+            json.addProperty("radius_m", radiusMetres);
+            json.add("elevation_m", elevation.serializeToJson());
+            return json;
+        }
 
         /** Whether standing at a place, {@code elevation} metres up, meets these conditions (the player predicate is checked by the trigger). */
         public boolean matches(double lat, double lon, double elevationMetres) {

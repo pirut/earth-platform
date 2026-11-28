@@ -20,7 +20,8 @@
     "LevelRendererStagesMixin",
     "MinecraftHooksMixin",
     "PresetEditorMixin",
-    "SpriteContentsAccess"
+    "SpriteContentsAccess",
+    "SodiumOptionsGuiMixin"
   ],
   "injectors": {
     "defaultRequire": 1

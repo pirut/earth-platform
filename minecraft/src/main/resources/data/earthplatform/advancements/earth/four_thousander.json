@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:powder_snow_bucket",
-      "count": 1
+      "item": "minecraft:powder_snow_bucket"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.four_thousander.title",

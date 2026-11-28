@@ -10,8 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
-import net.minecraft.advancements.AdvancementHolder;
-import net.minecraft.core.HolderLookup;
+import net.minecraft.advancements.Advancement;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
@@ -124,8 +123,8 @@ public final class EarthExplorer {
 
     /** Gives a player a criterion of one of the Earth advancements, if they haven't got it. */
     static void award(ServerPlayer player, String name, String criterion) {
-        ResourceLocation id = IDS.computeIfAbsent(name, path -> ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth/" + path));
-        AdvancementHolder advancement = player.server.getAdvancements().get(id);
+        ResourceLocation id = IDS.computeIfAbsent(name, path -> new ResourceLocation(EarthPlatformMod.MOD_ID, "earth/" + path));
+        Advancement advancement = player.server.getAdvancements().getAdvancement(id);
         if (advancement != null) player.getAdvancements().award(advancement, criterion);
     }
 
@@ -150,7 +149,7 @@ public final class EarthExplorer {
         private final Map<UUID, Journey> players = new HashMap<>();
 
         static Journeys of(MinecraftServer server) {
-            return server.overworld().getDataStorage().computeIfAbsent(new SavedData.Factory<>(Journeys::new, Journeys::load, null), NAME);
+            return server.overworld().getDataStorage().computeIfAbsent(Journeys::load, Journeys::new, NAME);
         }
 
         private Journey journey(UUID player) { return players.computeIfAbsent(player, id -> new Journey()); }
@@ -184,7 +183,7 @@ public final class EarthExplorer {
             setDirty();
         }
 
-        private static Journeys load(CompoundTag tag, HolderLookup.Provider registries) {
+        private static Journeys load(CompoundTag tag) {
             Journeys journeys = new Journeys();
             for (String key : tag.getAllKeys()) {
                 UUID id;
@@ -198,7 +197,7 @@ public final class EarthExplorer {
             return journeys;
         }
 
-        @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+        @Override public CompoundTag save(CompoundTag tag) {
             players.forEach((id, journey) -> {
                 CompoundTag saved = new CompoundTag();
                 ListTag countries = new ListTag();

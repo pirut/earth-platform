@@ -15,8 +15,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import io.earthplatform.minecraft.platform.Payloads;
+import io.earthplatform.minecraft.platform.Payloads.Type;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -37,9 +37,9 @@ public final class EarthStatus {
     /** Offline mode is on and the place is not in the cache. */
     public static final byte OFFLINE_MODE = 2;
 
-    public record Payload(byte phase, byte problem, int downloading, int recent, int waitedSeconds, String place) implements CustomPacketPayload {
-        public static final Type<Payload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth_status"));
-        public static final StreamCodec<FriendlyByteBuf, Payload> CODEC = StreamCodec.of((buf, p) -> {
+    public record Payload(byte phase, byte problem, int downloading, int recent, int waitedSeconds, String place) implements Payloads.Payload {
+        public static final Type<Payload> TYPE = new Type<>(new ResourceLocation(EarthPlatformMod.MOD_ID, "earth_status"));
+        public static final Payloads.Codec<Payload> CODEC = new Payloads.Codec<>((buf, p) -> {
             buf.writeByte(p.phase); buf.writeByte(p.problem); buf.writeVarInt(p.downloading); buf.writeVarInt(p.recent);
             buf.writeVarInt(p.waitedSeconds); buf.writeUtf(p.place, 256);
         }, buf -> new Payload(buf.readByte(), buf.readByte(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readUtf(256)));

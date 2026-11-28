@@ -49,6 +49,8 @@ public final class ForgeClientEvents {
             // Mods > Earth Platform > Config opens the mod's own settings screen.
             ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
                     () -> new ConfigScreenHandler.ConfigScreenFactory((minecraft, parent) -> ClientPlatform.INSTANCE.configScreen(parent)));
+            if (Loader.INSTANCE.hasClass("org.embeddedt.embeddium.api.OptionGUIConstructionEvent"))
+                io.earthplatform.minecraft.cubic.play.client.SodiumOptions.registerEmbeddium();
             event.enqueueWork(Flawless::offer);
         }
 

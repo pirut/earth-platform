@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:paper",
-      "count": 1
+      "item": "minecraft:paper"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.border_crosser.title",

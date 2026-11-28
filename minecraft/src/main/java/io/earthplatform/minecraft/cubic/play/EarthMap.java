@@ -11,8 +11,8 @@ import net.minecraft.commands.CommandSourceStack;
 import java.util.List;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import io.earthplatform.minecraft.platform.Payloads;
+import io.earthplatform.minecraft.platform.Payloads.Type;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -43,9 +43,9 @@ public final class EarthMap {
     /** The player's round ended (or they guessed): compasses show distances again. */
     public static final byte SHOW_COMPASS = 8;
 
-    public record Payload(byte kind, double latitude, double longitude) implements CustomPacketPayload {
-        public static final Type<Payload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth_map"));
-        public static final StreamCodec<FriendlyByteBuf, Payload> CODEC = StreamCodec.of(
+    public record Payload(byte kind, double latitude, double longitude) implements Payloads.Payload {
+        public static final Type<Payload> TYPE = new Type<>(new ResourceLocation(EarthPlatformMod.MOD_ID, "earth_map"));
+        public static final Payloads.Codec<Payload> CODEC = new Payloads.Codec<>(
                 (buf, p) -> { buf.writeByte(p.kind); buf.writeDouble(p.latitude); buf.writeDouble(p.longitude); },
                 buf -> new Payload(buf.readByte(), buf.readDouble(), buf.readDouble()));
         @Override public Type<Payload> type() { return TYPE; }
@@ -55,9 +55,9 @@ public final class EarthMap {
     public record Other(String name, double latitude, double longitude) {}
 
     /** Where the other players on the Earth are, sent just before a map opens. */
-    public record Players(List<Other> players) implements CustomPacketPayload {
-        public static final Type<Players> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth_map_players"));
-        public static final StreamCodec<FriendlyByteBuf, Players> CODEC = StreamCodec.of(
+    public record Players(List<Other> players) implements Payloads.Payload {
+        public static final Type<Players> TYPE = new Type<>(new ResourceLocation(EarthPlatformMod.MOD_ID, "earth_map_players"));
+        public static final Payloads.Codec<Players> CODEC = new Payloads.Codec<>(
                 (buf, p) -> {
                     buf.writeVarInt(p.players.size());
                     for (Other other : p.players) { buf.writeUtf(other.name, 64); buf.writeDouble(other.latitude); buf.writeDouble(other.longitude); }

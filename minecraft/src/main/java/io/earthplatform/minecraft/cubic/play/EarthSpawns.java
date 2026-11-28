@@ -7,7 +7,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
@@ -81,7 +80,7 @@ public final class EarthSpawns extends SavedData {
     }
 
     public static EarthSpawns of(MinecraftServer server) {
-        return server.overworld().getDataStorage().computeIfAbsent(new SavedData.Factory<>(EarthSpawns::new, EarthSpawns::load, null), NAME);
+        return server.overworld().getDataStorage().computeIfAbsent(EarthSpawns::load, EarthSpawns::new, NAME);
     }
 
     public Optional<Spot> spawn() { return Optional.ofNullable(spawn); }
@@ -132,7 +131,7 @@ public final class EarthSpawns extends SavedData {
         setDirty();
     }
 
-    private static EarthSpawns load(CompoundTag tag, HolderLookup.Provider registries) {
+    private static EarthSpawns load(CompoundTag tag) {
         EarthSpawns spawns = new EarthSpawns();
         if (tag.contains("spawn")) spawns.spawn = Spot.load(tag.getCompound("spawn"));
         read(tag.getCompound("spawns"), spawns.spawns);
@@ -164,7 +163,7 @@ public final class EarthSpawns extends SavedData {
         return tag;
     }
 
-    @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+    @Override public CompoundTag save(CompoundTag tag) {
         if (spawn != null) tag.put("spawn", spawn.save());
         tag.put("spawns", write(spawns));
         tag.put("homes", write(homes));

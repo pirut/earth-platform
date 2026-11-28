@@ -135,7 +135,7 @@ public final class EarthAdmin {
 
     private static int status(CommandSourceStack source) {
         MinecraftServer server = source.getServer();
-        double mspt = server.getAverageTickTimeNanos() / 1e6;
+        double mspt = server.getAverageTickTime();
         long[] cubicTimes = Platform.INSTANCE.tickTimes(server, Cubic.LEVEL);
         double cubicMspt = cubicTimes == null || cubicTimes.length == 0 ? 0 : java.util.Arrays.stream(cubicTimes).average().orElse(0) / 1e6;
         double tps = Math.min(20, 1000 / Math.max(1e-3, mspt));

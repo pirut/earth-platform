@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.GlobeProjection;
 import javax.annotation.Nullable;
@@ -9,8 +10,8 @@ import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
 import io.earthplatform.minecraft.platform.Platform;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import io.earthplatform.minecraft.platform.Payloads;
+import io.earthplatform.minecraft.platform.Payloads.Type;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -39,9 +40,9 @@ public final class EarthSolar {
     private static final double MAX_LATITUDE_DEG = 89.999;
 
     /** Server-to-client sync of the localized day/night settings so multiplayer clients match the server. */
-    public record Payload(boolean enabled, int yearDays) implements CustomPacketPayload {
-        public static final Type<Payload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth_solar"));
-        public static final StreamCodec<FriendlyByteBuf, Payload> CODEC = StreamCodec.of(
+    public record Payload(boolean enabled, int yearDays) implements Payloads.Payload {
+        public static final Type<Payload> TYPE = new Type<>(new ResourceLocation(EarthPlatformMod.MOD_ID, "earth_solar"));
+        public static final Payloads.Codec<Payload> CODEC = new Payloads.Codec<>(
                 (buf, p) -> { buf.writeBoolean(p.enabled); buf.writeVarInt(p.yearDays); },
                 buf -> new Payload(buf.readBoolean(), buf.readVarInt()));
         @Override public Type<Payload> type() { return TYPE; }
@@ -73,14 +74,14 @@ public final class EarthSolar {
 
     /** Sine of the true solar elevation angle {@code sin(α) = sin(φ)sin(δ) + cos(φ)cos(δ)cos(H)}. */
     public static double solarElevationSin(double latitudeDeg, double declinationDeg, double hourAngleRad) {
-        double phi = Math.toRadians(Math.clamp(latitudeDeg, -90.0, 90.0));
+        double phi = Math.toRadians(Java17.clamp(latitudeDeg, -90.0, 90.0));
         double delta = Math.toRadians(declinationDeg);
-        return Math.clamp(Math.sin(phi) * Math.sin(delta) + Math.cos(phi) * Math.cos(delta) * Math.cos(hourAngleRad), -1.0, 1.0);
+        return Java17.clamp(Math.sin(phi) * Math.sin(delta) + Math.cos(phi) * Math.cos(delta) * Math.cos(hourAngleRad), -1.0, 1.0);
     }
 
     /** Astronomical daylight duration in hours {@code [0, 24]} for a latitude and solar declination. */
     public static double dayLengthHours(double latitudeDeg, double declinationDeg) {
-        double phi = Math.toRadians(Math.clamp(latitudeDeg, -MAX_LATITUDE_DEG, MAX_LATITUDE_DEG));
+        double phi = Math.toRadians(Java17.clamp(latitudeDeg, -MAX_LATITUDE_DEG, MAX_LATITUDE_DEG));
         double delta = Math.toRadians(declinationDeg);
         double cosH0 = -Math.tan(phi) * Math.tan(delta);
         if (cosH0 <= -1.0) return 24.0;
@@ -98,7 +99,7 @@ public final class EarthSolar {
      * {@code partialTick}, geographic coordinates, and seasonal year length.
      */
     public static float timeOfDay(long dayTime, float partialTick, double latitudeDeg, double longitudeDeg, int yearLengthDays) {
-        double safeLat = Double.isFinite(latitudeDeg) ? Math.clamp(latitudeDeg, -MAX_LATITUDE_DEG, MAX_LATITUDE_DEG) : 0.0;
+        double safeLat = Double.isFinite(latitudeDeg) ? Java17.clamp(latitudeDeg, -MAX_LATITUDE_DEG, MAX_LATITUDE_DEG) : 0.0;
         double safeLon = Double.isFinite(longitudeDeg) ? longitudeDeg : 0.0;
         double safePartial = Float.isFinite(partialTick) ? partialTick : 0.0;
         double totalDays = (dayTime + safePartial) / TICKS_PER_DAY;
@@ -109,7 +110,7 @@ public final class EarthSolar {
 
     /** Maps a local solar hour angle {@code [-π, π]}, latitude and solar declination onto {@code [0, 1)}. */
     static float timeOfDayForDeclination(double hourAngle, double latitudeDeg, double declinationDeg) {
-        double safeLat = Double.isFinite(latitudeDeg) ? Math.clamp(latitudeDeg, -MAX_LATITUDE_DEG, MAX_LATITUDE_DEG) : 0.0;
+        double safeLat = Double.isFinite(latitudeDeg) ? Java17.clamp(latitudeDeg, -MAX_LATITUDE_DEG, MAX_LATITUDE_DEG) : 0.0;
         double phi = Math.toRadians(safeLat);
         double delta = Math.toRadians(declinationDeg);
         double cosH0 = -Math.tan(phi) * Math.tan(delta);
@@ -117,13 +118,13 @@ public final class EarthSolar {
         if (cosH0 <= -1.0 + POLAR_EPS) {
             // Polar day (midnight sun): stays above horizon all 24h, lowest near horizon at midnight.
             double sinAlpha = solarElevationSin(safeLat, declinationDeg, hourAngle);
-            double t = Math.min(Math.acos(Math.clamp(sinAlpha, 0.0, 1.0)) / (2.0 * Math.PI), 0.245);
+            double t = Math.min(Math.acos(Java17.clamp(sinAlpha, 0.0, 1.0)) / (2.0 * Math.PI), 0.245);
             return clampTimeOfDay(t);
         }
         if (cosH0 >= 1.0 - POLAR_EPS) {
             // Polar night: stays below horizon all 24h, brightening slightly toward twilight at noon.
             double sinAlpha = solarElevationSin(safeLat, declinationDeg, hourAngle);
-            double t = Math.max(Math.acos(Math.clamp(sinAlpha, -1.0, 0.0)) / (2.0 * Math.PI), 0.255);
+            double t = Math.max(Math.acos(Java17.clamp(sinAlpha, -1.0, 0.0)) / (2.0 * Math.PI), 0.255);
             return clampTimeOfDay(t);
         }
 
@@ -151,7 +152,7 @@ public final class EarthSolar {
     public static int skyDarken(float timeOfDay, float rainLevel, float thunderLevel) {
         double rain = 1.0 - (double) (rainLevel * 5.0F) / 16.0;
         double thunder = 1.0 - (double) (thunderLevel * 5.0F) / 16.0;
-        double sun = 0.5 + 2.0 * Math.clamp(Math.cos(timeOfDay * (Math.PI * 2.0)), -0.25, 0.25);
+        double sun = 0.5 + 2.0 * Java17.clamp(Math.cos(timeOfDay * (Math.PI * 2.0)), -0.25, 0.25);
         return (int) ((1.0 - sun * rain * thunder) * 11.0);
     }
 
@@ -160,7 +161,7 @@ public final class EarthSolar {
     public static GeoPoint geographic(GlobeProjection grid, double x, double z) {
         if (grid.isWebMercator()) {
             double half = grid.worldWidthBlocks() / 2.0;
-            double clampedZ = Math.clamp(z, -half, half);
+            double clampedZ = Java17.clamp(z, -half, half);
             return grid.geographic(x, clampedZ);
         }
         return grid.tryGeographic(x, z);

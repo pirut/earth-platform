@@ -42,7 +42,7 @@ public final class EarthSetupScreen extends Screen {
     @Override protected void init() {
         int listTop = 26 + 10 * font.split(Component.translatable("earthplatform.setup.hint"), width - 40).size() + 4, listBottom = height - 132;
         list = new PlaceList(minecraft, Math.min(340, width - 20), Math.max(40, listBottom - listTop), listTop);
-        list.setX(width / 2 - list.getWidth() / 2);
+        list.setLeftPos(width / 2 - list.getWidth() / 2);
         addRenderableWidget(list);
 
         EarthWorlds.Choice chosen = EarthWorlds.chosen();
@@ -167,6 +167,7 @@ public final class EarthSetupScreen extends Screen {
     }
 
     @Override public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        renderBackground(gui);
         super.render(gui, mouseX, mouseY, partialTick);
         gui.drawCenteredString(font, title, width / 2, 12, 0xFFFFFF);
         int lineY = 26;
@@ -193,7 +194,7 @@ public final class EarthSetupScreen extends Screen {
 
     private final class PlaceList extends ObjectSelectionList<PlaceEntry> {
         PlaceList(Minecraft minecraft, int width, int height, int y) {
-            super(minecraft, width, height, y, 16);
+            super(minecraft, width, EarthSetupScreen.this.height, y, y + height, 16);
             for (EarthPlaces.Place place : EarthPlaces.all()) addEntry(new PlaceEntry(place));
         }
 

@@ -61,10 +61,10 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class EarthWorlds {
     public static final ResourceKey<WorldPreset> PRESET =
-            ResourceKey.create(Registries.WORLD_PRESET, ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth"));
+            ResourceKey.create(Registries.WORLD_PRESET, new ResourceLocation(EarthPlatformMod.MOD_ID, "earth"));
     /** The empty structure set tag that marks an Earth world's stand-in overworld. */
     public static final TagKey<StructureSet> MARKER =
-            TagKey.create(Registries.STRUCTURE_SET, ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth_world"));
+            TagKey.create(Registries.STRUCTURE_SET, new ResourceLocation(EarthPlatformMod.MOD_ID, "earth_world"));
     private static final String WELCOMED = "earthplatform.welcomed";
     /** Where players wait in the stand-in overworld, above everything. */
     private static final Vec3 HOLD = new Vec3(0.5, 300, 0.5);
@@ -108,7 +108,7 @@ public final class EarthWorlds {
         return DimensionType.getStorageFolder(Cubic.LEVEL, server.getWorldPath(LevelResource.ROOT));
     }
 
-    /** A new Earth world gets its home pinned before its levels load, and loads no overworld spawn area. */
+    /** A new Earth world gets its home pinned before its levels load. */
     public static void aboutToStart(MinecraftServer server) {
         Choice choice = chosen;
         chosen = null;
@@ -122,8 +122,8 @@ public final class EarthWorlds {
             choice = new Choice(settings, name);
         }
         CubicSettings.pinEarth(cubicFolder(server), choice.settings, choice.name);
-        // Nobody stays in the stand-in overworld: keep no spawn area loaded, and don't search one for a spawn spot.
-        server.getWorldData().getGameRules().getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, null);
+        // Arrival uses Earth cubes, so do not scatter players around the stand-in overworld spawn.
+        // 1.20.1 has no spawn-chunk-radius rule; leave vanilla's spawn tickets to its lifecycle.
         server.getWorldData().getGameRules().getRule(GameRules.RULE_SPAWN_RADIUS).set(0, null);
         EarthPlatformMod.LOGGER.info("New Earth world, home {} {}, {}", choice.settings.latitude(), choice.settings.longitude(), choice.name);
     }

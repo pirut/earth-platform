@@ -18,9 +18,10 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.GlobalPos;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
 import net.minecraft.server.MinecraftServer;
@@ -30,9 +31,6 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.component.CustomData;
-import net.minecraft.world.item.component.ItemLore;
-import net.minecraft.world.item.component.LodestoneTracker;
 
 /**
  * Compasses on the Earth. A plain compass points to where its holder spawns on the Earth; vanilla
@@ -124,10 +122,15 @@ public final class EarthCompass {
         ServerPlayer player = source.getPlayerOrException();
         ItemStack compass = held(player);
         if (compass == null) { source.sendFailure(Component.literal("Hold a compass to set it back.")); return 0; }
-        compass.remove(DataComponents.LODESTONE_TRACKER);
-        compass.remove(DataComponents.ITEM_NAME);
-        compass.remove(DataComponents.LORE);
-        CustomData.update(DataComponents.CUSTOM_DATA, compass, tag -> tag.remove(TAG));
+        if (target(compass) != null) {
+            CompoundTag tag = compass.getOrCreateTag();
+            tag.remove("LodestonePos");
+            tag.remove("LodestoneDimension");
+            tag.remove("LodestoneTracked");
+            compass.resetHoverName();
+            tag.getCompound("display").remove("Lore");
+            tag.remove(TAG);
+        }
         source.sendSuccess(() -> Component.literal("Your compass points to your spawn again.").withStyle(ChatFormatting.GREEN), false);
         return 1;
     }
@@ -150,7 +153,7 @@ public final class EarthCompass {
         if (target != null) {
             to = new GeoPoint(target.getDouble("lat"), target.getDouble("lon"));
             label = label(target.getString("name"), to.latitude(), to.longitude());
-        } else if (compass.has(DataComponents.LODESTONE_TRACKER)) {
+        } else if ((compass.hasTag() && compass.getTag().contains("LodestonePos"))) {
             source.sendSuccess(() -> Component.literal("Your compass points to a lodestone."), false);
             return 1;
         } else {
@@ -165,16 +168,17 @@ public final class EarthCompass {
     /** Gives a compass its target: a lodestone tracker with no lodestone, the spot in its custom data, and a name and lore saying where. */
     private static void set(ItemStack compass, ServerPlayer holder, EarthGenerator earth, double latitude, double longitude, String name, @Nullable UUID follows) {
         retarget(compass, holder, earth, latitude, longitude);
-        CustomData.update(DataComponents.CUSTOM_DATA, compass, tag -> {
+        {
+            CompoundTag tag = compass.getOrCreateTag();
             CompoundTag target = new CompoundTag();
             target.putDouble("lat", latitude);
             target.putDouble("lon", longitude);
             if (!name.isEmpty()) target.putString("name", name);
             if (follows != null) target.putUUID("follows", follows);
             tag.put(TAG, target);
-        });
+        }
         String label = label(name, latitude, longitude);
-        compass.set(DataComponents.ITEM_NAME, Component.translatableWithFallback("item.earthplatform.compass", "Compass to %s", label));
+        compass.setHoverName(Component.translatableWithFallback("item.earthplatform.compass", "Compass to %s", label));
         List<Component> lore = new ArrayList<>();
         if (follows != null) lore.add(Component.translatableWithFallback("item.earthplatform.compass.follows", "Follows %s while they're on the Earth", name));
         else {
@@ -182,14 +186,19 @@ public final class EarthCompass {
             EarthCountries.Country country = EarthCountries.at(latitude, longitude);
             if (country != null) lore.add(Component.literal(country.name()));
         }
-        compass.set(DataComponents.LORE, new ItemLore(lore.stream().map(line -> (Component) line.copy().withStyle(style -> style.withColor(ChatFormatting.GRAY).withItalic(false))).toList()));
+        ListTag lines = new ListTag();
+        for (Component line : lore) lines.add(StringTag.valueOf(Component.Serializer.toJson(
+                line.copy().withStyle(style -> style.withColor(ChatFormatting.GRAY).withItalic(false)))));
+        compass.getOrCreateTagElement("display").put("Lore", lines);
     }
 
     /** Moves a compass's needle to a latitude and longitude, leaving what it says it points to alone. */
     private static void retarget(ItemStack compass, ServerPlayer holder, EarthGenerator earth, double latitude, double longitude) {
         int[] at = nearest(earth, holder.getX(), latitude, longitude);
-        compass.set(DataComponents.LODESTONE_TRACKER, new LodestoneTracker(Optional.of(GlobalPos.of(holder.level().dimension(),
-                new BlockPos(at[0], earth.seaLevel(), at[1]))), false));
+        CompoundTag tag = compass.getOrCreateTag();
+        tag.put("LodestonePos", NbtUtils.writeBlockPos(new BlockPos(at[0], earth.seaLevel(), at[1])));
+        tag.putString("LodestoneDimension", holder.level().dimension().location().toString());
+        tag.putBoolean("LodestoneTracked", false);
     }
 
     /**
@@ -213,8 +222,9 @@ public final class EarthCompass {
         Inventory inventory = player.getInventory();
         for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
             ItemStack stack = inventory.getItem(slot);
-            LodestoneTracker tracker = stack.get(DataComponents.LODESTONE_TRACKER);
-            if (stack.is(Items.COMPASS) && (tracker == null || !tracker.tracked())) return stack;
+            CompoundTag tag = stack.getTag();
+            if (stack.is(Items.COMPASS) && (tag == null || !tag.contains("LodestonePos") ||
+                    (tag.contains("LodestoneTracked") && !tag.getBoolean("LodestoneTracked")))) return stack;
         }
         return null;
     }
@@ -235,9 +245,9 @@ public final class EarthCompass {
 
     /** A pointed compass's target, or null for a compass this didn't point. */
     @Nullable public static CompoundTag target(ItemStack stack) {
-        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
-        if (data == null || !data.contains(TAG)) return null;
-        CompoundTag tag = data.copyTag().getCompound(TAG);
+        CompoundTag data = stack.getTag();
+        if (data == null || !data.contains(TAG, 10)) return null;
+        CompoundTag tag = data.getCompound(TAG);
         return tag.contains("lat") && tag.contains("lon") ? tag : null;
     }
 
@@ -325,18 +335,19 @@ public final class EarthCompass {
             if (at == null) continue;
             // Measured in the copy of the world the needle points into, which may be across the date line from them.
             int[] there = nearest(earth, player.getX(), at.latitude(), at.longitude());
-            LodestoneTracker tracker = stack.get(DataComponents.LODESTONE_TRACKER);
-            BlockPos needle = tracker == null ? null : tracker.target().map(GlobalPos::pos).orElse(null);
+            CompoundTag tag = stack.getTag();
+            BlockPos needle = tag == null || !tag.contains("LodestonePos", 10) ? null : NbtUtils.readBlockPos(tag.getCompound("LodestonePos"));
             double gap = Math.hypot(there[0] - player.getX(), there[1] - player.getZ());
             if (gap <= CAUGHT_UP && Math.abs(other.getY() - player.getY()) <= CAUGHT_UP) EarthExplorer.award(player, "found_you");
             if (needle != null && Math.hypot(there[0] - needle.getX(), there[1] - needle.getZ()) < Math.max(FOLLOW_STEP, gap / 100)) continue;
             retarget(stack, player, earth, at.latitude(), at.longitude());
-            CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> {
-                CompoundTag moved = tag.getCompound(TAG);
+            {
+                CompoundTag movedTag = stack.getOrCreateTag();
+                CompoundTag moved = movedTag.getCompound(TAG);
                 moved.putDouble("lat", at.latitude());
                 moved.putDouble("lon", at.longitude());
-                tag.put(TAG, moved);
-            });
+                movedTag.put(TAG, moved);
+            }
         }
     }
 
