@@ -4,5 +4,6 @@
  * JourneyMap), Chunky pre-generation, Distant Horizons (switched off over the Earth's own far terrain),
  * Sable and Create Aeronautics, AE2 spatial storage and other mods' dimension portals. Optional mods are
  * reached by reflection or through mixins in {@code cubic.mixin.compat}, so none of them is needed to run.
+ * Create's build-height calls are rewritten in one pass by {@code compat.create.CreateHeightMixins}.
  */
 package io.earthplatform.minecraft.cubic.compat;

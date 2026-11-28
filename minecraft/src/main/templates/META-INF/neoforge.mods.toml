@@ -91,6 +91,10 @@ config="${mod_id}.neoforge.mixins.json"
 [[mixins]]
 config="${mod_id}.axiom.mixins.json"
 
+# Create bounds arms, pulleys, elevators and more by build height; one rewrite gives them the cubes' range.
+[[mixins]]
+config="${mod_id}.create.mixins.json"
+
 # The [[accessTransformers]] block allows you to declare where your AT file is.
 # If this block is omitted, a fallback attempt will be made to load an AT from META-INF/accesstransformer.cfg
 #[[accessTransformers]]
