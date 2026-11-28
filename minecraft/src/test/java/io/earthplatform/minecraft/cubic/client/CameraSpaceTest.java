@@ -3,9 +3,7 @@ package io.earthplatform.minecraft.cubic.client;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.nio.ByteBuffer;
 import java.util.Map;
@@ -175,18 +173,16 @@ class CameraSpaceTest {
 
     /** Which of the quads (in the order they were added) the mesher's own sort draws first: the farthest from the camera. */
     private static int drawnFirst(CubeMesher.Snapshot snapshot, float... quadZ) {
-        try (ByteBufferBuilder memory = new ByteBufferBuilder(4096)) {
-            BufferBuilder builder = new BufferBuilder(memory, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
-            for (float z : quadZ) for (float[] corner : new float[][] {{0, 0}, {1, 0}, {1, 1}, {0, 1}})
-                builder.addVertex(corner[0], corner[1], z).setColor(-1).setUv(0, 0).setLight(0).setNormal(0, 0, 1);
-            try (MeshData mesh = builder.build()) {
-                assertNotNull(mesh);
-                CubeMesher.sortTranslucent(mesh, memory, snapshot);
-                ByteBuffer indices = mesh.indexBuffer();
-                assertNotNull(indices);
-                int first = mesh.drawState().indexType() == VertexFormat.IndexType.SHORT ? indices.getShort(indices.position()) : indices.getInt(indices.position());
-                return first / 4;
-            }
+        BufferBuilder builder = MeshBuffer.begin(4096, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
+        for (float z : quadZ) for (float[] corner : new float[][] {{0, 0}, {1, 0}, {1, 1}, {0, 1}})
+            builder.vertex(corner[0], corner[1], z).color(-1).uv(0, 0).uv2(0).normal(0, 0, 1).endVertex();
+        // 1.20.1 sorts a builder's quads as it ends, where 1.21 sorted the finished mesh.
+        try (MeshBuffer mesh = CubeMesher.sortedTranslucent(builder, snapshot)) {
+            assertNotNull(mesh);
+            ByteBuffer indices = mesh.indexBuffer();
+            assertNotNull(indices);
+            int first = mesh.drawState().indexType() == VertexFormat.IndexType.SHORT ? indices.getShort(indices.position()) : indices.getInt(indices.position());
+            return first / 4;
         }
     }
 

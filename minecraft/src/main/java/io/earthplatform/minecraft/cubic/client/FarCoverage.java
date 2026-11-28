@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -111,7 +112,7 @@ final class FarCoverage {
                 for (int i = 0; i < spans.length; i += 2) {
                     // Both ends of the lowered voxel must fit inside one uninterrupted run of
                     // covered cube rows. A fractional drop can make it touch an extra lower cube.
-                    long low = Math.ceilDiv(spans[i] * 16L + ceilDrop - baseY, v);
+                    long low = Java17.ceilDiv(spans[i] * 16L + ceilDrop - baseY, v);
                     long high = Math.floorDiv(spans[i + 1] * 16L + 15 + floorDrop - (v - 1) - baseY, v);
                     int from = (int) Math.max(-1, low), to = (int) Math.min(rows, high);
                     if (from > to) continue;

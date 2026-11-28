@@ -31,9 +31,7 @@ import static io.earthplatform.minecraft.cubic.client.FarMesher.surface;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.tops;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import io.earthplatform.minecraft.cubic.client.FarMesher.Built;
 import io.earthplatform.minecraft.cubic.client.FarMesher.Job;
@@ -87,10 +85,8 @@ final class FarColumnMesh {
     final FarFaceMerger opaqueFlat = new FarFaceMerger(), waterFlat = new FarFaceMerger();
     /** Side face pieces by direction (north, south, west, east) and voxel column. */
     @SuppressWarnings("unchecked") final List<Piece>[][] pieces = new List[4][256];
-    @Nullable ByteBufferBuilder waterMemory;
     @Nullable BufferBuilder water;
     /** Water's own walls, north, south, west, east: water faces the next column's water hides, drawn when that column is not. */
-    final ByteBufferBuilder[] wallMemory = new ByteBufferBuilder[4];
     final BufferBuilder[] waterWalls = new BufferBuilder[4];
     /** Water shows its texture only near by: drawn face by face, textured oceans would cost far more faces than merged flat ones. */
     final boolean texturedWater;
@@ -125,6 +121,17 @@ final class FarColumnMesh {
     }
 
     Built build() {
+        try {
+            return buildParts();
+        } catch (RuntimeException | Error e) {
+            // The water's builders go back to the pool (see MeshBuffer), not let go with their memory.
+            MeshBuffer.abandon(water);
+            for (BufferBuilder wall : waterWalls) MeshBuffer.abandon(wall);
+            throw e;
+        }
+    }
+
+    private Built buildParts() {
         // The ground is drawn as one smooth surface rather than voxels, so only water is meshed voxel by voxel.
         // Trees are part of that surface: a leaf voxel this far out is 32 blocks or more, and as a box it floated over the slope.
         boolean smooth = smooth(job);
@@ -168,17 +175,18 @@ final class FarColumnMesh {
         int[] quads = new int[total];
         int at = 0;
         for (int g : STORED) { groups[g].getElements(0, quads, at, groups[g].size()); at += groups[g].size(); }
-        Part waterPart = part(water, waterMemory);
+        // Each builder now belongs to its part, which puts it back when it is closed.
+        Part waterPart = part(water);
+        water = null;
         Part[] wallParts = new Part[4];
-        for (int wall = 0; wall < 4; wall++) wallParts[wall] = part(waterWalls[wall], wallMemory[wall]);
+        for (int wall = 0; wall < 4; wall++) { wallParts[wall] = part(waterWalls[wall]); waterWalls[wall] = null; }
         return new Built(job.key(), job.version(), quads, counts, grid, waterPart, wallParts);
     }
 
-    @Nullable private static Part part(@Nullable BufferBuilder builder, @Nullable ByteBufferBuilder memory) {
+    @Nullable private static Part part(@Nullable BufferBuilder builder) {
         if (builder == null) return null;
-        MeshData mesh = builder.build();
-        if (mesh == null) { memory.close(); return null; }
-        return new Part(mesh, memory);
+        MeshBuffer mesh = MeshBuffer.finish(builder);
+        return mesh == null ? null : new Part(mesh);
     }
 
     /**
@@ -486,16 +494,14 @@ final class FarColumnMesh {
 
     BufferBuilder water() {
         if (water == null) {
-            waterMemory = new ByteBufferBuilder(8192);
-            water = new BufferBuilder(waterMemory, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
+            water = MeshBuffer.begin(8192, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
         }
         return water;
     }
 
     BufferBuilder waterWall(int wall) {
         if (waterWalls[wall] == null) {
-            wallMemory[wall] = new ByteBufferBuilder(1024);
-            waterWalls[wall] = new BufferBuilder(wallMemory[wall], VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
+            waterWalls[wall] = MeshBuffer.begin(1024, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
         }
         return waterWalls[wall];
     }

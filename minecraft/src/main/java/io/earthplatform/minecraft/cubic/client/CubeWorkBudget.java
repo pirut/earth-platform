@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
+
 /**
  * How much of a frame the render thread gives near cube work: up to {@code maximum} jobs, started while {@code nanos}
  * last. The first job always starts, so work goes on however slow the frame, and a job may end past the deadline.
@@ -37,7 +39,7 @@ final class CubeWorkBudget {
      * rate of 1 under a shader pack built 12 cubes a second.
      */
     static int inFlight(long paceNanos, int workers) {
-        return (int) Math.clamp(paceNanos * workers / MESH_NANOS, MIN_IN_FLIGHT, MAX_IN_FLIGHT);
+        return (int) Java17.clamp(paceNanos * workers / MESH_NANOS, MIN_IN_FLIGHT, MAX_IN_FLIGHT);
     }
 
     /** Uploads: an eighth of the frame, as before, without the 48 that had to go up first however long they took. */

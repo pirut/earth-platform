@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play.client;
 
+import io.earthplatform.geography.Java17;
 import java.nio.ByteBuffer;
 import java.util.Random;
 
@@ -38,7 +39,7 @@ public final class CloudWeather {
                     int at = ((bx + dx) & 63) + 64 * (((by + dy) & 63) + 64 * ((bz + dz) & 63));
                     value += (NOISE[at] & 255) / 255.0 * weight;
                 }
-        return CloudField.smooth((value + .2 * Math.clamp(rain, 0, 1) - .38) / .30);
+        return CloudField.smooth((value + .2 * Java17.clamp(rain, 0, 1) - .38) / .30);
     }
 
     static double frac(double value) { return value - Math.floor(value); }

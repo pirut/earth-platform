@@ -17,8 +17,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = LevelRenderer.class, priority = 950)
 abstract class EarthCloudsMixin {
     @Inject(method = "renderClouds", at = @At("HEAD"), cancellable = true)
-    private void earthplatform$earthClouds(PoseStack pose, Matrix4f view, Matrix4f projection, float partialTick,
+    private void earthplatform$earthClouds(PoseStack pose, Matrix4f projection, float partialTick,
                                            double camX, double camY, double camZ, CallbackInfo ci) {
-        if (EarthClouds.render(Minecraft.getInstance().level, view, projection, partialTick, camX, camY, camZ)) ci.cancel();
+        // 1.20.1 hands over the pose stack the level is drawn with, not a view matrix: its top is the camera's turn.
+        if (EarthClouds.render(Minecraft.getInstance().level, new Matrix4f(pose.last().pose()), projection, partialTick, camX, camY, camZ)) ci.cancel();
     }
 }

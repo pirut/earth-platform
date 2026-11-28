@@ -542,7 +542,6 @@ public final class CubeRenderer {
                 buffer.upload(layer.mesh());
                 present[i] = true;
             }
-            layer.memory().close();
         }
         for (int i = 0; i < present.length; i++) {
             if (present[i]) continue;
@@ -844,7 +843,7 @@ public final class CubeRenderer {
         if (!any) return;
         type.setupRenderState();
         ShaderInstance shader = RenderSystem.getShader();
-        shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, projection, Minecraft.getInstance().getWindow());
+        ShaderUniforms.setDefaults(shader, modelView, projection);
         shader.apply();
         Uniform offset = shader.CHUNK_OFFSET;
         int pass = LevelPasses.current();

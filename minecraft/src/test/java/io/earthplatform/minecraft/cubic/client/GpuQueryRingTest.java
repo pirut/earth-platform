@@ -34,7 +34,7 @@ class GpuQueryRingTest {
             q.available.remove(2); r.poll(5);
             assertEquals(0, q.reads);
             q.available.add(2); r.poll(5);
-            var sample = r.drain().getFirst();
+            var sample = r.drain().get(0);
             assertEquals("opaque", sample.pass());
             assertEquals(4, sample.frame()); assertEquals(1, sample.age());
             assertEquals(50, sample.cpuNanos()); assertEquals(10, sample.gpuNanos());
@@ -85,7 +85,7 @@ class GpuQueryRingTest {
             r.end(r.begin("wrap", 1), 0, 0);
             q.values.put(1, 250L); q.values.put(2, 4L);
             q.complete(); clock.set(20); r.poll(2);
-            assertEquals(10, r.drain().getFirst().gpuNanos());
+            assertEquals(10, r.drain().get(0).gpuNanos());
             r.end(r.begin("ambiguous", 2), 0, 0);
             q.complete(); clock.set(300); int reads = q.reads; r.poll(3);
             assertEquals(reads, q.reads); assertEquals(1, r.dropped());
@@ -131,7 +131,7 @@ class GpuQueryRingTest {
             occupied[0] = false; long token = r.begin("outer", 1);
             assertEquals(0, r.begin("nested", 1)); r.end(token, 2, 3);
             q.available.add(1); r.poll(2);
-            assertEquals(17, r.drain().getFirst().gpuNanos()); assertEquals(1, q.reads);
+            assertEquals(17, r.drain().get(0).gpuNanos()); assertEquals(1, q.reads);
             assertEquals(2, r.dropped());
         }
     }

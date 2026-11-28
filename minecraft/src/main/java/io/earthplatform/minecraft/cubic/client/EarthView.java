@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
+
 /**
  * The Earth's curve, for the eye only: high above the ground, far terrain and its water are drawn
  * dropping away from the camera as they would on a globe of the Earth's mean radius. The world
@@ -33,7 +35,7 @@ final class EarthView {
      */
     static float curvature(double heightAboveGround, double blocksPerMetre, boolean shaderPack) {
         if (shaderPack || !Double.isFinite(heightAboveGround) || !(blocksPerMetre > 0)) return 0;
-        double t = Math.clamp((heightAboveGround - 1500) / 4500, 0, 1);
+        double t = Java17.clamp((heightAboveGround - 1500) / 4500, 0, 1);
         return (float) (t * t * (3 - 2 * t)) * full(blocksPerMetre);
     }
 

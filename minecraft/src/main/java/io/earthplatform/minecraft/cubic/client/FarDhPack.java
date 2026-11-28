@@ -94,9 +94,10 @@ public final class FarDhPack {
                 EarthPlatformMod.LOGGER.warn("The shader pack's Distant Horizons program has geometry or tessellation shaders, which far terrain can't run; using plain colors");
                 return Optional.empty();
             }
-            Map<PatchShaderType, String> patched = TransformPatcher.patchDHTerrain(source.getName() + " (far terrain)",
-                    source.getVertexSource().orElseThrow(), null, null, null, source.getFragmentSource().orElseThrow(),
+            Map<PatchShaderType, String> patched = patchTerrain(source.getName() + " (far terrain)",
+                    source.getVertexSource().orElseThrow(), source.getFragmentSource().orElseThrow(),
                     programs.getPackDirectives().getTextureMap());
+            if (patched == null) return Optional.empty();
             int outputs = source.getDirectives().getDrawBuffers().length;
             FarShaders.PackPatch patch = outputs == 0 ? null
                     : FarShaders.dhPatch(patched.get(PatchShaderType.VERTEX), patched.get(PatchShaderType.FRAGMENT), outputs);
@@ -105,6 +106,37 @@ public final class FarDhPack {
         } catch (RuntimeException failure) {
             EarthPlatformMod.LOGGER.warn("Could not read the shader pack's Distant Horizons program for far terrain; using plain colors", failure);
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Iris 1.7.5 and later and Oculus 1.8 name the Distant Horizons terrain patcher {@code patchDHTerrain}; Oculus 1.7.0
+     * and the Iris before it named it {@code patchDH}. Both take the same seven arguments (name, vertex, geometry,
+     * tessellation control, tessellation evaluation, fragment, texture map), so it is found by name once and called by reflection.
+     */
+    @Nullable private static final java.lang.reflect.Method PATCHER = findPatcher();
+
+    @Nullable private static java.lang.reflect.Method findPatcher() {
+        for (String name : new String[] {"patchDHTerrain", "patchDH"}) {
+            for (java.lang.reflect.Method method : TransformPatcher.class.getMethods()) {
+                if (method.getName().equals(name) && method.getParameterCount() == 7 && java.lang.reflect.Modifier.isStatic(method.getModifiers())) return method;
+            }
+        }
+        EarthPlatformMod.LOGGER.warn("This Iris or Oculus has no Distant Horizons terrain patcher, so far terrain under a shader pack uses plain colors");
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    @Nullable private static Map<PatchShaderType, String> patchTerrain(String name, String vertex, String fragment, Object textures) {
+        if (PATCHER == null) return null;
+        try {
+            return (Map<PatchShaderType, String>) PATCHER.invoke(null, name, vertex, null, null, null, fragment, textures);
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            throw new IllegalStateException(cause);
+        } catch (IllegalAccessException | IllegalArgumentException failure) {
+            throw new IllegalStateException(failure);
         }
     }
 

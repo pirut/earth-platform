@@ -1,7 +1,7 @@
 package io.earthplatform.minecraft.cubic.mixin;
 
 import io.earthplatform.minecraft.cubic.client.LevelPasses;
-import net.minecraft.client.DeltaTracker;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(GameRenderer.class)
 abstract class CubicLevelPassMixin {
     @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void earthplatform$levelPass(DeltaTracker deltaTracker, CallbackInfo info) {
+    private void earthplatform$levelPass(float partialTick, long finishTimeNano, PoseStack pose, CallbackInfo info) {
         io.earthplatform.minecraft.cubic.client.CubicClient.levelPass();
         LevelPasses.begin();
     }

@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
 import com.mojang.brigadier.CommandDispatcher;
+import io.earthplatform.geography.Java17;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.diagnostics.PerfExport;
@@ -25,7 +26,7 @@ public final class PerfExportCommand {
             Minecraft mc = Minecraft.getInstance();
             var perf = mc.gameDirectory.toPath().resolve("earthplatform/perf");
             // Off the render thread: the log can be up to 12 MiB.
-            Thread.ofVirtual().name("Earth performance export").start(() -> {
+            Java17.startDaemon("Earth performance export", () -> {
                 Component message;
                 try {
                     var zip = PerfExport.export(perf, Instant.now());

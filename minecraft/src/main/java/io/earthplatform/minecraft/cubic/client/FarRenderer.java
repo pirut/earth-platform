@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.blaze3d.shaders.Uniform;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexFormat;
@@ -118,7 +119,7 @@ public final class FarRenderer {
     private boolean bandFade;
     /** How long each level's fades last at the camera's speed. */
     private final FarFade fadeLength = new FarFade();
-    private static final ResourceLocation WHITE = ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "block/far_white");
+    private static final ResourceLocation WHITE = new ResourceLocation(EarthPlatformMod.MOD_ID, "block/far_white");
     private static final int PLAN_TICKS = 10, MASK_TICKS = 4, RETRY_TICKS = 200, KEEP_TICKS = 1200, MAX_COLUMNS = 8000,
             SETTLE_TICKS = 3, HIDDEN_SETTLE_TICKS = 40, UPLOADS_PER_FRAME = 8, MESHES_IN_FLIGHT = 128;
     /** Speeds only elytra and the jet stream reach, in blocks a second. */
@@ -133,7 +134,7 @@ public final class FarRenderer {
      */
     private static final int IN_FLIGHT = Integer.getInteger("earthplatform.far.inFlight", 192);
     /** Far mesher threads: two, or a quarter of the cores on bigger machines, so meshing keeps up with the server's workers. */
-    private static final int MESH_THREADS = Math.clamp(Runtime.getRuntime().availableProcessors() / 4, 2, 4);
+    private static final int MESH_THREADS = Java17.clamp(Runtime.getRuntime().availableProcessors() / 4, 2, 4);
     private static final ExecutorService MESHER = Executors.newFixedThreadPool(MESH_THREADS,
             NamedThreads.numbered("Earth far mesher", Thread.NORM_PRIORITY - 1));
 
@@ -1802,7 +1803,7 @@ public final class FarRenderer {
         type.setupRenderState();
         ShaderInstance shader = RenderSystem.getShader();
         // Applying the terrain shader binds a shader pack's terrain buffers, which the far terrain draws into too.
-        shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, projection, Minecraft.getInstance().getWindow());
+        ShaderUniforms.setDefaults(shader, modelView, projection);
         shader.apply();
         // Far terrain without a pack draws in its own finer depth, so two faces a block or ten apart
         // kilometres out keep their order, zoomed or not (see FarPlainDepth); it begins after the
@@ -3074,7 +3075,7 @@ public final class FarRenderer {
             shader.safeGetUniform("EarthFlat").set((float) EarthView.FLAT);
             shader.safeGetUniform("EarthDepthBias").set((float) WATER_LIFT);
         }
-        shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, projection, Minecraft.getInstance().getWindow());
+        ShaderUniforms.setDefaults(shader, modelView, projection);
         shader.apply();
         // With far terrain in its own depth, far hills hide the water behind them this way instead.
         boolean own = ShaderBlocks.packInUse() && FarLod.active() && FarLod.beginWater();

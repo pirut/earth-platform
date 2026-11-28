@@ -1,8 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.ByteBufferBuilder;
-import com.mojang.blaze3d.vertex.MeshData;
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
@@ -110,9 +109,9 @@ final class FarMesher {
         return job.packet == null ? job.sections[row>>4].getBiomes().get(x>>2,(row&15)>>2,z>>2) : job.packet.biome(x,z);
     }
 
-    /** A finished water mesh and the memory holding it. */
-    record Part(MeshData mesh, ByteBufferBuilder memory) {
-        void free() { mesh.close(); memory.close(); }
+    /** A finished water mesh, which holds the builder its vertices are in until it is closed. */
+    record Part(MeshBuffer mesh) {
+        void free() { mesh.close(); }
         long bytes() { return mesh.vertexBuffer().remaining(); }
     }
 
@@ -174,7 +173,7 @@ final class FarMesher {
      * levels that show a player's edits always keep their blocks.
      */
     static final int SMOOTH_FROM = Boolean.getBoolean("earthplatform.far.smooth")
-            ? Math.clamp(Integer.getInteger("earthplatform.far.smoothFrom", Far.EDIT_LEVELS + 1), Far.EDIT_LEVELS + 1, Far.MAX_LEVEL)
+            ? Java17.clamp(Integer.getInteger("earthplatform.far.smoothFrom", Far.EDIT_LEVELS + 1), Far.EDIT_LEVELS + 1, Far.MAX_LEVEL)
             : Integer.MAX_VALUE;
     /** Grid points along each side of a column's smooth ground: its two edges and the middles of its 16 voxel columns. */
     static final int POINTS = 18;
@@ -217,7 +216,7 @@ final class FarMesher {
         list.sort((a, b) -> Integer.compare(a.from, b.from));
         List<Piece> merged = new ArrayList<>(list.size());
         for (Piece piece : list) {
-            Piece last = merged.isEmpty() ? null : merged.getLast();
+            Piece last = merged.isEmpty() ? null : merged.get(merged.size() - 1);
             if (last != null && last.to == piece.from && last.look == piece.look && last.group == piece.group) last.to = piece.to;
             else merged.add(piece);
         }
@@ -623,10 +622,10 @@ final class FarMesher {
     static void quad(BufferBuilder builder, int argb, int light, float nx, float ny, float nz, float u0, float v0, float u1, float v1,
                              float ax, float ay, float az, float bx, float by, float bz,
                              float cx, float cy, float cz, float dx, float dy, float dz) {
-        builder.addVertex(ax, ay, az).setColor(argb).setUv(u0, v0).setLight(light).setNormal(nx, ny, nz);
-        builder.addVertex(bx, by, bz).setColor(argb).setUv(u0, v1).setLight(light).setNormal(nx, ny, nz);
-        builder.addVertex(cx, cy, cz).setColor(argb).setUv(u1, v1).setLight(light).setNormal(nx, ny, nz);
-        builder.addVertex(dx, dy, dz).setColor(argb).setUv(u1, v0).setLight(light).setNormal(nx, ny, nz);
+        builder.vertex(ax, ay, az).color(argb).uv(u0, v0).uv2(light).normal(nx, ny, nz).endVertex();
+        builder.vertex(bx, by, bz).color(argb).uv(u0, v1).uv2(light).normal(nx, ny, nz).endVertex();
+        builder.vertex(cx, cy, cz).color(argb).uv(u1, v1).uv2(light).normal(nx, ny, nz).endVertex();
+        builder.vertex(dx, dy, dz).color(argb).uv(u1, v0).uv2(light).normal(nx, ny, nz).endVertex();
     }
 
     static int multiply(int a, int b) {

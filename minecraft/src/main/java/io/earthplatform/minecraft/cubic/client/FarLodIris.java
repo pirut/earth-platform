@@ -26,9 +26,9 @@ public final class FarLodIris {
 
     public static void addUniforms(DynamicUniformHolder uniforms) {
         if (!FarLod.voxyDefined()) return;
-        uniforms.uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxProj", () -> current(FarLod.projection()))
-                .uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxProjInv", () -> current(FarLod.projectionInverse()))
-                .uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxProjPrev", () -> current(FarLod.previousProjection()))
+        uniforms.uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxProj", () -> mutable(current(FarLod.projection())))
+                .uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxProjInv", () -> mutable(current(FarLod.projectionInverse())))
+                .uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxProjPrev", () -> mutable(current(FarLod.previousProjection())))
                 .uniform1i(UniformUpdateFrequency.PER_FRAME, "vxRenderDistance", FarLod::renderDistance)
                 // The rest of what Voxy gives a pack's Voxy code: the view, and the view and far projection together.
                 .uniformMatrix(UniformUpdateFrequency.PER_FRAME, "vxModelView", () -> views().modelView)
@@ -102,6 +102,11 @@ public final class FarLodIris {
             }
         }
         return views;
+    }
+
+    /** Iris 1.7 and Oculus 1.8 take their uniform matrices as {@link Matrix4f}; far terrain's are {@link Matrix4f}s behind {@link Matrix4fc}. */
+    private static Matrix4f mutable(Matrix4fc matrix) {
+        return matrix instanceof Matrix4f own ? own : new Matrix4f(matrix);
     }
 
     private static Matrix4fc current(Matrix4fc matrix) {

@@ -15,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 @Mixin(targets = "net.irisshaders.iris.Iris", remap = false)
 abstract class CubicIrisPhotonCompatMixin {
     @ModifyArg(method = "loadExternalShaderpack", at = @At(value = "INVOKE",
-            target = "Lnet/irisshaders/iris/shaderpack/ShaderPack;<init>(Ljava/nio/file/Path;Ljava/util/Map;Lcom/google/common/collect/ImmutableList;Z)V"),
+            target = "Lnet/irisshaders/iris/shaderpack/ShaderPack;<init>(Ljava/nio/file/Path;Ljava/util/Map;Lcom/google/common/collect/ImmutableList;)V"),
             index = 0, require = 0, remap = false)
     private static Path earthplatform$adaptPhoton(Path root) {
         return PhotonCompat.adapt(root);

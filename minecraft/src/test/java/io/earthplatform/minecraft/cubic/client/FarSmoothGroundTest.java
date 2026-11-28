@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.minecraft.cubic.CubeKey;
@@ -121,7 +122,7 @@ class FarSmoothGroundTest {
     private static FarMesher.Side side(int cx, int cz) {
         LevelChunkSection section = new LevelChunkSection(SurfacePacketFixtures.biomes());
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            int top = Math.clamp(8 + Math.floorDiv(cx * 16 + x, 8), 0, 15);
+            int top = Java17.clamp(8 + Math.floorDiv(cx * 16 + x, 8), 0, 15);
             for (int y = 0; y <= top; y++) section.setBlockState(x, y, z, Blocks.STONE.defaultBlockState(), false);
         }
         section.recalcBlockCounts();

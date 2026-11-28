@@ -45,7 +45,7 @@ final class FarWaterShader {
     static ShaderInstance load(ResourceProvider resources) throws IOException {
         return new ShaderInstance(location -> resources.getResource(
                 location.getPath().startsWith("shaders/core/earthplatform_water")
-                        ? ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, location.getPath()) : location),
+                        ? new ResourceLocation(EarthPlatformMod.MOD_ID, location.getPath()) : location),
                 "earthplatform_water", DefaultVertexFormat.BLOCK);
     }
 }

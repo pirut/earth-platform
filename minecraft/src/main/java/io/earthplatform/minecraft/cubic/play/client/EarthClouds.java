@@ -39,11 +39,12 @@ import org.lwjgl.opengl.GL11;
  * {@code earthplatform.clouds.layered} three thick banks draw instead (see {@link CloudVolume}).
  */
 public final class EarthClouds {
-    private static final ResourceLocation TEXTURE = ResourceLocation.withDefaultNamespace("textures/environment/clouds.png");
+    private static final ResourceLocation TEXTURE = new ResourceLocation("textures/environment/clouds.png");
     /** Vanilla's cloud texture made white throughout, so blurring it doesn't darken the edges (its clear pixels are black). */
-    private static final ResourceLocation SOFT = ResourceLocation.fromNamespaceAndPath("earthplatform", "earth_clouds");
+    private static final ResourceLocation SOFT = new ResourceLocation("earthplatform", "earth_clouds");
     private static ResourceLocation softTexture;
-    private static final boolean IRIS = Loader.INSTANCE.isModLoaded("iris");
+    /** Iris, or Oculus, its Forge port (which keeps Iris's classes but has the mod id {@code oculus}). */
+    private static final boolean IRIS = Loader.INSTANCE.isModLoaded("iris") || Loader.INSTANCE.isModLoaded("oculus");
     /** Sea level: 0 m is the water surface at Y 63. */
     private static final double SEA = 63;
     /** One cloud texture pixel, in metres (vanilla's is 12 blocks). */
@@ -153,8 +154,8 @@ public final class EarthClouds {
         // The vertices carry the camera's turn (view); the game's model-view already holds it during
         // the level's render, and applying it twice tilted the deck by the camera's pitch.
         var modelView = RenderSystem.getModelViewStack();
-        modelView.pushMatrix();
-        modelView.identity();
+        modelView.pushPose();
+        modelView.setIdentity();
         RenderSystem.applyModelViewMatrix();
         RenderSystem.setShader(GameRenderer::getPositionTexColorShader);
         ResourceLocation texture = soft();
@@ -170,7 +171,8 @@ public final class EarthClouds {
         RenderSystem.enableDepthTest();
         RenderSystem.depthMask(false);
 
-        BufferBuilder buffer = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+        BufferBuilder buffer = Tesselator.getInstance().getBuilder();
+        buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
         double step = 2 * radius / GRID;
         float[] clear = clearance(deck, camX, camZ, radius, step);
         for (Layer layer : LAYERS) {
@@ -187,12 +189,12 @@ public final class EarthClouds {
                 }
             }
         }
-        BufferUploader.drawWithShader(buffer.buildOrThrow());
+        BufferUploader.drawWithShader(buffer.end());
 
         RenderSystem.depthMask(true);
         RenderSystem.enableCull();
         RenderSystem.disableBlend();
-        modelView.popMatrix();
+        modelView.popPose();
         RenderSystem.applyModelViewMatrix();
         RenderSystem.restoreProjectionMatrix();
         return true;
@@ -294,9 +296,10 @@ public final class EarthClouds {
         // Solid overhead, fading out over the outer half so no edge shows.
         double fade = 1 - smooth((distance - 0.45) / 0.55);
         double cos = Math.cos(layer.turn), sin = Math.sin(layer.turn);
-        buffer.addVertex(view, (float) x, (float) y, (float) z)
-                .setUv((float) (baseU + (cos * x - sin * z) / period), (float) (baseV + (sin * x + cos * z) / period))
-                .setColor(r, g, b, (float) (layer.opacity * fade * clear));
+        buffer.vertex(view, (float) x, (float) y, (float) z)
+                .uv((float) (baseU + (cos * x - sin * z) / period), (float) (baseV + (sin * x + cos * z) / period))
+                .color(r, g, b, (float) (layer.opacity * fade * clear))
+                .endVertex();
     }
 
     private static double smooth(double t) {

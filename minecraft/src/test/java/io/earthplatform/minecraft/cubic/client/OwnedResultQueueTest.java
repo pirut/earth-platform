@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,7 +31,8 @@ class OwnedResultQueueTest {
         var queue = new OwnedResultQueue<Result>(Result::free);
         Result result = new Result();
         var ready = new CountDownLatch(1); var finish = new CountDownLatch(1);
-        try (var worker = Executors.newSingleThreadExecutor()) {
+        var worker = Executors.newSingleThreadExecutor();
+        try {
             Future<?> task = worker.submit(() -> {
                 ready.countDown();
                 try { assertTrue(finish.await(5, TimeUnit.SECONDS)); }
@@ -41,6 +43,8 @@ class OwnedResultQueueTest {
             queue.close();
             finish.countDown();
             task.get(5, TimeUnit.SECONDS);
+        } finally {
+            Java17.closeExecutor(worker);
         }
         assertEquals(1, result.releases.get());
         assertTrue(queue.isEmpty());
@@ -52,7 +56,8 @@ class OwnedResultQueueTest {
         List<Result> results = new ArrayList<>();
         for (int i = 0; i < 2000; i++) results.add(new Result());
         var start = new CountDownLatch(1);
-        try (var workers = Executors.newFixedThreadPool(3)) {
+        var workers = Executors.newFixedThreadPool(3);
+        try {
             List<Future<?>> tasks = new ArrayList<>();
             for (int worker = 0; worker < 2; worker++) {
                 int offset = worker * 1000;
@@ -69,6 +74,8 @@ class OwnedResultQueueTest {
             }));
             start.countDown();
             for (Future<?> task : tasks) task.get(5, TimeUnit.SECONDS);
+        } finally {
+            Java17.closeExecutor(workers);
         }
         queue.close();
         assertTrue(queue.isEmpty());

@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 @Mixin(targets = "net.irisshaders.iris.Iris", remap = false)
 abstract class CubicIrisCloudsMixin {
     @ModifyArg(method = "loadExternalShaderpack", at = @At(value = "INVOKE",
-            target = "Lnet/irisshaders/iris/shaderpack/ShaderPack;<init>(Ljava/nio/file/Path;Ljava/util/Map;Lcom/google/common/collect/ImmutableList;Z)V"),
+            target = "Lnet/irisshaders/iris/shaderpack/ShaderPack;<init>(Ljava/nio/file/Path;Ljava/util/Map;Lcom/google/common/collect/ImmutableList;)V"),
             index = 1, require = 0, remap = false)
     private static Map<String, String> earthplatform$earthClouds(Map<String, String> changed) {
         return PhotonCloudsHook.options(changed);
