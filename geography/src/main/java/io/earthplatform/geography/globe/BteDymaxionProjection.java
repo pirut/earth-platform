@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 
 /**
@@ -250,7 +251,7 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
 
         double lon = Math.toDegrees(Math.atan2(gy, gx));
         double lat = 90.0 - Math.toDegrees(Math.atan2(Math.hypot(gx, gy), gz));
-        return new GeoPoint(Math.clamp(lat, -90.0, 90.0), lon);
+        return new GeoPoint(Java17.clamp(lat, -90.0, 90.0), lon);
     }
 
     @Override public double groundMetresPerBlock(double x, double z) {
@@ -525,8 +526,8 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
             double sy = y * SIDE;
             double v = 2.0 * sy / ROOT3;
             double u = sx - 0.5 * v;
-            int u1 = Math.clamp((int) u, 0, SIDE - 1);
-            int v1 = Math.clamp((int) v, 0, SIDE - u1 - 1);
+            int u1 = Java17.clamp((int) u, 0, SIDE - 1);
+            int v1 = Java17.clamp((int) v, 0, SIDE - u1 - 1);
 
             double x1, y1, x2, y2, x3, y3, cx3, cy3, flip;
             if (sy < -ROOT3 * (sx - u1 - v1 - 1) || v1 == SIDE - u1 - 1) {

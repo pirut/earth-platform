@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClassicTiff.HeaderTooShort;
 import java.io.IOException;
@@ -186,7 +187,7 @@ public final class WorldCoverSource implements AutoCloseable {
         Header header = header(square);
         if (header.levels.length == 0) return new byte[0];
         Level level = header.levels[overview];
-        int across = Math.ceilDiv(level.width, level.tileWidth);
+        int across = Java17.ceilDiv(level.width, level.tileWidth);
         int index = row * across + column;
         if (index < 0 || index >= level.offsets.length) return new byte[0];
         long key = blockKey(square, overview, row, column);
@@ -329,7 +330,7 @@ public final class WorldCoverSource implements AutoCloseable {
             if (bits != 8 || samples != 1 || predictor != 1 || (compression != 1 && compression != 8 && compression != 32946))
                 throw new IOException("Unsupported land cover encoding");
             if (width <= 0 || height <= 0 || tileWidth != 1024 || tileHeight != 1024 || offsets == null || counts == null || offsets.length != counts.length
-                    || offsets.length != Math.ceilDiv(width, tileWidth) * Math.ceilDiv(height, tileHeight))
+                    || offsets.length != Java17.ceilDiv(width, tileWidth) * Java17.ceilDiv(height, tileHeight))
                 throw new IOException("Unsupported land cover layout");
             deflate = compression != 1;
             levels.add(new Level(width, height, tileWidth, tileHeight, offsets, counts));

@@ -3,7 +3,7 @@ package io.earthplatform.minecraft.fabric;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import io.earthplatform.minecraft.EarthPlatformMod;
+import io.earthplatform.minecraft.cubic.play.client.EarthConfigScreen;
 import io.earthplatform.minecraft.fabric.mixin.SpriteContentsAccess;
 import io.earthplatform.minecraft.platform.ClientPlatform;
 import java.util.IdentityHashMap;
@@ -27,7 +27,6 @@ import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
-import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 
 /**
  * {@link ClientPlatform} on Fabric: vanilla block models (one render layer per block, no model
@@ -72,5 +71,6 @@ public final class FabricClientPlatform implements ClientPlatform {
 
     @Override public NativeImage originalImage(SpriteContents contents) { return ((SpriteContentsAccess) contents).earthplatform$originalImage(); }
 
-    @Override public Screen configScreen(Screen parent) { return new ConfigurationScreen(EarthPlatformMod.MOD_ID, parent); }
+    /** Forge Config API Port 8 has no generic config screen, so the mod draws its own, as on Forge. */
+    @Override public Screen configScreen(Screen parent) { return EarthConfigScreen.create(parent); }
 }

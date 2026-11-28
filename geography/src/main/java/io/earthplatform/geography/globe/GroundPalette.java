@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 /**
  * Picks vanilla ground blocks whose colour matches what satellite imagery shows of a place, so pale
  * granite domes come out pale, red dunes red and dark rock plains dark, and reads how green the
@@ -81,7 +82,7 @@ public final class GroundPalette {
         /** Living plants: green leads red, with a clear excess of green. */
         public boolean green() { return !shadow() && greenness > 0.04; }
         /** How thick the plant cover looks, 0 for bare or dry ground to 1 for lush green. */
-        public double vegetation() { return shadow() ? 0.5 : Math.clamp((greenness - 0.01) / 0.14, 0, 1); }
+        public double vegetation() { return shadow() ? 0.5 : Java17.clamp((greenness - 0.01) / 0.14, 0, 1); }
     }
 
     /** Reads a patch's mean colour, given in linear RGB 0..1. */
@@ -109,7 +110,7 @@ public final class GroundPalette {
         }
         if (second == null || bestDistance <= 0) return best;
         // Share of the second: a half when both are as near, none once it is a third as far again.
-        double share = Math.clamp((MIX_RATIO - secondDistance / bestDistance) / (MIX_RATIO - 1) * 0.5, 0, 0.5);
+        double share = Java17.clamp((MIX_RATIO - secondDistance / bestDistance) / (MIX_RATIO - 1) * 0.5, 0, 0.5);
         return roll < 1 - share ? best : second;
     }
 

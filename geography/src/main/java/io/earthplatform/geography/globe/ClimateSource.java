@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClassicTiff.HeaderTooShort;
 import java.io.IOException;
@@ -118,7 +119,7 @@ public final class ClimateSource implements AutoCloseable {
         double tx = fx - x0, ty = fy - y0;
         double weights = 0, mean = 0, warm = 0, rain = 0;
         for (int dy = 0; dy < 2; dy++) {
-            int row = Math.clamp(y0 + dy, 0, HEIGHT - 1);
+            int row = Java17.clamp(y0 + dy, 0, HEIGHT - 1);
             short[] meanRow, warmRow, rainRow, meanNext = null, warmNext = null, rainNext = null;
             int first = Math.floorMod(x0, WIDTH), chunk = first / DEM_CHUNK, nextChunk = Math.floorMod(x0 + 1, WIDTH) / DEM_CHUNK;
             if (ROW_CHUNKS) {
@@ -148,7 +149,7 @@ public final class ClimateSource implements AutoCloseable {
             }
         }
         if (weights <= 0) return null;
-        int row = Math.clamp((int) Math.floor(fy + 0.5), 0, HEIGHT - 1), column = Math.floorMod((int) Math.floor(fx + 0.5), WIDTH);
+        int row = Java17.clamp((int) Math.floor(fy + 0.5), 0, HEIGHT - 1), column = Math.floorMod((int) Math.floor(fx + 0.5), WIDTH);
         int koppen = Short.toUnsignedInt(ROW_CHUNKS ? sample(Layer.KOPPEN, row, column) : row(Layer.KOPPEN, row)[column]);
         if (koppen > EF) koppen = NO_DATA;
         return new Climate(koppen, mean / weights - LAPSE_RATE * metres, warm / weights - LAPSE_RATE * metres, rain / weights);
@@ -168,7 +169,7 @@ public final class ClimateSource implements AutoCloseable {
         double tx = fx - x0, ty = fy - y0;
         double weights = 0, mean = 0, warm = 0, rain = 0;
         for (int dy = 0; dy < 2; dy++) {
-            int row = Math.clamp(y0 + dy, 0, HEIGHT - 1);
+            int row = Java17.clamp(y0 + dy, 0, HEIGHT - 1);
             short[] meanRow, warmRow, rainRow, meanNext = null, warmNext = null, rainNext = null;
             int first = Math.floorMod(x0, WIDTH), chunk = first / DEM_CHUNK, nextChunk = Math.floorMod(x0 + 1, WIDTH) / DEM_CHUNK;
             if (ROW_CHUNKS) {
@@ -201,7 +202,7 @@ public final class ClimateSource implements AutoCloseable {
             }
         }
         if (weights <= 0) return null;
-        int row = Math.clamp((int) Math.floor(fy + 0.5), 0, HEIGHT - 1), column = Math.floorMod((int) Math.floor(fx + 0.5), WIDTH);
+        int row = Java17.clamp((int) Math.floor(fy + 0.5), 0, HEIGHT - 1), column = Math.floorMod((int) Math.floor(fx + 0.5), WIDTH);
         short[] koppenData = ROW_CHUNKS ? peekChunk(Layer.KOPPEN, row, column / DEM_CHUNK) : peekRow(Layer.KOPPEN, row);
         if (koppenData == null) return null;
         int koppen = Short.toUnsignedInt(koppenData[ROW_CHUNKS ? column % DEM_CHUNK : column]);
@@ -215,7 +216,7 @@ public final class ClimateSource implements AutoCloseable {
     /** The row {@link #coarse} reads for a latitude: the nearest of every {@value #COARSE_ROWS}th. */
     private static int coarseRow(double latitude) {
         int row = (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE);
-        return Math.clamp((Math.floorDiv(row, COARSE_ROWS) * COARSE_ROWS) + COARSE_ROWS / 2, 0, HEIGHT - 1);
+        return Java17.clamp((Math.floorDiv(row, COARSE_ROWS) * COARSE_ROWS) + COARSE_ROWS / 2, 0, HEIGHT - 1);
     }
 
     /**
@@ -267,7 +268,7 @@ public final class ClimateSource implements AutoCloseable {
         int x0 = (int) Math.floor(fx), y0 = (int) Math.floor(fy);
         double tx = fx - x0, ty = fy - y0, weights = 0, rain = 0;
         for (int dy = 0; dy < 2; dy++) {
-            int row = Math.clamp(y0 + dy, 0, HEIGHT - 1);
+            int row = Java17.clamp(y0 + dy, 0, HEIGHT - 1);
             short[] rainRow = ROW_CHUNKS ? null : row(Layer.RAIN, row);
             for (int dx = 0; dx < 2; dx++) {
                 int column = Math.floorMod(x0 + dx, WIDTH);
@@ -286,8 +287,8 @@ public final class ClimateSource implements AutoCloseable {
      * wait. Rows of a variable that lie one after another in its file come in one request.
      */
     public void prefetch(double south, double west, double north, double east) {
-        int top = Math.clamp((int) Math.floor((NORTH - Math.min(90, north)) * PIXELS_PER_DEGREE) - 1, 0, HEIGHT - 1);
-        int bottom = Math.clamp((int) Math.floor((NORTH - Math.max(-90, south)) * PIXELS_PER_DEGREE) + 1, 0, HEIGHT - 1);
+        int top = Java17.clamp((int) Math.floor((NORTH - Math.min(90, north)) * PIXELS_PER_DEGREE) - 1, 0, HEIGHT - 1);
+        int bottom = Java17.clamp((int) Math.floor((NORTH - Math.max(-90, south)) * PIXELS_PER_DEGREE) + 1, 0, HEIGHT - 1);
         double span = Math.min(360, east - west);
         int first = (int) Math.floor((wrap(west) - WEST) * PIXELS_PER_DEGREE) - 1, columns = (int) Math.ceil(span * PIXELS_PER_DEGREE) + 3;
         List<Runnable> loads = new ArrayList<>();

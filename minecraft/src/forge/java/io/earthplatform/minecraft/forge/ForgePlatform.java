@@ -1,35 +1,37 @@
-package io.earthplatform.minecraft.neoforge;
+package io.earthplatform.minecraft.forge;
 
+import io.earthplatform.minecraft.platform.Payloads;
 import io.earthplatform.minecraft.platform.Platform;
 import io.netty.channel.Channel;
 import java.util.Collection;
-import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.neoforged.neoforge.common.util.BlockSnapshot;
-import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.network.PacketDistributor;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
-/** {@link Platform} on NeoForge: its hooks, exactly as the game code called them before the Fabric port. */
-public final class NeoForgePlatform implements Platform {
+/** {@link Platform} on Forge (and NeoForge 47.1): its hooks, as the game code called them on NeoForge. */
+public final class ForgePlatform implements Platform {
     @Override @Nullable public MinecraftServer currentServer() { return ServerLifecycleHooks.getCurrentServer(); }
 
-    @Override public void sendToPlayer(ServerPlayer player, CustomPacketPayload payload) { PacketDistributor.sendToPlayer(player, payload); }
+    @Override public void sendToPlayer(ServerPlayer player, Payloads.Payload payload) {
+        ForgePayloads.channel(payload.type()).send(PacketDistributor.PLAYER.with(() -> player), new ForgePayloads.Envelope(payload));
+    }
 
-    @Override public void sendToServer(CustomPacketPayload payload) { PacketDistributor.sendToServer(payload); }
+    @Override public void sendToServer(Payloads.Payload payload) {
+        ForgePayloads.channel(payload.type()).sendToServer(new ForgePayloads.Envelope(payload));
+    }
 
     @Override @Nullable public Channel channel(ServerPlayer player) {
-        Connection connection = player.connection == null ? null : player.connection.getConnection();
+        Connection connection = player.connection == null ? null : player.connection.connection;
         return connection == null || connection.isMemoryConnection() ? null : connection.channel();
     }
 
@@ -50,16 +52,16 @@ public final class NeoForgePlatform implements Platform {
 
     @Override public void onChunkUnloaded(BlockEntity entity) { entity.onChunkUnloaded(); }
 
-    /** NeoForge's BlockEntity.setRemoved already drops the capabilities cached for it. */
+    /** Forge's BlockEntity.setRemoved already invalidates the capabilities cached for it. */
     @Override public void removedBlockEntity(BlockEntity entity) {}
 
-    @Override public void handleUpdateTag(BlockEntity entity, CompoundTag tag, HolderLookup.Provider registries) { entity.handleUpdateTag(tag, registries); }
+    @Override public void handleUpdateTag(BlockEntity entity, CompoundTag tag) { entity.handleUpdateTag(tag); }
 
     @Override public CompoundTag persistentData(net.minecraft.world.entity.Entity entity) { return entity.getPersistentData(); }
 
     @Override @Nullable public long[] tickTimes(MinecraftServer server, ResourceKey<Level> dimension) { return server.getTickTime(dimension); }
 
     @Override @Nullable public Object forcedTicketOwner(@Nullable Object ticketValue) {
-        return ticketValue instanceof io.earthplatform.minecraft.neoforge.mixin.TicketOwnerAccess owner ? owner.earthplatform$owner() : null;
+        return ticketValue instanceof io.earthplatform.minecraft.forge.mixin.TicketOwnerAccess owner ? owner.earthplatform$owner() : null;
     }
 }

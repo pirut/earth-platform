@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -344,7 +345,7 @@ public final class TerrariumTileSource implements AutoCloseable {
             } else {
                 boolean known;
                 synchronized (memory) { known = memory.containsKey(refKey); }
-                if (!known) Thread.ofVirtual().start(() -> {
+                if (!known) Java17.startDaemon("Earth elevation fetch", () -> {
                     try { tile(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() does without */ }
                 });
             }
@@ -353,10 +354,10 @@ public final class TerrariumTileSource implements AutoCloseable {
         for (ElevationLayer layer : layers) {
             CompletableFuture<Object> plan = new CompletableFuture<>();
             plans.add(plan);
-            Thread.ofVirtual().start(() -> {
+            Java17.startDaemon("Earth elevation fetch", () -> {
                 try { layer.prefetch(zoom, x, y); } catch (RuntimeException missing) { /* refine() reports it */ }
             });
-            Thread.ofVirtual().start(() -> {
+            Java17.startDaemon("Earth elevation fetch", () -> {
                 // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
                 try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
             });
@@ -369,7 +370,7 @@ public final class TerrariumTileSource implements AutoCloseable {
         long refKey = key(REFERENCE_ZOOM, rx, ry);
         boolean known;
         synchronized (cleanMemory) { known = cleanMemory.containsKey(refKey); }
-        if (!known && !cleanInFlight.containsKey(refKey)) Thread.ofVirtual().start(() -> {
+        if (!known && !cleanInFlight.containsKey(refKey)) Java17.startDaemon("Earth elevation fetch", () -> {
             try { cleaned(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() meets it */ }
         });
     }
@@ -419,7 +420,7 @@ public final class TerrariumTileSource implements AutoCloseable {
             if (ny < 0 || ny >= 1 << nz) return;
             int wrapped = Math.floorMod(nx, 1 << nz);
             if (cacheRoot != null && Files.isRegularFile(cacheRoot.resolve(nz + "/" + wrapped + "/" + ny + ".png"), LinkOption.NOFOLLOW_LINKS)) return;
-            Thread.ofVirtual().start(() -> neighbour(nz, wrapped, ny));
+            Java17.startDaemon("Earth elevation fetch", () -> neighbour(nz, wrapped, ny));
         });
     }
 

@@ -1,6 +1,6 @@
 plugins {
     id 'java-library'
-    id 'net.neoforged.moddev' version '2.0.148'
+    id 'net.neoforged.moddev.legacyforge' version '2.0.149'
     id 'idea'
 }
 
@@ -29,7 +29,8 @@ sourceSets.main.resources {
 }
 
 repositories {
-    // Add here additional repositories if required by some of the dependencies below.
+    // ModDevGradle Legacy adds Forge's and Mojang's repositories; Parchment's names come from here.
+    maven { url = 'https://maven.parchmentmc.org/' ; content { includeGroup 'org.parchmentmc.data' } }
 }
 
 base {
@@ -54,9 +55,12 @@ def licenceNotice = tasks.register('licenceNotice') {
     }
 }
 
+// Forge 1.20.1 reads a jar's mixin configs from its manifest, not from mods.toml.
+def mixinConfigs = ['earthplatform.cubic.mixins.json', 'earthplatform.forge.mixins.json', 'earthplatform.axiom.mixins.json']
 tasks.named('jar', Jar) {
     manifest.attributes('Earth-Platform-Artifact': 'original-shader-compatibility-shim',
-            'Earth-Platform-Upstream-Bundled': 'false')
+            'Earth-Platform-Upstream-Bundled': 'false',
+            'MixinConfigs': mixinConfigs.join(','))
     from(licenceNotice) { into 'META-INF' }
     // The data credits and third-party notices travel with the jar, next to the licence.
     from(files('../CREDITS.md', '../THIRD_PARTY_NOTICES.md')) { into 'META-INF' }
@@ -91,27 +95,20 @@ def generateBuildIdentity = tasks.register('generateBuildIdentity') {
 sourceSets.main.resources.srcDir layout.buildDirectory.dir('generated/buildIdentity')
 tasks.named('processResources') { dependsOn generateBuildIdentity }
 
-// Mojang ships Java 21 to end users in 1.21.1, so mods should target Java 21.
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+// Minecraft 1.20.1 ships Java 17 to players, so the mod targets Java 17.
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
-// Declared above the runs so the Bug Courier server run can put the jar on its classpath only.
-def bugCourierJar = providers.gradleProperty('bugCourierJar')
-        .orElse(providers.environmentVariable('EARTH_BUG_COURIER_JAR'))
-
-neoForge {
-    // Specify the version of NeoForge to use.
-    version = project.neo_version
+legacyForge {
+    // Forge for Minecraft 1.20.1 (see forge_version in gradle.properties for why this build).
+    version = "${minecraft_version}-${forge_version}"
 
     parchment {
         mappingsVersion = project.parchment_mappings_version
         minecraftVersion = project.parchment_minecraft_version
     }
 
-    // This line is optional. Access Transformers are automatically detected
-    // accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+    // Access Transformers are automatically detected at META-INF/accesstransformer.cfg.
 
-    // Default run configurations.
-    // These can be tweaked, removed, or duplicated as needed.
     runs {
         client {
             client()
@@ -119,67 +116,45 @@ neoForge {
             jvmArgument '-Xmx4G'
         }
 
-        // Headless dedicated server, without Bug Courier. A second run loads it from run/server-courier/mods.
+        // Headless dedicated server.
         server {
             server()
-            programArguments.add '--nogui'
+            programArgument '--nogui'
             gameDirectory = file('run/server-plain')
         }
-        // Bug Courier is a normal mod jar in this run's mods folder (stageBugCourier), not on the
-        // compile or default runtime classpath. That is how a player installs it.
-        serverCourier {
-            server()
-            programArguments.add '--nogui'
-            gameDirectory = file('run/server-courier')
-        }
-        // Dev dedicated server with NeoForge's game-test hook. ModDevGradle has no separate game-test run type;
-        // -Dneoforge.gameTestServer makes the dedicated server run registered tests and then exit.
+        // Dev dedicated server that runs the registered game tests and then exits.
         gameTestServer {
-            server()
+            type = 'gameTestServer'
             gameDirectory = file('run/gametest')
-            systemProperty 'neoforge.gameTestServer', 'true'
-            systemProperty 'neoforge.enabledGameTestNamespaces', 'earthplatform'
-        }
-        gameTestServerCourier {
-            server()
-            gameDirectory = file('run/gametest-courier')
-            systemProperty 'neoforge.gameTestServer', 'true'
-            systemProperty 'neoforge.enabledGameTestNamespaces', 'earthplatform'
+            systemProperty 'forge.enabledGameTestNamespaces', 'earthplatform'
         }
 
         data {
             data()
-            // example of overriding the workingDirectory set in configureEach above, uncomment if you want to use it
-            // gameDirectory = project.file('run-data')
-
-            // Specify the modid for data generation, where to output the resulting resource, and where to look for existing resources.
             programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
         }
 
         // applies to all the run configs above
         configureEach {
-            // Recommended logging data for a userdev environment
-            // The markers can be added/remove as needed separated by commas.
-            // "SCAN": For mods scan.
-            // "REGISTRIES": For firing of registry events.
-            // "REGISTRYDUMP": For getting the contents of all registries.
+            // "SCAN": For mods scan. "REGISTRIES": For firing of registry events. "REGISTRYDUMP": For the contents of all registries.
             systemProperty 'forge.logging.markers', 'REGISTRIES'
-
-            // Recommended logging level for the console
-            // You can set various levels here.
-            // Please read: https://stackoverflow.com/questions/2031163/when-to-use-the-different-log-levels
             logLevel = org.slf4j.event.Level.DEBUG
         }
     }
 
     mods {
         // define mod <-> source bindings
-        // these are used to tell the game which sources are for which mod
-        // multi mod projects should define one per mod
         "${mod_id}" {
             sourceSet(sourceSets.main)
         }
     }
+}
+
+// The mixin annotation processor writes the refmap that maps the mixins' Mojang names to the SRG
+// names Forge runs with; every config names it. The runs load the same configs the manifest lists.
+mixin {
+    add sourceSets.main, 'earthplatform.refmap.json'
+    mixinConfigs.each { config it }
 }
 
 // Sets up a dependency configuration called 'localRuntime'.
@@ -191,6 +166,12 @@ configurations {
 }
 
 dependencies {
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    // Forge 1.20.1 has no MixinExtras of its own, so the jar nests it (Jar-in-Jar) and Forge loads the
+    // newest copy any installed mod nests. The common jar's processor maps its injectors in the refmap.
+    compileOnly(annotationProcessor('io.github.llamalad7:mixinextras-common:0.4.1'))
+    implementation(jarJar('io.github.llamalad7:mixinextras-forge:0.4.1'))
+
     // Example optional mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
@@ -216,29 +197,30 @@ dependencies {
 
 // Exact, independently installed shader inputs. Nothing is resolved from a Maven
 // coordinate, downloaded, extracted, installed, shaded, or added to localRuntime.
-def officialIrisJar = providers.gradleProperty('installedIrisJar')
-        .orElse(providers.environmentVariable('EARTH_INSTALLED_IRIS_JAR'))
-        .orElse(providers.systemProperty('earthplatform.installedIrisTestJar'))
-def officialSodiumJar = providers.gradleProperty('installedSodiumJar')
-        .orElse(providers.environmentVariable('EARTH_INSTALLED_SODIUM_JAR'))
-        .orElse(providers.systemProperty('earthplatform.installedSodiumTestJar'))
+// On Forge 1.20.1 these are Embeddium (Sodium's Forge port) and Oculus (Iris's), plus Photon.
+def officialEmbeddiumJar = providers.gradleProperty('installedEmbeddiumJar')
+        .orElse(providers.environmentVariable('EARTH_INSTALLED_EMBEDDIUM_JAR'))
+        .orElse(providers.systemProperty('earthplatform.installedEmbeddiumTestJar'))
+def officialOculusJar = providers.gradleProperty('installedOculusJar')
+        .orElse(providers.environmentVariable('EARTH_INSTALLED_OCULUS_JAR'))
+        .orElse(providers.systemProperty('earthplatform.installedOculusTestJar'))
 def officialShaderPack = providers.gradleProperty('installedShaderPack')
         .orElse(providers.environmentVariable('EARTH_INSTALLED_SHADER_PACK'))
         .orElse(providers.systemProperty('earthplatform.installedShaderTestPack'))
-def officialIrisFiles = files(officialIrisJar.map { file(it) })
-def officialSodiumFiles = files(officialSodiumJar.map { file(it) })
+def officialEmbeddiumFiles = files(officialEmbeddiumJar.map { file(it) })
+def officialOculusFiles = files(officialOculusJar.map { file(it) })
 def officialShaderPackFiles = files(officialShaderPack.map { file(it) })
 def officialShaderInputs = [
-        iris: [provider:officialIrisJar, files:officialIrisFiles, version:'1.8.14-beta.1+mc1.21.1', size:2540723L,
-               sha256:'60d5f8bf52f25e9986440f4a4270a6bd986d9cff994510e1108ac1547063b314'],
-        sodium: [provider:officialSodiumJar, files:officialSodiumFiles, version:'0.8.12-beta.1+mc1.21.1', size:1291422L,
-                 sha256:'dc2838d5538db39414171fe86586ab89d1a30d2fd97f59229cc44cf3777f569d'],
+        embeddium: [provider:officialEmbeddiumJar, files:officialEmbeddiumFiles, version:'0.3.31+mc1.20.1', size:1320675L,
+                    sha256:'eed3d1325f2acc2fd4e69bb495e5ccb91d962126ac5330f0582ebc2a3daf47fb'],
+        oculus: [provider:officialOculusJar, files:officialOculusFiles, version:'1.20.1-1.8.0', size:2851119L,
+                 sha256:'0945df0cba0f62b3901dd80c3268e5311b770ece78c78037a45db12ac0425fef'],
         photon: [provider:officialShaderPack, files:officialShaderPackFiles, version:'v1.3b', size:3800987L,
                  sha256:'120897768eaa8cb1f14a3e98f88dff009ae3204ee3b96904a4fe8586edfc1ead']
 ]
 def verifyOfficialShaderInputs = tasks.register('verifyOfficialShaderInputs') {
     group = 'verification'
-    description = 'Verify exact separately supplied Iris, Sodium and Photon files without fetching or installing them.'
+    description = 'Verify exact separately supplied Embeddium, Oculus and Photon files without fetching or installing them.'
     officialShaderInputs.each { name, spec ->
         inputs.files(spec.files).withPropertyName('official_' + name)
         inputs.property(name + '_sha256', spec.sha256)
@@ -246,7 +228,7 @@ def verifyOfficialShaderInputs = tasks.register('verifyOfficialShaderInputs') {
     doLast {
         officialShaderInputs.each { name, spec ->
             if (!spec.provider.isPresent())
-                throw new GradleException('Supply the unchanged external ' + name + ' artifact using installedIrisJar, installedSodiumJar and installedShaderPack properties or EARTH_INSTALLED_IRIS_JAR, EARTH_INSTALLED_SODIUM_JAR and EARTH_INSTALLED_SHADER_PACK. This shim does not download or bundle upstream inputs.')
+                throw new GradleException('Supply the unchanged external ' + name + ' artifact using installedEmbeddiumJar, installedOculusJar and installedShaderPack properties or EARTH_INSTALLED_EMBEDDIUM_JAR, EARTH_INSTALLED_OCULUS_JAR and EARTH_INSTALLED_SHADER_PACK. This shim does not download or bundle upstream inputs.')
             def supplied = file(spec.provider.get())
             if (!supplied.isFile() || supplied.length() != spec.size)
                 throw new GradleException('Missing or unsupported separately supplied ' + name + ' artifact: ' + supplied)
@@ -256,32 +238,23 @@ def verifyOfficialShaderInputs = tasks.register('verifyOfficialShaderInputs') {
         }
     }
 }
-// Sodium's classes, its config API among them, sit in a jar nested inside the published jar. The Earth
-// page in Sodium's Video Settings compiles against that inner jar; it stays compile-only like the rest.
-def sodiumApiJar = layout.buildDirectory.file('sodium-api/sodium-mod.jar')
-def extractSodiumApi = tasks.register('extractSodiumApi') {
-    dependsOn verifyOfficialShaderInputs
-    inputs.files(officialSodiumFiles)
-    outputs.file(sodiumApiJar)
-    doLast {
-        def out = sodiumApiJar.get().asFile
-        out.parentFile.mkdirs()
-        new java.util.zip.ZipFile(file(officialSodiumJar.get())).withCloseable { outer ->
-            def inner = outer.entries().find { it.name ==~ /META-INF\/jarjar\/net\.caffeinemc\.sodium-neoforge-.*-mod\.jar/ }
-            if (inner == null) throw new GradleException('The Sodium jar has no nested mod jar to compile the Sodium options page against.')
-            out.bytes = outer.getInputStream(inner).bytes
+
+// Forge 1.20.1 mod jars ship in SRG names; the mod* configurations remap them to the Mojang names
+// the code compiles against, and they take only module dependencies. So each supplied file is a
+// module of a one-file local repository (its own folder, only this group), which still resolves to
+// exactly the file verifyOfficialShaderInputs checks. They stay compile-only: never on a runtime or
+// test runtime classpath. Without the files the build names them in verifyOfficialShaderInputs.
+[officialEmbeddiumJar, officialOculusJar].each { supplied ->
+    if (!supplied.isPresent()) return
+    def jar = file(supplied.get())
+    repositories {
+        flatDir {
+            name = 'earthplatformExternal' + jar.name.hashCode()
+            dirs jar.parentFile
+            content { includeGroup 'earthplatform.external' }
         }
     }
-}
-dependencies {
-    compileOnly files(sodiumApiJar) { builtBy extractSodiumApi }
-}
-
-dependencies {
-    compileOnly officialIrisFiles
-    compileOnly officialSodiumFiles
-    testCompileOnly officialIrisFiles
-    testCompileOnly officialSodiumFiles
+    dependencies { modCompileOnly "earthplatform.external:${jar.name - ~/\.jar$/}" }
 }
 // Photon is a verified data input only; it is never on any JVM classpath.
 tasks.named('compileJava') { dependsOn verifyOfficialShaderInputs }
@@ -293,8 +266,8 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
     var replaceProperties = [
             minecraft_version      : minecraft_version,
             minecraft_version_range: minecraft_version_range,
-            neo_version            : neo_version,
-            neo_version_range      : neo_version_range,
+            forge_version          : forge_version,
+            forge_version_range    : forge_version_range,
             loader_version_range   : loader_version_range,
             mod_id                 : mod_id,
             mod_name               : mod_name,
@@ -310,10 +283,11 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
 // this works with both building through Gradle and the IDE.
 sourceSets.main.resources.srcDir generateModMetadata
 // To avoid having to run "generateModMetadata" manually, make it run on every project reload
-neoForge.ideSyncTask generateModMetadata
+legacyForge.ideSyncTask generateModMetadata
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation
+    options.release = 17
 }
 
 // IDEA no longer automatically downloads sources/javadoc jars for dependencies, so we need to explicitly enable the behavior.
@@ -324,55 +298,20 @@ idea {
     }
 }
 
-// Bug Courier is compile-only. It is not bundled, and it is not on the runtime classpath, so the
-// game still starts when a player has not installed it. The bridge class is the only one that
-// names its types, and that class is loaded only when the mod is present on a client.
-def bugCourierFiles = files(bugCourierJar.map { file(it) })
-def verifyBugCourier = tasks.register('verifyBugCourier') {
-    def path = bugCourierJar.orNull
-    def expected = 'a5498561e0e5297f21ed5dfda515c929944d98104be362dd6f5cf3b055ee3890'
-    inputs.property('jar', path == null ? '' : path)
-    doLast {
-        if (path == null) throw new GradleException('Set EARTH_BUG_COURIER_JAR to bugcourier-neoforge-1.21.1-0.1.0.jar (see docs/BUILDING.md).')
-        def actual = java.security.MessageDigest.getInstance('SHA-256').digest(file(path).bytes).encodeHex().toString()
-        if (actual != expected) throw new GradleException("${path} has SHA-256 ${actual}, expected ${expected}")
-    }
-}
-
 dependencies {
-    compileOnly bugCourierFiles
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
-tasks.named('compileJava') { dependsOn verifyBugCourier }
 
-// Copies the checked Bug Courier jar into the two runs that boot with it installed.
-def stageBugCourier = tasks.register('stageBugCourier') {
-    dependsOn verifyBugCourier
-    def jar = bugCourierJar
-    def destinations = ['run/server-courier/mods', 'run/gametest-courier/mods']
-    inputs.property('jar', jar.orElse(''))
-    outputs.files(destinations.collect { file("${it}/bugcourier-neoforge-1.21.1-0.1.0.jar") })
-    doLast {
-        def source = file(jar.get()).toPath()
-        destinations.each { dir ->
-            def dest = file(dir).toPath()
-            java.nio.file.Files.createDirectories(dest)
-            java.nio.file.Files.copy(source, dest.resolve('bugcourier-neoforge-1.21.1-0.1.0.jar'), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        }
-    }
-}
-tasks.named('prepareServerCourierRun') { dependsOn stageBugCourier }
-tasks.named('prepareGameTestServerCourierRun') { dependsOn stageBugCourier }
-// Iris and Sodium are compile-only for tests too; no optional upstream class is ever on a test classpath.
+// Embeddium and Oculus are compile-only; no optional upstream class is ever on a test classpath.
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
     dependsOn verifyOfficialShaderInputs
     systemProperty 'earthplatform.test.projectDirectory', layout.projectDirectory.asFile.absolutePath
-    systemProperty 'earthplatform.test.minecraftJar', layout.buildDirectory.file("moddev/artifacts/neoforge-${neo_version}-merged.jar").get().asFile.absolutePath
-    [[officialIrisJar, 'earthplatform.installedIrisTestJar'],
-     [officialSodiumJar, 'earthplatform.installedSodiumTestJar'],
+    systemProperty 'earthplatform.test.minecraftJar', layout.buildDirectory.file("moddev/artifacts/forge-${minecraft_version}-${forge_version}-merged.jar").get().asFile.absolutePath
+    [[officialEmbeddiumJar, 'earthplatform.installedEmbeddiumTestJar'],
+     [officialOculusJar, 'earthplatform.installedOculusTestJar'],
      [officialShaderPack, 'earthplatform.installedShaderTestPack']].each { input ->
         if (input[0].isPresent()) systemProperty input[1], file(input[0].get()).absolutePath
     }
@@ -382,18 +321,15 @@ tasks.named('test', Test) {
     description = 'Run the engine tests without the separately supplied shader mods.'
 }
 
-neoForge {
-    unitTest {
-        enable()
-        testedMod = mods.earthplatform
-    }
-}
+// ModDevGradle Legacy has no unitTest block: the tests run on plain JUnit, with Minecraft and Forge
+// on the test classpath but no game loaded.
+legacyForge.addModdingDependenciesTo(sourceSets.test)
 
 sourceSets.main.java.srcDir '../geography/src/main/java'
 sourceSets.main.resources.srcDir '../geography/src/main/resources'
-// NeoForge's half of the loader glue; the game code in src/main is shared with ../fabric.
-sourceSets.main.java.srcDir 'src/neoforge/java'
-sourceSets.main.resources.srcDir 'src/neoforge/resources'
+// Forge's half of the loader glue; the game code in src/main is shared with ../fabric.
+sourceSets.main.java.srcDir 'src/forge/java'
+sourceSets.main.resources.srcDir 'src/forge/resources'
 
 // Resolve supported dev-client dependencies without opening a window or starting a server.
 // Useful when the native desktop terminal is offline but the managed build executor can fetch artifacts.
@@ -402,20 +338,21 @@ tasks.register('resolveClientRuntime') {
 }
 
 
-// Iris and Sodium stay compile-only and Photon stays off every JVM classpath.
+// Embeddium and Oculus stay compile-only and Photon stays off every JVM classpath. The compile
+// classpath holds their SRG-to-Mojang remapped copies, which keep the supplied file names.
 def verifyShaderBuildContract = tasks.register('verifyShaderBuildContract') {
     group = 'verification'
     dependsOn verifyOfficialShaderInputs
     doLast {
         def canonicalFiles = { collection -> collection.files.collect { it.canonicalFile } as Set }
-        def shaderMods = [file(officialIrisJar.get()).canonicalFile, file(officialSodiumJar.get()).canonicalFile] as Set
+        def fileNames = { collection -> collection.files.collect { it.name } as Set }
+        def shaderMods = [file(officialEmbeddiumJar.get()).canonicalFile, file(officialOculusJar.get()).canonicalFile] as Set
+        def shaderModNames = shaderMods.collect { it.name } as Set
         def photon = file(officialShaderPack.get()).canonicalFile
-        for (def compile : [configurations.compileClasspath, configurations.testCompileClasspath]) {
-            if (!canonicalFiles(compile).containsAll(shaderMods))
-                throw new GradleException('Exact external Iris and Sodium inputs must remain compile-only dependencies.')
-        }
+        if (!fileNames(configurations.compileClasspath).containsAll(shaderModNames))
+            throw new GradleException('Exact external Embeddium and Oculus inputs must remain compile-only dependencies.')
         for (def runtime : [configurations.runtimeClasspath, configurations.testRuntimeClasspath, tasks.named('test', Test).get().classpath]) {
-            if (!Collections.disjoint(canonicalFiles(runtime), shaderMods))
+            if (!Collections.disjoint(canonicalFiles(runtime), shaderMods) || !Collections.disjoint(fileNames(runtime), shaderModNames))
                 throw new GradleException('Shader inputs leaked into a runtime classpath.')
             if (canonicalFiles(runtime).contains(photon))
                 throw new GradleException('Photon is a separate data input and must never be placed on a JVM classpath.')
@@ -428,7 +365,7 @@ def verifyShaderBuildContract = tasks.register('verifyShaderBuildContract') {
 }
 
 // Distribution is only our shim. Each upstream file stays independently installed.
-// Detect forbidden paths and unchanged upstream entries, including nested Sodium
+// Detect forbidden paths and unchanged upstream entries, including nested upstream
 // classes. Nested archives are read in memory; no upstream entry is written out.
 tasks.register('verifyShimArtifact') {
     dependsOn tasks.named('jar'), tasks.named('test'), verifyShaderBuildContract
@@ -501,7 +438,13 @@ tasks.register('verifyShimArtifact') {
                 entries++
                 def path = entry.name.toLowerCase(java.util.Locale.ROOT)
                 if (path.endsWith('.class') && path.contains(' ')) failures.add('invalid duplicate class filename: ' + entry.name)
-                if (path.startsWith('io/bugcourier/') || path.startsWith('net/neoforged/') || path.startsWith('net/minecraft/')
+                // The one nested jar allowed is MixinExtras, which Forge 1.20.1 does not ship (Jar-in-Jar).
+                if (path ==~ /meta-inf\/jarjar\/mixinextras-forge-[0-9.]+\.jar/ || path == 'meta-inf/jarjar/metadata.json') return
+                if (path.startsWith('io/bugcourier/') || path.startsWith('net/neoforged/') || path.startsWith('net/minecraftforge/')
+                        || path.startsWith('net/minecraft/') || path.startsWith('com/llamalad7/')
+                        || path.startsWith('me/jellysquid/') || path.startsWith('org/embeddedt/') || path.startsWith('net/coderbot/')
+                        || path.startsWith('io/github/douira/') || path.startsWith('oculus/') || path.startsWith('kroppeb/')
+                        || path.startsWith('de/odysseus/') || path.startsWith('assets/embeddium/') || path.startsWith('assets/oculus/')
                         || path.startsWith('com/mojang/') || path.startsWith('com/seibel/') || path.startsWith('com/distanthorizons/')
                         || path.startsWith('net/irisshaders/') || path.startsWith('net/caffeinemc/')
                         || path.startsWith('assets/distanthorizons/') || path.startsWith('distanthorizons/')
@@ -520,7 +463,7 @@ tasks.register('verifyShimArtifact') {
         }
         sourceSets.main.allJava.files.each { source ->
             def text = source.getText('UTF-8')
-            if (text =~ /(?m)^\s*package\s+(com\.seibel|com\.distanthorizons|net\.irisshaders|net\.caffeinemc|net\.neoforged|net\.minecraft|com\.mojang)\b/)
+            if (text =~ /(?m)^\s*package\s+(com\.seibel|com\.distanthorizons|net\.irisshaders|net\.caffeinemc|net\.neoforged|net\.minecraftforge|net\.minecraft|com\.mojang|me\.jellysquid|org\.embeddedt|net\.coderbot)\b/)
                 failures.add('upstream namespace source: ' + source.name)
         }
         if (!failures.isEmpty()) throw new GradleException('Shim artifact contains forbidden upstream payloads: ' + failures)
@@ -533,7 +476,7 @@ tasks.register('verifyShimArtifact') {
                 fingerprintedPayloads:upstreamPayloads.size(),
                 requiredTestPartitions:['test'],
                 partitionResults:partitionResults, totalTests:partitionResults.values().sum { it.tests },
-                runtimeDependency:'Player supplies Iris, Sodium and Photon separately; no bundled or automatically downloaded upstream payload.',
+                runtimeDependency:'Player supplies Embeddium, Oculus and Photon separately; no bundled or automatically downloaded upstream payload.',
                 scope:'Namespace/resource/archive exclusion and exact upstream/nested-entry fingerprint scan; the unfiltered zero-skip headless test task required. Actual installed-mod startup/render/reload remains a separate runtime proof.'])) + '\n'
     }
 }

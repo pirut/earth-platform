@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -351,13 +352,14 @@ final class RangeFiles implements AutoCloseable {
     }
 
     /**
-     * Runs loads all at once, each on its own virtual thread, so as many transfers run together as
-     * the transfer limit allows (a parallel stream would stop at the processor count). Waits for
+     * Runs loads all at once, each on a daemon thread of its own, so as many transfers run together
+     * as the transfer limit allows (a parallel stream would stop at the processor count). Waits for
      * all of them, then rethrows the first failure.
      */
     static void all(java.util.List<Runnable> loads) {
         RuntimeException first = null;
-        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService threads = Java17.newTaskExecutor("Earth range load");
+        try {
             java.util.List<Future<?>> running = new java.util.ArrayList<>(loads.size());
             for (Runnable load : loads) running.add(threads.submit(() -> MemoryPressure.runHeavy(load)));
             for (Future<?> load : running) {
@@ -369,6 +371,8 @@ final class RangeFiles implements AutoCloseable {
                     throw new MissingTerrainException("Interrupted while prefetching");
                 }
             }
+        } finally {
+            Java17.closeExecutor(threads);
         }
         if (first != null) throw first;
     }

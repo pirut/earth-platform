@@ -7,17 +7,17 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * What the game code asks of the mod loader, NeoForge or Fabric, before and outside the game: which
+ * What the game code asks of the mod loader, Forge or Fabric, before and outside the game: which
  * mods are installed and where the game folder is. Safe from mixin plugins, which run before any
  * Minecraft class may load, so nothing here names one. The game-side calls are in {@link Platform}.
  */
 public interface Loader {
     Loader INSTANCE = load(Loader.class);
 
-    /** "neoforge" or "fabric". */
+    /** "forge" (Forge, and NeoForge 47.1, which names itself forge) or "fabric". */
     String name();
 
-    /** That loader's own version, such as a NeoForge build or a Fabric Loader build. */
+    /** That loader's own version, such as a Forge build or a Fabric Loader build. */
     String version();
 
     boolean isModLoaded(String modId);
@@ -32,14 +32,16 @@ public interface Loader {
     boolean hasClass(String className);
 
     /**
-     * Maps an intermediary class name ({@code a.b.C}) to this runtime's name. NeoForge runs
-     * Mojang names directly; Fabric translates from intermediary through its mapping resolver.
+     * Maps an intermediary class name ({@code a.b.C}) to this runtime's name. Forge runs Mojang
+     * class names directly; Fabric translates from intermediary through its mapping resolver.
      */
     default String runtimeClassName(String intermediary, String mojang) { return mojang; }
 
     /**
      * Maps an intermediary method name on {@code intermediaryOwner} (dotted) with an intermediary
-     * descriptor to this runtime's name. NeoForge runs Mojang names directly.
+     * descriptor to this runtime's name. Forge returns {@code mojang}, right only in a dev run: a
+     * Forge 1.20.1 release runs SRG member names, so code that looks up Minecraft members by name
+     * there must carry the SRG name itself. (Axiom, the one caller, has no Forge 1.20.1 build.)
      */
     default String runtimeMethodName(String intermediaryOwner, String intermediaryName, String intermediaryDesc, String mojang) {
         return mojang;

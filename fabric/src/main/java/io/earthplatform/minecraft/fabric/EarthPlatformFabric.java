@@ -1,7 +1,7 @@
 package io.earthplatform.minecraft.fabric;
 
-import fuzs.forgeconfigapiport.fabric.api.neoforge.v4.NeoForgeConfigRegistry;
-import fuzs.forgeconfigapiport.fabric.api.neoforge.v4.NeoForgeModConfigEvents;
+import fuzs.forgeconfigapiport.api.config.v2.ForgeConfigRegistry;
+import fuzs.forgeconfigapiport.api.config.v2.ModConfigEvents;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicPoiClaims;
@@ -33,38 +33,37 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.core.Registry;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.advancements.CriteriaTriggers;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.SpawnPlacements;
-import net.neoforged.fml.config.ModConfig;
+import net.minecraftforge.fml.config.ModConfig;
 
 /**
  * The Fabric entry point: Fabric API's events (and, where it has none, the mixins in
- * {@code io.earthplatform.minecraft.fabric.mixin}) handed to the same game code NeoForge's events reach.
+ * {@code io.earthplatform.minecraft.fabric.mixin}) handed to the same game code Forge's events reach.
  */
 public final class EarthPlatformFabric implements ModInitializer {
-    /** Extra spawn rules, OR'd with vanilla's in {@code SpawnPlacementsMixin}, as NeoForge's Operation.OR does. */
+    /** Extra spawn rules, OR'd with vanilla's in {@code SpawnPlacementsMixin}, as Forge's Operation.OR does. */
     public static final Map<EntityType<?>, SpawnPlacements.SpawnPredicate<?>> SPAWN_RULES = new IdentityHashMap<>();
 
-    /** Runs /earth after every other mod's commands, as NeoForge's lowest priority does. */
-    private static final ResourceLocation LAST = ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "last");
+    /** Runs /earth after every other mod's commands, as Forge's lowest priority does. */
+    private static final ResourceLocation LAST = new ResourceLocation(EarthPlatformMod.MOD_ID, "last");
 
     @Override
     public void onInitialize() {
         // Classes that read engine flags once may initialize before the settings files load, so the flags'
         // settings are read here, before anything else of the mod runs (see EngineToggles).
         EngineToggles.preload(FabricLoader.getInstance().getConfigDir());
-        NeoForgeModConfigEvents.loading(EarthPlatformMod.MOD_ID).register(EarthConfig::apply);
-        NeoForgeModConfigEvents.reloading(EarthPlatformMod.MOD_ID).register(EarthConfig::apply);
-        NeoForgeConfigRegistry.INSTANCE.register(EarthPlatformMod.MOD_ID, ModConfig.Type.CLIENT, EarthConfig.CLIENT_SPEC);
-        NeoForgeConfigRegistry.INSTANCE.register(EarthPlatformMod.MOD_ID, ModConfig.Type.COMMON, EarthConfig.COMMON_SPEC);
+        ModConfigEvents.loading(EarthPlatformMod.MOD_ID).register(EarthConfig::apply);
+        ModConfigEvents.reloading(EarthPlatformMod.MOD_ID).register(EarthConfig::apply);
+        ForgeConfigRegistry.INSTANCE.register(EarthPlatformMod.MOD_ID, ModConfig.Type.CLIENT, EarthConfig.CLIENT_SPEC);
+        ForgeConfigRegistry.INSTANCE.register(EarthPlatformMod.MOD_ID, ModConfig.Type.COMMON, EarthConfig.COMMON_SPEC);
         EarthConfig.setup();
 
         // The reached_place advancement criterion, which datapacks name in their advancements.
-        Registry.register(BuiltInRegistries.TRIGGER_TYPES, PlaceTrigger.ID, PlaceTrigger.INSTANCE);
+        CriteriaTriggers.register(PlaceTrigger.INSTANCE);
 
         CubePayloads.register(new FabricPayloads());
         EarthWorlds.payloads(new FabricPayloads());
@@ -137,7 +136,6 @@ public final class EarthPlatformFabric implements ModInitializer {
             EarthRules.loggedOut(handler.player);
         });
 
-        io.earthplatform.minecraft.bug.BugReporting.registerIfPresent();
         EarthPlatformMod.LOGGER.info("Earth Platform loaded");
     }
 }

@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
 import java.awt.image.BufferedImage;
@@ -86,7 +87,7 @@ public final class ImagerySource implements AutoCloseable {
     public int pixel(long px, long py, int zoom) {
         long across = (long) TILE_SIZE << zoom;
         px = Math.floorMod(px, across);
-        py = Math.clamp(py, 0, across - 1);
+        py = Java17.clamp(py, 0, across - 1);
         int tx = (int) (px >> 8), ty = (int) (py >> 8);
         long key = (long) zoom << 58 | (long) tx << 29 | ty;
         long[] previous = lastKey.get();
@@ -157,8 +158,8 @@ public final class ImagerySource implements AutoCloseable {
             return;
         }
         double tileBlocks = grid.worldWidthBlocks() / n;
-        int stepsX = Math.clamp((int) Math.ceil((maxX - minX) / Math.max(1.0, tileBlocks * 0.5)), 4, 24);
-        int stepsZ = Math.clamp((int) Math.ceil((maxZ - minZ) / Math.max(1.0, tileBlocks * 0.5)), 4, 24);
+        int stepsX = Java17.clamp((int) Math.ceil((maxX - minX) / Math.max(1.0, tileBlocks * 0.5)), 4, 24);
+        int stepsZ = Java17.clamp((int) Math.ceil((maxZ - minZ) / Math.max(1.0, tileBlocks * 0.5)), 4, 24);
         java.util.Set<Long> keys = new java.util.LinkedHashSet<>();
         for (int j = 0; j <= stepsZ; j++) {
             double z = minZ + (maxZ - minZ) * j / stepsZ;
@@ -167,7 +168,7 @@ public final class ImagerySource implements AutoCloseable {
                 GeoPoint p = grid.tryGeographic(x, z);
                 if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
                 int tx = Math.floorMod((int) Math.floor(MercatorGrid.UNIT.pixelX(MercatorGrid.UNIT.blockX(p), zoom) / TILE_SIZE), n);
-                int ty = Math.clamp((int) Math.floor(MercatorGrid.UNIT.pixelY(MercatorGrid.UNIT.blockZ(p), zoom) / TILE_SIZE), 0, n - 1);
+                int ty = Java17.clamp((int) Math.floor(MercatorGrid.UNIT.pixelY(MercatorGrid.UNIT.blockZ(p), zoom) / TILE_SIZE), 0, n - 1);
                 keys.add((long) tx << 32 | ty & 0xFFFFFFFFL);
             }
         }

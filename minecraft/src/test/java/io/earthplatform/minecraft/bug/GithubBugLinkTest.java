@@ -92,32 +92,23 @@ class GithubBugLinkTest {
         assertEquals("no log yet", LogExcerpt.tail(dir.resolve("missing"), 4, 200));
     }
 
-    @Test void onlyTheBridgeClassNamesBugCourier() throws Exception {
-        String reporting = new String(classBytes("io/earthplatform/minecraft/bug/BugReporting.class"), StandardCharsets.ISO_8859_1);
-        String place = new String(classBytes("io/earthplatform/minecraft/bug/BugPlace.class"), StandardCharsets.ISO_8859_1);
-        String link = new String(classBytes("io/earthplatform/minecraft/bug/GithubBugLink.class"), StandardCharsets.ISO_8859_1);
-        String bridge = new String(classBytes("io/earthplatform/minecraft/bug/BugCourierBridge.class"), StandardCharsets.ISO_8859_1);
-        assertFalse(reporting.contains("io/bugcourier"));
-        assertFalse(reporting.contains("io.bugcourier"));
-        assertFalse(place.contains("io/bugcourier"));
-        assertFalse(link.contains("io/bugcourier"));
-        assertTrue(bridge.contains("io/bugcourier/api/BugReports"));
-        assertTrue(bridge.contains("io/bugcourier/core/Trackers"));
-        assertTrue(reporting.contains("BugCourierBridge"));
+    @Test void noClassNamesBugCourier() throws Exception {
+        for (String name : new String[] {"BugReporting", "BugPlace", "GithubBugLink"}) {
+            String bytes = new String(classBytes("io/earthplatform/minecraft/bug/" + name + ".class"), StandardCharsets.ISO_8859_1);
+            assertFalse(bytes.contains("io/bugcourier"), name);
+            assertFalse(bytes.contains("BugCourierBridge"), name);
+        }
+        assertNull(GithubBugLinkTest.class.getClassLoader().getResource("io/earthplatform/minecraft/bug/BugCourierBridge.class"));
     }
 
-    @Test void issueTemplateAndMetadataKeepTheDependencyOptional() throws Exception {
+    @Test void issueTemplateStaysAndMetadataHasNoBugCourier() throws Exception {
         Path project = Path.of(System.getProperty("earthplatform.test.projectDirectory"));
         String template = Files.readString(project.resolve("../.github/ISSUE_TEMPLATE/bug-courier.md"));
         assertTrue(template.contains("labels: bug, bug-courier"));
-        assertTrue(template.contains("name: Bug Courier report"));
-        String toml = Files.readString(project.resolve("src/main/templates/META-INF/neoforge.mods.toml"));
-        assertTrue(toml.contains("modId=\"bugcourier\""));
-        assertTrue(toml.contains("type=\"optional\""));
-        assertFalse(toml.contains("modId=\"bugcourier\"\n    type=\"required\""));
+        String toml = Files.readString(project.resolve("src/main/templates/META-INF/mods.toml"));
+        assertFalse(toml.contains("bugcourier"));
         String fabric = Files.readString(project.resolve("../fabric/src/main/resources/fabric.mod.json"));
-        assertTrue(fabric.contains("\"bugcourier\": \">=0.1.0\""));
-        assertFalse(fabric.substring(fabric.indexOf("\"depends\""), fabric.indexOf("\"suggests\"")).contains("bugcourier"));
+        assertFalse(fabric.contains("bugcourier"));
     }
 
     private static byte[] classBytes(String path) throws Exception {

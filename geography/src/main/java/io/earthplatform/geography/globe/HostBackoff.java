@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -184,7 +185,7 @@ public final class HostBackoff {
     /** Asks the host for the first byte of a healthy (or rotated) file with a hard body deadline; any non-5xx answer means it is back. */
     private static void check(URI uri, Health health, long outageSince) {
         try {
-            Thread.ofVirtual().name("earth-host-check").start(() -> {
+            Java17.startDaemon("earth-host-check", () -> {
                 boolean recovered = false;
                 try {
                     Duration timeout = checkTimeout;

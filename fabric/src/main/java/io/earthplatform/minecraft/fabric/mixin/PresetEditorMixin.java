@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** The Earth world type's Customize button opens the place picker, as NeoForge's RegisterPresetEditorsEvent does. */
+/** The Earth world type's Customize button opens the place picker, as Forge's RegisterPresetEditorsEvent does. */
 @Mixin(WorldCreationUiState.class)
 abstract class PresetEditorMixin {
     private static final PresetEditor EARTHPLATFORM$EDITOR = (parent, context) -> EarthPlayClient.presetEditor(parent);

@@ -1,4 +1,4 @@
-package io.earthplatform.minecraft.neoforge;
+package io.earthplatform.minecraft.forge;
 
 import io.earthplatform.minecraft.platform.Loader;
 import java.lang.invoke.MethodHandle;
@@ -9,21 +9,24 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
-import net.neoforged.fml.ModList;
-import net.neoforged.fml.loading.FMLEnvironment;
-import net.neoforged.fml.loading.FMLLoader;
-import net.neoforged.fml.loading.FMLPaths;
-import net.neoforged.fml.loading.LoadingModList;
-import net.neoforged.fml.loading.moddiscovery.ModFileInfo;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.loading.FMLEnvironment;
+import net.minecraftforge.fml.loading.FMLLoader;
+import net.minecraftforge.fml.loading.FMLPaths;
+import net.minecraftforge.fml.loading.LoadingModList;
+import net.minecraftforge.fml.loading.moddiscovery.ModFileInfo;
 
-/** {@link Loader} on NeoForge. Reads the loading mod list, which is there before mods construct. */
-public final class NeoForgeLoader implements Loader {
-    @Override public String name() { return "neoforge"; }
+/**
+ * {@link Loader} on Forge. Reads the loading mod list, which is there before mods construct.
+ * NeoForge 47.1 is a Forge fork that still calls itself "forge", so it reports as Forge too.
+ */
+public final class ForgeLoader implements Loader {
+    @Override public String name() { return "forge"; }
 
     @Override public String version() {
         ModList mods = ModList.get();
         if (mods == null) return "unknown";
-        return mods.getModContainerById("neoforge").map(container -> container.getModInfo().getVersion().toString()).orElse("unknown");
+        return mods.getModContainerById("forge").map(container -> container.getModInfo().getVersion().toString()).orElse("unknown");
     }
 
     @Override public boolean isModLoaded(String modId) {

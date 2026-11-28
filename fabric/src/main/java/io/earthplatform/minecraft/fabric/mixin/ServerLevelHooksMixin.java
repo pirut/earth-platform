@@ -9,17 +9,17 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** NeoForge's level save and sleep-finished events, where NeoForge fires them. */
+/** Forge's level save and sleep-finished events, where Forge fires them. */
 @Mixin(ServerLevel.class)
 abstract class ServerLevelHooksMixin {
-    /** After the chunks and entities are written, as NeoForge's LevelEvent.Save. */
+    /** After the chunks and entities are written, as Forge's LevelEvent.Save. */
     @Inject(method = "save", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/entity/PersistentEntitySectionManager;autoSave()V", shift = At.Shift.AFTER))
     private void earthplatform$savedAuto(CallbackInfo info) { CubicEvents.save((ServerLevel) (Object) this); }
 
     @Inject(method = "save", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/entity/PersistentEntitySectionManager;saveAll()V", shift = At.Shift.AFTER))
     private void earthplatform$savedAll(CallbackInfo info) { CubicEvents.save((ServerLevel) (Object) this); }
 
-    /** A night slept through, as NeoForge's SleepFinishedTimeEvent. */
+    /** A night slept through, as Forge's SleepFinishedTimeEvent. */
     @ModifyArg(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;setDayTime(J)V"))
     private long earthplatform$sleptThrough(long newTime) {
         EarthBasics.sleptThrough((ServerLevel) (Object) this, newTime);

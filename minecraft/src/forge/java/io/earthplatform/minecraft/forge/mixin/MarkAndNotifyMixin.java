@@ -1,4 +1,4 @@
-package io.earthplatform.minecraft.neoforge.mixin;
+package io.earthplatform.minecraft.forge.mixin;
 
 import io.earthplatform.minecraft.cubic.CubeWorld;
 import io.earthplatform.minecraft.cubic.CubicLevel;
@@ -13,12 +13,13 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * NeoForge's markAndNotifyBlock, which its block snapshots call once a placement event lets a
- * placement stand, notifies through the cube store in cubic columns, as setBlock does.
+ * Forge's markAndNotifyBlock, which its block snapshots call once a placement event lets a
+ * placement stand, notifies through the cube store in cubic columns, as setBlock does. Forge adds
+ * the method, so it has no SRG name to map.
  */
 @Mixin(Level.class)
 abstract class MarkAndNotifyMixin {
-    @Inject(method = "markAndNotifyBlock", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "markAndNotifyBlock", at = @At("HEAD"), cancellable = true, remap = false)
     private void earthplatform$cubeNotify(BlockPos pos, @Nullable LevelChunk chunk, BlockState old, BlockState state, int flags, int depth, CallbackInfo info) {
         CubicLevel level = (CubicLevel) this;
         CubeWorld cubes = level.earthplatform$cubes();

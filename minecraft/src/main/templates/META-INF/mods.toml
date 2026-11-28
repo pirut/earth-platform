@@ -1,4 +1,4 @@
-# This is an example neoforge.mods.toml file. It contains the data relating to the loading mods.
+# This is the mods.toml file Forge 1.20.1 (and NeoForge 47.1) reads. It contains the data relating to the loading mods.
 # There are several mandatory fields (#mandatory), and many more that are optional (#optional).
 # The overall format is standard TOML format, v0.5.0.
 # Note that there are a couple of TOML lists in this file.
@@ -7,7 +7,7 @@
 # The name of the mod loader type to load - for regular FML @Mod mods it should be javafml
 modLoader="javafml" #mandatory
 
-# A version range to match for said mod loader - for regular FML @Mod it will be the FML version. This is currently 2.
+# A version range to match for said mod loader - for regular FML @Mod it will be the FML version. This is 47 for Forge 1.20.1.
 loaderVersion="${loader_version_range}" #mandatory
 
 # The mod's license as an SPDX id, from mod_license in gradle.properties (LGPL-3.0-only).
@@ -79,17 +79,8 @@ The real Earth in Minecraft at true scale: every mountain at its real height, re
 Choose the Earth world type in Create World and pick where to start. Travel anywhere with /earth visit <place> or /earth goto <latitude> <longitude>.
 '''
 
-# One cubic core: true-height cube storage behind the vanilla Level API.
-[[mixins]]
-config="${mod_id}.cubic.mixins.json"
-
-# NeoForge-only hooks; the Fabric jar has its own.
-[[mixins]]
-config="${mod_id}.neoforge.mixins.json"
-
-# Axiom reads chunk sections and build height directly; active only when Axiom is installed.
-[[mixins]]
-config="${mod_id}.axiom.mixins.json"
+# Forge 1.20.1 reads the mixin configs from the jar manifest's MixinConfigs (see build.gradle):
+# the cubic core, the Forge-only hooks and Axiom's, which is active only when Axiom is installed.
 
 # The [[accessTransformers]] block allows you to declare where your AT file is.
 # If this block is omitted, a fallback attempt will be made to load an AT from META-INF/accesstransformer.cfg
@@ -99,15 +90,14 @@ config="${mod_id}.axiom.mixins.json"
 # A dependency - use the . to indicate dependency for a specific modid. Dependencies are optional.
 [[dependencies.${mod_id}]] #optional
     # the modid of the dependency
-    modId="neoforge" #mandatory
-    # The type of the dependency. Can be one of "required", "optional", "incompatible" or "discouraged" (case insensitive).
-    # 'required' requires the mod to exist, 'optional' does not
-    # 'incompatible' will prevent the game from loading when the mod exists, and 'discouraged' will show a warning
-    type="required" #mandatory
+    modId="forge" #mandatory
+    # Does this dependency have to exist? If not, ordering below must be specified. Forge 1.20.1 reads
+    # "mandatory" (the "type" field came with later loaders).
+    mandatory=true #mandatory
     # Optional field describing why the dependency is required or why it is incompatible
     # reason="..."
     # The version range of the dependency
-    versionRange="${neo_version_range}" #mandatory
+    versionRange="${forge_version_range}" #mandatory
     # An ordering relationship for the dependency.
     # BEFORE - This mod is loaded BEFORE the dependency
     # AFTER - This mod is loaded AFTER the dependency
@@ -118,7 +108,7 @@ config="${mod_id}.axiom.mixins.json"
 # Here's another dependency
 [[dependencies.${mod_id}]]
     modId="minecraft"
-    type="required"
+    mandatory=true
     # This version range declares a minimum of the current minecraft version up to but not including the next major version
     versionRange="${minecraft_version_range}"
     ordering="NONE"
@@ -130,30 +120,17 @@ config="${mod_id}.axiom.mixins.json"
 #[features.${mod_id}]
 #openGLVersion="[3.2,)"
 
-# These remain separately installed optional inputs. Players update Sodium and Iris on their own
-# (Sodium Extra needs Sodium 0.8.13), so any 0.8.x Sodium and 1.8.x Iris from the tested ones up loads.
+# These remain separately installed optional inputs: Embeddium (Sodium's Forge port) and Oculus
+# (Iris's). Any 0.3.x Embeddium from the tested one up and any 1.8.x Oculus loads.
 [[dependencies.${mod_id}]]
-    modId="iris"
-    type="optional"
-    versionRange="[1.8.14-beta.1+mc1.21.1,1.9)"
+    modId="embeddium"
+    mandatory=false
+    versionRange="[0.3.31,0.4)"
     ordering="AFTER"
     side="CLIENT"
 [[dependencies.${mod_id}]]
-    modId="sodium"
-    type="optional"
-    versionRange="[0.8.12-beta.1+mc1.21.1,0.9)"
+    modId="oculus"
+    mandatory=false
+    versionRange="[1.8.0,1.9)"
     ordering="AFTER"
     side="CLIENT"
-
-# Bug Courier adds the pause-menu report button. The game runs the same without it.
-# Reports are filed on the client, so a dedicated server does not need the jar.
-[[dependencies.${mod_id}]]
-    modId="bugcourier"
-    type="optional"
-    versionRange="[0.1.0,1.0)"
-    ordering="AFTER"
-    side="CLIENT"
-
-[modproperties.${mod_id}]
-bugcourier_tracker="github:pirut/earth-platform"
-bugcourier_labels="bug,bug-courier"

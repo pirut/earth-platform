@@ -3,7 +3,7 @@ plugins {
     id 'java'
 }
 
-// The Fabric jar is built from the same game code as the NeoForge one in ../minecraft: only the
+// The Fabric jar is built from the same game code as the Forge one in ../minecraft: only the
 // loader glue in src/main/java here differs. Version, ids and Minecraft version come from there.
 def shared = new Properties()
 file('../minecraft/gradle.properties').withInputStream { shared.load(it) }
@@ -15,7 +15,8 @@ version = mod_version
 group = mod_group_id
 base { archivesName = mod_id + '-fabric' }
 
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+// Minecraft 1.20.1 ships Java 17 to players, so the mod targets Java 17.
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 sourceSets.main {
     java.srcDirs = ['src/main/java', '../minecraft/src/main/java', '../geography/src/main/java']
@@ -23,7 +24,7 @@ sourceSets.main {
 }
 
 repositories {
-    // Forge Config API Port: NeoForge's config classes on Fabric.
+    // Forge Config API Port: Forge's config classes on Fabric.
     maven {
         url = 'https://raw.githubusercontent.com/Fuzss/modresources/main/maven/'
         content { includeGroup 'fuzs.forgeconfigapiport' }
@@ -48,21 +49,18 @@ loom {
             server()
             runDir 'run-server'
         }
-        serverCourier {
-            server()
-            runDir 'run-server-courier'
-        }
     }
 }
 
-// Exact, separately downloaded Iris and Sodium (Fabric builds), compile-only like on NeoForge.
+// Exact, separately downloaded Iris and Sodium (Fabric builds for 1.20.1), compile-only like on Forge.
 def fabricIrisJar = providers.gradleProperty('installedFabricIrisJar').orElse(providers.environmentVariable('EARTH_INSTALLED_FABRIC_IRIS_JAR'))
 def fabricSodiumJar = providers.gradleProperty('installedFabricSodiumJar').orElse(providers.environmentVariable('EARTH_INSTALLED_FABRIC_SODIUM_JAR'))
 
-// The build reads them by SHA-256 only, as the NeoForge build does with its own copies (docs/BUILDING.md).
+// The build reads them by SHA-256 only, as the Forge build does with its own copies (docs/BUILDING.md):
+// Iris 1.7.6+mc1.20.1 and Sodium 0.5.13+mc1.20.1.
 def fabricInputs = [
-        (fabricIrisJar): '0ceb694040b4628bf3fa02286cfe5f0db833195669ab07f8caa4001359763eff',
-        (fabricSodiumJar): '3d43c14985a4deb19c654aad3393b454cf57e1ebcbba86c4ae6a98dfc60eca2d',
+        (fabricIrisJar): '9eb15e563e0c9ae6eff15b7863f8432dd290cf9f724c7373e9b15b14aa829ed5',
+        (fabricSodiumJar): '688c26029ce69f0b1f7cf936866656ca6723228ac46c4aef5b5f793b1e6abd22',
 ]
 def verifyFabricInputs = tasks.register('verifyFabricInputs') {
     def files = fabricInputs.collectEntries { path, sum -> [(path.getOrNull()): sum] }
@@ -75,34 +73,7 @@ def verifyFabricInputs = tasks.register('verifyFabricInputs') {
         }
     }
 }
-// Bug Courier's Fabric jar. Compile-only, checked by SHA-256, never bundled (see docs/BUILDING.md).
-def bugCourierJar = providers.gradleProperty('bugCourierJar')
-        .orElse(providers.environmentVariable('EARTH_BUG_COURIER_FABRIC_JAR'))
-def verifyBugCourier = tasks.register('verifyBugCourier') {
-    def path = bugCourierJar.orNull
-    def expected = 'd082b37978957872c2ef681660c6ce069f4964a31d8e8d444c5f548c484e85ab'
-    inputs.property('jar', path == null ? '' : path)
-    doLast {
-        if (path == null) throw new GradleException('Set EARTH_BUG_COURIER_FABRIC_JAR to bugcourier-fabric-1.21.1-0.1.0.jar (see docs/BUILDING.md).')
-        def actual = java.security.MessageDigest.getInstance('SHA-256').digest(file(path).bytes).encodeHex().toString()
-        if (actual != expected) throw new GradleException("${path} has SHA-256 ${actual}, expected ${expected}")
-    }
-}
-tasks.named('compileJava') { dependsOn verifyFabricInputs, verifyBugCourier }
-
-// The courier server run loads Bug Courier the way a player does: a jar in mods/.
-def stageBugCourier = tasks.register('stageBugCourier') {
-    dependsOn verifyBugCourier
-    def jar = bugCourierJar
-    def destDir = file('run-server-courier/mods')
-    inputs.property('jar', jar.orElse(''))
-    outputs.file(destDir.toPath().resolve('bugcourier-fabric-1.21.1-0.1.0.jar').toFile())
-    doLast {
-        destDir.mkdirs()
-        java.nio.file.Files.copy(file(jar.get()).toPath(), destDir.toPath().resolve('bugcourier-fabric-1.21.1-0.1.0.jar'), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    }
-}
-tasks.matching { it.name == 'runServerCourier' }.configureEach { dependsOn stageBugCourier }
+tasks.named('compileJava') { dependsOn verifyFabricInputs }
 
 dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
@@ -115,18 +86,15 @@ dependencies {
     modImplementation "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}"
     include "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}"
 
-    // NeoForge's classpath carries these annotations; vanilla Fabric does not.
+    // Forge's classpath carries these annotations; vanilla Fabric does not.
     compileOnly 'com.google.code.findbugs:jsr305:3.0.2'
-
-    // Same optional Bug Courier jar as the NeoForge build: compile against it, never bundle it.
-    compileOnly files(bugCourierJar.map { file(it) })
 
     modCompileOnly files(fabricIrisJar.map { file(it) })
     modCompileOnly files(fabricSodiumJar.map { file(it) })
 }
 
 processResources {
-    // NeoForge's metadata template stays in ../minecraft/src/main/templates and is not a resource.
+    // Forge's metadata template stays in ../minecraft/src/main/templates and is not a resource.
     def props = [mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version,
                  minecraft_version: minecraft_version, loader_version_range: loader_version_range,
                  fabric_api_version_range: fabric_api_version_range]
@@ -186,5 +154,5 @@ tasks.named('jar', Jar) {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.release = 21
+    options.release = 17
 }

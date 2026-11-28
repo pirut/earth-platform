@@ -1,4 +1,4 @@
-package io.earthplatform.minecraft.neoforge;
+package io.earthplatform.minecraft.forge;
 
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.client.CubicClient;
@@ -7,48 +7,48 @@ import io.earthplatform.minecraft.cubic.client.PerfExportCommand;
 import io.earthplatform.minecraft.cubic.client.PerformanceDiagnostics;
 import io.earthplatform.minecraft.cubic.compat.CubicCompat;
 import io.earthplatform.minecraft.cubic.compat.axiom.AxiomCubes;
-import io.earthplatform.minecraft.platform.Loader;
 import io.earthplatform.minecraft.cubic.jet.JetHud;
 import io.earthplatform.minecraft.cubic.play.EarthWorlds;
 import io.earthplatform.minecraft.cubic.play.client.EarthCompassHud;
 import io.earthplatform.minecraft.cubic.play.client.EarthFlight;
 import io.earthplatform.minecraft.cubic.play.client.EarthPlayClient;
-import net.minecraft.client.Minecraft;
+import io.earthplatform.minecraft.cubic.play.client.EarthPostcardScreen;
+import io.earthplatform.minecraft.platform.ClientPlatform;
+import io.earthplatform.minecraft.platform.Loader;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.ModList;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
-import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent;
-import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
-import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
-import net.neoforged.neoforge.client.event.RegisterPresetEditorsEvent;
-import net.neoforged.neoforge.client.event.RenderFrameEvent;
-import net.neoforged.neoforge.client.event.RenderGuiEvent;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import net.neoforged.neoforge.client.event.ScreenEvent;
-import net.neoforged.neoforge.client.event.ViewportEvent;
-import net.neoforged.neoforge.client.gui.ConfigurationScreen;
-import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
-import net.neoforged.neoforge.event.level.LevelEvent;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.ConfigScreenHandler;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.client.event.CustomizeGuiOverlayEvent;
+import net.minecraftforge.client.event.RegisterClientCommandsEvent;
+import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
+import net.minecraftforge.client.event.RegisterPresetEditorsEvent;
+import net.minecraftforge.client.event.RenderGuiEvent;
+import net.minecraftforge.client.event.RenderLevelStageEvent;
+import net.minecraftforge.client.event.ScreenEvent;
+import net.minecraftforge.client.event.ViewportEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.LevelEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModLoadingContext;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import org.joml.Matrix4f;
 
-/** NeoForge's client events, handed to the game code. */
-@EventBusSubscriber(modid = EarthPlatformMod.MOD_ID, value = Dist.CLIENT)
-public final class NeoForgeClientEvents {
-    private NeoForgeClientEvents() {}
+/** Forge's client events, handed to the game code. */
+@Mod.EventBusSubscriber(modid = EarthPlatformMod.MOD_ID, value = Dist.CLIENT)
+public final class ForgeClientEvents {
+    private ForgeClientEvents() {}
 
     /** Client setup and registration, on the mod's own event bus. */
-    @EventBusSubscriber(modid = EarthPlatformMod.MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
+    @Mod.EventBusSubscriber(modid = EarthPlatformMod.MOD_ID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
     public static final class Setup {
         private Setup() {}
 
         @SubscribeEvent public static void setup(FMLClientSetupEvent event) {
-            ModList.get().getModContainerById(EarthPlatformMod.MOD_ID).orElseThrow()
-                    .registerExtensionPoint(IConfigScreenFactory.class, (IConfigScreenFactory) ConfigurationScreen::new);
+            // Mods > Earth Platform > Config opens the mod's own settings screen.
+            ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
+                    () -> new ConfigScreenHandler.ConfigScreenFactory((minecraft, parent) -> ClientPlatform.INSTANCE.configScreen(parent)));
             event.enqueueWork(Flawless::offer);
         }
 
@@ -56,21 +56,26 @@ public final class NeoForgeClientEvents {
             event.register(EarthWorlds.PRESET, (parent, context) -> EarthPlayClient.presetEditor(parent));
         }
 
-        @SubscribeEvent public static void keys(RegisterKeyMappingsEvent event) { event.register(EarthFlight.KEY); event.register(io.earthplatform.minecraft.cubic.play.client.EarthPostcardScreen.KEY); }
+        @SubscribeEvent public static void keys(RegisterKeyMappingsEvent event) {
+            event.register(EarthFlight.KEY);
+            event.register(EarthPostcardScreen.KEY);
+        }
     }
 
     @SubscribeEvent public static void load(LevelEvent.Load event) { CubicClient.load(event.getLevel()); }
     @SubscribeEvent public static void unload(LevelEvent.Unload event) { CubicClient.unload(event.getLevel()); }
 
-    @SubscribeEvent public static void tickStart(ClientTickEvent.Pre event) { CubicClient.tickStart(); }
-
     private static final boolean AXIOM = Loader.INSTANCE.hasMod("axiom");
 
-    @SubscribeEvent public static void tick(ClientTickEvent.Post event) {
+    @SubscribeEvent public static void tick(TickEvent.ClientTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) {
+            CubicClient.tickStart();
+            return;
+        }
         CubicClient.tick();
         CubicCompat.tick();
         EarthFlight.clientTick();
-        io.earthplatform.minecraft.cubic.play.client.EarthPostcardScreen.clientTick();
+        EarthPostcardScreen.clientTick();
         EarthCompassHud.tick();
         JetHud.tick();
         if (AXIOM) AxiomCubes.flush(true);
@@ -78,27 +83,26 @@ public final class NeoForgeClientEvents {
 
     @SubscribeEvent public static void respawn(ClientPlayerNetworkEvent.Clone event) { CubicClient.respawn(); }
 
-    @SubscribeEvent public static void loggingIn(ClientPlayerNetworkEvent.LoggingIn event) {
-        var connection = event.getPlayer().connection;
-        boolean earthServer = !Minecraft.getInstance().isLocalServer() && connection.hasChannel(NeoForgeBuildCheck.earthChannel());
-        Component tooOld = NeoForgeBuildCheck.tooOld(connection.getConnection(), earthServer);
-        // After the login packet is handled, so the disconnect screen shows the reason.
-        if (tooOld != null) Minecraft.getInstance().tell(() -> connection.getConnection().disconnect(tooOld));
-    }
-
     @SubscribeEvent public static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         EarthPlayClient.loggedOut();
         EarthCompassHud.loggedOut();
         CubicCompat.logout();
     }
 
-    @SubscribeEvent public static void frameStart(RenderFrameEvent.Pre event) { CubicClient.frame(); }
-    @SubscribeEvent public static void frameEnd(RenderFrameEvent.Post event) { PerformanceDiagnostics.frame(); }
+    /** A frame starts and ends: Forge 1.20.1's render tick, which wraps GameRenderer.render. */
+    @SubscribeEvent public static void frame(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) CubicClient.frame();
+        else PerformanceDiagnostics.frame();
+    }
 
+    /**
+     * The level's draw stages. In 1.20.1 the camera's model-view rotation is on the pose stack, not
+     * a separate matrix, so the stage hands the game code a copy of the stack's top as the model view.
+     */
     @SubscribeEvent public static void render(RenderLevelStageEvent event) {
         CubicClient.Stage stage = stage(event.getStage());
-        if (stage != null) CubicClient.render(stage, event.getCamera(), event.getFrustum(), event.getModelViewMatrix(), event.getProjectionMatrix(),
-                event.getPoseStack(), event.getPartialTick().getGameTimeDeltaPartialTick(false));
+        if (stage != null) CubicClient.render(stage, event.getCamera(), event.getFrustum(), new Matrix4f(event.getPoseStack().last().pose()),
+                event.getProjectionMatrix(), event.getPoseStack(), event.getPartialTick());
     }
 
     private static CubicClient.Stage stage(RenderLevelStageEvent.Stage stage) {

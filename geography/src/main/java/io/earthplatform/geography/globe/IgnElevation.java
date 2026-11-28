@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -111,7 +112,7 @@ public final class IgnElevation extends MercatorTileLayer {
                 int c0 = (int) Math.floor(fx);
                 double tx = fx - c0, sum = 0, weights = 0;
                 for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 2; dc++) {
-                    int row = Math.clamp(r0 + dr, 0, rows - 1), column = Math.clamp(c0 + dc, 0, columns - 1);
+                    int row = Java17.clamp(r0 + dr, 0, rows - 1), column = Java17.clamp(c0 + dc, 0, columns - 1);
                     float v = read[row * columns + column];
                     if (!(v > NO_DATA_BELOW)) continue;
                     double w = (dr == 0 ? 1 - ty : ty) * (dc == 0 ? 1 - tx : tx);

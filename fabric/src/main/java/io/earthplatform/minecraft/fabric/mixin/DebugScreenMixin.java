@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** The debug screen's left column, as NeoForge's CustomizeGuiOverlayEvent.DebugText hands it out. */
+/** The debug screen's left column, as Forge's CustomizeGuiOverlayEvent.DebugText hands it out. */
 @Mixin(DebugScreenOverlay.class)
 abstract class DebugScreenMixin {
     @Inject(method = "getGameInformation", at = @At("RETURN"))

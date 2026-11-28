@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClassicTiff.HeaderTooShort;
 import java.io.IOException;
@@ -139,7 +140,7 @@ public final class CanopySource implements AutoCloseable {
         Header header = header(tile);
         if (header.levels.length == 0) return new byte[0];
         Level level = header.levels[overview];
-        int across = Math.ceilDiv(level.width, BLOCK);
+        int across = Java17.ceilDiv(level.width, BLOCK);
         int index = row * across + column;
         if (column >= across || index < 0 || index >= level.offsets.length) return new byte[0];
         long key = blockKey(tile, overview, row, column);
@@ -284,7 +285,7 @@ public final class CanopySource implements AutoCloseable {
             if (bits != 8 || samples != 1 || predictor < 1 || predictor > 2 || (compression != 1 && compression != 8 && compression != 32946))
                 throw new IOException("Unsupported canopy height encoding");
             if (width != 1 << TILE_BITS - levels.size() || height != width || tileWidth != BLOCK || tileHeight != BLOCK || offsets == null || counts == null
-                    || offsets.length != counts.length || offsets.length != Math.ceilDiv(width, BLOCK) * Math.ceilDiv(height, BLOCK))
+                    || offsets.length != counts.length || offsets.length != Java17.ceilDiv(width, BLOCK) * Java17.ceilDiv(height, BLOCK))
                 throw new IOException("Unsupported canopy height layout");
             deflate = compression != 1;
             differenced = predictor == 2;

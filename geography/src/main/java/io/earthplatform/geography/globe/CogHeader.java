@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.globe.FloatCogs.Header;
 import io.earthplatform.geography.globe.FloatCogs.HeaderTooShort;
 import io.earthplatform.geography.globe.FloatCogs.Level;
@@ -157,7 +158,7 @@ final class CogHeader {
             firstPredictor = predictor;
             firstCompression = compression;
             // Tiles are square and a multiple of 16 pixels, as TIFF requires; overviews may tile smaller than the full image.
-            long blocks = (long) Math.ceilDiv(width, Math.max(1, tileWidth)) * Math.ceilDiv(height, Math.max(1, tileWidth));
+            long blocks = (long) Java17.ceilDiv(width, Math.max(1, tileWidth)) * Java17.ceilDiv(height, Math.max(1, tileWidth));
             if (width <= 0 || height <= 0 || tileWidth != tileHeight || tileWidth < 16 || tileWidth > 1024 || tileWidth % 16 != 0
                     || (skipped ? tableEntries != blocks : offsets == null || counts == null || offsets.length != counts.length || offsets.length != blocks))
                 throw new UnsupportedFile("Unsupported COG layout");

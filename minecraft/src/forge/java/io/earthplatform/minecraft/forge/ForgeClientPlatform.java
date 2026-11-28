@@ -1,9 +1,9 @@
-package io.earthplatform.minecraft.neoforge;
+package io.earthplatform.minecraft.forge;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import io.earthplatform.minecraft.EarthPlatformMod;
+import io.earthplatform.minecraft.cubic.play.client.EarthConfigScreen;
 import io.earthplatform.minecraft.platform.ClientPlatform;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -23,13 +23,11 @@ import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
-import net.neoforged.fml.ModList;
-import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions;
-import net.neoforged.neoforge.client.gui.ConfigurationScreen;
-import net.neoforged.neoforge.client.model.data.ModelData;
+import net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions;
+import net.minecraftforge.client.model.data.ModelData;
 
-/** {@link ClientPlatform} on NeoForge: model data, model render types and fluid type extensions. */
-public final class NeoForgeClientPlatform implements ClientPlatform {
+/** {@link ClientPlatform} on Forge: model data, model render types and fluid type extensions. */
+public final class ForgeClientPlatform implements ClientPlatform {
     private static ModelData data(@Nullable Object data) { return data == null ? ModelData.EMPTY : (ModelData) data; }
 
     @Override @Nullable public Object blockEntityModelData(BlockEntity entity) {
@@ -67,7 +65,6 @@ public final class NeoForgeClientPlatform implements ClientPlatform {
 
     @Override public NativeImage originalImage(SpriteContents contents) { return contents.getOriginalImage(); }
 
-    @Override public Screen configScreen(Screen parent) {
-        return new ConfigurationScreen(ModList.get().getModContainerById(EarthPlatformMod.MOD_ID).orElseThrow(), parent);
-    }
+    /** Forge 1.20.1 has no generic config screen, so the mod draws its own. */
+    @Override public Screen configScreen(Screen parent) { return EarthConfigScreen.create(parent); }
 }

@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CogHeader.Pieces;
 import java.io.IOException;
@@ -254,7 +255,7 @@ final class FloatCogs implements AutoCloseable {
         Level level = grid.level;
         column = Math.max(0, Math.min(level.width - 1, column));
         row = Math.max(0, Math.min(level.height - 1, row));
-        int size = level.block, across = Math.ceilDiv(level.width, size);
+        int size = level.block, across = Java17.ceilDiv(level.width, size);
         return (row / size) * across + column / size;
     }
 
@@ -339,7 +340,7 @@ final class FloatCogs implements AutoCloseable {
         Level level = grid.level;
         column = Math.max(0, Math.min(level.width - 1, column));
         row = Math.max(0, Math.min(level.height - 1, row));
-        int size = level.block, across = Math.ceilDiv(level.width, size);
+        int size = level.block, across = Java17.ceilDiv(level.width, size);
         int index = (row / size) * across + column / size;
         long key = (long) grid.file << 24 | (long) grid.overview << 20 | index;
         float[] block = null;

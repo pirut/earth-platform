@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClassicTiff.HeaderTooShort;
 import java.io.IOException;
@@ -184,7 +185,7 @@ public final class CopernicusSource implements AutoCloseable {
             if (hit != null) return hit;
         }
         Header header = header(square);
-        int across = Math.ceilDiv(level.width, level.tileWidth), index = row * across + column;
+        int across = Java17.ceilDiv(level.width, level.tileWidth), index = row * across + column;
         Block decoded = files.singleFlight(inFlight, key, () -> readBlock(square, overview, index, row, column, header, level), "Copernicus elevation block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
@@ -399,7 +400,7 @@ public final class CopernicusSource implements AutoCloseable {
             if (bits != 32 || samples != 1 || format != 3 || (predictor != 1 && predictor != 3) || (compression != 1 && compression != 8 && compression != 32946))
                 throw new IOException("Unsupported Copernicus encoding");
             if (width <= 0 || height <= 0 || tileWidth <= 0 || tileHeight <= 0 || tileWidth > 4096 || tileHeight > 4096 || offsets == null || counts == null
-                    || offsets.length != counts.length || offsets.length != Math.ceilDiv(width, tileWidth) * Math.ceilDiv(height, tileHeight))
+                    || offsets.length != counts.length || offsets.length != Java17.ceilDiv(width, tileWidth) * Java17.ceilDiv(height, tileHeight))
                 throw new IOException("Unsupported Copernicus layout");
             deflate = compression != 1;
             predicted = predictor == 3;

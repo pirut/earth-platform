@@ -21,9 +21,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 
 /**
- * Client calls that differ between NeoForge and Fabric: NeoForge's block models take extra model
- * data and choose their own render layers, and fluids name their textures and tints through
- * NeoForge's fluid types; on Fabric these are vanilla's (and Fabric API's fluid handlers).
+ * Client calls that differ between Forge and Fabric: Forge's block models take extra model data
+ * and choose their own render layers, and fluids name their textures and tints through Forge's
+ * fluid types; on Fabric these are vanilla's (and Fabric API's fluid handlers).
  * Model data travels as a plain object, null for none.
  */
 public interface ClientPlatform {
@@ -55,6 +55,9 @@ public interface ClientPlatform {
     /** A sprite's pixels as loaded, before mipmaps. */
     NativeImage originalImage(SpriteContents contents);
 
-    /** The mod's full settings screen (NeoForge's config screen, also on Fabric). */
+    /**
+     * The mod's full settings screen. Forge 1.20.1 and Forge Config API Port 8 have no generic config
+     * screen, so both loaders open {@code io.earthplatform.minecraft.cubic.play.client.EarthConfigScreen.create(parent)}.
+     */
     Screen configScreen(Screen parent);
 }

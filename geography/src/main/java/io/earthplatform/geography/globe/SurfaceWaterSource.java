@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -85,7 +86,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         int squareColumn = column / (SQUARE * PIXELS_PER_DEGREE), squareRow = row / (SQUARE * PIXELS_PER_DEGREE);
         int px = column - squareColumn * SQUARE * PIXELS_PER_DEGREE, py = row - squareRow * SQUARE * PIXELS_PER_DEGREE;
         int square = squareRow * 64 + squareColumn;
-        int across = Math.ceilDiv(SQUARE * PIXELS_PER_DEGREE, TILE), index = (py / TILE) * across + px / TILE;
+        int across = Java17.ceilDiv(SQUARE * PIXELS_PER_DEGREE, TILE), index = (py / TILE) * across + px / TILE;
         long key = (long) square << 32 | index;
         Last cached = recent.get();
         if (cached.key != key) {
@@ -206,7 +207,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         }
         if (bits != 8 || samples != 1 || predictor != 1 || (compression != 1 && compression != 5 && compression != 8 && compression != 32946))
             throw new IOException("Unsupported surface water encoding");
-        long blocks = (long) Math.ceilDiv(width, Math.max(1, tileWidth)) * Math.ceilDiv(height, Math.max(1, tileHeight));
+        long blocks = (long) Java17.ceilDiv(width, Math.max(1, tileWidth)) * Java17.ceilDiv(height, Math.max(1, tileHeight));
         if (tileWidth != TILE || tileHeight != TILE || width <= 0 || height <= 0 || offsetsCount != blocks || countsCount != blocks || blocks > 1 << 20)
             throw new IOException("Unsupported surface water layout");
         long[] offsets = table(ranges, offsetsAt, offsetsType, (int) blocks, order), counts = table(ranges, countsAt, countsType, (int) blocks, order);

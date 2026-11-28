@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** NeoForge's fog events (ViewportEvent.ComputeFogColor and RenderFog), where NeoForge fires them. */
+/** Forge's fog events (ViewportEvent.ComputeFogColor and RenderFog), where Forge fires them. */
 @Mixin(FogRenderer.class)
 abstract class FogRendererHooksMixin {
     @Shadow private static float fogRed;

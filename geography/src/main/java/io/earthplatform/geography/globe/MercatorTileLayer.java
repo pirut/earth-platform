@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -130,7 +131,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
         for (int dj = 0; dj <= 1; dj++) for (int di = 0; di <= 1; di++) {
             double w = (di == 0 ? 1 - tx : tx) * (dj == 0 ? 1 - ty : ty);
             if (w == 0) continue;
-            int column = Math.clamp(i + di, 0, SIZE - 1), row = Math.clamp(j + dj, 0, SIZE - 1);
+            int column = Java17.clamp(i + di, 0, SIZE - 1), row = Java17.clamp(j + dj, 0, SIZE - 1);
             float v = source[row * SIZE + column];
             if (Float.isNaN(v)) continue;
             sum += w * v;

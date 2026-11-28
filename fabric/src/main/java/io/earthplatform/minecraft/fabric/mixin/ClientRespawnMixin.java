@@ -8,7 +8,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** The local player was replaced by a respawn, as NeoForge's ClientPlayerNetworkEvent.Clone. */
+/** The local player was replaced by a respawn, as Forge's ClientPlayerNetworkEvent.Clone. */
 @Mixin(ClientPacketListener.class)
 abstract class ClientRespawnMixin {
     @Inject(method = "handleRespawn", at = @At("TAIL"))

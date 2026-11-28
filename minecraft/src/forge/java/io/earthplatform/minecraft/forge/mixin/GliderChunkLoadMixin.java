@@ -1,4 +1,4 @@
-package io.earthplatform.minecraft.neoforge.mixin;
+package io.earthplatform.minecraft.forge.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
 /**
- * NeoForge loads the carrier chunk under every entity that moves, on the server thread. A glider
+ * Forge loads the carrier chunk under every entity that moves, on the server thread. A glider
  * in the cubic world crosses several carrier chunks a tick at jet speed, so it skips that load;
  * the terrain it flies over comes from cubes, and the carrier chunk loads through its tickets. So
  * do a boat the ocean current carries and its riders.

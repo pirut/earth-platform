@@ -3,7 +3,8 @@
   "minVersion": "0.8",
   "package": "io.earthplatform.minecraft.cubic.compat.axiom.mixin",
   "plugin": "io.earthplatform.minecraft.cubic.compat.axiom.AxiomMixins",
-  "compatibilityLevel": "JAVA_21",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "earthplatform.refmap.json",
   "mixins": [
     "AxiomTargetsMixin",
     "HeightmapAccess",

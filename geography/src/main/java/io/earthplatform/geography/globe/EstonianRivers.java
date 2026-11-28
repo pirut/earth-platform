@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -71,7 +72,7 @@ public final class EstonianRivers {
     private record Segment(int x, int z, int endX, int endZ) {
         boolean within(double px, double pz, double radiusSquared) {
             double dx = endX - x, dz = endZ - z;
-            double t = Math.clamp(((px - x) * dx + (pz - z) * dz) / (dx * dx + dz * dz), 0, 1);
+            double t = Java17.clamp(((px - x) * dx + (pz - z) * dz) / (dx * dx + dz * dz), 0, 1);
             double offsetX = px - (x + t * dx), offsetZ = pz - (z + t * dz);
             return offsetX * offsetX + offsetZ * offsetZ <= radiusSquared;
         }

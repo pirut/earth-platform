@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import java.util.ArrayList;
 import java.util.List;
@@ -92,7 +93,7 @@ public final class Drainage {
             if (cancelled) {
                 task.cancel(true);
             } else {
-                Thread.ofVirtual().start(task);
+                Java17.startDaemon("Earth drainage", task);
             }
         }
 
@@ -323,7 +324,7 @@ public final class Drainage {
             rainRows.add(() -> wetness(originX, originY, row, wet));
         }
         java.util.concurrent.FutureTask<Void> rained = new java.util.concurrent.FutureTask<>(() -> RangeFiles.all(rainRows), null);
-        Thread.ofVirtual().start(rained);
+        Java17.startDaemon("Earth drainage", rained);
         int[] down, order;
         try {
             RangeFiles.all(loads);

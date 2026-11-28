@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 
 import java.io.IOException;
@@ -232,7 +233,7 @@ public final class BareEarth implements GlobalElevation.Tiles {
             synchronized (fields) { if (fields.get(key) != null) continue; }
             if (fieldsInFlight.containsKey(key)) continue;
             // A failure here is apply()'s to meet: it asks for the field again.
-            Thread.ofVirtual().start(() -> { try { field(fx, fy); } catch (RuntimeException later) { } });
+            Java17.startDaemon("Earth bare field", () -> { try { field(fx, fy); } catch (RuntimeException later) { } });
         }
     }
 

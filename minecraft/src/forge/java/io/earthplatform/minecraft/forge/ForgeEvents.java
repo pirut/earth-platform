@@ -1,15 +1,13 @@
-package io.earthplatform.minecraft.neoforge;
+package io.earthplatform.minecraft.forge;
 
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicPoiClaims;
 import io.earthplatform.minecraft.cubic.CubicSpawns;
 import io.earthplatform.minecraft.cubic.compat.PortalReturn;
-import io.earthplatform.minecraft.cubic.compat.axiom.AxiomCubes;
-import io.earthplatform.minecraft.platform.Loader;
 import io.earthplatform.minecraft.cubic.compat.SableWind;
+import io.earthplatform.minecraft.cubic.compat.axiom.AxiomCubes;
 import io.earthplatform.minecraft.cubic.earth.ImageryCalibration;
-import io.earthplatform.minecraft.cubic.net.CubePayloads;
 import io.earthplatform.minecraft.cubic.play.EarthAdmin;
 import io.earthplatform.minecraft.cubic.play.EarthBasics;
 import io.earthplatform.minecraft.cubic.play.EarthCompass;
@@ -20,65 +18,58 @@ import io.earthplatform.minecraft.cubic.play.EarthRules;
 import io.earthplatform.minecraft.cubic.play.EarthWorlds;
 import io.earthplatform.minecraft.cubic.play.PlaceTrigger;
 import io.earthplatform.minecraft.cubic.portal.CubicTravel;
-import net.minecraft.core.registries.Registries;
+import io.earthplatform.minecraft.platform.Loader;
+import net.minecraft.advancements.CriteriaTriggers;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.SpawnPlacements;
 import net.minecraft.world.entity.EntityType;
-import net.neoforged.bus.api.EventPriority;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.config.ModConfigEvent;
-import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
-import net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent;
-import net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerRespawnPositionEvent;
-import net.neoforged.neoforge.event.level.LevelEvent;
-import net.neoforged.neoforge.event.level.SleepFinishedTimeEvent;
-import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
-import net.neoforged.neoforge.event.server.ServerStartedEvent;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
-import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.neoforge.event.tick.LevelTickEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
-import net.neoforged.neoforge.network.event.RegisterConfigurationTasksEvent;
-import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.registries.RegisterEvent;
+import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityTravelToDimensionEvent;
+import net.minecraftforge.event.entity.SpawnPlacementRegisterEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.LevelEvent;
+import net.minecraftforge.event.level.SleepFinishedTimeEvent;
+import net.minecraftforge.event.server.ServerAboutToStartEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.event.config.ModConfigEvent;
+import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 
-/** NeoForge's events, on both sides, handed to the game code. */
-@EventBusSubscriber(modid = EarthPlatformMod.MOD_ID)
-public final class NeoForgeEvents {
-    private NeoForgeEvents() {}
+/**
+ * Forge's events, on both sides, handed to the game code. Where Forge 1.20.1 has no event the
+ * NeoForge build used, a mixin in {@code io.earthplatform.minecraft.forge.mixin} stands in
+ * (the respawn position: {@code PlayerListRespawnMixin}).
+ */
+@Mod.EventBusSubscriber(modid = EarthPlatformMod.MOD_ID)
+public final class ForgeEvents {
+    private ForgeEvents() {}
 
     /** Setup and registration, on the mod's own event bus. */
-    @EventBusSubscriber(modid = EarthPlatformMod.MOD_ID, bus = EventBusSubscriber.Bus.MOD)
+    @Mod.EventBusSubscriber(modid = EarthPlatformMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD)
     public static final class Setup {
         private Setup() {}
 
-        @SubscribeEvent public static void payloads(RegisterPayloadHandlersEvent event) {
-            CubePayloads.register(new NeoForgePayloads(event.registrar(CubePayloads.VERSION)));
-            EarthWorlds.payloads(new NeoForgePayloads(event.registrar(EarthWorlds.PAYLOADS_VERSION)));
-            NeoForgeBuildCheck.register(event.registrar("1"));
-        }
-
-        /** The {@code earthplatform:reached_place} advancement criterion, which datapacks name in their advancements. */
-        @SubscribeEvent public static void criteria(RegisterEvent event) {
-            event.register(Registries.TRIGGER_TYPE, PlaceTrigger.ID, () -> PlaceTrigger.INSTANCE);
-        }
-
-        @SubscribeEvent public static void configurationTasks(RegisterConfigurationTasksEvent event) { NeoForgeBuildCheck.tasks(event); }
-
         @SubscribeEvent public static void configLoaded(ModConfigEvent.Loading event) { EarthConfig.apply(event.getConfig()); }
         @SubscribeEvent public static void configReloaded(ModConfigEvent.Reloading event) { EarthConfig.apply(event.getConfig()); }
-        @SubscribeEvent public static void setup(FMLCommonSetupEvent event) { EarthConfig.setup(); }
 
-        @SubscribeEvent public static void placements(RegisterSpawnPlacementsEvent event) {
+        @SubscribeEvent public static void setup(FMLCommonSetupEvent event) {
+            EarthConfig.setup();
+            // The earthplatform:reached_place advancement criterion, which datapacks name in their advancements.
+            // Vanilla's trigger map is not thread-safe, and setup runs mods in parallel, so it joins on the main thread.
+            event.enqueueWork(() -> CriteriaTriggers.register(PlaceTrigger.INSTANCE));
+        }
+
+        @SubscribeEvent public static void placements(SpawnPlacementRegisterEvent event) {
             CubicSpawns.placements(new CubicSpawns.Rules() {
                 @Override public <T extends Entity> void or(EntityType<T> type, SpawnPlacements.SpawnPredicate<T> rule) {
-                    event.register(type, rule, RegisterSpawnPlacementsEvent.Operation.OR);
+                    event.register(type, rule, SpawnPlacementRegisterEvent.Operation.OR);
                 }
             });
         }
@@ -90,9 +81,10 @@ public final class NeoForgeEvents {
     @SubscribeEvent public static void save(LevelEvent.Save event) { CubicEvents.save(event.getLevel()); }
     @SubscribeEvent public static void unload(LevelEvent.Unload event) { CubicEvents.unload(event.getLevel()); }
 
-    @SubscribeEvent public static void levelTick(LevelTickEvent.Post event) {
-        CubicEvents.tick(event.getLevel());
-        SableWind.tick(event.getLevel());
+    @SubscribeEvent public static void levelTick(TickEvent.LevelTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        CubicEvents.tick(event.level);
+        SableWind.tick(event.level);
     }
 
     @SubscribeEvent public static void sleptThrough(SleepFinishedTimeEvent event) { EarthBasics.sleptThrough(event.getLevel(), event.getNewTime()); }
@@ -138,7 +130,8 @@ public final class NeoForgeEvents {
 
     private static final boolean AXIOM = Loader.INSTANCE.hasMod("axiom");
 
-    @SubscribeEvent public static void serverTick(ServerTickEvent.Post event) {
+    @SubscribeEvent public static void serverTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
         EarthWorlds.tick(event.getServer());
         EarthRules.tick(event.getServer());
         EarthMemory.tick(event.getServer());
@@ -169,10 +162,5 @@ public final class NeoForgeEvents {
         EarthCompass.loggedOut(event.getEntity());
         EarthExplorer.loggedOut(event.getEntity());
         EarthRules.loggedOut(event.getEntity());
-    }
-
-    @SubscribeEvent public static void respawnPosition(PlayerRespawnPositionEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player)
-            event.setDimensionTransition(CubicTravel.home(player, event.getDimensionTransition()));
     }
 }

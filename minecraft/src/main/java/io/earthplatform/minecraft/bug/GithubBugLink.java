@@ -11,19 +11,12 @@ import java.util.List;
  * browser opens GitHub, and the issue exists only after they press Submit.
  *
  * <p>The link names the markdown template {@code bug-courier.md}. This repo turns blank issues off,
- * and GitHub then drops {@code title} and {@code body} unless a template is selected. Bug Courier's
- * own {@code github:owner/repo} link does not add {@code template}, so when Bug Courier is installed
- * Earth Platform hands it {@link #TRACKER_TEMPLATE} instead.
+ * and GitHub then drops {@code title} and {@code body} unless a template is selected.
  */
 public final class GithubBugLink {
-    public static final String MOD_ID = "bugcourier";
     public static final String REPO = "pirut/earth-platform";
     public static final String LABELS = "bug,bug-courier";
-    /** Bug Courier replaces {@code {title}}, {@code {body}} and {@code {labels}} and encodes them. */
-    public static final String TRACKER_NAME = "GitHub (pirut/earth-platform)";
-    public static final String TRACKER_TEMPLATE =
-            "https://github.com/" + REPO + "/issues/new?template=bug-courier.md&title={title}&body={body}&labels={labels}";
-    /** Under the about-8 KB limit Bug Courier and browsers use for a new-issue link. */
+    /** Under the about-8 KB limit browsers use for a new-issue link. */
     public static final int MAX_URL_LENGTH = 7500;
 
     private GithubBugLink() {}
