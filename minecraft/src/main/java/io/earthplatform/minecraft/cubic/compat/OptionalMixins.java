@@ -32,8 +32,6 @@ public final class OptionalMixins implements IMixinConfigPlugin {
      */
     private static final Set<String> ON_FABRIC = Set.of(
             "AeCompassMixin",
-            "AetherPortalCreationMixin",
-            "AetherPortalReturnMixin",
             "ChunkyWorldMixin",
             "CobblemonBoundsMixin",
             "CobblemonSpawnerMixin",

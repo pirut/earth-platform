@@ -94,6 +94,7 @@ public final class EarthPlatformFabric implements ModInitializer {
             EarthWorlds.started(server);
             EarthAdmin.started(server);
             EarthMemory.started(server);
+            EarthPlatformMod.auditMixins();
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> EarthAdmin.stopping());
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {

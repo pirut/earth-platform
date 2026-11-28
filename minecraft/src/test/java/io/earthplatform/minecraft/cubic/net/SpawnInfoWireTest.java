@@ -81,10 +81,21 @@ class SpawnInfoWireTest {
         assertEquals(fieldTarget, at.values.get(at.values.indexOf("target") + 1));
         int replaced = 0;
         for (MethodNode method : target.methods) if (method.name.equals("write")) {
+            // Mixin 0.8.5 (Forge 47) refuses a static handler for an instance target: "'static' modifier of
+            // handler method does not match target". Fabric's newer Mixin let one through.
+            assertEquals(method.access & Opcodes.ACC_STATIC, redirect.access & Opcodes.ACC_STATIC,
+                    mixinName + ": the handler must be static exactly when " + owner + ".write is");
             for (AbstractInsnNode instruction : method.instructions.toArray()) {
                 if (instruction instanceof FieldInsnNode field && field.getOpcode() == Opcodes.GETFIELD
                         && field.owner.equals(owner) && field.name.equals("lastDeathLocation")) {
-                    method.instructions.set(field, new MethodInsnNode(Opcodes.INVOKESTATIC, owner, redirect.name, redirect.desc, false));
+                    // As Mixin applies an instance redirect: the packet stays on the stack as the handler's argument.
+                    InsnList call = new InsnList();
+                    call.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                    call.add(new InsnNode(Opcodes.SWAP));
+                    call.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, owner, redirect.name, redirect.desc, false));
+                    method.instructions.insertBefore(field, call);
+                    method.instructions.remove(field);
+                    method.maxStack++;
                     replaced++;
                 }
             }

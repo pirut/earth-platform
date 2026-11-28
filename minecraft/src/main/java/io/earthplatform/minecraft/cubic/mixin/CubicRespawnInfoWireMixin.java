@@ -19,10 +19,12 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  */
 @Mixin(ClientboundRespawnPacket.class)
 abstract class CubicRespawnInfoWireMixin {
+    // write is an instance method, so Forge's Mixin 0.8.5 needs an instance handler (Fabric's newer Mixin took a static one).
     @Redirect(method = "write", at = @At(value = "FIELD", opcode = Opcodes.GETFIELD,
             target = "Lnet/minecraft/network/protocol/game/ClientboundRespawnPacket;lastDeathLocation:Ljava/util/Optional;"))
-    private static Optional<GlobalPos> earthplatform$vanillaDeath(ClientboundRespawnPacket info) {
-        return info.getLastDeathLocation().map(CubicRespawnInfoWireMixin::earthplatform$vanillaY);
+    private Optional<GlobalPos> earthplatform$vanillaDeath(ClientboundRespawnPacket info) {
+        Optional<GlobalPos> death = info.getLastDeathLocation();
+        return death.isPresent() ? Optional.of(earthplatform$vanillaY(death.get())) : death;
     }
 
     private static GlobalPos earthplatform$vanillaY(GlobalPos death) {

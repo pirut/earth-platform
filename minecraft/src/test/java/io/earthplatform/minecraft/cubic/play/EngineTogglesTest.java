@@ -325,17 +325,18 @@ class EngineTogglesTest {
     }
 
     /** On/off flags that are deliberately not settings, each with the reason. */
-    private static final Map<String, String> NOT_SETTINGS = Map.of(
-            "clouds.layered", "already a setting of its own (layeredClouds), with its own screens: see EarthConfig",
-            "earth.offline", "already a setting of its own (offline): see EarthConfig",
-            "earth.imagery", "already a setting of its own (satelliteImagery): see EarthConfig",
-            "earth.copernicus", ELEVATION_LAYER,
-            "earth.3dep", ELEVATION_LAYER,
-            "earth.hrdem", ELEVATION_LAYER,
-            "earth.rema", ELEVATION_LAYER,
-            "earth.ign", ELEVATION_LAYER,
-            "earth.gsi", ELEVATION_LAYER,
-            "iris.overworld", "command-line escape hatch for packs that need the Earth dimension ID");
+    private static final Map<String, String> NOT_SETTINGS = Map.ofEntries(
+            Map.entry("clouds.layered", "already a setting of its own (layeredClouds), with its own screens: see EarthConfig"),
+            Map.entry("earth.offline", "already a setting of its own (offline): see EarthConfig"),
+            Map.entry("earth.imagery", "already a setting of its own (satelliteImagery): see EarthConfig"),
+            Map.entry("earth.copernicus", ELEVATION_LAYER),
+            Map.entry("earth.3dep", ELEVATION_LAYER),
+            Map.entry("earth.hrdem", ELEVATION_LAYER),
+            Map.entry("earth.rema", ELEVATION_LAYER),
+            Map.entry("earth.ign", ELEVATION_LAYER),
+            Map.entry("earth.gsi", ELEVATION_LAYER),
+            Map.entry("iris.overworld", "command-line escape hatch for packs that need the Earth dimension ID"),
+            Map.entry("auditMixins", "a CI check for server boots (server-smoke.sh), not something a player turns on"));
 
     @Test void everyOnOffFlagInTheCodeHasAToggleOrAReasonItHasNone() throws IOException {
         Set<String> missing = new TreeSet<>(readsInTheSources().keySet());

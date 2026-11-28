@@ -5,7 +5,7 @@ This page is for the Minecraft 1.20.1 builds, made on the `mc/1.20.1` branch. Th
 ## What you need
 
 - Minecraft: Java Edition **1.20.1** and **Java 17** (the Minecraft Launcher brings its own)
-- **Forge 47.4.29** (any Forge 47.1 or newer works), or **NeoForge 47.1.106** for 1.20.1, or **Fabric Loader 0.16.14** or newer with **Fabric API** 0.92 or newer (see [Fabric](#fabric)). Forge and NeoForge take the same jar.
+- **Forge 47.4.29** (any Forge 47.1.47 or newer works), or **NeoForge 47.1.106** for 1.20.1, or **Fabric Loader 0.16.14** or newer with **Fabric API** 0.92 or newer (see [Fabric](#fabric)). Forge and NeoForge take the same jar.
 - At least **4 GB** of memory for the game; at least **6 GB** if you use shaders such as Photon or raise the far terrain detail (on an M4 Pro Mac with Photon, 4 GB gave 8 to 18 fps where 6 GB gave 36 to 60)
 - An internet connection the first time you visit each place
 - A few GB of free disk space for downloaded Earth data (the limit is a setting)

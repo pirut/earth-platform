@@ -1,8 +1,8 @@
 package io.earthplatform.minecraft.fabric.mixin;
 
-import io.earthplatform.minecraft.cubic.mixin.NetherPortalAccess;
 import io.earthplatform.minecraft.cubic.portal.CubicPortals;
 import io.earthplatform.minecraft.cubic.portal.NetherPortalInfo;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -28,9 +28,10 @@ abstract class PlayerPortalMixin {
     private ServerLevel earthplatform$destination(ServerLevel destination) {
         ServerPlayer player = (ServerPlayer) (Object) this;
         earthplatform$playerExit = null;
-        if (player.level().dimension() == Level.NETHER && destination.dimension() == Level.OVERWORLD) {
-            earthplatform$playerExit = CubicPortals.fromNether(player.serverLevel(), player,
-                    ((NetherPortalAccess) player).earthplatform$entrance());
+        // Only a trip through a nether portal: other mods and commands call changeDimension too.
+        BlockPos entrance = NetherPortalInfo.entrance(player);
+        if (entrance != null && player.level().dimension() == Level.NETHER && destination.dimension() == Level.OVERWORLD) {
+            earthplatform$playerExit = CubicPortals.fromNether(player.serverLevel(), player, entrance);
         }
         return earthplatform$playerExit == null ? destination : earthplatform$playerExit.level();
     }

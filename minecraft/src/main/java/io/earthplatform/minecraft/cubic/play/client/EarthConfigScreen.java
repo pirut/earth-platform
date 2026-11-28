@@ -57,8 +57,11 @@ public final class EarthConfigScreen extends Screen {
 
     private void save() {
         if (!settings.stream().allMatch(Setting::valid)) return;
-        settings.forEach(Setting::write);
+        // A spec whose file is not loaded (the common one before a world, on some launchers) can't be set or
+        // saved; Forge throws. Its settings keep their pending values for when it is.
+        for (Setting setting : settings) if (setting.spec.isLoaded()) setting.write();
         for (ForgeConfigSpec spec : List.of(EarthConfig.CLIENT_SPEC, EarthConfig.COMMON_SPEC)) {
+            if (!spec.isLoaded()) continue;
             spec.save();
             EarthConfig.apply(spec);
         }
@@ -97,11 +100,12 @@ public final class EarthConfigScreen extends Screen {
             } else {
                 EditBox box = new EditBox(font, 0, 0, 180, 20, Component.literal(setting.label));
                 box.setMaxLength(1024);
-                box.setValue(setting.pending.toString());
+                box.setValue(setting.pending instanceof List<?> items ? joined(items) : String.valueOf(setting.pending));
                 box.setResponder(text -> {
                     try {
                         Object defaultValue = setting.value.getDefault();
-                        if (defaultValue instanceof Integer) setting.pending = Integer.valueOf(text);
+                        if (defaultValue instanceof List<?> items) setting.pending = listOf(text, items);
+                        else if (defaultValue instanceof Integer) setting.pending = Integer.valueOf(text);
                         else if (defaultValue instanceof Double) setting.pending = Double.valueOf(text);
                         else if (defaultValue instanceof Long) setting.pending = Long.valueOf(text);
                         else setting.pending = text;
@@ -123,6 +127,31 @@ public final class EarthConfigScreen extends Screen {
         }
         @Override public List<? extends GuiEventListener> children() { return List.of(control); }
         @Override public List<? extends NarratableEntry> narratables() { return List.of(control); }
+    }
+
+    /** A list setting as one line to edit: its items, comma separated. */
+    private static String joined(List<?> items) {
+        return String.join(", ", items.stream().map(String::valueOf).toList());
+    }
+
+    /**
+     * A comma-separated line back as a list, its items numbers when the default list's are (else text), so
+     * the setting's own check sees the types it expects. An item that is not a number stays text and fails it.
+     */
+    private static List<Object> listOf(String text, List<?> defaults) {
+        Object kind = defaults.isEmpty() ? "" : defaults.get(0);
+        List<Object> items = new ArrayList<>();
+        for (String part : text.split(",")) {
+            String item = part.trim();
+            if (item.isEmpty()) continue;
+            try {
+                if (kind instanceof Integer) items.add(Integer.valueOf(item));
+                else if (kind instanceof Long) items.add(Long.valueOf(item));
+                else if (kind instanceof Double) items.add(Double.valueOf(item));
+                else items.add(item);
+            } catch (NumberFormatException invalid) { items.add(item); }
+        }
+        return items;
     }
 
     private static final class Setting {

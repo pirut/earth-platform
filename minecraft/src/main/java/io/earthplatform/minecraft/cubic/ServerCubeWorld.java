@@ -1401,7 +1401,7 @@ public final class ServerCubeWorld extends CubeWorld {
             for (Watcher watcher : watchers.values()) {
                 if (watcher.changes.isEmpty()) continue;
                 if (Cubic.TRACE) EarthPlatformMod.LOGGER.info("cubic: sending {} block changes to {}", watcher.changes.size(), watcher.player.getScoreboardName());
-                Platform.INSTANCE.sendToPlayer(watcher.player, new CubePayloads.BlockChanges(List.copyOf(watcher.changes)));
+                for (CubePayloads.BlockChanges batch : CubePayloads.BlockChanges.batches(watcher.changes)) Platform.INSTANCE.sendToPlayer(watcher.player, batch);
                 watcher.changes.clear();
             }
         }

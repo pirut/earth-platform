@@ -3,7 +3,8 @@
 # Fabric jar if the build has one. Used by release.yml on the mc/1.20.1 branch.
 # Usage: curseforge-upload.sh <folder with earthplatform-$TAG.jar and earthplatform-fabric-$TAG.jar>
 # Environment: TAG (combined-NN-mc1.20.1), VERSION (0.1.0-beta.NN), CURSEFORGE_TOKEN, CURSEFORGE_PROJECT,
-# GITHUB_REPOSITORY. Changelog: docs/release/notes/$TAG.md from the checkout.
+# GITHUB_REPOSITORY. Changelog: docs/release/notes/$TAG.md from the checkout, else the same name
+# without -mc1.20.1 (combined-NN.md).
 # Skips with a notice when the token or project id is missing. CURSEFORGE_DRY_RUN=1 checks the token
 # and looks up the tags but uploads nothing.
 set -euo pipefail
@@ -30,7 +31,8 @@ fabric=$(need Fabric '^modloader$') || exit 1
 quilt=$(id_of Quilt '^modloader$')
 # Java and side tags only help players filter; leave them off if CurseForge renames them.
 extras=$(for tag in "Java 17:^java$" "Client:^environment$" "Server:^environment$"; do id_of "${tag%%:*}" "${tag#*:}"; done | jq -sc '.')
-notes="docs/release/notes/$TAG.md"
+# Notes for combined-NN-mc1.20.1 are docs/release/notes/combined-NN.md unless the tag has its own.
+notes="docs/release/notes/$TAG.md"; [ -f "$notes" ] || notes="docs/release/notes/${TAG%-mc1.20.1}.md"
 if [ -f "$notes" ]; then changelog=$(cat "$notes"); else changelog="Earth Platform $TAG"; fi
 # Store channel is Beta for 0.1.0-alpha.N and 0.1.0-beta.N. The "-alpha" in the version
 # string is the build scheme, not the CurseForge release type. A version with no

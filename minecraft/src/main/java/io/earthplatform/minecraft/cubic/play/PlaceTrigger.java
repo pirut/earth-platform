@@ -14,7 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
- * The advancement criterion {@code earthplatform:place}: a player is standing at a real
+ * The advancement criterion {@code earthplatform:reached_place}: a player is standing at a real
  * latitude and longitude, whichever Earth world they are in. Datapacks and quest mods name the
  * place in degrees, so the same advancement is right in a world that started in Yosemite and one
  * that started at the equator, where the same landmark is at different blocks.
@@ -27,7 +27,7 @@ import net.minecraft.server.level.ServerPlayer;
  * is a metre everywhere ({@link EarthStretch}).
  */
 public final class PlaceTrigger extends SimpleCriterionTrigger<PlaceTrigger.TriggerInstance> {
-    public static final ResourceLocation ID = new ResourceLocation(EarthPlatformMod.MOD_ID, "place");
+    public static final ResourceLocation ID = new ResourceLocation(EarthPlatformMod.MOD_ID, "reached_place");
     public static final PlaceTrigger INSTANCE = new PlaceTrigger();
 
     /** The radius a criterion gets when it names none, in metres. */

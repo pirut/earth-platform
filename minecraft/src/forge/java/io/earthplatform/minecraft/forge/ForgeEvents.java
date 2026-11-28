@@ -115,6 +115,7 @@ public final class ForgeEvents {
         EarthWorlds.started(event.getServer());
         EarthAdmin.started(event.getServer());
         EarthMemory.started(event.getServer());
+        EarthPlatformMod.auditMixins();
     }
 
     @SubscribeEvent public static void stopping(ServerStoppingEvent event) { EarthAdmin.stopping(); }

@@ -12,6 +12,11 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import io.earthplatform.minecraft.platform.Payloads.Payload;
 import io.earthplatform.minecraft.platform.Payloads.Type;
 import io.earthplatform.minecraft.platform.Payloads.Codec;
@@ -97,10 +102,21 @@ public final class CubePayloads {
 
     public record Change(int x, int y, int z, int state, @Nullable CompoundTag blockEntity) {}
 
-    /** Block changes inside cubes the receiver already holds. */
+    /**
+     * Block changes inside cubes the receiver already holds. A tick can change far more blocks than
+     * one packet carries (a WorldEdit fill, an explosion chain), so senders split them with
+     * {@link #batches}.
+     */
     public record BlockChanges(List<Change> changes) implements Payload {
+        /** Bytes one batch may take, well under {@link #CLIENTBOUND_LIMIT} for the loader's prefix and estimate slack. */
+        public static final int MAX_BATCH_BYTES = 900_000;
+        /** Changes one batch may hold, so the client applies a big edit over several packets. */
+        public static final int MAX_BATCH_CHANGES = 16_384;
+        /** Four varints, at most five bytes each, and the block entity flag. */
+        private static final int CHANGE_BYTES = 4 * 5 + 1;
+
         public static final Type<BlockChanges> TYPE = new Type<>(id("cube_changes"));
-        public static final Codec<BlockChanges> CODEC = new Codec<>((buf, p) -> {
+        public static final Codec<BlockChanges> CODEC = bounded(CLIENTBOUND_LIMIT, (buf, p) -> {
             buf.writeVarInt(p.changes.size());
             for (Change c : p.changes) {
                 buf.writeVarInt(c.x); buf.writeVarInt(c.y); buf.writeVarInt(c.z); buf.writeVarInt(c.state);
@@ -117,6 +133,47 @@ public final class CubePayloads {
             return new BlockChanges(changes);
         });
         @Override public Type<BlockChanges> type() { return TYPE; }
+
+        /**
+         * Splits changes into payloads that each stay under {@link #MAX_BATCH_BYTES} and
+         * {@link #MAX_BATCH_CHANGES}, in order. A change whose block entity tag alone is too big to
+         * send goes without its tag, so the client still gets the block.
+         */
+        public static List<BlockChanges> batches(List<Change> changes) {
+            List<BlockChanges> batches = new ArrayList<>();
+            List<Change> batch = new ArrayList<>();
+            long bytes = 5;
+            for (Change change : changes) {
+                int size = size(change);
+                if (5 + size > MAX_BATCH_BYTES) {
+                    EarthPlatformMod.LOGGER.warn("Earth Platform: block entity at {} {} {} has a {} byte update tag, too big to send; sending the block without it",
+                            change.x, change.y, change.z, size);
+                    change = new Change(change.x, change.y, change.z, change.state, null);
+                    size = CHANGE_BYTES;
+                }
+                if (!batch.isEmpty() && (bytes + size > MAX_BATCH_BYTES || batch.size() >= MAX_BATCH_CHANGES)) {
+                    batches.add(new BlockChanges(List.copyOf(batch)));
+                    batch.clear();
+                    bytes = 5;
+                }
+                batch.add(change);
+                bytes += size;
+            }
+            if (!batch.isEmpty()) batches.add(new BlockChanges(List.copyOf(batch)));
+            return batches;
+        }
+
+        /** Most bytes one change takes on the wire: its varints and flag, plus its tag exactly as writeNbt writes it. */
+        static int size(Change change) {
+            if (change.blockEntity == null) return CHANGE_BYTES;
+            DataOutputStream out = new DataOutputStream(OutputStream.nullOutputStream());
+            try {
+                NbtIo.write(change.blockEntity, out);
+            } catch (IOException impossible) {
+                throw new UncheckedIOException(impossible);
+            }
+            return CHANGE_BYTES + out.size();
+        }
     }
 
     /** Sky tops for one 16x16 cube column. */

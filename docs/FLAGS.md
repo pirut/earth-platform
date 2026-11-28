@@ -164,6 +164,7 @@ A world pins its elevation layers when it is made, but the bare-earth ground (`B
 | `earthplatform.cubic.perf` | `false` | Logs every timing every few seconds | `Timings` |
 | `earthplatform.cubic.perfTicks` | 100 | Ticks between perf log lines | `CubicClient` |
 | `earthplatform.cubic.trace` | `false` | Logs cube traffic | `Cubic` |
+| `earthplatform.auditMixins` | `false` | Once a server is up, has Mixin force-load every class a mixin targets and logs `Earth Platform mixin audit passed`; a mixin that fails to apply crashes the boot. For CI's server boots (`.github/scripts/server-smoke.sh`). Command-line only | `EarthPlatformMod` |
 | `earthplatform.map.pace` | 1 | Slows the travel map's flight by this factor, for checking it frame by frame | `EarthFlight` |
 
 When you add an on/off flag, add it here, to `EngineToggles.ALL` and to the language file (`EngineTogglesTest` fails until you do), and keep reading it where it is used, so it is read at the same moment as before.

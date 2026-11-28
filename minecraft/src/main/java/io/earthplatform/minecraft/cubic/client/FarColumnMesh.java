@@ -175,11 +175,19 @@ final class FarColumnMesh {
         int[] quads = new int[total];
         int at = 0;
         for (int g : STORED) { groups[g].getElements(0, quads, at, groups[g].size()); at += groups[g].size(); }
-        // Each builder now belongs to its part, which puts it back when it is closed.
-        Part waterPart = part(water);
-        water = null;
+        // Each builder now belongs to its part, which puts it back when it is closed. A builder still
+        // in water or waterWalls when one throws is put back by build().
+        Part waterPart = null;
         Part[] wallParts = new Part[4];
-        for (int wall = 0; wall < 4; wall++) { wallParts[wall] = part(waterWalls[wall]); waterWalls[wall] = null; }
+        try {
+            waterPart = part(water);
+            water = null;
+            for (int wall = 0; wall < 4; wall++) { wallParts[wall] = part(waterWalls[wall]); waterWalls[wall] = null; }
+        } catch (RuntimeException | Error e) {
+            if (waterPart != null) waterPart.free();
+            for (Part wall : wallParts) if (wall != null) wall.free();
+            throw e;
+        }
         return new Built(job.key(), job.version(), quads, counts, grid, waterPart, wallParts);
     }
 

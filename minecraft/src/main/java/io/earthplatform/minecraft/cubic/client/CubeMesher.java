@@ -291,12 +291,20 @@ final class CubeMesher {
             ModelBlockRenderer.clearCache();
         }
         List<Layer> layers = new java.util.ArrayList<>();
-        for (int i = 0; i < builders.length; i++) {
-            if (builders[i] == null) continue;
-            // Each layer keeps its own builder until its mesh is uploaded and closed (see MeshBuffer).
-            MeshBuffer mesh = LAYERS.get(i) == RenderType.translucent()
-                    ? sortedTranslucent(builders[i], s) : MeshBuffer.finish(builders[i]);
-            if (mesh != null) layers.add(new Layer(i, mesh));
+        try {
+            for (int i = 0; i < builders.length; i++) {
+                if (builders[i] == null) continue;
+                // Each layer keeps its own builder until its mesh is uploaded and closed (see MeshBuffer).
+                MeshBuffer mesh = LAYERS.get(i) == RenderType.translucent()
+                        ? sortedTranslucent(builders[i], s) : MeshBuffer.finish(builders[i]);
+                builders[i] = null;
+                if (mesh != null) layers.add(new Layer(i, mesh));
+            }
+        } catch (RuntimeException | Error e) {
+            // The meshes made so far and the builders not yet finished (the one that threw among them) go back to the pool.
+            for (Layer layer : layers) layer.mesh.close();
+            for (BufferBuilder builder : builders) MeshBuffer.abandon(builder);
+            throw e;
         }
         return layers;
     }

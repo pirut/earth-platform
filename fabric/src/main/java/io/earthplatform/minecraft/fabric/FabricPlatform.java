@@ -2,9 +2,11 @@ package io.earthplatform.minecraft.fabric;
 
 import io.earthplatform.minecraft.fabric.mixin.ConnectionAccess;
 import io.earthplatform.minecraft.fabric.mixin.PacketListenerAccess;
+import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.platform.Payloads;
 import io.earthplatform.minecraft.platform.Platform;
 import io.netty.channel.Channel;
+import io.netty.handler.codec.EncoderException;
 import java.util.Collection;
 import javax.annotation.Nullable;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
@@ -33,8 +35,18 @@ public final class FabricPlatform implements Platform {
 
     @Override @Nullable public MinecraftServer currentServer() { return server; }
 
+    /**
+     * The payload is encoded and its vanilla packet built here, on the calling (server) thread, so a
+     * payload too big for 1.20.1's 1 MiB custom packet limit would throw out of the level tick. It is
+     * dropped for this player with a warning instead.
+     */
     @Override public void sendToPlayer(ServerPlayer player, Payloads.Payload payload) {
-        ServerPlayNetworking.send(player, payload.type().id(), FabricPayloads.encode(payload));
+        try {
+            ServerPlayNetworking.send(player, payload.type().id(), FabricPayloads.encode(payload));
+        } catch (IllegalArgumentException | EncoderException oversized) {
+            EarthPlatformMod.LOGGER.warn("Earth Platform: could not send {} to {}, dropped it: {}",
+                    payload.type().id(), player.getScoreboardName(), oversized.toString());
+        }
     }
 
     @Override public void sendToServer(Payloads.Payload payload) { ClientPlayNetworking.send(payload.type().id(), FabricPayloads.encode(payload)); }

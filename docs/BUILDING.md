@@ -41,7 +41,7 @@ Headless checks: `runServer` boots a dedicated development server, and `runGameT
 
 ## Try it in game
 
-Install the jar into a Forge 47.4.29 (any 47.1 or newer) or NeoForge 47.1.106 instance for Minecraft 1.20.1 and create a new Earth world. Use a fresh world after any change to terrain generation, because a world keeps the data choices it was made with. Downloaded Earth data lands in `earthplatform/cache` inside the game folder.
+Install the jar into a Forge 47.4.29 (any 47.1.47 or newer) or NeoForge 47.1.106 instance for Minecraft 1.20.1 and create a new Earth world. Use a fresh world after any change to terrain generation, because a world keeps the data choices it was made with. Downloaded Earth data lands in `earthplatform/cache` inside the game folder.
 
 ## Fabric
 
@@ -64,6 +64,7 @@ Shared code reaches the loader only through `io.earthplatform.minecraft.platform
 
 - Forge 47 and NeoForge 47.1 ship Mixin 0.8.5. It cannot inject into an interface, so a hook on an interface's default method is a class mixin that overrides it (and calls `Interface.super`); see `CubicLevelReaderMixin`. An accessor interface may hold only `@Accessor` and `@Invoker` methods, so helpers built on one live outside the mixin package (`portal/NetherPortalInfo`).
 - The annotation processor cannot see synthetic lambda methods, so it cannot map them to SRG names for the refmap. A shared mixin that targets a lambda sets `remap = false`, lists the lambda by name only (no descriptor, since an unmapped one keeps Mojang class names that Fabric's runtime lacks): its source name (Forge dev), SRG name (Forge and NeoForge at runtime) and Fabric intermediary name, and marks the handler `@SuppressWarnings("target")`; see `CubicJetTickMixin`. Take the SRG name from `minecraft/build/moddev/artifacts/namedToIntermediate.tsrg`.
+- An injector's handler is static exactly when its target method is. Mixin 0.8.5 refuses a static `@Redirect` on an instance method's field read, where Fabric's newer Mixin lets it through, so a mismatch only breaks Forge and NeoForge, and only once the target class loads. CI's server boots set `-Dearthplatform.auditMixins=true`, which force-loads every mixin target once the server is up, to catch these.
 - A hook that exists on only one loader goes in that loader's mixin config: Fabric's `ServerPlayer` overrides `changeDimension(ServerLevel)`, Forge's only has the teleporter overload, so the player portal hook is `fabric/.../mixin/PlayerPortalMixin`.
 
 ## Where things are

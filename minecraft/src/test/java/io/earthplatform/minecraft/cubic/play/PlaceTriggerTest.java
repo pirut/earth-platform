@@ -16,7 +16,7 @@ import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** {@code earthplatform:place}: real places by latitude and longitude, whatever the world's home. */
+/** {@code earthplatform:reached_place}: real places by latitude and longitude, whatever the world's home. */
 class PlaceTriggerTest {
     /** A world's grid the way the Earth world type makes one: a block is a metre across at the home latitude. */
     private static GlobeProjection world(double homeLatitude) {
@@ -273,7 +273,7 @@ class PlaceTriggerTest {
     }
 
     @Test void theTriggerIsNamedForTheMod() {
-        assertEquals("earthplatform:place", PlaceTrigger.ID.toString());
+        assertEquals("earthplatform:reached_place", PlaceTrigger.ID.toString());
         assertEquals(PlaceTrigger.ID, PlaceTrigger.INSTANCE.getId());
     }
 }

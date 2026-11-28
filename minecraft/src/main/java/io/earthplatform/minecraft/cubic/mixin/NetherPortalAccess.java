@@ -17,5 +17,6 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 @Mixin(Entity.class)
 public interface NetherPortalAccess {
     @Accessor("portalEntrancePos") BlockPos earthplatform$entrance();
+    @Accessor("isInsidePortal") boolean earthplatform$insidePortal();
     @Invoker("getRelativePortalPosition") Vec3 earthplatform$relative(Direction.Axis axis, BlockUtil.FoundRectangle portal);
 }

@@ -170,7 +170,8 @@ jobs:
           python3 minecraft/scripts/modpack.py "$version" "dist/earthplatform-$TAG.jar" "dist/earthplatform-fabric-$TAG.jar" dist "$TAG"
           ( cd dist && sha256sum "earthplatform-$TAG.jar" > "earthplatform-$TAG.jar.sha256" \
             && sha256sum "earthplatform-fabric-$TAG.jar" > "earthplatform-fabric-$TAG.jar.sha256" )
-          notes="docs/release/notes/$TAG.md"
+          # Notes for combined-NN-mc1.20.1 are docs/release/notes/combined-NN.md unless the tag has its own.
+          notes="docs/release/notes/$TAG.md"; [ -f "$notes" ] || notes="docs/release/notes/${TAG%-mc1.20.1}.md"
           if [ -f "$notes" ]; then cp "$notes" release-notes.md; else echo "Earth Platform $TAG" > release-notes.md; fi
           { echo; echo "Mod version $version, for Minecraft 1.20.1 and Java 17: \`earthplatform-$TAG.jar\` for Forge and NeoForge, \`earthplatform-fabric-$TAG.jar\` for Fabric (with Fabric API). Built from $(git rev-parse --short HEAD)."; echo; echo '```'; cat dist/*.jar.sha256; echo '```'; } >> release-notes.md
 
@@ -206,7 +207,7 @@ jobs:
           fi
           api=https://api.modrinth.com/v2
           agent="$GITHUB_REPOSITORY release workflow"
-          notes="docs/release/notes/$TAG.md"
+          notes="docs/release/notes/$TAG.md"; [ -f "$notes" ] || notes="docs/release/notes/${TAG%-mc1.20.1}.md"
           if [ -f "$notes" ]; then changelog=$(cat "$notes"); else changelog="Earth Platform $TAG"; fi
           # Same channel rule as .github/scripts/curseforge-upload.sh: 0.1.0-alpha.N is Beta.
           # Both the NeoForge version and the Fabric version share $type.

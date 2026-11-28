@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.mixin;
 
 import io.earthplatform.minecraft.cubic.portal.CubicPortals;
 import io.earthplatform.minecraft.cubic.portal.NetherPortalInfo;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
@@ -24,9 +25,10 @@ abstract class CubicPortalMixin {
     private ServerLevel earthplatform$destination(ServerLevel destination) {
         Entity entity = (Entity) (Object) this;
         earthplatform$exit = null;
-        if (entity.level().dimension() == Level.NETHER && destination.dimension() == Level.OVERWORLD) {
-            earthplatform$exit = CubicPortals.fromNether((ServerLevel) entity.level(), entity,
-                    ((NetherPortalAccess) entity).earthplatform$entrance());
+        // Only a trip through a nether portal: other mods and commands call changeDimension too.
+        BlockPos entrance = NetherPortalInfo.entrance(entity);
+        if (entrance != null && entity.level().dimension() == Level.NETHER && destination.dimension() == Level.OVERWORLD) {
+            earthplatform$exit = CubicPortals.fromNether((ServerLevel) entity.level(), entity, entrance);
         }
         return earthplatform$exit == null ? destination : earthplatform$exit.level();
     }

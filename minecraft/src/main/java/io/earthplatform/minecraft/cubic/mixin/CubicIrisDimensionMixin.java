@@ -18,11 +18,13 @@ abstract class CubicIrisDimensionMixin {
             Boolean.parseBoolean(System.getProperty("earthplatform.iris.overworld", "true"));
     @Unique private static final NamespacedId earthplatform$cubic = new NamespacedId("earthplatform", "cubic");
 
-    @Shadow public abstract Map<NamespacedId, String> getDimensionMap();
+    // Iris 1.7.6 and Oculus 1.8.0 keep this as a private field with no getter. Null until the pack's
+    // dimension.properties (or its fallback) is read in the constructor.
+    @Shadow private Map<NamespacedId, String> dimensionMap;
 
     @ModifyVariable(method = "getProgramSet", at = @At("HEAD"), argsOnly = true, ordinal = 0, remap = false)
     private NamespacedId earthplatform$shaderDimension(NamespacedId dimension) {
-        return earthplatform$overworld && earthplatform$cubic.equals(dimension) && !getDimensionMap().containsKey(dimension)
+        return earthplatform$overworld && earthplatform$cubic.equals(dimension) && (dimensionMap == null || !dimensionMap.containsKey(dimension))
                 ? DimensionId.OVERWORLD : dimension;
     }
 }

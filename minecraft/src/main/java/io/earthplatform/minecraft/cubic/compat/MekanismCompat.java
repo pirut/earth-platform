@@ -50,14 +50,14 @@ public final class MekanismCompat {
         @Override
         public BlockState getBlockState(BlockPos pos) {
             Cube cube = cubes.get(CubeKey.ofBlock(pos));
-            return cube == null ? Blocks.AIR.defaultBlockState() : cube.get(pos.getX(), pos.getY(), pos.getZ());
+            return cube == null ? Blocks.AIR.defaultBlockState() : cube.getShared(pos.getX(), pos.getY(), pos.getZ());
         }
 
         @Override
         public FluidState getFluidState(BlockPos pos) {
             Cube cube = cubes.get(CubeKey.ofBlock(pos));
             return cube == null ? Blocks.AIR.defaultBlockState().getFluidState()
-                    : cube.get(pos.getX(), pos.getY(), pos.getZ()).getFluidState();
+                    : cube.getShared(pos.getX(), pos.getY(), pos.getZ()).getFluidState();
         }
 
         /** Block entities live in a plain map the server thread changes; the search never needs them. */
