@@ -278,7 +278,7 @@ public final class FarLod {
     private static void sun() {
         var level = Minecraft.getInstance().level;
         if (level == null) { sunUp = false; return; }
-        float day = level.getTimeOfDay(Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false));
+        float day = level.getTimeOfDay(Minecraft.getInstance().getFrameTime());
         float tilt = ShaderBlocks.IRIS ? FarLodIris.sunPathRotation() : 0.0F;
         // The sky turns about the east-west axis; a pack can tilt that path about the north-south one.
         sunWorld.set(0.0F, 1.0F, 0.0F).rotateX((float) Math.toRadians(day * 360.0F))

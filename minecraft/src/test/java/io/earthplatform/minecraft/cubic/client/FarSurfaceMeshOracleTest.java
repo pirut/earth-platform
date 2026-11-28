@@ -236,7 +236,7 @@ class FarSurfaceMeshOracleTest {
         org.junit.jupiter.api.Assumptions.assumeTrue("1".equals(System.getenv("EARTH_SURFACE_BENCH")));
         var bean=(com.sun.management.ThreadMXBean)java.lang.management.ManagementFactory.getThreadMXBean();
         if(bean.isThreadAllocatedMemorySupported())bean.setThreadAllocatedMemoryEnabled(true);
-        var g=new SurfacePacketFixtures.Country(0);long tid=Thread.currentThread().threadId();
+        var g=new SurfacePacketFixtures.Country(0);long tid=Thread.currentThread().getId();
         for(int level:new int[]{3,5,8}) {
             var column=g.column(level,0,0,true);var faces=faces(column.sections.toArray(LevelChunkSection[]::new));
             for(int i=0;i<30;i++){var a=FarMesher.buildDenseOracle(job(column,level,false,faces));a.free();var b=FarMesher.build(direct(column,level,false,faces));b.free();}

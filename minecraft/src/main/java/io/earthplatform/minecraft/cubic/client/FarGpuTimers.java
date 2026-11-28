@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import java.util.List;
 import org.lwjgl.opengl.GL;
@@ -14,7 +15,7 @@ import org.lwjgl.opengl.GL33C;
  */
 final class FarGpuTimers {
     private static final boolean ENABLED = Boolean.parseBoolean(System.getProperty("earthplatform.far.gpuTimers", "false"));
-    private static final int SAMPLE_EVERY = Math.clamp(Integer.getInteger("earthplatform.far.gpuSampleEvery", 120),1,3600);
+    private static final int SAMPLE_EVERY = Java17.clamp(Integer.getInteger("earthplatform.far.gpuSampleEvery", 120),1,3600);
     private static GpuQueryRing ring;
     private static boolean checked;
     private static String mode="inactive";

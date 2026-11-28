@@ -1,12 +1,9 @@
 package io.earthplatform.minecraft.cubic.client;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import com.mojang.blaze3d.vertex.VertexSorting;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.CubeLight;
@@ -63,10 +60,10 @@ final class CubeMesher {
                     @Nullable Object2IntMap<BlockState> shaderIds, Map<BlockPos, Object> modelData,
                     Map<BlockPos, BlockEntity> blockEntities) {}
 
-    record Layer(int index, MeshData mesh, ByteBufferBuilder memory) {}
+    record Layer(int index, MeshBuffer mesh) {}
     /** {@code visibility}: which faces the cube's air joins ({@link CubeCaves#of}). */
     record Built(long key, int version, List<Layer> layers, byte[] light, long visibility) {
-        void free() { for (Layer layer : layers) { layer.mesh.close(); layer.memory.close(); } }
+        void free() { for (Layer layer : layers) layer.mesh.close(); }
     }
 
     /**
@@ -220,10 +217,12 @@ final class CubeMesher {
             int size = format.getVertexSize(), vertices = a.mesh.drawState().vertexCount();
             boolean skipNormals = !normals && format != DefaultVertexFormat.BLOCK;
             for (int vertex = 0; vertex < vertices; vertex++) {
+                int elementOffset = 0;
                 for (com.mojang.blaze3d.vertex.VertexFormatElement element : format.getElements()) {
-                    if (skipNormals && element == com.mojang.blaze3d.vertex.VertexFormatElement.NORMAL) continue;
-                    int from = vertex * size + format.getOffset(element);
-                    for (int k = from; k < from + element.byteSize(); k++) {
+                    int from = vertex * size + elementOffset;
+                    elementOffset += element.getByteSize();
+                    if (skipNormals && element == com.mojang.blaze3d.vertex.DefaultVertexFormat.ELEMENT_NORMAL) continue;
+                    for (int k = from; k < from + element.getByteSize(); k++) {
                         if (va.get(k) == vb.get(k)) continue;
                         StringBuilder bytes = new StringBuilder();
                         for (int j = vertex * size; j < (vertex + 1) * size; j++) bytes.append(String.format(" %02x/%02x", va.get(j), vb.get(j)));
@@ -240,7 +239,6 @@ final class CubeMesher {
         Minecraft minecraft = Minecraft.getInstance();
         BlockRenderDispatcher blocks = minecraft.getBlockRenderer();
         BufferBuilder[] builders = new BufferBuilder[LAYERS.size()];
-        ByteBufferBuilder[] memory = new ByteBufferBuilder[LAYERS.size()];
         PoseStack pose = mode.reusePose ? work.placed : work.pose;
         RandomSource random = mode.plainRandom ? work.plain : work.random;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -253,7 +251,7 @@ final class CubeMesher {
                 pos.set(x0 + x, y0 + y, z0 + z);
                 FluidState fluid = state.getFluidState();
                 if (!fluid.isEmpty()) {
-                    BufferBuilder builder = builder(builders, memory, LAYERS.indexOf(ItemBlockRenderTypes.getRenderLayer(fluid)));
+                    BufferBuilder builder = builder(builders, LAYERS.indexOf(ItemBlockRenderTypes.getRenderLayer(fluid)));
                     ShaderBlocks.begin(builder, s.shaderIds, fluid.createLegacyBlock(), true, x, y, z);
                     blocks.renderLiquid(pos, view, builder, state, fluid);
                     ShaderBlocks.end(builder, s.shaderIds);
@@ -272,7 +270,7 @@ final class CubeMesher {
                         random.setSeed(seed);
                         if (ClientPlatform.INSTANCE.quads(model, state, null, random, data, type).isEmpty()) continue;
                     }
-                    BufferBuilder builder = builder(builders, memory, layer);
+                    BufferBuilder builder = builder(builders, layer);
                     if (mode.reusePose) {
                         pose.setIdentity();
                     } else {
@@ -285,27 +283,31 @@ final class CubeMesher {
                     if (!mode.reusePose) pose.popPose();
                 }
             }
+        } catch (RuntimeException | Error e) {
+            // Each builder goes back to the pool; none of them is let go with its memory.
+            for (BufferBuilder builder : builders) MeshBuffer.abandon(builder);
+            throw e;
         } finally {
             ModelBlockRenderer.clearCache();
         }
         List<Layer> layers = new java.util.ArrayList<>();
         for (int i = 0; i < builders.length; i++) {
             if (builders[i] == null) continue;
-            MeshData mesh = builders[i].build();
-            if (mesh == null) { memory[i].close(); continue; }
-            if (LAYERS.get(i) == RenderType.translucent()) sortTranslucent(mesh, memory[i], s);
-            layers.add(new Layer(i, mesh, memory[i]));
+            // Each layer keeps its own builder until its mesh is uploaded and closed (see MeshBuffer).
+            MeshBuffer mesh = LAYERS.get(i) == RenderType.translucent()
+                    ? sortedTranslucent(builders[i], s) : MeshBuffer.finish(builders[i]);
+            if (mesh != null) layers.add(new Layer(i, mesh));
         }
         return layers;
     }
 
     /**
-     * Sorts a cube's translucent faces farthest first from the camera, where the snapshot says it lies from the cube's
+     * Ends a cube's translucent builder with its faces sorted farthest first from the camera, where the snapshot says it lies from the cube's
      * corner (see {@link CameraSpace#cubeCamera}): the faces' own corners are measured from that same corner, so a camera
      * far from the origin sorts them as exactly as one at it.
      */
-    static void sortTranslucent(MeshData mesh, ByteBufferBuilder memory, Snapshot s) {
-        mesh.sortQuads(memory, VertexSorting.byDistance(s.camX, s.camY, s.camZ));
+    static MeshBuffer sortedTranslucent(BufferBuilder builder, Snapshot s) {
+        return MeshBuffer.finishSorted(builder, s.camX, s.camY, s.camZ);
     }
 
     /**
@@ -329,11 +331,8 @@ final class CubeMesher {
         return true;
     }
 
-    private static BufferBuilder builder(BufferBuilder[] builders, ByteBufferBuilder[] memory, int layer) {
-        if (builders[layer] == null) {
-            memory[layer] = new ByteBufferBuilder(layer == 0 ? 131072 : 16384);
-            builders[layer] = new BufferBuilder(memory[layer], VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
-        }
+    private static BufferBuilder builder(BufferBuilder[] builders, int layer) {
+        if (builders[layer] == null) builders[layer] = MeshBuffer.begin(layer == 0 ? 131072 : 16384, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
         return builders[layer];
     }
 

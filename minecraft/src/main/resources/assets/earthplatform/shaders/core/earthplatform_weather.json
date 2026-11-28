@@ -1,6 +1,7 @@
 {
   "vertex": "earthplatform_weather",
   "fragment": "earthplatform_weather",
+  "attributes": ["Position", "UV0", "Color"],
   "samplers": [{ "name": "Sampler0" }, { "name": "Weather1" }, { "name": "Weather2" }, { "name": "SceneDepth" }, { "name": "FarDepth" }],
   "uniforms": [
     { "name": "WeatherPhase", "type": "float", "count": 4, "values": [0,0,0,0] },

@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.far.Far;
 
 /**
@@ -35,7 +36,7 @@ final class FarAtmosphere {
     /** How much haze and texture fading a camera this high over the ground sees: none up to 2,000 blocks, all of it from 6,000. */
     static float blend(double height) {
         if (!Double.isFinite(height)) return 0;
-        double t = Math.clamp((height - 2000) / 4000, 0, 1);
+        double t = Java17.clamp((height - 2000) / 4000, 0, 1);
         return (float) (t * t * (3 - 2 * t));
     }
 }

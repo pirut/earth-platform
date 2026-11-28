@@ -9,12 +9,12 @@ import net.minecraft.client.renderer.LevelRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
-/** Keeps vanilla's capture/retry/crop/save path, using cubic terrain instead of empty carrier sections. */
+/** Keeps vanilla's capture/retry/crop/save path, using cubic terrain instead of the empty carrier chunks it counts. */
 @Mixin(GameRenderer.class)
 abstract class CubicWorldThumbnailMixin {
     @WrapOperation(method = "takeAutoScreenshot", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;countRenderedSections()I"))
-    private int earthplatform$thumbnailSections(LevelRenderer renderer, Operation<Integer> original) {
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;countRenderedChunks()I"))
+    private int earthplatform$thumbnailChunks(LevelRenderer renderer, Operation<Integer> original) {
         ClientCubeWorld world = ClientCubeWorld.current();
         if (world == null) return original.call(renderer);
         return WorldThumbnailReadiness.ready(world.renderer().visibleMeshCount(), world.renderer().pendingCount(),

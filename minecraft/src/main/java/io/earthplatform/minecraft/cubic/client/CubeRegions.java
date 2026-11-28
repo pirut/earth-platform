@@ -4,9 +4,8 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.shaders.Uniform;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
-import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import com.mojang.blaze3d.vertex.VertexFormatElement;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.nio.ByteBuffer;
@@ -126,13 +125,13 @@ final class CubeRegions {
      * Moves a mesh's vertices from their place in the cube to their place in its region; on the mesher's thread.
      * Whole blocks, so every coordinate stays as exact as it was.
      */
-    static void shift(MeshData mesh, int cubeX, int cubeY, int cubeZ) {
+    static void shift(MeshBuffer mesh, int cubeX, int cubeY, int cubeZ) {
         float dx = (cubeX & MASK) << 4, dy = (cubeY & MASK) << 4, dz = (cubeZ & MASK) << 4;
         if (dx == 0.0F && dy == 0.0F && dz == 0.0F) return;
-        MeshData.DrawState state = mesh.drawState();
+        BufferBuilder.DrawState state = mesh.drawState();
         ByteBuffer data = mesh.vertexBuffer();
         int stride = state.format().getVertexSize();
-        long at = MemoryUtil.memAddress(data) + state.format().getOffset(VertexFormatElement.POSITION);
+        long at = MemoryUtil.memAddress(data) + MeshBuffer.positionOffset(state.format());
         for (int i = 0, count = state.vertexCount(); i < count; i++, at += stride) {
             MemoryUtil.memPutFloat(at, MemoryUtil.memGetFloat(at) + dx);
             MemoryUtil.memPutFloat(at + 4, MemoryUtil.memGetFloat(at + 4) + dy);
@@ -141,10 +140,10 @@ final class CubeRegions {
     }
 
     /** Uploads a cube's mesh for a layer (and closes it); null when it holds nothing. Leaves no vertex array bound. */
-    @Nullable Slice upload(long cube, int layer, MeshData mesh) {
+    @Nullable Slice upload(long cube, int layer, MeshBuffer mesh) {
         try (mesh) {
             RenderSystem.assertOnRenderThread();
-            MeshData.DrawState state = mesh.drawState();
+            BufferBuilder.DrawState state = mesh.drawState();
             if (state.mode() != VertexFormat.Mode.QUADS) throw new IllegalArgumentException("Cube buffers hold quads, not " + state.mode());
             ByteBuffer vertexData = mesh.vertexBuffer(), own = mesh.indexBuffer();
             int vertexCount = state.vertexCount(), indexCount = state.indexCount();

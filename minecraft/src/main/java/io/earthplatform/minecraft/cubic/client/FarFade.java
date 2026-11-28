@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.far.Far;
 
 /**
@@ -39,12 +40,12 @@ final class FarFade {
     void tick(double blocksPerSecond) {
         for (int level = 0; level < ticks.length; level++) {
             float target = target(Math.min(level, Far.MAX_LEVEL), blocksPerSecond);
-            ticks[level] += Math.clamp(target - ticks[level], -STEP, STEP);
+            ticks[level] += Java17.clamp(target - ticks[level], -STEP, STEP);
         }
     }
 
     /** The fade for a column of a level, in whole hundredths, as the column's age is compared with it. */
-    int ticks(int level) { return Math.round(ticks[Math.clamp(level, 0, ticks.length - 1)]); }
+    int ticks(int level) { return Math.round(ticks[Java17.clamp(level, 0, ticks.length - 1)]); }
 
     /** Every level's fade, as the shaders take it ({@code earth_FadeTicks}), indexed by level. */
     float[] table() {

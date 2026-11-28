@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * to the cubic renderer so dynamic lights remesh cubes at any height.
  */
 @Pseudo
-@Mixin(targets = "net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer", remap = false)
+@Mixin(targets = "me.jellysquid.mods.sodium.client.render.SodiumWorldRenderer", remap = false)
 abstract class SodiumSectionDirtyMixin {
     @Inject(method = "scheduleRebuildForChunk(IIIZ)V", at = @At("HEAD"), require = 0, remap = false)
     private void earthplatform$scheduleRebuildForChunk(int cx, int cy, int cz, boolean important, CallbackInfo info) {

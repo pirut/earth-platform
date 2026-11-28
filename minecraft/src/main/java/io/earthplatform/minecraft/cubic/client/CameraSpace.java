@@ -40,7 +40,7 @@ final class CameraSpace {
 
     /**
      * Where the camera lies from a cube's corner, on all three axes, as {@link CubeMesher.Snapshot} carries it: the cube's
-     * translucent faces are sorted from this origin (see {@link CubeMesher#sortTranslucent}), measured from the same corner.
+     * translucent faces are sorted from this origin (see {@link CubeMesher#sortedTranslucent}), measured from the same corner.
      */
     static float[] cubeCamera(double cameraX, double cameraY, double cameraZ, int cubeX, int cubeY, int cubeZ) {
         return new float[] {cubeRelative(cameraX, cubeX << 4), cubeRelative(cameraY, cubeY << 4), cubeRelative(cameraZ, cubeZ << 4)};

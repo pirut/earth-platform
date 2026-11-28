@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic.play.client;
 
+import io.earthplatform.geography.Java17;
+
 /** The layered clouds' three banks and the tiling coverage each one's texture holds. */
 public final class CloudField {
     /** Bank thicknesses are set for this cloud height; lower settings thin the banks with it. */
@@ -55,7 +57,7 @@ public final class CloudField {
     }
 
     public static double smooth(double t) {
-        t = Math.clamp(t, 0, 1);
+        t = Java17.clamp(t, 0, 1);
         return t * t * (3 - 2 * t);
     }
 }

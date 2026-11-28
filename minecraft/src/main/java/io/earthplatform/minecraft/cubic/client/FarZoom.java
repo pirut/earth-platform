@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.far.Far;
 import javax.annotation.Nullable;
 
@@ -47,7 +48,7 @@ final class FarZoom {
      * {@code -Dearthplatform.far.zoomSteps} sets fewer. The view's cone follows the view's own zoom,
      * which is rounded down to a half step of two and capped at {@link #MAX}, not what this counts.
      */
-    static final int MAX_STEPS = Math.clamp(Integer.getInteger("earthplatform.far.zoomSteps", 14), 1, 14);
+    static final int MAX_STEPS = Java17.clamp(Integer.getInteger("earthplatform.far.zoomSteps", 14), 1, 14);
     /** Blocks the camera's position is rounded to. */
     private static final int CAMERA = 32;
     /**

@@ -3,7 +3,7 @@ package io.earthplatform.minecraft.cubic.client;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
-import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
@@ -39,11 +39,11 @@ final class CubeBuffer implements AutoCloseable {
     }
 
     /** Uploads a mesh (and closes it); leaves no vertex array bound. */
-    void upload(MeshData mesh) {
+    void upload(MeshBuffer mesh) {
         try (mesh) {
             if (array < 0) return;
             RenderSystem.assertOnRenderThread();
-            MeshData.DrawState state = mesh.drawState();
+            BufferBuilder.DrawState state = mesh.drawState();
             if (state.mode() != VertexFormat.Mode.QUADS) throw new IllegalArgumentException("Cube buffers hold quads, not " + state.mode());
             BufferUploader.invalidate();
             GlStateManager._glBindVertexArray(array);

@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Arrays;
@@ -109,7 +110,7 @@ class FarCoverageTest {
                 int z = island == 0 || island == 2 ? -1 : island == 1 || island == 3 ? 16 : random.nextInt(16);
                 int vy = random.nextInt(rows + 2) - 1;
                 int by = bottom * (16 << level) + vy * v;
-                int drop = drops[Math.clamp(z, 0, 15) * 16 + Math.clamp(x, 0, 15)];
+                int drop = drops[Java17.clamp(z, 0, 15) * 16 + Java17.clamp(x, 0, 15)];
                 int low = (by - (drop + 255) / 256) >> 4, high = (by + v - 1 - drop / 256) >> 4;
                 for (int y = low; y <= high; y++) fill(drawn, (x0 + x * v) >> 4, y, (z0 + z * v) >> 4, cubes);
                 if ((island & 1) != 0) drawn.remove(CubeKey.pack((x0 + x * v) >> 4, low, (z0 + z * v) >> 4));
@@ -262,14 +263,14 @@ class FarCoverageTest {
                               LongOpenHashSet drawn, int x, int y, int z) {
         boolean expected = reference(level, x0, z0, bottom, drops, drawn, x, y, z);
         assertEquals(expected, coverage.drawn(x, y, z), () -> "level=" + level + ", base=" + x0 + "," + bottom + "," + z0
-                + ", voxel=" + x + "," + y + "," + z + ", drop=" + (int) drops[Math.clamp(z, 0, 15) * 16 + Math.clamp(x, 0, 15)]);
+                + ", voxel=" + x + "," + y + "," + z + ", drop=" + (int) drops[Java17.clamp(z, 0, 15) * 16 + Java17.clamp(x, 0, 15)]);
     }
 
     /** Independent copy of the pre-cache production algorithm; do not replace it with a cached helper. */
     private static boolean reference(int level, int x0, int z0, int bottom, char[] drops, LongOpenHashSet drawn, int x, int vy, int z) {
-        int v = 1 << level, drop = drops[Math.clamp(z, 0, 15) * 16 + Math.clamp(x, 0, 15)];
+        int v = 1 << level, drop = drops[Java17.clamp(z, 0, 15) * 16 + Java17.clamp(x, 0, 15)];
         int bx = x0 + x * v, by = bottom * (16 << level) + vy * v, bz = z0 + z * v;
-        int low = by - Math.ceilDiv(drop, UNIT), high = by + v - 1 - drop / UNIT, cubes = Math.max(1, v >> 4);
+        int low = by - Java17.ceilDiv(drop, UNIT), high = by + v - 1 - drop / UNIT, cubes = Math.max(1, v >> 4);
         for (int cy = low >> 4; cy <= high >> 4; cy++) for (int cz = bz >> 4; cz < (bz >> 4) + cubes; cz++)
             for (int cx = bx >> 4; cx < (bx >> 4) + cubes; cx++) if (!drawn.contains(CubeKey.pack(cx, cy, cz))) return false;
         return true;

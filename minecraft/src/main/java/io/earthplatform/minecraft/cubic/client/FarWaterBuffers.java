@@ -3,9 +3,8 @@ package io.earthplatform.minecraft.cubic.client;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
-import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import com.mojang.blaze3d.vertex.VertexFormatElement;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -80,14 +79,14 @@ final class FarWaterBuffers {
         try {
             return add(part.mesh(), BATCH ? x0 - region(x0) : 0, BATCH ? y0 - region(y0) : 0, BATCH ? z0 - region(z0) : 0);
         } finally {
-            part.memory().close();
+            part.free();
         }
     }
 
-    private Mesh add(MeshData mesh, int dx, int dy, int dz) {
+    private Mesh add(MeshBuffer mesh, int dx, int dy, int dz) {
         try (mesh) {
             RenderSystem.assertOnRenderThread();
-            MeshData.DrawState state = mesh.drawState();
+            BufferBuilder.DrawState state = mesh.drawState();
             if (state.mode() != VertexFormat.Mode.QUADS) throw new IllegalArgumentException("Far water holds quads, not " + state.mode());
             // Drawn with the shared quad indices, in the order built, as CubeBuffer draws a mesh with no sorted indices of its own.
             if (mesh.indexBuffer() != null) throw new IllegalArgumentException("Far water's quads are not sorted");
@@ -114,7 +113,7 @@ final class FarWaterBuffers {
 
     /** Moves every corner of a mesh's vertices by whole blocks, in place. */
     private static void move(ByteBuffer vertices, VertexFormat format, int count, int dx, int dy, int dz) {
-        int stride = format.getVertexSize(), position = format.getOffset(VertexFormatElement.POSITION);
+        int stride = format.getVertexSize(), position = MeshBuffer.positionOffset(format);
         long address = MemoryUtil.memAddress(vertices) + position;
         for (int i = 0; i < count; i++, address += stride) {
             MemoryUtil.memPutFloat(address, MemoryUtil.memGetFloat(address) + dx);

@@ -13,7 +13,8 @@ import net.minecraft.world.level.block.state.BlockState;
  * Does nothing without Iris or with no pack in use.
  */
 final class ShaderBlocks {
-    static final boolean IRIS = Loader.INSTANCE.isModLoaded("iris");
+    /** Iris, or Oculus, its Forge port: same classes, but its mod id is {@code oculus}. */
+    static final boolean IRIS = Loader.INSTANCE.isModLoaded("iris") || Loader.INSTANCE.isModLoaded("oculus");
 
     private ShaderBlocks() {}
 
@@ -73,9 +74,10 @@ final class ShaderBlocks {
 
         static void begin(BufferBuilder builder, Object2IntMap<BlockState> ids, BlockState state, boolean fluid, int x, int y, int z) {
             if (!(builder instanceof net.irisshaders.iris.vertices.BlockSensitiveBufferBuilder sensitive)) return;
-            byte type = (byte) (fluid ? net.irisshaders.iris.vertices.ExtendedDataHelper.FLUID_RENDER_TYPE
-                    : net.irisshaders.iris.vertices.ExtendedDataHelper.BLOCK_RENDER_TYPE);
-            sensitive.beginBlock(ids.getOrDefault(state, -1), type, (byte) state.getLightEmission(), x, y, z);
+            // Iris 1.7 and Oculus 1.8 take shorts, and work the block's light emission out from its id themselves.
+            short type = fluid ? net.irisshaders.iris.vertices.ExtendedDataHelper.FLUID_RENDER_TYPE
+                    : net.irisshaders.iris.vertices.ExtendedDataHelper.BLOCK_RENDER_TYPE;
+            sensitive.beginBlock((short) ids.getOrDefault(state, -1), type, x, y, z);
         }
 
         static void end(BufferBuilder builder) {

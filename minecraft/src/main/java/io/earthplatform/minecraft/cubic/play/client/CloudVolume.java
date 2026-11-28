@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play.client;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -58,7 +59,7 @@ final class CloudVolume {
     static float opacity(String value) {
         try {
             double parsed = Double.parseDouble(value);
-            return Double.isFinite(parsed) ? (float) Math.clamp(parsed, .2, .98) : .72f;
+            return Double.isFinite(parsed) ? (float) Java17.clamp(parsed, .2, .98) : .72f;
         }
         catch (NumberFormatException | NullPointerException invalid) { return .72f; }
     }
@@ -108,12 +109,13 @@ final class CloudVolume {
         RenderSystem.disableDepthTest();
         RenderSystem.depthMask(false);
         try {
-            BufferBuilder buffer = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-            buffer.addVertex(-1, -1, 0).setUv(0, 0).setColor(255, 255, 255, 255);
-            buffer.addVertex(1, -1, 0).setUv(1, 0).setColor(255, 255, 255, 255);
-            buffer.addVertex(1, 1, 0).setUv(1, 1).setColor(255, 255, 255, 255);
-            buffer.addVertex(-1, 1, 0).setUv(0, 1).setColor(255, 255, 255, 255);
-            BufferUploader.drawWithShader(buffer.buildOrThrow());
+            BufferBuilder buffer = Tesselator.getInstance().getBuilder();
+            buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
+            buffer.vertex(-1, -1, 0).uv(0, 0).color(255, 255, 255, 255).endVertex();
+            buffer.vertex(1, -1, 0).uv(1, 0).color(255, 255, 255, 255).endVertex();
+            buffer.vertex(1, 1, 0).uv(1, 1).color(255, 255, 255, 255).endVertex();
+            buffer.vertex(-1, 1, 0).uv(0, 1).color(255, 255, 255, 255).endVertex();
+            BufferUploader.drawWithShader(buffer.end());
         } finally {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0 + NOISE_UNIT);
             GL11.glBindTexture(GL12.GL_TEXTURE_3D, previousVolume);
@@ -152,7 +154,7 @@ final class CloudVolume {
     private static ShaderInstance load(ResourceProvider resources) throws java.io.IOException {
         return new ShaderInstance(location -> resources.getResource(
                 location.getPath().startsWith("shaders/core/earthplatform_weather")
-                        ? ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, location.getPath()) : location),
+                        ? new ResourceLocation(EarthPlatformMod.MOD_ID, location.getPath()) : location),
                 "earthplatform_weather", DefaultVertexFormat.POSITION_TEX_COLOR);
     }
 
@@ -166,7 +168,7 @@ final class CloudVolume {
                 int alpha = (int) Math.round(CloudField.density(kind, (x + .5) / TEXTURE_SIZE, (y + .5) / TEXTURE_SIZE) * 255);
                 image.setPixelRGBA(x, y, alpha << 24 | 0xFFFFFF);
             }
-        id = ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "weather_cloud_" + kind);
+        id = new ResourceLocation(EarthPlatformMod.MOD_ID, "weather_cloud_" + kind);
         var textureManager = Minecraft.getInstance().getTextureManager();
         textureManager.register(id, new DynamicTexture(image));
         textureManager.getTexture(id).bind();
@@ -205,13 +207,13 @@ final class CloudVolume {
         shader.safeGetUniform("CameraHeight").set((float) y);
         shader.safeGetUniform("CloudLight").set(r, g, b);
         shader.safeGetUniform("SunDirection").set(sunX, sunY, sunZ);
-        shader.safeGetUniform("MarchSteps").set(Math.clamp(steps, 8, 32));
+        shader.safeGetUniform("MarchSteps").set(Java17.clamp(steps, 8, 32));
         shader.safeGetUniform("MaxOpacity").set(opacity);
         shader.safeGetUniform("Curvature").set(curvature);
         shader.safeGetUniform("NoiseVolume").set(NOISE_UNIT);
         // The phases are fractions of each texture's period, so the patterns stay fixed to the world as the camera moves.
         shader.safeGetUniform("WeatherPhase").set((float) CloudWeather.frac(x / CloudWeather.REGION_PERIOD), (float) CloudWeather.frac(z / CloudWeather.REGION_PERIOD),
-                (float) CloudWeather.frac(ticks / CloudWeather.TIME_PERIOD), Math.clamp(rain, 0, 1) * .2f);
+                (float) CloudWeather.frac(ticks / CloudWeather.TIME_PERIOD), Java17.clamp(rain, 0, 1) * .2f);
         var bands = CloudField.bands(height);
         for (int i = 0; i < bands.length; i++) {
             var band = bands[i];

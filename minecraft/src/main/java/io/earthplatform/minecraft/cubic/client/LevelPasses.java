@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
+
 /**
  * Counts the times the level is drawn. The game usually draws it once a frame, but a VR mod draws
  * it once for each eye (and again for a mirror or a handheld camera), each pass from its own
@@ -42,5 +44,5 @@ public final class LevelPasses {
     public static int current() { return pass; }
 
     /** Which pass of this frame is under way, from 0, capped at {@link #TRACKED} - 1. */
-    public static int inFrame() { return Math.clamp(inFrame, 0, TRACKED - 1); }
+    public static int inFrame() { return Java17.clamp(inFrame, 0, TRACKED - 1); }
 }

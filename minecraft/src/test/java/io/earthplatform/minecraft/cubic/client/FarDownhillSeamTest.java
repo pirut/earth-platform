@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.minecraft.cubic.CubeKey;
@@ -112,7 +113,7 @@ class FarDownhillSeamTest {
             int cell = z * 16 + x;
             int topWorld = surfaceTop[cell];
             int rel = topWorld - baseY;
-            int topRow = Math.ceilDiv(rel, v) - 1;
+            int topRow = Java17.ceilDiv(rel, v) - 1;
             int dropBlocks = (topRow + 1) * v - rel;
             drops[cell] = (char) (dropBlocks * Far.DROP_UNIT);
             for (int vy = 0; vy <= topRow; vy++) {
