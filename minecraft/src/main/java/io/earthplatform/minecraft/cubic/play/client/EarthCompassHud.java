@@ -12,13 +12,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
-import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.component.LodestoneTracker;
 
 /**
  * While a compass is in hand on the Earth, the action bar says what it points to and how far that
@@ -79,7 +78,7 @@ public final class EarthCompassHud {
             to = grid.tryGeographic(pos.getX() + 0.5, pos.getZ() + 0.5);
             if (to == null) return null;
             name = Component.translatable(compass.is(Items.RECOVERY_COMPASS) ? "earthplatform.compass.death"
-                    : compass.has(DataComponents.LODESTONE_TRACKER) ? "earthplatform.compass.lodestone" : "earthplatform.compass.spawn");
+                    : (compass.hasTag() && compass.getTag().contains("LodestonePos")) ? "earthplatform.compass.lodestone" : "earthplatform.compass.spawn");
         }
         double km = EarthRules.kilometers(here.latitude(), here.longitude(), to.latitude(), to.longitude());
         return Component.translatable("earthplatform.compass.line", name,
@@ -90,8 +89,9 @@ public final class EarthCompassHud {
     @Nullable private static BlockPos position(LocalPlayer player, ItemStack compass) {
         if (compass.is(Items.RECOVERY_COMPASS)) return player.getLastDeathLocation().filter(death -> death.dimension() == player.level().dimension())
                 .map(GlobalPos::pos).orElse(null);
-        LodestoneTracker tracker = compass.get(DataComponents.LODESTONE_TRACKER);
-        if (tracker != null) return tracker.target().filter(pos -> pos.dimension() == player.level().dimension()).map(GlobalPos::pos).orElse(null);
+        CompoundTag tag = compass.getTag();
+        if (tag != null && tag.contains("LodestonePos", 10)) return player.level().dimension().location().toString().equals(tag.getString("LodestoneDimension"))
+                ? NbtUtils.readBlockPos(tag.getCompound("LodestonePos")) : null;
         return player.clientLevel.getSharedSpawnPos();
     }
 

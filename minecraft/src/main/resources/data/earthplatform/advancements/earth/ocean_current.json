@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:oak_boat",
-      "count": 1
+      "item": "minecraft:oak_boat"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.ocean_current.title",

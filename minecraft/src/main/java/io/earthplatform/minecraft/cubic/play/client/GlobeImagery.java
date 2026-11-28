@@ -32,7 +32,7 @@ final class GlobeImagery {
     /** Land cover colours the tiles from this zoom on, fully from {@link #COVER_FULL}. */
     private static final int COVER_FROM = 7, COVER_FULL = 10;
     private static final int MAX_TILES = 192, WORKERS = 6;
-    private static final ResourceLocation BASE = ResourceLocation.fromNamespaceAndPath("earthplatform", "textures/globe/blue_marble.jpg");
+    private static final ResourceLocation BASE = new ResourceLocation("earthplatform", "textures/globe/blue_marble.jpg");
     private static SoftReference<Base> base = new SoftReference<>(null);
 
     private record Base(int[] argb, int width, int height) {}

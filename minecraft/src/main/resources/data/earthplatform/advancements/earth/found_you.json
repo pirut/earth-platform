@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:spyglass",
-      "count": 1
+      "item": "minecraft:spyglass"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.found_you.title",

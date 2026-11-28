@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play.client;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.minecraft.cubic.CubicLevel;
@@ -56,8 +57,8 @@ public final class EarthSolarClient {
         if (grid == null) return Float.NaN;
         Vec3 pos = position();
         if (pos == null) return Float.NaN;
-        float smooth = level.getGameRules().getBoolean(GameRules.RULE_DAYLIGHT) && level.tickRateManager().runsNormally()
-                ? Math.clamp(partialTick, 0.0F, 1.0F)
+        float smooth = level.getGameRules().getBoolean(GameRules.RULE_DAYLIGHT)
+                ? Java17.clamp(partialTick, 0.0F, 1.0F)
                 : 0.0F;
         GeoPoint point = EarthSolar.geographic(grid, pos.x, pos.z);
         if (point == null) return Float.NaN;

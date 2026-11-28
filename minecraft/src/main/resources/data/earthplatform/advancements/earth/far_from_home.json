@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:leather_boots",
-      "count": 1
+      "item": "minecraft:leather_boots"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.far_from_home.title",

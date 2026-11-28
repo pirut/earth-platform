@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:dead_bush",
-      "count": 1
+      "item": "minecraft:dead_bush"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.below_sea_level.title",

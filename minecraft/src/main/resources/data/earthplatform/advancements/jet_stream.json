@@ -11,10 +11,20 @@
             "predicate": {
               "location": {
                 "dimension": "earthplatform:cubic",
-                "position": { "y": { "min": 9200 } }
+                "position": {
+                  "y": {
+                    "min": 9200
+                  }
+                }
               },
-              "equipment": { "chest": { "items": "minecraft:elytra" } },
-              "flags": { "is_flying": true }
+              "equipment": {
+                "chest": {
+                  "items": "minecraft:elytra"
+                }
+              },
+              "flags": {
+                "is_flying": true
+              }
             }
           }
         ]
@@ -22,13 +32,22 @@
     }
   },
   "display": {
-    "icon": { "id": "minecraft:elytra", "count": 1 },
-    "title": { "translate": "advancements.earthplatform.jet_stream.title", "fallback": "Jet Stream" },
+    "icon": {
+      "item": "minecraft:elytra"
+    },
+    "title": {
+      "translate": "advancements.earthplatform.jet_stream.title",
+      "fallback": "Jet Stream"
+    },
     "description": {
       "translate": "advancements.earthplatform.jet_stream.description",
       "fallback": "Glide above Y 9,200 on the Earth and let the wind carry you across a continent"
     },
     "frame": "goal"
   },
-  "requirements": [ [ "ride_the_jet_stream" ] ]
+  "requirements": [
+    [
+      "ride_the_jet_stream"
+    ]
+  ]
 }

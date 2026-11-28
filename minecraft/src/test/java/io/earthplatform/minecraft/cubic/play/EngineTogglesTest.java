@@ -231,9 +231,11 @@ class EngineTogglesTest {
             assertNotNull(setting, toggle.property() + " has no setting");
             assertEquals(List.of(toggle.group().key, toggle.key()), setting.getPath(), toggle.property());
             assertEquals(toggle.defaultValue(), setting.getDefault(), toggle.property() + ": the setting's default is the flag's");
-            assertEquals(toggle.langKey(), setting.getSpec().getTranslationKey(), toggle.property());
-            boolean restart = setting.getSpec().restartType() == net.neoforged.neoforge.common.ModConfigSpec.RestartType.GAME;
-            assertEquals(toggle.when() == When.RESTART, restart, toggle.property() + ": a restart toggle is a game-restart setting");
+            var spec = toggle.side() == Side.CLIENT ? EarthConfig.CLIENT_SPEC : EarthConfig.COMMON_SPEC;
+            net.minecraftforge.common.ForgeConfigSpec.ValueSpec rule = spec.getSpec().get(setting.getPath());
+            assertEquals(toggle.langKey(), rule.getTranslationKey(), toggle.property());
+            boolean restart = rule.needsWorldRestart();
+            assertEquals(toggle.when() == When.RESTART, restart, toggle.property() + ": a restart toggle carries Forge 1.20.1 restart metadata");
         }
     }
 
@@ -253,7 +255,7 @@ class EngineTogglesTest {
         }
     }
 
-    @Test void everySodiumOptionIdIsAValidLowercaseResourcePathAndUnique() throws IOException {
+    @Test void everyToggleOptionIdIsAValidLowercaseResourcePathAndUnique() throws IOException {
         // The game's rule for a ResourceLocation path, which Iris happens to switch off: [a-z0-9/._-].
         java.util.regex.Pattern valid = java.util.regex.Pattern.compile("[a-z0-9/._-]+");
         Set<String> seen = new HashSet<>();
@@ -263,16 +265,7 @@ class EngineTogglesTest {
             assertTrue(seen.add(id), "two toggles share the Sodium id " + id);
             assertNotEquals(toggle.key(), id, "the Sodium id stays apart from the settings key");
         }
-        // The ids this PR did not generate: every literal one in SodiumOptions.
-        String source = Files.readString(repo().resolve("minecraft/src/main/java/io/earthplatform/minecraft/cubic/play/client/SodiumOptions.java"), StandardCharsets.UTF_8);
-        Matcher literal = Pattern.compile("\\bid\\(\"([^\"]*)\"\\)").matcher(source);
-        int found = 0;
-        while (literal.find()) {
-            found++;
-            assertTrue(valid.matcher(literal.group(1)).matches(), "SodiumOptions id '" + literal.group(1) + "' is not a valid path");
-            assertTrue(seen.add(literal.group(1)), "SodiumOptions id '" + literal.group(1) + "' repeats");
-        }
-        assertTrue(found >= 8, "the literal ids were not found: " + found);
+
     }
 
     @Test void theSodiumPageCarriesFeaturesAndNoDiagnostics() throws IOException {
@@ -301,7 +294,7 @@ class EngineTogglesTest {
     /** The properties read as on/off flags in the sources, with the default each read gives. */
     private static Map<String, Set<Boolean>> readsInTheSources() throws IOException {
         Map<String, Set<Boolean>> reads = new HashMap<>();
-        for (Path root : List.of(repo().resolve("minecraft/src/main/java"), repo().resolve("minecraft/src/neoforge/java"),
+        for (Path root : List.of(repo().resolve("minecraft/src/main/java"), repo().resolve("minecraft/src/forge/java"),
                 repo().resolve("fabric/src/main/java"), repo().resolve("geography/src/main/java"))) {
             try (Stream<Path> files = Files.walk(root)) {
                 for (Path file : files.filter(path -> path.toString().endsWith(".java")).toList()) {

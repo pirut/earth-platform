@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -12,69 +13,68 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.network.chat.Component;
-import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.common.ModConfigSpec;
-import net.neoforged.neoforge.common.TranslatableEnum;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.common.ForgeConfigSpec;
 
 /**
  * The player-facing settings, in config/earthplatform-client.toml and earthplatform-common.toml
  * and on the mod's config screen. Engine settings still read their {@code -D} system properties;
- * a property given on the command line wins over the file. NeoForge's config system runs them on
+ * a property given on the command line wins over the file. Forge's config system runs them on
  * both loaders: on Fabric it is Forge Config API Port's copy, bundled in the jar, so the files and
  * the screen are the same. The loader registers the two specs and calls {@link #apply} as they load.
  */
 public final class EarthConfig {
     // Client --------------------------------------------------------------------------------------
-    public static final ModConfigSpec CLIENT_SPEC;
-    public static final ModConfigSpec.IntValue FAR_DETAIL;
-    public static final ModConfigSpec.EnumValue<Sharpness> FAR_SHARPNESS;
-    public static final ModConfigSpec.IntValue FAR_TARGET_FPS;
-    public static final ModConfigSpec.IntValue FAR_TEXTURED_LEVELS;
-    public static final ModConfigSpec.BooleanValue SHOW_DOWNLOADS;
-    public static final ModConfigSpec.BooleanValue PRESELECT_EARTH;
-    public static final ModConfigSpec.IntValue CLOUD_HEIGHT;
-    public static final ModConfigSpec.BooleanValue LAYERED_CLOUDS;
-    public static final ModConfigSpec.EnumValue<CloudQuality> CLOUD_QUALITY;
-    public static final ModConfigSpec.DoubleValue CLOUD_OPACITY;
+    public static final ForgeConfigSpec CLIENT_SPEC;
+    public static final ForgeConfigSpec.IntValue FAR_DETAIL;
+    public static final ForgeConfigSpec.EnumValue<Sharpness> FAR_SHARPNESS;
+    public static final ForgeConfigSpec.IntValue FAR_TARGET_FPS;
+    public static final ForgeConfigSpec.IntValue FAR_TEXTURED_LEVELS;
+    public static final ForgeConfigSpec.BooleanValue SHOW_DOWNLOADS;
+    public static final ForgeConfigSpec.BooleanValue PRESELECT_EARTH;
+    public static final ForgeConfigSpec.IntValue CLOUD_HEIGHT;
+    public static final ForgeConfigSpec.BooleanValue LAYERED_CLOUDS;
+    public static final ForgeConfigSpec.EnumValue<CloudQuality> CLOUD_QUALITY;
+    public static final ForgeConfigSpec.DoubleValue CLOUD_OPACITY;
 
     // Common --------------------------------------------------------------------------------------
-    public static final ModConfigSpec COMMON_SPEC;
-    public static final ModConfigSpec.ConfigValue<String> DEFAULT_HOME;
-    public static final ModConfigSpec.ConfigValue<String> DEFAULT_PROJECTION;
-    public static final ModConfigSpec.BooleanValue OFFLINE;
-    public static final ModConfigSpec.BooleanValue SATELLITE_IMAGERY;
-    public static final ModConfigSpec.BooleanValue CUSTOM_TREES;
-    public static final ModConfigSpec.IntValue CACHE_LIMIT_GB;
-    public static final ModConfigSpec.BooleanValue ANYONE_CAN_TRAVEL;
-    public static final ModConfigSpec.BooleanValue ANYONE_CAN_USE_HOMES;
-    public static final ModConfigSpec.BooleanValue PLAYERS_CHOOSE_START;
-    public static final ModConfigSpec.BooleanValue TELEPORT_REQUESTS;
-    public static final ModConfigSpec.BooleanValue SHOW_PLAYERS_ON_MAP;
-    public static final ModConfigSpec.BooleanValue COUNTRY_NAMES;
-    public static final ModConfigSpec.IntValue TRAVEL_LEVELS_PER_1000_KM;
-    public static final ModConfigSpec.IntValue TRAVEL_COOLDOWN;
-    public static final ModConfigSpec.BooleanValue DAILY_RACE;
-    public static final ModConfigSpec.ConfigValue<String> RACE_REWARD;
-    public static final ModConfigSpec.IntValue WEB_MAP_PORT;
-    public static final ModConfigSpec.ConfigValue<String> WEB_MAP_ADDRESS;
-    public static final ModConfigSpec.BooleanValue WARPS;
-    public static final ModConfigSpec.BooleanValue RANDOM_TRIPS;
-    public static final ModConfigSpec.BooleanValue WHERE_ON_EARTH;
-    public static final ModConfigSpec.BooleanValue RACES;
-    public static final ModConfigSpec.BooleanValue WEB_MAP;
-    public static final ModConfigSpec.BooleanValue SURVIVAL_MAP;
-    public static final ModConfigSpec.BooleanValue LOCALIZED_DAY_NIGHT;
-    public static final ModConfigSpec.IntValue YEAR_LENGTH_DAYS;
-    public static final ModConfigSpec.BooleanValue MODDED_BIOMES;
-    public static final ModConfigSpec.IntValue CHUNK_LOADER_CUBES;
+    public static final ForgeConfigSpec COMMON_SPEC;
+    public static final ForgeConfigSpec.ConfigValue<String> DEFAULT_HOME;
+    public static final ForgeConfigSpec.ConfigValue<String> DEFAULT_PROJECTION;
+    public static final ForgeConfigSpec.BooleanValue OFFLINE;
+    public static final ForgeConfigSpec.BooleanValue SATELLITE_IMAGERY;
+    public static final ForgeConfigSpec.BooleanValue CUSTOM_TREES;
+    public static final ForgeConfigSpec.IntValue CACHE_LIMIT_GB;
+    public static final ForgeConfigSpec.BooleanValue ANYONE_CAN_TRAVEL;
+    public static final ForgeConfigSpec.BooleanValue ANYONE_CAN_USE_HOMES;
+    public static final ForgeConfigSpec.BooleanValue PLAYERS_CHOOSE_START;
+    public static final ForgeConfigSpec.BooleanValue TELEPORT_REQUESTS;
+    public static final ForgeConfigSpec.BooleanValue SHOW_PLAYERS_ON_MAP;
+    public static final ForgeConfigSpec.BooleanValue COUNTRY_NAMES;
+    public static final ForgeConfigSpec.IntValue TRAVEL_LEVELS_PER_1000_KM;
+    public static final ForgeConfigSpec.IntValue TRAVEL_COOLDOWN;
+    public static final ForgeConfigSpec.BooleanValue DAILY_RACE;
+    public static final ForgeConfigSpec.ConfigValue<String> RACE_REWARD;
+    public static final ForgeConfigSpec.IntValue WEB_MAP_PORT;
+    public static final ForgeConfigSpec.ConfigValue<String> WEB_MAP_ADDRESS;
+    public static final ForgeConfigSpec.BooleanValue WARPS;
+    public static final ForgeConfigSpec.BooleanValue RANDOM_TRIPS;
+    public static final ForgeConfigSpec.BooleanValue WHERE_ON_EARTH;
+    public static final ForgeConfigSpec.BooleanValue RACES;
+    public static final ForgeConfigSpec.BooleanValue WEB_MAP;
+    public static final ForgeConfigSpec.BooleanValue SURVIVAL_MAP;
+    public static final ForgeConfigSpec.BooleanValue LOCALIZED_DAY_NIGHT;
+    public static final ForgeConfigSpec.IntValue YEAR_LENGTH_DAYS;
+    public static final ForgeConfigSpec.BooleanValue MODDED_BIOMES;
+    public static final ForgeConfigSpec.IntValue CHUNK_LOADER_CUBES;
     /** {@link #CHUNK_LOADER_CUBES}' default: about 70 forced chunks apart from each other, or a 20 by 20 forced area. */
     public static final int DEFAULT_CHUNK_LOADER_CUBES = 8192;
 
     /** The settings behind the engine switches (see {@link EngineToggles}), in whichever file each lives. */
-    private static final Map<EngineToggles.Toggle, ModConfigSpec.BooleanValue> TOGGLES = new LinkedHashMap<>();
+    private static final Map<EngineToggles.Toggle, ForgeConfigSpec.BooleanValue> TOGGLES = new LinkedHashMap<>();
 
     static {
-        ModConfigSpec.Builder client = new ModConfigSpec.Builder();
+        ForgeConfigSpec.Builder client = new ForgeConfigSpec.Builder();
         FAR_DETAIL = client.comment("How far the far terrain reaches (4 to 48): 4 is about 37 km, 11 about 94 km, 24 about 201 km.",
                         "25 to 48 (up to about 397 km) is the extreme range, for very powerful computers.",
                         "Farther costs memory and video memory and takes longer to fill in. Default 11. Changes at once, without a restart.",
@@ -92,7 +92,7 @@ public final class EarthConfig {
                 .translation(key("farTargetFps")).defineInRange("targetFrameRate", 0, 0, 240);
         // A new key, so configs saved with the old default of 2 take up the new one.
         FAR_TEXTURED_LEVELS = client.comment("How many far levels are drawn with block textures; further ones use flat colors. Default 8, all of them.")
-                .translation(key("farTexturedLevels")).gameRestart().defineInRange("texturedFarLevels", 8, 0, 8);
+                .translation(key("farTexturedLevels")).worldRestart().defineInRange("texturedFarLevels", 8, 0, 8);
         SHOW_DOWNLOADS = client.comment("Show a small note while Earth data downloads, and when it can't be reached.")
                 .translation(key("showDownloads")).define("showDownloadStatus", true);
         PRESELECT_EARTH = client.comment("Pick the Earth world type when you open Create World.")
@@ -112,7 +112,7 @@ public final class EarthConfig {
         defineToggles(client, EngineToggles.Side.CLIENT);
         CLIENT_SPEC = client.build();
 
-        ModConfigSpec.Builder common = new ModConfigSpec.Builder();
+        ForgeConfigSpec.Builder common = new ForgeConfigSpec.Builder();
         DEFAULT_HOME = common.comment("Where new Earth worlds start when nobody picked a place: a famous place id (see /earth places)",
                         "or \"latitude,longitude\". Singleplayer worlds can pick one on the Create World screen.")
                 .translation(key("defaultHome")).define("defaultHome", EarthPlaces.YOSEMITE.id(), value -> value instanceof String text && home(text) != null);
@@ -120,7 +120,7 @@ public final class EarthConfig {
                         "Singleplayer worlds can pick one on the Create World screen.")
                 .translation(key("defaultProjection")).define("defaultProjection", MercatorGrid.PROJECTION_ID, value -> value instanceof String text && GlobeProjection.supported(text));
         OFFLINE = common.comment("Never download Earth data; only places already in the cache generate.")
-                .translation(key("offline")).gameRestart().define("offline", false);
+                .translation(key("offline")).worldRestart().define("offline", false);
         CACHE_LIMIT_GB = common.comment("Largest size of the downloaded Earth data cache, in gigabytes; the least recently used files go first,",
                         "when the game starts and as it grows, never ones this session has used. 0 keeps everything.")
                 .translation(key("cacheLimit")).defineInRange("cacheLimitGb", 8, 0, 1024);
@@ -193,7 +193,7 @@ public final class EarthConfig {
     private EarthConfig() {}
 
     /** One section a group, one on/off setting a toggle, named for the screens by language keys. */
-    private static void defineToggles(ModConfigSpec.Builder builder, EngineToggles.Side side) {
+    private static void defineToggles(ForgeConfigSpec.Builder builder, EngineToggles.Side side) {
         for (EngineToggles.Group group : EngineToggles.Group.values()) {
             var toggles = EngineToggles.of(side, group);
             if (toggles.isEmpty()) continue;
@@ -202,7 +202,7 @@ public final class EarthConfig {
                 builder.comment("Same as -D" + toggle.systemProperty() + "=" + !toggle.defaultValue() + " on the command line, which wins over this setting.",
                         toggle.when() == EngineToggles.When.RESTART ? "Takes effect when the game starts." : "Takes effect for worlds made after the change.");
                 builder.translation(toggle.langKey());
-                if (toggle.when() == EngineToggles.When.RESTART) builder.gameRestart();
+                if (toggle.when() == EngineToggles.When.RESTART) builder.worldRestart();
                 TOGGLES.put(toggle, builder.define(toggle.key(), toggle.defaultValue()));
             }
             builder.pop();
@@ -210,13 +210,13 @@ public final class EarthConfig {
     }
 
     /** The setting that switches an engine flag. */
-    public static ModConfigSpec.BooleanValue toggle(EngineToggles.Toggle toggle) { return TOGGLES.get(toggle); }
+    public static ForgeConfigSpec.BooleanValue toggle(EngineToggles.Toggle toggle) { return TOGGLES.get(toggle); }
 
     /** Layered cloud sampling choices; {@code CloudVolume} turns them into samples per bank. */
-    public enum CloudQuality implements TranslatableEnum {
+    public enum CloudQuality {
         BALANCED, HIGH, CINEMATIC;
 
-        @Override public Component getTranslatedName() { return Component.translatable(key("cloudQuality." + name().toLowerCase(java.util.Locale.ROOT))); }
+        public Component getTranslatedName() { return Component.translatable(key("cloudQuality." + name().toLowerCase(java.util.Locale.ROOT))); }
     }
 
     /**
@@ -227,14 +227,14 @@ public final class EarthConfig {
      * screens: far voxels about 0.4 and 0.3 times Balanced's size on screen at the default
      * distance, at about 4.6 and 7.8 times its far columns.
      */
-    public enum Sharpness implements TranslatableEnum {
+    public enum Sharpness {
         FAST(1.0), BALANCED(1.3), SHARP(1.6), SHARPEST(2.0), EXTREME(3.0), ULTRA(4.0);
 
         final double scale;
 
         Sharpness(double scale) { this.scale = scale; }
 
-        @Override public Component getTranslatedName() { return Component.translatable(key("farSharpness." + name().toLowerCase(java.util.Locale.ROOT))); }
+        public Component getTranslatedName() { return Component.translatable(key("farSharpness." + name().toLowerCase(java.util.Locale.ROOT))); }
     }
 
     /** How far the far terrain reaches with a detail setting, in kilometers where a block is a meter. */
@@ -272,7 +272,7 @@ public final class EarthConfig {
 
     /** Holds the sharpness that many choices below the one chosen, in effect at once; never saved. */
     public static void sharpnessSteps(int below) {
-        int now = Math.clamp(below, 0, mostSharpnessSteps());
+        int now = Java17.clamp(below, 0, mostSharpnessSteps());
         if (now == steps) return;
         steps = now;
         applySharpness();
@@ -302,7 +302,12 @@ public final class EarthConfig {
 
     /** Hands the file's values to the engine through its system properties, unless the command line set them. Runs on loading and reloading. */
     public static void apply(ModConfig config) {
-        if (config.getSpec() == CLIENT_SPEC) {
+        apply((ForgeConfigSpec) config.getSpec());
+    }
+
+    /** Applies saved screen values through the same path as loader reload events. */
+    public static void apply(ForgeConfigSpec spec) {
+        if (spec == CLIENT_SPEC) {
             property("earthplatform.far.detail", Integer.toString(FAR_DETAIL.get()));
             if (!FROM_COMMAND_LINE.contains("earthplatform.far.detail")) Far.detail(FAR_DETAIL.get());
             property("earthplatform.far.textured", Integer.toString(FAR_TEXTURED_LEVELS.get()));
@@ -312,7 +317,7 @@ public final class EarthConfig {
             steps = Math.min(steps, mostSharpnessSteps());
             applySharpness();
             applyToggles(EngineToggles.Side.CLIENT);
-        } else if (config.getSpec() == COMMON_SPEC) {
+        } else if (spec == COMMON_SPEC) {
             property("earthplatform.earth.offline", Boolean.toString(OFFLINE.get()));
             property("earthplatform.earth.imagery", Boolean.toString(SATELLITE_IMAGERY.get()));
             applyToggles(EngineToggles.Side.COMMON);
@@ -330,7 +335,7 @@ public final class EarthConfig {
         boolean startup = LOADED.add(side);
         boolean early = EngineToggles.preloaded();
         var late = EngineToggles.apply(System.getProperties(), EngineToggles.commandLine(), EngineToggles.of(side),
-                toggle -> TOGGLES.get(toggle).getRaw(), startup, early);
+                toggle -> TOGGLES.get(toggle).get(), startup, early);
         if (startup) EngineToggles.warnLate(late, early, EarthPlatformMod.LOGGER::warn);
     }
 

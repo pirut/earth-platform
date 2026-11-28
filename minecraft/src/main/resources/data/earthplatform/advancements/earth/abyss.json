@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:heart_of_the_sea",
-      "count": 1
+      "item": "minecraft:heart_of_the_sea"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.abyss.title",

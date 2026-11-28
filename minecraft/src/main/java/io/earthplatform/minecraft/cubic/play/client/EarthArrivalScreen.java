@@ -4,7 +4,7 @@ import io.earthplatform.minecraft.cubic.play.EarthStatus;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.GenericMessageScreen;
+import net.minecraft.client.gui.screens.GenericDirtMessageScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
@@ -30,6 +30,7 @@ public final class EarthArrivalScreen extends Screen {
     @Override public boolean shouldCloseOnEsc() { return false; }
 
     @Override public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        renderBackground(gui);
         super.render(gui, mouseX, mouseY, partialTick);
         int y = height / 2 - 50;
         gui.drawCenteredString(font, title, width / 2, y, 0xFFFFFF);
@@ -64,8 +65,8 @@ public final class EarthArrivalScreen extends Screen {
         boolean local = minecraft.isLocalServer();
         var server = minecraft.getCurrentServer();
         if (minecraft.level != null) minecraft.level.disconnect();
-        if (local) minecraft.disconnect(new GenericMessageScreen(Component.translatable("menu.savingLevel")));
-        else minecraft.disconnect();
+        if (local) minecraft.clearLevel(new GenericDirtMessageScreen(Component.translatable("menu.savingLevel")));
+        else minecraft.clearLevel();
         TitleScreen title = new TitleScreen();
         minecraft.setScreen(local || server == null ? title : new JoinMultiplayerScreen(title));
     }

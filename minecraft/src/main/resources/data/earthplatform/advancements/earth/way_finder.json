@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:compass",
-      "count": 1
+      "item": "minecraft:compass"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.way_finder.title",

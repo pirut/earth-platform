@@ -18,7 +18,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
-import net.minecraft.world.RandomizableContainer;
+import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import net.minecraft.world.phys.Vec3;
 
@@ -38,7 +38,7 @@ public final class EarthBasics {
         if (!(sleptIn instanceof ServerLevel level) || !Cubic.isCubic(level.dimension())) return;
         ServerLevel overworld = level.getServer().overworld();
         if (level.getGameRules().getBoolean(GameRules.RULE_DAYLIGHT)) overworld.setDayTime(newTime);
-        if (level.getGameRules().getBoolean(GameRules.RULE_WEATHER_CYCLE) && overworld.isRaining()) overworld.resetWeatherCycle();
+        if (level.getGameRules().getBoolean(GameRules.RULE_WEATHER_CYCLE) && overworld.isRaining()) overworld.setWeatherParameters(0, 0, false, false);
     }
 
     /** How far round the first arrival to look for trees, in blocks. */
@@ -71,7 +71,7 @@ public final class EarthBasics {
         if (spot == null) return;
         RandomSource random = level.getRandom();
         level.setBlock(spot, Blocks.CHEST.defaultBlockState(), 3);
-        RandomizableContainer.setBlockEntityLootTable(level, random, spot, BuiltInLootTables.SPAWN_BONUS_CHEST);
+        RandomizableContainerBlockEntity.setLootTable(level, random, spot, BuiltInLootTables.SPAWN_BONUS_CHEST);
         for (Direction side : Direction.Plane.HORIZONTAL) {
             BlockPos torch = spot.relative(side);
             if (open(level, torch) && level.getBlockState(torch.below()).isFaceSturdy(level, torch.below(), Direction.UP))

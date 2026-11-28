@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:goat_horn",
-      "count": 1
+      "item": "minecraft:goat_horn"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.high_country.title",

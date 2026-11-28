@@ -20,7 +20,7 @@ class EarthExplorerTest {
         String project = System.getProperty("earthplatform.test.projectDirectory");
         assertNotNull(project, "Explicit test project directory is required");
         Map<String, JsonObject> tab = new TreeMap<>();
-        try (var files = Files.list(Path.of(project, "src/main/resources/data/earthplatform/advancement/earth"))) {
+        try (var files = Files.list(Path.of(project, "src/main/resources/data/earthplatform/advancements/earth"))) {
             for (Path file : files.toList()) {
                 String name = file.getFileName().toString();
                 if (name.endsWith(".json")) tab.put(name.substring(0, name.length() - 5), JsonParser.parseString(Files.readString(file)).getAsJsonObject());
@@ -62,6 +62,14 @@ class EarthExplorerTest {
                 assertEquals("advancements.earthplatform.earth." + entry.getKey() + "." + part, text.get("translate").getAsString());
                 assertFalse(text.get("fallback").getAsString().isBlank());
             }
+        }
+    }
+
+    @Test void iconsUseThe1201ItemSchema() throws Exception {
+        for (var entry : tab().entrySet()) {
+            JsonObject icon = entry.getValue().getAsJsonObject("display").getAsJsonObject("icon");
+            assertEquals(java.util.Set.of("item"), icon.keySet(), entry.getKey());
+            assertTrue(icon.get("item").getAsString().startsWith("minecraft:"), entry.getKey());
         }
     }
 

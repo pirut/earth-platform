@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:clock",
-      "count": 1
+      "item": "minecraft:clock"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.date_line.title",

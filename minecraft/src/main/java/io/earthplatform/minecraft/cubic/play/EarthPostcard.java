@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicEvents;
@@ -18,8 +19,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
-import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import io.earthplatform.minecraft.platform.Payloads;
+import io.earthplatform.minecraft.platform.Payloads.Type;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -37,9 +38,9 @@ public final class EarthPostcard {
     public record Spot(double latitude, double longitude, double bearing) {}
 
     /** Where a player stands, for their postcard: {@code meters} is their height above sea level. */
-    public record Payload(double latitude, double longitude, int meters) implements CustomPacketPayload {
-        public static final Type<Payload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "earth_postcard"));
-        public static final StreamCodec<FriendlyByteBuf, Payload> CODEC = StreamCodec.of(
+    public record Payload(double latitude, double longitude, int meters) implements Payloads.Payload {
+        public static final Type<Payload> TYPE = new Type<>(new ResourceLocation(EarthPlatformMod.MOD_ID, "earth_postcard"));
+        public static final Payloads.Codec<Payload> CODEC = new Payloads.Codec<>(
                 (buf, p) -> { buf.writeDouble(p.latitude); buf.writeDouble(p.longitude); buf.writeVarInt(p.meters); },
                 buf -> new Payload(buf.readDouble(), buf.readDouble(), buf.readVarInt()));
         @Override public Type<Payload> type() { return TYPE; }
@@ -54,7 +55,7 @@ public final class EarthPostcard {
 
     /** The code of a spot and facing, as {@code XXXX-XXXX-XXXX}. Latitude is held to 80 degrees either way. */
     public static String code(double latitude, double longitude, double bearing) {
-        long lat = Math.round((Math.clamp(latitude, -LIMIT, LIMIT) + LIMIT) / (2 * LIMIT) * ((1L << LAT_BITS) - 1));
+        long lat = Math.round((Java17.clamp(latitude, -LIMIT, LIMIT) + LIMIT) / (2 * LIMIT) * ((1L << LAT_BITS) - 1));
         long lon = Math.floorMod(Math.round((longitude + 180) / 360 * (1L << LON_BITS)), 1L << LON_BITS);
         long face = Math.floorMod(Math.round(bearing / 360 * (1 << FACE_BITS)), 1L << FACE_BITS);
         long bits = (lat << LON_BITS | lon) << FACE_BITS | face;
@@ -137,7 +138,7 @@ public final class EarthPostcard {
         if (fare == null) return 0;
         // Face the same way: look at a point a few kilometers off along the bearing.
         double turn = Math.toRadians(spot.bearing()), away = 0.05;
-        double viewLatitude = Math.clamp(spot.latitude() + Math.cos(turn) * away, -LIMIT, LIMIT);
+        double viewLatitude = Java17.clamp(spot.latitude() + Math.cos(turn) * away, -LIMIT, LIMIT);
         double viewLongitude = spot.longitude() + Math.sin(turn) * away / Math.max(0.1, Math.cos(Math.toRadians(spot.latitude())));
         return CubicEvents.travel(source, player, spot.latitude(), spot.longitude(), viewLatitude, viewLongitude, fare, null);
     }

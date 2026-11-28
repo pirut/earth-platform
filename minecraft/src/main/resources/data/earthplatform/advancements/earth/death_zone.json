@@ -7,8 +7,7 @@
   },
   "display": {
     "icon": {
-      "id": "minecraft:red_banner",
-      "count": 1
+      "item": "minecraft:red_banner"
     },
     "title": {
       "translate": "advancements.earthplatform.earth.death_zone.title",
