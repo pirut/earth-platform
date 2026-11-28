@@ -55,7 +55,7 @@ abstract class ColdSweatWorldHelperMixin {
 
     @WrapOperation(method = "canSeeSky(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;I)Z",
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
     private static int earthplatform$canSeeSkyMax(Level level, Operation<Integer> original,
                                                   @Local(argsOnly = true) BlockPos pos) {
         return CubicLevel.of(level) != null ? Math.min(CubeWorld.MAX_Y + 1, pos.getY() + 256) : original.call(level);
@@ -63,7 +63,7 @@ abstract class ColdSweatWorldHelperMixin {
 
     @WrapOperation(method = "isRainingAt(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Z",
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
     private static int earthplatform$rainScanDistance(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? 256 : original.call(level);
     }
@@ -73,7 +73,7 @@ abstract class ColdSweatWorldHelperMixin {
             "isInWater(Lnet/minecraft/world/entity/Entity;)Z",
             "forBlocksInRay(Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/chunk/ChunkAccess;Lit/unimi/dsi/fastutil/longs/Long2ObjectOpenHashMap;Ljava/util/function/BiConsumer;I)V"},
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
     private static BlockState earthplatform$chunkBlockState(ChunkAccess chunk, BlockPos pos,
                                                             Operation<BlockState> original) {
         if (chunk instanceof LevelChunk carrier) {
@@ -87,7 +87,7 @@ abstract class ColdSweatWorldHelperMixin {
             "shouldFreeze(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Z)Z",
             "shouldMelt(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Z)Z"},
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/LevelAccessor;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/LevelAccessor;getMinBuildHeight()I"))
     private static int earthplatform$freezeMin(LevelAccessor level, Operation<Integer> original) {
         return level instanceof Level l && CubicLevel.of(l) != null ? CubeWorld.MIN_Y : original.call(level);
     }
@@ -96,7 +96,7 @@ abstract class ColdSweatWorldHelperMixin {
             "shouldFreeze(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Z)Z",
             "shouldMelt(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Z)Z"},
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/LevelAccessor;getMaxBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/LevelAccessor;getMaxBuildHeight()I"))
     private static int earthplatform$freezeMax(LevelAccessor level, Operation<Integer> original) {
         return level instanceof Level l && CubicLevel.of(l) != null ? CubeWorld.MAX_Y + 1 : original.call(level);
     }

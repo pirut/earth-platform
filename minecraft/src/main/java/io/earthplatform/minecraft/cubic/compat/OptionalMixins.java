@@ -17,26 +17,56 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * is loaded before them.
  */
 public final class OptionalMixins implements IMixinConfigPlugin {
-    private static final List<String> ALWAYS_THERE = List.of("net.minecraft.", "com.mojang.", "net.neoforged.", "net.fabricmc.");
+    private static final List<String> ALWAYS_THERE = List.of("net.minecraft.", "com.mojang.", "net.minecraftforge.", "net.fabricmc.");
     private final Map<String, Boolean> present = new ConcurrentHashMap<>();
 
     /**
-     * On Fabric, mixins into other mods stay out. They name their targets as text in NeoForge's
-     * (Mojang's) names, which Fabric's build cannot translate for mods it was not compiled against,
-     * and those mods' NeoForge and Fabric builds differ inside. Each comes back as it is tested there.
+     * On Fabric, only mixins whose targets and Minecraft call sites are verified for Fabric 1.20.1
+     * Intermediary are enabled. Forge-only mods stay out so Fabric never attempts to load or apply them.
      */
     private static final boolean FABRIC = "fabric".equals(Loader.INSTANCE.name());
 
     /**
-     * Mixins into other mods tested on Fabric too. Their targets are that mod's own code, named the
-     * same in its NeoForge and Fabric builds, and the Minecraft methods they look for are remapped
-     * like the rest of ours.
+     * Compat mixins verified for Fabric 1.20.1 Intermediary. Each is still skipped cleanly via
+     * {@link Loader#hasClass(String)} when its target mod is not installed.
      */
-    private static final Set<String> ON_FABRIC = Set.of("ComputerCraftTurtleMoveMixin", "ComputerCraftModemRangeMixin", "SodiumSectionDirtyMixin");
+    private static final Set<String> ON_FABRIC = Set.of(
+            "AeCompassMixin",
+            "AetherPortalCreationMixin",
+            "AetherPortalReturnMixin",
+            "ChunkyWorldMixin",
+            "CobblemonBoundsMixin",
+            "CobblemonSpawnerMixin",
+            "CobblemonSpawningMixin",
+            "ComputerCraftModemRangeMixin",
+            "ComputerCraftTurtleMoveMixin",
+            "CreateBuildHeightMixin",
+            "CreateContraptionMixin",
+            "HomeostaticHeightMixin",
+            "HomeostaticSectionMixin",
+            "JourneyMapChunkMixin",
+            "JourneyMapDataCacheMixin",
+            "JourneyMapSnapshotMixin",
+            "NaturesCompassMixin",
+            "QuarkBuildHeightMixin",
+            "SodiumSectionDirtyMixin",
+            "SpatialColumnMixin",
+            "SpatialPlaneMixin",
+            "ToughAsNailsTemperatureMixin",
+            "WakesCubicHeightMixin",
+            "WaystonesPlacementMixin",
+            "WaystonesTargetMixin",
+            "WorldEditAccessMixin",
+            "WorldEditConfigMixin",
+            "WorldEditRegenMixin",
+            "WorldEditWorldMixin",
+            "XaeroMinimapWriterMixin",
+            "XaeroWorldMapDimensionMixin",
+            "XaeroWorldMapSlopeMixin",
+            "XaeroWorldMapWriterMixin");
 
     /** Compat mixins targeting vanilla classes that should only apply when their companion mod is loaded. */
-    private static final java.util.Map<String, String> REQUIRES_MOD_CLASS = java.util.Map.of(
-            "PMWeatherServerLevelMixin", "dev.protomanly.pmweather.PMWeather");
+    private static final Map<String, String> REQUIRES_MOD_CLASS = Map.of();
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {

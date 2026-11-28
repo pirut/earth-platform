@@ -26,26 +26,26 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(targets = "appeng.spatial.CachedPlane", remap = false)
 abstract class SpatialPlaneMixin {
     @WrapOperation(method = "<init>", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;getBlockEntities()Ljava/util/Map;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;getBlockEntities()Ljava/util/Map;"))
     private Map<BlockPos, BlockEntity> earthplatform$cubeEntities(LevelChunk chunk, Operation<Map<BlockPos, BlockEntity>> original) {
         CubeWorld cubes = SpatialCompat.cubes(chunk);
         return cubes != null ? SpatialCompat.blockEntities(cubes, chunk) : original.call(chunk);
     }
 
     @WrapOperation(method = "<init>", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSectionIndex(I)I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSectionIndex(I)I"))
     private int earthplatform$cubeIndex(LevelChunk chunk, int y, Operation<Integer> original) {
         return SpatialCompat.cubes(chunk) != null ? CubeSections.indexOfBlock(y) : original.call(chunk, y);
     }
 
     @WrapOperation(method = "<init>", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private LevelChunkSection earthplatform$cubeSection(LevelChunk chunk, int index, Operation<LevelChunkSection> original) {
         return SpatialCompat.cubes(chunk) != null ? SpatialCompat.section(chunk, index) : original.call(chunk, index);
     }
 
     @WrapOperation(method = "<init>", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;removeBlockEntity(Lnet/minecraft/core/BlockPos;)V"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;removeBlockEntity(Lnet/minecraft/core/BlockPos;)V"))
     private void earthplatform$cubeRemoveEntity(LevelChunk chunk, BlockPos pos, Operation<Void> original) {
         CubeWorld cubes = SpatialCompat.cubes(chunk);
         if (cubes != null) cubes.removeBlockEntity(pos);
@@ -53,19 +53,19 @@ abstract class SpatialPlaneMixin {
     }
 
     @WrapOperation(method = "addBlockEntity", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSectionIndex(I)I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSectionIndex(I)I"))
     private int earthplatform$movedIndex(ChunkAccess chunk, int y, Operation<Integer> original) {
         return chunk instanceof LevelChunk level && SpatialCompat.cubes(level) != null ? CubeSections.indexOfBlock(y) : original.call(chunk, y);
     }
 
     @WrapOperation(method = "addBlockEntity", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private LevelChunkSection earthplatform$movedSection(ChunkAccess chunk, int index, Operation<LevelChunkSection> original) {
         return chunk instanceof LevelChunk level && SpatialCompat.cubes(level) != null ? SpatialCompat.section(level, index) : original.call(chunk, index);
     }
 
     @WrapOperation(method = "attemptRecovery", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;addAndRegisterBlockEntity(Lnet/minecraft/world/level/block/entity/BlockEntity;)V"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;addAndRegisterBlockEntity(Lnet/minecraft/world/level/block/entity/BlockEntity;)V"))
     private void earthplatform$recoverInCube(LevelChunk chunk, BlockEntity entity, Operation<Void> original) {
         CubeWorld cubes = SpatialCompat.cubes(chunk);
         if (cubes != null) cubes.addAndRegisterBlockEntity(entity);

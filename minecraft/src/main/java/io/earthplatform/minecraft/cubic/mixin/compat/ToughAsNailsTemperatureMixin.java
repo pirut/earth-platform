@@ -47,7 +47,7 @@ abstract class ToughAsNailsTemperatureMixin {
         return null;
     }
 
-    @Inject(method = "getBiomeTemperatureLevel(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Ltoughasnails/api/temperature/TemperatureLevel;",
+    @Inject(method = {"getBiomeTemperatureLevel(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Ltoughasnails/api/temperature/TemperatureLevel;", "getBiomeTemperatureLevel(Lnet/minecraft/class_1937;Lnet/minecraft/class_2338;)Ltoughasnails/api/temperature/TemperatureLevel;"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$biomeLevel(Level level, BlockPos pos, CallbackInfoReturnable<Object> result) {
         if (CubicLevel.of(level) == null || !level.dimensionType().natural()) return;
@@ -63,7 +63,7 @@ abstract class ToughAsNailsTemperatureMixin {
         }
     }
 
-    @Inject(method = "altitudeModifier(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ltoughasnails/api/temperature/TemperatureLevel;)Ltoughasnails/api/temperature/TemperatureLevel;",
+    @Inject(method = {"altitudeModifier(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ltoughasnails/api/temperature/TemperatureLevel;)Ltoughasnails/api/temperature/TemperatureLevel;", "altitudeModifier(Lnet/minecraft/class_1937;Lnet/minecraft/class_2338;Ltoughasnails/api/temperature/TemperatureLevel;)Ltoughasnails/api/temperature/TemperatureLevel;"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$altitude(Level level, BlockPos pos, @Coerce Object current,
                                                CallbackInfoReturnable<Object> result) {
@@ -77,7 +77,7 @@ abstract class ToughAsNailsTemperatureMixin {
         result.setReturnValue(current);
     }
 
-    @Inject(method = "nightModifier(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ltoughasnails/api/temperature/TemperatureLevel;)Ltoughasnails/api/temperature/TemperatureLevel;",
+    @Inject(method = {"nightModifier(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ltoughasnails/api/temperature/TemperatureLevel;)Ltoughasnails/api/temperature/TemperatureLevel;", "nightModifier(Lnet/minecraft/class_1937;Lnet/minecraft/class_2338;Ltoughasnails/api/temperature/TemperatureLevel;)Ltoughasnails/api/temperature/TemperatureLevel;"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$nightCaveShelter(Level level, BlockPos pos, @Coerce Object current,
                                                        CallbackInfoReturnable<Object> result) {
@@ -87,7 +87,7 @@ abstract class ToughAsNailsTemperatureMixin {
         }
     }
 
-    @Inject(method = "coldEnoughToSnow(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)Z",
+    @Inject(method = {"coldEnoughToSnow(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)Z", "coldEnoughToSnow(Lnet/minecraft/class_1937;Lnet/minecraft/class_6880;Lnet/minecraft/class_2338;)Z"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$coldEnoughToSnow(Level level, Holder<Biome> biome, BlockPos pos,
                                                        CallbackInfoReturnable<Boolean> result) {

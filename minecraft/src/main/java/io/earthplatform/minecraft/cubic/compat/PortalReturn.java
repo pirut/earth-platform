@@ -4,16 +4,19 @@ import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.platform.Platform;
+import java.util.Set;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtUtils;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -24,7 +27,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class PortalReturn {
     public static final String AETHER_RETURN = "earthplatform:aether_return";
-    private static final ResourceLocation AETHER = ResourceLocation.fromNamespaceAndPath("aether", "the_aether");
+    private static final ResourceLocation AETHER = new ResourceLocation("aether", "the_aether");
 
     private PortalReturn() {}
 
@@ -38,8 +41,7 @@ public final class PortalReturn {
                 || !level.dimension().location().equals(AETHER) || !Platform.INSTANCE.persistentData(entity).contains(AETHER_RETURN)) return false;
         level.getServer().execute(() -> {
             if (entity.isRemoved() || entity.level() != level) return;
-            DimensionTransition back = back(AETHER_RETURN, level, entity);
-            if (back != null) entity.changeDimension(back);
+            returnToEarth(AETHER_RETURN, level, entity);
         });
         return true;
     }
@@ -51,18 +53,31 @@ public final class PortalReturn {
         return true;
     }
 
-    /** The trip back to the remembered Earth portal, or null when the entity didn't come from Earth. */
+    /** Teleports an entity back beside its remembered Earth portal. Returns true if handled. */
+    public static boolean returnToEarth(String key, ServerLevel level, Entity entity) {
+        return returnEntityToEarth(key, level, entity) != null;
+    }
+
+    /** Teleports an entity back beside its remembered Earth portal, or returns null if it didn't come from Earth. */
     @Nullable
-    public static DimensionTransition back(String key, ServerLevel level, Entity entity) {
+    public static Entity returnEntityToEarth(String key, ServerLevel level, Entity entity) {
         CompoundTag data = Platform.INSTANCE.persistentData(entity);
-        if (!data.contains(key)) return null;
+        if (!data.contains(key, Tag.TAG_COMPOUND)) return null;
         ServerLevel earth = level.getServer().getLevel(Cubic.LEVEL);
-        BlockPos portal = NbtUtils.readBlockPos(data, key).orElse(null);
+        BlockPos portal = NbtUtils.readBlockPos(data.getCompound(key));
         data.remove(key);
-        if (earth == null || portal == null || !(CubicLevel.of(earth) instanceof ServerCubeWorld cubes)) return null;
+        if (earth == null || !(CubicLevel.of(earth) instanceof ServerCubeWorld cubes)) return null;
         cubes.loadAround(portal);
-        return new DimensionTransition(earth, Vec3.atBottomCenterOf(beside(earth, portal)), Vec3.ZERO,
-                entity.getYRot(), entity.getXRot(), DimensionTransition.PLAY_PORTAL_SOUND);
+        Vec3 dest = Vec3.atBottomCenterOf(beside(earth, portal));
+        entity.setDeltaMovement(Vec3.ZERO);
+        entity.setPortalCooldown();
+        if (entity instanceof ServerPlayer player) {
+            player.teleportTo(earth, dest.x, dest.y, dest.z, player.getYRot(), player.getXRot());
+            player.connection.send(new ClientboundLevelEventPacket(1032, BlockPos.ZERO, 0, false));
+            return player;
+        }
+        entity.teleportTo(earth, dest.x, dest.y, dest.z, Set.of(), entity.getYRot(), entity.getXRot());
+        return entity;
     }
 
     /** A free spot next to the portal, so the player doesn't land back in it. */

@@ -22,11 +22,10 @@ import net.minecraft.world.level.Level;
  * {@link CubeWorld#inRange(int)} without allocating or iterating 32,768 empty slots per tick.
  */
 public final class WakesCompat {
-    private static final String QUAD_TREE = "com.leclowndu93150.wakes.simulation.QuadTree";
-    private static final String QUEUE_SET = "com.leclowndu93150.wakes.simulation.QueueSet";
-    private static final String WAKE_NODE = "com.leclowndu93150.wakes.simulation.WakeNode";
-    private static final String WAKE_HANDLER = "com.leclowndu93150.wakes.simulation.WakeHandler";
-    private static final String SPLASH_PLANE = "com.leclowndu93150.wakes.particle.custom.SplashPlaneParticle";
+    private static final String[] WAKES_PACKAGES = {
+            "com.leclowndu93150.wakes",
+            "com.goby56.wakes"
+    };
 
     private static volatile boolean loggedFailure;
 
@@ -137,19 +136,19 @@ public final class WakesCompat {
         private final MethodHandle queueSetCtor;
         private final MethodHandle nodeYGetter;
         private final MethodHandle validPos;
-        private final MethodHandle tickAdvance;
+        @Nullable private final MethodHandle tickAdvance;
         private final MethodHandle tickSolve;
         private final MethodHandle treeInsert;
         private final MethodHandle treeQuery;
         private final MethodHandle recolorWakes;
         private final MethodHandle prune;
-        private final MethodHandle cleanupArea;
+        @Nullable private final MethodHandle cleanupArea;
         private final Class<?> splashPlaneClass;
 
         private RuntimeOps(MethodHandle quadTreeCtor, MethodHandle queueSetCtor, MethodHandle nodeYGetter,
-                MethodHandle validPos, MethodHandle tickAdvance, MethodHandle tickSolve,
+                MethodHandle validPos, @Nullable MethodHandle tickAdvance, MethodHandle tickSolve,
                 MethodHandle treeInsert, MethodHandle treeQuery, MethodHandle recolorWakes,
-                MethodHandle prune, MethodHandle cleanupArea, Class<?> splashPlaneClass) {
+                MethodHandle prune, @Nullable MethodHandle cleanupArea, Class<?> splashPlaneClass) {
             this.quadTreeCtor = quadTreeCtor;
             this.queueSetCtor = queueSetCtor;
             this.nodeYGetter = nodeYGetter;
@@ -166,42 +165,68 @@ public final class WakesCompat {
 
         @Nullable
         private static RuntimeOps resolve() {
+            ClassLoader cl = WakesCompat.class.getClassLoader();
+            Throwable lastFailure = null;
+            for (String pkg : WAKES_PACKAGES) {
+                try {
+                    Class<?> quadTree = Class.forName(pkg + ".simulation.QuadTree", false, cl);
+                    Class<?> queueSet = Class.forName(pkg + ".simulation.QueueSet", false, cl);
+                    Class<?> wakeNode = Class.forName(pkg + ".simulation.WakeNode", false, cl);
+                    Class<?> wakeHandler = Class.forName(pkg + ".simulation.WakeHandler", false, cl);
+                    Class<?> splashPlane = Class.forName(pkg + ".particle.custom.SplashPlaneParticle", false, cl);
+                    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                    MethodHandle advance = optionalVirtual(lookup, quadTree, "tickAdvance",
+                            MethodType.methodType(boolean.class, wakeHandler),
+                            MethodType.methodType(boolean.class, Object.class, Object.class));
+                    MethodHandle solve = optionalVirtual(lookup, quadTree, "tickSolve",
+                            MethodType.methodType(boolean.class, wakeHandler),
+                            MethodType.methodType(boolean.class, Object.class, Object.class));
+                    if (solve == null) {
+                        solve = lookup.findVirtual(quadTree, "tick", MethodType.methodType(boolean.class, wakeHandler))
+                                .asType(MethodType.methodType(boolean.class, Object.class, Object.class));
+                    }
+                    MethodHandle cleanup = optionalVirtual(lookup, quadTree, "cleanupArea",
+                            MethodType.methodType(void.class, int.class, int.class, int.class, int.class),
+                            MethodType.methodType(void.class, Object.class, int.class, int.class, int.class, int.class));
+                    return new RuntimeOps(
+                            lookup.findConstructor(quadTree, MethodType.methodType(void.class, float.class))
+                                    .asType(MethodType.methodType(Object.class, float.class)),
+                            lookup.findConstructor(queueSet, MethodType.methodType(void.class))
+                                    .asType(MethodType.methodType(Queue.class)),
+                            lookup.findGetter(wakeNode, "y", int.class)
+                                    .asType(MethodType.methodType(int.class, Object.class)),
+                            lookup.findVirtual(wakeNode, "validPos", MethodType.methodType(boolean.class, Level.class))
+                                    .asType(MethodType.methodType(boolean.class, Object.class, Level.class)),
+                            advance,
+                            solve,
+                            lookup.findVirtual(quadTree, "insert", MethodType.methodType(boolean.class, wakeNode))
+                                    .asType(MethodType.methodType(boolean.class, Object.class, Object.class)),
+                            lookup.findVirtual(quadTree, "query",
+                                    MethodType.methodType(void.class, Frustum.class, ArrayList.class, Class.class))
+                                    .asType(MethodType.methodType(void.class, Object.class, Frustum.class, ArrayList.class, Class.class)),
+                            lookup.findVirtual(quadTree, "recolorWakes", MethodType.methodType(void.class))
+                                    .asType(MethodType.methodType(void.class, Object.class)),
+                            lookup.findVirtual(quadTree, "prune", MethodType.methodType(void.class))
+                                    .asType(MethodType.methodType(void.class, Object.class)),
+                            cleanup,
+                            splashPlane);
+                } catch (ClassNotFoundException notInstalled) {
+                    lastFailure = notInstalled;
+                } catch (Throwable t) {
+                    logOnce("Wakes reflection binding failed for " + pkg, t);
+                    return null;
+                }
+            }
+            if (lastFailure != null) logOnce("Wakes classes not found", lastFailure);
+            return null;
+        }
+
+        @Nullable
+        private static MethodHandle optionalVirtual(MethodHandles.Lookup lookup, Class<?> owner, String name,
+                MethodType type, MethodType adapted) {
             try {
-                ClassLoader cl = WakesCompat.class.getClassLoader();
-                Class<?> quadTree = Class.forName(QUAD_TREE, false, cl);
-                Class<?> queueSet = Class.forName(QUEUE_SET, false, cl);
-                Class<?> wakeNode = Class.forName(WAKE_NODE, false, cl);
-                Class<?> wakeHandler = Class.forName(WAKE_HANDLER, false, cl);
-                Class<?> splashPlane = Class.forName(SPLASH_PLANE, false, cl);
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                return new RuntimeOps(
-                        lookup.findConstructor(quadTree, MethodType.methodType(void.class, float.class))
-                                .asType(MethodType.methodType(Object.class, float.class)),
-                        lookup.findConstructor(queueSet, MethodType.methodType(void.class))
-                                .asType(MethodType.methodType(Queue.class)),
-                        lookup.findGetter(wakeNode, "y", int.class)
-                                .asType(MethodType.methodType(int.class, Object.class)),
-                        lookup.findVirtual(wakeNode, "validPos", MethodType.methodType(boolean.class, Level.class))
-                                .asType(MethodType.methodType(boolean.class, Object.class, Level.class)),
-                        lookup.findVirtual(quadTree, "tickAdvance", MethodType.methodType(boolean.class, wakeHandler))
-                                .asType(MethodType.methodType(boolean.class, Object.class, Object.class)),
-                        lookup.findVirtual(quadTree, "tickSolve", MethodType.methodType(boolean.class, wakeHandler))
-                                .asType(MethodType.methodType(boolean.class, Object.class, Object.class)),
-                        lookup.findVirtual(quadTree, "insert", MethodType.methodType(boolean.class, wakeNode))
-                                .asType(MethodType.methodType(boolean.class, Object.class, Object.class)),
-                        lookup.findVirtual(quadTree, "query",
-                                MethodType.methodType(void.class, Frustum.class, ArrayList.class, Class.class))
-                                .asType(MethodType.methodType(void.class, Object.class, Frustum.class, ArrayList.class, Class.class)),
-                        lookup.findVirtual(quadTree, "recolorWakes", MethodType.methodType(void.class))
-                                .asType(MethodType.methodType(void.class, Object.class)),
-                        lookup.findVirtual(quadTree, "prune", MethodType.methodType(void.class))
-                                .asType(MethodType.methodType(void.class, Object.class)),
-                        lookup.findVirtual(quadTree, "cleanupArea",
-                                MethodType.methodType(void.class, int.class, int.class, int.class, int.class))
-                                .asType(MethodType.methodType(void.class, Object.class, int.class, int.class, int.class, int.class)),
-                        splashPlane);
-            } catch (Throwable t) {
-                logOnce("Wakes reflection binding failed", t);
+                return lookup.findVirtual(owner, name, type).asType(adapted);
+            } catch (NoSuchMethodException | IllegalAccessException ignored) {
                 return null;
             }
         }
@@ -235,6 +260,7 @@ public final class WakesCompat {
         }
 
         @Override public void tickAdvance(Object tree, Object handler) {
+            if (tickAdvance == null) return;
             try { boolean ignored = (boolean) tickAdvance.invokeExact(tree, handler); }
             catch (Throwable t) { throw new IllegalStateException("QuadTree.tickAdvance", t); }
         }
@@ -265,6 +291,7 @@ public final class WakesCompat {
         }
 
         @Override public void cleanupArea(Object tree, int minX, int minZ, int maxX, int maxZ) {
+            if (cleanupArea == null) return;
             try { cleanupArea.invokeExact(tree, minX, minZ, maxX, maxZ); }
             catch (Throwable t) { throw new IllegalStateException("QuadTree.cleanupArea", t); }
         }

@@ -21,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.At;
         "com.simibubi.create.content.contraptions.piston.PistonContraption"}, remap = false)
 abstract class CreateContraptionMixin {
     @WrapOperation(method = {"moveBlock", "addToInitialFrontier"}, require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
     private boolean earthplatform$cubicHeight(Level level, BlockPos pos, Operation<Boolean> original) {
         return CubicLevel.of(level) != null ? !CubeWorld.inRange(pos.getY()) : original.call(level, pos);
     }

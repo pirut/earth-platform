@@ -22,9 +22,9 @@ import org.spongepowered.asm.mixin.injection.At;
 @Pseudo
 @Mixin(targets = "homeostatic.common.temperature.Environment", remap = false)
 abstract class HomeostaticSectionMixin {
-    @WrapOperation(method = "get(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;)Lhomeostatic/common/temperature/EnvironmentInfo;",
+    @WrapOperation(method = {"get(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;)Lhomeostatic/common/temperature/EnvironmentInfo;", "get(Lnet/minecraft/class_3218;Lnet/minecraft/class_3222;)Lhomeostatic/common/temperature/EnvironmentInfo;"},
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private static LevelChunkSection earthplatform$cubeSection(LevelChunk chunk, int sectionIndex,
                                                                Operation<LevelChunkSection> original) {
         CubeWorld cubes = CubicLevel.at(chunk.getLevel(), chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ());

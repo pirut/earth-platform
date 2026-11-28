@@ -19,7 +19,7 @@ import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.SimpleVerifier;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Verifies Axiom bytecode rewriting in both NeoForge (Mojang names) and Fabric (intermediary names). */
+/** Verifies Axiom bytecode rewriting in both Forge (Mojang names) and Fabric (intermediary names). */
 class AxiomMixinsTest {
     private static final AxiomMixins.NameMapper MOJANG = new AxiomMixins.NameMapper() {
         @Override public String className(String intermediary, String mojang) { return mojang; }
@@ -51,7 +51,7 @@ class AxiomMixinsTest {
 
     @Test void rewritesMojangBytecodeAndPassesVerification() throws Exception {
         ClassNode target = new ClassNode();
-        target.version = Opcodes.V21;
+        target.version = Opcodes.V17;
         target.access = Opcodes.ACC_PUBLIC;
         target.name = "com/moulberry/axiom/test/SyntheticSelector";
         target.superName = "java/lang/Object";
@@ -240,7 +240,7 @@ class AxiomMixinsTest {
 
     @Test void rewritesIntermediaryBytecodeForFabricRelease() {
         ClassNode target = new ClassNode();
-        target.version = Opcodes.V21;
+        target.version = Opcodes.V17;
         target.access = Opcodes.ACC_PUBLIC;
         target.name = "com/moulberry/axiom/test/FabricSynthetic";
         target.superName = "java/lang/Object";

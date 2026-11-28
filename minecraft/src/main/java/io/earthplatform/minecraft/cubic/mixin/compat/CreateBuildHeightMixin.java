@@ -23,25 +23,25 @@ import org.spongepowered.asm.mixin.injection.At;
         "com.simibubi.create.content.contraptions.elevator.ElevatorColumn"}, remap = false)
 abstract class CreateBuildHeightMixin {
     @WrapOperation(method = {"isAreaActuallyLoaded", "getExtensionRange", "getMinValue"}, require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
     private int earthplatform$cubicBottom(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MIN_Y : original.call(level);
     }
 
-    @WrapOperation(method = {"isAreaActuallyLoaded", "updatePlacementContext"}, require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
+    @WrapOperation(method = {"isAreaActuallyLoaded", "updatePlacementContext", "m_7732_", "method_16356"}, require = 0,
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
     private int earthplatform$cubicTop(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MAX_Y + 1 : original.call(level);
     }
 
     @WrapOperation(method = "gatherAll", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/LevelAccessor;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/LevelAccessor;getMinBuildHeight()I"))
     private int earthplatform$columnBottom(LevelAccessor level, Operation<Integer> original) {
         return level instanceof Level real && CubicLevel.of(real) != null ? CubeWorld.MIN_Y : original.call(level);
     }
 
     @WrapOperation(method = "gatherAll", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/LevelAccessor;getMaxBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/LevelAccessor;getMaxBuildHeight()I"))
     private int earthplatform$columnTop(LevelAccessor level, Operation<Integer> original) {
         return level instanceof Level real && CubicLevel.of(real) != null ? CubeWorld.MAX_Y + 1 : original.call(level);
     }

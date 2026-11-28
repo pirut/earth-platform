@@ -2,7 +2,10 @@ package io.earthplatform.minecraft.cubic.mixin.compat;
 
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.compat.WorldEditCompat;
+import java.lang.ref.WeakReference;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Shadow;
@@ -17,13 +20,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * generator instead (see {@link WorldEditCompat#regenerate}), through WorldEdit's own edit, so //undo works.
  */
 @Pseudo
-@Mixin(targets = "com.sk89q.worldedit.neoforge.NeoForgeWorld", remap = false)
+@Mixin(targets = {
+        "com.sk89q.worldedit.forge.ForgeWorld",
+        "com.sk89q.worldedit.fabric.FabricWorld"}, remap = false)
 abstract class WorldEditRegenMixin {
-    @Shadow public abstract ServerLevel getWorld();
+    @Shadow @Final private WeakReference<? extends Level> worldRef;
 
     @Inject(method = "regenerate", at = @At("HEAD"), cancellable = true, require = 0)
     private void earthplatform$regen(@Coerce Object region, @Coerce Object extent, @Coerce Object options, CallbackInfoReturnable<Boolean> result) {
-        ServerLevel level = getWorld();
+        if (worldRef == null || !(worldRef.get() instanceof ServerLevel level)) return;
         if (CubicLevel.of(level) == null) return;
         WorldEditCompat.regenerate(level, region, extent, options);
         result.setReturnValue(true);

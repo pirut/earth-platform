@@ -18,7 +18,7 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(targets = "com.momosoftworks.coldsweat.api.temperature.modifier.CaveBiomeTempModifier", remap = false)
 abstract class ColdSweatCaveBiomeMixin {
     @WrapOperation(method = "calculate", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;isInWorldBounds(Lnet/minecraft/core/BlockPos;)Z"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;isInWorldBounds(Lnet/minecraft/core/BlockPos;)Z"))
     private boolean earthplatform$inBounds(Level level, BlockPos pos, Operation<Boolean> original) {
         return CubicLevel.of(level) != null ? CubeWorld.inRange(pos.getY()) : original.call(level, pos);
     }

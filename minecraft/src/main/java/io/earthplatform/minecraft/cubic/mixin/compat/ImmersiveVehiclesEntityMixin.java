@@ -16,10 +16,10 @@ import org.spongepowered.asm.mixin.injection.At;
  * {@link CubeWorld#MIN_Y}, so vehicles below Y 0 should only be discarded outside cubic bounds.
  */
 @Pseudo
-@Mixin(targets = "mcinterface1211.BuilderEntityExisting", remap = false)
+@Mixin(targets = "mcinterface1201.BuilderEntityExisting", remap = false)
 abstract class ImmersiveVehiclesEntityMixin {
-    @WrapOperation(method = "baseTick()V", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
+    @WrapOperation(method = {"baseTick()V", "m_6075_()V", "method_5670()V"}, require = 0,
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
     private boolean earthplatform$cubicBuildHeight(Level level, BlockPos pos, Operation<Boolean> original) {
         return CubicLevel.of(level) != null ? !CubeWorld.inRange(pos.getY()) : original.call(level, pos);
     }

@@ -27,13 +27,13 @@ abstract class NaturesCompassMixin {
     @Shadow private ServerLevel level;
 
     @WrapOperation(method = "<init>", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/util/Mth;outFromOrigin(IIII)Ljava/util/stream/IntStream;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/util/Mth;outFromOrigin(IIII)Ljava/util/stream/IntStream;"))
     private IntStream earthplatform$heights(int origin, int lower, int upper, int step, Operation<IntStream> original) {
         return EarthBiomes.generator(level) != null ? IntStream.of(EarthBiomes.heights(origin, step)) : original.call(origin, lower, upper, step);
     }
 
     @WrapOperation(method = {"doWork", "checkConnections"}, require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/biome/BiomeSource;getNoiseBiome(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/biome/BiomeSource;getNoiseBiome(IIILnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/core/Holder;"))
     private Holder<Biome> earthplatform$biome(BiomeSource source, int x, int y, int z, Climate.Sampler sampler, Operation<Holder<Biome>> original) {
         CubeGenerator generator = EarthBiomes.generator(level);
         Holder<Biome> biome = generator == null ? null : generator.biome(QuartPos.toBlock(x), QuartPos.toBlock(y), QuartPos.toBlock(z));

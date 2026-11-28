@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.At;
 abstract class ColdSweatHearthMixin {
     @WrapOperation(method = "getBlockStateAt(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;",
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/ChunkAccess;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
     private BlockState earthplatform$hearthBlock(ChunkAccess chunk, BlockPos pos, Operation<BlockState> original) {
         if (chunk instanceof LevelChunk carrier) {
             CubeWorld cubes = CubicLevel.at(carrier.getLevel(), pos.getX(), pos.getZ());
