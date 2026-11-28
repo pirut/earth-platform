@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.compat;
 
 import io.earthplatform.minecraft.EarthPlatformMod;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
@@ -26,6 +27,7 @@ public final class SableOrigin {
     private static final Long2ObjectMap<SableOrigin> SCENES = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
 
     private final LongOpenHashSet chunks = new LongOpenHashSet();
+    private final IntOpenHashSet worldContraptions = new IntOpenHashSet();
     /** Constraint handle to which of its two frames (bit 0, bit 1) sit in the world. */
     private final Long2IntOpenHashMap worldFrames = new Long2IntOpenHashMap();
     /** Constraint handle to how far its world frame was moved, in that frame's axes; see the constraint mixin. */
@@ -77,6 +79,33 @@ public final class SableOrigin {
     }
 
     public synchronized void bodyRemoved() { live = Math.max(0, live - 1); }
+
+    /** Registers the frame Rapier uses for a kinematic collider for its lifetime. */
+    public synchronized void contraptionAdded(int id, int mountId, double[] pose) {
+        if (mountId == WORLD) {
+            bodyAdded(pose[0], pose[2]);
+            worldContraptions.add(id);
+            toPhysicsPose(pose);
+        } else {
+            live++;
+        }
+    }
+
+    public synchronized void contraptionRemoved(int id) {
+        worldContraptions.remove(id);
+        bodyRemoved();
+    }
+
+    /** A ship-mounted collider's pose is already relative to its parent. */
+    public synchronized void contraptionToPhysics(int id, double[] pose) {
+        if (worldContraptions.contains(id)) toPhysicsPose(pose);
+    }
+
+    /** Pose arrays start with x, y, z, followed by the orientation. */
+    public synchronized void toPhysicsPose(double[] pose) {
+        pose[0] -= blockX();
+        pose[2] -= blockZ();
+    }
 
     /** A world terrain section is about to enter the scene; returns its chunk x shift in chunks via {@link #chunkX}. */
     public synchronized void chunkAdded(int x, int y, int z) {
