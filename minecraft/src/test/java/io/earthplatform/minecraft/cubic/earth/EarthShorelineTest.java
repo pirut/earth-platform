@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,7 +32,6 @@ import javax.imageio.ImageIO;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -62,13 +62,13 @@ class EarthShorelineTest {
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> registry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder ->
-                registry.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+                registry.register(holder.key(), holder.value(), com.mojang.serialization.Lifecycle.stable()));
         for (String name : List.of("glacial_lake")) {
             try (var in = EarthShorelineTest.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + name + ".json")) {
                 var json = JsonParser.parseReader(new InputStreamReader(in));
-                Biome biome = Biome.DIRECT_CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, lookup), json).getOrThrow();
-                registry.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", name)),
-                        biome, RegistrationInfo.BUILT_IN);
+                Biome biome = Biome.DIRECT_CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, lookup), json).getOrThrow(false, message -> { throw new IllegalStateException(message); });
+                registry.register(ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", name)),
+                        biome, com.mojang.serialization.Lifecycle.stable());
             }
         }
         biomes = registry;
@@ -270,7 +270,7 @@ class EarthShorelineTest {
             this.blockMeta = layout.blockMeta;
 
             this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            server.setExecutor(Java17.newTaskExecutor("test-http"));
             server.createContext("/terrarium/", this::serveTerrarium);
             server.createContext("/worldcover/", this::serveWorldCover);
             server.start();
@@ -403,7 +403,7 @@ class EarthShorelineTest {
         int totalBlocks = 0;
         for (int ov = 0; ov < levels; ov++) {
             widths[ov] = full >> ov;
-            tilesAcross[ov] = Math.ceilDiv(widths[ov], BLOCK_SIZE);
+            tilesAcross[ov] = Java17.ceilDiv(widths[ov], BLOCK_SIZE);
             totalBlocks += tilesAcross[ov] * tilesAcross[ov];
         }
         int[][] blockMeta = new int[totalBlocks][3];

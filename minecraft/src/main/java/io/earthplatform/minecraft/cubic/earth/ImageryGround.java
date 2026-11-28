@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.GroundPalette;
@@ -31,7 +32,7 @@ final class ImageryGround {
     private static final BlockState[] BLOCKS = new BlockState[GroundPalette.Ground.values().length];
     static {
         for (GroundPalette.Ground ground : GroundPalette.Ground.values())
-            BLOCKS[ground.ordinal()] = BuiltInRegistries.BLOCK.get(ResourceLocation.withDefaultNamespace(ground.id())).defaultBlockState();
+            BLOCKS[ground.ordinal()] = BuiltInRegistries.BLOCK.get(new ResourceLocation("minecraft", ground.id())).defaultBlockState();
     }
 
     private final ImagerySource imagery;
@@ -58,7 +59,7 @@ final class ImageryGround {
     /** Imagery zoom for voxels of a size: about one pixel per voxel, full detail for anything smaller. */
     int zoom(int voxel) {
         int coarser = (int) Math.floor(Math.log(voxel / blocksPerPixel) / Math.log(2));
-        return Math.clamp(ImagerySource.MAX_ZOOM - Math.max(0, coarser), 0, ImagerySource.MAX_ZOOM);
+        return Java17.clamp(ImagerySource.MAX_ZOOM - Math.max(0, coarser), 0, ImagerySource.MAX_ZOOM);
     }
 
     /**
@@ -83,7 +84,7 @@ final class ImageryGround {
         if (reading == null || reading.shadow()) return surface;
         // Where two blocks share a colour, each holds broad stretches, hundreds of blocks across, that
         // meet in drifts a few blocks wide, rather than mottling the ground block by block.
-        double roll = Math.clamp(0.5 + 0.9 * blend.getValue(x / 160.0, z / 160.0) + 0.25 * blend.getValue(x / 7.0 + 31.7, z / 7.0) + 0.1 * (jitter - 0.5), 0, 0.999);
+        double roll = Java17.clamp(0.5 + 0.9 * blend.getValue(x / 160.0, z / 160.0) + 0.25 * blend.getValue(x / 7.0 + 31.7, z / 7.0) + 0.1 * (jitter - 0.5), 0, 0.999);
         BlockState top = surface.top();
         boolean bare = top == STONE || top == ANDESITE || top == GRAVEL || top == COARSE_DIRT || top == SAND || top == RED_SAND;
         boolean vegetatedCover = code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.CROPLAND || code == WorldCoverSource.SHRUBLAND;

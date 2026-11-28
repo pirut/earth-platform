@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
@@ -532,7 +533,8 @@ class RiverMapSeamAndCancelTest {
                 (lat, lon) -> 800.0,
                 4);
 
-        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+        { ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
             CountDownLatch followerReady = new CountDownLatch(1);
             CountDownLatch caller1Exited = new CountDownLatch(1);
             CountDownLatch caller2Exited = new CountDownLatch(1);
@@ -581,7 +583,7 @@ class RiverMapSeamAndCancelTest {
             Throwable survivorResult = survivor.get(5, TimeUnit.SECONDS);
             assertNull(survivorResult, "surviving waiter must complete cleanly, got " + survivorResult);
             assertFalse(producerInterrupted.get(), "shared producer must have completed without interruption");
-        }
+        } finally { Java17.closeExecutor(pool); } }
     }
 
     @Test
@@ -669,7 +671,8 @@ class RiverMapSeamAndCancelTest {
             else flight2ProducerFinished.countDown();
         };
 
-        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+        { ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
             try {
                 CountDownLatch caller1Exited = new CountDownLatch(1);
                 Future<Throwable> caller1 = pool.submit(() -> {
@@ -717,7 +720,7 @@ class RiverMapSeamAndCancelTest {
                 releaseFlight1.countDown();
                 releaseFlight2.countDown();
             }
-        }
+        } finally { Java17.closeExecutor(pool); } }
     }
 
     @Test

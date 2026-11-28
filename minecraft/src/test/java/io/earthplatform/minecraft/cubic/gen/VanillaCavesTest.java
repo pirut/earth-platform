@@ -35,7 +35,7 @@ class VanillaCavesTest {
         PositionalRandomFactory random = new XoroshiroRandomSource(SEED).forkPositional();
         HolderGetter<NormalNoise.NoiseParameters> noises = lookup.lookupOrThrow(Registries.NOISE);
         DensityFunction function = lookup.lookupOrThrow(Registries.DENSITY_FUNCTION)
-                .getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, ResourceLocation.withDefaultNamespace(name))).value();
+                .getOrThrow(ResourceKey.create(Registries.DENSITY_FUNCTION, new ResourceLocation("minecraft", name))).value();
         return function.mapAll(new DensityFunction.Visitor() {
             @Override public DensityFunction apply(DensityFunction f) { return f; }
             @Override public DensityFunction.NoiseHolder visitNoise(DensityFunction.NoiseHolder holder) {

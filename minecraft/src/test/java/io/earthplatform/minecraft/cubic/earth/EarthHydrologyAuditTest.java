@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
@@ -65,7 +66,8 @@ class EarthHydrologyAuditTest {
         CountDownLatch release = new CountDownLatch(1);
 
         int threads = 16;
-        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+        { ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
             CountDownLatch allStarted = new CountDownLatch(threads);
             List<Future<String>> futures = new ArrayList<>();
             for (int i = 0; i < threads; i++) {
@@ -127,7 +129,7 @@ class EarthHydrologyAuditTest {
             // Next call after failure must retry and succeed.
             String recovered = EarthGenerator.singleFlight(flights, 88L, () -> "recovered");
             assertEquals("recovered", recovered);
-        }
+        } finally { Java17.closeExecutor(pool); } }
     }
 
     @Test
@@ -221,7 +223,8 @@ class EarthHydrologyAuditTest {
             CountDownLatch start = new CountDownLatch(1);
             java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
 
-            try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            { ExecutorService pool = Executors.newFixedThreadPool(threads);
+            try {
                 List<Future<?>> futures = new ArrayList<>();
                 for (int t = 0; t < threads; t++) {
                     final int tid = t;
@@ -274,7 +277,7 @@ class EarthHydrologyAuditTest {
                 for (Future<?> f : futures) {
                     f.get(30, TimeUnit.SECONDS);
                 }
-            }
+            } finally { Java17.closeExecutor(pool); } }
             if (failure.get() != null) {
                 fail("concurrent HydroCache stress invariant violated", failure.get());
             }
@@ -296,7 +299,8 @@ class EarthHydrologyAuditTest {
             }
             CountDownLatch overlapStart = new CountDownLatch(1);
             java.util.concurrent.atomic.AtomicReference<Throwable> overlapFailure = new java.util.concurrent.atomic.AtomicReference<>();
-            try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            { ExecutorService pool = Executors.newFixedThreadPool(threads);
+            try {
                 List<Future<?>> futures = new ArrayList<>();
                 for (int t = 0; t < threads; t++) {
                     final int tid = t;
@@ -340,7 +344,7 @@ class EarthHydrologyAuditTest {
                 for (Future<?> f : futures) {
                     f.get(30, TimeUnit.SECONDS);
                 }
-            }
+            } finally { Java17.closeExecutor(pool); } }
             if (overlapFailure.get() != null) {
                 fail("overlapping-key HydroCache stress invariant violated", overlapFailure.get());
             }

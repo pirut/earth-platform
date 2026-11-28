@@ -110,8 +110,7 @@ class StructureLevelTest {
         var made = new net.minecraft.world.level.block.entity.ChestBlockEntity(chest, chestState);
         chunk.setBlockEntity(made);
         // Filled in afterwards, as structure code sets loot on the chest it placed.
-        var loot = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.LOOT_TABLE,
-                net.minecraft.resources.ResourceLocation.withDefaultNamespace("chests/stronghold_corridor"));
+        var loot = new net.minecraft.resources.ResourceLocation("minecraft", "chests/stronghold_corridor");
         made.setLootTable(loot, 42L);
         var readBack = chunk.getBlockEntity(chest);
         assertSame(made, readBack, "the live block entity, not a copy");

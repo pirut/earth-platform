@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.gen;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.cubic.earth.ModdedBiomes;
 import io.earthplatform.minecraft.cubic.far.Far;
 import java.util.ArrayList;
@@ -498,7 +499,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 for (int k = 0; k < 3; k++) {
                     int threshold = k == 0 ? ground[g] : k == 1 ? water[g] : pours[cell];
                     long row = Math.floorDiv((long) threshold, v) - (long) bottom * 16;
-                    for (int delta = -3; delta <= 3; delta++) cuts[count++] = (int) Math.clamp(row + delta, 0, rows);
+                    for (int delta = -3; delta <= 3; delta++) cuts[count++] = (int) Java17.clamp(row + delta, 0, rows);
                 }
                 java.util.Arrays.sort(cuts, 0, count);
                 int from = 0, runCount = 0;
@@ -582,7 +583,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         double surface = (water != DRY && water > h ? water + Far.WATER_SURFACE : h + 1) - base;
         int row = (int) Math.ceil(surface / v) - 1;
         double drop = (row + 1) * (double) v - surface;
-        return (short) Math.clamp(Math.round(drop * Far.DROP_UNIT), 0, v * Far.DROP_UNIT - 1);
+        return (short) Java17.clamp(Math.round(drop * Far.DROP_UNIT), 0, v * Far.DROP_UNIT - 1);
     }
 
     private PalettedContainer<Holder<Biome>> farBiomes(Holder<Biome>[] biome) {

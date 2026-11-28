@@ -18,7 +18,7 @@ public final class SurfacePacketFixtures {
         SharedConstants.tryDetectVersion(); Bootstrap.bootStrap();
         MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).listElements()
-                .forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+                .forEach(h -> r.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
         return registry = r.freeze();
     }
     public static final class Country extends SurfaceGenerator {

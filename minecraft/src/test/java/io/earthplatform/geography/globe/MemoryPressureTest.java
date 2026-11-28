@@ -119,7 +119,7 @@ class MemoryPressureTest {
         CountDownLatch release = new CountDownLatch(1);
         List<Thread> threads = new ArrayList<>();
         try {
-            for (int i = 0; i < MemoryPressure.HEAVY_WHEN_TIGHT + extra; i++) threads.add(Thread.ofPlatform().start(() -> {
+            for (int i = 0; i < MemoryPressure.HEAVY_WHEN_TIGHT + extra; i++) threads.add(startThread(() -> {
                 arrived.countDown();
                 MemoryPressure.enterHeavy();
                 try {
@@ -182,5 +182,11 @@ class MemoryPressureTest {
             // Keep hook reachable until the end of the test.
             assertNotNull(hook);
         }
+    }
+
+    private static Thread startThread(Runnable task) {
+        Thread thread = new Thread(task);
+        thread.start();
+        return thread;
     }
 }

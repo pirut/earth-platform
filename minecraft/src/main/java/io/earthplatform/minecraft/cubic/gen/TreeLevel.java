@@ -31,7 +31,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkSource;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -131,7 +131,7 @@ final class TreeLevel implements WorldGenLevel {
             super(new net.minecraft.world.level.biome.FixedBiomeSource(biome));
             this.ground = ground;
         }
-        @Override protected com.mojang.serialization.MapCodec<? extends net.minecraft.world.level.chunk.ChunkGenerator> codec() { throw new UnsupportedOperationException("tree level"); }
+        @Override protected com.mojang.serialization.Codec<? extends net.minecraft.world.level.chunk.ChunkGenerator> codec() { throw new UnsupportedOperationException("tree level"); }
         @Override public void applyCarvers(net.minecraft.server.level.WorldGenRegion region, long seed, net.minecraft.world.level.levelgen.RandomState random,
                                            BiomeManager biomes, net.minecraft.world.level.StructureManager structures, ChunkAccess chunk,
                                            net.minecraft.world.level.levelgen.GenerationStep.Carving step) {}
@@ -139,7 +139,7 @@ final class TreeLevel implements WorldGenLevel {
                                            net.minecraft.world.level.levelgen.RandomState random, ChunkAccess chunk) {}
         @Override public void spawnOriginalMobs(net.minecraft.server.level.WorldGenRegion region) {}
         @Override public int getGenDepth() { return 512; }
-        @Override public java.util.concurrent.CompletableFuture<ChunkAccess> fillFromNoise(net.minecraft.world.level.levelgen.blending.Blender blender,
+        @Override public java.util.concurrent.CompletableFuture<ChunkAccess> fillFromNoise(java.util.concurrent.Executor executor, net.minecraft.world.level.levelgen.blending.Blender blender,
                 net.minecraft.world.level.levelgen.RandomState random, net.minecraft.world.level.StructureManager structures, ChunkAccess chunk) {
             return java.util.concurrent.CompletableFuture.completedFuture(chunk);
         }
@@ -181,5 +181,5 @@ final class TreeLevel implements WorldGenLevel {
     @Override public void playSound(@Nullable Player player, BlockPos pos, SoundEvent sound, SoundSource source, float volume, float pitch) {}
     @Override public void addParticle(ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {}
     @Override public void levelEvent(@Nullable Player player, int type, BlockPos pos, int data) {}
-    @Override public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {}
+    @Override public void gameEvent(GameEvent event, Vec3 pos, GameEvent.Context context) {}
 }

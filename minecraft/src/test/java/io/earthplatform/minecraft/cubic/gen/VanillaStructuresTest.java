@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
-import com.mojang.serialization.MapCodec;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +22,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -682,7 +680,7 @@ class VanillaStructuresTest {
         // generator.loaded for a saved cube; the arrival asks generator.structuresReady through ArrivalWait.
         MappedRegistry<Biome> biomeRegistry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).listElements()
-                .forEach(h -> biomeRegistry.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+                .forEach(h -> biomeRegistry.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
         biomeRegistry.freeze();
         // As a level's registries are: the overworld tag, from which a generator's structure host takes the biomes structures may start in.
         biomeRegistry.bindTags(Map.of(net.minecraft.tags.BiomeTags.IS_OVERWORLD, biomeRegistry.holders().map(h -> (Holder<Biome>) h).toList()));
@@ -774,8 +772,8 @@ class VanillaStructuresTest {
             for (int z = -VanillaStructures.ADAPT; z <= 40 + VanillaStructures.ADAPT; z++)
                 for (int y = VanillaStructures.adaptFillBottom(floor); y <= top + VanillaStructures.ADAPT_HEADROOM; y++)
                     assertTrue(adapted.contains(net.minecraft.core.SectionPos.asLong(x >> 4, y >> 4, z >> 4)), "missing " + x + ", " + y + ", " + z);
-        // Buried and encapsulated structures: wrapped 3 blocks round, so not the beard's reach.
-        var buried = VanillaStructures.reads(pieces, shift, TerrainAdjustment.ENCAPSULATE, 0, 0);
+        // Buried structures: wrapped 3 blocks round, so not the beard's reach.
+        var buried = VanillaStructures.reads(pieces, shift, TerrainAdjustment.BURY, 0, 0);
         for (int x = -3; x <= 43; x++) for (int z = -3; z <= 43; z++) for (int y = floor - 3; y <= top + 3; y++)
             assertTrue(buried.contains(net.minecraft.core.SectionPos.asLong(x >> 4, y >> 4, z >> 4)), "missing " + x + ", " + y + ", " + z);
         assertTrue(buried.size() < adapted.size());
@@ -871,16 +869,16 @@ class VanillaStructuresTest {
     }
 
     private static RegistryAccess singleStructureRegistries(String name, Structure structure, int spacing, int separation) {
-        ResourceLocation id = ResourceLocation.fromNamespaceAndPath("minecraft", name);
+        ResourceLocation id = new ResourceLocation("minecraft", name);
         MappedRegistry<Structure> structures = new MappedRegistry<>(Registries.STRUCTURE, Lifecycle.stable());
-        Holder.Reference<Structure> holder = structures.register(ResourceKey.create(Registries.STRUCTURE, id), structure, RegistrationInfo.BUILT_IN);
+        Holder.Reference<Structure> holder = structures.register(ResourceKey.create(Registries.STRUCTURE, id), structure, com.mojang.serialization.Lifecycle.stable());
         structures.freeze();
 
         MappedRegistry<StructureSet> sets = new MappedRegistry<>(Registries.STRUCTURE_SET, Lifecycle.stable());
         StructureSet set = new StructureSet(
                 List.of(StructureSet.entry(holder)),
                 new RandomSpreadStructurePlacement(spacing, separation, RandomSpreadType.LINEAR, 12345));
-        sets.register(ResourceKey.create(Registries.STRUCTURE_SET, id), set, RegistrationInfo.BUILT_IN);
+        sets.register(ResourceKey.create(Registries.STRUCTURE_SET, id), set, com.mojang.serialization.Lifecycle.stable());
         sets.freeze();
 
         return new RegistryAccess.ImmutableRegistryAccess(List.of(structures, sets)).freeze();
@@ -890,20 +888,20 @@ class VanillaStructuresTest {
     private static RegistryAccess ringExcludedRegistries(Structure shrine, Structure stronghold, int apart) {
         MappedRegistry<Structure> structures = new MappedRegistry<>(Registries.STRUCTURE, Lifecycle.stable());
         Holder.Reference<Structure> shrineHolder = structures.register(ResourceKey.create(Registries.STRUCTURE,
-                ResourceLocation.fromNamespaceAndPath("test", "shrine")), shrine, RegistrationInfo.BUILT_IN);
+                new ResourceLocation("test", "shrine")), shrine, com.mojang.serialization.Lifecycle.stable());
         Holder.Reference<Structure> strongholdHolder = structures.register(ResourceKey.create(Registries.STRUCTURE,
-                ResourceLocation.withDefaultNamespace("stronghold")), stronghold, RegistrationInfo.BUILT_IN);
+                new ResourceLocation("minecraft", "stronghold")), stronghold, com.mojang.serialization.Lifecycle.stable());
         structures.freeze();
 
         MappedRegistry<StructureSet> sets = new MappedRegistry<>(Registries.STRUCTURE_SET, Lifecycle.stable());
-        Holder.Reference<StructureSet> rings = sets.register(ResourceKey.create(Registries.STRUCTURE_SET, ResourceLocation.withDefaultNamespace("strongholds")),
+        Holder.Reference<StructureSet> rings = sets.register(ResourceKey.create(Registries.STRUCTURE_SET, new ResourceLocation("minecraft", "strongholds")),
                 new StructureSet(List.of(StructureSet.entry(strongholdHolder)), new ConcentricRingsStructurePlacement(32, 3, 128, HolderSet.direct(plains))),
-                RegistrationInfo.BUILT_IN);
-        sets.register(ResourceKey.create(Registries.STRUCTURE_SET, ResourceLocation.fromNamespaceAndPath("test", "shrines")),
+                com.mojang.serialization.Lifecycle.stable());
+        sets.register(ResourceKey.create(Registries.STRUCTURE_SET, new ResourceLocation("test", "shrines")),
                 new StructureSet(List.of(StructureSet.entry(shrineHolder)), new RandomSpreadStructurePlacement(net.minecraft.core.Vec3i.ZERO,
                         StructurePlacement.FrequencyReductionMethod.DEFAULT, 1f, 78409300,
                         Optional.of(new StructurePlacement.ExclusionZone(rings, apart)), 1, 0, RandomSpreadType.LINEAR)),
-                RegistrationInfo.BUILT_IN);
+                com.mojang.serialization.Lifecycle.stable());
         sets.freeze();
         return new RegistryAccess.ImmutableRegistryAccess(List.of(structures, sets)).freeze();
     }
@@ -942,7 +940,7 @@ class VanillaStructuresTest {
         }
 
         @Override public StructureType<?> type() {
-            return () -> MapCodec.unit(this);
+            return () -> com.mojang.serialization.Codec.unit(this);
         }
     }
 

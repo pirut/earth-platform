@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClimateSource;
@@ -366,7 +367,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         darkForest = holder(biomes, Biomes.DARK_FOREST); flowerForest = holder(biomes, Biomes.FLOWER_FOREST);
         cherryGrove = holder(biomes, Biomes.CHERRY_GROVE); bambooJungle = holder(biomes, Biomes.BAMBOO_JUNGLE);
         sunflowerPlains = holder(biomes, Biomes.SUNFLOWER_PLAINS);
-        glacialLake = holder(biomes, ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")));
+        glacialLake = holder(biomes, ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", "glacial_lake")));
         this.biomeRegistry = biomes;
         this.modded = ModdedBiomes.resolve(biomes, EarthConfig.moddedBiomes());
         if (this.modded.active())
@@ -529,7 +530,7 @@ public final class EarthGenerator extends SurfaceGenerator {
      */
     private int zoom(int level) {
         double zoom = Math.log(grid.worldWidthBlocks() / (256.0 * (1 << level))) / Math.log(2);
-        return Math.clamp(Math.round(zoom), COARSEST_ZOOM, TerrariumTileSource.MAX_ZOOM);
+        return Java17.clamp(Math.round(zoom), COARSEST_ZOOM, TerrariumTileSource.MAX_ZOOM);
     }
 
     @Override protected void ground(int x, int z, int[] out) { farGround(0, x, z, out); }
@@ -691,9 +692,10 @@ public final class EarthGenerator extends SurfaceGenerator {
                 catch (RuntimeException failure) { missed.accept("climate", failure); }
             });
         }
-        try (ExecutorService pool = Executors.newFixedThreadPool(PREVIEW_FETCHES, Thread.ofVirtual().factory())) {
+        ExecutorService pool = Executors.newFixedThreadPool(PREVIEW_FETCHES, Java17.newThreadFactory("earth-preview-fetch"));
+        try {
             for (Runnable load : loads) pool.execute(load);
-        }
+        } finally { Java17.closeExecutor(pool); }
         if (failed.get() > 0)
             EarthPlatformMod.LOGGER.warn("Could not prefetch {} of {} pieces of Earth data for the far stand-ins; they ask for them again (first: {})", failed.get(), loads.size(), first.get());
     }
@@ -6244,9 +6246,10 @@ public final class EarthGenerator extends SurfaceGenerator {
                 });
             }
         }
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Java17.newTaskExecutor("earth-fetch");
+        try {
             for (Runnable load : loads) pool.execute(() -> MemoryPressure.runHeavy(load));
-        }
+        } finally { Java17.closeExecutor(pool); }
         if (finished != null) {
             List<String> last = new ArrayList<>(finished);
             last.sort(java.util.Comparator.reverseOrder());

@@ -653,7 +653,7 @@ final class Trees {
     }
 
     private static float mean(JsonElement count, RandomSource random) {
-        IntProvider provider = IntProvider.CODEC.parse(JsonOps.INSTANCE, count).getOrThrow();
+        IntProvider provider = IntProvider.CODEC.parse(JsonOps.INSTANCE, count).getOrThrow(false, message -> { throw new IllegalStateException(message); });
         long sum = 0;
         for (int i = 0; i < 256; i++) sum += provider.sample(random);
         return sum / 256f;
@@ -937,7 +937,7 @@ final class Trees {
         if (!(feature.config() instanceof TreeConfiguration tree)) return 0;
         for (TreeDecorator decorator : tree.decorators) {
             if (!(decorator instanceof BeehiveDecorator hive)) continue;
-            JsonElement json = BeehiveDecorator.CODEC.codec().encodeStart(JsonOps.INSTANCE, hive).result().orElse(null);
+            JsonElement json = BeehiveDecorator.CODEC.encodeStart(JsonOps.INSTANCE, hive).result().orElse(null);
             if (json != null && json.isJsonObject() && json.getAsJsonObject().has("probability")) return json.getAsJsonObject().get("probability").getAsFloat();
         }
         return 0;

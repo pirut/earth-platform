@@ -1,6 +1,6 @@
 package io.earthplatform.minecraft.cubic.gen;
 
-import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.Codec;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import java.util.ArrayList;
@@ -60,7 +60,7 @@ import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -424,7 +424,7 @@ final class ModOres {
         @Override public void playSound(@Nullable Player player, BlockPos pos, SoundEvent sound, SoundSource source, float volume, float pitch) {}
         @Override public void addParticle(ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {}
         @Override public void levelEvent(@Nullable Player player, int type, BlockPos pos, int data) {}
-        @Override public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {}
+        @Override public void gameEvent(GameEvent event, Vec3 pos, GameEvent.Context context) {}
 
         /** One vanilla chunk whose sections translate their rows onto the earth. */
         final class Slice extends ProtoChunk {
@@ -466,11 +466,11 @@ final class ModOres {
         @Override public int getMinY() { return VANILLA_MIN; }
         @Override public int getGenDepth() { return VANILLA_HEIGHT; }
         @Override public int getSeaLevel() { return 63; }
-        @Override protected MapCodec<? extends ChunkGenerator> codec() { throw new UnsupportedOperationException("mod ore frame"); }
+        @Override protected Codec<? extends ChunkGenerator> codec() { throw new UnsupportedOperationException("mod ore frame"); }
         @Override public void applyCarvers(WorldGenRegion region, long seed, RandomState random, BiomeManager biomes, StructureManager structures, ChunkAccess chunk, GenerationStep.Carving step) {}
         @Override public void buildSurface(WorldGenRegion region, StructureManager structures, RandomState random, ChunkAccess chunk) {}
         @Override public void spawnOriginalMobs(WorldGenRegion region) {}
-        @Override public CompletableFuture<ChunkAccess> fillFromNoise(Blender blender, RandomState random, StructureManager structures, ChunkAccess chunk) {
+        @Override public CompletableFuture<ChunkAccess> fillFromNoise(java.util.concurrent.Executor executor, Blender blender, RandomState random, StructureManager structures, ChunkAccess chunk) {
             return CompletableFuture.completedFuture(chunk);
         }
         @Override public int getBaseHeight(int x, int z, Heightmap.Types type, LevelHeightAccessor heights, RandomState random) { return 0; }
@@ -481,7 +481,7 @@ final class ModOres {
     }
 
     private final class OreBiomes extends BiomeSource {
-        @Override protected MapCodec<? extends BiomeSource> codec() { throw new UnsupportedOperationException("mod ore frame"); }
+        @Override protected Codec<? extends BiomeSource> codec() { throw new UnsupportedOperationException("mod ore frame"); }
         @Override protected Stream<Holder<Biome>> collectPossibleBiomes() { return Stream.of(anyBiome); }
         @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz, Climate.Sampler sampler) { return anyBiome; }
     }

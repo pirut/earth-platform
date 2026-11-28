@@ -40,7 +40,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -169,7 +169,7 @@ final class StructureLevel implements WorldGenLevel {
             BlockEntity entity = entry.getValue();
             BlockState state = blocks.get(entry.getLongKey());
             if (state == null || !state.hasBlockEntity()) continue;
-            CompoundTag tag = entity.saveWithFullMetadata(registryAccess());
+            CompoundTag tag = entity.saveWithFullMetadata();
             BlockPos real = at(entry.getLongKey()); // the block entity itself sits where the frame put it
             tag.putInt("x", real.getX()); tag.putInt("y", real.getY()); tag.putInt("z", real.getZ());
             tags.add(tag);
@@ -305,7 +305,7 @@ final class StructureLevel implements WorldGenLevel {
         if (old.hasBlockEntity() && !state.is(old.getBlock())) blockEntities.remove(key);
         if (state.hasBlockEntity()) {
             BlockEntity existing = blockEntities.get(key);
-            if (existing == null || !existing.isValidBlockState(state)) {
+            if (existing == null || !existing.getType().isValid(state)) {
                 removedBlockEntities.remove(key);
                 BlockEntity created = ((EntityBlock) state.getBlock()).newBlockEntity(pos.immutable(), state);
                 if (created != null) blockEntities.put(key, created); else blockEntities.remove(key);
@@ -508,5 +508,5 @@ final class StructureLevel implements WorldGenLevel {
     @Override public void playSound(@Nullable Player player, BlockPos pos, SoundEvent sound, SoundSource source, float volume, float pitch) {}
     @Override public void addParticle(ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {}
     @Override public void levelEvent(@Nullable Player player, int type, BlockPos pos, int data) {}
-    @Override public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {}
+    @Override public void gameEvent(GameEvent event, Vec3 pos, GameEvent.Context context) {}
 }

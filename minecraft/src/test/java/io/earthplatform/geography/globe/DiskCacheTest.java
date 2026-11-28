@@ -86,7 +86,7 @@ class DiskCacheTest {
         java.util.Arrays.fill(bytes, (byte) 7);
         List<Thread> writers = new java.util.ArrayList<>();
         List<Throwable> failed = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-        for (int i = 0; i < 8; i++) writers.add(Thread.ofPlatform().start(() -> {
+        for (int i = 0; i < 8; i++) writers.add(startThread(() -> {
             try {
                 for (int j = 0; j < 20; j++) {
                     DiskCache.write(target, bytes);
@@ -181,5 +181,11 @@ class DiskCacheTest {
         assertThrows(NoSuchFileException.class, () -> DiskCache.moveIntoPlace(temp, target, (from, to, atom) -> {
             throw new NoSuchFileException(from.toString());
         }));
+    }
+
+    private static Thread startThread(Runnable task) {
+        Thread thread = new Thread(task);
+        thread.start();
+        return thread;
     }
 }

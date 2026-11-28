@@ -54,9 +54,9 @@ public final class TerrainSlabs {
     }
 
     private static void register(Map<Block, BlockState> steps, Block ground, String name) {
-        Block block = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath(MOD_ID, name));
+        Block block = BuiltInRegistries.BLOCK.get(new ResourceLocation(MOD_ID, name));
         if (!(block instanceof SlabBlock slab) || !(slab.getStateDefinition().getProperty("generated") instanceof BooleanProperty generated)) {
-            throw new IllegalStateException("This Earth world uses Countered's Terrain Slabs. Install Terrain Slabs 3.1.2 for Minecraft 1.21.1 to open it.");
+            throw new IllegalStateException("This Earth world uses Countered's Terrain Slabs. Install a Terrain Slabs build for Minecraft 1.20.1 to open it.");
         }
         steps.put(ground, slab.defaultBlockState().setValue(generated, true));
     }

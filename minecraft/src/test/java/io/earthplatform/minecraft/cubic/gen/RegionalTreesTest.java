@@ -170,9 +170,9 @@ class RegionalTreesTest {
 
     @Test void modAddedPalmFeaturesAreRecognisedById() {
         for (String palm : new String[] {"biomeswevegone:palm_trees", "mod:coconut_palm", "mod:palm_tree", "mod:palmetto", "mod:beach/Palm_Grove"})
-            assertTrue(Trees.palmId(net.minecraft.resources.ResourceLocation.parse(palm.toLowerCase())), palm);
+            assertTrue(Trees.palmId(new net.minecraft.resources.ResourceLocation(palm.toLowerCase())), palm);
         for (String other : new String[] {"biomeswevegone:oak_trees", "mod:balm_tree", "mod:napalmless"})
-            assertFalse(Trees.palmId(net.minecraft.resources.ResourceLocation.parse(other)), other);
+            assertFalse(Trees.palmId(new net.minecraft.resources.ResourceLocation(other)), other);
         assertFalse(Trees.palmId(null));
     }
 

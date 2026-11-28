@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.Java17;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.reflect.Constructor;
@@ -131,9 +132,10 @@ class RiverMapSamplingTest {
                     return null;
                 });
             }
-            try (var executor = Executors.newFixedThreadPool(8)) {
+            { var executor = Executors.newFixedThreadPool(8);
+            try {
                 for (var result : executor.invokeAll(jobs)) result.get();
-            }
+            } finally { Java17.closeExecutor(executor); } }
         }
     }
 

@@ -1,7 +1,7 @@
 package io.earthplatform.minecraft.cubic.gen;
 
 import com.mojang.logging.LogUtils;
-import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.Codec;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.CubeWorld;
@@ -251,7 +251,7 @@ final class VanillaStructures {
         this.kinds = List.copyOf(found);
         long added = found.stream().filter(k -> !k.set.unwrapKey().map(key -> key.location().getNamespace().equals("minecraft")).orElse(false)).count();
         if (added > 0) LOGGER.info("Cubic world: {} structure sets from other mods, {} placed by their own rules, {} at vanilla depths",
-                added, found.stream().filter(k -> k.spread == null).count(), found.stream().filter(k -> k.deep && !DEEP.contains(k.set.getRegisteredName())).count());
+                added, found.stream().filter(k -> k.spread == null).count(), found.stream().filter(k -> k.deep && !DEEP.contains(setName(k.set))).count());
         Map<Integer, Integer> counts = new HashMap<>();
         for (Structure structure : registries.registryOrThrow(Registries.STRUCTURE)) {
             int step = structure.step().ordinal();
@@ -945,13 +945,13 @@ final class VanillaStructures {
                     if (startFailures.size() > 4096) startFailures.clear();
                     if (startFailed.compareAndSet(false, true))
                         LOGGER.warn("Cubic world: structure set {} failed to start in chunk {}, {}; asked again later (logged once)",
-                                kind.set.getRegisteredName(), chunkX, chunkZ, e);
+                                setName(kind.set), chunkX, chunkZ, e);
                     StartFailed failed = new StartFailed(e);
                     mine.completeExceptionally(failed);
                     throw failed;
                 }
                 LOGGER.warn("Cubic world: structure set {} failed to start in chunk {}, {} {} times; left out",
-                        kind.set.getRegisteredName(), chunkX, chunkZ, tries, e);
+                        setName(kind.set), chunkX, chunkZ, tries, e);
             } catch (Error err) {
                 mine.completeExceptionally(err);
                 throw err;
@@ -1027,8 +1027,8 @@ final class VanillaStructures {
                 if (!monumentFloor(made.getBoundingBox())) return null;
             } else if (!surfaceGroundFits(kind, made, frame.shift)) return null;
             BoundingBox box = made.getBoundingBox().moved(0, frame.shift, 0);
-            if (made.getStructure().terrainAdaptation() != TerrainAdjustment.NONE) box = box.inflatedBy(ADAPT, ADAPT_FILL + 4, ADAPT);
-            else box = box.inflatedBy(4, 4, 4); // features in pieces (trees) reach a little past them
+            if (made.getStructure().terrainAdaptation() != TerrainAdjustment.NONE) box = inflate(box, ADAPT, ADAPT_FILL + 4, ADAPT);
+            else box = inflate(box, 4, 4, 4); // features in pieces (trees) reach a little past them
             if (frame.shift == 0) {
                 // Temples, huts, igloos, shipwrecks and ocean ruins drop onto the ground only as they are placed
                 int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
@@ -1096,8 +1096,7 @@ final class VanillaStructures {
         int cx = full.getCenter().getX(), cz = full.getCenter().getZ();
         int centerGround = host.ground(cx, cz);
         if (host.water(cx, cz) > centerGround + 2 && host.biome(cx, centerGround, cz).is(BiomeTags.IS_OCEAN)) return true;
-        if ((kind.relative || structure.terrainAdaptation() == TerrainAdjustment.BURY
-                || structure.terrainAdaptation() == TerrainAdjustment.ENCAPSULATE)
+        if ((kind.relative || structure.terrainAdaptation() == TerrainAdjustment.BURY)
                 && full.maxY() < centerGround - 2) return true;
         return piecesFit(made.getPieces(), host::ground);
     }
@@ -1296,8 +1295,8 @@ final class VanillaStructures {
         int[] idx = {0};
         host.possibleBiomes().forEach(h -> {
             var key = h.unwrapKey().orElseGet(() -> net.minecraft.resources.ResourceKey.create(Registries.BIOME,
-                    net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("test", "biome_" + idx[0]++)));
-            if (!reg.containsKey(key)) reg.register(key, h.value(), net.minecraft.core.RegistrationInfo.BUILT_IN);
+                    new net.minecraft.resources.ResourceLocation("test", "biome_" + idx[0]++)));
+            if (!reg.containsKey(key)) reg.register(key, h.value(), com.mojang.serialization.Lifecycle.stable());
         });
         reg.freeze();
         fallbackBiomes = reg;
@@ -1375,8 +1374,8 @@ final class VanillaStructures {
             BoundingBox b = switch (how) {
                 case BEARD_THIN, BEARD_BOX -> new BoundingBox(p.minX() - ADAPT, p.minY() - ADAPT_FILL - 1, p.minZ() - ADAPT,
                         p.maxX() + ADAPT, p.maxY() + ADAPT_HEADROOM, p.maxZ() + ADAPT);
-                case BURY, ENCAPSULATE -> p.inflatedBy(3);
-                default -> p.inflatedBy(1);
+                case BURY -> inflate(p, 3, 3, 3);
+                default -> inflate(p, 1, 1, 1);
             };
             int y0 = Math.max(b.minY(), CubeWorld.MIN_Y) >> 4, y1 = Math.min(b.maxY(), CubeWorld.MAX_Y) >> 4;
             for (int cx = Math.max(b.minX() >> 4, chunkX - REACH); cx <= Math.min(b.maxX() >> 4, chunkX + REACH); cx++)
@@ -1593,7 +1592,7 @@ final class VanillaStructures {
                     if (how == TerrainAdjustment.BEARD_THIN && from <= ground && ground <= to && world.realState(x, from - 1, z).blocksMotion())
                         world.putReal(x, from - 1, z, host.fill(x, from - 1, z, 0));
                 }
-                case BURY, ENCAPSULATE -> {
+                case BURY -> {
                     if (r > 3) continue;
                     for (int y = box.minY() - 3 + r; y <= box.maxY() + 3 - r; y++)
                         if (!world.realState(x, y, z).blocksMotion()) world.putReal(x, y, z, host.fill(x, y, z, 64));
@@ -1601,6 +1600,16 @@ final class VanillaStructures {
                 default -> {}
             }
         }
+    }
+
+    /** Registered name of a holder (1.20.1 has no {@code getRegisteredName}). */
+    private static String setName(Holder<?> holder) {
+        return holder.unwrapKey().map(k -> k.location().toString()).orElse("[unregistered]");
+    }
+
+    /** {@code BoundingBox.inflatedBy}, absent in 1.20.1. */
+    private static BoundingBox inflate(BoundingBox b, int x, int y, int z) {
+        return new BoundingBox(b.minX() - x, b.minY() - y, b.minZ() - z, b.maxX() + x, b.maxY() + y, b.maxZ() + z);
     }
 
     /** Lowest real Y filled beneath a piece floor by {@link #adapt}, bounding downhill pedestals. */
@@ -1636,7 +1645,7 @@ final class VanillaStructures {
     private final class FrameBiomes extends BiomeSource {
         private final int shift;
         FrameBiomes(int shift) { this.shift = shift; }
-        @Override protected MapCodec<? extends BiomeSource> codec() { throw new UnsupportedOperationException("cubic structure frame"); }
+        @Override protected Codec<? extends BiomeSource> codec() { throw new UnsupportedOperationException("cubic structure frame"); }
         @Override protected Stream<Holder<Biome>> collectPossibleBiomes() { return host.possibleBiomes(); }
         @Override public Holder<Biome> getNoiseBiome(int qx, int qy, int qz, Climate.Sampler sampler) {
             return host.biome(QuartPos.toBlock(qx), QuartPos.toBlock(qy) + shift, QuartPos.toBlock(qz));
@@ -1686,11 +1695,11 @@ final class VanillaStructures {
         @Override public int getSeaLevel() { return sea; }
         @Override public int getMinY() { return minY; }
         @Override public int getGenDepth() { return height; }
-        @Override protected MapCodec<? extends ChunkGenerator> codec() { throw new UnsupportedOperationException("cubic structure frame"); }
+        @Override protected Codec<? extends ChunkGenerator> codec() { throw new UnsupportedOperationException("cubic structure frame"); }
         @Override public void applyCarvers(WorldGenRegion region, long seed, RandomState random, BiomeManager biomes, StructureManager structures, ChunkAccess chunk, GenerationStep.Carving step) {}
         @Override public void buildSurface(WorldGenRegion region, StructureManager structures, RandomState random, ChunkAccess chunk) {}
         @Override public void spawnOriginalMobs(WorldGenRegion region) {}
-        @Override public CompletableFuture<ChunkAccess> fillFromNoise(Blender blender, RandomState random, StructureManager structures, ChunkAccess chunk) {
+        @Override public CompletableFuture<ChunkAccess> fillFromNoise(java.util.concurrent.Executor executor, Blender blender, RandomState random, StructureManager structures, ChunkAccess chunk) {
             return CompletableFuture.completedFuture(chunk);
         }
         @Override public void addDebugScreenInfo(List<String> info, RandomState random, BlockPos pos) {}

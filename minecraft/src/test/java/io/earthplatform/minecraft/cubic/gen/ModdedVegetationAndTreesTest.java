@@ -14,7 +14,6 @@ import java.util.stream.Collectors;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -63,7 +62,7 @@ class ModdedVegetationAndTreesTest {
         tags.put(BlockTags.LOGS, holders(Blocks.OAK_LOG, Blocks.BIRCH_LOG, Blocks.SPRUCE_LOG, Blocks.JUNGLE_LOG,
                 Blocks.ACACIA_LOG, Blocks.DARK_OAK_LOG, Blocks.MANGROVE_LOG, Blocks.CHERRY_LOG));
         tags.put(BlockTags.LEAVES, blocks.stream().filter(b -> b instanceof LeavesBlock).map(blocks::wrapAsHolder).toList());
-        tags.put(BlockTags.REPLACEABLE_BY_TREES, holders(Blocks.SHORT_GRASS, Blocks.FERN, Blocks.VINE, Blocks.GLOW_LICHEN));
+        tags.put(BlockTags.REPLACEABLE_BY_TREES, holders(Blocks.GRASS, Blocks.FERN, Blocks.VINE, Blocks.GLOW_LICHEN));
         blocks.bindTags(tags);
     }
 
@@ -107,8 +106,8 @@ class ModdedVegetationAndTreesTest {
     private static Registry<Biome> registryWithModded(String id, Biome biome) {
         MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).listElements()
-                .forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
-        r.register(ResourceKey.create(Registries.BIOME, ResourceLocation.parse(id)), biome, RegistrationInfo.BUILT_IN);
+                .forEach(h -> r.register(h.key(), h.value(), com.mojang.serialization.Lifecycle.stable()));
+        r.register(ResourceKey.create(Registries.BIOME, new ResourceLocation(id)), biome, com.mojang.serialization.Lifecycle.stable());
         return r.freeze();
     }
 
@@ -125,7 +124,7 @@ class ModdedVegetationAndTreesTest {
 
     @Test void vegetationPlacesWetlandFlowersAndAridScrubInModdedBiomes() {
         Registry<Biome> biomes = registryWithModded("biomesoplenty:bayou", moddedBiome(0.95f, null));
-        Holder<Biome> bayou = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:bayou")));
+        Holder<Biome> bayou = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, new ResourceLocation("biomesoplenty:bayou")));
         var surface = new SurfaceGenerator.Surface(bayou, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
                 0, 0, 0, 0, 1000, false);
         var gen = flatGenerator(biomes, surface);
@@ -140,7 +139,7 @@ class ModdedVegetationAndTreesTest {
         assertTrue(section.getBlockState(4, 1, 4).is(Blocks.BLUE_ORCHID), "modded bayou grows swamp orchids");
 
         Registry<Biome> aridReg = registryWithModded("biomesoplenty:cold_desert", moddedBiome(0.25f, null));
-        Holder<Biome> coldDesert = aridReg.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:cold_desert")));
+        Holder<Biome> coldDesert = aridReg.getHolderOrThrow(ResourceKey.create(Registries.BIOME, new ResourceLocation("biomesoplenty:cold_desert")));
         var aridSurface = new SurfaceGenerator.Surface(coldDesert, Blocks.COARSE_DIRT.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
                 0, 0, 0, 1000, 1000, false);
         var aridGen = flatGenerator(aridReg, aridSurface);
@@ -155,7 +154,7 @@ class ModdedVegetationAndTreesTest {
 
     @Test void treesUseModdedBiomeNativeTreeFeaturesAtLandCoverDensity() {
         Registry<Biome> biomes = registryWithModded("biomesoplenty:redwood_forest", moddedBiome(0.6f, acaciaTestTree()));
-        Holder<Biome> redwood = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:redwood_forest")));
+        Holder<Biome> redwood = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, new ResourceLocation("biomesoplenty:redwood_forest")));
 
         // Dense tree cover: should place the modded biome's native acacia tree feature (NOT vanilla spruce)
         var wooded = new SurfaceGenerator.Surface(redwood, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
@@ -180,7 +179,7 @@ class ModdedVegetationAndTreesTest {
 
     @Test void moddedBiomeWithoutNativeTreeFeaturesFallsBackCleanlyToVanillaTrees() {
         Registry<Biome> biomes = registryWithModded("biomesoplenty:prairie", moddedBiome(0.7f, null));
-        Holder<Biome> prairie = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:prairie")));
+        Holder<Biome> prairie = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, new ResourceLocation("biomesoplenty:prairie")));
         var wooded = new SurfaceGenerator.Surface(prairie, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
                 80, 0, 0, 0, 0, false);
         Trees trees = new Trees(flatGenerator(biomes, wooded));
