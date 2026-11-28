@@ -22,7 +22,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class CubicEntityHoldMixin {
     @Inject(method = "tickNonPassenger(Lnet/minecraft/world/entity/Entity;)V", at = @At("HEAD"), cancellable = true)
     private void earthplatform$hold(Entity entity, CallbackInfo info) {
-        if (entity instanceof Player || entity instanceof FireworkRocketEntity || !(CubicLevel.of((ServerLevel) (Object) this) instanceof CubeWorld cubes)) return;
+        CubeWorld cubes = CubicLevel.of((ServerLevel) (Object) this);
+        if (entity instanceof Player || entity instanceof FireworkRocketEntity || cubes == null) return;
         int x = entity.getBlockX(), y = entity.getBlockY(), z = entity.getBlockZ();
         if (!CubeWorld.inRange(y) || cubes.cubeAtBlock(x, y, z) != null && cubes.cubeAtBlock(x, y - 1, z) != null) return;
         for (Entity passenger : entity.getIndirectPassengers()) if (passenger instanceof Player) return;

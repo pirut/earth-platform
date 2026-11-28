@@ -21,7 +21,6 @@ import java.util.Properties;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -49,12 +48,12 @@ class CubicSettingsRiverPinTest {
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> registry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder ->
-                registry.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+                registry.register(holder.key(), holder.value(), Lifecycle.stable()));
         try (var in = CubicSettingsRiverPinTest.class.getResourceAsStream("/data/earthplatform/worldgen/biome/glacial_lake.json")) {
             var json = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-            Biome biome = Biome.DIRECT_CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, lookup), json).getOrThrow();
-            registry.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")),
-                    biome, RegistrationInfo.BUILT_IN);
+            Biome biome = Biome.DIRECT_CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, lookup), json).getOrThrow(false, error -> { throw new IllegalStateException(error); });
+            registry.register(ResourceKey.create(Registries.BIOME, new ResourceLocation("earthplatform", "glacial_lake")),
+                    biome, Lifecycle.stable());
         }
         biomes = registry;
     }

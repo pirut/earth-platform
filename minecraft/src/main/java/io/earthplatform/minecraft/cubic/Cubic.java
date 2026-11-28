@@ -9,7 +9,7 @@ import net.minecraft.world.level.Level;
 /** Identity of the cubic dimension. */
 public final class Cubic {
     public static final ResourceKey<Level> LEVEL =
-            ResourceKey.create(Registries.DIMENSION, ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "cubic"));
+            ResourceKey.create(Registries.DIMENSION, new ResourceLocation(EarthPlatformMod.MOD_ID, "cubic"));
     /** Vertical cube radius kept loaded and sent around each player. */
     public static final int VERTICAL_RADIUS = 6;
     /** Horizontal cube radius cap, applied on top of the server view distance. */

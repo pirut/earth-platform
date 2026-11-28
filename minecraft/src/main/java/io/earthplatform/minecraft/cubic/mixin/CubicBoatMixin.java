@@ -3,7 +3,7 @@ package io.earthplatform.minecraft.cubic.mixin;
 import io.earthplatform.minecraft.cubic.jet.OceanCurrent;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.vehicle.Boat;
-import net.minecraft.world.entity.vehicle.VehicleEntity;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -19,7 +19,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * as a player does, since one in the current leaves the loaded chunks behind (see {@link OceanCurrent#keepsTicking}).
  */
 @Mixin(Boat.class)
-abstract class CubicBoatMixin extends VehicleEntity implements OceanCurrent.Ride {
+abstract class CubicBoatMixin extends Entity implements OceanCurrent.Ride {
     @Shadow private float deltaRotation;
     @Unique private boolean earthplatform$riding;
     @Unique private double earthplatform$step;

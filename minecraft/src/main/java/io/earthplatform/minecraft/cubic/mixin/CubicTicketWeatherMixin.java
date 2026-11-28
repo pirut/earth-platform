@@ -4,13 +4,10 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Vanilla's chunk weather in the Earth waits for a column's height to be known (see
@@ -20,9 +17,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ServerLevel.class)
 abstract class CubicTicketWeatherMixin {
-    @Inject(method = "tickPrecipitation", at = @At("HEAD"), cancellable = true)
-    private void earthplatform$snowWaits(BlockPos pos, CallbackInfo info) {
-        if (CubicLevel.of((ServerLevel) (Object) this) instanceof ServerCubeWorld cubes && !cubes.weatherRuns(pos.getX() >> 4, pos.getZ() >> 4)) info.cancel();
+    // Skip only the inline ice/snow branch. Random block ticks still run on held chunks.
+    @WrapOperation(method = "tickChunk", at = @At(value = "INVOKE", target = "Lnet/minecraft/util/RandomSource;nextInt(I)I"))
+    private int earthplatform$snowWaits(net.minecraft.util.RandomSource random, int bound, Operation<Integer> original,
+                                        LevelChunk chunk, int randomTickSpeed) {
+        int roll = original.call(random, bound);
+        if (bound == 16 && CubicLevel.of((ServerLevel) (Object) this) instanceof ServerCubeWorld cubes
+                && !cubes.weatherRuns(chunk.getPos().x, chunk.getPos().z)) return 1;
+        return roll;
     }
 
     @WrapOperation(method = "tickChunk", at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;isThundering()Z"))

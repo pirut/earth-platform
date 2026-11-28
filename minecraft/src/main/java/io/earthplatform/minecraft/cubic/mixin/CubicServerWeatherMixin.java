@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.At;
 /** Cauldrons and other precipitation handlers fill with rain where the biome rains (see CubicWeather). */
 @Mixin(ServerLevel.class)
 abstract class CubicServerWeatherMixin {
-    @WrapOperation(method = "tickPrecipitation", at = @At(value = "INVOKE",
+    @WrapOperation(method = "tickChunk", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/level/biome/Biome;getPrecipitationAt(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/biome/Biome$Precipitation;"))
     private Biome.Precipitation earthplatform$rain(Biome biome, BlockPos pos, Operation<Biome.Precipitation> original) {
         return CubicWeather.precipitation((ServerLevel) (Object) this, biome, original.call(biome, pos));

@@ -271,7 +271,7 @@ class ChunkTicketsTest {
         heights.ensure(ChunkPos.asLong(0, 0));
         heights.set(ChunkPos.asLong(0, 0), 1200);
         heights.ensure(ChunkPos.asLong(1, 0));
-        ForcedHeights loaded = ForcedHeights.load(heights.save(new CompoundTag(), null), null);
+        ForcedHeights loaded = ForcedHeights.load(heights.save(new CompoundTag()));
         assertEquals(heights.of(ChunkPos.asLong(0, 0)), loaded.of(ChunkPos.asLong(0, 0)));
         assertEquals(heights.of(ChunkPos.asLong(1, 0)), loaded.of(ChunkPos.asLong(1, 0)));
         assertEquals(2, loaded.nextSeq());

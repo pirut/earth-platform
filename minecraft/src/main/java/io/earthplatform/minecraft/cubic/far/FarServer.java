@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.NamedThreads;
@@ -76,7 +77,7 @@ public final class FarServer {
      * cores idle while the far terrain took minutes to refine. They run at low priority behind the
      * cube workers. Set with {@code -Dearthplatform.far.threads}.
      */
-    static final int WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.threads", workersFor(Runtime.getRuntime().availableProcessors())), 2, 12);
+    static final int WORKERS = Java17.clamp(Integer.getInteger("earthplatform.far.threads", workersFor(Runtime.getRuntime().availableProcessors())), 2, 12);
     /**
      * Most far columns made at once while most of them wait on downloads, as over a new place; see
      * {@link FarWorkers}. Only {@link #WORKERS} of them use the processor, so the rest need no cores:
@@ -84,10 +85,10 @@ public final class FarServer {
      * work and more at once made a four-core server answer late. Set with
      * {@code -Dearthplatform.far.mostThreads}.
      */
-    static final int MOST_WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.mostThreads", mostWorkersFor(WORKERS)), WORKERS, 64);
+    static final int MOST_WORKERS = Java17.clamp(Integer.getInteger("earthplatform.far.mostThreads", mostWorkersFor(WORKERS)), WORKERS, 64);
 
     /** Far workers kept at work on a machine with {@code cores} processors, when nothing sets it. */
-    public static int workersFor(int cores) { return Math.clamp((cores - 2) / 2, 2, 12); }
+    public static int workersFor(int cores) { return Java17.clamp((cores - 2) / 2, 2, 12); }
 
     /** Far columns made at once with {@code workers} of them at work, when nothing sets it. */
     public static int mostWorkersFor(int workers) { return workers + 24; }
@@ -157,7 +158,7 @@ public final class FarServer {
      * is a few seconds of work in all and the real columns make way for it (see {@link FarWorkers#giveWay}).
      * Two cores are left to the game.
      */
-    private static final int PREVIEW_WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.previewThreads", previewWorkersFor(Runtime.getRuntime().availableProcessors(), WORKERS)), 1, 16);
+    private static final int PREVIEW_WORKERS = Java17.clamp(Integer.getInteger("earthplatform.far.previewThreads", previewWorkersFor(Runtime.getRuntime().availableProcessors(), WORKERS)), 1, 16);
 
     /**
      * Stand-in threads on a machine with {@code cores} processors and {@code workers} far workers, when

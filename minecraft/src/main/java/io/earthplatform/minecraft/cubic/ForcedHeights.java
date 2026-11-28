@@ -6,7 +6,6 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nullable;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -36,7 +35,7 @@ public final class ForcedHeights extends SavedData {
     private int version;
 
     public static ForcedHeights of(ServerLevel level) {
-        return level.getDataStorage().computeIfAbsent(new SavedData.Factory<>(ForcedHeights::new, ForcedHeights::load, null), NAME);
+        return level.getDataStorage().computeIfAbsent(ForcedHeights::load, ForcedHeights::new, NAME);
     }
 
     /** The heights kept for a forced chunk, lowest first, or null when it has none yet. */
@@ -105,7 +104,7 @@ public final class ForcedHeights extends SavedData {
         setDirty();
     }
 
-    static ForcedHeights load(CompoundTag tag, HolderLookup.Provider registries) {
+    static ForcedHeights load(CompoundTag tag) {
         ForcedHeights loaded = new ForcedHeights();
         loaded.nextSeq = tag.getLong("next");
         ListTag list = tag.getList("chunks", Tag.TAG_COMPOUND);
@@ -124,7 +123,7 @@ public final class ForcedHeights extends SavedData {
         return loaded;
     }
 
-    @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+    @Override public CompoundTag save(CompoundTag tag) {
         tag.putLong("next", nextSeq);
         ListTag list = new ListTag();
         for (Long2ObjectMap.Entry<List<Height>> entry : heights.long2ObjectEntrySet()) {

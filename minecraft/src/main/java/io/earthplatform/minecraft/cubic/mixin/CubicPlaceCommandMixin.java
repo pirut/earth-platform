@@ -72,13 +72,16 @@ abstract class CubicPlaceCommandMixin {
         } else original.call(level, from, to);
     }
 
-    @WrapOperation(method = "placeJigsaw", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/server/commands/PlaceCommand;checkLoaded(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/ChunkPos;)V"))
-    private static void earthplatform$cubicJigsaw(ServerLevel level, ChunkPos from, ChunkPos to, Operation<Void> original,
-                                                  @Local(argsOnly = true) BlockPos pos) throws CommandSyntaxException {
-        // Only the start's own cube here, as vanilla checks only its chunk; each piece loads its cubes as it is placed.
-        if (CubicLevel.of(level) instanceof ServerCubeWorld cubes) earthplatform$load(cubes, pos, from, to, pos.getY(), pos.getY());
-        else original.call(level, from, to);
+    @Inject(method = "placeJigsaw", at = @At("HEAD"))
+    private static void earthplatform$cubicJigsaw(CommandSourceStack source,
+            Holder<net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool> pool,
+            net.minecraft.resources.ResourceLocation target, int maxDepth, BlockPos pos,
+            CallbackInfoReturnable<Integer> result) throws CommandSyntaxException {
+        // 1.20.1 has no checkLoaded call here; each later piece loads through CubicJigsawPlaceMixin.
+        if (CubicLevel.of(source.getLevel()) instanceof ServerCubeWorld cubes) {
+            ChunkPos chunk = new ChunkPos(pos);
+            earthplatform$load(cubes, pos, chunk, chunk, pos.getY(), pos.getY());
+        }
     }
 
     @WrapOperation(method = "placeTemplate", at = @At(value = "INVOKE",

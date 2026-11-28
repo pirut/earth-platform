@@ -18,7 +18,7 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 abstract class CubicJetLerpMixin {
     @Unique private int earthplatform$lastUpdate;
 
-    @ModifyVariable(method = "lerpTo", at = @At("HEAD"), argsOnly = true, ordinal = 0)
+    @ModifyVariable(method = "lerpTo(DDDFFIZ)V", at = @At("HEAD"), argsOnly = true, ordinal = 0)
     private int earthplatform$keepUp(int steps) {
         LivingEntity self = (LivingEntity) (Object) this;
         int since = self.tickCount - earthplatform$lastUpdate;

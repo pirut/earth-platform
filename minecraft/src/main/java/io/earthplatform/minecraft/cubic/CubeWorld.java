@@ -265,7 +265,7 @@ public abstract class CubeWorld {
         if (place && !level.isClientSide && !Platform.INSTANCE.capturingSnapshots(level)) state.onPlace(level, pos, old, moving);
         if (state.hasBlockEntity()) {
             BlockEntity existing = getBlockEntity(pos, false);
-            if (existing != null && !existing.isValidBlockState(state)) { removeBlockEntity(pos); existing = null; }
+            if (existing != null && !existing.getType().isValid(state)) { removeBlockEntity(pos); existing = null; }
             if (existing == null) {
                 BlockEntity created = ((EntityBlock) block).newBlockEntity(pos, state);
                 if (created != null) addAndRegisterBlockEntity(created);

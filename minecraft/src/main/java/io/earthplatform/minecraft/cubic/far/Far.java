@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import io.earthplatform.geography.Java17;
 import java.util.function.LongConsumer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -39,7 +40,7 @@ public final class Far {
      * {@code -Dearthplatform.far.detail} (4 to 48, default 11; past 24 is the extreme range) and
      * changes while playing (see {@link #detail(int)}).
      */
-    private static volatile int detail = Math.clamp(Integer.getInteger("earthplatform.far.detail", DEFAULT_DETAIL), 4, MAX_DETAIL);
+    private static volatile int detail = Java17.clamp(Integer.getInteger("earthplatform.far.detail", DEFAULT_DETAIL), 4, MAX_DETAIL);
     /** The sharpness last set (see {@link #sharpness}), kept so a new detail scales the same way. */
     private static volatile double scale = 1.0;
     /**
@@ -69,7 +70,7 @@ public final class Far {
      * shows as columns coming in or dropping away, as when the player moves.
      */
     public static synchronized void detail(int value) {
-        detail = Math.clamp(value, 4, MAX_DETAIL);
+        detail = Java17.clamp(value, 4, MAX_DETAIL);
         sharpness(scale);
     }
 
@@ -94,8 +95,8 @@ public final class Far {
     /** The {@link #hole} a sharpness scale gives at a detail. */
     public static int hole(double scale, int detail) {
         return scale > EXTREME_SCALE
-                ? Math.clamp(Math.round(DEFAULT_DETAIL * scale), NORMAL_DETAIL + 1, MAX_HOLE)
-                : Math.clamp(Math.round(Math.min(detail, NORMAL_DETAIL) * scale), 4, Math.min(outer(detail) - 1, NORMAL_DETAIL));
+                ? Java17.clamp(Math.round(DEFAULT_DETAIL * scale), NORMAL_DETAIL + 1, MAX_HOLE)
+                : Java17.clamp(Math.round(Math.min(detail, NORMAL_DETAIL) * scale), 4, Math.min(outer(detail) - 1, NORMAL_DETAIL));
     }
 
     /**
@@ -118,7 +119,7 @@ public final class Far {
      */
     /** The two coarsest levels, whose stand-ins come first and whole, middles too: a backdrop for the whole view within a second. */
     public static final int BACKDROP_LEVEL = MAX_LEVEL - 1;
-    public static final int PREVIEW_LEVEL = Math.clamp(Integer.getInteger("earthplatform.far.previewLevel", MIN_LEVEL), MIN_LEVEL, MAX_LEVEL);
+    public static final int PREVIEW_LEVEL = Java17.clamp(Integer.getInteger("earthplatform.far.previewLevel", MIN_LEVEL), MIN_LEVEL, MAX_LEVEL);
 
     private Far() {}
 

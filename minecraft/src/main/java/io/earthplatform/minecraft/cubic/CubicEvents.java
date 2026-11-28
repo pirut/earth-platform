@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.brigadier.CommandDispatcher;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.geography.globe.Downloads;
@@ -757,7 +758,8 @@ public final class CubicEvents {
                     return null;
                 });
             }
-            try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var threads = Java17.newTaskExecutor("Earth arrival search");
+            try {
                 for (var share : threads.invokeAll(shares)) share.get();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -765,6 +767,8 @@ public final class CubicEvents {
             } catch (java.util.concurrent.ExecutionException failed) {
                 if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
                 throw new IllegalStateException(failed.getCause());
+            } finally {
+                Java17.closeExecutor(threads);
             }
             for (int i = 0; i < spots.size(); i++) if (good[i]) return spots.get(i);
             spots.clear();
@@ -801,7 +805,8 @@ public final class CubicEvents {
             });
         }
         int seaward = 0;
-        try (var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+        var threads = Java17.newTaskExecutor("Earth coast search");
+        try {
             for (var direction : threads.invokeAll(directions)) if (direction.get()) seaward++;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -809,6 +814,8 @@ public final class CubicEvents {
         } catch (java.util.concurrent.ExecutionException failed) {
             if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
             throw new IllegalStateException(failed.getCause());
+        } finally {
+            Java17.closeExecutor(threads);
         }
         return seaward >= 18;
     }

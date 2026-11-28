@@ -49,7 +49,7 @@ class PendingTicksCodecAndDispatchTest {
     }
 
     private static CompoundTag encodeLiveCube(Cube cube, CubeCodec.PendingTicks ticks) {
-        CompoundTag tag = codec.write(cube, RegistryAccess.EMPTY);
+        CompoundTag tag = codec.write(cube);
         CubeCodec.writePendingTicks(tag, ticks);
         return tag;
     }
