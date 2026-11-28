@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.Java17;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -19,7 +21,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,7 +53,7 @@ class CubeStorageShutdownTest {
     }
 
     private static int revisionIn(Path file, long cube) throws IOException {
-        var cubes = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap()).getCompound("cubes");
+        var cubes = NbtIo.readCompressed(file.toFile()).getCompound("cubes");
         assertTrue(cubes.contains(Long.toString(cube)), "no cube " + cube + " in " + file.getFileName());
         return cubes.getCompound(Long.toString(cube)).getInt("revision");
     }
@@ -169,13 +170,14 @@ class CubeStorageShutdownTest {
         Files.delete(region);
         Path pipe = pipe(directory, REGION);
         CubeStorage storage = new CubeStorage(directory, WAIT, file -> {});
-        try (var pool = Executors.newSingleThreadExecutor()) {
+        var pool = Executors.newSingleThreadExecutor();
+        try {
             Future<Integer> reading = pool.submit(() -> storage.read(UNCHANGED).getInt("revision"));
             Thread.sleep(300); // the read is inside the pipe's open
             assertTimeoutPreemptively(Duration.ofSeconds(2), () -> storage.put(EDITED, tag(3)));
             release(pipe, original);
             assertEquals(99, reading.get(10, TimeUnit.SECONDS));
-        }
+        } finally { Java17.closeExecutor(pool); }
         assertEquals(3, storage.read(EDITED).getInt("revision"), "the latest edit wins over the file");
         storage.close();
         CubeStorage again = new CubeStorage(directory);
@@ -270,12 +272,13 @@ class CubeStorageShutdownTest {
         CubeStorage b = new CubeStorage(directory, 5_000_000_000L, hook);
         a.put(EDITED, tag(1));
         b.put(UNCHANGED, tag(2));
-        try (var pool = Executors.newFixedThreadPool(2)) {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
             Future<?> fa = pool.submit(() -> { a.close(); return null; });
             Future<?> fb = pool.submit(() -> { b.close(); return null; });
             fa.get(10, TimeUnit.SECONDS);
             fb.get(10, TimeUnit.SECONDS);
-        }
+        } finally { Java17.closeExecutor(pool); }
         assertEquals(2, names.stream().distinct().count(), "temp files seen: " + names);
         assertEquals(List.of(), files(directory, ".tmp"));
     }
@@ -289,7 +292,8 @@ class CubeStorageShutdownTest {
         CubeStorage old = new CubeStorage(world, millis(300), KEEP, file -> {}, file -> { inside.countDown(); awaitUninterruptibly(letGo); });
         assertEquals(1, old.read(EDITED).getInt("revision"));
         old.put(EDITED, tag(2));
-        try (var pool = Executors.newSingleThreadExecutor()) {
+        var pool = Executors.newSingleThreadExecutor();
+        try {
             Future<?> closing = pool.submit(() -> { old.close(); return null; });
             try {
                 assertTrue(inside.await(5, TimeUnit.SECONDS), "a worker reached the rename");
@@ -299,7 +303,7 @@ class CubeStorageShutdownTest {
                 letGo.countDown();
             }
             closing.get(10, TimeUnit.SECONDS);
-        }
+        } finally { Java17.closeExecutor(pool); }
         assertEquals(2, revisionIn(world.resolve(REGION), EDITED), "the rename that had begun finished before close returned");
         assertEquals(List.of(), files(world, ".tmp"));
 
@@ -318,7 +322,8 @@ class CubeStorageShutdownTest {
         Files.write(world.resolve(REGION), new byte[] {1, 2, 3});
         CountDownLatch inside = new CountDownLatch(1), letGo = new CountDownLatch(1);
         CubeStorage old = new CubeStorage(world, millis(300), KEEP, file -> {}, file -> { inside.countDown(); awaitUninterruptibly(letGo); });
-        try (var pool = Executors.newFixedThreadPool(2)) {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
             Future<?> reading = pool.submit(() -> { old.read(EDITED); return null; });
             assertTrue(inside.await(5, TimeUnit.SECONDS), "the reader reached the move of the damaged file");
             Future<?> closing = pool.submit(() -> { old.close(); return null; });
@@ -329,7 +334,7 @@ class CubeStorageShutdownTest {
             }
             closing.get(10, TimeUnit.SECONDS);
             reading.get(10, TimeUnit.SECONDS);
-        }
+        } finally { Java17.closeExecutor(pool); }
         assertEquals(1, files(world, ".corrupt").size(), "the damaged file was set aside by the move close waited for");
         assertFalse(Files.exists(world.resolve(REGION)));
     }

@@ -5,14 +5,12 @@ import io.earthplatform.minecraft.cubic.CubeWorld;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
-import io.earthplatform.minecraft.cubic.mixin.NetherPortalAccess;
 import java.util.HashSet;
 import java.util.Set;
 import javax.annotation.Nullable;
 import net.minecraft.BlockUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
@@ -62,7 +60,10 @@ public final class CubicPortals {
      * Where a Nether portal leads an entity standing in it, when that is the cubic world: always
      * for players who live there, and for anything else when the portal was built from it.
      */
-    @Nullable public static net.minecraft.world.level.portal.DimensionTransition fromNether(ServerLevel nether, Entity entity, BlockPos portal) {
+    public record Exit(ServerLevel level, BlockUtil.FoundRectangle portal) {}
+
+    /** Resolve both the destination level and its real-height portal before changing dimensions. */
+    @Nullable public static Exit fromNether(ServerLevel nether, Entity entity, BlockPos portal) {
         ServerLevel cubic = cubicLevel(nether);
         if (cubic == null || !(CubicLevel.of(cubic) instanceof ServerCubeWorld cubes)) return null;
         double scale = DimensionType.getTeleportationScale(nether.dimensionType(), cubic.dimensionType());
@@ -72,22 +73,18 @@ public final class CubicPortals {
         if (found == null) found = nearest(cubes, registry, target, LINK_SEARCH);
         boolean home = entity instanceof ServerPlayer player && player.getTags().contains(HOME_TAG);
         if (found == null && !home) return null;
-
         BlockUtil.FoundRectangle exit;
-        // The exit keeps a portal ticket, as vanilla's does: what keeps a portal item loop's far side loaded and ticking.
-        net.minecraft.world.level.portal.DimensionTransition.PostDimensionTransition after;
         if (found != null) {
             BlockState state = cubes.getBlockState(found);
             exit = BlockUtil.getLargestRectangleAround(found, state.getValue(NetherPortalBlock.AXIS), 21, Direction.Axis.Y, 21,
                     pos -> cubes.getBlockState(pos) == state);
-            BlockPos ticketAt = found;
-            after = net.minecraft.world.level.portal.DimensionTransition.PLAY_PORTAL_SOUND.then(arrived -> arrived.placePortalTicket(ticketAt));
         } else {
             Direction.Axis axis = nether.getBlockState(portal).getOptionalValue(NetherPortalBlock.AXIS).orElse(Direction.Axis.X);
             exit = build(cubic, cubes, target.getX(), target.getZ(), axis);
-            after = net.minecraft.world.level.portal.DimensionTransition.PLAY_PORTAL_SOUND.then(net.minecraft.world.level.portal.DimensionTransition.PLACE_PORTAL_TICKET);
         }
-        return NetherPortalAccess.earthplatform$exit(entity, portal, exit, cubic, after);
+        cubic.getChunkSource().addRegionTicket(net.minecraft.server.level.TicketType.PORTAL,
+                new net.minecraft.world.level.ChunkPos(exit.minCorner), 3, exit.minCorner);
+        return new Exit(cubic, exit);
     }
 
     /** The registered portal block closest to a target column within a square, checked against the real block. */
@@ -188,10 +185,10 @@ public final class CubicPortals {
         final Set<BlockPos> portals = new HashSet<>();
 
         static Registry of(ServerLevel cubic) {
-            return cubic.getDataStorage().computeIfAbsent(new SavedData.Factory<>(Registry::new, Registry::load, null), NAME);
+            return cubic.getDataStorage().computeIfAbsent(Registry::load, Registry::new, NAME);
         }
 
-        private static Registry load(CompoundTag tag, HolderLookup.Provider registries) {
+        private static Registry load(CompoundTag tag) {
             Registry registry = new Registry();
             int[] packed = tag.getIntArray("portals");
             for (int i = 0; i + 2 < packed.length; i += 3) registry.portals.add(new BlockPos(packed[i], packed[i + 1], packed[i + 2]));
@@ -201,7 +198,7 @@ public final class CubicPortals {
         void add(BlockPos pos) { if (portals.add(pos)) setDirty(); }
         void remove(BlockPos pos) { if (portals.remove(pos)) setDirty(); }
 
-        @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+        @Override public CompoundTag save(CompoundTag tag) {
             int[] packed = new int[portals.size() * 3];
             int i = 0;
             for (BlockPos pos : portals) { packed[i++] = pos.getX(); packed[i++] = pos.getY(); packed[i++] = pos.getZ(); }

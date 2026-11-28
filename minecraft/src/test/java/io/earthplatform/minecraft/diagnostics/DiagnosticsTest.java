@@ -33,7 +33,7 @@ class DiagnosticsTest {
         log.close();assertFalse(log.failed());assertEquals(0,log.dropped());
         try(var paths=Files.list(dir)) {
             var files=paths.toList();assertEquals(3,files.size());
-            for(var file:files) {assertTrue(Files.size(file)<=256);assertEquals(header,Files.readAllLines(file).getFirst());}
+            for(var file:files) {assertTrue(Files.size(file)<=256);assertEquals(header,Files.readAllLines(file).get(0));}
         }
         assertThrows(IllegalArgumentException.class,()->new LocalPerfLog(dir,256,3,"x".repeat(64)));
     }

@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
@@ -22,7 +23,6 @@ import javax.annotation.Nullable;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
@@ -55,7 +55,7 @@ public final class FarBuilds {
      * a voxel once it is an eighth as tall, or one as tall as a voxel once it covers an eighth of its
      * footprint (about a third as wide). Set with {@code -Dearthplatform.far.buildFill}.
      */
-    static final int FILL = Math.clamp(Integer.getInteger("earthplatform.far.buildFill", 8), 1, 64);
+    static final int FILL = Java17.clamp(Integer.getInteger("earthplatform.far.buildFill", 8), 1, 64);
 
     /**
      * One edited cube's build: for each block column (x + 16 z) the layer of its highest built
@@ -231,7 +231,7 @@ public final class FarBuilds {
 
         synchronized void load() throws IOException {
             if (!Files.exists(file)) return;
-            CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
+            CompoundTag root = NbtIo.readCompressed(file.toFile());
             if (root.getInt("v") != VERSION) return;
             List<BlockState> palette = new ArrayList<>();
             for (Tag entry : root.getList("palette", Tag.TAG_COMPOUND)) {
@@ -280,7 +280,7 @@ public final class FarBuilds {
                 if (empty) { Files.deleteIfExists(file); return false; }
                 Files.createDirectories(file.getParent());
                 Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-                NbtIo.writeCompressed(root, temp);
+                NbtIo.writeCompressed(root, temp.toFile());
                 Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 return true;
             } catch (IOException | RuntimeException failure) {

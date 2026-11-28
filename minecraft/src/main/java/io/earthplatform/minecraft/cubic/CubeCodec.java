@@ -8,7 +8,6 @@ import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -86,11 +85,11 @@ public final class CubeCodec {
     }
 
     /** Main thread: block entities are saved through their owners. */
-    public CompoundTag write(Cube cube, HolderLookup.Provider registries) {
+    public CompoundTag write(Cube cube) {
         CompoundTag tag = sectionTag(cube.x, cube.y, cube.z, cube.section);
         ListTag entities = new ListTag();
         for (BlockEntity entity : cube.blockEntities.values()) {
-            if (!entity.isRemoved()) entities.add(entity.saveWithFullMetadata(registries));
+            if (!entity.isRemoved()) entities.add(entity.saveWithFullMetadata());
         }
         if (!entities.isEmpty()) tag.put("block_entities", entities);
         if (!cube.edited) tag.putBoolean(UNTOUCHED, true);
@@ -255,8 +254,8 @@ public final class CubeCodec {
         CompoundTag tag = new CompoundTag();
         tag.putInt("v", VERSION);
         tag.putInt("x", x); tag.putInt("y", y); tag.putInt("z", z);
-        tag.put("blocks", STATES.encodeStart(NbtOps.INSTANCE, section.getStates()).getOrThrow());
-        tag.put("biomes", biomes.encodeStart(NbtOps.INSTANCE, section.getBiomes()).getOrThrow());
+        tag.put("blocks", STATES.encodeStart(NbtOps.INSTANCE, section.getStates()).getOrThrow(false, error -> { throw new IllegalStateException(error); }));
+        tag.put("biomes", biomes.encodeStart(NbtOps.INSTANCE, section.getBiomes()).getOrThrow(false, error -> { throw new IllegalStateException(error); }));
         return tag;
     }
 
@@ -279,9 +278,9 @@ public final class CubeCodec {
     /** Any thread: decodes a saved cube tag, validating pending ticks against {@code expectedCubeKey}. */
     public Decoded read(CompoundTag tag, long expectedCubeKey) {
         PalettedContainer<BlockState> states = STATES.parse(NbtOps.INSTANCE, tag.get("blocks"))
-                .promotePartial(error -> missing(tag, error)).getOrThrow();
+                .promotePartial(error -> missing(tag, error)).getOrThrow(false, error -> { throw new IllegalStateException(error); });
         PalettedContainerRO<Holder<Biome>> biomeData = biomes.parse(NbtOps.INSTANCE, tag.get("biomes"))
-                .promotePartial(error -> missing(tag, error)).getOrThrow();
+                .promotePartial(error -> missing(tag, error)).getOrThrow(false, error -> { throw new IllegalStateException(error); });
         LevelChunkSection section = new LevelChunkSection(states, biomeData);
         section.recalcBlockCounts();
         return new Decoded(section, tags(tag, "block_entities"), readPendingTicks(tag, expectedCubeKey));

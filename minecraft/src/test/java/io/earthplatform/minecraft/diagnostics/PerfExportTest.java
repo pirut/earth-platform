@@ -24,7 +24,7 @@ class PerfExportTest {
         for(int i=1;i<=7;i++)PerfExport.export(dir,Instant.parse("2026-10-26T00:00:0"+i+"Z"));
         try(var paths=Files.list(dir.resolve("exports"))) {
             var left=paths.map(p->p.getFileName().toString()).sorted().toList();
-            assertEquals(PerfExport.KEEP,left.size());assertEquals("earth-performance-20261026-000007.zip",left.getLast());
+            assertEquals(PerfExport.KEEP,left.size());assertEquals("earth-performance-20261026-000007.zip",left.get(left.size() - 1));
         }
     }
 }

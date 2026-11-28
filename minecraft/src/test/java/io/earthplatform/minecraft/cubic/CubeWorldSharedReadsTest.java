@@ -12,7 +12,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -35,7 +34,7 @@ class CubeWorldSharedReadsTest {
         Bootstrap.bootStrap();
         MappedRegistry<Biome> registry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).listElements()
-                .forEach(h -> registry.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+                .forEach(h -> registry.register(h.key(), h.value(), Lifecycle.stable()));
         biomes = registry.freeze();
     }
 

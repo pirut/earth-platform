@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.mixin;
 
+import io.earthplatform.geography.Java17;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.sugar.Local;
 import io.earthplatform.minecraft.cubic.CubicLevel;
@@ -40,7 +41,7 @@ abstract class CubicFallSpeedMixin {
         double drop = firstGoodY - packet.getY(player.getY());
         if (drop <= 0) return known;
         // This packet is not counted yet: vanilla counts it just after reading the player's motion.
-        int packets = Math.clamp(receivedMovePacketCount + 1 - knownMovePacketCount, 1, MOST_PACKETS);
+        int packets = Java17.clamp(receivedMovePacketCount + 1 - knownMovePacketCount, 1, MOST_PACKETS);
         double unexplained = Math.max(0, drop - packets * FALL_PER_PACKET);
         return known + drop * drop - unexplained * unexplained;
     }

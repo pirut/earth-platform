@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.ClimateSource;
@@ -31,7 +32,6 @@ import java.util.concurrent.Future;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -81,14 +81,14 @@ class CubicBench {
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder ->
-                biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+                biomes.register(holder.key(), holder.value(), Lifecycle.stable()));
         // The mod's own biomes, from its data pack.
         for (String name : List.of("glacial_lake")) {
             try (var in = CubicBench.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + name + ".json")) {
                 var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-                Biome biome = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow();
-                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("earthplatform", name)),
-                        biome, RegistrationInfo.BUILT_IN);
+                Biome biome = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow(false, error -> { throw new IllegalStateException(error); });
+                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, new net.minecraft.resources.ResourceLocation("earthplatform", name)),
+                        biome, Lifecycle.stable());
             }
         }
         // The same sources as a new world in the game: the Copernicus fill, 3DEP, REMA and traced rivers too.
@@ -137,7 +137,7 @@ class CubicBench {
             if (near) {
                 long landed = System.nanoTime();
                 var before = io.earthplatform.geography.globe.Downloads.totals();
-                Thread.ofVirtual().start(() -> {
+                Java17.startDaemon("Earth cubic benchmark", () -> {
                     warm.prepare(home[0], home[1]);
                     System.out.printf(Locale.ROOT, "far data: %.0f ms after landing, %s%n", ms(landed), io.earthplatform.geography.globe.Downloads.since(before));
                 });
@@ -188,7 +188,7 @@ class CubicBench {
             CubeCodec codec = new CubeCodec(biomes);
             t0 = System.nanoTime();
             List<CompoundTag> tags = new ArrayList<>();
-            for (int i = 0; i < 1000 && i < cubes.size(); i++) tags.add(codec.write(new Cube(0, i, 0, cubes.get(i)), lookup));
+            for (int i = 0; i < 1000 && i < cubes.size(); i++) tags.add(codec.write(new Cube(0, i, 0, cubes.get(i))));
             double write = ms(t0);
             t0 = System.nanoTime();
             for (CompoundTag tag : tags) codec.read(tag);

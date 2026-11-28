@@ -11,14 +11,14 @@ import io.netty.buffer.Unpooled;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.Test;
 
 /** Far columns sent as runs: what the server makes, sends and keeps comes back as the very column made the long way. */
 class FarColumnRunsTest {
     private static CubePayloads.FarColumnData throughTheWire(CubePayloads.FarColumnData column) {
-        RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
         CubePayloads.FarColumnData.CODEC.encode(buffer, column);
         CubePayloads.FarColumnData back = CubePayloads.FarColumnData.CODEC.decode(buffer);
         assertEquals(0, buffer.readableBytes());
@@ -97,7 +97,7 @@ class FarColumnRunsTest {
         short[] drops = new short[256];
         for (int i = 0; i < 256; i++) drops[i] = (short) (i * 37 - 4000);
         var column = new CubePayloads.FarColumnData(Far.key(2, 5, -7), -3, List.of(new byte[] {1, 2, 3}, new byte[0]), drops);
-        RegistryFriendlyByteBuf old = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        FriendlyByteBuf old = new FriendlyByteBuf(Unpooled.buffer());
         old.writeLong(column.key());
         old.writeInt(column.bottom());
         old.writeVarInt(2);
@@ -106,7 +106,7 @@ class FarColumnRunsTest {
         for (short drop : drops) old.writeShort(drop);
         // Then whether it is a quick stand-in (build 70's stand-ins added this byte for every column).
         old.writeBoolean(false);
-        RegistryFriendlyByteBuf now = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        FriendlyByteBuf now = new FriendlyByteBuf(Unpooled.buffer());
         CubePayloads.FarColumnData.CODEC.encode(now, column);
         assertEquals(old, now);
         var back = throughTheWire(column);

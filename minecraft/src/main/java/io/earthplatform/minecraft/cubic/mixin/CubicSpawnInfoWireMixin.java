@@ -3,7 +3,7 @@ package io.earthplatform.minecraft.cubic.mixin;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
-import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
+import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.util.Mth;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
@@ -17,11 +17,11 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  * loaded and the viewer restarted forever. The recovery compass only uses X and Z, so here Y is
  * clamped into the vanilla range and these two packets always keep the vanilla bytes.
  */
-@Mixin(CommonPlayerSpawnInfo.class)
+@Mixin(ClientboundLoginPacket.class)
 abstract class CubicSpawnInfoWireMixin {
     @Redirect(method = "write", at = @At(value = "FIELD", opcode = Opcodes.GETFIELD,
-            target = "Lnet/minecraft/network/protocol/game/CommonPlayerSpawnInfo;lastDeathLocation:Ljava/util/Optional;"))
-    private Optional<GlobalPos> earthplatform$vanillaDeath(CommonPlayerSpawnInfo info) {
+            target = "Lnet/minecraft/network/protocol/game/ClientboundLoginPacket;lastDeathLocation:Ljava/util/Optional;"))
+    private static Optional<GlobalPos> earthplatform$vanillaDeath(ClientboundLoginPacket info) {
         return info.lastDeathLocation().map(CubicSpawnInfoWireMixin::earthplatform$vanillaY);
     }
 

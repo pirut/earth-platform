@@ -25,7 +25,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class FarBuildsTest {
-    @BeforeAll static void registries() { net.minecraft.SharedConstants.tryDetectVersion(); net.minecraft.server.Bootstrap.bootStrap(); }
+    @BeforeAll static void registries() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        // Forge 1.20.1 defers these caches to registry loading, which plain JUnit does not run.
+        for (Block block : BuiltInRegistries.BLOCK)
+            block.getStateDefinition().getPossibleStates().forEach(BlockState::initCache);
+    }
 
     private static PalettedContainer<BlockState> states() {
         return new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
@@ -36,7 +42,7 @@ class FarBuildsTest {
         // Ground at y 5 everywhere: stone up to it, then grass, leaves, water and a 4x4 brick pillar to the top.
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             for (int y = 0; y <= 5; y++) cube.set(x, y, z, Blocks.STONE.defaultBlockState());
-            cube.set(x, 6, z, Blocks.SHORT_GRASS.defaultBlockState());
+            cube.set(x, 6, z, Blocks.GRASS.defaultBlockState());
         }
         cube.set(10, 7, 10, Blocks.OAK_LEAVES.defaultBlockState());
         cube.set(11, 7, 11, Blocks.WATER.defaultBlockState());

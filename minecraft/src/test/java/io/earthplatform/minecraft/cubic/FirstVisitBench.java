@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.Java17;
 import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.ClimateSource;
@@ -43,7 +44,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.server.Bootstrap;
@@ -91,13 +91,13 @@ class FirstVisitBench {
         Bootstrap.bootStrap();
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
-        lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder -> biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+        lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder -> biomes.register(holder.key(), holder.value(), Lifecycle.stable()));
         for (String biome : List.of("glacial_lake")) {
             try (var in = FirstVisitBench.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + biome + ".json")) {
                 var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-                Biome parsed = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow();
-                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("earthplatform", biome)),
-                        parsed, RegistrationInfo.BUILT_IN);
+                Biome parsed = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow(false, error -> { throw new IllegalStateException(error); });
+                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, new net.minecraft.resources.ResourceLocation("earthplatform", biome)),
+                        parsed, Lifecycle.stable());
             }
         }
 
@@ -162,7 +162,7 @@ class FirstVisitBench {
         boolean previews = earth.farPreviews(Far.MAX_LEVEL) && !"false".equals(System.getenv("EARTH_VISIT_STAND_INS"));
         double[] previewData = {-1};
         String[] previewDataText = {""};
-        Thread previewPrepare = Thread.ofPlatform().daemon().name("visit stand-in data").start(() -> {
+        Thread previewPrepare = Java17.startDaemon("visit stand-in data", () -> {
             if (!previews) return;
             // As the game's travel: the backdrop's alone while the traveller waits; the finer levels' when the client asks.
             int[] at0 = earth.block(latitude, longitude);
@@ -187,7 +187,7 @@ class FirstVisitBench {
         double[] farData = {-1};
         Map<String, long[]> beforeFar = Downloads.totals();
         String[] farDataText = {""};
-        Thread prepare = Thread.ofPlatform().daemon().name("visit far data").start(() -> {
+        Thread prepare = Java17.startDaemon("visit far data", () -> {
             earth.prepareFar(centre[0], centre[1]);
             farData[0] = seconds(t0);
             farDataText[0] = Downloads.since(beforeFar);
@@ -214,7 +214,7 @@ class FirstVisitBench {
         CubeOffsets offsets = CubeOffsets.of(h, v, ViewOrder.sector(yaw));
         AtomicInteger nearPending = new AtomicInteger();
         double[] nearDone = {-1};
-        Thread near = Thread.ofPlatform().daemon().name("visit near").start(() -> {
+        Thread near = Java17.startDaemon("visit near", () -> {
             try {
                 // Lowest ground of every cube column, worked out on the workers as the server does.
                 Map<Long, Integer> lows = new ConcurrentHashMap<>();
@@ -266,7 +266,7 @@ class FirstVisitBench {
         java.util.concurrent.atomic.AtomicIntegerArray standInLevelCount = new java.util.concurrent.atomic.AtomicIntegerArray(Far.MAX_LEVEL + 1);
         double[] standInLevelDone = new double[Far.MAX_LEVEL + 1];
         AtomicInteger standInsLeft = new AtomicInteger(), standInsAtWork = new AtomicInteger();
-        ExecutorService previewWorkers = Executors.newFixedThreadPool(Math.clamp(cores - 2, farBusy, 8), runnable -> { Thread t = new Thread(runnable, "visit stand-ins"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t; });
+        ExecutorService previewWorkers = Executors.newFixedThreadPool(Java17.clamp(cores - 2, farBusy, 8), runnable -> { Thread t = new Thread(runnable, "visit stand-ins"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t; });
         if (previews) {
             LongArrayList ask = new LongArrayList();
             for (long key : all) if (Far.level(key) >= Far.PREVIEW_LEVEL) ask.add(key);
@@ -279,7 +279,7 @@ class FirstVisitBench {
             left.set(ask.size());
             System.out.printf(Locale.ROOT, "stand-ins: %d asked for at %.1f s, %d of them drawn and in view%n", ask.size(), seconds(t0), viewCount);
             // The server fetches every level's stand-in data at once when a client first asks (FarServer.requestPreviews).
-            Thread.ofPlatform().daemon().name("visit stand-in data, all levels").start(() -> earth.preparePreview(bx, bz));
+            Java17.startDaemon("visit stand-in data, all levels", () -> earth.preparePreview(bx, bz));
             for (long key : ask) previewWorkers.execute(() -> {
                 long start = System.nanoTime();
                 FarColumn column = new FarColumn();
@@ -501,7 +501,7 @@ class FirstVisitBench {
         }
 
         void start() {
-            thread = Thread.ofPlatform().daemon().name("visit tick").start(() -> {
+            thread = Java17.startDaemon("visit tick", () -> {
                 long next = System.nanoTime();
                 while (running) {
                     next += 50_000_000L;

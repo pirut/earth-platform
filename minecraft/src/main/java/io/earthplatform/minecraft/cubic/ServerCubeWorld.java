@@ -992,7 +992,7 @@ public final class ServerCubeWorld extends CubeWorld {
         if (!result.entities.isEmpty()) unplacedEntities.put(result.key, result.entities);
         for (CompoundTag tag : result.blockEntities) {
             BlockPos pos = BlockEntity.getPosFromTag(tag);
-            BlockEntity entity = BlockEntity.loadStatic(pos, cube.get(pos.getX(), pos.getY(), pos.getZ()), tag, server.registryAccess());
+            BlockEntity entity = BlockEntity.loadStatic(pos, cube.get(pos.getX(), pos.getY(), pos.getZ()), tag);
             if (entity != null) cube.blockEntities.put(pos, entity);
         }
         adopt(cube);
@@ -1354,7 +1354,7 @@ public final class ServerCubeWorld extends CubeWorld {
         // Every block entity goes, as in vanilla chunk packets: chests, barrels and furnaces have no
         // update packet, and without their tag the client has no entity to draw them with.
         if (entity.isRemoved()) return null;
-        CompoundTag tag = entity.getUpdateTag(server.registryAccess());
+        CompoundTag tag = entity.getUpdateTag();
         BlockPos pos = entity.getBlockPos();
         tag.putInt("x", pos.getX()); tag.putInt("y", pos.getY()); tag.putInt("z", pos.getZ());
         return tag;
@@ -1487,7 +1487,7 @@ public final class ServerCubeWorld extends CubeWorld {
      */
     private void randomTicks(int h, int v) {
         int speed = server.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
-        if (speed <= 0 || watchers.isEmpty() && tickets.holds() == 0 || !server.tickRateManager().runsNormally()) return;
+        if (speed <= 0 || watchers.isEmpty() && tickets.holds() == 0) return;
         RandomSource random = server.getRandom();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         for (Cube cube : cubes.values()) {
@@ -1586,7 +1586,7 @@ public final class ServerCubeWorld extends CubeWorld {
      * never executes against an unloaded cube.
      */
     private void dispatchPendingTicks() {
-        if (pendingTickDispatcher.isEmpty() || !server.tickRateManager().runsNormally()) return;
+        if (pendingTickDispatcher.isEmpty()) return;
         pendingTickDispatcher.tick(
                 cubes::containsKey,
                 (cx, cz) -> server.shouldTickBlocksAt(ChunkPos.asLong(cx, cz)),
@@ -2015,7 +2015,7 @@ public final class ServerCubeWorld extends CubeWorld {
         if (!cube.edited && !now) { storeUntouched(cube); return; }
         untouchedStores.supersede(cube.key);
         try {
-            CompoundTag tag = codec.write(cube, server.registryAccess());
+            CompoundTag tag = codec.write(cube);
             // Owed first animals, starting entities, or structure ticks stay owed to the next visit.
             if (unpopulated.contains(cube.key)) tag.putBoolean(CubeCodec.UNPOPULATED, true);
             List<CompoundTag> owed = unplacedEntities.get(cube.key);
@@ -2053,7 +2053,7 @@ public final class ServerCubeWorld extends CubeWorld {
         LevelChunkSection section = new LevelChunkSection(cube.section.getStates().copy(), cube.section.getBiomes());
         List<CompoundTag> blockEntities = new ArrayList<>();
         for (BlockEntity entity : cube.blockEntities.values()) {
-            if (!entity.isRemoved()) blockEntities.add(entity.saveWithFullMetadata(server.registryAccess()));
+            if (!entity.isRemoved()) blockEntities.add(entity.saveWithFullMetadata());
         }
         boolean owedAnimals = unpopulated.contains(key);
         List<CompoundTag> owed = unplacedEntities.get(key);

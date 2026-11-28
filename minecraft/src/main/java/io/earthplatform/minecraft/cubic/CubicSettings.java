@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.Java17;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
@@ -400,8 +401,8 @@ public final class CubicSettings {
      * far range, and with only 48 kept a block was decoded two or three times over. Blocks are up
      * to 1 MiB: a thirty-second of the heap, from 48 to 256 of them.
      */
-    static int tilesKept() { return (int) Math.clamp(Runtime.getRuntime().maxMemory() / 16 / (256 << 10), 256, 1024); }
-    static int blocksKept() { return (int) Math.clamp(Runtime.getRuntime().maxMemory() / 32 / (1 << 20), 48, 256); }
+    static int tilesKept() { return (int) Java17.clamp(Runtime.getRuntime().maxMemory() / 16 / (256 << 10), 256, 1024); }
+    static int blocksKept() { return (int) Java17.clamp(Runtime.getRuntime().maxMemory() / 32 / (1 << 20), 48, 256); }
 
     /** Antarctica from REMA, cached on disk beside the elevation tiles. */
     public static synchronized RemaElevation rema() {

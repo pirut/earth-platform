@@ -11,7 +11,6 @@ import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -38,7 +37,7 @@ class FarRegistryPrintTest {
 
     private static Registry<Biome> registry(List<Holder.Reference<Biome>> biomes) {
         MappedRegistry<Biome> registry = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
-        biomes.forEach(h -> registry.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+        biomes.forEach(h -> registry.register(h.key(), h.value(), Lifecycle.stable()));
         return registry.freeze();
     }
 

@@ -36,7 +36,6 @@ import java.util.stream.Stream;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import javax.annotation.Nullable;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 
 /**
@@ -146,7 +145,7 @@ public final class CubeStorage {
     }
 
     private static Map<Long, CompoundTag> parse(byte[] bytes) throws IOException {
-        CompoundTag all = NbtIo.readCompressed(new ByteArrayInputStream(bytes), NbtAccounter.unlimitedHeap()).getCompound("cubes");
+        CompoundTag all = NbtIo.readCompressed(new ByteArrayInputStream(bytes)).getCompound("cubes");
         Map<Long, CompoundTag> cubes = new HashMap<>();
         for (String name : all.getAllKeys()) {
             try { cubes.put(Long.parseLong(name), all.getCompound(name)); }
@@ -631,7 +630,7 @@ public final class CubeStorage {
                 CompoundTag root = new CompoundTag();
                 root.putInt("v", CubeCodec.VERSION);
                 root.put("cubes", all);
-                NbtIo.writeCompressed(root, temp);
+                NbtIo.writeCompressed(root, temp.toFile());
                 if (closed) return;
                 // On disk before it takes the old file's place: renamed while still in the system's buffers, a power
                 // cut could leave an empty file where the region was, and with it every edit in the region.

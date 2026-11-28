@@ -4,11 +4,12 @@ import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
+import java.util.Optional;
+import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -23,20 +24,17 @@ public final class CubicTravel {
         else if (Cubic.isCubic(to) || Cubic.isCubic(from)) player.addTag(CubicPortals.HOME_TAG);
     }
 
-    /**
-     * Where a player respawns, and a respawn-style trip for one: dying anywhere without a bed or
-     * anchor brings a cubic player back to the Earth's arrival point. A trip for a player: unchanged when they don't live in the cubic world or
-     * when their bed or anchor still stands, else to the cubic world's arrival point.
-     */
-    public static DimensionTransition home(ServerPlayer player, DimensionTransition target) {
-        if (!CubicPortals.livesInCubic(player) || Cubic.isCubic(target.newLevel().dimension())) return target;
-        if (player.getRespawnPosition() != null && !target.missingRespawnBlock()) return target;
+    /** A replacement for vanilla's respawn level and position, shared by both loader mixins. */
+    public record Home(ServerLevel level, Vec3 position, float yRot) {}
+
+    /** A valid bed or anchor wins; otherwise a cubic resident returns to the Earth's arrival. */
+    public static @Nullable Home home(ServerPlayer player, ServerLevel vanillaLevel, Optional<Vec3> vanillaPosition) {
+        if (!CubicPortals.livesInCubic(player) || Cubic.isCubic(vanillaLevel.dimension())) return null;
+        if (player.getRespawnPosition() != null && vanillaPosition.isPresent()) return null;
         ServerLevel cubic = CubicPortals.cubicLevel(player.serverLevel());
-        if (cubic == null || !(CubicLevel.of(cubic) instanceof ServerCubeWorld cubes)) return target;
-        // Its ground could not be loaded, or the landing search found the terrain unavailable: vanilla's respawn, rather than a hole or a crash.
+        if (cubic == null || !(CubicLevel.of(cubic) instanceof ServerCubeWorld cubes)) return null;
+        // Keep vanilla's fallback when the real terrain is unavailable.
         Vec3 arrival = CubicEvents.arrivalIfAvailable(cubes, null);
-        if (arrival == null) return target;
-        return new DimensionTransition(cubic, arrival, Vec3.ZERO, target.yRot(), 0.0F,
-                target.missingRespawnBlock(), target.postDimensionTransition());
+        return arrival == null ? null : new Home(cubic, arrival, player.getRespawnAngle());
     }
 }
