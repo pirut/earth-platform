@@ -24,7 +24,7 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(targets = "com.momosoftworks.coldsweat.api.temperature.modifier.BiomeTempModifier", remap = false)
 abstract class ColdSweatBiomeTempMixin {
     @WrapOperation(method = "calculate", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/biome/BiomeManager;getBiome(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/biome/BiomeManager;getBiome(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;"))
     private Holder<Biome> earthplatform$captureSamplePos(BiomeManager manager, BlockPos pos,
                                                          Operation<Holder<Biome>> original,
                                                          @Share("samplePos") LocalRef<BlockPos> samplePos) {

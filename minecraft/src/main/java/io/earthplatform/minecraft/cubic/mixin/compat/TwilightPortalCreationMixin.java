@@ -18,9 +18,9 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(targets = "twilightforest.events.TFTickHandler", remap = false)
 abstract class TwilightPortalCreationMixin {
     @WrapOperation(method = "checkForPortalCreation", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/resources/ResourceLocation;equals(Ljava/lang/Object;)Z", ordinal = 0))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/resources/ResourceLocation;equals(Ljava/lang/Object;)Z", ordinal = 0))
     private static boolean earthplatform$earthIsOrigin(ResourceLocation dimension, Object origin, Operation<Boolean> original,
-                                                     ServerPlayer player, Level level, float range) {
+                                                       ServerPlayer player, Level level, float range) {
         return Cubic.isCubic(level.dimension()) || original.call(dimension, origin);
     }
 }

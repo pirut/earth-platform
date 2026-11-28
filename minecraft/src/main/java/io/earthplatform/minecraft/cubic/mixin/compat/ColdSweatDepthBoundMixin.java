@@ -20,14 +20,14 @@ import org.spongepowered.asm.mixin.injection.At;
 abstract class ColdSweatDepthBoundMixin {
     @WrapOperation(method = "getHeight(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Level;)I",
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
     private int earthplatform$worldTop(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MAX_Y + 1 : original.call(level);
     }
 
     @WrapOperation(method = "getHeight(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Level;)I",
             require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
     private int earthplatform$worldBottom(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MIN_Y : original.call(level);
     }

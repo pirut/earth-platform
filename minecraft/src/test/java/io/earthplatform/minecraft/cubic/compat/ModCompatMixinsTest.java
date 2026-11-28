@@ -53,8 +53,8 @@ class ModCompatMixinsTest {
         assertFalse(plugin.shouldApplyMixin("com.raiiiden.ragdollified.client.ClientRagdollManager", pkg + "RagdollifiedTickMixin"));
         assertFalse(plugin.shouldApplyMixin("com.cravencraft.bloodybits.client.particle.spatter.BloodSpatterParticle", pkg + "BloodyBitsSpatterMixin"));
         assertFalse(plugin.shouldApplyMixin("com.leclowndu93150.wakes.simulation.WakeHandler", pkg + "WakesCubicHeightMixin"));
-        assertFalse(plugin.shouldApplyMixin("mcinterface1211.WrapperWorld", pkg + "ImmersiveVehiclesWorldMixin"));
-        assertFalse(plugin.shouldApplyMixin("mcinterface1211.BuilderEntityExisting", pkg + "ImmersiveVehiclesEntityMixin"));
+        assertFalse(plugin.shouldApplyMixin("mcinterface1201.WrapperWorld", pkg + "ImmersiveVehiclesWorldMixin"));
+        assertFalse(plugin.shouldApplyMixin("mcinterface1201.BuilderEntityExisting", pkg + "ImmersiveVehiclesEntityMixin"));
         assertTrue(plugin.shouldApplyMixin("net.minecraft.world.level.Level", "io.earthplatform.minecraft.cubic.mixin.CubicLevelMixin"));
     }
 

@@ -14,13 +14,13 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(targets = "com.cobblemon.mod.common.util.WorldExtensionsKt", remap = false)
 abstract class CobblemonBoundsMixin {
     @WrapOperation(method = "squeezeWithinBounds", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
     private static int earthplatform$bottom(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MIN_Y : original.call(level);
     }
 
     @WrapOperation(method = "squeezeWithinBounds", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
     private static int earthplatform$top(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MAX_Y + 1 : original.call(level);
     }

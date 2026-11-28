@@ -19,10 +19,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * chunk really has and ignores later single-block edits; it still finds meteorites by column.
  */
 @Pseudo
-@Mixin(targets = "appeng.server.services.compass.ServerCompassService", remap = false)
+@Mixin(targets = "appeng.server.services.compass.CompassService", remap = false)
 abstract class AeCompassMixin {
-    @WrapOperation(method = "updateArea(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)V", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;getSectionsCount()I"))
+    @WrapOperation(method = {
+            "updateArea(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)V",
+            "updateArea(Lnet/minecraft/class_3218;Lnet/minecraft/class_2791;)V"}, require = 0,
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/server/level/ServerLevel;getSectionsCount()I"))
     private static int earthplatform$chunkSections(ServerLevel level, Operation<Integer> original, ServerLevel self, ChunkAccess chunk) {
         return CubicLevel.of(level) != null ? Math.min(original.call(level), chunk.getSections().length) : original.call(level);
     }

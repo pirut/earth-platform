@@ -5,6 +5,7 @@ import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
+import java.lang.reflect.Method;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,8 +33,35 @@ public final class ChunkyCompat {
     private static final Set<Long> CELLS = ConcurrentHashMap.newKeySet();
     private static final AtomicInteger FAILURES = new AtomicInteger();
     private static final AtomicLong LAST_WARNING = new AtomicLong();
+    private static volatile Class<?> cachedWorldClass;
+    @Nullable private static volatile Method cachedWorldGetter;
 
     private ChunkyCompat() {}
+
+    /** Unwraps Chunky's ForgeWorld (getWorld) or FabricWorld (getServerWorld) to a ServerLevel. */
+    @Nullable public static ServerLevel serverLevel(Object chunkyWorld) {
+        Class<?> type = chunkyWorld.getClass();
+        Method getter = cachedWorldClass == type ? cachedWorldGetter : resolveWorldGetter(type);
+        if (getter == null) return null;
+        try {
+            return getter.invoke(chunkyWorld) instanceof ServerLevel level ? level : null;
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            return null;
+        }
+    }
+
+    @Nullable private static Method resolveWorldGetter(Class<?> type) {
+        Method found = null;
+        for (String name : new String[]{"getWorld", "getServerWorld"}) {
+            try {
+                found = type.getMethod(name);
+                break;
+            } catch (NoSuchMethodException ignored) {}
+        }
+        cachedWorldGetter = found;
+        cachedWorldClass = type;
+        return found;
+    }
 
     /** The Earth's cubes behind a level, or null where Chunky should work as usual. */
     @Nullable static ServerCubeWorld cubes(ServerLevel level) {

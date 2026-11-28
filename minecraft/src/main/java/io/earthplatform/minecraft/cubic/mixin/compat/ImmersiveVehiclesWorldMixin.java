@@ -17,22 +17,22 @@ import org.spongepowered.asm.mixin.injection.At;
  * 0..16 range, air density collapsed to near-zero above sea level and ground scans stopped at Y 0.
  */
 @Pseudo
-@Mixin(targets = "mcinterface1211.WrapperWorld", remap = false)
+@Mixin(targets = "mcinterface1201.WrapperWorld", remap = false)
 abstract class ImmersiveVehiclesWorldMixin {
     @WrapOperation(method = "getMaxHeight()J", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getHeight()I"))
     private int earthplatform$atmosphereHeight(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? ImmersiveVehiclesCompat.ATMOSPHERE_HEIGHT : original.call(level);
     }
 
     @WrapOperation(method = "getHeight(Lminecrafttransportsimulator/baseclasses/Point3D;)D", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
     private int earthplatform$groundScanBottom(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MIN_Y : original.call(level);
     }
 
     @WrapOperation(method = "getHeight(Lminecrafttransportsimulator/baseclasses/Point3D;)D", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;isEmptyBlock(Lnet/minecraft/core/BlockPos;)Z"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;isEmptyBlock(Lnet/minecraft/core/BlockPos;)Z"))
     private boolean earthplatform$groundScanEmpty(Level level, BlockPos pos, Operation<Boolean> original) {
         CubeWorld cubes = CubicLevel.of(level);
         if (cubes == null) return original.call(level, pos);

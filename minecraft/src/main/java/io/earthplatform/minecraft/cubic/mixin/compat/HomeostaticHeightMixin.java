@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Pseudo
 @Mixin(targets = "homeostatic.common.temperature.EnvironmentData", remap = false)
 abstract class HomeostaticHeightMixin {
-    @Inject(method = "getAdjustedHeight(Lnet/minecraft/server/level/ServerLevel;F)F",
+    @Inject(method = {"getAdjustedHeight(Lnet/minecraft/server/level/ServerLevel;F)F", "getAdjustedHeight(Lnet/minecraft/class_3218;F)F"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$adjustedHeight(ServerLevel level, float y, CallbackInfoReturnable<Float> result) {
         if (CubicLevel.of(level) != null) {
@@ -30,7 +30,7 @@ abstract class HomeostaticHeightMixin {
         }
     }
 
-    @Inject(method = "getHeightAdjustedTemperature(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)F",
+    @Inject(method = {"getHeightAdjustedTemperature(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)F", "getHeightAdjustedTemperature(Lnet/minecraft/class_3218;Lnet/minecraft/class_6880;Lnet/minecraft/class_2338;)F"},
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$earthTemperature(ServerLevel level, Holder<Biome> biome, BlockPos pos,
                                                        CallbackInfoReturnable<Float> result) {

@@ -15,13 +15,13 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(targets = "appeng.spatial.CachedPlane$Column", remap = false)
 abstract class SpatialColumnMixin {
     @WrapOperation(method = "getSection", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSectionIndexFromSectionY(I)I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSectionIndexFromSectionY(I)I"))
     private int earthplatform$cubeIndex(LevelChunk chunk, int sectionY, Operation<Integer> original) {
         return SpatialCompat.cubes(chunk) != null ? CubeSections.index(sectionY) : original.call(chunk, sectionY);
     }
 
     @WrapOperation(method = "getSection", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;getSection(I)Lnet/minecraft/world/level/chunk/LevelChunkSection;"))
     private LevelChunkSection earthplatform$cubeSection(LevelChunk chunk, int index, Operation<LevelChunkSection> original) {
         return SpatialCompat.cubes(chunk) != null ? SpatialCompat.section(chunk, index) : original.call(chunk, index);
     }

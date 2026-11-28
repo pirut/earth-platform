@@ -17,10 +17,10 @@ import org.spongepowered.asm.mixin.injection.At;
  * waystone out of range counted as missing. Load the cubes around it first, as a respawn bed does.
  */
 @Pseudo
-@Mixin(targets = "net.blay09.mods.waystones.core.WaystoneImpl", remap = false)
+@Mixin(targets = "net.blay09.mods.waystones.core.Waystone", remap = false)
 abstract class WaystonesTargetMixin {
     @WrapOperation(method = "isValidInLevel", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/server/level/ServerLevel;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/server/level/ServerLevel;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
     private BlockState earthplatform$loadTarget(ServerLevel level, BlockPos pos, Operation<BlockState> original) {
         if (CubicLevel.of(level) instanceof ServerCubeWorld cubes && !cubes.isLoaded(pos)) cubes.loadAround(pos);
         return original.call(level, pos);

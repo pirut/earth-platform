@@ -4,16 +4,14 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.cubic.compat.PortalReturn;
-import net.minecraft.core.BlockPos;
+import java.util.function.Function;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.dimension.DimensionType;
-import net.minecraft.world.level.portal.DimensionTransition;
+import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.injection.Coerce;
 
 /**
  * Leaving the Twilight Forest normally lands in its origin dimension, the Overworld. Someone who
@@ -23,21 +21,37 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * would put almost all of Earth past its world border.
  */
 @Pseudo
-@Mixin(targets = "twilightforest.block.TFPortalBlock", remap = false)
+@Mixin(targets = {
+        "twilightforest.block.TFPortalBlock",
+        "twilightforest.world.TFTeleporter"}, remap = false)
 abstract class TwilightPortalReturnMixin {
     private static final String EARTHPLATFORM$RETURN = "earthplatform:twilight_return";
 
-    @Inject(method = "getPortalDestination", at = @At("HEAD"), cancellable = true, require = 0)
-    private void earthplatform$earthReturn(ServerLevel level, Entity entity, BlockPos portal, CallbackInfoReturnable<DimensionTransition> result) {
-        if (PortalReturn.rememberIfEarth(EARTHPLATFORM$RETURN, level, entity, portal)) return;
-        DimensionTransition back = PortalReturn.back(EARTHPLATFORM$RETURN, level, entity);
-        if (back != null) result.setReturnValue(back);
+    @WrapOperation(method = "attemptSendEntity", require = 0,
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;changeDimension(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraftforge/common/util/ITeleporter;)Lnet/minecraft/world/entity/Entity;"))
+    private static Entity earthplatform$earthReturn(Entity entity, ServerLevel destination, @Coerce Object teleporter,
+                                                    Operation<Entity> original) {
+        if (entity.level() instanceof ServerLevel level) {
+            if (PortalReturn.rememberIfEarth(EARTHPLATFORM$RETURN, level, entity, entity.blockPosition())) {
+                return original.call(entity, destination, teleporter);
+            }
+            Entity returned = PortalReturn.returnEntityToEarth(EARTHPLATFORM$RETURN, level, entity);
+            if (returned != null) return returned;
+        }
+        return original.call(entity, destination, teleporter);
     }
 
-    @WrapOperation(method = "getPortalDestination", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/dimension/DimensionType;getTeleportationScale(Lnet/minecraft/world/level/dimension/DimensionType;Lnet/minecraft/world/level/dimension/DimensionType;)D"))
-    private double earthplatform$earthScale(DimensionType from, DimensionType to, Operation<Double> original,
-                                            ServerLevel level, Entity entity, BlockPos portal) {
-        return Cubic.isCubic(level.dimension()) ? 1.0 : original.call(from, to);
+    @WrapOperation(method = "getPortalInfo", require = 0,
+            at = @At(value = "INVOKE", target = "Ltwilightforest/world/TFTeleporter;getHorizontalScale(Lnet/minecraft/server/level/ServerLevel;)D"))
+    private double earthplatform$earthScale(ServerLevel dest, Operation<Double> original,
+                                            Entity entity, ServerLevel target, Function<?, ?> defaultPortalInfo) {
+        return Cubic.isCubic(entity.level().dimension()) ? 1.0 : original.call(dest);
+    }
+
+    @WrapOperation(method = "makePortal", require = 0,
+            at = @At(value = "INVOKE", target = "Ltwilightforest/world/TFTeleporter;getHorizontalScale(Lnet/minecraft/server/level/ServerLevel;)D"))
+    private double earthplatform$earthFallbackScale(ServerLevel dest, Operation<Double> original,
+                                                    @Coerce Object cache, Entity entity, ServerLevel world, Vec3 pos) {
+        return Cubic.isCubic(entity.level().dimension()) ? 1.0 : original.call(dest);
     }
 }

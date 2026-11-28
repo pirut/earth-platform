@@ -21,14 +21,19 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /**
- * WorldEdit in the Earth world. Its NeoForge build reads and writes blocks straight through the
- * LevelChunk under each column, which in the cubic level is the empty 16-block carrier, and takes
- * the world's height from that carrier, so every edit outside Y 0 to 15 failed or crashed. The
- * WorldEdit mixins send those reads and writes to the cubes here instead. A cube no player is near
- * is loaded first, so a paste, a fill or an undo reaches it rather than reading it as air; once it
- * unloads its save refreshes the far terrain over it.
+ * WorldEdit in the cubic world. WorldEdit's Forge and Fabric backends bypass {@code Level.setBlock},
+ * writing straight into a {@code LevelChunk}'s section array, and take the world's height from that
+ * carrier, so every edit outside Y 0 to 15 failed or crashed. The WorldEdit mixins send those reads
+ * and writes to the cubes here instead. A cube no player is near is loaded first, so a paste, a fill
+ * or an undo reaches it rather than reading it as air; once it unloads its save refreshes the far
+ * terrain over it.
  */
 public final class WorldEditCompat {
+    private static final String[] ADAPTER_CLASSES = {
+            "com.sk89q.worldedit.forge.ForgeAdapter",
+            "com.sk89q.worldedit.fabric.FabricAdapter"
+    };
+
     private static volatile boolean reflected;
     @Nullable private static Field sideEffects;
     @Nullable private static Method shouldApply;
@@ -70,7 +75,7 @@ public final class WorldEditCompat {
         if (!(CubicLevel.of(level) instanceof ServerCubeWorld cubes)) throw new IllegalStateException("not a cubic level");
         ClassLoader loader = region.getClass().getClassLoader();
         try {
-            Class<?> adapter = Class.forName("com.sk89q.worldedit.neoforge.NeoForgeAdapter", false, loader);
+            Class<?> adapter = findAdapter(loader);
             Class<?> vector = Class.forName("com.sk89q.worldedit.math.BlockVector3", false, loader);
             Class<?> holder = Class.forName("com.sk89q.worldedit.world.block.BlockStateHolder", false, loader);
             Class<?> biomeType = Class.forName("com.sk89q.worldedit.world.biome.BiomeType", false, loader);
@@ -80,8 +85,10 @@ public final class WorldEditCompat {
             Method setBlock = Class.forName("com.sk89q.worldedit.extent.OutputExtent", false, loader).getMethod("setBlock", vector, holder);
             Method setBiome = Class.forName("com.sk89q.worldedit.extent.OutputExtent", false, loader).getMethod("setBiome", vector, biomeType);
             boolean biomes = (Boolean) options.getClass().getMethod("shouldRegenBiomes").invoke(options);
-            // Every cube the region's box reaches is generated first, on the worker threads, as unvisited cubes are.
-            Method x = vector.getMethod("x"), y = vector.getMethod("y"), z = vector.getMethod("z");
+            // WorldEdit 7.2 uses getX/getY/getZ; 7.3+ uses x/y/z.
+            Method x = vectorAxis(vector, "getX", "x");
+            Method y = vectorAxis(vector, "getY", "y");
+            Method z = vectorAxis(vector, "getZ", "z");
             Object min = region.getClass().getMethod("getMinimumPoint").invoke(region), max = region.getClass().getMethod("getMaximumPoint").invoke(region);
             int minY = Math.max((Integer) y.invoke(min), CubeWorld.MIN_Y) >> 4, maxY = Math.min((Integer) y.invoke(max), CubeWorld.MAX_Y) >> 4;
             Map<Long, CompletableFuture<LevelChunkSection>> pending = new HashMap<>();
@@ -110,6 +117,23 @@ public final class WorldEditCompat {
             throw failure.getCause() instanceof RuntimeException runtime ? runtime : new IllegalStateException("Regen failed", failure.getCause());
         } catch (ReflectiveOperationException | LinkageError failure) {
             throw new IllegalStateException("This WorldEdit version's //regen can't be run in the Earth world", failure);
+        }
+    }
+
+    private static Class<?> findAdapter(ClassLoader loader) throws ClassNotFoundException {
+        for (String name : ADAPTER_CLASSES) {
+            try {
+                return Class.forName(name, false, loader);
+            } catch (ClassNotFoundException ignored) {}
+        }
+        throw new ClassNotFoundException("Neither ForgeAdapter nor FabricAdapter found");
+    }
+
+    private static Method vectorAxis(Class<?> vector, String primary, String fallback) throws NoSuchMethodException {
+        try {
+            return vector.getMethod(primary);
+        } catch (NoSuchMethodException ignored) {
+            return vector.getMethod(fallback);
         }
     }
 

@@ -22,7 +22,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * level (Y 62). In cubic worlds, active water elevations are stored sparsely instead.
  */
 @Pseudo
-@Mixin(targets = "com.leclowndu93150.wakes.simulation.WakeHandler", remap = false)
+@Mixin(targets = {
+        "com.leclowndu93150.wakes.simulation.WakeHandler",
+        "com.goby56.wakes.simulation.WakeHandler"}, remap = false)
 abstract class WakesCubicHeightMixin {
     @Shadow public Level world;
     @Shadow public static boolean resolutionResetScheduled;
@@ -39,7 +41,7 @@ abstract class WakesCubicHeightMixin {
         return this.earthplatform$layers;
     }
 
-    @Inject(method = "insert(Lcom/leclowndu93150/wakes/simulation/WakeNode;)V",
+    @Inject(method = "insert",
             at = @At("HEAD"), cancellable = true, require = 0)
     private void earthplatform$insertSparse(@Coerce Object node, CallbackInfo ci) {
         var layers = earthplatform$cubicLayers();
@@ -55,7 +57,7 @@ abstract class WakesCubicHeightMixin {
         if (layers != null) layers.tick(this, resolutionResetScheduled);
     }
 
-    @Inject(method = "getVisible(Lnet/minecraft/client/renderer/culling/Frustum;Ljava/lang/Class;)Ljava/util/ArrayList;",
+    @Inject(method = "getVisible",
             at = @At("RETURN"), require = 0)
     private <T> void earthplatform$querySparse(Frustum frustum, Class<T> type,
             CallbackInfoReturnable<ArrayList<T>> cir) {

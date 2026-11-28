@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
  * Applies the Axiom mixins only when Axiom is installed (natively on Fabric or via Sinytra
- * Connector on NeoForge), and after they apply, rewrites Axiom's calls that read the world's
+ * Connector on Forge), and after they apply, rewrites Axiom's calls that read the world's
  * height and chunk sections directly into calls to {@link AxiomCubes}, which answers for cubic
  * levels and passes everything else through. Axiom touches sections in dozens of places, so one
  * rewrite of each call beats a hook per place.
@@ -41,6 +41,7 @@ public final class AxiomMixins implements IMixinConfigPlugin {
     private static final String HEIGHTMAP = "net/minecraft/class_2902";
     private static final String SKY_LIGHT_SOURCES = "net/minecraft/class_8528";
     private static final String LIGHT_ENGINE = "net/minecraft/class_3568";
+    private static final String LIGHT_EVENT_LISTENER = "net/minecraft/class_3565";
 
     private static final Map<String, String> MOJANG_CLASSES = Map.ofEntries(
             Map.entry(HEIGHT, "net/minecraft/world/level/LevelHeightAccessor"),
@@ -52,6 +53,7 @@ public final class AxiomMixins implements IMixinConfigPlugin {
             Map.entry(HEIGHTMAP, "net/minecraft/world/level/levelgen/Heightmap"),
             Map.entry(SKY_LIGHT_SOURCES, "net/minecraft/world/level/lighting/ChunkSkyLightSources"),
             Map.entry(LIGHT_ENGINE, "net/minecraft/world/level/lighting/LevelLightEngine"),
+            Map.entry(LIGHT_EVENT_LISTENER, "net/minecraft/world/level/lighting/LightEventListener"),
             Map.entry("net/minecraft/class_2338", "net/minecraft/core/BlockPos"),
             Map.entry("net/minecraft/class_2680", "net/minecraft/world/level/block/state/BlockState"),
             Map.entry("net/minecraft/class_2586", "net/minecraft/world/level/block/entity/BlockEntity"),
@@ -75,19 +77,19 @@ public final class AxiomMixins implements IMixinConfigPlugin {
             call("method_31601", "isOutsideBuildHeight", "(I)Z", HEIGHT, "isOutsideBuildHeight", null),
             call("method_38259", "getSection", "(I)Lnet/minecraft/class_2826;", CHUNK_ACCESS, "getSection", null),
             call("method_12256", "setBlockState", "(IIILnet/minecraft/class_2680;Z)Lnet/minecraft/class_2680;", CHUNK_SECTION, "setBlockState", null),
-            call("method_8320", "getBlockState", "(Lnet/minecraft/class_2338;)Lnet/minecraft/class_2680;", CHUNK_ACCESS, "chunkBlockState", LEVEL_CHUNK),
+            new CallSpec("method_8320", "getBlockState", "(Lnet/minecraft/class_2338;)Lnet/minecraft/class_2680;", CHUNK_ACCESS, "chunkBlockState", LEVEL_CHUNK, BLOCK_GETTER),
             new CallSpec("method_8320", "getBlockState", "(Lnet/minecraft/class_2338;)Lnet/minecraft/class_2680;", CHUNK_ACCESS, "chunkBlockState", CHUNK_ACCESS, BLOCK_GETTER),
             call("method_12201", "getBlockEntity", "(Lnet/minecraft/class_2338;Lnet/minecraft/class_2818$class_2819;)Lnet/minecraft/class_2586;", LEVEL_CHUNK, "chunkBlockEntity", null),
-            call("method_12041", "removeBlockEntity", "(Lnet/minecraft/class_2338;)V", LEVEL_CHUNK, "removeBlockEntity", LEVEL_CHUNK),
-            call("method_12216", "setBlockEntity", "(Lnet/minecraft/class_2586;)V", LEVEL_CHUNK, "setBlockEntity", LEVEL_CHUNK),
-            call("method_31723", "addAndRegisterBlockEntity", "(Lnet/minecraft/class_2586;)V", LEVEL_CHUNK, "addAndRegisterBlockEntity", null),
+            new CallSpec("method_12041", "removeBlockEntity", "(Lnet/minecraft/class_2338;)V", LEVEL_CHUNK, "removeBlockEntity", LEVEL_CHUNK, CHUNK_ACCESS),
+            new CallSpec("method_12007", "setBlockEntity", "(Lnet/minecraft/class_2586;)V", LEVEL_CHUNK, "setBlockEntity", LEVEL_CHUNK, CHUNK_ACCESS),
+            call("method_12216", "addAndRegisterBlockEntity", "(Lnet/minecraft/class_2586;)V", LEVEL_CHUNK, "addAndRegisterBlockEntity", null),
             call("method_12597", "update", "(IIILnet/minecraft/class_2680;)Z", HEIGHTMAP, "updateHeightmap", null),
             call("method_51536", "update", "(Lnet/minecraft/class_1922;III)Z", SKY_LIGHT_SOURCES, "updateSkyLightSources", null),
-            call("method_15551", "updateSectionStatus", "(Lnet/minecraft/class_4076;Z)V", LIGHT_ENGINE, "updateSectionStatus", null),
+            new CallSpec("method_15551", "updateSectionStatus", "(Lnet/minecraft/class_4076;Z)V", LIGHT_ENGINE, "updateSectionStatus", null, LIGHT_EVENT_LISTENER),
             // Axiom's own per-section light bookkeeping on ServerLevel, sized to the carrier's sections.
             call("axiom$getPendingLightUpdates", "axiom$getPendingLightUpdates", "(III)[S", "java/lang/Object", "pendingLightUpdates", "com/moulberry/axiom/hooks/ServerLevelExt"));
 
-    /** The same calls in the names this game runs with (intermediary on Fabric release, Mojang's on NeoForge and in dev). */
+    /** The same calls in the names this game runs with (intermediary on Fabric release, Mojang's on Forge and in dev). */
     private List<RuntimeCall> runtime = List.of();
 
     @Override public void onLoad(String mixinPackage) {

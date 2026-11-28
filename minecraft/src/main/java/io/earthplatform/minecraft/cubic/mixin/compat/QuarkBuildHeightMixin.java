@@ -23,20 +23,20 @@ import org.spongepowered.asm.mixin.injection.At;
         "org.violetmoon.quark.addons.oddities.module.TotemOfHoldingModule",
         "earth.terrarium.handcrafted.common.blocks.trophies.StatueTrophyBlock"}, remap = false)
 abstract class QuarkBuildHeightMixin {
-    @WrapOperation(method = {"canPlace", "onInteract"}, require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
+    @WrapOperation(method = {"canPlace", "m_7088_", "method_7834", "onInteract"}, require = 0,
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
     private boolean earthplatform$outside(Level level, BlockPos pos, Operation<Boolean> original) {
         return CubicLevel.of(level) != null ? !CubeWorld.inRange(pos.getY()) : original.call(level, pos);
     }
 
     @WrapOperation(method = "onPlayerDrops", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMinBuildHeight()I"))
     private int earthplatform$bottom(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MIN_Y : original.call(level);
     }
 
-    @WrapOperation(method = "getStateForPlacement", require = 0,
-            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
+    @WrapOperation(method = {"getStateForPlacement", "m_5573_", "method_9605"}, require = 0,
+            at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;getMaxBuildHeight()I"))
     private int earthplatform$top(Level level, Operation<Integer> original) {
         return CubicLevel.of(level) != null ? CubeWorld.MAX_Y + 1 : original.call(level);
     }
