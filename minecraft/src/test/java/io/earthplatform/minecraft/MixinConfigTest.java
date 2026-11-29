@@ -13,7 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Mixin reserves each config's package, so no config may claim one that holds ordinary classes. */
 class MixinConfigTest {
-    private static final Set<String> CONFIGS = Set.of("earthplatform.cubic.mixins.json", "earthplatform.forge.mixins.json", "earthplatform.axiom.mixins.json");
+    private static final Set<String> CONFIGS = Set.of("earthplatform.cubic.mixins.json", "earthplatform.forge.mixins.json", "earthplatform.axiom.mixins.json",
+            "earthplatform.create.mixins.json");
 
     /** Forge 1.20.1 reads the configs from the jar manifest, which build.gradle fills from one list. */
     @Test void manifestRegistersEachConfigOnce() throws Exception {
@@ -35,6 +36,8 @@ class MixinConfigTest {
         var applicationClasses = List.of("io.earthplatform.minecraft.cubic.compat.CubicCompat",
                 "io.earthplatform.minecraft.cubic.compat.axiom.AxiomCubes",
                 "io.earthplatform.minecraft.cubic.compat.axiom.AxiomMixins",
+                "io.earthplatform.minecraft.cubic.compat.create.CreateHeights",
+                "io.earthplatform.minecraft.cubic.compat.create.CreateHeightMixins",
                 "io.earthplatform.minecraft.EarthPlatformMod",
                 "io.earthplatform.minecraft.forge.EarthPlatformForge");
         for (String name : CONFIGS) {

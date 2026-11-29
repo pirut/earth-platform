@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "io.earthplatform.minecraft.cubic.compat.create.mixin",
+  "plugin": "io.earthplatform.minecraft.cubic.compat.create.CreateHeightMixins",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "earthplatform.refmap.json",
+  "mixins": [
+    "CreateHeightTargetsMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

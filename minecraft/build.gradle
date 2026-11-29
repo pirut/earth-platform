@@ -56,7 +56,7 @@ def licenceNotice = tasks.register('licenceNotice') {
 }
 
 // Forge 1.20.1 reads a jar's mixin configs from its manifest, not from mods.toml.
-def mixinConfigs = ['earthplatform.cubic.mixins.json', 'earthplatform.forge.mixins.json', 'earthplatform.axiom.mixins.json']
+def mixinConfigs = ['earthplatform.cubic.mixins.json', 'earthplatform.forge.mixins.json', 'earthplatform.axiom.mixins.json', 'earthplatform.create.mixins.json']
 tasks.named('jar', Jar) {
     manifest.attributes('Earth-Platform-Artifact': 'original-shader-compatibility-shim',
             'Earth-Platform-Upstream-Bundled': 'false',

@@ -63,13 +63,21 @@ public final class OptionalMixins implements IMixinConfigPlugin {
             "XaeroWorldMapSlopeMixin",
             "XaeroWorldMapWriterMixin");
 
+    /**
+     * Compat mixins kept for Fabric alone. On Forge, {@code CreateHeightMixins} rewrites every Create
+     * height call these two wrap (and more), so they would only stand between the rewrite and its calls.
+     */
+    private static final Set<String> FABRIC_ONLY = Set.of("CreateBuildHeightMixin", "CreateContraptionMixin");
+
     /** Compat mixins targeting vanilla classes that should only apply when their companion mod is loaded. */
-    private static final Map<String, String> REQUIRES_MOD_CLASS = Map.of();
+    private static final Map<String, String> REQUIRES_MOD_CLASS = Map.of(
+            "CreateSchematicHeightMixin", "net.createmod.catnip.levelWrappers.WrappedLevel");
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
         if (FABRIC && mixinClassName.contains(".mixin.compat.") && !ON_FABRIC.contains(simple)) return false;
+        if (!FABRIC && FABRIC_ONLY.contains(simple)) return false;
         String required = REQUIRES_MOD_CLASS.get(simple);
         if (required != null) return present.computeIfAbsent(required, Loader.INSTANCE::hasClass);
         for (String prefix : ALWAYS_THERE) if (targetClassName.startsWith(prefix)) return true;

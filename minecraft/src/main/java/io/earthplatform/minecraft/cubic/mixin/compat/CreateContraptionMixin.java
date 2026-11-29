@@ -14,6 +14,8 @@ import org.spongepowered.asm.mixin.injection.At;
  * Create gathers a contraption's blocks only inside the level's build height. The cubic level's
  * carrier is 16 blocks tall, so every Earth block counted as outside and contraptions came out empty;
  * here the cubic world's own height range decides instead.
+ * Fabric only: on Forge, {@code CreateHeightMixins} rewrites these calls along with the rest of
+ * Create's height calls ({@code OptionalMixins#FABRIC_ONLY}).
  */
 @Pseudo
 @Mixin(targets = {

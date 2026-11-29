@@ -14,6 +14,8 @@ import org.spongepowered.asm.mixin.injection.At;
  * Create blocks that bound their reach by the level's build height: mechanical arms, rope pulleys,
  * metal scaffolding and elevator contacts. Against the cubic level's 16-block carrier they stopped
  * working above Y 16 or below Y 0, so they get the cubic world's range instead.
+ * Fabric only: on Forge, {@code CreateHeightMixins} rewrites these calls along with the rest of
+ * Create's height calls ({@code OptionalMixins#FABRIC_ONLY}).
  */
 @Pseudo
 @Mixin(targets = {
