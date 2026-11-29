@@ -228,9 +228,9 @@ jobs:
               || { cat modrinth-response.json; echo; echo "::error::Modrinth upload of $1 failed."; exit 1; }
             echo "Uploaded $1 to Modrinth: https://modrinth.com/mod/earth-platform/version/$(jq -r .id modrinth-response.json)"
           }
-          upload "$VERSION+mc1.20.1" "$TITLE (Forge/NeoForge)" "earthplatform-$TAG.jar" '["forge", "neoforge"]' '[]'
+          upload "$VERSION+mc1.20.1" "Earth Platform $VERSION (1.20.1 Forge/NeoForge)" "earthplatform-$TAG.jar" '["forge", "neoforge"]' '[]'
           # Fabric API's Modrinth project id is P7dR8mSH.
-          upload "$VERSION+mc1.20.1-fabric" "$TITLE (Fabric)" "earthplatform-fabric-$TAG.jar" '["fabric", "quilt"]' \
+          upload "$VERSION+mc1.20.1-fabric" "Earth Platform $VERSION (1.20.1 Fabric)" "earthplatform-fabric-$TAG.jar" '["fabric", "quilt"]' \
             '[{"project_id": "P7dR8mSH", "dependency_type": "required"}]'
 
       # Uploads the jars to CurseForge as betas for Minecraft 1.20.1, with the build's notes as the
