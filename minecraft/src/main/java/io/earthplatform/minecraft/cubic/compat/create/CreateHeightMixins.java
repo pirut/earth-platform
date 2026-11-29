@@ -39,8 +39,6 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * <p>Calls on chunks, Create's own wrapper levels and any other owner are left alone, and so are the
  * audited sites marked as skipped, which use the height as a scale or a carrier size rather than a
  * bound, or have a mixin of their own. Code other mods merge into these classes is left alone too.
- * Sable plot columns get the cubes' range here, as the per-class mixins this replaced gave it; that
- * is deliberate.
  *
  * <p>Forge 1.20.1 runs mods in SRG names ({@code m_141937_} for {@code getMinBuildHeight}), while a
  * development run and the unit tests see Mojang's, so the rewrite matches both and {@link #AUDIT} is
