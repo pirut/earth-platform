@@ -23,7 +23,7 @@ import org.spongepowered.asm.mixin.injection.At;
         "org.violetmoon.quark.addons.oddities.module.TotemOfHoldingModule",
         "earth.terrarium.handcrafted.common.blocks.trophies.StatueTrophyBlock"}, remap = false)
 abstract class QuarkBuildHeightMixin {
-    @WrapOperation(method = {"mayPlace", "m_5595_", "method_7834", "onInteract"}, require = 0,
+    @WrapOperation(method = {"canPlace", "mayPlace", "m_5595_", "method_7834", "onInteract"}, require = 0,
             at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/Level;isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z"))
     private boolean earthplatform$outside(Level level, BlockPos pos, Operation<Boolean> original) {
         return CubicLevel.of(level) != null ? !CubeWorld.inRange(pos.getY()) : original.call(level, pos);
