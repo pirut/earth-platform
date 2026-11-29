@@ -1,0 +1,32 @@
+# Checks that PRs touching cubic engine paths link an upstream Chunks3 PR (or note `Chunks3: n/a <reason>`).
+# Read-only: it can't push, tag or release, and pull requests from forks get no secrets.
+# Third-party actions are pinned to full commit SHAs.
+name: Cubic Engine Upstream
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-upstream-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check-chunks3-upstream:
+    name: Chunks3 upstream check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Check cubic engine changes link Chunks3 PR
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          python3 scripts/check_engine_upstream.py --self-test
+          python3 scripts/check_engine_upstream.py --base "$PR_BASE_REF"
