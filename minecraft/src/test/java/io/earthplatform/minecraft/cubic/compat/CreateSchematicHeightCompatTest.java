@@ -4,7 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import io.earthplatform.minecraft.cubic.CubeWorld;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -25,38 +24,10 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CreateSchematicHeightCompatTest {
-
-    @Test void cubicSchematicHeightCoversFullCubeWorldRange() {
-        assertEquals(CubeWorld.MIN_Y, CreateSchematicCompat.CUBIC_MIN_Y);
-        assertEquals(CubeWorld.MAX_Y + 1, CreateSchematicCompat.CUBIC_MAX_Y_EXCLUSIVE);
-        assertEquals(CubeWorld.MAX_Y - CubeWorld.MIN_Y + 1, CreateSchematicCompat.CUBIC_HEIGHT);
-        assertEquals(CreateSchematicCompat.CUBIC_MAX_Y_EXCLUSIVE,
-                CreateSchematicCompat.maxBuildHeight(true, SableCompat.CARRIER_MIN_Y, SableCompat.CARRIER_HEIGHT));
-
-        // Heights that previously failed above Sable's Y=320 carrier ceiling or vanilla's Y=16 carrier ceiling.
-        for (int y : new int[]{CubeWorld.MIN_Y, -65, -64, 0, 15, 16, 319, 320, 321, 1000, 8848, CubeWorld.MAX_Y}) {
-            assertFalse(CreateSchematicCompat.isOutsideBuildHeight(true, y, SableCompat.CARRIER_MIN_Y, SableCompat.CARRIER_HEIGHT),
-                    "Y=" + y + " must be inside cubic schematic build height");
-            assertFalse(CreateSchematicCompat.isOutsideBuildHeight(true, y, 0, 16),
-                    "Y=" + y + " must be inside cubic schematic build height without Sable");
-        }
-        assertTrue(CreateSchematicCompat.isOutsideBuildHeight(true, CubeWorld.MIN_Y - 1, SableCompat.CARRIER_MIN_Y, SableCompat.CARRIER_HEIGHT));
-        assertTrue(CreateSchematicCompat.isOutsideBuildHeight(true, CubeWorld.MAX_Y + 1, SableCompat.CARRIER_MIN_Y, SableCompat.CARRIER_HEIGHT));
-    }
-
-    @Test void nonCubicLevelsKeepVanillaOrCarrierHeightBounds() {
-        assertEquals(-64, CreateSchematicCompat.minBuildHeight(false, -64));
-        assertEquals(384, CreateSchematicCompat.height(false, 384));
-        assertEquals(320, CreateSchematicCompat.maxBuildHeight(false, -64, 384));
-        assertFalse(CreateSchematicCompat.isOutsideBuildHeight(false, -64, -64, 384));
-        assertFalse(CreateSchematicCompat.isOutsideBuildHeight(false, 319, -64, 384));
-        assertTrue(CreateSchematicCompat.isOutsideBuildHeight(false, -65, -64, 384));
-        assertTrue(CreateSchematicCompat.isOutsideBuildHeight(false, 320, -64, 384));
-        assertFalse(CreateSchematicCompat.isCubicWrapped(null));
-    }
 
     @Test void mixinsJsonRegistersCreateSchematicMixinsAndOptionalMixinsGatesThem() throws Exception {
         OptionalMixins plugin = new OptionalMixins();
@@ -108,6 +79,20 @@ class CreateSchematicHeightCompatTest {
             assertHasMethod(contraptionWorld, "getMinBuildHeight", "()I");
             assertHasMethod(contraptionWorld, "getHeight", "()I");
 
+            // The other WrappedLevel subclasses Create builds are not SchematicLevels and must keep the carrier height.
+            for (String other : new String[]{
+                    "com/simibubi/create/content/kinetics/drill/CobbleGenLevel",
+                    "com/simibubi/create/content/kinetics/deployer/DeployerHandler$ItemUseWorld",
+                    "com/simibubi/create/content/contraptions/wrench/NonVisualizationLevel"}) {
+                assertEquals("net/createmod/catnip/levelWrappers/WrappedLevel", readClass(createZip, other).superName, other);
+            }
+
+            // Schematic paths construct a plain SchematicLevel, which the exact-class check relies on.
+            MethodNode printerInit = assertHasMethod(readClass(createZip, "com/simibubi/create/content/schematics/SchematicPrinter"),
+                    "loadSchematic", "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Z)V");
+            assertTrue(newsClass(printerInit, "net/createmod/catnip/levelWrappers/SchematicLevel"),
+                    "SchematicPrinter.loadSchematic must build a plain SchematicLevel");
+
             // 3. Embedded jar-in-jar Ponder/Catnip WrappedLevel & SchematicLevel
             byte[] ponderJarBytes = readEmbeddedJar(createZip, "META-INF/jarjar/ponder-");
             assertNotNull(ponderJarBytes, "Expected embedded Ponder jar in " + createJar);
@@ -137,6 +122,10 @@ class CreateSchematicHeightCompatTest {
                     "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/entity/BlockEntity;");
             assertHasInvoke(getBlockEntity, "net/createmod/catnip/levelWrappers/SchematicLevel", "isOutsideBuildHeight",
                     "(Lnet/minecraft/core/BlockPos;)Z", 1);
+
+            // PonderLevel subclasses SchematicLevel and is deliberately excluded by the exact-class check.
+            assertEquals("net/createmod/catnip/levelWrappers/SchematicLevel",
+                    readClassFromJarBytes(ponderJarBytes, "net/createmod/ponder/api/level/PonderLevel").superName);
         }
     }
 
@@ -192,6 +181,13 @@ class CreateSchematicHeightCompatTest {
         }
         fail("Missing embedded class " + internalName);
         return null;
+    }
+
+    private static boolean newsClass(MethodNode m, String internalName) {
+        for (AbstractInsnNode insn : m.instructions) {
+            if (insn instanceof TypeInsnNode t && t.getOpcode() == Opcodes.NEW && t.desc.equals(internalName)) return true;
+        }
+        return false;
     }
 
     private static void assertHasField(ClassNode cls, String name, String desc) {

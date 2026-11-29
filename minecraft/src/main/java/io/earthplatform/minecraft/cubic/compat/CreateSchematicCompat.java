@@ -20,7 +20,9 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class CreateSchematicCompat {
     public static final int CUBIC_MIN_Y = CubeWorld.MIN_Y;
     public static final int CUBIC_HEIGHT = CubeWorld.MAX_Y - CubeWorld.MIN_Y + 1;
-    public static final int CUBIC_MAX_Y_EXCLUSIVE = CubeWorld.MAX_Y + 1;
+
+    /** Exact class of the schematic levels Create builds (preview, paste, Schematicannon printer, SchematicInstances). */
+    static final String SCHEMATIC_LEVEL_CLASS = "net.createmod.catnip.levelWrappers.SchematicLevel";
 
     /** Flags used by Create's {@code BlockHelper.placeRailWithoutUpdate}: UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE | UPDATE_MOVE_BY_PISTON. */
     static final int RAIL_PLACE_FLAGS = 82;
@@ -28,27 +30,15 @@ public final class CreateSchematicCompat {
 
     private CreateSchematicCompat() {}
 
-    /** True once {@code WrappedLevel}'s delegate {@code level} is initialized and backed by cubes. */
-    public static boolean isCubicWrapped(@Nullable Level wrapped) {
-        return wrapped != null && CubicLevel.of(wrapped) != null;
-    }
-
-    public static int minBuildHeight(boolean cubic, int fallback) {
-        return cubic ? CUBIC_MIN_Y : fallback;
-    }
-
-    public static int height(boolean cubic, int fallback) {
-        return cubic ? CUBIC_HEIGHT : fallback;
-    }
-
-    public static int maxBuildHeight(boolean cubic, int fallbackMinY, int fallbackHeight) {
-        return minBuildHeight(cubic, fallbackMinY) + height(cubic, fallbackHeight);
-    }
-
-    public static boolean isOutsideBuildHeight(boolean cubic, int y, int fallbackMinY, int fallbackHeight) {
-        int minY = minBuildHeight(cubic, fallbackMinY);
-        int maxY = maxBuildHeight(cubic, fallbackMinY, fallbackHeight);
-        return y < minY || y >= maxY;
+    /**
+     * True when {@code wrapper} is exactly Catnip's {@code SchematicLevel} (not a subclass such as
+     * {@code PonderLevel}, nor another {@code WrappedLevel} such as {@code CobbleGenLevel},
+     * {@code ItemUseWorld}, {@code NonVisualizationLevel} or {@code ContraptionWorld}) and its
+     * delegate {@code wrapped} level is backed by cubes. Those other wrappers hand out carrier chunks
+     * and must keep the carrier's height.
+     */
+    public static boolean isCubicSchematic(Object wrapper, @Nullable Level wrapped) {
+        return wrapped != null && wrapper.getClass().getName().equals(SCHEMATIC_LEVEL_CLASS) && CubicLevel.of(wrapped) != null;
     }
 
     /**
