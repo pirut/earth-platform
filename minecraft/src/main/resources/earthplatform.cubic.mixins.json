@@ -165,6 +165,7 @@
     "CubicIrisPhotonCompatMixin",
     "CubicIrisCloudsMixin",
     "CubicIrisVoxyMixin",
+    "CubicIrisRenderTargetsMixin",
     "CubicIrisDhMixin",
     "CubicIrisDhDepthMixin",
     "CubicIrisLodSamplersMixin",

@@ -6,7 +6,9 @@ import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.platform.Loader;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
+import com.google.common.collect.ImmutableSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.ToIntFunction;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
@@ -105,6 +107,26 @@ public final class FarLod {
         defined = ENABLED && !Loader.INSTANCE.isModLoaded("distanthorizons");
         dh = defined && FarDhPack.wanted();
         return !defined ? null : dh ? "DISTANT_HORIZONS" : "VOXY";
+    }
+
+    /**
+     * Minimum Iris render target count ({@code colortex0..31}) needed by Voxy-capable packs such as
+     * Complementary r5.10, which requests {@code colortex18} and {@code colortex19} when {@code VOXY}
+     * is defined. Matches Iris 1.10.5+.
+     */
+    static final int MIN_IRIS_RENDER_TARGETS = 32;
+
+    /**
+     * Expands Iris's baseline render-target set to at least {@link #MIN_IRIS_RENDER_TARGETS}
+     * contiguous indices ({@code 0..31}). Preserves any larger set if a newer Iris or another mod
+     * already expanded it.
+     */
+    @Nullable public static Set<Integer> expandRenderTargets(@Nullable Set<Integer> baseline) {
+        if (baseline == null || baseline.size() >= MIN_IRIS_RENDER_TARGETS) return baseline;
+        ImmutableSet.Builder<Integer> expanded = ImmutableSet.builder();
+        expanded.addAll(baseline);
+        for (int i = 0; i < MIN_IRIS_RENDER_TARGETS; i++) expanded.add(i);
+        return expanded.build();
     }
 
     static boolean voxyDefined() { return defined; }
