@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.At;
 /**
  * Keeps Sable's 32-bit Rapier scene near zero in the cubic level by subtracting a fixed origin from
  * every world position it is given and adding it back to every pose read out (see {@link SableOrigin}).
- * Ship plots and ship-local data are left alone. Boxes and ropes are not covered.
+ * Ship plots and ship-local data are left alone.
  */
 @Pseudo
 @Mixin(targets = "dev.ryanhcode.sable.physics.impl.rapier.RapierPhysicsPipeline", remap = false)
@@ -21,12 +21,6 @@ abstract class SableOriginMixin {
     @Shadow private ServerLevel level;
 
     private static final String R3D = "Ldev/ryanhcode/sable/physics/impl/rapier/Rapier3D;";
-
-    /** Pose arrays are x, y, z, then a quaternion: shift x and z. */
-    private static void earthplatform$toPhysics(SableOrigin origin, double[] pose) {
-        pose[0] -= origin.blockX();
-        pose[2] -= origin.blockZ();
-    }
 
     /** A scene exists here from the start, so boxes and ropes made before any ship share the same origin. */
     @WrapOperation(method = "init", require = 0, at = @At(value = "INVOKE", target = R3D + "initialize(DDDD)J"))
@@ -41,19 +35,15 @@ abstract class SableOriginMixin {
         if (CubicLevel.of(level) != null) {
             SableOrigin origin = SableOrigin.of(scene);
             origin.bodyAdded(pose[0], pose[2]);
-            earthplatform$toPhysics(origin, pose);
+            origin.toPhysicsPose(pose);
         }
         original.call(scene, id, pose);
     }
 
     @WrapOperation(method = "add", require = 0, at = @At(value = "INVOKE", target = R3D + "createKinematicContraption(JII[D)V"))
-    private void earthplatform$createContraption(long scene, int id, int shipId, double[] pose, Operation<Void> original) {
-        if (CubicLevel.of(level) != null) {
-            SableOrigin origin = SableOrigin.of(scene);
-            origin.bodyAdded(pose[0], pose[2]);
-            earthplatform$toPhysics(origin, pose);
-        }
-        original.call(scene, id, shipId, pose);
+    private void earthplatform$createContraption(long scene, int mountId, int id, double[] pose, Operation<Void> original) {
+        if (CubicLevel.of(level) != null) SableOrigin.of(scene).contraptionAdded(id, mountId, pose);
+        original.call(scene, mountId, id, pose);
     }
 
     @WrapOperation(method = "remove", require = 0, at = @At(value = "INVOKE", target = R3D + "removeSubLevel(JI)V"))
@@ -65,9 +55,9 @@ abstract class SableOriginMixin {
 
     @WrapOperation(method = "remove", require = 0, at = @At(value = "INVOKE", target = R3D + "removeKinematicContraption(JI)V"))
     private void earthplatform$removeContraption(long scene, int id, Operation<Void> original) {
-        SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null) origin.bodyRemoved();
         original.call(scene, id);
+        SableOrigin origin = SableOrigin.find(scene);
+        if (origin != null) origin.contraptionRemoved(id);
     }
 
     @WrapOperation(method = "dispose", require = 0, at = @At(value = "INVOKE", target = R3D + "dispose(J)V"))
@@ -80,7 +70,7 @@ abstract class SableOriginMixin {
             target = R3D + "setKinematicContraptionTransform(JI[D[D[D)V"))
     private void earthplatform$moveContraption(long scene, int id, double[] centerOfMass, double[] pose, double[] velocity, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null) earthplatform$toPhysics(origin, pose);
+        if (origin != null) origin.contraptionToPhysics(id, pose);
         original.call(scene, id, centerOfMass, pose, velocity);
     }
 
