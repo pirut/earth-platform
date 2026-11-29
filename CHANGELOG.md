@@ -70,6 +70,7 @@ The first release of Earth Platform for Minecraft 1.21.1 and NeoForge 21.1.
 - Moving parts on Create Aeronautics ships keep their collision shapes attached at the correct position far from the map origin.
 - AE2 spatial storage captures and places Earth blocks, and AE2 meteorites generate in the Earth world.
 - Create's mechanical arm, pulley, scaffolding and elevators, Waystones, Mekanism (Digital Miner, multiblocks and pipes), Immersive Engineering's multiblocks and the Twilight Forest portal work in the Earth world.
+- Create schematics (saving, previewing, pasting and printing with the Schematicannon, including block entities, belts and rails) work at any Earth height rather than cutting off at the carrier ceiling.
 - CC: Tweaked computers, turtles, monitors, modems, rednet, GPS and pocket computers work at any height in the Earth world, on NeoForge and Fabric.
 - Cobblemon spawns Pokémon in the Earth world; Aether and Twilight Forest portals take you there and back.
 - Chunky pre-generates the Earth world: the ground in the area you give it is generated and saved, so arriving there later loads it from the save.

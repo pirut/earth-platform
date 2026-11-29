@@ -20,6 +20,8 @@
     "CubicSpawnerMixin",
     "compat.CreateContraptionMixin",
     "compat.CreateBuildHeightMixin",
+    "compat.CreateSchematicLevelMixin",
+    "compat.CreateSchematicRailMixin",
     "compat.WaystonesPlacementMixin",
     "compat.WaystonesTargetMixin",
     "compat.MekanismWorldUtilsMixin",
