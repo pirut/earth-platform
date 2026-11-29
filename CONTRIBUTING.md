@@ -20,6 +20,14 @@ Security problems go to the private form on the [Security tab](https://github.co
 - The mod must keep working with **stock, unmodified** Photon. Fixes go in the mod, not in a shader pack.
 - CI builds and tests every pull request.
 
+## Cubic engine changes
+
+Chunks3 is the home of the cubic engine. Any change to the cubic engine that Earth Platform needs (cube storage, generation pipeline, far terrain/LOD renderer, lighting, networking, engine mixins, engine flags and settings) is made in [Chunks3](https://github.com/pirut/mc-mods/tree/main/mods/chunks3) (`pirut/mc-mods`, `mods/chunks3`) first, in a Chunks3 PR. Earth Platform then takes the same change in its own copy of the engine (until it depends on Chunks3), and its PR links the Chunks3 PR.
+
+Earth Platform must never have an engine feature that Chunks3 lacks. Earth-only work (Earth data and terrain look, jet stream, Earth travel, Earth's own compat) stays in Earth. If an engine change somehow lands in Earth first, port it to Chunks3 in the same session with `mods/chunks3/tools/port_from_earth.py`.
+
+CI checks pull requests touching engine paths (`scripts/check_engine_upstream.py`): include a link to the Chunks3 PR (`https://github.com/pirut/mc-mods/pull/<n>`) in the PR description, or add a line starting with `Chunks3: n/a` followed by a reason if the change is Earth-only.
+
 ## License and originality
 
 Earth Platform is licensed **LGPL-3.0-only** (see [LICENSE](LICENSE) and [COPYING](COPYING)). By opening a pull request you agree that your contribution is licensed the same way.
