@@ -20,6 +20,7 @@
     "CubicSpawnerMixin",
     "compat.CreateSchematicLevelMixin",
     "compat.CreateSchematicRailMixin",
+    "compat.CreateChorusClampMixin",
     "compat.WaystonesPlacementMixin",
     "compat.WaystonesTargetMixin",
     "compat.MekanismWorldUtilsMixin",

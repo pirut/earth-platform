@@ -4,9 +4,13 @@ import io.earthplatform.minecraft.cubic.CubeWorld;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.LevelHeightAccessor;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassWriter;
@@ -122,16 +126,78 @@ class CreateHeightMixinsTest {
 
     @Test void skipListKeepsTheCarrierAnswer() {
         ClassNode target = node("com/simibubi/create/compat/trainmap/TrainMapManager");
-        MethodNode skipped = method(target, "mapYtoAlpha", "(L" + LEVEL + ";)I");
-        call(skipped, 0, Opcodes.INVOKEVIRTUAL, LEVEL, "getMinBuildHeight", "()I");
+        MethodNode skipped = method(target, "mapYtoAlpha", "(D)I");
+        skipped.instructions.add(new InsnNode(Opcodes.ACONST_NULL));
+        skipped.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, LEVEL, "getMinBuildHeight", "()I", false));
         skipped.instructions.add(new InsnNode(Opcodes.IRETURN));
+        MethodNode overload = method(target, "mapYtoAlpha", "(L" + LEVEL + ";)I");
+        call(overload, 0, Opcodes.INVOKEVIRTUAL, LEVEL, "getMinBuildHeight", "()I");
+        overload.instructions.add(new InsnNode(Opcodes.IRETURN));
         MethodNode kept = method(target, "elsewhere", "(L" + LEVEL + ";)I");
         call(kept, 0, Opcodes.INVOKEVIRTUAL, LEVEL, "getMinBuildHeight", "()I");
         kept.instructions.add(new InsnNode(Opcodes.IRETURN));
 
-        assertEquals(1, CreateHeightMixins.rewrite(target));
+        assertEquals(2, CreateHeightMixins.rewrite(target));
         assertEquals(List.of("getMinBuildHeight"), calls(skipped));
+        assertEquals(List.of("getMinBuildHeight", "minBuildHeight"), calls(overload), "the skip list names the method's descriptor too");
         assertEquals(List.of("getMinBuildHeight", "minBuildHeight"), calls(kept));
+    }
+
+    @Test void warnsWhenAnAuditedSiteHasFewerCallsThanExpected() {
+        ClassNode target = node("com/simibubi/create/content/contraptions/pulley/PulleyBlockEntity");
+        MethodNode range = method(target, "getExtensionRange", "()I");
+        call(range, 0, Opcodes.INVOKEVIRTUAL, LEVEL, "getMinBuildHeight", "()I");
+        range.instructions.add(new InsnNode(Opcodes.IRETURN));
+        // getMinValue()I is audited too, but another mod's @Redirect took its call: the rewrite finds nothing there.
+        method(target, "getMinValue", "()I").instructions.add(new InsnNode(Opcodes.IRETURN));
+        Map<String, Integer> sites = new HashMap<>();
+        assertEquals(1, CreateHeightMixins.rewrite(target, sites));
+        assertEquals(List.of("getMinValue()I : net/minecraft/world/level/Level.getMinBuildHeight()I (0 of 1)"), CreateHeightMixins.shortfalls(target, sites));
+
+        ClassNode unlisted = node("com/simibubi/create/test/Unlisted");
+        Map<String, Integer> none = new HashMap<>();
+        CreateHeightMixins.rewrite(unlisted, none);
+        assertEquals(List.of(), CreateHeightMixins.shortfalls(unlisted, none));
+    }
+
+    @Test void everySkippedSiteIsAnAuditEntryAndTheTargetsAreExactlyTheRewrittenClasses() {
+        for (var site : CreateHeightMixins.AUDIT)
+            assertEquals(!site.rewrite(), CreateHeightMixins.SKIP.getOrDefault(site.clazz(), Set.of()).contains(site.method()), site.toString());
+    }
+
+    @Test void chorusTeleportClampsToTheCubesInCubicLevelsOnly() {
+        Flat flat = new Flat();
+        Cubic cubic = new Cubic();
+        // Create clamps the teleport's Y with Mth.clamp(y, 0, height - 1).
+        assertEquals(0.0, Mth.clamp(-200.0, CreateHeights.teleportMin(flat, 0), CreateHeights.teleportMax(flat, 383)));
+        assertEquals(383.0, Mth.clamp(900.0, CreateHeights.teleportMin(flat, 0), CreateHeights.teleportMax(flat, 383)));
+        assertEquals(-200.0, Mth.clamp(-200.0, CreateHeights.teleportMin(cubic, 0), CreateHeights.teleportMax(cubic, cubic.getHeight() - 1)));
+        assertEquals(900.0, Mth.clamp(900.0, CreateHeights.teleportMin(cubic, 0), CreateHeights.teleportMax(cubic, cubic.getHeight() - 1)));
+        assertEquals(CubeWorld.MAX_Y, Mth.clamp(1e9, CreateHeights.teleportMin(cubic, 0), CreateHeights.teleportMax(cubic, cubic.getHeight() - 1)));
+        assertEquals(CubeWorld.MIN_Y, Mth.clamp(-1e9, CreateHeights.teleportMin(cubic, 0), CreateHeights.teleportMax(cubic, cubic.getHeight() - 1)));
+    }
+
+    /** Create's chorus potato clamps its teleport Y to 0..height-1; a mixin gives cubic levels the cubes' range instead. */
+    @Test void chorusPotatoIsLeftToItsOwnMixin() {
+        ClassNode target = node("com/simibubi/create/content/equipment/potatoCannon/AllPotatoProjectileEntityHitActions$ChorusTeleport");
+        MethodNode execute = method(target, "execute", "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/phys/EntityHitResult;"
+                + "Lcom/simibubi/create/api/equipment/potatoCannon/PotatoProjectileEntityHitAction$Type;)Z");
+        execute.instructions.add(new InsnNode(Opcodes.ACONST_NULL));
+        execute.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, LEVEL, "getHeight", "()I", false));
+        execute.instructions.add(new InsnNode(Opcodes.IRETURN));
+        assertEquals(0, CreateHeightMixins.rewrite(target));
+        assertEquals(List.of("getHeight"), calls(execute));
+    }
+
+    /** Its beacon scan walks down to the level's bottom, which would be thousands of blocks per item per tick. */
+    @Test void chromaticCompoundKeepsTheCarrierAnswer() {
+        ClassNode target = node("com/simibubi/create/content/legacy/ChromaticCompoundItem");
+        MethodNode update = method(target, "onEntityItemUpdate", "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/item/ItemEntity;)Z");
+        update.instructions.add(new InsnNode(Opcodes.ACONST_NULL));
+        update.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, LEVEL, "getMinBuildHeight", "()I", false));
+        update.instructions.add(new InsnNode(Opcodes.IRETURN));
+        assertEquals(0, CreateHeightMixins.rewrite(target));
+        assertEquals(List.of("getMinBuildHeight"), calls(update));
     }
 
     @Test void rewrittenBytecodeRunsAndAnswersPerLevel() throws Exception {
@@ -147,7 +213,15 @@ class CreateHeightMixinsTest {
         outside.instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
         outside.instructions.add(new MethodInsnNode(Opcodes.INVOKEINTERFACE, HEIGHT, "isOutsideBuildHeight", "(L" + POS + ";)Z", true));
         outside.instructions.add(new InsnNode(Opcodes.IRETURN));
-        assertEquals(3, CreateHeightMixins.rewrite(target));
+        MethodNode height = method(target, "height", "(L" + HEIGHT + ";)I");
+        call(height, 0, Opcodes.INVOKEINTERFACE, HEIGHT, "getHeight", "()I");
+        height.instructions.add(new InsnNode(Opcodes.IRETURN));
+        MethodNode outsideY = method(target, "outsideY", "(L" + HEIGHT + ";I)Z");
+        outsideY.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        outsideY.instructions.add(new VarInsnNode(Opcodes.ILOAD, 1));
+        outsideY.instructions.add(new MethodInsnNode(Opcodes.INVOKEINTERFACE, HEIGHT, "isOutsideBuildHeight", "(I)Z", true));
+        outsideY.instructions.add(new InsnNode(Opcodes.IRETURN));
+        assertEquals(5, CreateHeightMixins.rewrite(target));
 
         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         target.accept(writer);
@@ -158,16 +232,26 @@ class CreateHeightMixinsTest {
         Method b = loaded.getMethod("bottom", LevelHeightAccessor.class);
         Method t = loaded.getMethod("top", LevelHeightAccessor.class);
         Method o = loaded.getMethod("outside", LevelHeightAccessor.class, BlockPos.class);
+        Method h = loaded.getMethod("height", LevelHeightAccessor.class);
+        Method y = loaded.getMethod("outsideY", LevelHeightAccessor.class, int.class);
 
         Flat flat = new Flat();
         assertEquals(-64, b.invoke(null, flat));
         assertEquals(320, t.invoke(null, flat));
         assertEquals(true, o.invoke(null, flat, new BlockPos(0, 400, 0)));
+        assertEquals(384, h.invoke(null, flat));
+        assertEquals(true, y.invoke(null, flat, 400));
+        assertEquals(false, y.invoke(null, flat, -64));
         Cubic cubic = new Cubic();
         assertEquals(CubeWorld.MIN_Y, b.invoke(null, cubic));
         assertEquals(CubeWorld.MAX_Y + 1, t.invoke(null, cubic));
         assertEquals(false, o.invoke(null, cubic, new BlockPos(0, 400, 0)));
         assertEquals(false, o.invoke(null, cubic, new BlockPos(0, -400, 0)));
+        assertEquals(32768, h.invoke(null, cubic));
+        assertEquals(false, y.invoke(null, cubic, 400));
+        assertEquals(false, y.invoke(null, cubic, -5000));
+        assertEquals(true, y.invoke(null, cubic, CubeWorld.MAX_Y + 1));
+        assertEquals(true, y.invoke(null, cubic, CubeWorld.MIN_Y - 1));
     }
 
     private static ClassNode node(String name) {

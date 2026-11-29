@@ -3,7 +3,7 @@ package io.earthplatform.minecraft.cubic.compat.create;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,42 +24,49 @@ import org.objectweb.asm.tree.analysis.BasicVerifier;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Checks the target list and skip list against a real Create jar, for when Create updates. Opt-in:
+ * Checks {@link CreateHeightMixins#AUDIT} against a real Create jar, for when Create updates. Opt-in:
  * set {@code EARTH_CREATE_JAR} to the jar, then run
- * {@code ./gradlew test --tests '*CreateHeightAuditTest' --rerun -i}. Every build-height call on a
- * level in Create's code must be in a target class or on the skip list, every target must still have
- * a call to rewrite, and the rewritten methods must verify.
+ * {@code ./gradlew test --tests '*CreateHeightAuditTest' --rerun -i}. The level height calls in Create's
+ * code must match the audit exactly, class by class and method by method; the rewrite must find every
+ * call it expects, and the targets must be the classes with a call to rewrite. The rewritten methods
+ * must verify, and every skipped entry must still match a call.
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_CREATE_JAR", matches = ".+")
 class CreateHeightAuditTest {
-    @Test void everyCreateHeightCallIsAudited() throws Exception {
+    @Test void createHeightCallsMatchTheAudit() throws Exception {
         Set<String> targets = targets();
-        Map<String, Integer> rewritten = new TreeMap<>();
-        List<String> unaudited = new ArrayList<>();
+        Map<String, Integer> found = new TreeMap<>(), rewritten = new TreeMap<>();
         try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(Path.of(System.getenv("EARTH_CREATE_JAR"))))) {
             for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
                 if (!entry.getName().startsWith("com/simibubi/create/") || !entry.getName().endsWith(".class")) continue;
                 ClassNode node = new ClassNode();
                 new ClassReader(zip.readAllBytes()).accept(node, 0);
-                for (MethodNode method : node.methods) {
-                    for (AbstractInsnNode insn : method.instructions) {
-                        if (!(insn instanceof MethodInsnNode call) || !CreateHeightMixins.OWNERS.contains(call.owner)
-                                || !CreateHeightMixins.CALLS.containsKey(call.name + call.desc)) continue;
-                        boolean skipped = CreateHeightMixins.SKIP.getOrDefault(node.name, Set.of()).contains(method.name);
-                        if (!targets.contains(node.name) && !skipped) unaudited.add(node.name + "." + method.name + " calls " + call.owner + "." + call.name);
-                    }
-                }
+                for (MethodNode method : node.methods)
+                    for (AbstractInsnNode insn : method.instructions)
+                        if (insn instanceof MethodInsnNode call && CreateHeightMixins.OWNERS.contains(call.owner) && CreateHeightMixins.CALLS.containsKey(call.name + call.desc))
+                            found.merge(key(node.name, method.name + method.desc, call.owner + "." + call.name + call.desc), 1, Integer::sum);
                 if (!targets.contains(node.name)) continue;
-                rewritten.put(node.name, CreateHeightMixins.rewrite(node));
+                Map<String, Integer> sites = new HashMap<>();
+                rewritten.put(node.name, CreateHeightMixins.rewrite(node, sites));
+                assertEquals(List.of(), CreateHeightMixins.shortfalls(node, sites), node.name + ": audited calls the rewrite did not find");
                 for (MethodNode method : node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
             }
         }
-        System.out.println("Create height rewrites: " + rewritten + ", total " + rewritten.values().stream().mapToInt(Integer::intValue).sum());
-        assertEquals(List.of(), unaudited, "height calls in classes neither targeted nor skipped");
+        Map<String, Integer> expected = new TreeMap<>();
+        for (CreateHeightMixins.Site site : CreateHeightMixins.AUDIT) expected.put(key(site.clazz(), site.method(), site.call()), site.count());
+        System.out.println("Create height calls: " + found.size() + " sites, " + rewritten.values().stream().mapToInt(Integer::intValue).sum() + " rewritten in " + rewritten);
+
+        assertEquals(expected, found, "the jar's level height calls differ from CreateHeightMixins.AUDIT");
+        for (CreateHeightMixins.Site site : CreateHeightMixins.AUDIT)
+            if (!site.rewrite()) assertTrue(found.containsKey(key(site.clazz(), site.method(), site.call())), "skipped entry matches no call in the jar: " + site);
+        Set<String> rewriteClasses = CreateHeightMixins.AUDIT.stream().filter(CreateHeightMixins.Site::rewrite).map(CreateHeightMixins.Site::clazz).collect(Collectors.toSet());
+        assertEquals(rewriteClasses, targets, "targets differ from the classes with audited calls to rewrite");
         assertEquals(targets, rewritten.keySet(), "targets missing from this Create jar");
-        assertEquals(Set.of(), rewritten.entrySet().stream().filter(e -> e.getValue() == 0).map(Map.Entry::getKey).collect(Collectors.toSet()),
-                "targets with nothing left to rewrite");
+        assertEquals(CreateHeightMixins.AUDIT.stream().filter(CreateHeightMixins.Site::rewrite).mapToInt(CreateHeightMixins.Site::count).sum(),
+                rewritten.values().stream().mapToInt(Integer::intValue).sum(), "calls rewritten");
     }
+
+    private static String key(String clazz, String method, String call) { return clazz + "#" + method + " : " + call; }
 
     /** The classes named by {@code CreateHeightTargetsMixin}, as internal names. */
     @SuppressWarnings("unchecked")

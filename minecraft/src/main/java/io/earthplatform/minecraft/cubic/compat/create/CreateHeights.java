@@ -39,4 +39,17 @@ public final class CreateHeights {
     public static boolean isOutsideBuildHeight(LevelHeightAccessor level, BlockPos pos, boolean original) {
         return cubic(level) ? !CubeWorld.inRange(pos.getY()) : original;
     }
+
+    /**
+     * The chorus potato's lowest teleport Y. Create clamps it to 0..height-1, which in a cubic level is
+     * the carrier's 16 blocks, so cubic levels get the cubes' range instead.
+     */
+    public static double teleportMin(LevelHeightAccessor level, double original) {
+        return cubic(level) ? CubeWorld.MIN_Y : original;
+    }
+
+    /** The chorus potato's highest teleport Y; see {@link #teleportMin}. */
+    public static double teleportMax(LevelHeightAccessor level, double original) {
+        return cubic(level) ? CubeWorld.MAX_Y : original;
+    }
 }
