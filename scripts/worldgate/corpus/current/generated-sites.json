@@ -1,0 +1,323 @@
+{
+  "barrier": "pre-dispatch",
+  "bte-dymaxion-v1": {
+    "forest_biome": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -796276,
+        5,
+        -354907
+      ],
+      "value": "minecraft:forest",
+      "xyz": [
+        -12740416,
+        80,
+        -5678512
+      ]
+    },
+    "glacial_lake": {
+      "capture": "water-generation-warm-bte-dymaxion-v1/capture/bte-dymaxion-v1",
+      "cube": [
+        -738956,
+        112,
+        -449119
+      ],
+      "value": "earthplatform:glacial_lake",
+      "xyz": [
+        -11823296,
+        1792,
+        -7185904
+      ]
+    },
+    "lava": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        0,
+        -639,
+        -1
+      ],
+      "value": "minecraft:lava",
+      "xyz": [
+        15,
+        -10218,
+        -16
+      ]
+    },
+    "modded_biome": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -796276,
+        5,
+        -354907
+      ],
+      "value": "regions_unexplored:grassland",
+      "xyz": [
+        -12740412,
+        80,
+        -5678512
+      ]
+    },
+    "modded_ore": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -796277,
+        0,
+        -354908
+      ],
+      "value": "galosphere:palladium_ore",
+      "xyz": [
+        -12740426,
+        5,
+        -5678513
+      ]
+    },
+    "ocean": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -1,
+        767,
+        1
+      ],
+      "value": "minecraft:deep_ocean",
+      "xyz": [
+        -16,
+        12272,
+        16
+      ]
+    },
+    "shore": {
+      "capture": "water-generation-warm-bte-dymaxion-v1/capture/bte-dymaxion-v1",
+      "cube": [
+        -796069,
+        5,
+        -354964
+      ],
+      "value": "minecraft:beach",
+      "xyz": [
+        -12737104,
+        80,
+        -5679424
+      ]
+    },
+    "structure_fluid_tick": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -796280,
+        3,
+        -354890
+      ],
+      "value": [
+        "minecraft:water",
+        5,
+        0
+      ],
+      "xyz": [
+        -12740480,
+        59,
+        -5678239
+      ]
+    },
+    "subsurface_air": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -796278,
+        0,
+        -354908
+      ],
+      "value": {
+        "block": "minecraft:air",
+        "surfaceY": 76
+      },
+      "xyz": [
+        -12740448,
+        0,
+        -5678528
+      ]
+    },
+    "tree_wood": {
+      "capture": "regions-structure-warm-2/capture/bte-dymaxion-v1",
+      "cube": [
+        -796276,
+        5,
+        -354907
+      ],
+      "value": "minecraft:spruce_log",
+      "xyz": [
+        -12740402,
+        80,
+        -5678509
+      ]
+    }
+  },
+  "loader": "neoforge",
+  "note": "These are saved, untouched world-generation cells and structure-owned fluid obligations. Repeated equality is evaluated separately.",
+  "profile": "Regions Unexplored and Galosphere",
+  "seed": 339088,
+  "sourceSHA256": {
+    "observed-bte-dymaxion-v1-regions-structure-warm-2.json": "663f96a08cd86c4589ea3721ba313b760a75e45689508d42160da95eef2c6160",
+    "regions-water-union-coverage.jsonl": "8cb6bd88367a5bb295d8f04013a9eaa6dc25e4f53f16a126e3e70e429751a353"
+  },
+  "web-mercator-v1": {
+    "forest_biome": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        1,
+        -277823
+      ],
+      "value": "regions_unexplored:deciduous_forest",
+      "xyz": [
+        -16,
+        16,
+        -4445168
+      ]
+    },
+    "glacial_lake": {
+      "capture": "water-generation-warm-web-mercator-v1/capture/web-mercator-v1",
+      "cube": [
+        -639452,
+        111,
+        -330851
+      ],
+      "value": "earthplatform:glacial_lake",
+      "xyz": [
+        -10231220,
+        1776,
+        -5293604
+      ]
+    },
+    "lava": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        -639,
+        -1
+      ],
+      "value": [
+        "minecraft:lava",
+        {
+          "level": "0"
+        }
+      ],
+      "xyz": [
+        -1,
+        -10209,
+        -11
+      ]
+    },
+    "modded_biome": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        1,
+        -277823
+      ],
+      "value": "regions_unexplored:grassland",
+      "xyz": [
+        -12,
+        16,
+        -4445156
+      ]
+    },
+    "modded_ore": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        1,
+        -277823
+      ],
+      "value": [
+        "galosphere:deepslate_palladium_ore",
+        {}
+      ],
+      "xyz": [
+        -11,
+        29,
+        -4445163
+      ]
+    },
+    "ocean": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        -639,
+        -1
+      ],
+      "value": "minecraft:deep_lukewarm_ocean",
+      "xyz": [
+        -12,
+        -10212,
+        -12
+      ]
+    },
+    "shore": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -671459,
+        2,
+        -219039
+      ],
+      "value": "minecraft:beach",
+      "xyz": [
+        -10743336,
+        32,
+        -3504624
+      ]
+    },
+    "structure_fluid_tick": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -671460,
+        3,
+        -219036
+      ],
+      "value": [
+        "minecraft:water",
+        5,
+        0
+      ],
+      "xyz": [
+        -10743349,
+        58,
+        -3504573
+      ]
+    },
+    "subsurface_air": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        1,
+        -277823
+      ],
+      "value": [
+        "minecraft:air",
+        {}
+      ],
+      "xyz": [
+        -1,
+        16,
+        -4445153
+      ]
+    },
+    "tree_wood": {
+      "capture": "regions-structure-warm-2/capture/web-mercator-v1",
+      "cube": [
+        -1,
+        6,
+        -277824
+      ],
+      "value": [
+        "regions_unexplored:small_oak_log",
+        {
+          "axis": "y",
+          "waterlogged": "false"
+        }
+      ],
+      "xyz": [
+        -16,
+        100,
+        -4445179
+      ]
+    }
+  }
+}

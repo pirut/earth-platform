@@ -146,3 +146,5 @@ primary Earth preset generated 57 Mythic ore blocks on NeoForge and zero on
 Fabric in that Mercator panel. Fabric also produced zero Mythic ore blocks
 in its 552-cube BTE panel. current/mercator-mythic-cross-loader.json records
 the cross-loader diagnostic. Loader-specific repeats use independent JVMs.
+
+The unmodified BTE pair differed in 529 voxel states and two entity records across 552 cubes. Both produced 1,776 naturally generated Galosphere ore blocks. The two offline cache receipts matched on all 5,984 files. See current/regions-bte-old-vs-old.json. current/generated-sites.json locates a saved XYZ for each of the ten required terrain features on both projections, including a fluid tick within placed structure bounds.
