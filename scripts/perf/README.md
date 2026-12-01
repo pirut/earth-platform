@@ -69,3 +69,23 @@ A busy-host old/old pair can bound observed variability but cannot approve the
 plan's >10% candidate regression gate. Cold OS disk-cache proof, real loader
 parity and fixed-pan Mac mini measurements must be collected separately on
 agent-created worlds with frozen settings.
+
+## Dedicated loader runs
+
+Install the worldgate probe into a new pinned worktree, then add the benchmark
+bodies with `python3 scripts/perf/install_server.py "$CHECKOUT"`. This removes
+JUnit discovery annotations and invokes the same methods after the dedicated
+loader starts. From the PR checkout, with JAVA_HOME and build inputs set:
+
+```sh
+python3 scripts/perf/server_pair.py fabric "$CHECKOUT" "$GRADLE_FABRIC" "$CACHE" "$WARM" CubicBench --warm
+python3 scripts/perf/server_pair.py fabric "$CHECKOUT" "$GRADLE_FABRIC" "$CACHE" "$PAIRS" CubicBench
+```
+
+Use a fresh output directory for FirstVisitBench and repeat both workloads with
+neoforge and its Gradle version. Warmups can populate the agent cache. Measured
+servers deny remote IP connections and rehash the cache. Check each runtime.log
+for missing data and fallback warnings, all workload completion milestones and
+the final fingerprints. Compare within the same harness. Allocation covers all
+JVM threads during the benchmark body. RSS is the largest one-second sample
+starting at method entry. Each member records its starting and ending load.
