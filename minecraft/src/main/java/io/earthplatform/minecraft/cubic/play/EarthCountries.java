@@ -140,8 +140,10 @@ public final class EarthCountries {
             if (in == null) throw new IOException("countries.bin is missing from the jar");
             byte[] data = new GZIPInputStream(in).readAllBytes();
             int[] at = {4};
-            if (data.length < 4 || data[0] != 'E' || data[1] != 'P' || data[2] != 'C' || data[3] != '1' && data[3] != '2') throw new IOException("not a country file");
-            boolean geonames = data[3] == '2';
+            if (data.length < 4 || data[0] != 'E' || data[1] != 'P' || data[2] != 'C' || data[3] < '1' || data[3] > '3') throw new IOException("not a country file");
+            boolean geonames = data[3] >= '2';
+            // EPC3 stores points in 1/1000 degree; they are kept in 1/10000 degree like the older files'.
+            int unit = data[3] == '3' ? 10 : 1;
             int count = (int) varint(data, at);
             List<Country> list = new ArrayList<>(count);
             for (int c = 0; c < count; c++) {
@@ -164,10 +166,11 @@ public final class EarthCountries {
                     for (int p = 0; p < points; p++) {
                         x += unzig(varint(data, at));
                         y += unzig(varint(data, at));
-                        ring[2 * p] = (int) x;
-                        ring[2 * p + 1] = (int) y;
-                        west = Math.min(west, (int) x); east = Math.max(east, (int) x);
-                        south = Math.min(south, (int) y); north = Math.max(north, (int) y);
+                        int px = (int) x * unit, py = (int) y * unit;
+                        ring[2 * p] = px;
+                        ring[2 * p + 1] = py;
+                        west = Math.min(west, px); east = Math.max(east, px);
+                        south = Math.min(south, py); north = Math.max(north, py);
                     }
                     rings.add(ring);
                 }
