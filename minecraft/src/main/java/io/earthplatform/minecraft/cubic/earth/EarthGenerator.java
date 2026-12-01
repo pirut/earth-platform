@@ -4434,6 +4434,26 @@ public final class EarthGenerator extends SurfaceGenerator {
         return waterY(x + d, z) == SEA || waterY(x - d, z) == SEA || waterY(x, z + d) == SEA || waterY(x, z - d) == SEA;
     }
 
+    /**
+     * Whether a dry column whose land cover is water or open ocean stands on a sea stack or islet: the sea lies within
+     * {@value #STACK_REACH} blocks along at least six of eight lines out from it, so the land is a few dozen blocks
+     * across at most. A coast the cover has drawn a little out of place (a band of "water" along a cliff top, as at the
+     * Cliffs of Moher) has the sea on one side only and is not one.
+     */
+    private boolean seaStack(int x, int z, int y, int voxel) {
+        if (y <= SEA || voxel >= SHORE_VOXEL || quick()) return false;
+        int sea = 0;
+        for (int k = 0; k < 8; k++) {
+            if (waterY(x + (int) (RING_X[k] * STACK_REACH / 2), z + (int) (RING_Z[k] * STACK_REACH / 2)) == SEA
+                    || waterY(x + (int) (RING_X[k] * STACK_REACH), z + (int) (RING_Z[k] * STACK_REACH)) == SEA) sea++;
+            if (sea + 7 - k < 6) return false;
+        }
+        return true;
+    }
+
+    /** Blocks out from a column that {@link #seaStack} looks for the sea. */
+    private static final int STACK_REACH = 32;
+
     /** Whether a dry column sits on a tiny offshore speck surrounded by sea on at least three sides. */
     boolean seaSurrounded(int x, int z) {
         int sea = 0;
@@ -4551,8 +4571,14 @@ public final class EarthGenerator extends SurfaceGenerator {
                     covered = steep > 0.8 ? new Surface(stonyShore, STONE, STONE, 0, 0, 0, 0, 0, false)
                             : beachSurface(x, z, t, steep, false, 0, modded);
                 } else {
+                    boolean seaCover = code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA;
                     code = marsh != WorldCoverSource.NO_DATA ? marsh : typical(local.zone());
                     covered = covered(code, x, z, y, local, steep, roll, slope, voxel, modded);
+                    // A sea stack or islet the cover sees only as sea keeps the ground the climate gives it but grows no trees
+                    // (#246: a lone jungle tree stood on one off Guam): the cover saw no wood there.
+                    if (seaCover && covered != null && covered.trees() > 0 && marsh == WorldCoverSource.NO_DATA && seaStack(x, z, y, voxel))
+                        covered = new Surface(covered.biome(), covered.top(), covered.under(), 0, covered.spruce(), covered.birch(),
+                                covered.grass(), covered.flowers(), covered.ferns(), covered.broadleaf(), covered.scrub());
                 }
             }
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and

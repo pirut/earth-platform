@@ -434,6 +434,11 @@ class EarthSurfaceRulesTest {
             assertEquals(0, speck.trees(), "isolated dry NO_DATA speck in tropical sea must not fall back to TREE_COVER");
             assertTrue(speck.biome().is(Biomes.BEACH) || speck.biome().is(Biomes.STONY_SHORE),
                     "isolated offshore speck should be treeless shore, got " + speck.biome());
+            // A taller sea stack the cover sees only as sea (#246: a jungle tree stood on one off Guam) grows no trees either.
+            for (int rise : new int[] {5, 9, 14, 30}) {
+                Surface stack = oceanEarth.surface(pos[0], pos[1], oceanEarth.seaLevel() + rise, EarthGenerator.DRY, 0, 1, null);
+                assertEquals(0, stack.trees(), "a sea stack " + rise + " m high grows no trees");
+            }
         } finally {
             server.stop(0);
         }
