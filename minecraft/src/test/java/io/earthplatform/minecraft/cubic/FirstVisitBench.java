@@ -518,8 +518,8 @@ class FirstVisitBench {
         void stop() throws InterruptedException { running = false; thread.join(); }
 
         @Override public String toString() {
-            return String.format(Locale.ROOT, "tick stand-in (%d ticks): starts late p50 %.1f ms, p99 %.1f ms, most %.1f ms; %.1f ms of work took p50 %.1f ms, p99 %.1f ms, most %.1f ms",
-                    late.size(), at(late, 50), at(late, 99), at(late, 100), idle / 1e6, at(took, 50), at(took, 99), at(took, 100));
+            return String.format(Locale.ROOT, "tick stand-in (%d ticks): starts late p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, most %.1f ms; %.1f ms of work took p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, most %.1f ms",
+                    late.size(), at(late, 50), at(late, 95), at(late, 99), at(late, 100), idle / 1e6, at(took, 50), at(took, 95), at(took, 99), at(took, 100));
         }
 
         private static double at(LongArrayList values, int percent) {
