@@ -261,6 +261,8 @@ class EarthSurfaceRulesTest {
         assertTrue(tundraGrass.trees() > 0, tundraGrass.toString());
         // Warm-summered boreal open ground is untouched.
         assertFalse(EarthGenerator.subpolarOpen(new EarthGenerator.Local(ClimateZone.SUBARCTIC, 2, 15, 600, ClimateSource.DFC)));
+        // The Alps' subalpine belt, as cool in summer for its height but with continental seasons, keeps its taiga.
+        assertFalse(EarthGenerator.subpolarOpen(new EarthGenerator.Local(ClimateZone.SUBARCTIC, 0.5, 9.5, 2300, ClimateSource.DFC)));
     }
     @Test
     void arcticColdPeatlandDoesNotAssignUnfrozenBogOrSwamp() {

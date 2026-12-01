@@ -5220,13 +5220,18 @@ public final class EarthGenerator extends SurfaceGenerator {
      * Whether a subarctic climate is the cool maritime kind, where open land is treeless: summers too cool for spruce
      * (the warmest month under 11.5 °C, near the treeline's 10 °C) yet winters so mild the year averages above freezing,
      * as in Iceland, the Aleutians and the outer Norwegian coast. Continental tundra edges, with the same cool summers,
-     * average far below freezing and keep their scattered spruce.
+     * average far below freezing and keep their scattered spruce. So does the subalpine belt of mountains such as the
+     * Alps, cool in summer only for its height: its seasons swing as widely as the lowlands' below, so its warmest
+     * month stands more than {@value #SUBPOLAR_SWING} degrees over the year's mean, where an ocean-tempered one's does not.
      */
     static boolean subpolarOpen(Local local) {
-        return local.zone() == ClimateZone.SUBARCTIC && local.warmest() < SUBPOLAR_WARMEST && local.temperature() > 0;
+        return local.zone() == ClimateZone.SUBARCTIC && local.warmest() < SUBPOLAR_WARMEST && local.temperature() > 0
+                && local.warmest() - local.temperature() < SUBPOLAR_SWING;
     }
 
     static final double SUBPOLAR_WARMEST = 11.5;
+    /** Most degrees the warmest month stands over the year's mean in an ocean-tempered climate (Iceland 4 to 7, the Alps 9). */
+    static final double SUBPOLAR_SWING = 8;
 
     /** Whether the canopy map measures the stand here under 4 m: scrub, not trees. Unmeasured ground is not low. */
     private boolean lowStand(int x, int z, int voxel) {
