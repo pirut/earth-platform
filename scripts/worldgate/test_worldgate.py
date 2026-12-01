@@ -1,0 +1,162 @@
+"""End-to-end mutation controls with an independent NBT writer (nbtlib 2.0.4)."""
+import contextlib
+import copy
+import gzip
+import io
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+from argparse import Namespace
+
+import nbtlib as n
+import compare
+import inventory
+
+
+def compound_list(*values):
+    return n.List[n.Compound](values)
+
+
+def ints(**values):
+    return {key: n.Int(value) for key, value in values.items()}
+
+
+def make_cube():
+    pos = ints(x=-1, y=0, z=0)
+    tick = n.Compound(dict(pos, id=n.String("minecraft:water"), **ints(priority=1, delay=4)))
+    named = n.Compound({"id": n.String("test:sample"), "components": n.Compound({"test:n": n.Byte(7)})})
+    passenger = n.Compound({"id": n.String("minecraft:pig"), "UUID": n.IntArray([0, 1, 2, 3])})
+    entity = n.Compound({"id": n.String("minecraft:boat"), "Pos": n.List[n.Double]([-1, 0, 0]),
+                         "Passengers": compound_list(passenger)})
+    be = n.Compound(dict(pos, id=n.String("test:crate"), Items=compound_list(named)))
+    palette = compound_list(n.Compound({"Name": n.String("minecraft:air")}),
+                            n.Compound({"Name": n.String("minecraft:stone")}))
+    return n.Compound(dict(pos, v=n.Int(1), untouched=n.Byte(1), unpopulated=n.Byte(1),
+                           blocks=n.Compound({"palette": palette, "data": n.LongArray([0]*256)}),
+                           biomes=n.Compound({"palette": n.List[n.String](["minecraft:river"])}),
+                           block_entities=compound_list(be), entities=compound_list(entity),
+                           block_ticks=compound_list(tick), fluid_ticks=compound_list(copy.deepcopy(tick), copy.deepcopy(tick)),
+                           extras=n.Compound({"post_process": n.IntArray([3, 1])})))
+
+
+def raw(tag):
+    data = io.BytesIO()
+    n.File(tag).write(data)
+    return data.getvalue()
+
+
+def write_chunk(path, tag):
+    path.parent.mkdir(exist_ok=True)
+    payload = zlib.compress(raw(tag))
+    sector = struct.pack(">IB", len(payload) + 1, 2) + payload
+    header = bytearray(8192)
+    header[31*4:32*4] = b"\0\0\2\1"  # chunk -1,0 in region -1,0
+    path.write_bytes(header + sector.ljust(4096, b"\0"))
+
+
+class WorldGateTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.world = self.root / "fixture"
+        self.regions = self.world / "cubes"
+        self.regions.mkdir(parents=True)
+        self.manifest = self.root / "panel.json"
+        self.manifest.write_text(json.dumps({"seed": 19, "pin": "test", "cubes": [[-1, 0, 0]]}))
+        self.cube = make_cube()
+        self.maps = self.root / "maps"
+        self.draw_heights(64)
+        self.capture_carrier()
+
+    def draw_heights(self, first):
+        with self.maps.open("w") as stream:
+            for x in range(-16, 0):
+                for z in range(16):
+                    for kind in ("sky", "surface", "WORLD_SURFACE", "OCEAN_FLOOR",
+                                 "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES",
+                                 "WORLD_SURFACE_WG", "OCEAN_FLOOR_WG"):
+                        print(json.dumps(dict(cube=[-1, 0, 0], xyz=[x, 0, z], type=kind,
+                                              value=first if (x,z,kind)==(-1,0,"sky") else 64)), file=stream)
+
+    def capture_carrier(self):
+        tag = self.cube["fluid_ticks"][0]
+        new = n.Compound({key: tag[old] for key, old in
+                          zip("ixyztp", ("id","x","y","z","delay","priority"))})
+        self.carrier = n.Compound({"fluid_ticks": compound_list(new), "block_ticks": compound_list(new)})
+        self.live = n.Compound({"Entities": copy.deepcopy(self.cube["entities"])})
+        self.write_carrier()
+
+    def write_carrier(self):
+        for folder, tag in [("region", self.carrier), ("entities", self.live)]:
+            write_chunk(self.world / folder / "r.-1.0.mca", tag)
+
+    def save(self, name):
+        region = {"v": n.Int(1), "cubes": n.Compound({compare.packed((-1,0,0)): self.cube})}
+        (self.regions / "r.-1.0.0.nbt").write_bytes(gzip.compress(raw(region)))
+        db = self.root / name
+        compare.dump(Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
+                               heights=self.maps, output=db, phase="after-restart"))
+        return db
+
+    def differences(self, old, new):
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            status = compare.diff(Namespace(old=old, new=new))
+        summary = json.loads(report.getvalue().splitlines()[-1])
+        self.assertEqual(status, int(summary["differences"] > 0))
+        return summary["by_category"]
+
+    def test_equivalent_encodings(self):
+        old = self.save("legacy")
+        for name in ("block_ticks", "fluid_ticks"):
+            nested = [n.Compound({k: tick[v] for k,v in zip("ixyztp", ("id","x","y","z","delay","priority"))})
+                      for tick in self.cube.pop(name)]
+            self.cube["extras"][name] = compound_list(*nested)
+        self.cube["blocks"]["palette"].reverse()
+        self.cube["blocks"]["data"] = n.LongArray([0x1111111111111111]*256)
+        for i in range(2):
+            self.assertEqual(self.differences(old, self.save(f"nested{i}")), {})
+
+    def test_mutations(self):
+        old = self.save("original")
+        self.cube["blocks"]["data"][0] = 1
+        self.cube["biomes"]["palette"][0] = n.String("minecraft:ocean")
+        self.cube["block_entities"][0]["Items"][0]["components"]["test:n"] = n.Int(7)
+        self.cube["entities"][0]["Passengers"][0]["UUID"][0] = 1
+        self.cube["extras"]["post_process"] = n.IntArray([1, 3])
+        self.cube["block_ticks"][0]["delay"] = n.Int(3)
+        self.cube["fluid_ticks"].pop()
+        self.cube.pop("unpopulated")
+        self.cube.pop("untouched")
+        self.cube["future"] = n.String("opaque")
+        self.draw_heights(65)
+        self.carrier["fluid_ticks"][0]["p"] = n.Int(-1)
+        self.carrier["block_ticks"].clear()
+        self.live["Entities"][0]["Passengers"].clear()
+        self.write_carrier()
+        result = self.differences(old, self.save("mutated"))
+        expected = ("blocks", "biomes", "block_entities", "entities", "extras", "block_ticks",
+                    "fluid_ticks", "unpopulated", "untouched", "cube_fields", "heightmaps",
+                    "carrier_fluid_ticks", "carrier_block_ticks", "live_entities")
+        self.assertEqual(result, {category: 64 if category == "biomes" else 1 for category in expected})
+        if __name__ == "__main__":
+            print(json.dumps(result, sort_keys=True))
+
+    def test_restore(self):
+        self.save("first")
+        digest = inventory.hashes(self.world)
+        backup = self.root / "backup"
+        restored = self.root / "restored"
+        inventory.verified_copy(self.world, backup, digest)
+        inventory.verified_copy(backup, restored, digest)
+        self.assertEqual(list(inventory.inventory(self.world)), list(inventory.inventory(restored)))
+        with self.assertRaises(FileExistsError):
+            inventory.verified_copy(backup, restored, digest)
+
+
+if __name__ == "__main__":
+    unittest.main()

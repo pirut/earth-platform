@@ -1,0 +1,253 @@
+"""Dump a frozen coordinate panel to SQLite and report semantic differences."""
+import argparse
+import collections
+import gzip
+import json
+import math
+from pathlib import Path
+import sqlite3
+import struct
+import sys
+
+from nbt import chunks, field, items, parse
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def cells(tag, name, side):
+    container = field(tag, name, 10)
+    palette = items(container, "palette", 10 if name == "blocks" else 8)
+    if not palette:
+        raise ValueError(f"empty {name} palette")
+    if name == "blocks":
+        states = []
+        for entry in palette:
+            state = field(entry, "Name", 8)
+            props = field(entry, "Properties", 10) if "Properties" in entry else {}
+            states.append([state, {key: field(props, key, 8) for key in props}])
+        palette = states
+    size = side ** 3
+    if len(palette) == 1 and "data" not in container:
+        yield from [palette[0]] * size
+        return
+    bits = max(4 if side == 16 else 1, (len(palette) - 1).bit_length())
+    per_word = 64 // bits
+    words = field(container, "data", 12)
+    if len(words) != (size + per_word - 1) // per_word:
+        raise ValueError(f"wrong {name} packed length")
+    for i in range(size):
+        index = (words[i // per_word] >> (bits * (i % per_word))) & ((1 << bits) - 1)
+        yield palette[index]
+
+
+def absolute(cube, local):
+    return tuple(c * 16 + n for c, n in zip(cube, local))
+
+
+def coordinates(tag):
+    return tuple(field(tag, axis, 3) for axis in "xyz")
+
+
+def lane(tag, key, native):
+    result = []
+    for tick in items(tag, key, 10):
+        pos = coordinates(tick)
+        names = ("i", "t", "p") if native else ("id", "delay", "priority")
+        result.append((pos, field(tick, names[0], 8), field(tick, names[1], 3),
+                       field(tick, names[2], 3)))
+    return result
+
+
+def entity_pos(entity):
+    coords = items(entity, "Pos", 6)
+    if len(coords) != 3:
+        raise ValueError("invalid entity Pos")
+    return tuple(math.floor(struct.unpack(">d", bytes.fromhex(v))[0]) for v in coords)
+
+
+def cube_rows(cube, tag):
+    origin = absolute(cube, (0, 0, 0))
+    if coordinates(tag) != cube:
+        raise ValueError(f"stored XYZ does not match key {cube}")
+    for name, side in (("blocks", 16), ("biomes", 4)):
+        for i, value in enumerate(cells(tag, name, side)):
+            scale = 16 // side
+            local = ((i % side) * scale, (i // (side*side)) * scale, ((i // side) % side) * scale)
+            yield name, absolute(cube, local), "", value
+    for name in ("untouched", "unpopulated"):
+        yield name, origin, "", field(tag, name, 1) if name in tag else 0
+    for name in ("block_entities", "entities"):
+        if name in tag:
+            for i, entity in enumerate(items(tag, name, 10)):
+                pos = coordinates(entity) if name == "block_entities" else entity_pos(entity)
+                yield name, pos, "" if name == "block_entities" else str(i), entity
+    extras = field(tag, "extras", 10) if "extras" in tag else {}
+    lanes = ("block_ticks", "fluid_ticks")
+    for name in lanes:
+        old = lane(tag, name, False) if name in tag else []
+        new = lane(extras, name, True) if name in extras else []
+        if old and new and old != new:
+            raise ValueError(f"conflicting {name} lanes in {cube}")
+        for i, (pos, kind, delay, priority) in enumerate(old or new):
+            if tuple(n // 16 for n in pos) != cube:
+                raise ValueError(f"out-of-cube {name} at {pos}")
+            yield name, pos, str(i), [kind, delay, priority]
+    for key in extras.keys() - set(lanes):
+        yield "extras", origin, key, extras[key]
+    known = {"x", "y", "z", "blocks", "biomes", "unpopulated", "untouched", "entities",
+             "block_entities", "extras", *lanes}
+    for key in tag.keys() - known:
+        yield "cube_fields", origin, key, tag[key]
+
+
+def packed(cube):
+    x, y, z = cube
+    val = ((x & 0x3fffff) << 42) | ((z & 0x3fffff) << 20) | (y & 0xfffff)
+    return str(val - (1 << 64) if val >= 1 << 63 else val)
+
+
+def carrier_rows(dimension, panel):
+    if not dimension.is_dir():
+        raise ValueError(f"missing capture dimension {dimension}")
+    columns = {(x, z) for x, _, z in panel}
+    for folder in ("region", "entities"):
+        for rx, rz in sorted({(x // 32, z // 32) for x, z in columns}):
+            path = dimension / folder / f"r.{rx}.{rz}.mca"
+            if not path.exists():
+                continue
+            for col, chunk in chunks(path):
+                if col not in columns:
+                    continue
+                if folder == "entities":
+                    for i, entity in enumerate(items(chunk, "Entities", 10)):
+                        pos = entity_pos(entity)
+                        cube = tuple(n // 16 for n in pos)
+                        if cube in panel:
+                            yield cube, "live_entities", pos, str(i), entity
+                    continue
+                for name in ("block_ticks", "fluid_ticks"):
+                    if name in chunk:
+                        for i, (pos, kind, delay, priority) in enumerate(lane(chunk, name, True)):
+                            cube = tuple(n // 16 for n in pos)
+                            if cube in panel:
+                                yield cube, "carrier_" + name, pos, str(i), [kind, delay, priority]
+
+
+def heights(path, panel, types):
+    counts = collections.Counter()
+    with path.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            cube, pos = tuple(row["cube"]), tuple(row["xyz"])
+            kind = row["type"]
+            if cube not in panel or kind not in types or len(pos) != 3:
+                raise ValueError(f"unexpected heightmap key {row}")
+            if (pos[0] // 16, pos[2] // 16) != (cube[0], cube[2]):
+                raise ValueError(f"heightmap column outside cube {row}")
+            value = row["value"]
+            if type(value) != int:
+                raise ValueError("expected integer height")
+            counts[cube, kind] += 1
+            yield cube, "heightmaps", (pos[0], cube[1]*16, pos[2]), kind, value
+    for cube in panel:
+        for kind in types:
+            if counts[cube, kind] != 256:
+                raise ValueError(f"incomplete heightmap {kind} in {cube}")
+
+
+def records(args, manifest):
+    panel = set(map(tuple, manifest["cubes"]))
+    if not panel or len(panel) != len(manifest["cubes"]):
+        raise ValueError("empty panel or duplicate cube")
+    groups = collections.defaultdict(list)
+    for cube in panel:
+        groups[tuple(n // 8 for n in cube)].append(cube)
+    for (rx, ry, rz), group in sorted(groups.items()):
+        path = args.regions / f"r.{rx}.{ry}.{rz}.nbt"
+        region = field(parse(gzip.decompress(path.read_bytes())), "cubes", 10)
+        for cube in sorted(group):
+            tag = field(region, packed(cube), 10)
+            for row in cube_rows(cube, tag):
+                yield (cube, *row)
+    types = manifest.get("heightmaps", ["surface", "sky", "WORLD_SURFACE", "OCEAN_FLOOR",
+                                        "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES",
+                                        "WORLD_SURFACE_WG", "OCEAN_FLOOR_WG"])
+    if not {"surface", "sky"}.issubset(types):
+        raise ValueError("manifest requires surface and sky heightmaps")
+    yield from heights(args.heights, panel, types)
+    yield from carrier_rows(args.dimension, panel)
+
+
+def dump(args):
+    manifest = json.loads(args.manifest.read_text())
+    meta = {k: manifest[k] for k in ("seed", "pin")}
+    meta["phase"] = args.phase
+    # Exclusive create. Failed captures cannot be mistaken for complete ones.
+    args.output.touch(exist_ok=False)
+    try:
+        with sqlite3.connect(args.output) as db:
+            db.execute("create table metadata(value text)")
+            db.execute("insert into metadata values(?)", (encode(meta),))
+            db.execute("""create table records(category text, cube text, xyz text, slot text, value text,
+                       primary key(category,cube,xyz,slot)) without rowid""")
+            db.executemany("insert into records values(?,?,?,?,?)",
+                           ((kind, encode(cube), encode(pos), slot, encode(val))
+                            for cube, kind, pos, slot, val in records(args, manifest)))
+    except BaseException:
+        args.output.unlink()
+        raise
+
+
+def diff(args):
+    def connect(path):
+        return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    with connect(args.old) as old, connect(args.new) as new:
+        meta, other = (json.loads(db.execute("select value from metadata").fetchone()[0])
+                       for db in (old, new))
+        if meta != other:
+            raise ValueError(f"unmatched capture metadata: {meta} and {other}")
+        sql = "select * from records order by category,cube,xyz,slot"
+        a, b = old.execute(sql), new.execute(sql)
+        left, right = next(a, None), next(b, None)
+        counts = collections.Counter()
+        totals = collections.Counter()
+        while left or right:
+            key = min(row[:4] for row in (left, right) if row)
+            values = []
+            for row in (left, right):
+                values.append(row[-1] if row and row[:4] == key else None)
+            category, cube, pos, slot = key
+            totals[category] += 1
+            if values[0] != values[1]:
+                counts[category] += 1
+                print(encode(dict(meta, category=category, cube=json.loads(cube), xyz=json.loads(pos),
+                                  slot=slot, old=json.loads(values[0]) if values[0] else None,
+                                  new=json.loads(values[1]) if values[1] else None)))
+            if values[0] is not None:
+                left = next(a, None)
+            if values[1] is not None:
+                right = next(b, None)
+        print(encode(dict(meta, compared=totals, differences=sum(counts.values()), by_category=counts)))
+        return int(bool(counts))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(required=True)
+    p = modes.add_parser("dump")
+    for name in ("manifest", "regions", "dimension", "heights", "output"):
+        p.add_argument(name, type=Path)
+    p.add_argument("phase", choices=("before-dispatch", "after-restart"))
+    p.set_defaults(run=dump)
+    p = modes.add_parser("diff")
+    for name in ("old", "new"):
+        p.add_argument(name, type=Path)
+    p.set_defaults(run=diff)
+    args = parser.parse_args()
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
