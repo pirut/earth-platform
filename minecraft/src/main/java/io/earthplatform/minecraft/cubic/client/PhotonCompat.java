@@ -144,7 +144,8 @@ public final class PhotonCompat {
                 "#ifdef EARTH_DEPTH_FROM_COMBINED\n$1vec3 reflection = vec3(0.0);\n#else\n$1$2\n#endif", 1));
         edit(staging, "program/d4_deferred_shading.fsh", PhotonCompat::deferredShading);
         // Voxy's own far water buffer (colortex16) doesn't exist under Iris; Photon only reads it for far water we don't draw.
-        edit(staging, "program/c1_blend_layers.fsh", text -> replace(text,
+        // Photon before 1.3 has no Voxy code and no such line.
+        edit(staging, "program/c1_blend_layers.fsh", text -> !text.contains("colortex16") ? text : replace(text,
                 "(?m)^([ \\t]*)vec4 gbuffer_data = texelFetch\\(colortex16, texel, 0\\);[ \\t]*$",
                 "$1vec4 gbuffer_data = vec4(0.0);", 1));
         // The cloud shadow map's pass refuses to compile without Cloud Shadows; it is switched off then instead.
