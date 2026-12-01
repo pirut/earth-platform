@@ -34,7 +34,7 @@ dry before dispatch. Read the completion and live-carriers receipts together.
 For the current-data panel add `--current-data --generation-mods "$LOADER_JARS"`
 and use a separate dataset cache. The runner verifies the four jars against
 `../corpus/generation-mods.json` before boot. Warm the cache once with
-`--warm`, freeze hashes for every file, and run independent captures offline.
+`--warm`, pass the resulting `--cache-manifest "$WARM/cache-sha256.json"` to each offline run. The runner rehashes the entire cache before and after the capture.
 The probe pins settings through CubicSettings, enables structures, searches
 the ocean site for a shipwreck or ruin, and retains underground neighbour
 cubes. Check actual generated witnesses with coverage.py. Finding a structure

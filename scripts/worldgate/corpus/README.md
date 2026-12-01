@@ -48,3 +48,12 @@ Supply four capture directories with their own COMPLETE receipts. Use the same
 command with fabric for Fabric. A differing file requires a coordinate-level
 semantic dump and diff. The gate still needs full-data pins, generated modded
 ore and biome, a generated fluid-bearing structure, and live carrier replay.
+
+The current-data probe also visits the Lake Louise coordinates from EarthPlaces
+and the Black Forest coordinates from ForestTypesTest. Its empty-world control
+opens a directory with neither a generator pin nor cube regions and records
+the Earth settings selected there. The historical fallback control removes
+the pin beside existing cube regions and checks the newly selected Highlands
+settings. Coverage also reports forest biomes and air at least 16 blocks below
+the generated surface. Inspect the witnesses within the intended geographic
+site before accepting a regional forest, cave or glacial-lake claim.

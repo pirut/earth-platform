@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -12,11 +13,18 @@ from nbt import chunks, field, parse
 def files(root):
     if not root.is_dir() or root.is_symlink():
         raise ValueError("expected an offline save directory")
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
-            raise ValueError(f"refusing link or special file {path}")
-        if path.is_file():
+    # pathlib globbing can suppress unreadable-directory errors. A complete
+    # inventory must fail if any directory in the stopped save cannot be read.
+    with os.scandir(root) as entries:
+        children = sorted(entries, key=lambda entry: entry.name)
+    for child in children:
+        path = Path(child.path)
+        if child.is_dir(follow_symlinks=False):
+            yield from files(path)
+        elif child.is_file(follow_symlinks=False):
             yield path
+        else:
+            raise ValueError(f"refusing link or special file {path}")
 
 
 def digest(path):

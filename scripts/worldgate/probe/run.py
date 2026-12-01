@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from inventory import digest
+from inventory import digest, hashes
 
 
 def main():
@@ -25,6 +25,8 @@ def main():
                    help="use the current Earth preset, generator settings and normal dataset cache layout")
     p.add_argument("--generation-mods", type=Path,
                    help="directory containing the four checksummed generation jars for this loader")
+    p.add_argument("--cache-manifest", type=Path,
+                   help="cache-sha256.json issued by a completed current-data warmup")
     args = p.parse_args()
     if args.current_data and not args.generation_mods:
         p.error("--current-data needs --generation-mods")
@@ -36,6 +38,13 @@ def main():
         p.error("--restart-from needs a completed capture")
     if not args.warm and not args.cache.is_dir():
         p.error("offline cache is missing")
+    expected_cache = None
+    if args.current_data and not args.warm:
+        if not args.cache_manifest:
+            p.error("offline current-data runs need the warmup --cache-manifest")
+        expected_cache = json.loads(args.cache_manifest.read_text())
+        if not expected_cache or hashes(args.cache) != expected_cache:
+            raise ValueError("current dataset cache differs from frozen inputs")
     root = args.output.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     game = root / "server"
@@ -95,6 +104,12 @@ def main():
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():
         raise RuntimeError("server exited without completing the capture")
+    if args.current_data:
+        actual_cache = hashes(args.cache)
+        if not actual_cache or (expected_cache is not None and actual_cache != expected_cache):
+            (capture / "COMPLETE").unlink()
+            raise ValueError("empty or changed current dataset cache")
+        (root / "cache-sha256.json").write_text(json.dumps(actual_cache, sort_keys=True, indent=2) + "\n")
 
 
 if __name__ == "__main__":

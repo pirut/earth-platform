@@ -12,6 +12,11 @@ def observed(db):
     db.execute("""create temp table generated as select cube from records
                   where category='untouched' and value='1'""")
     db.execute("create unique index generated_cube on generated(cube)")
+    # Cave carving may leave ordinary air in the interior of an underground section.
+    surfaces = {}
+    for xyz, value in db.execute("select xyz, value from records where category='heightmaps' and slot='surface'"):
+        x, _, z = json.loads(xyz)
+        surfaces[x, z] = json.loads(value)
     sql = """select category, records.cube, xyz, value from records join generated using(cube)
              where category in ('blocks','biomes','fluid_ticks')"""
     names = collections.Counter()
@@ -24,8 +29,10 @@ def observed(db):
             kinds = []
             if block == "minecraft:lava":
                 kinds.append("lava")
-            if block == "minecraft:cave_air":
-                kinds.append("cave_air")
+            if block in ("minecraft:cave_air", "minecraft:air"):
+                x, y, z = json.loads(xyz)
+                if y <= surfaces[x, z] - 16:
+                    kinds.append("subsurface_air")
             if block.endswith(("_log", "_wood")):
                 kinds.append("tree_wood")
             if not block.startswith("minecraft:") and block.endswith("_ore"):
@@ -35,6 +42,8 @@ def observed(db):
             kinds = []
             if biome == "earthplatform:glacial_lake":
                 kinds.append("glacial_lake")
+            if "forest" in biome or "woodland" in biome or "taiga" in biome:
+                kinds.append("forest_biome")
             if "ocean" in biome:
                 kinds.append("ocean")
             if biome.endswith(("beach", "shore")):
@@ -61,7 +70,7 @@ def main():
             print(json.dumps(dict(meta, counts=counts, examples=locations), sort_keys=True))
             seen.update(counts)
     required = {"structure_fluid_tick", "lava", "tree_wood", "modded_ore", "glacial_lake",
-                "ocean", "modded_biome"}
+                "ocean", "shore", "modded_biome", "subsurface_air", "forest_biome"}
     missing = sorted(required - seen)
     print(json.dumps({"missing": missing}))
     return int(bool(missing))

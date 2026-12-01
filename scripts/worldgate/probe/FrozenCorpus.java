@@ -128,7 +128,7 @@ public final class FrozenCorpus {
                     List<int[]> centres = new ArrayList<>();
                     if (generator instanceof EarthGenerator earth) {
                         double[][] places = currentData
-                                ? new double[][] {{37.745,-119.59},{36.96,-122.02},{36.95,-122.05},{64.047,-16.185},{47.0,10.0},{45.0,0}}
+                                ? new double[][] {{37.745,-119.59},{36.96,-122.02},{36.95,-122.05},{64.047,-16.185},{51.4166,-116.2150},{48.2,8.2},{47.0,10.0},{45.0,0}}
                                 : new double[][] {{37.745,-119.59},{36.96,-122.02},{46.58,8.41},{47.0,10.0},{45.0,0}};
                         for (double[] place : places) {
                             double[] xz = earth.grid().toBlock(place[0],place[1]);
@@ -193,6 +193,11 @@ public final class FrozenCorpus {
                     finally { store.close(); }
                     if(pin.equals("highlands-v1")) {
                         Files.deleteIfExists(folder.resolve("generator.properties"));
+                        Path empty = Files.createDirectory(fixture.resolve("empty-new-world"));
+                        CubeGenerator newWorld = CubicSettings.open(empty, SEED, biomes);
+                        if (!(newWorld instanceof EarthGenerator)) throw new IllegalStateException("Empty world selected " + newWorld.id());
+                        Files.copy(empty.resolve("generator.properties"), fixture.resolve("new-world-generator.properties"));
+                        newWorld.detach();
                         CubeGenerator selected=CubicSettings.open(folder,SEED,biomes);
                         if(!selected.id().equals("highlands-v1")) throw new IllegalStateException("No-pin selection changed");
                         Files.copy(folder.resolve("generator.properties"),fixture.resolve("selected-generator.properties"));
