@@ -4931,12 +4931,13 @@ public final class EarthGenerator extends SurfaceGenerator {
                     case MEDITERRANEAN -> parched(local) ? garrigue(x, z, local, patch, rocky, trees, modded)
                             : new Surface(modded.shrubland, top, DIRT, 9 * trees, t < 10 ? 5 : 0, 0, 330, 350, false);
                     case SUBPOLAR_OCEANIC -> {
-                        double height = standHeight(x, z, voxel);
-                        int subpolarTrees = t < -3 ? 0 : height < 0 ? trees : height < 4 ? 0 : trees;
+                        int subpolarTrees = t < -3 || lowStand(x, z, voxel) ? 0 : trees;
                         yield new Surface(t < -3 ? snowyPlains : modded.shrubland, top, DIRT, subpolarTrees, 2, 8, 250, 260, false);
                     }
                     // Boreal scrub and bog: dark taiga ground, moss and podzol, stunted spruce.
-                    case SUBARCTIC -> t < -3 ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 250, 260, false) : boreal(top, patch, trees, modded);
+                    case SUBARCTIC -> t < -3 ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 250, 260, false)
+                            : subpolarOpen(local) ? new Surface(modded.shrubland, top, DIRT, lowStand(x, z, voxel) ? 0 : trees, 2, 8, 250, 260, false)
+                            : boreal(top, patch, trees, modded);
                     case TUNDRA, ICE -> new Surface(coldSnowy(x, z, local) ? snowyPlains : modded.tundra, top, DIRT, 0, 0, 0, 250, 300, false);
                     // Heath with azaleas in half of the humid temperate scrub.
                     default -> new Surface(modded.shrubland, top, DIRT, 9 * trees, t < 6 ? 6 : 0, 1, 330, 350, false, patch < 0 ? Tree.AZALEA : Tree.OAK);
@@ -5192,12 +5193,32 @@ public final class EarthGenerator extends SurfaceGenerator {
             // Alpine and arctic meadows.
             case TUNDRA, ICE -> new Surface(modded.tundra, top, DIRT, 0, 0, 0, 300, 360, false);
             case SUBPOLAR_OCEANIC -> new Surface(modded.grassland, top, DIRT, 0, 0, 0, 330, 350, false);
-            case SUBARCTIC -> boreal(top, patch, top == GRASS ? 1 : 0, modded);
+            // Iceland's lowlands are subarctic by Köppen but their open grass has no spruce on it, as on the subpolar coasts.
+            case SUBARCTIC -> subpolarOpen(local) ? new Surface(modded.grassland, top, DIRT, 0, 0, 0, 330, 350, false)
+                    : boreal(top, patch, top == GRASS ? 1 : 0, modded);
             // Sunflower fields on the continental steppes and farmland.
             case CONTINENTAL -> patch > 0.45 ? new Surface(sunflowerPlains, top, DIRT, 1, 0, 1, 330, 420, false)
                     : new Surface(modded.prairie, top, DIRT, 1, 0, 1, 330, 380, false);
             default -> new Surface(modded.grassland, top, DIRT, 1, 0, 1, 330, 380, false);
         };
+    }
+
+    /**
+     * Whether a subarctic climate is the cool maritime kind, where open land is treeless: summers too cool for spruce
+     * (the warmest month under 11.5 °C, near the treeline's 10 °C) yet winters so mild the year averages above freezing,
+     * as in Iceland, the Aleutians and the outer Norwegian coast. Continental tundra edges, with the same cool summers,
+     * average far below freezing and keep their scattered spruce.
+     */
+    static boolean subpolarOpen(Local local) {
+        return local.zone() == ClimateZone.SUBARCTIC && local.warmest() < SUBPOLAR_WARMEST && local.temperature() > 0;
+    }
+
+    static final double SUBPOLAR_WARMEST = 11.5;
+
+    /** Whether the canopy map measures the stand here under 4 m: scrub, not trees. Unmeasured ground is not low. */
+    private boolean lowStand(int x, int z, int voxel) {
+        double height = standHeight(x, z, voxel);
+        return height >= 0 && height < 4;
     }
 
     /** Open boreal ground, between the forests of the taiga: moss and podzol among dark grass, a few spruces. */
@@ -5357,7 +5378,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Heather moor: dark, brown ground of peat and podzol among the grass, with ferns, few flowers and fewer trees. */
     private Surface moor(int code, int x, int z, Local local, double patch, int roll, @Nullable BlockState rocky, int voxel, ModdedBiomes modded) {
         BlockState top = rocky != null ? rocky : patch > 0.55 || roll < 15 ? PODZOL : patch < -0.6 && roll < 50 ? COARSE_DIRT : GRASS;
-        boolean subpolar = local.zone() == ClimateZone.SUBPOLAR_OCEANIC || local.warmest() < 11.5;
+        boolean subpolar = local.zone() == ClimateZone.SUBPOLAR_OCEANIC || local.warmest() < SUBPOLAR_WARMEST;
         boolean openCover = code == WorldCoverSource.MOSS_AND_LICHEN || code == WorldCoverSource.GRASSLAND;
         double height = standHeight(x, z, voxel);
         int trees;
@@ -6030,7 +6051,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
             return new Surface(modded.oldGrowthConifer, patch > 0.3 ? PODZOL : GRASS, DIRT, 80, 8, 0, 110, 120, true);
         // Subpolar oceanic dwarf birch/scrub with measured low canopy (0..6 m) stays sparse/treeless even when forest types mark broadleaf.
-        if (local.zone() == ClimateZone.SUBPOLAR_OCEANIC) {
+        if (local.zone() == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) {
             double height = standHeight(x, z, voxel);
             if (height >= 0 && height <= 6)
                 return new Surface(modded.grassland, GRASS, DIRT, height < 2 ? 0 : 18, 3, 7, 200, 220, true);

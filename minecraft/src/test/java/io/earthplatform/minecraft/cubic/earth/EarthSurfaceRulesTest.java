@@ -244,6 +244,24 @@ class EarthSurfaceRulesTest {
         assertNotEquals(0, grass.trees());
     }
 
+
+    @Test
+    void icelandsOpenGrassGrowsNoSpruce() {
+        // #280/#281: Köppen puts southern Iceland in Dfc/ET, so its zone is SUBARCTIC; WorldCover sees grass, and so should we.
+        int[] gorge = earth.block(63.7761, -18.1753);
+        int y = earth.seaLevel() + 40;
+        var iceland = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 5, 10.5, 2300, ClimateSource.DFC);
+        assertTrue(EarthGenerator.subpolarOpen(iceland));
+        Surface grass = earth.covered(WorldCoverSource.GRASSLAND, gorge[0], gorge[1], y, iceland, 0.02, 50, 0, 1);
+        assertEquals(0, grass.trees(), "open grass in a cool maritime subarctic climate");
+        // The same cool summers inland, where the year averages below freezing, keep the forest-tundra's scattered spruce.
+        var forestTundra = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -1, 10.5, 400, ClimateSource.ET);
+        assertFalse(EarthGenerator.subpolarOpen(forestTundra));
+        Surface tundraGrass = earth.covered(WorldCoverSource.GRASSLAND, gorge[0], gorge[1], y, forestTundra, 0.02, 50, 0, 1);
+        assertTrue(tundraGrass.trees() > 0, tundraGrass.toString());
+        // Warm-summered boreal open ground is untouched.
+        assertFalse(EarthGenerator.subpolarOpen(new EarthGenerator.Local(ClimateZone.SUBARCTIC, 2, 15, 600, ClimateSource.DFC)));
+    }
     @Test
     void arcticColdPeatlandDoesNotAssignUnfrozenBogOrSwamp() {
         // Canadian Low Arctic tundra (issue #268): flat terrain, TUNDRA ecoregion, freezing mean annual temp.
