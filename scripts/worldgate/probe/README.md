@@ -141,3 +141,12 @@ key. The `regions-mythic` profile selects a separate ore provider, Mythic
 Upgrades 5.1.0, and keeps Regions Unexplored and TerraBlender. It pins Cloth
 Config as required by the loader metadata. Supply the matching jars in
 `--generation-mods` and keep this pack's receipts separate from Galosphere.
+
+The optional `--normal-overworld` current-data profile exercises the same
+pinned Earth dimension alongside a vanilla noise overworld. Use independent
+fresh runs for this preset. Mythic Upgrades 5.1.0 on Fabric registers its
+global necoium features with Fabric's foundInOverworld biome selector. Earth's
+primary preset uses a flat void overworld. Its saved Mercator regional panel
+had zero Mythic ore blocks on Fabric and 57 on NeoForge. Its loader-specific
+ore registrations and block-tick differences remain visible in the primary
+profile. The other overworld profile has a distinct server.properties hash.

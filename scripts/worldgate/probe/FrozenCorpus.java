@@ -107,11 +107,12 @@ public final class FrozenCorpus {
                         for(List<Integer> c:resumed) if(reopened.loadNow(c.get(0),c.get(1),c.get(2))==null) throw new IllegalStateException("Restart missing cube " + c);
                         if (replayPin != null) replayCarriers(server, level, reopened, fixture);
                         heights(reopened,resumed,fixture.resolve("post-restart/heightmaps.jsonl"));
+                        // Production saves the level while its cube world is still attached.
+                        if (replayPin != null) level.save(null, true, false);
                         reopened.close(); ((CubicLevel)level).earthplatform$setCubes(null);
                         Files.createDirectories(fixture.resolve("post-restart/dimension"));
                         copy(active,fixture.resolve("post-restart/cubes"));
                         if (replayPin != null) {
-                            level.save(null, true, false);
                             for (String lane : List.of("region", "entities")) {
                                 if (Files.isDirectory(folder.resolve(lane))) {
                                     copy(folder.resolve(lane), fixture.resolve("post-restart/dimension").resolve(lane));
@@ -248,9 +249,9 @@ public final class FrozenCorpus {
                     // Fix the clock and RNG; tick carrier and owed dispatcher on the server thread.
                     for(int tick=0;tick<20;tick++) { server.getWorldData().overworldData().setGameTime(1000+tick); level.random.setSeed(SEED+tick); level.tick(() -> true); world.tick(); }
                     heights(world,all,fixture.resolve("post-simulation/heightmaps.jsonl"));
+                    level.save(null, true, false);
                     world.close(); ((CubicLevel)level).earthplatform$setCubes(null);
                     copy(active,fixture.resolve("post-simulation/cubes"));
-                    level.save(null,true,false);
                     for(String lane:List.of("region","entities")) if(Files.exists(folder.resolve(lane))) copy(folder.resolve(lane),fixture.resolve("post-simulation/dimension/"+lane));
                     // A second storage/engine open validates persistence independently of resident sections.
                     world = new ServerCubeWorld(level,generator); ((CubicLevel)level).earthplatform$setCubes(world);

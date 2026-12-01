@@ -23,6 +23,8 @@ def main():
     p.add_argument("pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"))
     p.add_argument("--seed-constructors", action="store_true", help="fix unseeded entity and Regions Unexplored pine/larch constructor inputs")
     p.add_argument("--current-data", action="store_true")
+    p.add_argument("--normal-overworld", action="store_true",
+                   help="compare the Earth dimension alongside a vanilla noise overworld")
     p.add_argument("--generation-pack", choices=("stock", "bop", "regions", "regions-mythic"), default="stock")
     p.add_argument("--generation-mods", type=Path)
     p.add_argument("--cache-manifest", type=Path)
@@ -34,7 +36,7 @@ def main():
     args = p.parse_args()
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     options = ["--only-pin", args.pin, "--generation-pack", args.generation_pack]
-    for name in ("current_data", "seed_constructors", "water_witnesses_only", "generation_mods", "cache_manifest"):
+    for name in ("current_data", "normal_overworld", "seed_constructors", "water_witnesses_only", "generation_mods", "cache_manifest"):
         value = getattr(args, name)
         if value:
             options.append("--" + name.replace("_", "-"))

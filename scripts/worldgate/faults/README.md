@@ -101,3 +101,20 @@ without a recovery copy. Row 2 requires quarantine for such an edited cube.
 results.json records scenario counts, real-server boundaries and report hashes.
 The Java layer distinguishes duplicate effects. The real lamp is idempotent,
 so observing its final state alone cannot certify exactly-once execution.
+
+## Divergent clean saves after a matched replay
+
+Two independent NeoForge historical Mercator saves began with the same three
+carrier fluid ticks. Each fresh JVM loaded those entries, advanced 20 steps
+and observed the same water-front state at game time 1039. The falling-water
+tick was absent from both live queues. One stopped save still contained the
+three original overdue entries while the other contained none. The post-save
+snapshot and final shutdown files agreed within each run. The comparator
+reported three missing keys, with every other compared value equal across
+189 cubes. mercator-carrier-replay.json records the full three rows, live
+observations and receipts' SHA-256. This is a failed old/old equality gate
+with the original probe save order. That probe closed and detached its cube
+world before calling ServerLevel.save. The normal level-save event calls
+cubes.save while attached. A repeat of this specific three-tick difference
+with the normal ordering requires its own receipt. The nine cube-owned
+obligations in the storage fault model remain independently accounted for.

@@ -61,6 +61,7 @@ Allocation and RSS are in decimal GB.
 | Dedicated NeoForge CubicBench | 35 / 21 | — | — | 1.84 / 1.90 | 0.585 / 0.676 |
 | Dedicated Fabric CubicBench | 46 / 34 | — | — | 1.85 / 1.88 | 1.126 / 0.852 |
 | NeoForge JUnit CubicBench | 33 / 39 | — | — | 4.78 / 4.76 | 0.907 / 0.643 |
+| Dedicated NeoForge FirstVisitBench, 600 s | — | 122.1 / 154.3 | 246.2 / 281.3 | 12.88 / 11.43 | 0.900 / 0.603 |
 | Dedicated Fabric FirstVisitBench, 600 s | — | 87.8 / 157.7 | 259.9 / 398.9 | 14.01 / 7.19 | 0.963 / 0.610 |
 | NeoForge JUnit FirstVisitBench, 600 s | — | 60.1 / 61.0 | 103.5 / 212.3 | 32.10 / 19.63 | 1.556 / 1.758 |
 
@@ -71,18 +72,38 @@ the frozen cache unchanged. Dedicated allocation covers the method and RSS is
 sampled once per second. JUnit allocation includes bootstrap and RSS is the OS
 process maximum. Compare members within the same harness.
 
-The FirstVisit pair reached all near cubes in 124.7 / 153.9 seconds. It recorded
+The 600-second JUnit FirstVisit pair reached all near cubes in 124.7 / 153.9 seconds. It recorded
 5,972 / 1,797 far-worker failures on offline cache misses and did not reach full
-far coverage. The first-playable client timestamp, rendered settle time and
-p95/p99 frame time remain unmeasured. The measured pairs ran well above the
+far coverage.  The measured pairs ran well above the
 preferred one-minute load of 30 and cannot set a regression threshold.
 
 
-The 3,600-second NeoForge JUnit FirstVisit warmup populated a separate cache.
-Its first network-denied member completed with zero worker and dataset failures,
-zero downloads and unchanged cache contents. The 27-cube arrival took 106.4 s,
-all near cubes 284.2 s, and all 17,021 far columns 2,566.0 s. The headless
-benchmark reached 100% in-view coverage at 2,044.7 s and 100% drawn coverage
-at 2,538.7 s. Synthetic tick work p95 was 352.6 ms, allocation 49.93 GB and
-process peak RSS 1.189 GB. One-minute load ranged from 151 to 167. Far-worker
-failures in the shorter Fabric dedicated pair were 1,999 / 503.
+The extended NeoForge JUnit FirstVisit pair reused the same offline cache.
+Both finished with zero downloads, zero worker or dataset failures, 4,112 near
+cubes, identical near and eight far-level fingerprints, and 17,021 far columns.
+
+| Extended offline FirstVisit | A | B |
+| --- | ---: | ---: |
+| 27-cube arrival, s | 106.4 | 111.5 |
+| All near cubes, s | 284.2 | 271.2 |
+| All far columns, s | 2,566.0 | 1,974.9 |
+| Full in-view coverage, s | 2,044.7 | 1,429.4 |
+| Full drawn coverage, s | 2,538.7 | 1,947.5 |
+| Synthetic tick work p95, ms | 352.6 | 255.1 |
+| Allocation, GB | 49.93 | 50.03 |
+| Process peak RSS, GB | 1.189 | 1.147 |
+
+The shorter dedicated FirstVisit pairs recorded 1,999 / 503 far-worker
+failures on Fabric and 604 / 335 on NeoForge.
+
+### Hardware-rendered Yosemite
+
+The NeoForge Mac mini client rendered the same 16-second pan and zoom twice
+at 960 × 540 with shaders off. From the travel request to a visible cube mesh
+took **35.41 / 21.25 s**. The two runs produced five and nine frame intervals.
+Nearest-rank p95 and p99 therefore both select the slowest frame in each run,
+**4,328.75 / 2,427.15 ms**. The first run started at one-minute load 341 and
+ended at 318. The second ended at 230. Both had settled 60 of 19,870 wanted
+far columns when the pan started after 120 seconds. The historical cache
+missed distant tiles. Rendered time-to-settle exceeded the observation
+window. The full-coverage numbers above come from the headless workload.

@@ -1,0 +1,191 @@
+{
+  "revision": "1dbf1ef5",
+  "loader": "neoforge",
+  "seed": 339088,
+  "pin": "web-mercator-v1",
+  "phase": "after-restart",
+  "simulationSteps": 20,
+  "inputsPerSide": [
+    3,
+    3
+  ],
+  "live": {
+    "a": {
+      "falling": {
+        "id": "minecraft:flowing_water",
+        "source": false,
+        "falling": true,
+        "amount": 8
+      },
+      "runsNormally": true,
+      "downstream": {
+        "id": "minecraft:empty",
+        "source": false,
+        "falling": false,
+        "amount": 0
+      },
+      "fallingTickStillScheduled": false,
+      "gameTime": 1039,
+      "source": {
+        "id": "minecraft:water",
+        "source": true,
+        "falling": false,
+        "amount": 8
+      }
+    },
+    "b": {
+      "source": {
+        "amount": 8,
+        "falling": false,
+        "source": true,
+        "id": "minecraft:water"
+      },
+      "gameTime": 1039,
+      "fallingTickStillScheduled": false,
+      "downstream": {
+        "amount": 0,
+        "falling": false,
+        "source": false,
+        "id": "minecraft:empty"
+      },
+      "runsNormally": true,
+      "falling": {
+        "amount": 8,
+        "falling": true,
+        "source": false,
+        "id": "minecraft:flowing_water"
+      }
+    }
+  },
+  "persistedAfterShutdown": {
+    "a": [
+      [
+        [
+          -7,
+          -10232,
+          -8
+        ],
+        "minecraft:water",
+        -11,
+        0
+      ],
+      [
+        [
+          9,
+          12295,
+          8
+        ],
+        "minecraft:flowing_water",
+        -10,
+        0
+      ],
+      [
+        [
+          9,
+          12296,
+          8
+        ],
+        "minecraft:water",
+        -11,
+        0
+      ]
+    ],
+    "b": []
+  },
+  "diff": [
+    {
+      "category": "carrier_fluid_ticks",
+      "cube": [
+        -1,
+        -640,
+        -1
+      ],
+      "new": null,
+      "old": [
+        "minecraft:water",
+        -11,
+        0
+      ],
+      "phase": "after-restart",
+      "pin": "web-mercator-v1",
+      "seed": 339088,
+      "slot": "0",
+      "xyz": [
+        -7,
+        -10232,
+        -8
+      ]
+    },
+    {
+      "category": "carrier_fluid_ticks",
+      "cube": [
+        0,
+        768,
+        0
+      ],
+      "new": null,
+      "old": [
+        "minecraft:flowing_water",
+        -10,
+        0
+      ],
+      "phase": "after-restart",
+      "pin": "web-mercator-v1",
+      "seed": 339088,
+      "slot": "1",
+      "xyz": [
+        9,
+        12295,
+        8
+      ]
+    },
+    {
+      "category": "carrier_fluid_ticks",
+      "cube": [
+        0,
+        768,
+        0
+      ],
+      "new": null,
+      "old": [
+        "minecraft:water",
+        -11,
+        0
+      ],
+      "phase": "after-restart",
+      "pin": "web-mercator-v1",
+      "seed": 339088,
+      "slot": "0",
+      "xyz": [
+        9,
+        12296,
+        8
+      ]
+    },
+    {
+      "by_category": {
+        "carrier_fluid_ticks": 3
+      },
+      "compared": {
+        "biomes": 12096,
+        "block_entities": 2,
+        "blocks": 774144,
+        "carrier_fluid_ticks": 3,
+        "cube_fields": 189,
+        "heightmaps": 387072,
+        "saved_keys": 189,
+        "unpopulated": 189,
+        "untouched": 189
+      },
+      "differences": 3,
+      "phase": "after-restart",
+      "pin": "web-mercator-v1",
+      "seed": 339088
+    }
+  ],
+  "sourceSHA256": {
+    "carrier-waterfront-neoforge-mercator-durability.json": "cb283fe9df0c887d082add8c11df383776e1a451967a6e010605d8fafa75f3d7",
+    "carrier-waterfront-neoforge-web-mercator-v1-semantic.jsonl": "2ae586e7c1c91cb00381c3715c6ea5fd42c21a09ec1ea01d4b6810899fda3d61"
+  },
+  "captureSaveOrder": "Original probe called reopened.close, detached the cube world, then called ServerLevel.save. The final stopped server agreed with the capture on each side."
+}

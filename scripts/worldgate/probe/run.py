@@ -56,6 +56,8 @@ def main():
     p.add_argument("--seed-constructors", action="store_true", help="fix unseeded entity and Regions Unexplored pine/larch constructor inputs")
     p.add_argument("--current-data", action="store_true",
                    help="use the current Earth preset, generator settings and normal dataset cache layout")
+    p.add_argument("--normal-overworld", action="store_true",
+                   help="exercise the Earth dimension alongside a vanilla noise overworld")
     p.add_argument("--water-witnesses-only", action="store_true",
                    help="capture the locked coastal and glacial sites as a separate current-data panel")
     p.add_argument("--generation-pack", choices=("bop", "regions", "regions-mythic", "stock"), default="bop")
@@ -70,6 +72,8 @@ def main():
         p.error("--current-data needs --generation-mods")
     if args.generation_pack == "stock" and args.generation_mods:
         p.error("the stock generation panel has no additional jars")
+    if args.normal_overworld and not args.current_data:
+        p.error("--normal-overworld requires --current-data")
     if args.generation_mods and not args.current_data:
         p.error("generation mods belong to the current-data panel")
     if args.only_pin and args.live_carrier_pin and args.only_pin != args.live_carrier_pin:
@@ -151,7 +155,8 @@ def main():
         cache_link.symlink_to(args.cache.resolve(), target_is_directory=True)
         props = game / "server.properties"
         settings = props.read_text().replace("generate-structures=false", "generate-structures=true")
-        settings = settings.replace("level-type=minecraft:flat", "level-type=earthplatform:earth")
+        overworld = "minecraft:normal" if args.normal_overworld else "earthplatform:earth"
+        settings = settings.replace("level-type=minecraft:flat", "level-type=" + overworld)
         props.write_text("\n".join(line for line in settings.splitlines() if not line.startswith("generator-settings=")) + "\n")
     project = args.checkout / ("fabric" if args.loader == "fabric" else "minecraft")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True).strip()
@@ -167,7 +172,7 @@ def main():
     probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
         cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
-        seedConstructors=args.seed_constructors, currentData=args.current_data, onlyPin=args.only_pin, waterPanel=args.water_witnesses_only, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
+        seedConstructors=args.seed_constructors, currentData=args.current_data, normalOverworld=args.normal_overworld, onlyPin=args.only_pin, waterPanel=args.water_witnesses_only, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():

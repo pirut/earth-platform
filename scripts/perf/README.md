@@ -96,3 +96,25 @@ Create that cache under the performance evidence root. A 600-second offline
 FirstVisit member reached near completion but had missing far elevation and
 land-cover tiles. Check the dataset failure counts and per-workload completion
 in summary.json before interpreting a first-visit or settle-time result.
+
+### Hardware-rendered Yosemite pan (NeoForge)
+
+From a graphical Mac session, use a fresh Earth worktree at 1dbf1ef5 and the
+same checked development build inputs as the dedicated-server benchmarks.
+The source is a completed single-pin historical Mercator probe run with a
+stopped, agent-generated server world. Supply its 384-file Terrarium cache.
+Both clients use separate copies, a local development player and offline tiles.
+
+```sh
+python3 scripts/perf/pan/run.py install "$PAN_CHECKOUT"
+python3 scripts/perf/pan/run.py pair "$PAN_CHECKOUT" "$GRADLE_NEOFORGE" "$SOURCE_RUN" "$FROZEN_CACHE" "$NEW_OUTPUT"
+```
+
+The first-playable clock starts at the travel request and stops at a visible
+cube mesh with no screen covering the destination. The Apple GPU renders at
+960 × 540 with shaders off, six chunks of view distance and five of simulation.
+The 16-second pan turns 90° with FOV 70 → 30 → 70. It starts two seconds after
+the far columns settle, or 120 seconds after arrival if they are still pending.
+Read capture.json for the sample count, nearest-rank frame p95/p99, actual GPU,
+heap, resolution, and far-column counts. Check runtime logs for offline misses
+and invocation.json and result.json for machine load before using the timing.
