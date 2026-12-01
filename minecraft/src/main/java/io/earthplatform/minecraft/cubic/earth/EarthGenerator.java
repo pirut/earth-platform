@@ -2811,6 +2811,13 @@ public final class EarthGenerator extends SurfaceGenerator {
             surface = WaterLevels.capToBanks(surface, column, bankEdge(dem, x, z, voxel, column), BANK);
         if (fallingNear) return surface;
         if (relief > MOUNTAINS && !drowned && !glacialNear) surface = Math.max(surface, local - DIP);
+        // Nor, in any country, does water with no surveyed reach of its own beside it take the level of other
+        // water more than a drop under its own ground, which no reach joins it to: a small lake beside a bay or
+        // a fjord, in a cell whose only reach is the sea's, sank to the sea's level in a sheer-walled pit, its
+        // rim stepping down to it in terraces. Water about the sea's level that the sea reaches is the sea's own.
+        else if (!drowned && !glacialNear && found == 0 && otherWater(surface, Mth.floor(SEA + 0.5 + floor))
+                && !(surface <= SEA + 2 * TIDAL && (besideSea(Mth.floor(x), Mth.floor(z)) || joinsOpenSea(Mth.floor(x), Mth.floor(z)))))
+            surface = Math.max(surface, local - DIP);
         // Nor does a lake lie under the sea's level where the ground round it doesn't: a cell's water samples include
         // the sea, whose survey reads the bathymetry, and the Exumas' salt ponds took its depth, twenty and thirty
         // blocks under the sea beside them. Below-sea lakes, as the Dead Sea, have their ground as low.
@@ -2819,6 +2826,13 @@ public final class EarthGenerator extends SurfaceGenerator {
         // beside the column brought that level down to the channel.
         return drowned ? surface : Math.min(surface, local + BANK);
     }
+
+    /**
+     * Whether a level offered by the cells around a column belongs to other water than the column's
+     * own: it lies more than a {@link #DROP} under the lowest ground beside the column, and a reach
+     * joins water only within a drop.
+     */
+    static boolean otherWater(int surface, int lowestGround) { return surface < lowestGround - DROP; }
 
     /** Warps world coordinates with the reach-boundary wander shared by {@link #lakeSurface} and {@link #inShadowReach}. */
     private double warpReachX(double x, double z) {
