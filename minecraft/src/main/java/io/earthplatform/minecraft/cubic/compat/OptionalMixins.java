@@ -6,8 +6,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.objectweb.asm.tree.ClassNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.service.MixinService;
 
 /**
  * Leaves out the mixins into other mods when those mods are not installed. Mixin skips them anyway,
@@ -15,10 +18,20 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * every start, which read like a fault in players' logs. Targets in Minecraft, Mojang's libraries
  * and the mod loader are always there and are not looked up. Must not touch Minecraft classes: it
  * is loaded before them.
+ *
+ * <p>It also checks each mixin into another mod against the class that mod really ships
+ * ({@link MixinTargetCheck}) and leaves it out, with one line in the log saying what moved, when it
+ * no longer fits. A config that is not required makes Mixin drop such a mixin too, with a stack
+ * trace; this says it plainly first, and works for a config that is required.
  */
 public final class OptionalMixins implements IMixinConfigPlugin {
+    private static final Logger LOG = LoggerFactory.getLogger("earthplatform/Compat");
+    private static final String COMPAT = ".mixin.compat.";
     private static final List<String> ALWAYS_THERE = List.of("net.minecraft.", "com.mojang.", "net.neoforged.", "net.fabricmc.");
+    /** {@code injectors.defaultRequire} in earthplatform.cubic.mixins.json. */
+    private static final int DEFAULT_REQUIRE = 1;
     private final Map<String, Boolean> present = new ConcurrentHashMap<>();
+    private final Map<String, String> fits = new ConcurrentHashMap<>();
 
     /**
      * On Fabric, mixins into other mods stay out. They name their targets as text in NeoForge's
@@ -41,11 +54,34 @@ public final class OptionalMixins implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
-        if (FABRIC && mixinClassName.contains(".mixin.compat.") && !ON_FABRIC.contains(simple)) return false;
+        if (FABRIC && mixinClassName.contains(COMPAT) && !ON_FABRIC.contains(simple)) return false;
         String required = REQUIRES_MOD_CLASS.get(simple);
         if (required != null) return present.computeIfAbsent(required, Loader.INSTANCE::hasClass);
-        for (String prefix : ALWAYS_THERE) if (targetClassName.startsWith(prefix)) return true;
-        return present.computeIfAbsent(targetClassName, Loader.INSTANCE::hasClass);
+        if (alwaysThere(targetClassName)) return true;
+        if (!present.computeIfAbsent(targetClassName, Loader.INSTANCE::hasClass)) return false;
+        // Fabric names Minecraft's members through a reference map this check does not read.
+        if (FABRIC) return true;
+        String problem = fits.computeIfAbsent(mixinClassName + ">" + targetClassName, key -> problem(targetClassName, mixinClassName));
+        if (problem.isEmpty()) return true;
+        LOG.warn("Leaving out {} for {}: {}. That mod's installed version differs from the one this fix was written for; "
+                + "the game runs without the fix. Please report it to Earth Platform with both mods' versions.", simple, targetClassName, problem);
+        return false;
+    }
+
+    private static boolean alwaysThere(String className) {
+        for (String prefix : ALWAYS_THERE) if (className.startsWith(prefix)) return true;
+        return false;
+    }
+
+    /** Why the mixin cannot go into the other mod's class as installed, or "" when it can or the class files cannot be read here. */
+    private static String problem(String targetClassName, String mixinClassName) {
+        try {
+            var classes = MixinService.getService().getBytecodeProvider();
+            String found = MixinTargetCheck.problem(classes.getClassNode(mixinClassName, false), classes.getClassNode(targetClassName, false), DEFAULT_REQUIRE);
+            return found == null ? "" : found;
+        } catch (Throwable unreadable) {
+            return "";
+        }
     }
 
     @Override public void onLoad(String mixinPackage) {}
