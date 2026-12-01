@@ -73,6 +73,29 @@ class EarthWaterSupportTest {
     }
 
     @Test
+    void aShadowedMountainsideMappedAsWaterIsNoWater() {
+        int span = 16;
+        float[] wet = new float[span * span];
+        java.util.Arrays.fill(wet, Float.NaN);
+        // "Water" six samples wide climbing 32 m a sample from the shore: a mountain face in shadow (#254).
+        for (int j = 2; j < 12; j++) for (int i = 3; i < 9; i++) wet[j * span + i] = 5 + 32 * (j - 2);
+        boolean[] steep = EarthGenerator.mountainsides(wet, span, 64);
+        assertTrue(steep != null && steep[6 * span + 5] && steep[10 * span + 4], "the face's samples are a mountainside's");
+        assertFalse(steep[0], "land is not");
+
+        // A lagoon over a cay's slope an ocean grid carries out under it: sloping, but a few metres, never a mountain.
+        java.util.Arrays.fill(wet, Float.NaN);
+        for (int j = 2; j < 12; j++) for (int i = 3; i < 9; i++) wet[j * span + i] = 2 + 3 * (j - 2);
+        assertEquals(null, EarthGenerator.mountainsides(wet, span, 64), "a lagoon's water stays water");
+
+        // A level lake high in the mountains with a steep arm running up from it: the lake is water.
+        java.util.Arrays.fill(wet, Float.NaN);
+        for (int j = 2; j < 10; j++) for (int i = 2; i < 12; i++) wet[j * span + i] = 300;
+        for (int j = 10; j < 15; j++) wet[j * span + 6] = 300 + 30 * (j - 9);
+        assertEquals(null, EarthGenerator.mountainsides(wet, span, 64), "a level lake with a steep arm is no shadow");
+    }
+
+    @Test
     void smallLakeBesideABayKeepsToItsOwnGround() throws Exception {
         // A pond 25 m up, too small for a surveyed reach of its own, a few hundred blocks from a bay at the sea's
         // level whose cell's reach is the only one round it. It sank to the bay's level in a pit 25 blocks deep.

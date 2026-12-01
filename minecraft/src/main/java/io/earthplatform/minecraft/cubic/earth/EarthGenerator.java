@@ -741,15 +741,20 @@ public final class EarthGenerator extends SurfaceGenerator {
                 return;
             }
             boolean river = rivers != null && rawCover(memo, x, z, voxel) == RIVER;
+            // A mountainside the land cover maps as water (#254) is land, whatever level the water round it has,
+            // unless a stream is traced down it or level water lies beside it, as in any shadow reach. Its foot,
+            // about the sea's level, is left to the shore's own rules, so the coast keeps the survey's line.
+            boolean mountainside = !river && hydrologyV2 && metres > TIDAL && onMountainside(x, z)
+                    && mountainsideLand(dem, memo, x, z, voxel);
             boolean[] lakeFlags = river ? null : new boolean[3];
-            int surface = river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags);
+            int surface = mountainside ? SEA : river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags);
             boolean isGlacial = lakeFlags != null && lakeFlags[0];
             boolean isFalling = lakeFlags != null && lakeFlags[1];
             // Shadowed cliffs can map as water; water never lies on a steep slope well above its own level. Only
             // mountains cast such shadows: in flat country a steep rise under water is a seam between surveys, and
             // keeping it as land stood thin stone walls in rivers. Water over a retreated glacier tongue sits below
             // the older survey's ice slope rather than in a cliff's shadow.
-            boolean shadow = !isGlacial && steep > 0.7 && SEA + 0.5 + metres - surface > 4 && relief(x, z) > MOUNTAINS;
+            boolean shadow = mountainside || !isGlacial && steep > 0.7 && SEA + 0.5 + metres - surface > 4 && relief(x, z) > MOUNTAINS;
             // Nor does a narrow river run over a mountain's top. The surface water record sees shadows, melt and late snow
             // on bare summits, and the river map traced them across Fuji's crater rim as ragged pools; a river's level is
             // the lowest ground round it, down the slope beyond the rim, so they sank into pits with pillars standing in them.
@@ -912,6 +917,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     private int resolveWaterSurfaceV2(GlobalElevation dem, CoverMemo memo, int sx, int sz, double px, double pz,
                                       int voxel, double metres, double[] sample, double steep, boolean classifySea) {
         boolean river = rivers != null && rawCover(memo, sx, sz, voxel) == RIVER;
+        if (!river && metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel)) return DRY;
         boolean[] lakeFlags = river ? null : new boolean[3];
         int surface = river ? riverSurface(px, pz) : lakeSurface(dem, px, pz, voxel, lakeFlags);
         boolean isGlacial = lakeFlags != null && lakeFlags[0];
@@ -3020,7 +3026,9 @@ public final class EarthGenerator extends SurfaceGenerator {
      * of its samples are the sea ({@link #seaSamples}). The level leaves out the sea's samples that
      * read above sea level, which are coarse fill rather than any lake's or river's height.
      */
-    record WaterCell(double level, int samples, double relief, long[] sea) {}
+    record WaterCell(double level, int samples, double relief, long[] sea, long[] slope) {
+        WaterCell(double level, int samples, double relief, long[] sea) { this(level, samples, relief, sea, NO_SEA); }
+    }
     final HydroCache<WaterCell> waterCells = new HydroCache<>(1 << 14);
 
     private WaterCell waterCell(int cx, int cz) {
@@ -3028,18 +3036,20 @@ public final class EarthGenerator extends SurfaceGenerator {
         WaterCell known = waterCells.get(key);
         if (known != null) return known;
         Survey survey = survey(cx, cz);
-        long[] sea = seaSamples(cx, cz, survey);
+        long[] slope = hydrologyV2 ? slopeOf(cx, cz, survey) : NO_SEA;
+        long[] sea = seaSamples(cx, cz, survey, slope);
         double[] water = new double[survey.metres.length];
         int count = 0;
         for (int k = 0; k < water.length; k++) {
             boolean raisedSea = (sea[k >> 6] >>> (k & 63) & 1) != 0 && survey.metres[k] > SEA_METRES;
+            if ((slope[k >> 6] >>> (k & 63) & 1) != 0) continue;
             if ((survey.kind[k] == WET || survey.kind[k] == FLAT) && !raisedSea) water[count++] = survey.metres[k];
         }
         WaterCell cell;
-        if (count < 4) cell = new WaterCell(0, 0, survey.relief, sea);
+        if (count < 4) cell = new WaterCell(0, 0, survey.relief, sea, slope);
         else {
             java.util.Arrays.sort(water, 0, count);
-            cell = new WaterCell(water[count / 4], count, survey.relief, sea);
+            cell = new WaterCell(water[count / 4], count, survey.relief, sea, slope);
         }
         waterCells.put(key, cell);
         return cell;
@@ -3888,6 +3898,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         float[] water = new float[span * span], ground = new float[span * span];
         boolean[] seaAt = new boolean[span * span], iceAt = new boolean[span * span];
         boolean anyIce = false;
+        long[] mountainside = NO_SEA;
         // Cells the land cover maps no water in hold no water samples and no sea's, so only their ground is
         // wanted from their surveys, and only for drowned ground: they are surveyed when some is found.
         boolean[] dryCells = new boolean[(2 * REACH + 1) * (2 * REACH + 1)];
@@ -3904,13 +3915,21 @@ public final class EarthGenerator extends SurfaceGenerator {
                 continue;
             }
             Survey survey = survey(cx - REACH + wi, cz - REACH + wj);
-            long[] sea = waterCell(cx - REACH + wi, cz - REACH + wj).sea;
+            WaterCell waterCell = waterCell(cx - REACH + wi, cz - REACH + wj);
+            long[] sea = waterCell.sea, slope = waterCell.slope;
             boolean cellIce = survey.ice != NO_SEA;
             anyIce |= cellIce;
             for (int k = 0; k < survey.metres.length; k++) {
                 boolean raisedSea = (sea[k >> 6] >>> (k & 63) & 1) != 0 && survey.metres[k] > SEA_METRES;
                 int at = (wj * WATER_SAMPLES + k / WATER_SAMPLES) * span + wi * WATER_SAMPLES + k % WATER_SAMPLES;
                 water[at] = (survey.kind[k] == WET || survey.kind[k] == FLAT) && !raisedSea ? survey.metres[k] : Float.NaN;
+                if (slope != NO_SEA && (slope[k >> 6] >>> (k & 63) & 1) != 0) {
+                    water[at] = Float.NaN;
+                    if (wi == REACH && wj == REACH) {
+                        if (mountainside == NO_SEA) mountainside = new long[NO_SEA.length];
+                        mountainside[k >> 6] |= 1L << (k & 63);
+                    }
+                }
                 ground[at] = survey.kind[k] == DRY_LAND ? survey.metres[k] : Float.NaN;
                 seaAt[at] = survey.kind[k] == OPEN || (sea[k >> 6] >>> (k & 63) & 1) != 0;
                 if (cellIce) iceAt[at] = (survey.ice[k >> 6] >>> (k & 63) & 1) != 0;
@@ -3952,7 +3971,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         it.unimi.dsi.fastutil.ints.IntArrayList marked = FAST_REACH ? new it.unimi.dsi.fastutil.ints.IntArrayList() : null;
         for (int sj = first; sj < last; sj++) for (int si = first; si < last; si++) {
             int start = sj * span + si, k = (sj - first) * WATER_SAMPLES + si - first;
-            if (shadow != null && shadow[start]) {
+            if (shadow != null && shadow[start] || mountainside != NO_SEA && (mountainside[k >> 6] >>> (k & 63) & 1) != 0) {
                 if (shadowBits == NO_SEA) shadowBits = new long[NO_SEA.length];
                 shadowBits[k >> 6] |= 1L << (k & 63);
                 continue;
@@ -4152,7 +4171,86 @@ public final class EarthGenerator extends SurfaceGenerator {
      * so the river still climbs inland. Land between samples, as a reef islet or a dam, stops it.
      * Within a cell or two of the sea, only cells holding raised water need it.
      */
-    private long[] seaSamples(int cx, int cz, Survey centre) {
+    /**
+     * Which of a cell's water samples lie on a mountainside rather than under water: samples of one
+     * body of water on real ground that climbs more than a mountain's height with hardly a level
+     * sample in it ({@link #isSlopingShadowBody}). The land cover maps a shadowed mountainside as
+     * water, and where one ran down to a fjord the sea's flood took it for a lagoon on a coarse
+     * survey and cut it down to sea level, in straight-walled bays a hundred blocks into the
+     * mountain. Such samples are neither the sea nor a lake: they are a shadow, as a
+     * {@link Reaches#shadow} sample is.
+     */
+    private long[] mountainsideSamples(int cx, int cz, Survey centre) {
+        boolean any = false;
+        for (int k = 0; k < centre.kind.length && !any; k++) any = centre.kind[k] == WET && centre.metres[k] > MOUNTAINS;
+        if (!any) return NO_SEA;
+        int span = 3 * WATER_SAMPLES;
+        float[] wet = new float[span * span];
+        for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+            Survey survey = i == 1 && j == 1 ? centre : dry(cx + i - 1, cz + j - 1) ? null : survey(cx + i - 1, cz + j - 1);
+            for (int k = 0; k < WATER_SAMPLES * WATER_SAMPLES; k++) {
+                int at = (j * WATER_SAMPLES + k / WATER_SAMPLES) * span + i * WATER_SAMPLES + k % WATER_SAMPLES;
+                wet[at] = survey != null && survey.kind[k] == WET ? survey.metres[k] : Float.NaN;
+            }
+        }
+        double spacingMetres = ((double) WATER_CELL / WATER_SAMPLES) * grid.groundMetresPerBlock((cx + 0.5) * WATER_CELL, (cz + 0.5) * WATER_CELL);
+        boolean[] steep = mountainsides(wet, span, spacingMetres);
+        if (steep == null) return NO_SEA;
+        long[] out = NO_SEA;
+        for (int j = 0; j < WATER_SAMPLES; j++) for (int i = 0; i < WATER_SAMPLES; i++) {
+            if (!steep[(j + WATER_SAMPLES) * span + i + WATER_SAMPLES]) continue;
+            if (out == NO_SEA) out = new long[NO_SEA.length];
+            int k = j * WATER_SAMPLES + i;
+            out[k >> 6] |= 1L << (k & 63);
+        }
+        return out;
+    }
+
+    /**
+     * The sloping samples of each body of water samples, joined four ways, that climbs more than
+     * {@link #MOUNTAINS} metres and is a {@link #isSlopingShadowBody}; null where there is none.
+     * A level pool joined to such a body keeps its samples.
+     */
+    @Nullable
+    static boolean[] mountainsides(float[] wet, int span, double spacingMetres) {
+        boolean[] seen = new boolean[span * span], steep = null;
+        it.unimi.dsi.fastutil.ints.IntArrayList body = new it.unimi.dsi.fastutil.ints.IntArrayList();
+        for (int start = 0; start < span * span; start++) {
+            if (seen[start] || Float.isNaN(wet[start])) continue;
+            body.clear();
+            body.add(start);
+            seen[start] = true;
+            float low = wet[start], high = low;
+            for (int m = 0; m < body.size(); m++) {
+                int at = body.getInt(m), i = at % span, j = at / span;
+                low = Math.min(low, wet[at]);
+                high = Math.max(high, wet[at]);
+                for (int d = 0; d < 8; d += 2) {
+                    int ni = i + (int) RING_X[d], nj = j + (int) RING_Z[d], n = nj * span + ni;
+                    if (ni < 0 || nj < 0 || ni >= span || nj >= span || seen[n] || Float.isNaN(wet[n])) continue;
+                    seen[n] = true;
+                    body.add(n);
+                }
+            }
+            if (high - low <= MOUNTAINS) continue;
+            int evaluated = 0, flat = 0;
+            for (int m = 0; m < body.size(); m++) {
+                double slope = waterSlope(wet, span, body.getInt(m), spacingMetres);
+                if (Double.isNaN(slope)) continue;
+                evaluated++;
+                if (slope <= SHADOW_FLAT_GRAD) flat++;
+            }
+            if (!isSlopingShadowBody(evaluated, flat, high - low)) continue;
+            if (steep == null) steep = new boolean[span * span];
+            for (int m = 0; m < body.size(); m++) {
+                double slope = waterSlope(wet, span, body.getInt(m), spacingMetres);
+                if (!Double.isNaN(slope) && slope > SHADOW_FLAT_GRAD) steep[body.getInt(m)] = true;
+            }
+        }
+        return steep;
+    }
+
+    private long[] seaSamples(int cx, int cz, Survey centre, long[] slope) {
         boolean water = false;
         for (int k = 0; k < centre.kind.length && !water; k++) water = centre.kind[k] == WET || centre.kind[k] == FLAT;
         if (!water) return NO_SEA;
@@ -4170,6 +4268,11 @@ public final class EarthGenerator extends SurfaceGenerator {
             int k = j % WATER_SAMPLES * WATER_SAMPLES + i % WATER_SAMPLES;
             byte kind = kinds[j * span + i] = survey.kind[k];
             if (kind == DRY_LAND) continue;
+            // A mountainside the land cover maps as water is not the sea's to flood.
+            if (kind == WET && hydrologyV2) {
+                long[] steep = i / WATER_SAMPLES == 1 && j / WATER_SAMPLES == 1 ? slope : survey.metres == null ? NO_SEA : slopeOf(cx + i / WATER_SAMPLES - 1, cz + j / WATER_SAMPLES - 1, survey);
+                if ((steep[k >> 6] >>> (k & 63) & 1) != 0) continue;
+            }
             state[j * span + i] = 1;
             if (kind == OPEN || kind == FLAT && survey.metres[k] <= SEA_METRES
                     && joinsOpenSea(Mth.floor(ox + (i + 0.5) * spacing), Mth.floor(oz + (j + 0.5) * spacing))) {
@@ -4198,6 +4301,60 @@ public final class EarthGenerator extends SurfaceGenerator {
         }
         return any ? sea : NO_SEA;
     }
+
+    /** Whether the water sample nearest a column is a mountainside's ({@link #mountainsideSamples}). */
+    private boolean onMountainside(double x, double z) {
+        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        int sx = Mth.floor(x / spacing), sz = Mth.floor(z / spacing);
+        int cx = Math.floorDiv(sx, WATER_SAMPLES), cz = Math.floorDiv(sz, WATER_SAMPLES);
+        if (dry(cx, cz)) return false;
+        long[] slope = waterCell(cx, cz).slope;
+        if (slope == NO_SEA) return false;
+        int k = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
+        return (slope[k >> 6] >>> (k & 63) & 1) != 0;
+    }
+
+    /** Blocks across the squares of a mountainside that are judged land or water as one ({@link #mountainsideLand}). */
+    private static final int SLOPE_TILE = 4;
+    final HydroCache<Boolean> slopeTiles = new HydroCache<>(1 << 16);
+
+    /**
+     * Whether a column on a mountainside's sample is land: a shadow reach's own test
+     * ({@link #shouldStripShadowReach}), which keeps a traced stream and water beside level water.
+     * That test walks the ground round a column, so cubes and the finest far level ask it once for
+     * each square {@value #SLOPE_TILE} blocks across, at the point the next far level reads, and
+     * coarser levels at their own columns. A traced stream is asked for at every column.
+     */
+    private boolean mountainsideLand(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        if (voxel >= SLOPE_TILE) return mountainsideLandAt(dem, memo, x, z, voxel);
+        int tx = Math.floorDiv(x, SLOPE_TILE), tz = Math.floorDiv(z, SLOPE_TILE);
+        long key = it.unimi.dsi.fastutil.HashCommon.mix(((long) tx << 32 | tz & 0xFFFFFFFFL) * 31 + voxel);
+        Boolean known = slopeTiles.get(key);
+        if (known == null) slopeTiles.put(key, known = mountainsideLandAt(dem, memo, tx * SLOPE_TILE + SLOPE_TILE / 2, tz * SLOPE_TILE + SLOPE_TILE / 2, voxel));
+        if (!known) return false;
+        // A traced stream is narrower than the square: each column asks for its own.
+        if (rivers != null && voxel <= RIVER_VOXEL) {
+            GeoPoint point = warpedCoverPoint(x, z, voxel);
+            if (point != null && rivers.drained(point.latitude(), point.longitude())) return false;
+        }
+        return true;
+    }
+
+    private boolean mountainsideLandAt(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        double[] sample = new double[3];
+        dem.sample(x + 0.5, z + 0.5, sample);
+        return shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1]);
+    }
+
+    /** A cell's {@link #mountainsideSamples}, kept so the cells round it need not work them out again. */
+    private long[] slopeOf(int cx, int cz, Survey survey) {
+        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        long[] known = slopes.get(key);
+        if (known == null) slopes.put(key, known = mountainsideSamples(cx, cz, survey));
+        return known;
+    }
+
+    final HydroCache<long[]> slopes = new HydroCache<>(1 << 12);
 
     /** A {@link #dry} cell's kinds of sample, land or open sea, from the land cover alone; it has no heights. */
     private Survey coverKinds(int cx, int cz) {
