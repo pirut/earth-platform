@@ -102,3 +102,11 @@ original before replay. To freeze a new profile, supply its warmup coordinates
 with `--coordinate-manifest PATH`; include the seed, pin, heightmap types and
 the full cube list in generation order. The two independently captured panels
 must also agree with each other.
+
+For the Fabric Regions Unexplored profile, the runner stages the two original
+NightConfig 3.8.0 nested jars from the pinned Forge Config API Port 21.1.6.
+Loom's dev classpath lost those nested mod entries, so TerraBlender's older
+3.6.7 won discovery and startup failed on WritingMode.REPLACE_ATOMIC. The
+runner verifies all three artifact hashes and records the selected libraries in
+the invocation. Set EARTH_FABRIC_CONFIG_PORT_JAR to the original config port
+jar if it is outside the Gradle module cache.

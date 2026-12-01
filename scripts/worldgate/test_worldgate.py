@@ -177,6 +177,17 @@ class WorldGateTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(1, compare.diff(args))
 
+    def test_heightmap_coordinate_types(self):
+        rows = self.maps.read_text().splitlines()
+        original = json.loads(rows[0])
+        for pos in ([-15.5, 0, 0], [-16, 1, 0]):
+            with self.subTest(pos=pos):
+                rows[0] = json.dumps(dict(original, xyz=pos))
+                self.maps.write_text("\n".join(rows) + "\n")
+                with self.assertRaisesRegex(ValueError, "heightmap"):
+                    self.save("invalid-coordinate")
+                self.assertFalse((self.root / "invalid-coordinate").exists())
+
     def test_current_input_receipts(self):
         roots = []
         for label in ("a", "b", "replay-a", "replay-b"):

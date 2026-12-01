@@ -115,3 +115,11 @@ The full Mercator water warmup saved 108 cubes. Among its 3×3 neighborhoods,
 1,584 quart cells contained beach and 1,728 contained glacial lake. The lake
 neighborhood had 40,960 water voxels. The saved-cell counts and example XYZ
 are in current/water-mercator-witness.json.
+
+The separate BTE water warmup also saved 108 cubes. It recorded
+1,416 beach quart cells and 1,472 glacial-lake quart cells, with
+41,710 water voxels around the lake. The complete two-projection water-generation
+cache is pinned in current/water-generation-cache-sha256.json (6,054 files).
+Use it for both loaders and both pins with --water-witnesses-only. The
+coordinates and populated cells for each projection are in the water-*
+coordinate and witness JSON files.

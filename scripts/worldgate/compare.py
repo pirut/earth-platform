@@ -13,8 +13,12 @@ from generated_ids import bijection, translate
 from nbt import chunks, field, items, parse
 
 
-def encode(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+# The canonical encoder is shared by the millions of cells in a capture.
+encode = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False).encode
+
+
+def vector_key(coords):
+    return "[%d,%d,%d]" % tuple(coords)
 
 
 def cells(tag, name, side):
@@ -149,9 +153,10 @@ def heights(path, panel, types):
             row = json.loads(line)
             cube, pos = tuple(row["cube"]), tuple(row["xyz"])
             kind = row["type"]
-            if cube not in panel or kind not in types or len(pos) != 3:
+            if (len(pos) != 3 or any(type(n) is not int for n in pos + cube)
+                    or cube not in panel or kind not in types):
                 raise ValueError(f"unexpected heightmap key {row}")
-            if (pos[0] // 16, pos[2] // 16) != (cube[0], cube[2]):
+            if pos[1] != cube[1] * 16 or (pos[0] // 16, pos[2] // 16) != (cube[0], cube[2]):
                 raise ValueError(f"heightmap column outside cube {row}")
             value = row["value"]
             if type(value) != int:
@@ -165,6 +170,9 @@ def heights(path, panel, types):
 
 
 def records(args, manifest):
+    if any(not isinstance(c, list) or len(c) != 3 or any(type(v) is not int for v in c)
+           for c in manifest["cubes"]):
+        raise ValueError("expected integer cube triples")
     panel = set(map(tuple, manifest["cubes"]))
     if not panel or len(panel) != len(manifest["cubes"]):
         raise ValueError("empty panel or duplicate cube")
@@ -212,7 +220,7 @@ def dump(args):
             db.execute("""create table records(category text, cube text, xyz text, slot text, value text,
                        primary key(category,cube,xyz,slot)) without rowid""")
             db.executemany("insert into records values(?,?,?,?,?)",
-                           ((kind, encode(cube), encode(pos), slot, encode(val))
+                           ((kind, vector_key(cube), vector_key(pos), slot, encode(val))
                             for cube, kind, pos, slot, val in records(args, manifest)))
     except BaseException:
         args.output.unlink()

@@ -1,14 +1,44 @@
 """Run one old-engine capture in a fresh server, with the installed probe."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from inventory import digest, hashes
+
+
+def stage_fabric_config_libraries(mods):
+    # Loom exposes the remapped config port on the dev classpath without its
+    # nested mod jars. TerraBlender also embeds NightConfig, at a lower version.
+    lock = json.loads((Path(__file__).resolve().parents[1] / "corpus/fabric-config-libraries.json").read_text())
+    override = os.environ.get("EARTH_FABRIC_CONFIG_PORT_JAR")
+    if override:
+        candidates = [Path(override)]
+    else:
+        group, artifact, version = lock["module"].split(":")
+        gradle = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+        cache = gradle / "caches/modules-2/files-2.1" / group / artifact / version
+        candidates = sorted(cache.glob("*/" + lock["artifact"]))
+    source = next((jar for jar in candidates if jar.is_file() and digest(jar) == lock["sha256"]), None)
+    if source is None:
+        raise ValueError("supply the locked Forge Config API Port jar via EARTH_FABRIC_CONFIG_PORT_JAR")
+    staged = {}
+    with zipfile.ZipFile(source) as archive:
+        for entry, expected in lock["nested"].items():
+            data = archive.read(entry)
+            name = Path(entry).name
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError(f"wrong embedded config library: {entry}")
+            with (mods / name).open("xb") as stream:
+                stream.write(data)
+            staged[name] = expected
+    return staged
 
 
 def main():
@@ -98,6 +128,8 @@ def main():
                 raise ValueError(f"wrong generation mod checksum: {jar}")
             shutil.copyfile(jar, game / "mods" / jar.name)
             mod_hashes[jar.name] = artifact["sha256"]
+        if args.loader == "fabric" and args.generation_pack == "regions":
+            mod_hashes.update(stage_fabric_config_libraries(game / "mods"))
     env.pop("EARTH_BASELINE_WATER_SITES", None)
     env.pop("EARTH_BASELINE_WATER_ONLY", None)
     if args.current_data:
