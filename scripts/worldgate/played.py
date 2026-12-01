@@ -107,8 +107,8 @@ def boot(args, directory, restored):
                     console.command(at + "setblock ~ ~ ~ minecraft:chest")
                     console.command(at + "item replace block ~ ~ ~ container.4 with "
                                     "minecraft:diamond[minecraft:custom_data={worldgate:1b}] 11")
-                result = console.command(at + "data get block ~ ~ ~ Items")
-                if "minecraft:diamond" in result and "worldgate" in result and "11" in result:
+                result = console.command(at + "data get block ~ ~ ~ Items[{Slot:4b}]")
+                if all(part in result for part in ("minecraft:diamond", "worldgate: 1b", "count: 11", "Slot: 4b")):
                     break
                 time.sleep(1)
             else:
@@ -126,6 +126,7 @@ def boot(args, directory, restored):
                 "tick_query": tick_stats, "load_averages": os.getloadavg(),
                 "loader": args.loader, "restored": restored
             }, indent=2))
+            console.socket.settimeout(300)
             console.command("save-all flush")
         finally:
             if console:
@@ -157,23 +158,7 @@ def add_legacy_region(world, donor):
     print(f"Added stopped legacy fixture {donor.name}: {totals}", flush=True)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("loader", choices=("neoforge", "fabric"))
-    p.add_argument("checkout", type=Path)
-    p.add_argument("gradle")
-    p.add_argument("output", type=Path)
-    p.add_argument("--test-mod-dir", type=Path, help="directory with the pinned CC: Tweaked mod")
-    p.add_argument("--legacy-region", type=Path, help="nonoverlapping old-engine fixture region")
-    args = p.parse_args()
-    args.output = args.output.resolve()
-    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    original = args.output / "original"
-    world = original / "world"
-    pin = world / "dimensions/earthplatform/cubic/generator.properties"
-    pin.parent.mkdir(parents=True)
-    pin.write_text("generator=highlands-v1\n")
-    boot(args, original, False)
+def restore_drill(args, world):
     if args.legacy_region:
         add_legacy_region(world, args.legacy_region)
     expected = hashes(world)
@@ -191,6 +176,26 @@ def main():
         raise RuntimeError("restored tree changed before boot")
     boot(args, restore, True)
     print("Restored chest, quantity and component verified after a fresh JVM boot.", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("loader", choices=("neoforge", "fabric"))
+    p.add_argument("checkout", type=Path)
+    p.add_argument("gradle")
+    p.add_argument("output", type=Path)
+    p.add_argument("--test-mod-dir", type=Path, help="directory with the pinned CC: Tweaked mod")
+    p.add_argument("--legacy-region", type=Path, help="nonoverlapping old-engine fixture region")
+    args = p.parse_args()
+    args.output = args.output.resolve()
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    original = args.output / "original"
+    world = original / "world"
+    pin = world / "dimensions/earthplatform/cubic/generator.properties"
+    pin.parent.mkdir(parents=True)
+    pin.write_text("generator=highlands-v1\n")
+    boot(args, original, False)
+    restore_drill(args, world)
 
 
 if __name__ == "__main__":
