@@ -300,4 +300,24 @@ class AxiomMixinsTest {
         }
         return calls;
     }
+
+    @Test void leavesSameNamedCallsOnOtherTypesAlone() {
+        ClassNode target = new ClassNode();
+        target.version = Opcodes.V21;
+        target.access = Opcodes.ACC_PUBLIC;
+        target.name = "com/moulberry/axiom/test/WindowCaller";
+        target.superName = "java/lang/Object";
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "calls", "()V", null, null);
+        MethodInsnNode window = new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "com/mojang/blaze3d/platform/Window", "getHeight", "()I", false);
+        MethodInsnNode level = new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "net/minecraft/client/multiplayer/ClientLevel", "getHeight", "()I", false);
+        method.instructions.add(window);
+        method.instructions.add(level);
+        target.methods.add(method);
+
+        // A window's height is not a level's: under Mojang's names both are getHeight()I, and only the level's goes to the bridge.
+        AxiomMixins.rewrite(target, AxiomMixins.resolve(MOJANG), (owner, receiver) -> !owner.startsWith("com/mojang/"));
+        assertEquals(Opcodes.INVOKEVIRTUAL, window.getOpcode());
+        assertEquals("com/mojang/blaze3d/platform/Window", window.owner);
+        assertEquals(Opcodes.INVOKESTATIC, level.getOpcode());
+    }
 }

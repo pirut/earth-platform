@@ -232,7 +232,19 @@ public final class FarStore implements AutoCloseable {
         if (!ready || closed || removing.containsKey(key)) return null;
         byte[] found = null;
         try { found = region(key).read(key); }
-        catch (IOException | RuntimeException failure) { drop(key, failure); }
+        catch (java.nio.channels.ClosedChannelException stopped) {
+            // A reader was interrupted (the world is closing), which closes the channel under it and under any
+            // other thread reading the same file: the file is whole, so it is kept and opened again when next asked. Dropped, every quit taken while far terrain loaded deleted the files
+            // being read, to be made again on the next visit.
+            // Closed, not forgotten (see sweep): a writer may hold this one, and two of a file would each keep
+            // their own idea of it. It opens again when next asked.
+            Region interrupted = regions.get(regionKey(key));
+            if (interrupted != null) interrupted.close();
+        }
+        catch (IOException | RuntimeException failure) {
+            if (Thread.currentThread().isInterrupted() || closed) return null;
+            drop(key, failure);
+        }
         (found == null ? misses : hits).incrementAndGet();
         return found;
     }

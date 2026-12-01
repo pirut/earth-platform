@@ -298,6 +298,17 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return (int) (groundOf(x, z) >> 32);
     }
 
+    /** Any thread; never reads map data, so it never waits on a download. */
+    @Override public final int surfaceYIfKnown(int x, int z) {
+        long key = columnKey(x >> 4, z >> 4);
+        Column cached = columns.get(key);
+        if (cached != null) return cached.height[((z & 15) + 1) * 18 + (x & 15) + 1];
+        java.util.concurrent.atomic.AtomicLongArray known = grounds.get(key);
+        if (known == null) return UNKNOWN_Y;
+        long packed = known.get((z & 15) << 4 | x & 15);
+        return packed == UNKNOWN ? UNKNOWN_Y : (int) (packed >> 32);
+    }
+
     /** Ground and water of columns asked about before their cube column is made, packed as ground << 32 | water. */
     private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicLongArray> grounds = new ConcurrentHashMap<>();
     /** Exact maximum ground height per chunk, used as a cheap neighbour bound for sky cubes. */
@@ -309,15 +320,16 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         Integer known = maxGrounds.get(key);
         if (known != null) return known;
         if (maxGrounds.size() > MemoryPressure.scaled(32768)) maxGrounds.clear();
-        return maxGrounds.computeIfAbsent(key, k -> {
-            int x0 = cx << 4, z0 = cz << 4, max = Integer.MIN_VALUE;
-            int[] sample = new int[2];
-            for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
-                ground(x0 + dx, z0 + dz, sample);
-                max = Math.max(max, sample[0]);
-            }
-            return max;
-        });
+        // Worked out outside the map: inside computeIfAbsent the map's bin stayed locked across the terrain reads
+        // (a download, at worst), holding up other workers and the thread that sheds caches when memory is short.
+        int x0 = cx << 4, z0 = cz << 4, max = Integer.MIN_VALUE;
+        int[] sample = new int[2];
+        for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            ground(x0 + dx, z0 + dz, sample);
+            max = Math.max(max, sample[0]);
+        }
+        maxGrounds.putIfAbsent(key, max);
+        return max;
     }
 
     /** Drops column caches that are over the short cap. Called when memory runs short, from the watcher thread. */

@@ -925,7 +925,11 @@ final class VanillaStructures {
             }
             Start made = null;
             try {
-                made = makeStart(kind, chunkX, chunkZ);
+                try { made = makeStart(kind, chunkX, chunkZ); }
+                // A mod's structure whose classes do not link (an optional dependency missing) fails the same way
+                // every time: counted like any other failed start, so it is left out after a few tries, not thrown
+                // out of every cube near it for as long as the world runs.
+                catch (LinkageError unlinked) { throw new IllegalStateException("Structure code failed to link", unlinked); }
             } catch (java.util.concurrent.CancellationException closing) {
                 mine.completeExceptionally(closing);
                 throw closing; // the world is closing: not known to be missing

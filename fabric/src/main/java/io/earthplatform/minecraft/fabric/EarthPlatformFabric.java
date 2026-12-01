@@ -68,6 +68,7 @@ public final class EarthPlatformFabric implements ModInitializer {
 
         CubePayloads.register(new FabricPayloads());
         EarthWorlds.payloads(new FabricPayloads());
+        FabricBuildCheck.register();
 
         CubicSpawns.placements(new CubicSpawns.Rules() {
             @Override public <T extends Entity> void or(EntityType<T> type, SpawnPlacements.SpawnPredicate<T> rule) { SPAWN_RULES.put(type, rule); }

@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -58,15 +57,6 @@ final class RangeFiles implements AutoCloseable {
 
     /** Versioned marker written to {@code .none} disk cache files on confirmed HTTP 404 responses. */
     static final byte[] CONFIRMED_NOT_FOUND_MARKER = new byte[] {'4', '0', '4', '\n'};
-
-    /** Daemon timer enforcing hard body-read deadlines on {@link HttpResponse.BodyHandlers#ofInputStream()}. */
-    private static final ScheduledExecutorService BODY_TIMEOUTS = createBodyTimeoutScheduler();
-
-    private static ScheduledExecutorService createBodyTimeoutScheduler() {
-        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, NamedThreads.daemon("earth-range-timeout"));
-        scheduler.setRemoveOnCancelPolicy(true);
-        return scheduler;
-    }
 
     /** Whether {@code path} holds a versioned confirmed-404 marker rather than a legacy 0-byte {@code .none} file. */
     static boolean isConfirmedNotFoundMarker(Path path) {
@@ -108,6 +98,57 @@ final class RangeFiles implements AutoCloseable {
         return result.isOk() ? result.bytes() : null;
     }
 
+    /** How long a 403 is believed before the file is asked for again. */
+    private static final long FORBIDDEN_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
+    private static final int MAX_FORBIDDEN_ENTRIES = 4096;
+    private final ConcurrentHashMap<URI, Long> forbiddenUntil = new ConcurrentHashMap<>();
+
+    /**
+     * Whether a {@code .none} marker settles that a file is absent. A versioned marker (written on a
+     * confirmed 404) does. An older empty marker was also written on 403, which a filtered network
+     * (school, office, a virus scanner's web shield) answers for files that do exist, so online it is
+     * asked again once; offline it is all there is and is believed.
+     */
+    static boolean settledMissing(Path missing, boolean allowNetwork) {
+        if (missing == null || !Files.exists(missing, LinkOption.NOFOLLOW_LINKS)) return false;
+        return !allowNetwork || isConfirmedNotFoundMarker(missing);
+    }
+
+    /** Marks a file absent for good: only for a confirmed 404, or data that was read whole and holds nothing. */
+    static void markMissing(Path missing) {
+        if (missing != null) DiskCache.save(missing, CONFIRMED_NOT_FOUND_MARKER);
+    }
+
+    /**
+     * As {@link #fetch}, for sources that keep a {@code .none} marker beside absent files: null when
+     * the file is absent. Only a 404 writes the marker. A 403 is remembered in memory for a while and
+     * then asked again, so one session on a filtered network does not blank those places for good.
+     */
+    byte[] fetchOrMark(URI uri, long offset, int length, Path missing) throws IOException, InterruptedException {
+        Long until = forbiddenUntil.get(uri);
+        if (until != null) {
+            if (System.nanoTime() - until < 0) return null;
+            forbiddenUntil.remove(uri, until);
+        }
+        FetchResult result = fetchResult(uri, offset, length);
+        if (result.isOk()) {
+            // An older build's empty marker may sit here from a refusal: left, it would be believed again offline.
+            try { java.nio.file.Files.deleteIfExists(missing); } catch (IOException | RuntimeException ignored) { }
+            return result.bytes();
+        }
+        if (result.isNotFound()) {
+            markMissing(missing);
+        } else {
+            long now = System.nanoTime();
+            if (forbiddenUntil.size() >= MAX_FORBIDDEN_ENTRIES) {
+                forbiddenUntil.values().removeIf(end -> now - end >= 0);
+                if (forbiddenUntil.size() >= MAX_FORBIDDEN_ENTRIES) forbiddenUntil.clear();
+            }
+            forbiddenUntil.put(uri, now + FORBIDDEN_TTL_NANOS);
+        }
+        return null;
+    }
+
     /** Typed range read distinguishing 200/206 bytes from 404 (not found) and 403 (forbidden). */
     FetchResult fetchResult(URI uri, long offset, int length) throws IOException, InterruptedException {
         DataWaits.before();
@@ -135,13 +176,8 @@ final class RangeFiles implements AutoCloseable {
                 long start = System.nanoTime();
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 InputStream rawStream = response.body();
-                AtomicBoolean bodyTimedOut = new AtomicBoolean();
-                ScheduledFuture<?> bodyDeadline = BODY_TIMEOUTS.schedule(() -> {
-                    bodyTimedOut.set(true);
-                    try { rawStream.close(); }
-                    catch (IOException | RuntimeException ignored) { /* already closed */ }
-                }, Math.max(1L, timeout.toNanos()), TimeUnit.NANOSECONDS);
-                try (InputStream bodyStream = rawStream) {
+                BodyDeadline bodyDeadline = new BodyDeadline(rawStream, timeout);
+                try (rawStream; InputStream bodyStream = bodyDeadline.stream()) {
                     int status = response.statusCode();
                     if (status == 206 || status == 200) {
                         byte[] body = readBoundedBody(
@@ -152,6 +188,8 @@ final class RangeFiles implements AutoCloseable {
                                 response.headers().firstValueAsLong("Content-Length"),
                                 response.headers().allValues("Content-Range"),
                                 bodyStream);
+                        // A stream closed by the deadline can read as a clean end: never pass a cut body on as whole.
+                        if (bodyDeadline.timedOut()) throw new IOException("Body cut by the deadline");
                         HostBackoff.answered(uri);
                         downloads.incrementAndGet();
                         Downloads.count(what, body.length, System.nanoTime() - start);
@@ -169,12 +207,12 @@ final class RangeFiles implements AutoCloseable {
                         attempt--;
                     }
                 } catch (IOException bodyFailure) {
-                    if (bodyTimedOut.get()) {
-                        throw new HttpTimeoutException("Body read timed out after " + timeout.toMillis() + " ms for " + uri);
+                    if (bodyDeadline.timedOut()) {
+                        throw new HttpTimeoutException("Body read stalled for " + timeout.toMillis() + " ms for " + uri);
                     }
                     throw bodyFailure;
                 } finally {
-                    bodyDeadline.cancel(false);
+                    bodyDeadline.close();
                 }
             } catch (InterruptedIOException interrupted) {
                 throw interrupted;
@@ -293,7 +331,13 @@ final class RangeFiles implements AutoCloseable {
             while (remainingSkip > 0) {
                 int want = (int) Math.min(scratch.length, remainingSkip);
                 int read = stream.read(scratch, 0, want);
-                if (read < 0) return new byte[0];
+                if (read < 0) {
+                    // A whole file shorter than the offset has nothing there; a body that ended early is not that.
+                    if (contentLength.isPresent() && contentLength.getAsLong() > offset - remainingSkip) {
+                        throw new InvalidRangeResponseException("Truncated HTTP 200 body (" + (offset - remainingSkip) + " of " + contentLength.getAsLong() + " bytes) for " + uri);
+                    }
+                    return new byte[0];
+                }
                 remainingSkip -= read;
             }
             // Buffer at most the requested length bytes and return immediately once filled.
@@ -306,6 +350,12 @@ final class RangeFiles implements AutoCloseable {
                 if (read < 0) break;
                 out.write(scratch, 0, read);
                 remainingTake -= read;
+            }
+            if (contentLength.isPresent()) {
+                long expected = Math.max(0L, Math.min((long) length, contentLength.getAsLong() - offset));
+                if (out.size() != expected) {
+                    throw new InvalidRangeResponseException("Truncated HTTP 200 body (" + out.size() + " of " + expected + " bytes wanted) for " + uri);
+                }
             }
             return out.toByteArray();
         }

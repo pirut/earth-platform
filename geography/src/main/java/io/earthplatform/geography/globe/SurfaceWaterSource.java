@@ -142,7 +142,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         String name = name(square / 64, square % 64);
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name + ".index");
         Path missing = cacheRoot == null ? null : cacheRoot.resolve(name + ".none");
-        if (missing != null && Files.exists(missing)) return Index.MISSING;
+        if (RangeFiles.settledMissing(missing, allowNetwork)) return Index.MISSING;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 Index index = load(DiskCache.read(cached));
@@ -154,11 +154,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException("Surface water " + name + " not cached and network access is disabled");
         URI uri = base.resolve(name);
-        byte[] head = files.fetch(uri, 0, 8);
-        if (head == null) {
-            if (missing != null) DiskCache.write(missing, new byte[0]);
-            return Index.MISSING;
-        }
+        byte[] head = files.fetchOrMark(uri, 0, 8, missing);
+        if (head == null) return Index.MISSING;
         if (head.length < 8) throw new IOException("Short surface water header " + name);
         ByteOrder order = head[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
         ByteBuffer in = ByteBuffer.wrap(head).order(order);
@@ -171,7 +168,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
             if (bytes == null || bytes.length != length) throw new IOException("Short surface water block table in " + name);
             return bytes;
         });
-        if (cached != null) DiskCache.write(cached, save(index));
+        if (cached != null) DiskCache.save(cached, save(index));
         return index;
     }
 
@@ -245,8 +242,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
         String name = name(square / 64, square % 64);
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name.replace(".tif", "") + "/" + index + ".lzw");
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
-            byte[] raw = DiskCache.read(cached);
             try {
+                byte[] raw = DiskCache.read(cached);
                 byte[] decoded = decode(raw, header.compression);
                 files.diskHits.incrementAndGet();
                 return decoded;
@@ -262,7 +259,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         byte[] raw = files.fetch(base.resolve(name), offset, (int) count);
         if (raw == null || raw.length != count) throw new MissingTerrainException("Surface water block of " + name + " is missing");
         byte[] decoded = decode(raw, header.compression);
-        if (cached != null) DiskCache.write(cached, raw);
+        if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 

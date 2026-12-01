@@ -91,6 +91,35 @@ public final class DiskCache {
         }
     }
 
+    /** Whether a failed cache write has been reported this session; said once, since every later write fails the same way. */
+    private static final java.util.concurrent.atomic.AtomicBoolean WRITE_WARNED = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** As {@link #save(Path, byte[], String)} with temporary files named {@code part*.part}. */
+    static boolean save(Path path, byte[] bytes) { return save(path, bytes, "part"); }
+
+    /**
+     * Keeps a copy of data that was just downloaded, as {@link #write(Path, byte[], String)}, but a
+     * disk that cannot take it (full, read-only, or a folder the system refuses writes to) is not a
+     * failure of the data: the caller already holds it and carries on, and it is downloaded again
+     * next time it is needed. Without this a full disk failed every new piece after its download,
+     * so terrain stopped generating while the game kept downloading the same bytes.
+     *
+     * @return whether the copy was written
+     */
+    static boolean save(Path path, byte[] bytes, String prefix) {
+        try {
+            write(path, bytes, prefix);
+            return true;
+        } catch (IOException | RuntimeException failed) {
+            if (WRITE_WARNED.compareAndSet(false, true)) {
+                System.getLogger("earthplatform").log(System.Logger.Level.WARNING,
+                        "Earth data cache could not be written at {0} ({1}); Earth data is kept in memory only and downloaded again "
+                                + "when needed until the disk has room and the folder can be written", path.getParent(), failed.toString());
+            }
+            return false;
+        }
+    }
+
     /** Tries of an atomic move before a plain one, waiting {@link #retryWaitMs} doubled between them. */
     private static final int MOVE_TRIES = 5;
     /** First wait between refused moves, doubled each try. Tests set this to 0. */

@@ -276,7 +276,7 @@ public final class CopernicusSource implements AutoCloseable {
         while (true) {
             RangeFiles.FetchResult result = files.fetchResult(target, 0, size);
             if (result.isNotFound()) {
-                if (missing != null) DiskCache.write(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
+                if (missing != null) DiskCache.save(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
                 return Header.MISSING;
             }
             if (result.isForbidden()) {
@@ -290,7 +290,7 @@ public final class CopernicusSource implements AutoCloseable {
                 Header header = parse(bytes);
                 forbiddenUntil.remove(square);
                 if (legacyNone && missing != null) Files.deleteIfExists(missing);
-                if (cached != null) DiskCache.write(cached, bytes);
+                if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
                 if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable Copernicus header " + name);
@@ -304,8 +304,8 @@ public final class CopernicusSource implements AutoCloseable {
         int width = Math.min(level.tileWidth, level.width - column * level.tileWidth), height = Math.min(level.tileHeight, level.height - row * level.tileHeight);
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name + "/" + overview + "/" + index + ".z");
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
-            byte[] raw = DiskCache.read(cached);
             try {
+                byte[] raw = DiskCache.read(cached);
                 Block decoded = new Block(width, height, decode(raw, header, level, width, height));
                 files.diskHits.incrementAndGet();
                 return decoded;
@@ -322,7 +322,7 @@ public final class CopernicusSource implements AutoCloseable {
         byte[] raw = files.fetch(uri(name), offset, (int) count);
         if (raw == null || raw.length != count) throw new MissingTerrainException("Copernicus block of " + name + " is missing");
         Block decoded = new Block(width, height, decode(raw, header, level, width, height));
-        if (cached != null) DiskCache.write(cached, raw);
+        if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 

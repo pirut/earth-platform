@@ -469,7 +469,7 @@ final class FloatCogs implements AutoCloseable {
         if (isForbiddenCached(file)) return Header.FORBIDDEN;
         RangeFiles.FetchResult startResult = files.fetchResult(base.resolve(name), 0, HEADER_BYTES);
         if (startResult.isNotFound()) {
-            if (missing != null) DiskCache.write(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
+            if (missing != null) DiskCache.save(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
             return Header.MISSING;
         }
         if (startResult.isForbidden()) {
@@ -486,7 +486,7 @@ final class FloatCogs implements AutoCloseable {
                 Header header = CogHeader.parse(pieces, skipLevels);
                 forbiddenUntil.remove(file);
                 if (legacyNone && missing != null) Files.deleteIfExists(missing);
-                if (cached != null) DiskCache.write(cached, pieces.bytes());
+                if (cached != null) DiskCache.save(cached, pieces.bytes());
                 return header;
             } catch (UnsupportedFile unsupported) {
                 // The same for every read: a file laid out in a way this cannot read is no data, so
@@ -538,7 +538,7 @@ final class FloatCogs implements AutoCloseable {
         byte[] raw = files.fetch(base.resolve(name), offset, (int) count);
         if (raw == null || raw.length != count) throw new MissingTerrainException(what + " block of " + name + " is missing");
         float[] decoded = decode(raw, grid);
-        if (cached != null) DiskCache.write(cached, raw);
+        if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 

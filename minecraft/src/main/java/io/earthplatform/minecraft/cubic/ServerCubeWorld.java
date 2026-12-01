@@ -188,6 +188,8 @@ public final class ServerCubeWorld extends CubeWorld {
         final LongOpenHashSet stood = new LongOpenHashSet();
         /** Underground (in a mine or a deep cave): every cube around is made, as rock is all there is to see. */
         boolean deep;
+        /** The worker read of the ground under the player that {@link #deep} waits on, one at a time. */
+        @Nullable CompletableFuture<?> groundAsked;
         /** Flying over the ground (see {@link SurfaceFlight}): rock under it is left out, even near. */
         boolean flying;
         /** Highest ground or water of the cube column the player is in, or was in last while this one is surveyed; with {@link SurfaceFlight} on. */
@@ -217,7 +219,10 @@ public final class ServerCubeWorld extends CubeWorld {
         storage.onProblem(problem -> {
             problemNotes.add(problemNote(problem));
             FarServer columns = far();
-            if (columns != null) columns.savesLost();
+            // Only for a file set aside, whose area generates again. One that merely could not be read just now
+            // (a virus scanner or sync tool holding it) is left as it is, and so are the far columns made from it:
+            // emptying them cost up to the whole far store, some 40 s of every core to make again.
+            if (columns != null && problem.keptAs() != null) columns.savesLost();
         });
         this.far = new FarServer(generator, storage, codec, level.registryAccess().registryOrThrow(Registries.BIOME));
         int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 2));
@@ -342,7 +347,11 @@ public final class ServerCubeWorld extends CubeWorld {
         return submitReadRequest(key, pending, untouchedStores, reads, () -> {
             if (closing) { droppedKeys.add(key); return; } // a read queued as the world closes would hold its region's lock against the last save
             if (!always && !wanted(x, y, z)) { droppedKeys.add(key); dropped.increment(); return; }
-            Ready saved = readSaved(key, x, y, z);
+            Ready saved;
+            // An Error here (out of memory decoding, a mod's class failing to link) once ended the task with the
+            // key still pending: a hole for good, and after enough of them no cube loaded for anyone.
+            try { saved = readSaved(key, x, y, z); }
+            catch (Throwable failure) { ready.add(failed(key, x, y, z, failure)); return; }
             if (saved != null) {
                 primeTops(x, z).whenComplete((tops, failure) -> {
                     if (closing) {
@@ -366,9 +375,13 @@ public final class ServerCubeWorld extends CubeWorld {
             }
             try {
                 workers.execute(() -> {
-                    TickShare.giveWay();
-                    if (always || wanted(x, y, z)) { ready.add(generateCube(key, x, y, z)); generated.increment(); }
-                    else { droppedKeys.add(key); dropped.increment(); }
+                    try {
+                        TickShare.giveWay();
+                        if (always || wanted(x, y, z)) { ready.add(generateCube(key, x, y, z)); generated.increment(); }
+                        else { droppedKeys.add(key); dropped.increment(); }
+                    } catch (Throwable failure) {
+                        ready.add(failed(key, x, y, z, failure));
+                    }
                 });
             } catch (RejectedExecutionException rejected) {
                 droppedKeys.add(key);
@@ -443,8 +456,17 @@ public final class ServerCubeWorld extends CubeWorld {
             return new Ready(key, x, y, z, section, blockEntities, entities, ticks, false, false, surface, y >= band[0] && y <= band[1], null, openFaces(section),
                     server.getServer().isSameThread() ? null : baselineNow(x, z));
         } catch (RuntimeException failure) {
-            return new Ready(key, x, y, z, null, List.of(), List.of(), CubeCodec.PendingTicks.EMPTY, false, false, false, false, failure, 0, null);
+            return failed(key, x, y, z, failure);
         }
+    }
+
+    /** A cube that could not be made or read this time: a gap tried again shortly, never a key left pending. */
+    private static Ready failed(long key, int x, int y, int z, Throwable failure) {
+        if (!(failure instanceof RuntimeException)) {
+            EarthPlatformMod.LOGGER.error("Cube {} failed with an error; it is tried again shortly", CubeKey.toString(key), failure);
+        }
+        RuntimeException runtime = failure instanceof RuntimeException known ? known : new RuntimeException(failure);
+        return new Ready(key, x, y, z, null, List.of(), List.of(), CubeCodec.PendingTicks.EMPTY, false, false, false, false, runtime, 0, null);
     }
 
     /** Cube columns' generated sky tops, being read or read for {@link #primeTops}, with bounded retries. */
@@ -728,7 +750,7 @@ public final class ServerCubeWorld extends CubeWorld {
                     // Written as it goes, so a long run does not hold every region in memory until the next save.
                     if (stored > 0 && (pregenerated += stored) >= 2048) {
                         pregenerated = 0;
-                        storage.flushLater();
+                        if (!server.noSave) storage.flushLater(); // under /save-off a backup must find the files still
                     }
                 },
                 PREGENERATE_COORDINATION_TIMEOUT_MILLIS);
@@ -1280,9 +1302,18 @@ public final class ServerCubeWorld extends CubeWorld {
      */
     private boolean deep(Watcher watcher) {
         if (ALL_BURIED) return true;
-        int ground;
-        try { ground = generator.surfaceY(watcher.player.getBlockX(), watcher.player.getBlockZ()); }
-        catch (RuntimeException missing) { return watcher.deep; }
+        // Never the blocking read here: after a teleport to a place nothing was made at (vanilla /tp, a warp
+        // mod), it waited on the place's map download every tick, long enough for a dedicated server's
+        // watchdog to stop it. The ground is asked for on a worker and the last answer stands meanwhile.
+        int x = watcher.player.getBlockX(), z = watcher.player.getBlockZ();
+        int ground = generator.surfaceYIfKnown(x, z);
+        if (ground == CubeGenerator.UNKNOWN_Y) {
+            if (!closing && (watcher.groundAsked == null || watcher.groundAsked.isDone())) {
+                try { watcher.groundAsked = CompletableFuture.runAsync(() -> generator.surfaceY(x, z), workers).exceptionally(missing -> null); }
+                catch (RejectedExecutionException closed) { /* the world is closing */ }
+            }
+            return watcher.deep;
+        }
         return watcher.player.getBlockY() < ground - (watcher.deep ? COVER / 2 : COVER);
     }
 
@@ -1458,6 +1489,8 @@ public final class ServerCubeWorld extends CubeWorld {
             forget(cube);
             ((io.earthplatform.minecraft.cubic.CubicPoiStore) server.getPoiManager()).earthplatform$forget(SectionPos.asLong(cube.x, cube.y, cube.z));
         }, tops, surveys, column -> columnWatched(column, h * 3) || resident.holdsColumn(column), () -> {
+            // Not under /save-off: a backup copying the world then must not find region files changing under it.
+            if (server.noSave) return;
             long start = System.nanoTime();
             storage.flushLater();
             Timings.CUBE_FLUSH.since(start);
@@ -1972,7 +2005,10 @@ public final class ServerCubeWorld extends CubeWorld {
             }
             lightLater.clear();
         }
-        for (int budget = LIGHT_PER_TICK, scans = 0; budget > 0 && !lightWanted.isEmpty() && scans < 4 * LIGHT_PER_TICK; scans++) {
+        // No more in flight than the workers can clear in a few ticks: each task holds copies of 27 cubes' blocks, and
+        // behind workers stuck on slow cubes (one worker on a small server) 16 more a tick piled up without end.
+        for (int budget = LIGHT_PER_TICK, scans = 0; budget > 0 && !lightWanted.isEmpty() && scans < 4 * LIGHT_PER_TICK
+                && lightPending.size() < 4 * LIGHT_PER_TICK; scans++) {
             long key = lightWanted.removeFirstLong();
             Cube cube = cubes.get(key);
             if (cube == null || lightPending.contains(key)) continue;
@@ -2076,10 +2112,18 @@ public final class ServerCubeWorld extends CubeWorld {
         catch (IOException failure) { EarthPlatformMod.LOGGER.error("Could not write cube regions", failure); }
     }
 
-    public void save() {
+    public void save() { save(true); }
+
+    /**
+     * @param wait whether to return only once the regions are on disk. The game's own periodic save does not wait
+     *             for its chunks to be written, and neither does this then: waiting held the server thread every
+     *             five minutes for as long as the disk took. A save asked to flush, and the last one, wait.
+     */
+    public void save(boolean wait) {
         for (Cube cube : cubes.values()) store(cube);
         untouchedStores.commitReady();
-        flushStorage();
+        if (wait) flushStorage();
+        else storage.flushLater();
         far.flush();
     }
 

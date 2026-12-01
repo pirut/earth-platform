@@ -203,6 +203,11 @@ public final class CubeRenderer {
 
     // Dirty tracking -----------------------------------------------------------------------------
 
+    /** Tries of a cube whose mesh build throws before it is left as it is, and the ticks between them. */
+    private static final int MESH_RETRIES = 3, MESH_RETRY_TICKS = 40;
+    /** Failed mesh builds per cube since its last good one, and the tick a failed cube may be built again. */
+    private final Long2IntOpenHashMap meshFailures = new Long2IntOpenHashMap(), meshRetryAt = new Long2IntOpenHashMap();
+
     private void markDirty(long key) {
         if (lookup.apply(key) == null) return;
         if (dirty.add(key)) dirtySince.put(key, ticks);
@@ -247,6 +252,8 @@ public final class CubeRenderer {
     }
 
     void drop(long key) {
+        meshFailures.remove(key);
+        meshRetryAt.remove(key);
         snapshots.invalidate(key);
         staleDropped.remove(key);
         dirty.remove(key);
@@ -366,6 +373,7 @@ public final class CubeRenderer {
             // Air needs no worker, so it never waits its turn: high in the sky every cube is air,
             // and a per-frame cap on them all held back the ground cubes behind thousands of them.
             if (cube.isEmpty()) { it.remove(); dirtySince.remove(key); compileEmpty(key); continue; }
+            if (!meshRetryAt.isEmpty() && meshRetryAt.containsKey(key) && ticks < meshRetryAt.get(key)) continue;
             if (!neighboursReady(key) && ticks - dirtySince.get(key) < NEIGHBOUR_WAIT_TICKS) continue;
             long dx = CubeKey.x(key) - cx, dy = CubeKey.y(key) - cy, dz = CubeKey.z(key) - cz, distance = dx * dx + dy * dy * 2 + dz * dz;
             // Cubes out of view count as further off, so the view fills in first.
@@ -510,7 +518,20 @@ public final class CubeRenderer {
     private boolean uploadOne(CubeMesher.Built result) {
         building.remove(result.key());
         boolean stale = staleBuilds.remove(result.key());
-        if (stale || closed || world.cube(result.key()) == null || result.version() < 0) { result.free(); return false; }
+        if (stale || closed || world.cube(result.key()) == null) { result.free(); return false; }
+        if (result.version() < 0) {
+            // The build threw. Tried again a few times, after a wait: most such failures are a race with the client
+            // thread and pass, and without another try the cube kept its old mesh (a broken block still drawn, a
+            // placed one unseen) or stayed a hole for as long as it was loaded.
+            result.free();
+            if (meshFailures.addTo(result.key(), 1) < MESH_RETRIES - 1) {
+                markDirty(result.key());
+                meshRetryAt.put(result.key(), ticks + MESH_RETRY_TICKS);
+            }
+            return false;
+        }
+        meshFailures.remove(result.key());
+        meshRetryAt.remove(result.key());
         if (dropStale(result.version(), versions.get(result.key()), meshes.containsKey(result.key()), staleDropped.get(result.key()))) {
             staleDropped.addTo(result.key(), 1);
             result.free();
@@ -929,5 +950,7 @@ public final class CubeRenderer {
         compiled.clear();
         compiledVersion++;
         dirty.clear();
+        meshFailures.clear();
+        meshRetryAt.clear();
     }
 }

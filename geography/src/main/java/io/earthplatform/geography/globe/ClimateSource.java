@@ -350,7 +350,7 @@ public final class ClimateSource implements AutoCloseable {
                     short[] decoded;
                     try {
                         decoded = decode(raw, header);
-                        DiskCache.write(cacheRoot.resolve(layer.stem() + "/" + row + ".z"), raw);
+                        DiskCache.save(cacheRoot.resolve(layer.stem() + "/" + row + ".z"), raw);
                     } catch (IOException failure) {
                         throw new MissingTerrainException("Climate row " + row + " of " + layer.stem() + " failed: " + failure);
                     }
@@ -359,7 +359,7 @@ public final class ClimateSource implements AutoCloseable {
                 }
                 cached(key(layer.ordinal(), row, 0), () -> {
                     short[] decoded = decode(raw, header);
-                    DiskCache.write(cacheRoot.resolve(layer.stem() + "/" + row + ".z"), raw);
+                    DiskCache.save(cacheRoot.resolve(layer.stem() + "/" + row + ".z"), raw);
                     return decoded;
                 }, "climate row");
             }
@@ -507,7 +507,7 @@ public final class ClimateSource implements AutoCloseable {
         byte[] raw = files.fetch(base.resolve(layer.file), offset, (int) count);
         if (raw == null || raw.length != count) throw new MissingTerrainException("Climate row " + row + " of " + layer.stem() + " is missing");
         short[] decoded = decode(raw, header);
-        if (cached != null) DiskCache.write(cached, raw);
+        if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 
@@ -516,8 +516,10 @@ public final class ClimateSource implements AutoCloseable {
         Path cached = cacheRoot == null ? null : cacheRoot.resolve("dem/" + row + "/" + chunk + ".f");
         byte[] raw = null;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
-            raw = DiskCache.read(cached);
-            if (raw.length == size * 4) files.diskHits.incrementAndGet();
+            // The cache trim, or another game sharing the folder, can take the file first: then fetch it.
+            try { raw = DiskCache.read(cached); }
+            catch (IOException gone) { raw = null; }
+            if (raw != null && raw.length == size * 4) files.diskHits.incrementAndGet();
             else { Files.deleteIfExists(cached); raw = null; }
         }
         if (raw == null) {
@@ -526,7 +528,7 @@ public final class ClimateSource implements AutoCloseable {
             long offset = ((long) (HEIGHT - 1 - row) * WIDTH + from) * 4;
             raw = files.fetch(base.resolve(DEM_FILE), offset, size * 4);
             if (raw == null || raw.length != size * 4) throw new MissingTerrainException("Climate elevation row " + row + " is missing");
-            if (cached != null) DiskCache.write(cached, raw);
+            if (cached != null) DiskCache.save(cached, raw);
         }
         ByteBuffer in = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         float[] metres = new float[size];
@@ -597,7 +599,7 @@ public final class ClimateSource implements AutoCloseable {
             if (bytes == null) throw new MissingTerrainException("Climate file " + layer.file + " is missing");
             try {
                 Header header = parse(bytes);
-                if (cached != null) DiskCache.write(cached, bytes);
+                if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
                 if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable climate header " + layer.stem());

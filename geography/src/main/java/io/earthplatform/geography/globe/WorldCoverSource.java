@@ -223,7 +223,7 @@ public final class WorldCoverSource implements AutoCloseable {
         String name = name(south(square), west(square));
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name + ".header");
         Path missing = cacheRoot == null ? null : cacheRoot.resolve(name + ".none");
-        if (missing != null && Files.exists(missing)) return Header.MISSING;
+        if (RangeFiles.settledMissing(missing, allowNetwork)) return Header.MISSING;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 Header header = parse(DiskCache.read(cached));
@@ -236,14 +236,11 @@ public final class WorldCoverSource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Land cover " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetch(base.resolve(name), 0, size);
-            if (bytes == null) {
-                if (missing != null) DiskCache.write(missing, new byte[0]);
-                return Header.MISSING;
-            }
+            byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
+            if (bytes == null) return Header.MISSING;
             try {
                 Header header = parse(bytes);
-                if (cached != null) DiskCache.write(cached, bytes);
+                if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
                 if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable land cover header " + name);
@@ -257,8 +254,9 @@ public final class WorldCoverSource implements AutoCloseable {
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name.replace(".tif", "") + "/" + overview + "/" + index + ".z");
         byte[] raw = null;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
-            raw = DiskCache.read(cached);
             try {
+                // Read inside the guard: the cache trim, or another game sharing the folder, can take the file first.
+                raw = DiskCache.read(cached);
                 byte[] decoded = decode(raw, header, level);
                 files.diskHits.incrementAndGet();
                 return decoded;
@@ -274,7 +272,7 @@ public final class WorldCoverSource implements AutoCloseable {
         raw = files.fetch(base.resolve(name), offset, (int) count);
         if (raw == null || raw.length != count) throw new MissingTerrainException("Land cover block of " + name + " is missing");
         byte[] decoded = decode(raw, header, level);
-        if (cached != null) DiskCache.write(cached, raw);
+        if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 

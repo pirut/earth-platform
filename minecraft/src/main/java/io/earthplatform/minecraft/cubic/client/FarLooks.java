@@ -62,6 +62,8 @@ final class FarLooks {
     private int[] data = new int[INTS * 1024];
     private BlockState[] states = new BlockState[1024];
     private int count, rebinds;
+    /** Counts {@link #reload}s, so each mesher thread drops the looks it remembered from before one. */
+    private volatile int reloads;
     @Nullable private Object2IntMap<BlockState> blockIds;
 
     /** The id of a block's look on one side, in a biome. */
@@ -109,11 +111,13 @@ final class FarLooks {
         private final int[] sides = new int[SIZE], ids = new int[SIZE];
         @Nullable private FarLooks looks;
         @Nullable private FarFaces faces;
+        private int reloads;
 
         /** The calling thread's, for one mesh's looks from these tables. */
         static Recent of(FarLooks looks, FarFaces faces) {
             Recent recent = RECENT.get();
-            if (recent.looks != looks || recent.faces != faces) {
+            if (recent.looks != looks || recent.faces != faces || recent.reloads != looks.reloads) {
+                recent.reloads = looks.reloads;
                 Arrays.fill(recent.states, null);
                 Arrays.fill(recent.biomes, null);
                 recent.looks = looks;
@@ -141,6 +145,26 @@ final class FarLooks {
         if (ids == blockIds) return;
         blockIds = ids;
         for (int id = 0; id < count; id++) data[id * INTS + 6] = blockId(states[id]);
+        rebinds++;
+    }
+
+    /**
+     * Rewrites every look from the block atlas as it is now, after a resource reload stitched it again. Looks keep
+     * their ids, so the far meshes drawn meanwhile show the new textures at once; a look whose biome tint changed
+     * with the pack's colour maps gets a new id as its columns mesh again.
+     */
+    synchronized void reload(FarFaces faces) {
+        for (var entry : ids.object2IntEntrySet()) {
+            Key key = entry.getKey();
+            FarFaces.Face face = faces.face(key.state(), Direction.from3DDataValue(key.face()));
+            int at = entry.getIntValue() * INTS;
+            data[at] = Float.floatToIntBits(face.u0());
+            data[at + 1] = Float.floatToIntBits(face.v0());
+            data[at + 2] = Float.floatToIntBits(face.u1());
+            data[at + 3] = Float.floatToIntBits(face.v1());
+            data[at + 4] = face.rgb() & 0xFFFFFF;
+        }
+        reloads++;
         rebinds++;
     }
 

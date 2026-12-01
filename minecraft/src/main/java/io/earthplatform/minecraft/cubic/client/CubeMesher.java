@@ -125,7 +125,12 @@ final class CubeMesher {
         Built built = build(s, work, FLAGS);
         if (CHECK_MESH) check(s, work, built, build(s, work, PLAIN));
         // Last, once the translucent quads are sorted and the check has compared the meshes as built.
-        if (CubeRegions.ON) for (Layer layer : built.layers) CubeRegions.shift(layer.mesh, s.cx, s.cy, s.cz);
+        try {
+            if (CubeRegions.ON) for (Layer layer : built.layers) CubeRegions.shift(layer.mesh, s.cx, s.cy, s.cz);
+        } catch (Throwable failure) {
+            built.free(); // its vertex memory is off the heap and nothing else would release it
+            throw failure;
+        }
         return built;
     }
 
@@ -247,6 +252,21 @@ final class CubeMesher {
         int x0 = s.cx << 4, y0 = s.cy << 4, z0 = s.cz << 4;
         ModelBlockRenderer.enableCaching();
         try {
+            return meshLayers(s, field, view, mode, blocks, builders, memory, pose, random, pos, x0, y0, z0, work);
+        } catch (Throwable failure) {
+            // A model that throws (a mod's, reading a block entity the client thread is changing) must not leave the
+            // layers' vertex memory behind: it is off the heap, and a cube that fails on every remesh leaked it each time.
+            for (ByteBufferBuilder each : memory) if (each != null) each.close();
+            throw failure;
+        } finally {
+            ModelBlockRenderer.clearCache();
+        }
+    }
+
+    private static List<Layer> meshLayers(Snapshot s, CubeLight.Field field, View view, Mode mode, BlockRenderDispatcher blocks,
+                                          BufferBuilder[] builders, ByteBufferBuilder[] memory, PoseStack pose, RandomSource random,
+                                          BlockPos.MutableBlockPos pos, int x0, int y0, int z0, Work work) {
+        {
             for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                 BlockState state = field.states[CubeLight.index(x + 16, y + 16, z + 16)];
                 if (state.isAir()) continue;
@@ -285,8 +305,6 @@ final class CubeMesher {
                     if (!mode.reusePose) pose.popPose();
                 }
             }
-        } finally {
-            ModelBlockRenderer.clearCache();
         }
         List<Layer> layers = new java.util.ArrayList<>();
         for (int i = 0; i < builders.length; i++) {

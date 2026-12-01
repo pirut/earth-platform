@@ -16,15 +16,15 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Verifies real-°C temperature conversions and mixin registration for Homeostatic, Cold Sweat and Tough as Nails. */
 class TemperatureCompatTest {
     private static final List<String> TEMPERATURE_MIXINS = List.of(
-            "compat.HomeostaticHeightMixin",
-            "compat.HomeostaticSectionMixin",
-            "compat.ColdSweatWorldHelperMixin",
-            "compat.ColdSweatCaveBiomeMixin",
-            "compat.ColdSweatElevationMixin",
-            "compat.ColdSweatDepthBoundMixin",
-            "compat.ColdSweatBiomeTempMixin",
-            "compat.ColdSweatHearthMixin",
-            "compat.ToughAsNailsTemperatureMixin");
+            "HomeostaticHeightMixin",
+            "HomeostaticSectionMixin",
+            "ColdSweatWorldHelperMixin",
+            "ColdSweatCaveBiomeMixin",
+            "ColdSweatElevationMixin",
+            "ColdSweatDepthBoundMixin",
+            "ColdSweatBiomeTempMixin",
+            "ColdSweatHearthMixin",
+            "ToughAsNailsTemperatureMixin");
 
     @Test void mcTemperatureMatchesKeyBenchmarks() {
         assertEquals(0.15f, EarthTemperature.mcTemperature(0.0), 1e-5f);
@@ -89,14 +89,14 @@ class TemperatureCompatTest {
     @Test void temperatureMixinsRegisteredAndPseudo() throws Exception {
         ClassLoader loader = getClass().getClassLoader();
         Set<String> registered = new HashSet<>();
-        try (var in = loader.getResourceAsStream("earthplatform.cubic.mixins.json")) {
-            assertNotNull(in, "earthplatform.cubic.mixins.json missing");
+        try (var in = loader.getResourceAsStream("earthplatform.compat.mixins.json")) {
+            assertNotNull(in, "earthplatform.compat.mixins.json missing");
             var root = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
             for (JsonElement el : root.getAsJsonArray("mixins")) registered.add(el.getAsString());
         }
         for (String mixin : TEMPERATURE_MIXINS) {
             assertTrue(registered.contains(mixin), "Missing mixin registration: " + mixin);
-            String resource = "io/earthplatform/minecraft/cubic/mixin/" + mixin.replace('.', '/') + ".class";
+            String resource = "io/earthplatform/minecraft/cubic/mixin/compat/" + mixin.replace('.', '/') + ".class";
             try (var in = loader.getResourceAsStream(resource)) {
                 assertNotNull(in, "Compiled class missing: " + resource);
                 ClassNode node = new ClassNode();

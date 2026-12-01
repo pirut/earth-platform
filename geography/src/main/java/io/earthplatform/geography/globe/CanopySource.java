@@ -173,7 +173,7 @@ public final class CanopySource implements AutoCloseable {
         String name = name(tile);
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name + ".header");
         Path missing = cacheRoot == null ? null : cacheRoot.resolve(name + ".none");
-        if (missing != null && Files.exists(missing)) return Header.MISSING;
+        if (RangeFiles.settledMissing(missing, allowNetwork)) return Header.MISSING;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 Header header = parse(DiskCache.read(cached));
@@ -186,14 +186,11 @@ public final class CanopySource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Canopy height " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetch(base.resolve(name), 0, size);
-            if (bytes == null) {
-                if (missing != null) DiskCache.write(missing, new byte[0]);
-                return Header.MISSING;
-            }
+            byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
+            if (bytes == null) return Header.MISSING;
             try {
                 Header header = parse(bytes);
-                if (cached != null) DiskCache.write(cached, bytes);
+                if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
                 if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable canopy height header " + name);
@@ -207,8 +204,8 @@ public final class CanopySource implements AutoCloseable {
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(name.replace(".tif", "") + "/" + overview + "/" + index + ".z");
         byte[] raw;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
-            raw = DiskCache.read(cached);
             try {
+                raw = DiskCache.read(cached);
                 byte[] decoded = decode(raw, header);
                 files.diskHits.incrementAndGet();
                 return decoded;
@@ -224,7 +221,7 @@ public final class CanopySource implements AutoCloseable {
         raw = files.fetch(base.resolve(name), offset, (int) count);
         if (raw == null || raw.length != count) throw new MissingTerrainException("Canopy height block of " + name + " is missing");
         byte[] decoded = decode(raw, header);
-        if (cached != null) DiskCache.write(cached, raw);
+        if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }
 
