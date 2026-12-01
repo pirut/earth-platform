@@ -845,6 +845,7 @@ public final class CubeRenderer {
         type.setupRenderState();
         ShaderInstance shader = RenderSystem.getShader();
         shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, projection, Minecraft.getInstance().getWindow());
+        if (type == RenderType.translucent()) SableWaterOcclusion.setup(shader); // no sea inside a sealed ship's hull
         shader.apply();
         Uniform offset = shader.CHUNK_OFFSET;
         int pass = LevelPasses.current();
