@@ -218,7 +218,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     private float[] read(Piece piece) throws IOException, InterruptedException {
         Path cached = cacheRoot == null ? null : cacheRoot.resolve(piece.file() + (gzip() ? ".gz" : ".tile"));
         Path none = cacheRoot == null ? null : cacheRoot.resolve(piece.file() + ".none");
-        if (none != null && Files.exists(none, LinkOption.NOFOLLOW_LINKS)) {
+        if (RangeFiles.settledMissing(none, allowNetwork)) {
             DiskCache.used(none);
             files.diskHits.incrementAndGet();
             return null;
@@ -234,7 +234,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
             }
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " tile " + piece.file() + " not cached and network access is disabled");
-        byte[] bytes = files.fetch(piece.uri(), 0, MAX_BYTES);
+        byte[] bytes = files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
         float[] decoded;
         try {
             decoded = bytes == null ? null : decode(piece, bytes);
@@ -249,10 +249,11 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
             if (!any) decoded = null;
         }
         if (decoded == null) {
-            if (none != null) DiskCache.write(none, new byte[0]);
+            // A tile read whole that holds no data is settled; an absent one was marked (or not) by the fetch.
+            if (bytes != null) RangeFiles.markMissing(none);
             return null;
         }
-        if (cached != null) DiskCache.write(cached, gzip() ? gzipped(bytes) : bytes);
+        if (cached != null) DiskCache.save(cached, gzip() ? gzipped(bytes) : bytes);
         return decoded;
     }
 
