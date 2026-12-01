@@ -28,8 +28,10 @@ public final class OptionalMixins implements IMixinConfigPlugin {
     private static final Logger LOG = LoggerFactory.getLogger("earthplatform/Compat");
     private static final String COMPAT = ".mixin.compat.";
     private static final List<String> ALWAYS_THERE = List.of("net.minecraft.", "com.mojang.", "net.neoforged.", "net.fabricmc.");
-    /** {@code injectors.defaultRequire} in earthplatform.cubic.mixins.json. */
-    private static final int DEFAULT_REQUIRE = 1;
+    /** {@code injectors.defaultRequire}: 1 in earthplatform.cubic.mixins.json, 0 in earthplatform.compat.mixins.json. */
+    private static int defaultRequire(String mixinClassName) {
+        return mixinClassName.contains(COMPAT) ? 0 : 1;
+    }
     private final Map<String, Boolean> present = new ConcurrentHashMap<>();
     private final Map<String, String> fits = new ConcurrentHashMap<>();
 
@@ -80,7 +82,7 @@ public final class OptionalMixins implements IMixinConfigPlugin {
     private static String problem(String targetClassName, String mixinClassName) {
         try {
             var classes = MixinService.getService().getBytecodeProvider();
-            String found = MixinTargetCheck.problem(classes.getClassNode(mixinClassName, false), classes.getClassNode(targetClassName, false), DEFAULT_REQUIRE);
+            String found = MixinTargetCheck.problem(classes.getClassNode(mixinClassName, false), classes.getClassNode(targetClassName, false), defaultRequire(mixinClassName));
             return found == null ? "" : found;
         } catch (Throwable unreadable) {
             return "";
