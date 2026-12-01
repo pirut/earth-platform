@@ -1212,7 +1212,9 @@ final class FarGpu {
                 return null;
             }
             packPatched = false;
-            EarthPlatformMod.LOGGER.warn("The shader pack's Voxy fragment code does not build for far terrain; using plain colors");
+            EarthPlatformMod.LOGGER.warn("The shader pack's Voxy fragment code does not build for far terrain; drawing it with the pack's terrain program from the next frame");
+            // Plain colours in the pack's targets would read as its encoded data (purple and green noise); its terrain program writes them as the pack expects.
+            ShaderBlocks.voxyFailed(patch);
         }
         pack[fade] = linkPack(jitter, header + FarShaders.PACK_FALLBACK, "far terrain (plain, shader pack)", header, false);
         if (pack[fade] == null) {
@@ -1243,9 +1245,8 @@ final class FarGpu {
         if (main == null || patch == null || !packPatched || !packOwnDepth) { failed[fade] = true; return null; }
         String jitter = main.jittered && ShaderBlocks.IRIS ? FarIrisUniforms.jitter(patch.taaOffset()) : null;
         programs[fade] = patch.dh()
-                // In the game's own depth a Distant Horizons program has no place; plain colours, as under a pack with no far terrain support.
-                ? linkPack(null, FarShaders.dhNearFragment(version + (ground ? FarShaders.GROUND : "") + FarShaders.fade(fade)),
-                        "far terrain near by (plain, shader pack)", version + FarShaders.fade(fade), false)
+                // In the game's own depth a Distant Horizons program has no place; the pack's own terrain program, as under a pack with no far terrain support.
+                ? dhNearProgram(fade)
                 : linkPack(jitter, FarShaders.packNearFragment(version, packCode(patch), fade, ground),
                 ground ? "far terrain near by, under the game's blocks (shader pack)" : "far terrain near by (shader pack)", version + FarShaders.fade(fade), packSamplers);
         if (programs[fade] == null) {
@@ -1254,6 +1255,25 @@ final class FarGpu {
             else EarthPlatformMod.LOGGER.warn("Far terrain near by does not build with the shader pack; it is left out until the game's blocks load");
         }
         return programs[fade];
+    }
+
+    /**
+     * Far terrain inside the game's blocks' reach under a pack's Distant Horizons program: drawn with
+     * the pack's solid terrain program into the terrain targets the game's blocks go to, as the
+     * blocks themselves would be. Plain colours only when the pack has no such program that builds:
+     * a pack keeps encoded data in those targets (Photon's normals and materials in colortex1, say),
+     * so a plain colour there reads as purple and green noise.
+     */
+    @Nullable private Program dhNearProgram(int fade) {
+        FarShaders.PackPatch terrain = ShaderBlocks.terrainPatch();
+        String header = version + (ground ? FarShaders.GROUND : "") + FarShaders.fade(fade);
+        if (terrain != null) {
+            Program program = linkPack(null, FarShaders.terrainFragment(version, terrain, fade, ground, true),
+                    "far terrain near by (shader pack's terrain program)", header, true, terrain);
+            if (program != null) return program;
+            EarthPlatformMod.LOGGER.warn("The shader pack's terrain program does not build for far terrain near by; using plain colors there");
+        }
+        return linkPack(null, FarShaders.dhNearFragment(header), "far terrain near by (plain, shader pack)", version + FarShaders.fade(fade), false);
     }
 
     /**
