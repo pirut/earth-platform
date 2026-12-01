@@ -43,9 +43,12 @@ public final class OptionalMixins implements IMixinConfigPlugin {
     /**
      * Mixins into other mods tested on Fabric too. Their targets are that mod's own code, named the
      * same in its NeoForge and Fabric builds, and the Minecraft methods they look for are remapped
-     * like the rest of ours.
+     * like the rest of ours: a mixin that is {@code remap = false} for the other mod's names marks
+     * each Minecraft {@code @At} target {@code remap = true}, or Fabric's build leaves it in Mojang's
+     * names and it silently matches nothing there (ModCompatMixinsTest checks this).
      */
-    private static final Set<String> ON_FABRIC = Set.of("ComputerCraftTurtleMoveMixin", "ComputerCraftModemRangeMixin", "SodiumSectionDirtyMixin");
+    static final Set<String> ON_FABRIC = Set.of("ComputerCraftTurtleMoveMixin", "ComputerCraftModemRangeMixin", "SodiumSectionDirtyMixin",
+            "XaeroMinimapWriterMixin", "XaeroWorldMapWriterMixin", "XaeroWorldMapDimensionMixin", "XaeroWorldMapSlopeMixin");
 
     /** Compat mixins targeting vanilla classes that should only apply when their companion mod is loaded. */
     private static final java.util.Map<String, String> REQUIRES_MOD_CLASS = java.util.Map.of(
@@ -54,7 +57,7 @@ public final class OptionalMixins implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
-        if (FABRIC && mixinClassName.contains(COMPAT) && !ON_FABRIC.contains(simple)) return false;
+        if (FABRIC && !appliesOnFabric(mixinClassName)) return false;
         String required = REQUIRES_MOD_CLASS.get(simple);
         if (required != null) return present.computeIfAbsent(required, Loader.INSTANCE::hasClass);
         if (alwaysThere(targetClassName)) return true;
@@ -82,6 +85,11 @@ public final class OptionalMixins implements IMixinConfigPlugin {
         } catch (Throwable unreadable) {
             return "";
         }
+    }
+
+    /** Whether a mixin of ours may apply on Fabric: all but the compat mixins not yet tested there. */
+    static boolean appliesOnFabric(String mixinClassName) {
+        return !mixinClassName.contains(".mixin.compat.") || ON_FABRIC.contains(mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1));
     }
 
     @Override public void onLoad(String mixinPackage) {}
