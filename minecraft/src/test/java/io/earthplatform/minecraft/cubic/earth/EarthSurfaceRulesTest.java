@@ -276,6 +276,25 @@ class EarthSurfaceRulesTest {
         Surface coldBorealBog = earth.covered(WorldCoverSource.WETLAND, hudson[0], hudson[1], earth.seaLevel() + 50, coldBoreal, 0.02, 50, 0, 1);
         assertNotNull(coldBorealBog);
         assertTrue(coldBorealBog.biome().is(Biomes.SWAMP), "flat cold boreal Hudson Bay wetland (warmest >= 10 C, mean < -3 C) must remain peatland");
+
+        // Where it is so cold the taiga round it is snowy (Kolyma lowland, mean -11 C, warmest 13 C), a mire is frozen and
+        // snowed on like its surroundings (#268): a snowy biome, ice for its pools, never a thawed dark bog.
+        int[] kolyma = earth.block(66.5, 150.0);
+        assertNotEquals(Ecoregions.TUNDRA, Ecoregions.get().biome(Ecoregions.get().ecoregion(66.5, 150.0)));
+        var snowyBoreal = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -11.0, 13.0, 300, ClimateSource.DFD);
+        boolean pool = false;
+        for (int code : new int[]{WorldCoverSource.WETLAND, WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND, WorldCoverSource.MOSS_AND_LICHEN})
+            for (int dx = 0; dx < 400; dx += 7) {
+                Surface s = earth.covered(code, kolyma[0] + dx, kolyma[1] + dx / 3, earth.seaLevel() + 50, snowyBoreal, 0.02, 50, 0, 1);
+                assertNotNull(s);
+                assertTrue(s.biome().value().getBaseTemperature() < 0.15f, "frozen mire should be snowy, got " + s.biome() + " for cover " + code);
+                assertFalse(s.top().is(Blocks.WATER), "a frozen mire's pools are ice, not open water");
+                pool |= s.top().is(Blocks.ICE);
+            }
+        assertTrue(pool, "a frozen mire keeps its pools, frozen over");
+        assertTrue(earth.covered(WorldCoverSource.WETLAND, kolyma[0], kolyma[1], earth.seaLevel() + 50,
+                new EarthGenerator.Local(ClimateZone.SUBARCTIC, -9.0, 13.0, 300, ClimateSource.DFD), 0.02, 50, 0, 1).biome().is(Biomes.SWAMP),
+                "a mire among taiga that is not snowy stays a thawed bog");
     }
 
     @Test

@@ -4864,7 +4864,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             }
         }
         // Boreal peatland, as the Hudson Bay Lowlands and the West Siberian mires: dark moss, peat and pools, a few small spruces.
-        if (!cliff && rocky == null && peatland(code, x, z, local, eco)) return peat(code, x, z, patch, voxel, modded);
+        if (!cliff && rocky == null && peatland(code, x, z, local, eco)) return peat(code, x, z, patch, voxel, local, modded);
         switch (code) {
             case WorldCoverSource.TREE_COVER -> {
                 // Forest climbs steep slopes, rooted in duff and stony soil; only the steepest faces are bare.
@@ -5302,16 +5302,31 @@ public final class EarthGenerator extends SurfaceGenerator {
      * Peat bog and fen: dark sphagnum and wet peat among sedge, with pools a few metres across, and a few small
      * black spruces on the drier hummocks. The map's wetland has the most pools and the fewest trees.
      */
-    private Surface peat(int code, int x, int z, double patch, int voxel, ModdedBiomes modded) {
+    private Surface peat(int code, int x, int z, double patch, int voxel, Local local, ModdedBiomes modded) {
         boolean wet = code == WorldCoverSource.WETLAND;
+        // Where the woods and open ground round the mire lie under snow, the mire is frozen and snowed on too (#268),
+        // so a bog never shows as a dark, thawed patch in snowy tundra.
+        boolean frozen = frozenPeat(local.temperature());
+        Holder<Biome> biome = frozen ? snowyPlains : modded.bog;
         if (pooled(x, z, voxel, wet ? 0.5 : 0.7, (px, pz) ->
                 patches.getValue(px / 37.0 + 61.3, pz / 37.0 - 27.1) + patches.getValue(px / 13.0 - 4.4, pz / 13.0 + 3.7) * 0.3))
-            return new Surface(modded.bog, POOL, MUD, 0, 0, 0, 0, 0, false);
+            return new Surface(biome, frozen ? Blocks.ICE.defaultBlockState() : POOL, MUD, 0, 0, 0, 0, 0, false);
         // Seen from above a mire is nearly black: wet peat and dark sedge, with only flecks of bright sphagnum and rusty podzol.
         int grain = (int) Math.floorMod(mix(x, 0x50454154L, z), 100);
         BlockState top = patch > -0.05 ? MUD : patch < -0.55 ? MOSS : grain < 4 ? PODZOL : GRASS;
-        return new Surface(modded.bog, top, DIRT, top == GRASS ? (wet ? 3 : 7) : 0, 10, 0, 300, 310, true);
+        // Snow lies on grass, moss and podzol but not on mud, so a frozen mire's wet peat is moss under the snow.
+        if (frozen && top == MUD) top = MOSS;
+        return new Surface(biome, top, DIRT, top == GRASS ? (wet ? 3 : 7) : 0, 10, 0, 300, 310, true);
     }
+
+    /**
+     * Annual mean, in degrees, below which the boreal forest is snowy taiga and a boreal mire freezes with it: where it is
+     * this cold, all the open ground round a mire (tundra moss, scrub and grass) lies under snow too.
+     */
+    static final double SNOWY_TAIGA = -10;
+
+    /** Whether a peatland column's ground is frozen and under snow, as the woods and open ground round it are. */
+    static boolean frozenPeat(double temperature) { return temperature < SNOWY_TAIGA; }
 
     /** Heather moor: dark, brown ground of peat and podzol among the grass, with ferns, few flowers and fewer trees. */
     private Surface moor(int code, int x, int z, Local local, double patch, int roll, @Nullable BlockState rocky, int voxel, ModdedBiomes modded) {
@@ -6037,7 +6052,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                     : new Surface(patch > 0 ? modded.mapleWoods : modded.seasonalForest, GRASS, DIRT, 82, 5, 2, 90, 120, true);
             // Snowy taiga only where the cold is extreme, so summer taiga is not dotted with snow-field patches.
             case SUBARCTIC -> {
-                if (t < -10) yield new Surface(modded.snowyConiferousForest, GRASS, DIRT, 65, 10, 0, 90, 100, true);
+                if (t < SNOWY_TAIGA) yield new Surface(modded.snowyConiferousForest, GRASS, DIRT, 65, 10, 0, 90, 100, true);
                 // Podzol where the patches say, and more of it the more humus the soil map shows under the trees:
                 // most of the floor in Finland's and Quebec's wet spruce woods, little in the dry larch taiga of Yakutia.
                 double podzol = maps == null ? 0.45 : 0.45 - (soilCarbon(x, z) - 0.5) * 0.7;
