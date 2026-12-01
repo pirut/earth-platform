@@ -115,6 +115,9 @@ reported three missing keys, with every other compared value equal across
 observations and receipts' SHA-256. This is a failed old/old equality gate
 with the original probe save order. That probe closed and detached its cube
 world before calling ServerLevel.save. The normal level-save event calls
-cubes.save while attached. A repeat of this specific three-tick difference
-with the normal ordering requires its own receipt. The nine cube-owned
+cubes.save while attached. With the level saved while the cube world was still attached, both independent
+Mercator replays persisted the same three overdue entries. All 35 files
+outside the four carrier region files matched canonically, and the semantic
+carrier rows matched between the snapshots and the final stopped worlds.
+The attachedLevelSaveReplay receipt records that separate result. The nine cube-owned
 obligations in the storage fault model remain independently accounted for.

@@ -187,5 +187,25 @@
     "carrier-waterfront-neoforge-mercator-durability.json": "cb283fe9df0c887d082add8c11df383776e1a451967a6e010605d8fafa75f3d7",
     "carrier-waterfront-neoforge-web-mercator-v1-semantic.jsonl": "2ae586e7c1c91cb00381c3715c6ea5fd42c21a09ec1ea01d4b6810899fda3d61"
   },
-  "captureSaveOrder": "Original probe called reopened.close, detached the cube world, then called ServerLevel.save. The final stopped server agreed with the capture on each side."
+  "captureSaveOrder": "Original probe called reopened.close, detached the cube world, then called ServerLevel.save. The final stopped server agreed with the capture on each side.",
+  "attachedLevelSaveReplay": {
+    "counts": [
+      3,
+      3
+    ],
+    "stoppedFilesAgreed": [
+      true,
+      true
+    ],
+    "inPanelCarrierDifferences": 0,
+    "scope": "independent replays of the two original Mercator inputs with the cubic world attached at level save",
+    "rawCanonicalFileDifferences": [
+      "dimension/region/r.-1.0.mca",
+      "dimension/region/r.0.0.mca",
+      "dimension/region/r.0.-1.mca",
+      "dimension/region/r.-1.-1.mca"
+    ],
+    "unchangedCanonicalFiles": 35,
+    "carrierAuditSHA256": "231344898c5712a22ca773db2ad6d55f1c6e7292128b5e31f0500bc31fa68354"
+  }
 }
