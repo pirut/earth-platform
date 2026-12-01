@@ -25,3 +25,22 @@ These headless measurements do not supply cold physical disk-cache evidence,
 Fabric retail-loader parity, actual server tick/frame distributions, rendered far
 quality, fixed pan/zoom, upload stalls, bytes/player, or a Mac mini run. Those gates
 require the later controlled client/server scenario on agent-created worlds.
+
+## Warmup evidence
+
+Earth 1dbf1ef5, Apple M6 (12 CPUs, 24 GiB), macOS 27.2.1, OpenJDK
+21.0.13.0.3, 4 active JVM processors, 2 cube workers, 512 MiB initial heap
+and 4 GiB maximum. Both runs used Greenwich at 45° N, 0° E and seed 1234.
+
+| Network-enabled warmup | Cubes/s | Arrival | p95 synthetic tick work | Allocated bytes | Maximum RSS bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CubicBench | 45 (6,357 cubes) | — | — | 5,118,038,016 | 703,250,432 |
+| FirstVisitBench | — | 122.7 s | 247.6 ms | 7,504,128,032 | 933,330,944 |
+
+FirstVisit's 30-second warmup cap expired before near and far coverage
+completed. Its arrival milestone precedes first-playable client state. CubicBench
+sampled an empty ninth far level, so its aggregate far estimate was invalid.
+The runner now samples levels 1–8. Warmup allowed downloads and encountered
+upstream climate and elevation failures. The first measured run held at
+one-minute load 348.95, leaving zero measured pairs. The Mac mini frame and
+settle-time measurements remain outstanding.
