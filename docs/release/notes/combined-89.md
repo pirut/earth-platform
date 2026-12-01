@@ -28,9 +28,10 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 - **Sunken lakes:** A small lake beside lower water no longer sinks into a walled pit.
 - **Tundra bogs:** Bogs in climates where the forest around them is snowy are now snowy with frozen pools, also with Biomes O' Plenty.
 - **Trees in the sea:** Rocks standing out of the sea that the land cover sees as water no longer grow a lone tree.
-- **Iceland:** Open grass and scrub in cool maritime climates such as southern Iceland and the Aleutians no longer grow scattered spruce.
+- **Iceland:** Open grass and scrub in cool maritime climates such as southern Iceland and the Aleutians no longer grow scattered spruce. The Alps keep their subalpine forest.
 - **Causeways:** Causeways built of fill across lagoons, such as those at Cape Canaveral and Tampa Bay, stay whole instead of breaking into a line of islets.
-- **Country names:** The location readout names the right country in border towns far more often (Drobeta-Turnu Severin is in Romania). Borders now come from Natural Earth's 1:10m map, which adds 1.25 MB to the jar.
+- **Country names:** The location readout names the right country in border towns far more often (Drobeta-Turnu Severin is in Romania). Borders now come from Natural Earth's 1:10m map, which adds about half a megabyte to the jar.
+- **Salt flats:** Salt on the floors of deep basins, such as Badwater in Death Valley, stays white instead of being covered by bare rock.
 
 ### Other mods
 
@@ -46,6 +47,11 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 ### Settings
 
 - **Cave lava depth:** `caveLavaDepth` in the common config sets how many blocks below sea level caves fill with lava in new worlds, from 16 to 4096. The default, 118, is what worlds generate now.
+- **Farm fields:** A new world setting, off by default, lays the farmland of new worlds out as a patchwork of fields about 100 to 200 blocks across: green crops, crop rows, ploughed soil or stubble as the climate suits, with hedges, tree lines, tracks or grass margins between them.
+
+### Travel
+
+- **Natural features by name:** `/earth find`, `/earth visit` and the travel map's search now find some 20,000 well-known lakes, peaks, waterfalls, glaciers, canyons and parks, such as `/earth visit Skogafoss`. Names come from GeoNames (CC BY 4.0).
 
 ### Multiplayer
 
