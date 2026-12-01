@@ -40,15 +40,17 @@ The selected Earth pin remains historical Terrarium-only with structures off.
 Two independent runs and two fresh-JVM reloads per loader produced zero
 old-vs-old differences in all 18 combinations of loader, pin and phase. All
 24 scripted edit checks passed. See historical-results.json for counts and
-scope. To repeat the strict decoded-file check from the parent directory:
+scope. The archived files predate capture-time file inventories and full instrumentation receipts.
+Their semantic replay is diagnostic. For fresh v2 runs, repeat the strict decoded-file check
+from the parent directory:
 
 ```sh
 python verify_repeats.py neoforge "$A" "$B" "$RESTART_A" "$RESTART_B"
 ```
 
-Supply four capture directories with their own COMPLETE receipts. Use the same
+Supply four capture directories with capture-time hash receipts issued by the offline runner. Use the same
 command with fabric for Fabric. A differing file requires a coordinate-level
-semantic dump and diff. That result certifies the historical panels. Full-data and live-carrier
+semantic dump and diff. The old completion markers alone cannot certify these panels under the current gate. Full-data and live-carrier
 observations have their own receipts below and in the probe documentation.
 
 The current-data probe also visits the Lake Louise coordinates from EarthPlaces

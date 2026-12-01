@@ -6,11 +6,15 @@ import json
 import math
 from pathlib import Path
 import sqlite3
+from contextlib import closing, ExitStack
 import struct
 import sys
 import uuid
 
 from generated_ids import bijection, entities, opaque_references, translate
+from inventory import digest
+from receipt import provenance, signature, validated
+from parity import StructureWitnesses, attribution_for
 from nbt import chunks, field, items, parse
 
 
@@ -145,26 +149,36 @@ def carrier_rows(dimension, panel):
         raise ValueError(f"missing capture dimension {dimension}")
     columns = {(x, z) for x, _, z in panel}
     for folder in ("region", "entities"):
-        for rx, rz in sorted({(x // 32, z // 32) for x, z in columns}):
-            path = dimension / folder / f"r.{rx}.{rz}.mca"
-            if not path.exists():
-                continue
-            for col, chunk in chunks(path):
-                if col not in columns:
-                    continue
-                if folder == "entities":
-                    for i, entity in enumerate(items(chunk, "Entities", 10)):
-                        pos = entity_pos(entity)
-                        cube = tuple(n // 16 for n in pos)
-                        if cube in panel:
-                            yield cube, "live_entities", pos, str(i), entity_nbt(entity)
-                    continue
-                for name in ("block_ticks", "fluid_ticks"):
-                    if name in chunk:
-                        for i, (pos, kind, delay, priority) in enumerate(lane(chunk, name, True)):
+        for path in sorted((dimension / folder).glob("*.mca")):
+            _, rx, rz, _ = path.name.split(".")
+            column = (int(rx) * 32, 0, int(rz) * 32)
+            yield column, "carrier_files", absolute(column, (0, 0, 0)), folder, path.name
+            for (x, z), chunk in chunks(path):
+                # Column-owned NBT has no cube Y. Anchor it at the column origin.
+                column = (x, 0, z)
+                origin = absolute(column, (0, 0, 0))
+                category = "carrier_fields" if folder == "region" else "carrier_entity_fields"
+                yield column, category, origin, "", "present"
+                for key, tag in chunk.items():
+                    if folder == "region" and key in ("block_ticks", "fluid_ticks"):
+                        ticks = items(chunk, key, 10)
+                        yield column, category, origin, key, [tag.kind, tag.value[0]]
+                        for i, (pos, kind, delay, priority) in enumerate(lane(chunk, key, True)):
+                            if (pos[0] // 16, pos[2] // 16) != (x, z):
+                                raise ValueError(f"misplaced carrier tick {pos} in {(x, z)}")
                             cube = tuple(n // 16 for n in pos)
-                            if cube in panel:
-                                yield cube, "carrier_" + name, pos, str(i), [kind, delay, priority]
+                            extra = {k: v for k, v in ticks[i].items() if k not in {"i", "x", "y", "z", "t", "p"}}
+                            yield cube, "carrier_" + key, pos, str(i), [kind, delay, priority, extra]
+                    elif folder == "entities" and key == "Entities":
+                        yield column, category, origin, key, [tag.kind, tag.value[0]]
+                        for i, entity in enumerate(items(chunk, key, 10)):
+                            pos = entity_pos(entity)
+                            cube = tuple(n // 16 for n in pos)
+                            yield cube, "live_entities", pos, encode([x, z, i]), entity_nbt(entity)
+                    elif folder == "region" and key == "LastUpdate" and (x, z) not in columns and tag.kind == 4:
+                        yield column, category, origin, key, [4, "outside-panel clock"]
+                    else:
+                        yield column, category, origin, key, tag
 
 
 def heights(path, panel, types):
@@ -231,36 +245,137 @@ def records(args, manifest):
 def dump(args):
     manifest = json.loads(args.manifest.read_text())
     meta = {k: manifest[k] for k in ("seed", "pin")}
-    meta["phase"] = args.phase
+    diagnostic = getattr(args, "diagnostic", False)
+    if not diagnostic and args.allow_missing_cubes:
+        raise ValueError("missing-cube inspection requires --diagnostic")
+    proof = None if diagnostic else provenance(args)
+    meta.update(phase=args.phase, manifest=signature(manifest), format=2)
+
     # Exclusive create. Failed captures cannot be mistaken for complete ones.
     args.output.touch(exist_ok=False)
     try:
         with sqlite3.connect(args.output) as db:
             db.execute("create table metadata(value text)")
+            db.execute("create table provenance(value text not null)")
+            db.execute("insert into provenance values(?)", (encode(proof),))
             db.execute("insert into metadata values(?)", (encode(meta),))
             db.execute("""create table records(category text, cube text, xyz text, slot text, value text,
                        primary key(category,cube,xyz,slot)) without rowid""")
             db.executemany("insert into records values(?,?,?,?,?)",
                            ((kind, vector_key(cube), vector_key(pos), slot, encode(val))
                             for cube, kind, pos, slot, val in records(args, manifest)))
+        if proof:
+            validated(args.manifest.resolve().parent.parent)
+            with dump_receipt(args.output).open("x") as stream:
+                json.dump({"format": 2, "run": proof["run"], "sha256": digest(args.output)}, stream)
     except BaseException:
         args.output.unlink()
         raise
 
 
+def dump_receipt(path):
+    return path.with_name(path.name + ".receipt.json")
+
+
+def connect(path):
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def header(db, path, diagnostic):
+    meta = json.loads(db.execute("select value from metadata").fetchone()[0])
+    if meta.get("format") != 2:
+        raise ValueError("legacy dump lacks full carrier data; dump the raw capture again")
+    proof = json.loads(db.execute("select value from provenance").fetchone()[0])
+    if not diagnostic:
+        if not proof:
+            raise ValueError("a diagnostic dump cannot certify a gate")
+        seal = json.loads(dump_receipt(path).read_text())
+        if seal != {"format": 2, "run": proof["run"], "sha256": digest(path)}:
+            raise ValueError(f"dump receipt or database hash mismatch: {path}")
+    return meta, proof
+
+
+def matched_proofs(proofs, heads):
+    reference = proofs[0]
+    for key in ("run", "generation"):
+        if len({p[key] for p in proofs}) != len(proofs):
+            raise ValueError("independent captures and generations required")
+    for i, other in enumerate(proofs):
+        expected = dict(reference["identity"])
+        if heads:
+            if reference["identity"]["runtime"]["head"] != heads[0]:
+                raise ValueError("unexpected reference engine head")
+            expected["runtime"] = dict(expected["runtime"], head=heads[1 if i == 1 else 0])
+        if other["identity"] != expected or any(other[k] != reference[k] for k in ("rng", "liveCarrierPin", "bounds")):
+            raise ValueError("different fixture, runtime, structure bounds or replay inputs")
+
+
+class EntityMapping:
+    def __init__(self, mapping):
+        self.mapping = mapping
+        self.changed = {uid for uid, target in mapping.items() if uid != target}
+        self.strings = {str(uuid.UUID(bytes=struct.pack(">4i", *uid))) for uid in self.changed}
+        self.erase_known = dict.fromkeys(self.changed, ())
+
+    def apply(self, category, slot, value):
+        if not self.changed or value is None:
+            return value, []
+        if category in ("entities", "live_entities"):
+            raw = json.loads(value)
+            expected = encode(translate(json.loads(value), self.mapping))
+            tag = [10, translate(raw, self.erase_known)]
+        else:
+            expected = value
+            if category == "block_entities":
+                tag = [10, json.loads(value)]
+            elif category in ("carrier_block_ticks", "carrier_fluid_ticks"):
+                tag = [10, json.loads(value)[3]]
+            elif category == "carrier_fields" and (not slot or slot in ("block_ticks", "fluid_ticks")):
+                return value, []
+            elif category == "carrier_entity_fields" and (not slot or slot == "Entities"):
+                return value, []
+            elif category in ("extras", "cube_fields", "carrier_fields", "carrier_entity_fields"):
+                tag = json.loads(value)
+            else:
+                return value, []
+        return expected, list(opaque_references(tag, self.changed, self.strings))
+
+
 def diff(args):
-    def connect(path):
-        return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    with connect(args.old) as old, connect(args.new) as new:
-        meta, other = (json.loads(db.execute("select value from metadata").fetchone()[0])
-                       for db in (old, new))
-        if meta != other:
-            raise ValueError(f"unmatched capture metadata: {meta} and {other}")
+    diagnostic = getattr(args, "diagnostic", False)
+    repeat_path = getattr(args, "parity_old_repeat", None)
+    mode = "parity" if repeat_path else "exact"
+    with ExitStack() as stack:
+        paths = [args.old, args.new] + ([repeat_path] if repeat_path else [])
+        dbs = [stack.enter_context(closing(connect(path))) for path in paths]
+        headers = [header(db, path, diagnostic) for db, path in zip(dbs, paths)]
+        meta, proof = headers[0]
+        if any(other != meta for other, _ in headers):
+            raise ValueError("unmatched seed, phase, pin or ordered coordinate manifest")
+        if repeat_path and diagnostic:
+            raise ValueError("parity attribution requires certified old-vs-old evidence")
+        if not diagnostic:
+            matched_proofs([p for _, p in headers], getattr(args, "engine_heads", None))
+        if repeat_path and (not proof["bounds"] or proof["identity"]["runtime"]["generationPack"] != "regions"
+                            or proof["identity"]["runtime"]["seedConstructors"]):
+            raise ValueError("D5 parity requires unseeded Regions Unexplored and placed structure bounds")
         source_pair = getattr(args, "generated_ids_from", None)
-        mapping = bijection(*source_pair, meta) if source_pair else {}
-        changed = {uid for uid, target in mapping.items() if uid != target}
-        strings = {str(uuid.UUID(bytes=struct.pack(">4i", *uid))) for uid in changed}
-        erase_known = dict.fromkeys(changed, ())
+
+        def uuid_map(pair, sides):
+            for path, side in zip(pair, sides):
+                with closing(connect(path)) as source:
+                    _, pre = header(source, path, diagnostic)
+                    expected = headers[side][1]
+                    if not diagnostic and (pre["run"] != expected["generation"] or pre["identity"] != expected["identity"]):
+                        raise ValueError("UUID evidence is from another generation")
+            return bijection(*pair, meta)
+        mapping = uuid_map(source_pair, (0, 1)) if source_pair else {}
+        repeat_pre = getattr(args, "repeat_pre", None)
+        if repeat_pre and not (repeat_path and source_pair):
+            raise ValueError("--repeat-pre requires parity and the matched UUID pair")
+        repeat_map = uuid_map((source_pair[0], repeat_pre), (0, 2)) if repeat_pre else {}
+        candidate_ids = EntityMapping(mapping)
+        repeat_ids = EntityMapping(repeat_map)
         audit = getattr(args, "write_generated_id_map", None)
         if audit:
             if not source_pair:
@@ -269,41 +384,58 @@ def diff(args):
                 json.dump([{"old": old_id, "new": new_id} for old_id, new_id in sorted(mapping.items())],
                           stream, indent=2)
         sql = "select * from records order by category,cube,xyz,slot"
-        a, b = old.execute(sql), new.execute(sql)
-        left, right = next(a, None), next(b, None)
+        witnesses = []
+        if repeat_path:
+            witnesses = [StructureWitnesses(db, proof["bounds"]) for db in dbs]
+        cursors = [db.execute(sql) for db in dbs]
+        rows = [next(cursor, None) for cursor in cursors]
         counts = collections.Counter()
+        attributed = collections.Counter()
         totals = collections.Counter()
-        while left or right:
-            key = min(row[:4] for row in (left, right) if row)
-            values = []
-            for row in (left, right):
-                values.append(row[-1] if row and row[:4] == key else None)
+        while any(rows):
+            key = min(row[:4] for row in rows if row)
+            values = [row[-1] if row and row[:4] == key else None for row in rows]
             category, cube, pos, slot = key
             totals[category] += 1
-            expected = values[0]
-            if mapping and expected is not None and category in ("entities", "live_entities"):
-                expected = encode(translate(json.loads(expected), mapping))
-            ambiguous = []
-            if changed and values[0] is not None and category in ("entities", "live_entities", "block_entities", "extras", "cube_fields"):
-                raw = json.loads(values[0])
-                if category in ("entities", "live_entities"):
-                    raw = [10, translate(raw, erase_known)]
-                elif category == "block_entities":
-                    raw = [10, raw]
-                ambiguous = list(opaque_references(raw, changed, strings))
-            if expected != values[1] or ambiguous:
-                counts[category] += 1
+            expected, ambiguous = candidate_ids.apply(category, slot, values[0])
+            attribution = None
+            repeat_failure = False
+            if repeat_path:
+                for witness, value in zip(witnesses, values):
+                    if value is not None:
+                        witness.observe(key, value)
+                baseline, repeat_ambiguous = repeat_ids.apply(category, slot, values[0])
+                repeat_failure = bool(repeat_ambiguous)
+                if baseline != values[2]:
+                    repeat_reason = attribution_for(category, baseline, values[2], values[2])
+                    repeat_failure |= not repeat_reason
+                    if repeat_reason and expected != values[1]:
+                        attribution = attribution_for(category, expected, values[2], values[1])
+            if expected != values[1] or ambiguous or repeat_failure:
+                if attribution and not ambiguous and not repeat_failure:
+                    attributed[attribution] += 1
+                else:
+                    counts[category] += 1
                 print(encode(dict(meta, category=category, cube=json.loads(cube), xyz=json.loads(pos),
-                                  slot=slot, **({"unclassifiedUuidPaths": ambiguous} if ambiguous else {}), old=json.loads(values[0]) if values[0] else None,
+                                  slot=slot, **({"unclassifiedUuidPaths": ambiguous} if ambiguous else {}),
+                                  old=json.loads(values[0]) if values[0] else None,
                                   new=json.loads(values[1]) if values[1] else None,
+                                  **({"oldRepeat": json.loads(values[2]) if values[2] else None,
+                                      "attribution": attribution, "oldRepeatUnexplained": repeat_failure} if repeat_path else {}),
                                   **({"expectedAfterUuidMap": json.loads(expected)} if expected != values[0] else {}))))
-            if values[0] is not None:
-                left = next(a, None)
-            if values[1] is not None:
-                right = next(b, None)
-        print(encode(dict(meta, compared=totals, differences=sum(counts.values()), by_category=counts,
+            for i, value in enumerate(values):
+                if value is not None:
+                    rows[i] = next(cursors[i], None)
+        witness_reports = [w.report() for w in witnesses]
+        if any(report != witness_reports[0] for report in witness_reports):
+            counts["structure_witnesses"] += 1
+        print(encode(dict(meta, **({"structureWitnesses": dict(zip(("old", "new", "oldRepeat"), witness_reports))}
+                                  if witnesses else {}), compared=totals, differences=sum(counts.values()) + sum(attributed.values()),
+                          unexplained=sum(counts.values()), by_category=counts, attributed=attributed,
+                          mode="diagnostic" if diagnostic else mode,
+                          gate=None if diagnostic else ("fail" if counts else "pass"),
                           **({"generatedUuidChanges": sum(a != b for a, b in mapping.items())} if source_pair else {}))))
-        return int(bool(counts))
+        return 2 if diagnostic else int(bool(counts))
 
 
 def main():
@@ -315,6 +447,7 @@ def main():
     p.add_argument("phase", choices=("before-dispatch", "after-simulation", "after-restart"))
     p.add_argument("--allow-missing-cubes", action="store_true",
                    help="candidate capture only: report deleted manifest cubes in diff output")
+    p.add_argument("--diagnostic", action="store_true", help="inspect an unsealed capture; ineligible for certification")
     p.set_defaults(run=dump)
     p = modes.add_parser("diff")
     for name in ("old", "new"):
@@ -322,6 +455,10 @@ def main():
     p.add_argument("--generated-ids-from", nargs=2, type=Path, metavar=("OLD_PRE", "NEW_PRE"),
                    help="apply the bijection of freshly generated UUIDs in these matched pre-dispatch dumps")
     p.add_argument("--write-generated-id-map", type=Path, help="write all matched IDs to a fresh audit file")
+    p.add_argument("--diagnostic", action="store_true", help="emit a diagnostic report and exit 2")
+    p.add_argument("--parity-old-repeat", type=Path, help="D5 independent old-engine witness dump at this barrier")
+    p.add_argument("--repeat-pre", type=Path, help="pre-dispatch UUID source of the old repeat")
+    p.add_argument("--engine-heads", nargs=2, metavar=("OLD", "NEW"), help="expected engine revisions for an upgrade")
     p.set_defaults(run=diff)
     args = parser.parse_args()
     return args.run(args)

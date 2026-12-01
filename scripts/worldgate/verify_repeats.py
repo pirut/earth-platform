@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from nbt import chunks, parse
+from receipt import validated, fixture_identity, random_inputs as read_random_inputs
 
 
 def canonical(value):
@@ -46,43 +47,26 @@ def capture(root, pin, phase):
 
 
 def verify_inputs(roots, loader, pin):
-    settings = []
-    current_inputs = []
-    random_inputs = []
-    for root in roots:
-        invocation = root / "invocation.json"
-        if not invocation.exists() and root.name == "capture":
-            invocation = root.parent / "invocation.json"
+    if len(roots) not in (2, 4):
+        raise ValueError("expected two independent runs with optional fresh restarts")
+    identities, run_ids, random_inputs = [], [], []
+    for i, root in enumerate(roots):
+        receipt = validated(root)
+        run_ids.append(receipt["run"])
+        invocation = root.parent / "invocation.json"
         runtime = json.loads(invocation.read_text())
-        if runtime["loader"] != loader:
-            raise ValueError(f"unexpected loader in {invocation}")
-        if runtime.get("currentData"):
-            cache = invocation.parent / "cache-sha256.json"
-            checksum = hashlib.sha256(canonical(json.loads(cache.read_text()))).hexdigest()
-            current_inputs.append((runtime["head"], runtime["settings"], runtime["generationPack"],
-                                   runtime["generationMods"], runtime.get("waterPanel", False), checksum))
+        if runtime["loader"] != loader or runtime["sourceRun"] != (None if i < 2 else run_ids[i-2]):
+            raise ValueError(f"unexpected loader or source run in {invocation}")
         fixture = root / pin
-        entropy = fixture / "rng-inputs.json"
-        recorded = json.loads(entropy.read_text()) if entropy.exists() else {}
-        if runtime.get("seedConstructors", False) != bool(recorded):
-            raise ValueError(f"randomness profile differs from invocation in {fixture}")
-        if recorded and (recorded.get("profile") != "constructor-seeds-v1"
-                         or any(type(recorded.get(k)) is not int or recorded[k] < 0
-                                for k in ("entityConstructors", "treeConstructors"))):
-            raise ValueError(f"invalid constructor seed receipt in {fixture}")
-        random_inputs.append(recorded)
-        pinned = (fixture / "generator.properties").read_text().splitlines()
-        # java.util.Properties may prepend a generated timestamp in a comment.
-        properties = sorted(line for line in pinned if line and not line.startswith(("#", "!")))
-        inputs = json.loads((fixture / "inputs.json").read_text())
-        settings.append((inputs, properties))
+        cache = json.loads((root.parent / "cache-sha256.json").read_text())
+        identities.append(fixture_identity(fixture, runtime, cache))
+        random_inputs.append(read_random_inputs(fixture, runtime))
+    if len(set(run_ids)) != len(roots):
+        raise ValueError("expected independent completed runs")
     if any(a != b for a, b in zip(random_inputs[::2], random_inputs[1::2])):
         raise ValueError(f"{pin}: independent runs consumed different constructor seed inputs")
-    if current_inputs and (len(current_inputs) != len(roots)
-                           or any(inputs != current_inputs[0] for inputs in current_inputs[1:])):
-        raise ValueError(f"{pin}: different current-data cache, engine, mod or panel inputs")
-    if any(s != settings[0] for s in settings[1:]):
-        raise ValueError(f"{pin}: registry, JVM or generator inputs differ")
+    if any(identity != identities[0] for identity in identities[1:]):
+        raise ValueError(f"{pin}: fixture, cache, engine, probe, external inputs or server settings differ")
     for original in roots[:2]:
         run = json.loads((original / pin / "receipt.json").read_text())
         if run["ticks"] != 20 or run["network"] or run["pin"] != pin:

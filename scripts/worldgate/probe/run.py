@@ -11,6 +11,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from inventory import digest, hashes
+from receipt import issue, probe_sources, validated
 
 
 def stage_fabric_config_libraries(mods):
@@ -80,8 +81,7 @@ def main():
         p.error("--only-pin and --live-carrier-pin differ")
     if args.live_carrier_pin and not args.restart_from:
         p.error("--live-carrier-pin needs --restart-from")
-    if args.restart_from and not (args.restart_from / "COMPLETE").is_file():
-        p.error("--restart-from needs a completed capture")
+    source_run = validated(args.restart_from)["run"] if args.restart_from else None
     if not args.warm and not args.cache.is_dir():
         p.error("offline cache is missing")
     expected_cache = None
@@ -168,13 +168,29 @@ def main():
     java = Path(os.environ["JAVA_HOME"]) / "bin/java"
     version = subprocess.check_output([java, "-version"], stderr=subprocess.STDOUT, text=True)
     inputs = {key: digest(Path(value)) for key, value in os.environ.items()
-              if key.startswith(("EARTH_INSTALLED_", "EARTH_BUG_COURIER")) and Path(value).is_file()}
-    probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
+              if key.startswith(("EARTH_INSTALLED_", "EARTH_BUG_COURIER"))}
+    sources = probe_sources()
+    installed = {name: digest(args.checkout / name) for name in sources}
+    if env.get("EARTH_PROBE_CLASSES"):
+        installed.update({"classes/" + k: v for k, v in hashes(Path(env["EARTH_PROBE_CLASSES"])).items()})
+    launcher = shutil.which(args.gradle)
+    if not launcher:
+        raise ValueError("cannot resolve the capture launcher")
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
-        cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
+        cmd=cmd, inputs=inputs, probe=installed[sources[0]], instrumentation=installed,
+        launcher=digest(Path(launcher)), sourceRun=source_run, warm=args.warm, settings=digest(game / "server.properties"),
         seedConstructors=args.seed_constructors, currentData=args.current_data, normalOverworld=args.normal_overworld, onlyPin=args.only_pin, waterPanel=args.water_witnesses_only, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    # A replay launcher may stage an actual class/resource image instead of invoking Gradle.
+    binary = game / "binary"
+    if binary.is_dir():
+        invocation = root / "invocation.json"
+        runtime = json.loads(invocation.read_text())
+        for tree in ("classes", "resources"):
+            for key, value in hashes(binary / tree).items():
+                runtime["instrumentation"][f"image/{tree}/{key}"] = value
+        invocation.write_text(json.dumps(runtime, indent=2))
     if not (capture / "COMPLETE").is_file():
         raise RuntimeError("server exited without completing the capture")
     if args.only_pin and {p.name for p in capture.iterdir() if p.is_dir()} != {args.only_pin}:
@@ -186,6 +202,9 @@ def main():
             (capture / "COMPLETE").unlink()
             raise ValueError("empty or changed current dataset cache")
         (root / "cache-sha256.json").write_text(json.dumps(actual_cache, sort_keys=True, indent=2) + "\n")
+
+    if not args.warm:
+        issue(root)
 
 
 if __name__ == "__main__":

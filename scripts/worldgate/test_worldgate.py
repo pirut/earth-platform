@@ -6,6 +6,8 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import shutil
+import receipt
 import struct
 import tempfile
 import unittest
@@ -103,15 +105,16 @@ class WorldGateTest(unittest.TestCase):
         (self.regions / "r.-1.0.0.nbt").write_bytes(gzip.compress(raw(region)))
         db = self.root / name
         compare.dump(Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
-                               heights=self.maps, output=db, phase=phase, allow_missing_cubes=False))
+                               heights=self.maps, output=db, phase=phase, diagnostic=True, allow_missing_cubes=False))
         return db
 
-    def differences(self, old, new):
+    def differences(self, old, new, **options):
         report = io.StringIO()
         with contextlib.redirect_stdout(report):
-            status = compare.diff(Namespace(old=old, new=new))
+            status = compare.diff(Namespace(diagnostic=True, old=old, new=new, **options))
         summary = json.loads(report.getvalue().splitlines()[-1])
-        self.assertEqual(status, int(summary["differences"] > 0))
+        self.assertEqual(status, 2)
+        self.assertIsNone(summary["gate"])
         return summary["by_category"]
 
     def test_equivalent_encodings(self):
@@ -166,16 +169,14 @@ class WorldGateTest(unittest.TestCase):
         entity["Owner"] = n.IntArray(new_id)
         self.capture_carrier()
         new = self.save("before-new", "before-dispatch")
-        args = Namespace(old=old, new=new, generated_ids_from=(old, new))
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(0, compare.diff(args))
+        ids = (old, new)
+        self.assertEqual(self.differences(old, new, generated_ids_from=ids), {})
         self.assertTrue(self.differences(old, new))
         # A stale owner remains byte-identical on both sides while its target changed.
         self.live["Entities"][0]["Owner"] = n.IntArray([0, 1, 2, 3])
         self.write_carrier()
-        args.new = self.save("stale-reference", "before-dispatch")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(1, compare.diff(args))
+        stale = self.save("stale-reference", "before-dispatch")
+        self.assertIn("live_entities", self.differences(old, stale, generated_ids_from=ids))
 
     def test_entity_attribute_maps(self):
         passenger = self.cube["entities"][0]["Passengers"][0]
@@ -200,7 +201,7 @@ class WorldGateTest(unittest.TestCase):
         new = self.save("opaque-new", "before-dispatch")
         report = io.StringIO()
         with contextlib.redirect_stdout(report):
-            self.assertEqual(1, compare.diff(Namespace(old=old, new=new, generated_ids_from=(old, new))))
+            self.assertEqual(2, compare.diff(Namespace(diagnostic=True, old=old, new=new, generated_ids_from=(old, new))))
         self.assertIn('"unclassifiedUuidPaths":[["test:tracked_passenger"]]', report.getvalue())
 
     def test_heightmap_coordinate_types(self):
@@ -214,38 +215,154 @@ class WorldGateTest(unittest.TestCase):
                     self.save("invalid-coordinate")
                 self.assertFalse((self.root / "invalid-coordinate").exists())
 
-    def test_current_input_receipts(self):
-        roots = []
-        for label in ("a", "b", "replay-a", "replay-b"):
-            run = self.root / label
-            root = run / "capture"
-            fixture = root / "test"
-            fixture.mkdir(parents=True)
-            (fixture / "generator.properties").write_text("generator=test\n")
-            (fixture / "inputs.json").write_text('{"seed":19}')
-            (run / "invocation.json").write_text(json.dumps(dict(loader="fabric", currentData=True,
-                   head="old-engine", settings="test", generationPack="regions", generationMods={"test.jar":"x"})))
-            (run / "cache-sha256.json").write_text('{"tile":"abc"}')
-            receipt = (dict(pin="test", ticks=20, network=False) if len(roots) < 2
-                       else dict(source=str(roots[len(roots) - 2] / "test")))
-            (fixture / "receipt.json").write_text(json.dumps(receipt))
-            roots.append(root)
-        verify_inputs(roots, "fabric", "test")
-        for i, root in enumerate(roots):
-            inv = root.parent / "invocation.json"
-            inv.write_text(json.dumps(dict(json.loads(inv.read_text()), seedConstructors=True)))
-            (root / "test/rng-inputs.json").write_text(json.dumps(dict(profile="constructor-seeds-v1",
-                    seed=10 if i < 2 else -11, entityConstructors=3, treeConstructors=12)))
-        verify_inputs(roots, "fabric", "test")
-        rng = roots[1] / "test/rng-inputs.json"
-        original = rng.read_text()
-        rng.write_text(json.dumps(dict(json.loads(original), treeConstructors=11)))
-        with self.assertRaisesRegex(ValueError, "constructor seed"):
-            verify_inputs(roots, "fabric", "test")
-        rng.write_text(original)
-        (roots[-1].parent / "cache-sha256.json").write_text('{"tile":"changed"}')
-        with self.assertRaisesRegex(ValueError, "cache"):
-            verify_inputs(roots, "fabric", "test")
+    def sealed(self, label, changes=None, modded=False):
+        root = self.root / label
+        fixture = root / "capture/test"
+        fixture.mkdir(parents=True)
+        shutil.copyfile(self.manifest, fixture / "coordinates.json")
+        (fixture / "generator.properties").write_text("generator=test\n")
+        (fixture / "inputs.json").write_text('{"seed":19}')
+        (fixture / "receipt.json").write_text('{"pin":"test","ticks":20,"network":false,"cubes":1}')
+        (fixture / "rng-inputs.json").write_text("{}")
+        if modded:
+            (fixture / "structure-search.json").write_text('{"placedCubeBounds":[[-1,-1,0,0,0,0]]}')
+        h = "a" * 64
+        runtime = dict(loader="fabric", head="1" * 40, jvm="JDK21", settings=h,
+                       instrumentation=dict.fromkeys(receipt.probe_sources(), h), probe=h, inputs={"jar":h},
+                       launcher=h, seedConstructors=False, normalOverworld=False, warm=False,
+                       onlyPin="test", liveCarrierPin=None, sourceRun=None, currentData=modded,
+                       generationPack="regions" if modded else None, generationMods={"ru.jar":h} if modded else {},
+                       waterPanel=False)
+        runtime.update(changes or {})
+        (root / "invocation.json").write_text(json.dumps(runtime))
+        (root / "cache-sha256.json").write_text(json.dumps({"tile": h}))
+        (fixture.parent / "COMPLETE").write_text("Frozen corpus completed\n")
+        # Exercise the real capture/dump interfaces, with independent source NBT.
+        self.save(label + "-raw")
+        for phase in receipt.PHASES.values():
+            d = fixture / phase
+            shutil.copytree(self.regions, d / "cubes")
+            for folder in ("region", "entities"):
+                shutil.copytree(self.world / folder, d / "dimension" / folder)
+            shutil.copyfile(self.maps, d / "heightmaps.jsonl")
+        receipt.issue(root)
+        return fixture
+
+    def certified_dump(self, fixture):
+        d = fixture / "pre-dispatch"
+        output = fixture.parents[1] / "pre.sqlite"
+        compare.dump(Namespace(manifest=fixture / "coordinates.json", regions=d / "cubes",
+                               heights=d / "heightmaps.jsonl", dimension=d / "dimension",
+                               allow_missing_cubes=False, phase="before-dispatch", output=output))
+        return output
+
+    def gate(self, a, b, **options):
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            status = compare.diff(Namespace(old=a, new=b, **options))
+        return status, json.loads(stream.getvalue().splitlines()[-1])
+
+    def test_carrier_fields_independently(self):
+        for key in ("InhabitedTime", "LastUpdate", "structures", "neoforge:attachments", "future"):
+            self.carrier[key] = n.Long(1)
+        self.write_carrier()
+        old = self.certified_dump(self.sealed("reference"))
+        for i, key in enumerate(("InhabitedTime", "LastUpdate", "structures", "neoforge:attachments", "future")):
+            with self.subTest(key=key):
+                self.carrier[key] = n.Int(1) if key == "future" else n.Long(99999)
+                self.write_carrier()
+                status, report = self.gate(old, self.certified_dump(self.sealed("candidate"+str(i))))
+                self.assertEqual((status, report["by_category"]), (1, {"carrier_fields":1}))
+                self.carrier[key] = n.Long(1)
+
+    def test_outside_panel_clock_only(self):
+        self.carrier.update({"LastUpdate":n.Long(3), "InhabitedTime":n.Long(1)})
+        path = self.world / "region/r.0.0.mca"  # slot 31 -> column (31, 0)
+        write_chunk(path, n.Compound({"LastUpdate":n.Long(3), "InhabitedTime":n.Long(1)}))
+        old = self.save("old-clock")
+        for i, (clock, inhabited, equal) in enumerate(((n.Long(4), n.Long(1), True),
+                (n.Int(3), n.Long(1), False), (n.Long(3), n.Long(2), False))):
+            write_chunk(path, n.Compound({"LastUpdate":clock, "InhabitedTime":inhabited}))
+            self.assertEqual(not self.differences(old, self.save("clock-"+str(i))), equal)
+        write_chunk(path, n.Compound({"InhabitedTime":n.Long(1)}))
+        self.assertIn("carrier_fields", self.differences(old, self.save("removed-clock")))
+
+    def test_parity_drowned_draws(self):
+        from parity import attribution_for
+        def drowned(amount, health=20, actor="minecraft:drowned"):
+            bits = struct.pack(">d", amount).hex()
+            attribute = {"id":[8,"minecraft:zombie.spawn_reinforcements"], "base":[6,bits]}
+            return json.dumps({"id":[8,actor], "attributes":[9,[10,[attribute]]], "Health":[2,health]})
+        self.assertTrue(attribution_for("entities", drowned(.01), drowned(.09), drowned(.05)))
+        for new in (drowned(.11), drowned(.05, 0), drowned(.05, actor="minecraft:pig"), None):
+            self.assertIsNone(attribution_for("entities", drowned(.01), drowned(.09), new))
+
+    def test_dump_tamper(self):
+        a, b = [self.certified_dump(self.sealed(label)) for label in ("old", "new")]
+        with sqlite3.connect(b) as db:
+            db.execute("delete from records where category='carrier_fields'")
+        with self.assertRaisesRegex(ValueError, "database hash mismatch"):
+            self.gate(a, b)
+
+    def test_interrupted_and_missing_carrier(self):
+        for label, lost in (("interrupted", "capture-receipt.json"),
+                            ("missing-carrier", "capture/test/pre-dispatch/dimension/region/r.-1.0.mca"),
+                            ("missing-marker", "capture/COMPLETE")):
+            fixture = self.sealed(label)
+            (fixture.parents[1] / lost).unlink()
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                self.certified_dump(fixture)
+        db = self.save("diagnostic")
+        with self.assertRaisesRegex(ValueError, "diagnostic dump"):
+            self.gate(db, db)
+        for label, lost in (("truncated", "cubes/r.-1.0.0.nbt"), ("tampered", "heightmaps.jsonl")):
+            fixture = self.sealed(label)
+            (fixture / "pre-dispatch" / lost).write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                self.certified_dump(fixture)
+
+    def test_input_receipts_every_profile(self):
+        for modded in (False, True):
+            a = self.sealed(f"ref-{modded}", modded=modded)
+            b = self.sealed(f"same-{modded}", modded=modded)
+            verify_inputs([a.parent,b.parent], "fabric", "test")
+            self.assertEqual(self.gate(self.certified_dump(a), self.certified_dump(b))[0], 0)
+            for key, value in (("head","2"*40), ("settings","b"*64), ("inputs",{"jar":"b"*64}),
+                               ("jvm","other"), ("instrumentation", dict.fromkeys(receipt.probe_sources(),"b"*64)),
+                               ("launcher","d"*64)):
+                changes = {key:value}
+                if key == "instrumentation":
+                    changes["probe"] = "b"*64
+                changed = self.sealed(f"{key}-{modded}", changes, modded)
+                with self.assertRaisesRegex(ValueError, "fixture"):
+                    verify_inputs([a.parent,changed.parent], "fabric", "test")
+        with self.assertRaisesRegex(ValueError, "instrumentation"):
+            self.sealed("partial-instrumentation", {"instrumentation":{"FrozenCorpus.java":"b"*64}})
+
+    def test_parity_requires_attribution_at_each_key(self):
+        old = self.certified_dump(self.sealed("old", modded=True))
+        state = self.cube["blocks"]["palette"][1]
+        state["Name"] = n.String("regions_unexplored:pine_leaves")
+        self.cube["blocks"]["data"][0] = 1
+        repeat = self.certified_dump(self.sealed("repeat", modded=True))
+        new = self.certified_dump(self.sealed("new", modded=True))
+        status, report = self.gate(old, new, parity_old_repeat=repeat)
+        self.assertEqual((status, report["gate"], report["unexplained"]), (0, "pass", 0))
+        self.assertEqual(sum(report["attributed"].values()), 1)
+        self.assertEqual(self.gate(old, new)[0], 1)
+        for i, what in enumerate(("outside", "ore", "chest", "tick", "biome", "entity")):
+            cube = copy.deepcopy(self.cube)
+            if what == "outside": self.cube["blocks"]["data"][0] = 17
+            if what == "ore": self.cube["blocks"]["palette"][1]["Name"] = n.String("test:silver_ore")
+            if what == "chest": self.cube["block_entities"].clear()
+            if what == "tick": self.cube["fluid_ticks"].pop()
+            if what == "biome": self.cube["biomes"]["palette"][0] = n.String("minecraft:ocean")
+            if what == "entity": self.cube["entities"].clear()
+            changed = self.certified_dump(self.sealed("negative"+str(i), modded=True))
+            self.assertEqual(self.gate(old, changed, parity_old_repeat=repeat)[0], 1, what)
+            self.cube = cube
+        with self.assertRaisesRegex(ValueError, "independent"):
+            self.gate(old, new, parity_old_repeat=new)
 
     def test_structure_tick_requires_placed_bounds(self):
         database = self.save("structure", "before-dispatch")
@@ -260,7 +377,7 @@ class WorldGateTest(unittest.TestCase):
         (self.regions / "r.-1.0.0.nbt").unlink()
         missing = self.root / "missing"
         capture = Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
-                            heights=self.maps, output=missing, phase="after-restart", allow_missing_cubes=False)
+                            heights=self.maps, output=missing, phase="after-restart", diagnostic=True, allow_missing_cubes=False)
         with self.assertRaisesRegex(ValueError, "missing regions"):
             compare.dump(capture)
         capture.allow_missing_cubes = True
