@@ -21,8 +21,9 @@ def main():
     p.add_argument("cache", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"))
+    p.add_argument("--seed-constructors", action="store_true", help="fix unseeded entity and Regions Unexplored pine/larch constructor inputs")
     p.add_argument("--current-data", action="store_true")
-    p.add_argument("--generation-pack", choices=("stock", "bop", "regions"), default="stock")
+    p.add_argument("--generation-pack", choices=("stock", "bop", "regions", "regions-mythic"), default="stock")
     p.add_argument("--generation-mods", type=Path)
     p.add_argument("--cache-manifest", type=Path)
     p.add_argument("--coordinate-manifest", type=Path,
@@ -33,7 +34,7 @@ def main():
     args = p.parse_args()
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     options = ["--only-pin", args.pin, "--generation-pack", args.generation_pack]
-    for name in ("current_data", "water_witnesses_only", "generation_mods", "cache_manifest"):
+    for name in ("current_data", "seed_constructors", "water_witnesses_only", "generation_mods", "cache_manifest"):
         value = getattr(args, name)
         if value:
             options.append("--" + name.replace("_", "-"))
@@ -53,20 +54,17 @@ def main():
                 expected = known
     expected_panel = json.loads(expected.read_text()) if expected else None
     originals, replays = [], []
+    base = [sys.executable, HERE / "run.py", args.checkout, args.loader, args.gradle, args.cache]
     for member in ("a", "b"):
         run = args.output / member
-        restart = args.output / (member + "-restart")
-        base = [sys.executable, HERE / "run.py", args.checkout, args.loader, args.gradle, args.cache]
         subprocess.run([*base, run, *options], check=True)
         source = run / "capture"
         panel = json.loads((source / args.pin / "coordinates.json").read_text())
         if expected_panel is not None and panel != expected_panel:
             raise ValueError(f"generation order or coordinates differ from frozen {expected}")
-        subprocess.run([*base, restart, *options, "--restart-from", source, "--live-carrier-pin", args.pin], check=True)
         originals.append(source)
-        replays.append(restart / "capture")
 
-    verify_inputs(originals + replays, args.loader, args.pin)
+    verify_inputs(originals, args.loader, args.pin)
     panels = [json.loads((source / args.pin / "coordinates.json").read_text()) for source in originals]
     if panels[0] != panels[1]:
         raise ValueError("the two generation runs used different coordinate manifests or generation order")
@@ -90,6 +88,10 @@ def main():
         with report.open("x") as stream, redirect_stdout(stream):
             differences[phase] = compare.diff(argparse.Namespace(old=databases[0], new=databases[1],
                                                generated_ids_from=uuid_sources, write_generated_id_map=audit))
+    for member, source in zip(("a", "b"), originals):
+        restart = args.output / (member + "-restart")
+        subprocess.run([*base, restart, *options, "--restart-from", source, "--live-carrier-pin", args.pin], check=True)
+        replays.append(restart / "capture")
     differences["post-restart"] = compare_replays(args.loader, args.pin, replays, args.output / "post-restart", uuid_sources)
     (args.output / "result.json").write_text(json.dumps(dict(loader=args.loader, pin=args.pin,
           phaseExitCodes=differences), indent=2) + "\n")

@@ -61,7 +61,8 @@ Allocation and RSS are in decimal GB.
 | Dedicated NeoForge CubicBench | 35 / 21 | — | — | 1.84 / 1.90 | 0.585 / 0.676 |
 | Dedicated Fabric CubicBench | 46 / 34 | — | — | 1.85 / 1.88 | 1.126 / 0.852 |
 | NeoForge JUnit CubicBench | 33 / 39 | — | — | 4.78 / 4.76 | 0.907 / 0.643 |
-| NeoForge JUnit FirstVisitBench | — | 60.1 / 61.0 | 103.5 / 212.3 | 32.10 / 19.63 | 1.556 / 1.758 |
+| Dedicated Fabric FirstVisitBench, 600 s | — | 87.8 / 157.7 | 259.9 / 398.9 | 14.01 / 7.19 | 0.963 / 0.610 |
+| NeoForge JUnit FirstVisitBench, 600 s | — | 60.1 / 61.0 | 103.5 / 212.3 | 32.10 / 19.63 | 1.556 / 1.758 |
 
 Each CubicBench member generated 6,357 cubes and recorded zero elevation, land
 cover and climate failures. Both dedicated loaders matched fingerprint
@@ -75,3 +76,13 @@ The FirstVisit pair reached all near cubes in 124.7 / 153.9 seconds. It recorded
 far coverage. The first-playable client timestamp, rendered settle time and
 p95/p99 frame time remain unmeasured. The measured pairs ran well above the
 preferred one-minute load of 30 and cannot set a regression threshold.
+
+
+The 3,600-second NeoForge JUnit FirstVisit warmup populated a separate cache.
+Its first network-denied member completed with zero worker and dataset failures,
+zero downloads and unchanged cache contents. The 27-cube arrival took 106.4 s,
+all near cubes 284.2 s, and all 17,021 far columns 2,566.0 s. The headless
+benchmark reached 100% in-view coverage at 2,044.7 s and 100% drawn coverage
+at 2,538.7 s. Synthetic tick work p95 was 352.6 ms, allocation 49.93 GB and
+process peak RSS 1.189 GB. One-minute load ranged from 151 to 167. Far-worker
+failures in the shorter Fabric dedicated pair were 1,999 / 503.

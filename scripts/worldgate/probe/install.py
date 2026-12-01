@@ -27,6 +27,7 @@ def main():
     git(root, "apply", "--check", str(patch))
     git(root, "apply", str(patch))
     shutil.copyfile(here / "FrozenCorpus.java", target)
+    shutil.copyfile(here / "CorpusRandom.java", target.with_name("CorpusRandom.java"))
     shutil.copyfile(here / "SnapshotCube.java", target.parents[1] / "cubic/SnapshotCube.java")
     faults = here.parent / "faults"
     shutil.copyfile(faults / "FaultCorpus.java", target.with_name("FaultCorpus.java"))
@@ -35,6 +36,9 @@ def main():
     config = root / "minecraft/src/main/resources/earthplatform.cubic.mixins.json"
     settings = json.loads(config.read_text())
     settings["mixins"].append(mixin)
+    for name in ("CorpusEntityRandomMixin", "CorpusTreeRandomMixin"):
+        shutil.copyfile(here / (name + ".java"), target.parents[1] / "cubic/mixin" / (name + ".java"))
+        settings["mixins"].append(name)
     config.write_text(json.dumps(settings, indent=2) + "\n")
     test_package = root / "minecraft/src/test/java/io/earthplatform/minecraft/cubic"
     for test in (faults / "tests").glob("*.java"):

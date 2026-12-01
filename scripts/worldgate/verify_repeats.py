@@ -48,6 +48,7 @@ def capture(root, pin, phase):
 def verify_inputs(roots, loader, pin):
     settings = []
     current_inputs = []
+    random_inputs = []
     for root in roots:
         invocation = root / "invocation.json"
         if not invocation.exists() and root.name == "capture":
@@ -61,21 +62,33 @@ def verify_inputs(roots, loader, pin):
             current_inputs.append((runtime["head"], runtime["settings"], runtime["generationPack"],
                                    runtime["generationMods"], runtime.get("waterPanel", False), checksum))
         fixture = root / pin
+        entropy = fixture / "rng-inputs.json"
+        recorded = json.loads(entropy.read_text()) if entropy.exists() else {}
+        if runtime.get("seedConstructors", False) != bool(recorded):
+            raise ValueError(f"randomness profile differs from invocation in {fixture}")
+        if recorded and (recorded.get("profile") != "constructor-seeds-v1"
+                         or any(type(recorded.get(k)) is not int or recorded[k] < 0
+                                for k in ("entityConstructors", "treeConstructors"))):
+            raise ValueError(f"invalid constructor seed receipt in {fixture}")
+        random_inputs.append(recorded)
         pinned = (fixture / "generator.properties").read_text().splitlines()
         # java.util.Properties may prepend a generated timestamp in a comment.
         properties = sorted(line for line in pinned if line and not line.startswith(("#", "!")))
         inputs = json.loads((fixture / "inputs.json").read_text())
         settings.append((inputs, properties))
+    if any(a != b for a, b in zip(random_inputs[::2], random_inputs[1::2])):
+        raise ValueError(f"{pin}: independent runs consumed different constructor seed inputs")
     if current_inputs and (len(current_inputs) != len(roots)
                            or any(inputs != current_inputs[0] for inputs in current_inputs[1:])):
         raise ValueError(f"{pin}: different current-data cache, engine, mod or panel inputs")
     if any(s != settings[0] for s in settings[1:]):
         raise ValueError(f"{pin}: registry, JVM or generator inputs differ")
-    for original, restart in zip(roots[:2], roots[2:]):
+    for original in roots[:2]:
         run = json.loads((original / pin / "receipt.json").read_text())
-        reopened = json.loads((restart / pin / "receipt.json").read_text())
         if run["ticks"] != 20 or run["network"] or run["pin"] != pin:
             raise ValueError(f"expected matched offline simulation in {original}")
+    for original, restart in zip(roots[:2], roots[2:]):
+        reopened = json.loads((restart / pin / "receipt.json").read_text())
         if Path(reopened["source"]).resolve() != (original / pin).resolve():
             raise ValueError(f"restart receipt belongs to a different run: {restart}")
 

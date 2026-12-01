@@ -177,6 +177,32 @@ class WorldGateTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(1, compare.diff(args))
 
+    def test_entity_attribute_maps(self):
+        passenger = self.cube["entities"][0]["Passengers"][0]
+        entries = [n.Compound({"id": n.String("minecraft:" + name), "base": n.Double(base)})
+                   for name, base in (("generic.follow_range", 24), ("generic.knockback_resistance", .25))]
+        passenger["attributes"] = compound_list(*entries)
+        old = self.save("ordered")
+        passenger["attributes"] = compound_list(*reversed(entries))
+        self.assertFalse(self.differences(old, self.save("permuted")))
+        entries[0]["base"] = n.Double(25)
+        self.assertIn("entities", self.differences(old, self.save("changed-attribute")))
+        passenger["attributes"] = compound_list(entries[0], entries[0])
+        with self.assertRaisesRegex(ValueError, "duplicate entity attributes id"):
+            self.save("duplicate-attribute")
+
+    def test_unclassified_modded_uuid_reference(self):
+        uid = [0, 1, 2, 3]
+        self.cube["block_entities"][0]["test:tracked_passenger"] = n.IntArray(uid)
+        old = self.save("opaque-old", "before-dispatch")
+        self.cube["entities"][0]["Passengers"][0]["UUID"] = n.IntArray([5, 6, 7, 8])
+        self.capture_carrier()
+        new = self.save("opaque-new", "before-dispatch")
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            self.assertEqual(1, compare.diff(Namespace(old=old, new=new, generated_ids_from=(old, new))))
+        self.assertIn('"unclassifiedUuidPaths":[["test:tracked_passenger"]]', report.getvalue())
+
     def test_heightmap_coordinate_types(self):
         rows = self.maps.read_text().splitlines()
         original = json.loads(rows[0])
@@ -205,6 +231,18 @@ class WorldGateTest(unittest.TestCase):
             (fixture / "receipt.json").write_text(json.dumps(receipt))
             roots.append(root)
         verify_inputs(roots, "fabric", "test")
+        for i, root in enumerate(roots):
+            inv = root.parent / "invocation.json"
+            inv.write_text(json.dumps(dict(json.loads(inv.read_text()), seedConstructors=True)))
+            (root / "test/rng-inputs.json").write_text(json.dumps(dict(profile="constructor-seeds-v1",
+                    seed=10 if i < 2 else -11, entityConstructors=3, treeConstructors=12)))
+        verify_inputs(roots, "fabric", "test")
+        rng = roots[1] / "test/rng-inputs.json"
+        original = rng.read_text()
+        rng.write_text(json.dumps(dict(json.loads(original), treeConstructors=11)))
+        with self.assertRaisesRegex(ValueError, "constructor seed"):
+            verify_inputs(roots, "fabric", "test")
+        rng.write_text(original)
         (roots[-1].parent / "cache-sha256.json").write_text('{"tile":"changed"}')
         with self.assertRaisesRegex(ValueError, "cache"):
             verify_inputs(roots, "fabric", "test")

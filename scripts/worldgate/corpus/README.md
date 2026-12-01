@@ -123,3 +123,10 @@ cache is pinned in current/water-generation-cache-sha256.json (6,054 files).
 Use it for both loaders and both pins with --water-witnesses-only. The
 coordinates and populated cells for each projection are in the water-*
 coordinate and witness JSON files.
+
+The Regions Unexplored/Galosphere warmups and regional feature counts above
+are from NeoForge. The locked Galosphere Fabric build fails with an unbound
+biome during old Earth's vanilla cave bootstrap. The separate
+regions-mythic-mods.json lock uses Mythic Upgrades as the ore provider. See
+the probe README for the original pine/larch voxel and drowned attribute
+differences, fixture constructor-seeding option and per-pair assertions.

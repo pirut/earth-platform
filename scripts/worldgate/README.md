@@ -30,6 +30,7 @@ The SQLite dump keys each record by category, owning cube, absolute XYZ and slot
 * Sort compound keys and state property names. Decode section palette indices to their named values. Key the block-entity collection by its unique absolute position.
 * For the two boolean flags, an omitted tag has Earth's false default. An absent tick list has zero entries.
 * Compare typed NBT recursively. The tag representation is `[typeId, payload]`, a list payload is `[elementTypeId, elements]`, and floating-point payloads use big-endian bit strings. Keep list order, entity UUIDs, references, inventory components and passengers. Use reproducibly seeded entity IDs for generation. An unexplained UUID difference fails the gate.
+* In entity and passenger NBT, Minecraft 1.21.1 serializes AttributeMap entries and each AttributeInstance's permanent modifiers from maps keyed by ID. Compare those two collections by ID, reject duplicate keys, and retain every typed attribute value. The reference drowned saved the same three attribute IDs in different orders across JVMs. Other lists retain their order.
 * The private inventory preserves raw NBT type IDs, keys, palette layout, UUIDs, all lists and unknown fields. File SHA-256 also covers compression and container layout.
 
 ## Private upgrade and restoration
@@ -109,3 +110,9 @@ external references retain strict typed comparison. A stale reference to a
 renamed passenger fails even if the two raw reference tags were byte-identical.
 The map and changed-identity count are review evidence. The private-save
 inventory always retains original IDs, types and references.
+
+If an unclassified NBT path in an entity, block entity, cube field or extras
+contains a remapped generated UUID (four-int array or canonical string), the
+diff reports the path and fails even if both raw values are identical. This
+prevents a stale modded reference from passing after its target changed.
+Validate the field's schema before adding it to the explicit reference paths.

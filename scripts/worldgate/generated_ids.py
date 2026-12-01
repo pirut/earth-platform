@@ -70,3 +70,19 @@ def translate(entity, mapping):
                 if uid in mapping:
                     trusted[1][1][index] = list(mapping[uid])
     return entity
+
+
+def opaque_references(tag, changed, strings, path=()):
+    """Refuse to certify an unrecognized occurrence of a remapped identity."""
+    kind, value = tag
+    if kind == 11 and len(value) == 4 and tuple(value) in changed:
+        yield path
+    elif kind == 8 and value.lower() in strings:
+        yield path
+    elif kind == 10:
+        for key, child in value.items():
+            yield from opaque_references(child, changed, strings, (*path, key))
+    elif kind == 9:
+        element_kind, children = value
+        for i, child in enumerate(children):
+            yield from opaque_references((element_kind, child), changed, strings, (*path, i))

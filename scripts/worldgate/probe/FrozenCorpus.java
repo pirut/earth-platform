@@ -54,6 +54,7 @@ public final class FrozenCorpus {
                     String replayPin = System.getenv("EARTH_BASELINE_CARRIER_PIN");
                     String onlyPin = System.getenv("EARTH_BASELINE_ONLY_PIN");
                     if ((replayPin != null && !replayPin.equals(pin)) || (onlyPin != null && !onlyPin.equals(pin))) continue;
+                    CorpusRandom.begin(SEED, pin, !System.getProperty("earthplatform.baseline.source", "").isEmpty());
                     Path fixture = out.resolve(pin); Files.createDirectories(fixture);
                     // Each fixture has its own region root; only these agent-created files are moved.
                     Path active = folder.resolve("cubes");
@@ -66,7 +67,7 @@ public final class FrozenCorpus {
                     String modNamespace = System.getenv("EARTH_BASELINE_BIOME_NAMESPACE");
                     if (currentData && modNamespace != null && (biomes.keySet().stream().noneMatch(id -> id.getNamespace().equals(modNamespace))
                             || net.minecraft.core.registries.BuiltInRegistries.BLOCK.keySet().stream()
-                                .noneMatch(id -> id.getNamespace().equals("galosphere") && id.getPath().endsWith("_ore")))) {
+                                .noneMatch(id -> id.getNamespace().equals(System.getenv().getOrDefault("EARTH_BASELINE_ORE_NAMESPACE", "galosphere")) && id.getPath().endsWith("_ore")))) {
                         throw new IllegalStateException("Required biome or ore registry is missing");
                     }
                     Files.writeString(fixture.resolve("inputs.json"),JSON.toJson(Map.of(
@@ -120,6 +121,8 @@ public final class FrozenCorpus {
                             Path carrier = source.resolve("post-simulation/dimension");
                             if (Files.exists(carrier)) copy(carrier,fixture.resolve("post-restart/dimension"));
                         }
+                        Files.writeString(fixture.resolve("rng-inputs.json"), JSON.toJson(CorpusRandom.receipt()));
+                        CorpusRandom.end();
                         Files.writeString(fixture.resolve("receipt.json"),JSON.toJson(Map.of("restart", replayPin == null ? "fresh JVM; cube regions reloaded; carrier copied offline" : "fresh JVM; carrier fluid queues loaded and simulated", "source",source.toString(),"cubes",resumed.size())));
                         continue;
                     }
@@ -257,12 +260,14 @@ public final class FrozenCorpus {
                     Files.createDirectories(fixture.resolve("post-restart/dimension"));
                     copy(active,fixture.resolve("post-restart/cubes"));
                     for(String lane:List.of("region","entities")) if(Files.exists(folder.resolve(lane))) copy(folder.resolve(lane),fixture.resolve("post-restart/dimension/"+lane));
+                    Files.writeString(fixture.resolve("rng-inputs.json"), JSON.toJson(CorpusRandom.receipt()));
+                    CorpusRandom.end();
                     Files.writeString(fixture.resolve("receipt.json"),JSON.toJson(Map.of("cubes",all.size(),"ticks",20,"restart","storage-and-engine reopen; same JVM","network",online,"pin",pin)));
                 }
             }
             Files.writeString(out.resolve("COMPLETE"),"Frozen corpus completed\n");
         } catch(Exception error) { error.printStackTrace(); throw new IllegalStateException("Frozen corpus failed",error); }
-        finally { server.halt(false); }
+        finally { CorpusRandom.end(); server.halt(false); }
     }
     /** The locator identifies a start. Its placed overlay may be at a different height. */
     private static List<List<Integer>> retainStructure(ServerCubeWorld world, Set<List<Integer>> coords,

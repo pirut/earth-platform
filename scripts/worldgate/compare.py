@@ -8,8 +8,9 @@ from pathlib import Path
 import sqlite3
 import struct
 import sys
+import uuid
 
-from generated_ids import bijection, translate
+from generated_ids import bijection, entities, opaque_references, translate
 from nbt import chunks, field, items, parse
 
 
@@ -72,6 +73,26 @@ def entity_pos(entity):
     return tuple(math.floor(struct.unpack(">d", bytes.fromhex(v))[0]) for v in coords)
 
 
+def keyed_entries(compound, name):
+    entries = items(compound, name, 10)
+    ids = [field(entry, "id", 8) for entry in entries]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"duplicate entity {name} id")
+    entries.sort(key=lambda entry: field(entry, "id", 8))
+    return entries
+
+
+def entity_nbt(entity):
+    # AttributeMap and AttributeInstance load by registry/modifier ID, and
+    # serialize map.values(). Their entry order can differ between JVMs.
+    for _, node in entities(entity):
+        if "attributes" in node:
+            for attr in keyed_entries(node, "attributes"):
+                if "modifiers" in attr:
+                    keyed_entries(attr, "modifiers")
+    return entity
+
+
 def cube_rows(cube, tag):
     origin = absolute(cube, (0, 0, 0))
     if coordinates(tag) != cube:
@@ -87,7 +108,7 @@ def cube_rows(cube, tag):
         if name in tag:
             for i, entity in enumerate(items(tag, name, 10)):
                 pos = coordinates(entity) if name == "block_entities" else entity_pos(entity)
-                yield name, pos, "" if name == "block_entities" else str(i), entity
+                yield name, pos, "" if name == "block_entities" else str(i), entity_nbt(entity) if name == "entities" else entity
     extras = field(tag, "extras", 10) if "extras" in tag else {}
     lanes = ("block_ticks", "fluid_ticks")
     for name in lanes:
@@ -136,7 +157,7 @@ def carrier_rows(dimension, panel):
                         pos = entity_pos(entity)
                         cube = tuple(n // 16 for n in pos)
                         if cube in panel:
-                            yield cube, "live_entities", pos, str(i), entity
+                            yield cube, "live_entities", pos, str(i), entity_nbt(entity)
                     continue
                 for name in ("block_ticks", "fluid_ticks"):
                     if name in chunk:
@@ -237,6 +258,9 @@ def diff(args):
             raise ValueError(f"unmatched capture metadata: {meta} and {other}")
         source_pair = getattr(args, "generated_ids_from", None)
         mapping = bijection(*source_pair, meta) if source_pair else {}
+        changed = {uid for uid, target in mapping.items() if uid != target}
+        strings = {str(uuid.UUID(bytes=struct.pack(">4i", *uid))) for uid in changed}
+        erase_known = dict.fromkeys(changed, ())
         audit = getattr(args, "write_generated_id_map", None)
         if audit:
             if not source_pair:
@@ -259,10 +283,18 @@ def diff(args):
             expected = values[0]
             if mapping and expected is not None and category in ("entities", "live_entities"):
                 expected = encode(translate(json.loads(expected), mapping))
-            if expected != values[1]:
+            ambiguous = []
+            if changed and values[0] is not None and category in ("entities", "live_entities", "block_entities", "extras", "cube_fields"):
+                raw = json.loads(values[0])
+                if category in ("entities", "live_entities"):
+                    raw = [10, translate(raw, erase_known)]
+                elif category == "block_entities":
+                    raw = [10, raw]
+                ambiguous = list(opaque_references(raw, changed, strings))
+            if expected != values[1] or ambiguous:
                 counts[category] += 1
                 print(encode(dict(meta, category=category, cube=json.loads(cube), xyz=json.loads(pos),
-                                  slot=slot, old=json.loads(values[0]) if values[0] else None,
+                                  slot=slot, **({"unclassifiedUuidPaths": ambiguous} if ambiguous else {}), old=json.loads(values[0]) if values[0] else None,
                                   new=json.loads(values[1]) if values[1] else None,
                                   **({"expectedAfterUuidMap": json.loads(expected)} if expected != values[0] else {}))))
             if values[0] is not None:

@@ -53,11 +53,12 @@ def main():
     p.add_argument("--live-carrier-pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"))
     p.add_argument("--only-pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"),
                    help="run this pin in its own fresh world and JVM")
+    p.add_argument("--seed-constructors", action="store_true", help="fix unseeded entity and Regions Unexplored pine/larch constructor inputs")
     p.add_argument("--current-data", action="store_true",
                    help="use the current Earth preset, generator settings and normal dataset cache layout")
     p.add_argument("--water-witnesses-only", action="store_true",
                    help="capture the locked coastal and glacial sites as a separate current-data panel")
-    p.add_argument("--generation-pack", choices=("bop", "regions", "stock"), default="bop")
+    p.add_argument("--generation-pack", choices=("bop", "regions", "regions-mythic", "stock"), default="bop")
     p.add_argument("--generation-mods", type=Path,
                    help="directory containing the checksummed generation jars for this loader")
     p.add_argument("--cache-manifest", type=Path,
@@ -106,6 +107,10 @@ def main():
     env = os.environ.copy()
     for setting in ("EARTH_FAULT_OUTPUT", "EARTH_FAULT_MODE", "EARTH_FAULT_KILL", "EARTH_BASELINE_CARRIER_PIN", "EARTH_BASELINE_ONLY_PIN"):
         env.pop(setting, None)
+    env.pop("EARTH_BASELINE_SEED_CONSTRUCTORS", None)
+    env.pop("EARTH_BASELINE_ORE_NAMESPACE", None)
+    if args.seed_constructors:
+        env["EARTH_BASELINE_SEED_CONSTRUCTORS"] = "1"
     if args.only_pin:
         env["EARTH_BASELINE_ONLY_PIN"] = args.only_pin
     if args.live_carrier_pin:
@@ -118,8 +123,10 @@ def main():
     env.pop("EARTH_BASELINE_BIOME_NAMESPACE", None)
     if args.generation_mods:
         namespace, manifest = {"bop": ("biomesoplenty", "generation-mods.json"),
+                               "regions-mythic": ("regions_unexplored", "regions-mythic-mods.json"),
                                "regions": ("regions_unexplored", "regions-generation-mods.json")}[args.generation_pack]
         env["EARTH_BASELINE_BIOME_NAMESPACE"] = namespace
+        env["EARTH_BASELINE_ORE_NAMESPACE"] = "mythicupgrades" if args.generation_pack == "regions-mythic" else "galosphere"
         lock = Path(__file__).resolve().parents[1] / "corpus" / manifest
         (game / "mods").mkdir()
         for artifact in json.loads(lock.read_text())[args.loader]:
@@ -128,7 +135,7 @@ def main():
                 raise ValueError(f"wrong generation mod checksum: {jar}")
             shutil.copyfile(jar, game / "mods" / jar.name)
             mod_hashes[jar.name] = artifact["sha256"]
-        if args.loader == "fabric" and args.generation_pack == "regions":
+        if args.loader == "fabric" and args.generation_pack in ("regions", "regions-mythic"):
             mod_hashes.update(stage_fabric_config_libraries(game / "mods"))
     env.pop("EARTH_BASELINE_WATER_SITES", None)
     env.pop("EARTH_BASELINE_WATER_ONLY", None)
@@ -160,7 +167,7 @@ def main():
     probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
         cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
-        currentData=args.current_data, onlyPin=args.only_pin, waterPanel=args.water_witnesses_only, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
+        seedConstructors=args.seed_constructors, currentData=args.current_data, onlyPin=args.only_pin, waterPanel=args.water_witnesses_only, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():

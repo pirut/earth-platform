@@ -110,3 +110,34 @@ Loom's dev classpath lost those nested mod entries, so TerraBlender's older
 runner verifies all three artifact hashes and records the selected libraries in
 the invocation. Set EARTH_FABRIC_CONFIG_PORT_JAR to the original config port
 jar if it is outside the Gradle module cache.
+
+### Fixing the test inputs for modded generation
+
+The first NeoForge regional Mercator warmup and its first offline generation
+had the same 604 cube coordinates. Before dispatch 286 voxel states differed
+in pine and larch foliage, branches and logs. The nine drowned also had
+different spawn-reinforcement and knockback-resistance attributes. This is a
+warmup-to-offline diagnostic and cannot establish offline repeatability. All
+three phases retained the differences. The comparator keeps these fields.
+
+The locked Regions Unexplored 0.5.6.1 pine and larch feature methods construct
+unseeded java.util.Random instances even when the world gives them a seeded
+RandomSource. Vanilla's Entity constructor also creates an unseeded source,
+used by drowned for spawn attributes. In an instrumented checkout,
+`--seed-constructors` supplies two separate deterministic streams to these
+constructors on the thread driving the corpus. Their seed uses the corpus
+seed, projection and generation/restart phase. Other threads and ordinary
+server gameplay keep their usual RNG. The two test mixins supply random
+inputs only. All resulting blocks, attributes, UUID references and passenger
+data still enter the comparison. Each phase records its seed and both draw
+counts in rng-inputs.json. A mismatched profile or draw count invalidates a
+pair. Preserve the original uncontrolled diagnostic alongside the controlled
+runs.
+
+The locked Galosphere Fabric build reaches server startup after selecting the
+correct config libraries, then fails inside Earth's VanillaCaves when the
+vanilla-only registry builder finds an unreferenced galosphere:pink_salt_caves
+key. The `regions-mythic` profile selects a separate ore provider, Mythic
+Upgrades 5.1.0, and keeps Regions Unexplored and TerraBlender. It pins Cloth
+Config as required by the loader metadata. Supply the matching jars in
+`--generation-mods` and keep this pack's receipts separate from Galosphere.
