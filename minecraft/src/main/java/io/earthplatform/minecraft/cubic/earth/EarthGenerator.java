@@ -717,7 +717,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         CoverMemo memo = cover == null ? null : coverMemo.get();
         if (cover != null && bridgeDeck(memo, x, z, voxel)) {
             int surface = bridged(dem, memo, x, z, voxel);
-            if (surface != DRY) {
+            if (surface != DRY && !(surface == SEA && causeway(SEA + 0.5 + metres - surface))) {
                 out[0] = surface == SEA ? lagoonBed(x, z, metres, voxel) : surface - inlandLakeDepth(x, z, surface, voxel);
                 out[1] = surface;
                 return;
@@ -1489,6 +1489,19 @@ public final class EarthGenerator extends SurfaceGenerator {
         }
         return DRY;
     }
+
+    /**
+     * Whether a deck column whose ground stands this many blocks over the water it spans is a causeway: an embankment
+     * of fill, as Florida's lagoon causeways and the Overseas Highway's, which the bare-ground surveys read a metre or
+     * three over the water and which is land. A bridge's deck reads at the water in a bare-ground survey, where the
+     * deck is taken out, or well over it in one that keeps it, and goes; cleared together, the fill of the NASA
+     * Causeway went too but for its grassy verges, left as a broken line of islets in the Indian River. Only over
+     * the sea and its lagoons: along rivers the same heights are quays and the ramps up to bridges, which stood
+     * out into the river as ragged stubs.
+     */
+    static boolean causeway(double aboveWater) { return aboveWater >= CAUSEWAY_LOW && aboveWater < CAUSEWAY_HIGH; }
+
+    static final double CAUSEWAY_LOW = 1.5, CAUSEWAY_HIGH = 4;
 
     /** Unit voxel steps along a row, a column and the two diagonals. */
     private static final int[] RING_STEP_X = {1, 0, 1, 1}, RING_STEP_Z = {0, 1, 1, -1};

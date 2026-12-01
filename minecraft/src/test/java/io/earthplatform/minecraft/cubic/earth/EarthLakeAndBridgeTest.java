@@ -6,6 +6,7 @@ import static io.earthplatform.minecraft.cubic.earth.EarthGenerator.SEA;
 import static io.earthplatform.minecraft.cubic.earth.EarthGenerator.WATER_CELL;
 import static io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.DRY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -184,6 +185,15 @@ class EarthLakeAndBridgeTest {
         CoverProbe bridge = (x, z) -> (z >= 0 && z < 20) ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
         LevelProbe water = (x, z) -> bridge.cover(x, z) == WorldCoverSource.WATER ? deadSeaLevel : DRY;
         assertEquals(deadSeaLevel, EarthGenerator.bridged(0, 10, 1, bridge, water));
+    }
+
+    @Test void causewayFillStandsWhileBridgeDecksGo() {
+        // #346: the NASA Causeway's fill reads about 2 m over the Indian River in the bare-ground survey, its bridge 0 m.
+        assertTrue(EarthGenerator.causeway(2.0), "fill embankment");
+        assertTrue(EarthGenerator.causeway(3.5), "a high embankment");
+        assertFalse(EarthGenerator.causeway(0.0), "a deck the bare-ground survey takes out");
+        assertFalse(EarthGenerator.causeway(1.0), "within a block of the water");
+        assertFalse(EarthGenerator.causeway(12.0), "a deck a surface model keeps, high over the water");
     }
 
     /** Circular water body of the given radius, in blocks, centred at the origin. */
