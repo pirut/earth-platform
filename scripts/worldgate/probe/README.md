@@ -51,3 +51,18 @@ preset by itself. `--generation-pack regions` selects the separate Regions
 Unexplored and Galosphere lock for the modded panel. The default modded pack
 uses Biomes O' Plenty. Preserve each pack's own registry receipt, cache
 manifest and comparison. Never compare one pack's output against another's.
+
+Compare two independent live replays after both servers have stopped. Use
+the specific pin and each run's capture directory. The command checks their
+source receipts, settings, registry inputs, complete coordinate panel and
+matched simulation before writing the semantic per-XYZ diff.
+
+```sh
+python ../verify_live.py fabric highlands-v1 "$REPLAY_A/capture" "$REPLAY_B/capture" "$DIFF"
+```
+
+In the historical Fabric Highlands pair both runs loaded three saved fluid
+ticks and produced falling water after 20 steps. Across 99 cubes, all 405,504
+block states, 6,336 biomes, 202,752 heightmap entries and the remaining semantic
+records matched. The raw carrier files differed in LastUpdate on 18 chunks
+outside the manifest. No additional normalized field was needed.

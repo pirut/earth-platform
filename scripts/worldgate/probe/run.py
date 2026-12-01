@@ -27,7 +27,7 @@ def main():
     p.add_argument("--generation-mods", type=Path,
                    help="directory containing the checksummed generation jars for this loader")
     p.add_argument("--cache-manifest", type=Path,
-                   help="cache-sha256.json issued by a completed current-data warmup")
+                   help="explicit cache-sha256.json for the selected panel (required for current-data)")
     args = p.parse_args()
     if args.current_data and args.generation_pack != "stock" and not args.generation_mods:
         p.error("--current-data needs --generation-mods")
@@ -42,12 +42,17 @@ def main():
     if not args.warm and not args.cache.is_dir():
         p.error("offline cache is missing")
     expected_cache = None
-    if args.current_data and not args.warm:
-        if not args.cache_manifest:
+    if not args.warm:
+        if args.cache_manifest:
+            expected_cache = json.loads(args.cache_manifest.read_text())
+        elif args.current_data:
             p.error("offline current-data runs need the warmup --cache-manifest")
-        expected_cache = json.loads(args.cache_manifest.read_text())
+        else:
+            lock = Path(__file__).resolve().parents[1] / "corpus/terrarium.sha256"
+            expected_cache = {name: sha for sha, name in
+                              (line.split("  ", 1) for line in lock.read_text().splitlines())}
         if not expected_cache or hashes(args.cache) != expected_cache:
-            raise ValueError("current dataset cache differs from frozen inputs")
+            raise ValueError("dataset cache differs from frozen inputs")
     root = args.output.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     game = root / "server"
@@ -112,7 +117,7 @@ def main():
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():
         raise RuntimeError("server exited without completing the capture")
-    if args.current_data:
+    if args.current_data or expected_cache is not None:
         actual_cache = hashes(args.cache)
         if not actual_cache or (expected_cache is not None and actual_cache != expected_cache):
             (capture / "COMPLETE").unlink()

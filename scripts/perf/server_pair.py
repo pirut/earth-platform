@@ -64,6 +64,7 @@ def main():
             if args.warm:
                 cmd.append("--warm")
             else:
+                cmd.extend(["--cache-manifest", str(out / "cache-before.json")])
                 # Gradle client/daemon and the test server use local sockets.
                 cmd[:0] = ["/usr/bin/sandbox-exec", "-p",
                            '(version 1)(allow default)(deny network-outbound (remote ip))'
