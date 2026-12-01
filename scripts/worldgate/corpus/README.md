@@ -130,3 +130,19 @@ biome during old Earth's vanilla cave bootstrap. The separate
 regions-mythic-mods.json lock uses Mythic Upgrades as the ore provider. See
 the probe README for the original pine/larch voxel and drowned attribute
 differences, fixture constructor-seeding option and per-pair assertions.
+
+Two independent offline NeoForge runs from the original regional pack produced
+243 different Mercator voxels and changed two attributes on each of nine
+drowned. Both generated 1,750 ore blocks. The frozen inputs, an exact air/leaves
+difference and attribute paths are in current/regions-mercator-old-vs-old.json.
+
+The alternate Mythic Upgrades pack with constructor seeds fixed reproduced
+the 604-cube Mercator panel on each loader before dispatch and after 20
+simulation steps. Each comparison covered 2,473,984 block states, 38,656
+biome cells and 1,236,992 height values, together with entity, tick and other
+cube rows. See current/mercator-offline-repeats.json. Across loaders, the
+two runs differed in 5,073 voxel states and 91 block-tick records. The
+primary Earth preset generated 57 Mythic ore blocks on NeoForge and zero on
+Fabric in that Mercator panel. Fabric also produced zero Mythic ore blocks
+in its 552-cube BTE panel. current/mercator-mythic-cross-loader.json records
+the cross-loader diagnostic. Loader-specific repeats use independent JVMs.

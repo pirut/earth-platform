@@ -5,11 +5,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 
 
 HERE = Path(__file__).resolve().parent
 PIN = "web-mercator-v1"
+LOCK = HERE.parents[1] / "worldgate/corpus/terrarium.sha256"
+sys.path.insert(0, str(HERE.parents[1] / "worldgate"))
+from inventory import digest, hashes
 
 
 def install(checkout):
@@ -31,6 +35,14 @@ def pair(args):
     if (not (source / "capture/COMPLETE").is_file() or (receipt.get("onlyPin") or receipt.get("liveCarrierPin")) != PIN
             or receipt.get("currentData") or receipt.get("warm")):
         raise ValueError("expected a stopped, single-pin historical Mercator probe run")
+    fixture = source / "capture" / PIN
+    panel = json.loads((fixture / "coordinates.json").read_text())
+    if panel["seed"] != 339088 or panel["pin"] != PIN:
+        raise ValueError("source has a different seed or projection")
+    expected = {name: value for value, name in
+                (line.split("  ", 1) for line in LOCK.read_text().splitlines())}
+    if hashes(args.cache) != expected:
+        raise ValueError("Terrarium cache differs from the historical corpus")
     world = source / "server/world"
     if not (world / "level.dat").is_file():
         raise ValueError("source run has no stopped world")
@@ -48,7 +60,7 @@ def pair(args):
                "runClient", "-PpanRun=" + str(game), "-PpanOut=" + str(out / "capture.json")]
         started = time.monotonic()
         (out / "invocation.json").write_text(json.dumps(dict(command=cmd, loadBefore=os.getloadavg(),
-                source=str(source), seed=339088, pin=PIN, shader="off", yaw=[0, 90], fov=[70, 30, 70]), indent=2))
+                source=str(source), seed=339088, pin=PIN, cacheManifestSHA256=digest(LOCK), shader="off", yaw=[0, 90], fov=[70, 30, 70]), indent=2))
         with (out / "gradle.log").open("x") as log:
             rc = subprocess.run(cmd, cwd=args.checkout / "minecraft", stdout=log, stderr=subprocess.STDOUT).returncode
         (out / "result.json").write_text(json.dumps(dict(exit=rc, loadAfter=os.getloadavg(),
