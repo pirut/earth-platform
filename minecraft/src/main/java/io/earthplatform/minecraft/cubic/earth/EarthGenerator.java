@@ -4599,7 +4599,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             Surface ground = imageryGround == null || built ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             Strata.Layers rock = quick() ? null : strata.layers(x, z, SEA + 0.5);
-            return rock == null ? ground : rock.dress(ground, y, steep, voxel);
+            return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
         }
         if (t < -8) {
             BlockState top = steep > 1.4 ? STONE : SNOW_BLOCK;
@@ -5415,6 +5415,15 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (redRock(x, z)) return RED_SAND;
         // Pale alkaline soil among the dirt, so from afar the ground reads the tan grey it is.
         return Math.floorMod(mix(x, 0x53414745L, z), 100) < 40 ? LIGHT_GRAY_TERRACOTTA : COARSE_DIRT;
+    }
+
+    /**
+     * A column's ground dressed in the strata's rock, if it lies in layered country. A salt pan's crust (ground over
+     * {@code salt}) lies on the basin's fill, over whatever rock the strata put deep under it, and stays as it is:
+     * Badwater's floor, deep in the Grand Canyon's sequence by the height of the mountains round it, was dark schist (#338).
+     */
+    static Surface dressed(@Nullable Strata.Layers rock, Surface ground, BlockState salt, int y, double steep, int voxel) {
+        return rock == null || ground.under() == salt ? ground : rock.dress(ground, y, steep, voxel);
     }
 
     /** Salt pan cells, in blocks, and whether each is a salt pan. */
