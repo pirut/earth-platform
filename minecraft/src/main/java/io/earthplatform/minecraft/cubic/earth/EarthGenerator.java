@@ -2836,8 +2836,12 @@ public final class EarthGenerator extends SurfaceGenerator {
         // water more than a drop under its own ground, which no reach joins it to: a small lake beside a bay or
         // a fjord, in a cell whose only reach is the sea's, sank to the sea's level in a sheer-walled pit, its
         // rim stepping down to it in terraces. Water about the sea's level that the sea reaches is the sea's own.
+        // Nor is it other water where water close by lies on ground that holds the offered level: a hump in the
+        // survey under a lagoon, as an ocean grid carries a cay's slope out over the water, is the lagoon's own,
+        // and lifted to its ground it stood as a walled block of water in the middle of the lagoon.
         else if (!drowned && !glacialNear && found == 0 && otherWater(surface, Mth.floor(SEA + 0.5 + floor))
-                && !(surface <= SEA + 2 * TIDAL && (besideSea(Mth.floor(x), Mth.floor(z)) || joinsOpenSea(Mth.floor(x), Mth.floor(z)))))
+                && !(surface <= SEA + 2 * TIDAL && (besideSea(Mth.floor(x), Mth.floor(z)) || joinsOpenSea(Mth.floor(x), Mth.floor(z))))
+                && !heldNearby(surface, wetGroundNearby(survey, x, z, voxel)))
             surface = Math.max(surface, local - DIP);
         // Nor does a lake lie under the sea's level where the ground round it doesn't: a cell's water samples include
         // the sea, whose survey reads the bathymetry, and the Exumas' salt ponds took its depth, twenty and thirty
@@ -2854,6 +2858,35 @@ public final class EarthGenerator extends SurfaceGenerator {
      * joins water only within a drop.
      */
     static boolean otherWater(int surface, int lowestGround) { return surface < lowestGround - DROP; }
+
+    /** How far out, in blocks, water is looked for on ground that holds a level offered to a column ({@link #heldNearby}). */
+    private static final int HELD_REACH = 64;
+
+    /**
+     * Whether water close by lies on ground that holds a level: {@code wetGround} is the ground's
+     * height, in blocks, under each point of water looked at round the column, or
+     * {@link Integer#MAX_VALUE} where there is none. The level is the water's own there, no
+     * {@link #otherWater} to it, so the column between is the same water over a hump in the survey.
+     */
+    static boolean heldNearby(int surface, int[] wetGround) {
+        for (int ground : wetGround) if (ground != Integer.MAX_VALUE && !otherWater(surface, ground)) return true;
+        return false;
+    }
+
+    /** The ground under the water at eight points each {@value #HELD_REACH} blocks and half as far from a column, for {@link #heldNearby}. */
+    private int[] wetGroundNearby(GlobalElevation survey, double x, double z, int voxel) {
+        CoverMemo memo = coverMemo.get();
+        int[] grounds = new int[16];
+        for (int ring = 0; ring < 2; ring++) {
+            double reach = Math.max(HELD_REACH, 2.0 * voxel) / (2 - ring);
+            for (int d = 0; d < 8; d++) {
+                double px = x + RING_X[d] * reach, pz = z + RING_Z[d] * reach;
+                grounds[ring * 8 + d] = isWorldCoverWater(memo, Mth.floor(px), Mth.floor(pz), voxel)
+                        ? Mth.floor(SEA + 0.5 + survey.metres(px + 0.5, pz + 0.5)) : Integer.MAX_VALUE;
+            }
+        }
+        return grounds;
+    }
 
     /** Warps world coordinates with the reach-boundary wander shared by {@link #lakeSurface} and {@link #inShadowReach}. */
     private double warpReachX(double x, double z) {

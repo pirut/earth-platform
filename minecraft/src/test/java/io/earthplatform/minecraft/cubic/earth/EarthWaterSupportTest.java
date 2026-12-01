@@ -59,6 +59,20 @@ class EarthWaterSupportTest {
     }
 
     @Test
+    void waterOverAHumpInALagoonKeepsTheLagoonsLevel() {
+        int none = Integer.MAX_VALUE;
+        // A cay's slope carried out under a lagoon: the survey reads 10 blocks over the lagoon's level here, but
+        // water 64 blocks off lies on ground that holds that level, so this is the lagoon's own water.
+        assertTrue(EarthGenerator.otherWater(63, 72), "the hump alone reads as other water");
+        assertTrue(EarthGenerator.heldNearby(63, new int[] {none, 75, 73, none, 69, none, none, 74}),
+                "water on ground within a drop of the level holds it");
+        // A lake in a bowl 25 blocks over a bay: no water near it lies anywhere near the bay's level.
+        assertFalse(EarthGenerator.heldNearby(63, new int[] {none, 88, 87, none, 90, none, none, 86}),
+                "water all on ground far over the level does not");
+        assertFalse(EarthGenerator.heldNearby(63, new int[] {none, none, none, none}), "nor does dry land");
+    }
+
+    @Test
     void smallLakeBesideABayKeepsToItsOwnGround() throws Exception {
         // A pond 25 m up, too small for a surveyed reach of its own, a few hundred blocks from a bay at the sea's
         // level whose cell's reach is the only one round it. It sank to the bay's level in a pit 25 blocks deep.
