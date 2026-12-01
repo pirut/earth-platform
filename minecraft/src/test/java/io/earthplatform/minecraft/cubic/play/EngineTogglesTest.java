@@ -354,7 +354,7 @@ class EngineTogglesTest {
     }
 
     @Test void theElevationLayersStayCommandLineFlagsAndTheOtherNewWorldDataIsPerWorld() {
-        assertEquals(Set.of("earth.canopy", "earth.maps", "earth.realms", "earth.forests", "earth.coarseDirt"),
+        assertEquals(Set.of("earth.canopy", "earth.maps", "earth.realms", "earth.forests", "earth.coarseDirt", "earth.fields"),
                 EngineToggles.of(Side.COMMON, Group.WORLD_DATA).stream().map(Toggle::property).collect(java.util.stream.Collectors.toSet()));
         EngineToggles.of(Side.COMMON, Group.WORLD_DATA).forEach(toggle -> assertEquals(When.NEW_WORLDS, toggle.when(), toggle.property()));
     }
@@ -364,6 +364,13 @@ class EngineTogglesTest {
         assertTrue(coarse.defaultValue(), "coarse dirt stays on unless a player turns it off");
         assertEquals(When.NEW_WORLDS, coarse.when());
         assertEquals(Side.COMMON, coarse.side());
+    }
+
+    @Test void fieldsIsAnOffByDefaultNewWorldToggle() {
+        Toggle fields = EngineToggles.ALL.stream().filter(toggle -> toggle.property().equals("earth.fields")).findAny().orElseThrow();
+        assertFalse(fields.defaultValue(), "farmland keeps its look unless a player turns fields on");
+        assertEquals(When.NEW_WORLDS, fields.when());
+        assertEquals(Side.COMMON, fields.side());
     }
 
     @Test void flagsThatCannotWorkFromSettingsAloneAreNotOnSodiumsPage() {
