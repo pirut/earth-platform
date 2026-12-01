@@ -28,19 +28,19 @@ class ModCompatMixinsTest {
     }
 
     @Test void compatMixinsRegisteredInExpectedSections() throws Exception {
-        try (var input = getClass().getClassLoader().getResourceAsStream("earthplatform.cubic.mixins.json")) {
+        try (var input = getClass().getClassLoader().getResourceAsStream("earthplatform.compat.mixins.json")) {
             assertNotNull(input);
             JsonObject root = JsonParser.parseString(new String(input.readAllBytes(), StandardCharsets.UTF_8))
                     .getAsJsonObject();
             Set<String> common = names(root.getAsJsonArray("mixins"));
             Set<String> client = names(root.getAsJsonArray("client"));
 
-            for (String m : List.of("compat.ImmersiveVehiclesWorldMixin", "compat.ImmersiveVehiclesEntityMixin")) {
+            for (String m : List.of("ImmersiveVehiclesWorldMixin", "ImmersiveVehiclesEntityMixin")) {
                 assertTrue(common.contains(m), "Expected common mixin " + m);
                 assertFalse(client.contains(m), "Common mixin must not also be in client: " + m);
             }
-            for (String m : List.of("compat.RagdollifiedTickMixin", "compat.BloodyBitsSpatterMixin",
-                    "compat.WakesCubicHeightMixin")) {
+            for (String m : List.of("RagdollifiedTickMixin", "BloodyBitsSpatterMixin",
+                    "WakesCubicHeightMixin")) {
                 assertTrue(client.contains(m), "Expected client mixin " + m);
                 assertFalse(common.contains(m), "Client mixin must not be in common: " + m);
             }

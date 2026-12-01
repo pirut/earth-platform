@@ -415,6 +415,8 @@ public final class FarRenderer {
         /** The slot of a replaced column's faces still drawn here, freed once this column's own faces are up. */
         int oldSlot = -1;
         boolean building, stale, meshed;
+        /** Mesh builds that threw since the last good one; see {@link #MESH_RETRIES}. */
+        int meshFailures;
         /** Its mask changed while a finer level drew over it, so its remesh waits unless it is drawn. */
         boolean maskStale;
         /** Received since the last mask, which works its cubes out whole rather than from what changed (see {@link FarRenderer#maskChanges}). */
@@ -843,6 +845,17 @@ public final class FarRenderer {
     }
 
     /**
+     * The block atlas was stitched again (resource packs changed or reloaded): every look is read from it afresh
+     * and every column meshes again, since far water carries atlas positions in its vertices and biome tints
+     * follow the pack's colour maps. What is drawn stays drawn until its new mesh is in.
+     */
+    void resourcesReloaded() {
+        faces.clear();
+        looks.reload(faces);
+        for (Column column : columns.values()) schedule(column);
+    }
+
+    /**
      * Meshes again the levels whose smoothing cruising changes, as the camera starts or stops
      * cruising, or a shader pack comes or goes while it cruises.
      */
@@ -855,6 +868,9 @@ public final class FarRenderer {
     }
 
     /** Meshes a column a few ticks from now, so neighbours arriving together cost one mesh each. */
+    /** Tries of a column whose mesh build throws before it is left as it is. */
+    private static final int MESH_RETRIES = 3;
+
     private void schedule(Column column) {
         if (column.due < 0) due(column, ticks + SETTLE_TICKS);
     }
@@ -1651,6 +1667,13 @@ public final class FarRenderer {
             Column column = held(result.key());
             if (closed || column == null || Math.abs(result.version()) != column.version) { result.free(); continue; }
             column.building = false;
+            if (result.version() < 0) {
+                // The build threw. Tried again a few times, a while apart: left alone, a column that had no mesh
+                // yet stayed without one, and the coarse column over it could never give way to its finer ones.
+                if (++column.meshFailures < MESH_RETRIES && column.due < 0) due(column, ticks + RETRY_TICKS);
+            } else {
+                column.meshFailures = 0;
+            }
             if (result.version() > 0) {
                 pickVersion++;
                 noteWalk(column);

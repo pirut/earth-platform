@@ -100,7 +100,13 @@ public final class FarServer {
     private final Recent cache = new Recent();
     /** Keeps {@link Recent#shed} registered for as long as this server is alive. */
     @SuppressWarnings("unused")
-    private final MemoryPressure.Hook pressure = MemoryPressure.keep(cache::shed);
+    private final MemoryPressure.Hook pressure = MemoryPressure.keep(this::shed);
+
+    /** Memory is short: the real columns shrink, and the stand-ins, which can all be made again in moments, go. */
+    private void shed() {
+        cache.shed();
+        if (MemoryPressure.high()) previewCache.clear();
+    }
     /** The columns kept on disk with the world (see {@link FarStore}), or null when they are not kept. */
     @Nullable private final FarStore store;
     /**
@@ -313,6 +319,8 @@ public final class FarServer {
     private record Made(@Nullable UUID player, CubePayloads.FarColumnData column) {}
 
     private static final class Session {
+        /** Its player left the world: columns still queued for it are for nobody. */
+        volatile boolean gone;
         final LongOpenHashSet queued = new LongOpenHashSet();
         final LongOpenHashSet sent = new LongOpenHashSet();
         final ArrayDeque<CubePayloads.FarColumnData> outgoing = new ArrayDeque<>();
@@ -482,6 +490,7 @@ public final class FarServer {
     /** {@code zoomed} for a column a zoomed view asked for, which is made while the player stays within its reach. */
     private void submit(@Nullable UUID player, @Nullable Session session, long key, boolean zoomed) {
         workers.execute(() -> {
+            if (session != null && session.gone) { skipped.incrementAndGet(); return; }
             // After a teleport the old place's columns can be thousands deep in the queue: skip them.
             if (session != null && !(zoomed ? Far.inReach(key, session.bx, session.bz) : Far.near(key, session.bx, session.bz))) {
                 skipped.incrementAndGet();
@@ -496,7 +505,9 @@ public final class FarServer {
                 else unchanged.incrementAndGet();
                 Timings.FAR_MAKE.since(start);
             }
-            catch (RuntimeException | IOException failure) {
+            catch (RuntimeException | IOException | Error failure) {
+                // An Error as well (out of memory, a mod class failing to link): uncaught, the column stayed queued
+                // for its player for good, and enough of them stopped that player's far terrain.
                 // Closing the world interrupts columns still being made: nothing failed, so nothing to retry or report.
                 if (closed) return;
                 // Missing data is asked for again a few seconds on, not at once: with a data server down it fails at once again.
@@ -558,6 +569,7 @@ public final class FarServer {
         (runs != null ? madeRuns : madeDense).incrementAndGet();
         prints.made(key, FarPrints.of(data));
         cache.put(key, data);
+        previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         if (store != null) store.put(key, epoch, stored(data));
         return data;
     }
@@ -621,6 +633,7 @@ public final class FarServer {
         }
         prints.made(key, FarPrints.of(data));
         cache.put(key, data);
+        previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         return data;
     }
 
@@ -829,7 +842,13 @@ public final class FarServer {
                 session.previewsWanted.removeIf(key -> !Far.inReach(key, bx, bz));
             }
         }
-        sessions.keySet().retainAll(present);
+        // Told it is gone, not only dropped: its queued columns each hold it, with the position it left at, so the
+        // "moved away" test never skipped them and up to thousands were still made, ahead of everyone else's.
+        sessions.entrySet().removeIf(entry -> {
+            if (present.contains(entry.getKey())) return false;
+            entry.getValue().gone = true;
+            return true;
+        });
     }
 
     public int cached() { return cache.size(); }
@@ -860,6 +879,12 @@ public final class FarServer {
         summarizer.shutdown();
         try { summarizer.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS); }
         catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        // Builds summarized by the last save: tick() takes their coarse columns out of the store, and no tick
+        // follows the last save, so they stayed on disk without the build (or with one since torn down).
+        for (Long cube; (cube = rebuilt.poll()) != null; ) {
+            int cubeX = CubeKey.x(cube), cubeZ = CubeKey.z(cube);
+            for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) forget(Far.key(level, cubeX >> level, cubeZ >> level));
+        }
         sessions.clear();
         if (store != null) store.close();
     }

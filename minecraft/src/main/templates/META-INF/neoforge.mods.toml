@@ -83,6 +83,11 @@ Choose the Earth world type in Create World and pick where to start. Travel anyw
 [[mixins]]
 config="${mod_id}.cubic.mixins.json"
 
+# Hooks into other mods. Not required: when another mod's update moves what one of these reaches for,
+# that one hook is left out with a warning in the log, where it used to stop the game from starting.
+[[mixins]]
+config="${mod_id}.compat.mixins.json"
+
 # NeoForge-only hooks; the Fabric jar has its own.
 [[mixins]]
 config="${mod_id}.neoforge.mixins.json"

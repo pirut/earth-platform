@@ -26,7 +26,9 @@ final class ColumnSurvey {
             if (surfaces) { result.add(generator.lowestSurface(x, z)); result.add(generator.highestSurface(x, z)); }
             result.addAll(storage.savedIn(x, x, z, z));
         }
-        catch (IOException | RuntimeException failure) {
+        catch (IOException | RuntimeException | Error failure) {
+            // An Error too (out of memory, a mod class failing to link): unanswered, the column stayed asked for
+            // for good and counted against every later survey.
             result.size(1);
             for (int i = 1; i < saved(surfaces); i++) result.add(FAILED);
         }

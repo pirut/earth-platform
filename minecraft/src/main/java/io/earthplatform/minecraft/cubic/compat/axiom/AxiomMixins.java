@@ -141,12 +141,50 @@ public final class AxiomMixins implements IMixinConfigPlugin {
         rewrite(target, runtime);
     }
 
-    static void rewrite(ClassNode target, List<RuntimeCall> calls) {
+    static void rewrite(ClassNode target, List<RuntimeCall> calls) { rewrite(target, calls, AxiomMixins::fits); }
+
+    /** Answers of {@link #fits}, by owner and receiver; class hierarchies do not change while the game runs. */
+    private static final Map<String, Boolean> FITS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether a call's owner is the receiver the bridge takes, or a kind of it. Where the game runs under Mojang's
+     * names (NeoForge, with Axiom brought over by a connector), names like {@code getHeight()I} are shared by windows,
+     * images and widgets; handing one of those to a bridge that expects a level would fail the moment it ran. An
+     * owner that cannot be looked up is taken as fitting, as every call was before.
+     */
+    private static boolean fits(String owner, String receiver) {
+        if (owner.equals(receiver)) return true;
+        Boolean known = FITS.get(owner + ' ' + receiver);
+        if (known != null) return known;
+        boolean fits;
+        try {
+            fits = isKind(owner, receiver, 0);
+        } catch (RuntimeException | LinkageError unknown) {
+            fits = true;
+        }
+        FITS.put(owner + ' ' + receiver, fits);
+        return fits;
+    }
+
+    /** Walks a class's parents and interfaces by name, without loading any; a part that cannot be found counts as a match. */
+    private static boolean isKind(String name, String wanted, int depth) {
+        if (name.equals(wanted)) return true;
+        if (name.equals("java/lang/Object")) return false;
+        var info = org.spongepowered.asm.mixin.transformer.ClassInfo.forName(name);
+        if (info == null || depth > 32) return true;
+        String parent = info.getSuperName();
+        if (parent != null && isKind(parent, wanted, depth + 1)) return true;
+        for (String each : info.getInterfaces()) if (isKind(each, wanted, depth + 1)) return true;
+        return false;
+    }
+
+    static void rewrite(ClassNode target, List<RuntimeCall> calls, java.util.function.BiPredicate<String, String> fits) {
         for (MethodNode method : target.methods) {
             for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
                 if (!(insn instanceof MethodInsnNode call) || call.getOpcode() == Opcodes.INVOKESTATIC || call.getOpcode() == Opcodes.INVOKESPECIAL) continue;
                 for (RuntimeCall c : calls) {
                     if (!c.name.equals(call.name) || !c.desc.equals(call.desc) || (c.owner != null && !c.owner.equals(call.owner))) continue;
+                    if (c.owner == null && !fits.test(call.owner, c.receiver)) continue;
                     call.setOpcode(Opcodes.INVOKESTATIC);
                     call.itf = false;
                     call.desc = "(L" + c.receiver + ";" + call.desc.substring(1);

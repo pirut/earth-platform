@@ -75,6 +75,16 @@ public interface CubeGenerator {
     default void loaded(int cubeX, int cubeY, int cubeZ) {}
     /** Generated ground height (top solid block) for a column. */
     int surfaceY(int x, int z);
+
+    /** What {@link #surfaceYIfKnown} answers for a column whose ground is not worked out yet. */
+    int UNKNOWN_Y = Integer.MIN_VALUE;
+
+    /**
+     * {@link #surfaceY} where it can be answered without waiting, else {@link #UNKNOWN_Y}. For the
+     * server thread: a generator that reads map data for {@link #surfaceY} may wait on a download
+     * there, and must override this to answer only from what it already holds.
+     */
+    default int surfaceYIfKnown(int x, int z) { return surfaceY(x, z); }
     /**
      * Lowest generated ground of a 16 by 16 cube column, for telling which cubes lie buried under it. Slow the first
      * time for a column; call off-thread.
