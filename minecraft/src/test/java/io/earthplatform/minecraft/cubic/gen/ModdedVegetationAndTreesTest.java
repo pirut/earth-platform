@@ -178,6 +178,27 @@ class ModdedVegetationAndTreesTest {
         assertEquals(0, clearingBlocks.get(), "treeless ground in a modded biome stays treeless");
     }
 
+    /**
+     * A tree another mod builds with a null root placer (vanilla has an empty Optional there) used to throw out of
+     * tree growing and fail the whole cube, leaving a square hole in the world (issue #340).
+     */
+    @Test void moddedTreeWithNullRootPlacerNeverFailsTheCube() throws Exception {
+        PlacedFeature feature = acaciaTestTree();
+        java.lang.reflect.Field roots = TreeConfiguration.class.getField("rootPlacer");
+        roots.setAccessible(true);
+        roots.set(feature.feature().value().config(), null);
+        Registry<Biome> biomes = registryWithModded("biomesoplenty:redwood_forest", moddedBiome(0.6f, feature));
+        Holder<Biome> redwood = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:redwood_forest")));
+        var wooded = new SurfaceGenerator.Surface(redwood, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                90, 10, 0, 0, 0, false);
+        Trees trees = new Trees(flatGenerator(biomes, wooded));
+        // Like any other mod's tree that cannot grow, it is skipped. What matters is that nothing is thrown.
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> trees.place(-32, 0, -32, 32, 32, 32, false, (x, y, z, state, kind) -> { }));
+        ConfiguredFeature<?, ?> configured = feature.feature().value();
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> trees.grow(configured, null), "the Earth's own tree path survives it too");
+        assertTrue(trees.grow(configured, null).length > 0, "and still grows a tree from the trunk and foliage placers");
+    }
+
     @Test void moddedBiomeWithoutNativeTreeFeaturesFallsBackCleanlyToVanillaTrees() {
         Registry<Biome> biomes = registryWithModded("biomesoplenty:prairie", moddedBiome(0.7f, null));
         Holder<Biome> prairie = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:prairie")));

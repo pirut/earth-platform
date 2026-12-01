@@ -46,6 +46,7 @@ import net.minecraft.world.level.levelgen.feature.configurations.TreeConfigurati
 import net.minecraft.world.level.levelgen.feature.foliageplacers.FoliagePlacer;
 import net.minecraft.world.level.levelgen.feature.treedecorators.BeehiveDecorator;
 import net.minecraft.world.level.levelgen.feature.treedecorators.TreeDecorator;
+import net.minecraft.world.level.levelgen.feature.rootplacers.RootPlacer;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
 /**
@@ -762,7 +763,7 @@ final class Trees {
 
     /** A feature's shapes, grown the first time: vanilla's on grass (mud for mangroves), another mod's on {@code soil}. */
     TreeShape[] shapes(ConfiguredFeature<?, ?> feature, @Nullable BlockState soil) {
-        return shapes.computeIfAbsent(new ShapeKey(feature, soil), k -> grow(k.feature(), k.soil()));
+        return shapes.computeIfAbsent(new ShapeKey(feature, soil), k -> growSafely(k.feature(), k.soil()));
     }
 
     /**
@@ -800,12 +801,31 @@ final class Trees {
     private static final int[] SIDE_X = {1, -1, 0, 0}, SIDE_Z = {0, 0, 1, -1};
 
     /**
+     * {@link #grow}, but a tree another mod built in a way this code did not expect costs that one tree
+     * its real shape, never the cube: a failure here used to leave a hole in the world where the cube
+     * never generated.
+     */
+    private TreeShape[] growSafely(ConfiguredFeature<?, ?> feature, @Nullable BlockState soil) {
+        try {
+            return grow(feature, soil);
+        } catch (RuntimeException failure) {
+            EarthPlatformMod.LOGGER.warn("Could not grow tree feature {}, using a simple tree", feature, failure);
+            return soil == null ? simpleFallback(feature, 0f) : new TreeShape[0];
+        }
+    }
+
+    /** A tree's root placer. Some mods' tree configurations leave the field null where vanilla has an empty Optional. */
+    private static Optional<RootPlacer> roots(TreeConfiguration tree) {
+        return tree.rootPlacer == null ? Optional.empty() : tree.rootPlacer;
+    }
+
+    /**
      * Grows a vanilla tree feature on flat ground (mud for mangroves) until it has {@link #VARIANTS}
      * shapes. Bee nests are left out and added as the shape is placed, at the feature's own odds.
      * Huge mushrooms get a patch of mycelium under them.
      */
     TreeShape[] grow(ConfiguredFeature<?, ?> feature, @Nullable BlockState soil) {
-        boolean mud = feature.config() instanceof TreeConfiguration tree && tree.rootPlacer.isPresent();
+        boolean mud = feature.config() instanceof TreeConfiguration tree && roots(tree).isPresent();
         BlockState top = soil != null ? soil : (mud ? Blocks.MUD : Blocks.GRASS_BLOCK).defaultBlockState(), under = soil != null ? under(soil) : (mud ? Blocks.MUD : Blocks.DIRT).defaultBlockState();
         float bees = bees(feature);
         Holder<Biome> anywhere = gen.biomeIds.byIdOrThrow(0);
@@ -873,9 +893,10 @@ final class Trees {
     }
 
     private static boolean placeDirect(TreeLevel level, RandomSource random, TreeConfiguration tree) {
-        BlockPos origin = tree.rootPlacer.map(r -> r.getTrunkOrigin(BlockPos.ZERO, random)).orElse(BlockPos.ZERO);
+        Optional<RootPlacer> roots = roots(tree);
+        BlockPos origin = roots.map(r -> r.getTrunkOrigin(BlockPos.ZERO, random)).orElse(BlockPos.ZERO);
         BiConsumer<BlockPos, BlockState> writer = (pos, state) -> level.setBlock(pos, state, 19);
-        if (tree.rootPlacer.isPresent() && !tree.rootPlacer.get().placeRoots(level, writer, random, BlockPos.ZERO, origin, tree)) return false;
+        if (roots.isPresent() && !roots.get().placeRoots(level, writer, random, BlockPos.ZERO, origin, tree)) return false;
         int height = tree.trunkPlacer.getTreeHeight(random);
         int foliageHeight = tree.foliagePlacer.foliageHeight(random, height, tree);
         int foliageRadius = tree.foliagePlacer.foliageRadius(random, height - foliageHeight);
