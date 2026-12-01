@@ -13,8 +13,10 @@ import org.spongepowered.asm.mixin.injection.At;
 /** Resolves Storm.getBlockPos() to the actual cubic terrain surface instead of hardcoded Y=60. */
 @Pseudo
 @Mixin(targets = "dev.protomanly.pmweather.weather.Storm", remap = false)
-abstract class PMWeatherStormPosMixin {
+abstract class PMWeatherStormPosMixin implements PMWeatherCompat.StormLevel {
     @Shadow public Level level;
+
+    @Override public Level earthplatform$level() { return level; }
 
     @ModifyReturnValue(method = "getBlockPos", at = @At("RETURN"), require = 0)
     private BlockPos earthplatform$cubicSurfacePos(BlockPos original) {
