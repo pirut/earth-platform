@@ -17,6 +17,11 @@ python compare.py diff old-post.sqlite candidate-post.sqlite > post-diff.jsonl
 
 The JSON manifest contains a seed, pin and nonempty list of distinct `[cubeX,cubeY,cubeZ]` triples. Use the frozen baseline manifest for both sides. The heightmap sidecar has one JSON object per column, cube and type, with fields `cube`, `xyz`, `type` and integer `value`. Use `surface`, `sky` and the six vanilla heightmap type names. A manifest may explicitly enumerate populated types in `heightmaps`. Missing requested cubes, duplicate records, incomplete column coverage, unreadable regions or mismatched seed/pin/phase invalidate a comparison.
 
+Keep the reference dump strict. To inspect a candidate with a missing manifest
+cube or a whole deleted region, add `--allow-missing-cubes` to its dump. The
+diff then lists the lost saved key, voxels, ticks and other values at their
+original coordinates. Both dumps still require independently captured heightmaps.
+
 The SQLite dump keys each record by category, owning cube, absolute XYZ and slot. All 4096 block states have a registry name and property map. All 64 quart biome cells use their minimum block XYZ. Heightmap keys use the cube base Y. Block entities key by block position. Generated and live entity rows retain the entire passenger graph. Both pending-tick lanes keep list indices, ties and duplicates. Delays are relative to the matched capture clock. Native vanilla `i/t/p` and legacy `id/delay/priority` share one representation. Mirrored ordered lanes coalesce, complementary lanes combine and conflicting populated lanes fail. Carrier tick lists are separate categories. The tool preserves opaque extras and future top-level cube fields, including field types. The final JSON line contains the union-key counts, total differences and differences by category. Exit 0 means equal and 1 means differences or a capture error. An incomplete report cannot certify a gate.
 
 ### Normalization contract

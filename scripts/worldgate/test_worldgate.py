@@ -100,7 +100,7 @@ class WorldGateTest(unittest.TestCase):
         (self.regions / "r.-1.0.0.nbt").write_bytes(gzip.compress(raw(region)))
         db = self.root / name
         compare.dump(Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
-                               heights=self.maps, output=db, phase="after-restart"))
+                               heights=self.maps, output=db, phase="after-restart", allow_missing_cubes=False))
         return db
 
     def differences(self, old, new):
@@ -152,6 +152,21 @@ class WorldGateTest(unittest.TestCase):
         self.assertEqual(result, counts)
         if __name__ == "__main__":
             print(json.dumps(result, sort_keys=True))
+
+    def test_deleted_region(self):
+        original = self.save("original")
+        (self.regions / "r.-1.0.0.nbt").unlink()
+        missing = self.root / "missing"
+        capture = Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
+                            heights=self.maps, output=missing, phase="after-restart", allow_missing_cubes=False)
+        with self.assertRaisesRegex(ValueError, "missing regions"):
+            compare.dump(capture)
+        capture.allow_missing_cubes = True
+        compare.dump(capture)
+        result = self.differences(original, missing)
+        self.assertEqual(result["saved_keys"], 1)
+        self.assertEqual(result["blocks"], 4096)
+        self.assertEqual(result["fluid_ticks"], 2)
 
     def test_empty_entity_region(self):
         path = self.world / "entities/r.0.0.mca"

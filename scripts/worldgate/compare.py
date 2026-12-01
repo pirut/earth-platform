@@ -167,6 +167,8 @@ def records(args, manifest):
     panel = set(map(tuple, manifest["cubes"]))
     if not panel or len(panel) != len(manifest["cubes"]):
         raise ValueError("empty panel or duplicate cube")
+    if not args.regions.is_dir():
+        raise ValueError(f"missing cube capture directory {args.regions}")
     groups = collections.defaultdict(list)
     for cube in panel:
         groups[tuple(n // 8 for n in cube)].append(cube)
@@ -180,10 +182,12 @@ def records(args, manifest):
                 raise ValueError(f"cube {key} has inconsistent coordinates in {path}")
             yield saved, "saved_keys", absolute(saved, (0, 0, 0)), "", key
         for cube in sorted(groups.pop(region_key, [])):
+            if packed(cube) not in region and args.allow_missing_cubes:
+                continue
             tag = field(region, packed(cube), 10)
             for row in cube_rows(cube, tag):
                 yield (cube, *row)
-    if groups:
+    if groups and not args.allow_missing_cubes:
         raise ValueError(f"missing regions for manifest cubes: {groups}")
     types = manifest.get("heightmaps", ["surface", "sky", "WORLD_SURFACE", "OCEAN_FLOOR",
                                         "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES",
@@ -253,7 +257,9 @@ def main():
     p = modes.add_parser("dump")
     for name in ("manifest", "regions", "dimension", "heights", "output"):
         p.add_argument(name, type=Path)
-    p.add_argument("phase", choices=("before-dispatch", "after-restart"))
+    p.add_argument("phase", choices=("before-dispatch", "after-simulation", "after-restart"))
+    p.add_argument("--allow-missing-cubes", action="store_true",
+                   help="candidate capture only: report deleted manifest cubes in diff output")
     p.set_defaults(run=dump)
     p = modes.add_parser("diff")
     for name in ("old", "new"):
