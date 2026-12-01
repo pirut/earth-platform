@@ -17,10 +17,12 @@ NeoForge 21.1.259, Fabric Loader 0.16.14, Fabric API 0.116.17+1.21.1,
 Forge Config API Port 21.1.6 and OpenJDK 21.0.13.0.3. Runtime registry
 receipts and effective settings accompany each generated capture.
 
-Run `python coverage.py PRE_DISPATCH.sqlite [...]` from the parent directory to
+Run `python coverage.py PRE_DISPATCH.sqlite [...] --structure PRE_DISPATCH.sqlite STRUCTURE_SEARCH_JSON` from the parent directory to
 list sample XYZ and counts for naturally generated lava, tree wood, ocean,
 shore, glacial and non-Earth modded biomes, modded ore, and generated fluid
-obligations. Edited sentinels are excluded. A nonzero status reports missing
+obligations. Use the structure-search.json emitted for that capture. A naturally
+owed tick qualifies for the structure witness only inside those placed cube
+bounds. Edited sentinels are excluded. A nonzero status reports missing
 witnesses across the supplied panels. Verify further location-specific claims,
 including regional tree species and cave geometry, against the actual coordinates.
 
@@ -46,8 +48,8 @@ python verify_repeats.py neoforge "$A" "$B" "$RESTART_A" "$RESTART_B"
 
 Supply four capture directories with their own COMPLETE receipts. Use the same
 command with fabric for Fabric. A differing file requires a coordinate-level
-semantic dump and diff. The gate still needs full-data pins, generated modded
-ore and biome, a generated fluid-bearing structure, and live carrier replay.
+semantic dump and diff. That result certifies the historical panels. Full-data and live-carrier
+observations have their own receipts below and in the probe documentation.
 
 The current-data probe also visits the Lake Louise coordinates from EarthPlaces
 and the Black Forest coordinates from ForestTypesTest. Its empty-world control
@@ -94,7 +96,22 @@ offline runs provide the equality proof for this panel.
 
 The offline water discovery identified minecraft:beach and
 earthplatform:glacial_lake on both projections. Its 5,106-file cache has the
-same checksums before and after the lookup. Use current/water-cache-sha256.json
-with the independent water panel. Lookup receipts alone do not certify every
-generated cube or tick. The water-panel run captures the actual regions,
+same checksums before and after the lookup. current/water-cache-sha256.json
+pins that lookup. Full cube generation additionally requested CHELSA bio1 row
+10081 and stopped under network denial. For the generation gate, warm both
+single-pin water panels into a separate cache, then use the final warmup's
+manifest for every offline member. The water-panel run captures the regions,
 heightmaps and live restart to compare.
+
+The regional generation warmup finished on both projections. The BTE panel
+has 552 cubes. Within its cold ocean ruin bounds it retained 100 fluid ticks,
+70 block ticks, two generated entities, one chest and eight suspicious gravel
+blocks. The corresponding Mercator panel has 604 cubes. The regional manifests
+in current/ record both complete cube lists, the structure witnesses and the
+5,984 cache-file digests in regions-cache-sha256.json. The separate coastal
+and lake workload uses its own warmup manifest.
+
+The full Mercator water warmup saved 108 cubes. Among its 3×3 neighborhoods,
+1,584 quart cells contained beach and 1,728 contained glacial lake. The lake
+neighborhood had 40,960 water voxels. The saved-cell counts and example XYZ
+are in current/water-mercator-witness.json.

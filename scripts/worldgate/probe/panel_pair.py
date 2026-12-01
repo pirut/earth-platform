@@ -25,6 +25,8 @@ def main():
     p.add_argument("--generation-pack", choices=("stock", "bop", "regions"), default="stock")
     p.add_argument("--generation-mods", type=Path)
     p.add_argument("--cache-manifest", type=Path)
+    p.add_argument("--coordinate-manifest", type=Path,
+                   help="require the complete generation order of this previously frozen panel")
     p.add_argument("--water-witnesses-only", action="store_true")
     p.add_argument("--match-generated-uuids", action="store_true",
                    help="use only the identities from matched pre-dispatch entity slots on all three phases")
@@ -38,6 +40,18 @@ def main():
             if isinstance(value, Path):
                 options.append(str(value.resolve()))
 
+    expected = args.coordinate_manifest
+    corpus = HERE.parent / "corpus"
+    if expected is None:
+        if not args.current_data or args.pin == "highlands-v1":
+            expected = corpus / (args.pin + ".json")
+        elif args.generation_pack == "regions":
+            projection = "mercator" if args.pin == "web-mercator-v1" else "bte"
+            profile = "water" if args.water_witnesses_only else "regions"
+            known = corpus / "current" / f"{profile}-{projection}-coordinates.json"
+            if known.is_file():
+                expected = known
+    expected_panel = json.loads(expected.read_text()) if expected else None
     originals, replays = [], []
     for member in ("a", "b"):
         run = args.output / member
@@ -45,11 +59,17 @@ def main():
         base = [sys.executable, HERE / "run.py", args.checkout, args.loader, args.gradle, args.cache]
         subprocess.run([*base, run, *options], check=True)
         source = run / "capture"
+        panel = json.loads((source / args.pin / "coordinates.json").read_text())
+        if expected_panel is not None and panel != expected_panel:
+            raise ValueError(f"generation order or coordinates differ from frozen {expected}")
         subprocess.run([*base, restart, *options, "--restart-from", source, "--live-carrier-pin", args.pin], check=True)
         originals.append(source)
         replays.append(restart / "capture")
 
     verify_inputs(originals + replays, args.loader, args.pin)
+    panels = [json.loads((source / args.pin / "coordinates.json").read_text()) for source in originals]
+    if panels[0] != panels[1]:
+        raise ValueError("the two generation runs used different coordinate manifests or generation order")
     differences = {}
     uuid_sources = None
     for phase, barrier in (("pre-dispatch", "before-dispatch"), ("post-simulation", "after-simulation")):

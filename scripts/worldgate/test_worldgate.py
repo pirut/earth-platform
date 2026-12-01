@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 from pathlib import Path
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -13,7 +14,9 @@ from argparse import Namespace
 
 import nbtlib as n
 import compare
+from coverage import observed
 import inventory
+from verify_repeats import verify_inputs
 
 
 def compound_list(*values):
@@ -173,6 +176,35 @@ class WorldGateTest(unittest.TestCase):
         args.new = self.save("stale-reference", "before-dispatch")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(1, compare.diff(args))
+
+    def test_current_input_receipts(self):
+        roots = []
+        for label in ("a", "b", "replay-a", "replay-b"):
+            run = self.root / label
+            root = run / "capture"
+            fixture = root / "test"
+            fixture.mkdir(parents=True)
+            (fixture / "generator.properties").write_text("generator=test\n")
+            (fixture / "inputs.json").write_text('{"seed":19}')
+            (run / "invocation.json").write_text(json.dumps(dict(loader="fabric", currentData=True,
+                   head="old-engine", settings="test", generationPack="regions", generationMods={"test.jar":"x"})))
+            (run / "cache-sha256.json").write_text('{"tile":"abc"}')
+            receipt = (dict(pin="test", ticks=20, network=False) if len(roots) < 2
+                       else dict(source=str(roots[len(roots) - 2] / "test")))
+            (fixture / "receipt.json").write_text(json.dumps(receipt))
+            roots.append(root)
+        verify_inputs(roots, "fabric", "test")
+        (roots[-1].parent / "cache-sha256.json").write_text('{"tile":"changed"}')
+        with self.assertRaisesRegex(ValueError, "cache"):
+            verify_inputs(roots, "fabric", "test")
+
+    def test_structure_tick_requires_placed_bounds(self):
+        database = self.save("structure", "before-dispatch")
+        for bounds, expected in (((), 0), ([[0, 0, 0, 0, 0, 0]], 0), ([[-1, -1, 0, 0, 0, 0]], 2)):
+            with self.subTest(bounds=bounds), sqlite3.connect(database) as db:
+                counts, _ = observed(db, bounds)
+                self.assertEqual(2, counts["natural_fluid_tick"])
+                self.assertEqual(expected, counts["structure_fluid_tick"])
 
     def test_deleted_region(self):
         original = self.save("original")

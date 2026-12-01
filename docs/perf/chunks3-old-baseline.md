@@ -1,6 +1,6 @@
 # Chunks3 migration: old-engine performance baseline
 
-Status: **not certified; paired measurements outstanding**. Harness instructions
+**The offline pairs below are provisional.** Harness instructions
 are in [scripts/perf/README.md](../../scripts/perf/README.md). Large evidence is
 `~/.t3/status-reports/earth-on-chunks3/baseline/perf/`; see its `REPORT.md` for the
 actual run outcomes and limitations. Do not use a warmup or successful Gradle
@@ -51,13 +51,27 @@ NeoForge startup and records sampled process RSS and method allocation. A
 busy-host pair retains its load samples and can be inspected as provisional
 evidence. The frame and settle-time columns require a rendered client.
 
-The first high-load, back-to-back offline CubicBench pair generated 6,357 cubes
-per member and matched the complete benchmark fingerprint 79b10f193c8a3c12.
-Both retained the cache hash and reported zero elevation, cover and climate
-failures. A ran at 33 cubes/s (4,778,310,744 bytes allocated, 906,608,640 bytes
-peak RSS), B at 39 cubes/s (4,763,068,720 bytes allocated, 643,350,528 bytes
-peak RSS). Their one-minute load samples ranged from 162 to 192. A separate
-Fabric dedicated-server run reached 28 cubes/s (1,919,607,456 bytes allocated
-during the method and 786,235,392 bytes maximum sampled RSS). The dedicated
-and JUnit harnesses produced different fingerprints and have different
-allocation windows. Compare repeatability within each harness.
+## Offline pairs on the Mac mini
+
+Each column gives members A and B of the first completed pair in that harness.
+Allocation and RSS are in decimal GB.
+
+| Workload | Cubes/s | 27-cube arrival (s) | Synthetic tick work p95 (ms) | Allocation (GB) | Peak RSS (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dedicated NeoForge CubicBench | 35 / 21 | — | — | 1.84 / 1.90 | 0.585 / 0.676 |
+| Dedicated Fabric CubicBench | 46 / 34 | — | — | 1.85 / 1.88 | 1.126 / 0.852 |
+| NeoForge JUnit CubicBench | 33 / 39 | — | — | 4.78 / 4.76 | 0.907 / 0.643 |
+| NeoForge JUnit FirstVisitBench | — | 60.1 / 61.0 | 103.5 / 212.3 | 32.10 / 19.63 | 1.556 / 1.758 |
+
+Each CubicBench member generated 6,357 cubes and recorded zero elevation, land
+cover and climate failures. Both dedicated loaders matched fingerprint
+3bf6204224ae1885. The JUnit pair matched 79b10f193c8a3c12. Every member kept
+the frozen cache unchanged. Dedicated allocation covers the method and RSS is
+sampled once per second. JUnit allocation includes bootstrap and RSS is the OS
+process maximum. Compare members within the same harness.
+
+The FirstVisit pair reached all near cubes in 124.7 / 153.9 seconds. It recorded
+5,972 / 1,797 far-worker failures on offline cache misses and did not reach full
+far coverage. The first-playable client timestamp, rendered settle time and
+p95/p99 frame time remain unmeasured. The measured pairs ran well above the
+preferred one-minute load of 30 and cannot set a regression threshold.

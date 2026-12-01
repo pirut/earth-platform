@@ -139,7 +139,7 @@ public final class FrozenCorpus {
                             if (currentData) generator.prepareNear(cx * 16, cz * 16);
                             centres.add(new int[]{cx, generator.surfaceY(cx*16,cz*16)>>4, cz});
                         }
-                        if (currentData) {
+                        if (waterOnly) {
                             String path = Objects.requireNonNull(System.getenv("EARTH_BASELINE_WATER_SITES"));
                             var allSites = JSON.fromJson(Files.readString(Path.of(path)), com.google.gson.JsonObject.class);
                             var sites = allSites.getAsJsonArray(pin);

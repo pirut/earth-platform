@@ -47,18 +47,28 @@ def capture(root, pin, phase):
 
 def verify_inputs(roots, loader, pin):
     settings = []
+    current_inputs = []
     for root in roots:
         invocation = root / "invocation.json"
         if not invocation.exists() and root.name == "capture":
             invocation = root.parent / "invocation.json"
-        if json.loads(invocation.read_text())["loader"] != loader:
+        runtime = json.loads(invocation.read_text())
+        if runtime["loader"] != loader:
             raise ValueError(f"unexpected loader in {invocation}")
+        if runtime.get("currentData"):
+            cache = invocation.parent / "cache-sha256.json"
+            checksum = hashlib.sha256(canonical(json.loads(cache.read_text()))).hexdigest()
+            current_inputs.append((runtime["head"], runtime["settings"], runtime["generationPack"],
+                                   runtime["generationMods"], runtime.get("waterPanel", False), checksum))
         fixture = root / pin
         pinned = (fixture / "generator.properties").read_text().splitlines()
         # java.util.Properties may prepend a generated timestamp in a comment.
         properties = sorted(line for line in pinned if line and not line.startswith(("#", "!")))
         inputs = json.loads((fixture / "inputs.json").read_text())
         settings.append((inputs, properties))
+    if current_inputs and (len(current_inputs) != len(roots)
+                           or any(inputs != current_inputs[0] for inputs in current_inputs[1:])):
+        raise ValueError(f"{pin}: different current-data cache, engine, mod or panel inputs")
     if any(s != settings[0] for s in settings[1:]):
         raise ValueError(f"{pin}: registry, JVM or generator inputs differ")
     for original, restart in zip(roots[:2], roots[2:]):

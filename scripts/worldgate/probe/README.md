@@ -81,9 +81,24 @@ and compares the resulting fluid and matched clock on both sides.
 single-pin generations, restarts their actual carriers, and writes semantic
 diffs for pre-dispatch, post-simulation and restart. Use fresh output roots.
 For current data, supply the same cache manifest and generation-pack arguments
-as run.py. The current Earth panel includes the exact beach and glacial-lake
-coordinates discovered offline on both projections in
-`../corpus/current/water-sites.json`. Use `--water-witnesses-only` for a
-separate run over those two surface neighborhoods and the edit fixtures.
+as run.py. The full-data regional panel uses the eight search centers in sites.json.
+Use `--water-witnesses-only` to run a separate panel over the two surface
+neighborhoods in `../corpus/current/water-sites.json` and the edit fixtures.
+The two workloads have separate cache manifests.
 The optional `--match-generated-uuids` uses the pre-dispatch bijection and
 writes its complete mapping alongside the three reports.
+
+Warm the exact generation workload on both Earth pins before freezing its
+shared cache. An earlier offline biome lookup succeeded while full cube
+generation needed an additional climate row. For a water-panel warmup, add
+`--warm --water-witnesses-only --only-pin PIN` to run.py with the current
+generation pack, giving each pin a separate run directory and sharing only the
+agent-created cache. Use the manifest written after the last warmup for all
+offline panel_pair.py runs. Each offline capture checks the entire key set
+and SHA-256 values both before and after the server.
+
+The pair runner checks an available checked-in coordinate manifest against each
+original before replay. To freeze a new profile, supply its warmup coordinates
+with `--coordinate-manifest PATH`; include the seed, pin, heightmap types and
+the full cube list in generation order. The two independently captured panels
+must also agree with each other.
