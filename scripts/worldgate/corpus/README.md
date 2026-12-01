@@ -23,3 +23,28 @@ shore, glacial and non-Earth modded biomes, modded ore, and generated fluid
 obligations. Edited sentinels are excluded. A nonzero status reports missing
 witnesses across the supplied panels. Verify further location-specific claims,
 including regional tree species and cave geometry, against the actual coordinates.
+
+
+The final runtime panel is `baseline/corpus/neoforge-old-a`, repeated against
+`neoforge-old-b`. These manifests supersede the development warmup panel: the
+last Earth site is the Greenwich sign boundary at 45° N, 0° E, and the cache
+checksum list includes its prewarmed tiles. Generation, stopped-world captures,
+heightmaps and exact comparison reports live under
+`~/.t3/status-reports/earth-on-chunks3/baseline/`; see `README-runtime.md` there.
+The selected Earth pin remains historical Terrarium-only with structures off.
+
+## Historical-pin result
+
+Two independent runs and two fresh-JVM reloads per loader produced zero
+old-vs-old differences in all 18 combinations of loader, pin and phase. All
+24 scripted edit checks passed. See historical-results.json for counts and
+scope. To repeat the strict decoded-file check from the parent directory:
+
+```sh
+python verify_repeats.py neoforge "$A" "$B" "$RESTART_A" "$RESTART_B"
+```
+
+Supply four capture directories with their own COMPLETE receipts. Use the same
+command with fabric for Fabric. A differing file requires a coordinate-level
+semantic dump and diff. The gate still needs full-data pins, generated modded
+ore and biome, a generated fluid-bearing structure, and live carrier replay.
