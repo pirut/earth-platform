@@ -524,7 +524,8 @@ public final class EarthWorlds {
         EarthTowns.Town town = towns.get(0);
         EarthRules.Fare fare = EarthRules.quote(source, source.getPlayerOrException(), town.latitude(), town.longitude());
         if (fare == null) return 0;
-        source.sendSuccess(() -> Component.literal("Traveling to where " + town.label() + " is. The Earth here is wild land, so there is no town.")
+        source.sendSuccess(() -> Component.literal(town.natural() ? "Traveling to " + town.label() + "."
+                        : "Traveling to where " + town.label() + " is. The Earth here is wild land, so there is no town.")
                 .withStyle(ChatFormatting.GREEN), false);
         return CubicEvents.travel(source, source.getPlayerOrException(), town.latitude(), town.longitude(), Double.NaN, Double.NaN, fare, null);
     }
@@ -536,7 +537,7 @@ public final class EarthWorlds {
         EarthPlaces.find(query).ifPresent(place -> lines.add(found(place.label(), place.latitude(), place.longitude(), travel)));
         for (EarthTowns.Town town : EarthTowns.search(query, 8)) lines.add(found(town.label(), town.latitude(), town.longitude(), travel));
         if (lines.isEmpty()) {
-            source.sendFailure(Component.literal("No place called '" + query + "'. Towns of 1,000 people or more are listed; add a state or country after a comma to narrow it."));
+            source.sendFailure(Component.literal("No place called '" + query + "'. Towns of 1,000 people or more and well-known lakes, peaks, waterfalls and parks are listed; add a state or country after a comma to narrow it."));
             return 0;
         }
         source.sendSuccess(() -> Component.literal("Places called '" + query + "':").withStyle(ChatFormatting.GOLD), false);

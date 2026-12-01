@@ -46,4 +46,18 @@ class EarthTownsTest {
         assertNull(EarthTowns.nearest(-48, -123, 40), "the middle of the South Pacific");
         assertFalse(town.label().isEmpty());
     }
+
+    @Test void naturalFeaturesAreFoundAfterTowns() {
+        // #338: lakes, waterfalls, peaks and parks are found by name as towns are.
+        EarthTowns.Town falls = EarthTowns.search("Skogafoss", 3).stream().filter(EarthTowns.Town::natural).findFirst().orElseThrow();
+        assertEquals("Skógafoss", falls.name());
+        assertTrue(falls.region().endsWith("Iceland"), falls.region());
+        assertEquals(63.532, falls.latitude(), 0.01);
+        assertTrue(EarthTowns.search("Fjadrargljufur", 1).get(0).natural());
+        assertTrue(EarthTowns.search("Mount Rushmore", 1).get(0).natural());
+        // A town of the same name comes first; the feature follows it.
+        List<EarthTowns.Town> victoria = EarthTowns.search("Victoria Falls", 4);
+        assertFalse(victoria.get(0).natural(), victoria.toString());
+        assertTrue(victoria.stream().anyMatch(EarthTowns.Town::natural), victoria.toString());
+    }
 }
