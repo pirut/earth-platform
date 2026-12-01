@@ -74,3 +74,14 @@ The current directory also contains the BTE settings emitted by the same
 settings matched the live capture property for property. current/preset.json
 pins both complete files and the Earth world preset, dimension, and dimension
 type resources by source revision, path and SHA-256.
+
+current/sites.json records the eight search centers in generation order, with
+the exact block and cube X/Z returned by the pinned engine on both projections.
+The complete cube manifest adds terrain-dependent surface Y, population
+neighbors, edited cubes and structure placements. A search center alone cannot
+establish its intended feature. In the interrupted Regions Unexplored Mercator
+warmup, the cold ocean ruin's locate position was (-10743367, 98, -3504590);
+its actual placed blocks instead intersected cube Y 3 and 4. The current probe
+retains the placed cube bounds and their neighbors. The partial save also
+contained naturally generated Galosphere deepslate palladium ore at
+(-5, 18, -4445169) and Regions Unexplored pine taiga and logs in the Black Forest.

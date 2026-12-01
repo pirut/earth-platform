@@ -157,9 +157,11 @@ public final class FrozenCorpus {
                         if (start != null) {
                             int sx = start.getX() >> 4, sy = start.getY() >> 4, sz = start.getZ() >> 4;
                             addNeighbourhood(world, coords, sx, sy, sz);
+                            String description = generator.structuresAt(start.getX(), start.getY(), start.getZ());
+                            var bounds = retainStructure(world, coords, description);
                             Files.writeString(fixture.resolve("structure-search.json"), JSON.toJson(Map.of(
                                     "xyz", List.of(start.getX(), start.getY(), start.getZ()),
-                                    "structures", generator.structuresAt(start.getX(), start.getY(), start.getZ()))));
+                                    "placedCubeBounds", bounds, "structures", description)));
                         }
                         // Match Earth-relative underground heights across both projections.
                         for (int[] centre : centres) {
@@ -167,31 +169,33 @@ public final class FrozenCorpus {
                         }
                     }
                     for(int[] c:new int[][]{{-1,-640,-1},{0,768,0}}) for(int dx=-1;dx<=1;dx++) for(int dy=-1;dy<=1;dy++) for(int dz=-1;dz<=1;dz++) coords.add(List.of(c[0]+dx,c[1]+dy,c[2]+dz));
+                    // Generate sentinel sections while the owning world still has attached structures.
+                    // Open a separate storage writer only after that world closes and flushes.
+                    var edits = new LinkedHashMap<Long, net.minecraft.nbt.CompoundTag>();
+                    CubeCodec codec = new CubeCodec(biomes);
+                    for (List<Integer> c : coords) {
+                        if (Math.abs(c.get(1) + 640) > 1 && Math.abs(c.get(1) - 768) > 1) continue;
+                        int x=c.get(0),y=c.get(1),z=c.get(2);
+                        var section=generator.generate(x,y,z);
+                        boolean central = c.equals(List.of(-1,-640,-1)) || c.equals(List.of(0,768,0));
+                        if(central) section.setBlockState(8,8,8,Blocks.REDSTONE_LAMP.defaultBlockState().setValue(net.minecraft.world.level.block.RedstoneLampBlock.LIT,true),false);
+                        if(central) section.setBlockState(9,8,8,Blocks.WATER.defaultBlockState(),false);
+                        var ticks = new CubeCodec.PendingTicks(List.of(new CubeCodec.PendingTick<>(new BlockPos(x*16+8,y*16+8,z*16+8),Blocks.REDSTONE_LAMP,3,net.minecraft.world.ticks.TickPriority.NORMAL)), List.of(new CubeCodec.PendingTick<>(new BlockPos(x*16+9,y*16+8,z*16+8),net.minecraft.world.level.material.Fluids.WATER,4,net.minecraft.world.ticks.TickPriority.NORMAL)));
+                        List<net.minecraft.nbt.CompoundTag> blockEntities=new ArrayList<>();
+                        if(central) {
+                            section.setBlockState(8,9,8,Blocks.CHEST.defaultBlockState(),false);
+                            var chest=new net.minecraft.nbt.CompoundTag(); chest.putString("id","minecraft:chest"); chest.putInt("x",x*16+8); chest.putInt("y",y*16+9); chest.putInt("z",z*16+8);
+                            var item=new net.minecraft.nbt.CompoundTag(); item.putByte("Slot",(byte)0); item.putString("id","minecraft:diamond"); item.putInt("count",3);
+                            var inventory=new net.minecraft.nbt.ListTag(); inventory.add(item); chest.put("Items",inventory); blockEntities.add(chest);
+                        }
+                        var tag=codec.writeGenerated(x,y,z,section,blockEntities,central ? ticks : CubeCodec.PendingTicks.EMPTY); if(central) tag.remove(CubeCodec.UNTOUCHED);
+                        edits.put(CubeKey.pack(x,y,z),tag);
+                    }
                     world.close(); ((CubicLevel) level).earthplatform$setCubes(null);
-                    // Explicit deep/high edited fixtures, with both owed tick lanes before dispatch.
                     CubeStorage store = new CubeStorage(active);
                     try {
-                        CubeCodec codec = new CubeCodec(biomes);
-                        for (List<Integer> c : coords) {
-                            if (Math.abs(c.get(1) + 640) > 1 && Math.abs(c.get(1) - 768) > 1) continue;
-                            int x=c.get(0),y=c.get(1),z=c.get(2);
-                            var section=generator.generate(x,y,z);
-                            boolean central = c.equals(List.of(-1,-640,-1)) || c.equals(List.of(0,768,0));
-                            if(central) section.setBlockState(8,8,8,Blocks.REDSTONE_LAMP.defaultBlockState().setValue(net.minecraft.world.level.block.RedstoneLampBlock.LIT,true),false);
-                            if(central) section.setBlockState(9,8,8,Blocks.WATER.defaultBlockState(),false);
-                            var ticks = new CubeCodec.PendingTicks(List.of(new CubeCodec.PendingTick<>(new BlockPos(x*16+8,y*16+8,z*16+8),Blocks.REDSTONE_LAMP,3,net.minecraft.world.ticks.TickPriority.NORMAL)), List.of(new CubeCodec.PendingTick<>(new BlockPos(x*16+9,y*16+8,z*16+8),net.minecraft.world.level.material.Fluids.WATER,4,net.minecraft.world.ticks.TickPriority.NORMAL)));
-                            List<net.minecraft.nbt.CompoundTag> blockEntities=new ArrayList<>();
-                            if(central) {
-                                section.setBlockState(8,9,8,Blocks.CHEST.defaultBlockState(),false);
-                                var chest=new net.minecraft.nbt.CompoundTag(); chest.putString("id","minecraft:chest"); chest.putInt("x",x*16+8); chest.putInt("y",y*16+9); chest.putInt("z",z*16+8);
-                                var item=new net.minecraft.nbt.CompoundTag(); item.putByte("Slot",(byte)0); item.putString("id","minecraft:diamond"); item.putInt("count",3);
-                                var inventory=new net.minecraft.nbt.ListTag(); inventory.add(item); chest.put("Items",inventory); blockEntities.add(chest);
-                            }
-                            var tag=codec.writeGenerated(x,y,z,section,blockEntities,central ? ticks : CubeCodec.PendingTicks.EMPTY); if(central) tag.remove(CubeCodec.UNTOUCHED);
-                            store.put(CubeKey.pack(x,y,z),tag);
-                        }
-                    }
-                    finally { store.close(); }
+                        for (var entry : edits.entrySet()) store.put(entry.getKey(), entry.getValue());
+                    } finally { store.close(); }
                     if(pin.equals("highlands-v1")) {
                         Files.deleteIfExists(folder.resolve("generator.properties"));
                         Path empty = Files.createDirectory(fixture.resolve("empty-new-world"));
@@ -246,15 +250,40 @@ public final class FrozenCorpus {
         } catch(Exception error) { error.printStackTrace(); throw new IllegalStateException("Frozen corpus failed",error); }
         finally { server.halt(false); }
     }
+    /** The locator identifies a start. Its placed overlay may be at a different height. */
+    private static List<List<Integer>> retainStructure(ServerCubeWorld world, Set<List<Integer>> coords,
+                                                        String description) {
+        var pattern = java.util.regex.Pattern.compile("minecraft:(?:shipwreck[^ ]*|ocean_ruin[^ ]*) box [^;]*?"
+                + " cubes x (-?\\d+)\\.\\.(-?\\d+) y (-?\\d+)\\.\\.(-?\\d+) z (-?\\d+)\\.\\.(-?\\d+)");
+        var matcher = pattern.matcher(description);
+        List<List<Integer>> matches = new ArrayList<>();
+        while (matcher.find()) {
+            List<Integer> box = new ArrayList<>();
+            for (int i = 1; i <= 6; i++) box.add(Integer.parseInt(matcher.group(i)));
+            if (box.get(0) > box.get(1) || box.get(2) > box.get(3) || box.get(4) > box.get(5)) continue;
+            matches.add(box);
+            for (int x = box.get(0) - 1; x <= box.get(1) + 1; x++)
+                for (int y = box.get(2) - 1; y <= box.get(3) + 1; y++)
+                    for (int z = box.get(4) - 1; z <= box.get(5) + 1; z++)
+                        retainCube(world, coords, x, y, z);
+        }
+        if (matches.isEmpty()) throw new IllegalStateException("Located structure has no placed cubes: " + description);
+        return matches;
+    }
+
+    private static void retainCube(ServerCubeWorld world, Set<List<Integer>> coords, int x, int y, int z) {
+        Cube cube = world.loadNow(x, y, z);
+        if (cube == null) throw new IllegalStateException("Failed to load neighbourhood");
+        SnapshotCube.retain(cube);
+        coords.add(List.of(x, y, z));
+    }
+
     private static void addNeighbourhood(ServerCubeWorld world, Set<List<Integer>> coords,
                                          int x, int y, int z) {
         for (int cx = x - 1; cx <= x + 1; cx++) {
             for (int cy = y - 1; cy <= y + 1; cy++) {
                 for (int cz = z - 1; cz <= z + 1; cz++) {
-                    Cube cube = world.loadNow(cx, cy, cz);
-                    if (cube == null) throw new IllegalStateException("Failed to load neighbourhood");
-                    SnapshotCube.retain(cube);
-                    coords.add(List.of(cx, cy, cz));
+                    retainCube(world, coords, cx, cy, cz);
                 }
             }
         }

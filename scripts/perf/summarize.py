@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Extract benchmark evidence without mistaking Java exit zero for completed coverage."""
-import argparse,json,pathlib,re,statistics
+import argparse,json,pathlib,re
 p=argparse.ArgumentParser();p.add_argument('directory',type=pathlib.Path);a=p.parse_args()
 rows=[]
 invocation=json.loads((a.directory/'invocation.json').read_text())
 for run in sorted(a.directory.glob('*-*')):
     if not run.is_dir():continue
-    stdout=(run/'stdout.log').read_text(errors='replace') if (run/'stdout.log').exists() else ''
+    dedicated = invocation.get('settings', {}).get('EARTH_SERVER_BENCH')
+    logfile = run / ('runtime.log' if dedicated else 'stdout.log')
+    stdout = logfile.read_text(errors='replace') if logfile.exists() else ''
     stderr=(run/'time-stderr.log').read_text(errors='replace') if (run/'time-stderr.log').exists() else ''
     row={'run':run.name,'mode':invocation.get('mode'),'timingUsable':False}
     row['finiteNumerics']=not bool(re.search(r'\b(?:NaN|Infinity)\b',stdout))
@@ -25,7 +27,7 @@ for run in sorted(a.directory.glob('*-*')):
     row['dataSourceFailures']={source:int(count) for source,count in stats}
     sources_ok=len(row['dataSourceFailures'])==3 and not any(row['dataSourceFailures'].values())
     row['fingerprints']=[line.strip() for line in stdout.splitlines() if 'fingerprint' in line]
-    row['workloadComplete']=(row.get('far100Seconds',-1)>=0 and row.get('nearSeconds',-1)>=0 and row.get('farDataSeconds',-1)>=0 and row.get('farFailures',1)==0) if 'FirstVisitBench' in run.name else ('fingerprint of everything:' in stdout and row.get('success',False))
+    row['workloadComplete']=(row.get('far100Seconds',-1)>=0 and row.get('nearSeconds',-1)>=0 and row.get('farDataSeconds',-1)>=0 and row.get('farFailures',1)==0) if 'FirstVisitBench' in (dedicated or run.name) else ('fingerprint of everything:' in stdout and row.get('success',False))
     receipts=json.loads((a.directory/'results.json').read_text()) if (a.directory/'results.json').exists() else []
     receipt=next((r for r in receipts if run.name == f"{r['pair']:02}-{r['benchmark']}-{r['member']}"), {})
     machine_files=[run/'machine-before.json',run/'machine-after.json']
@@ -35,6 +37,20 @@ for run in sorted(a.directory.glob('*-*')):
     load_ok=len(row['oneMinuteLoad']) == 2 and max(row['oneMinuteLoad']) <= 30
     row['quietHost']=load_ok
     row['timingUsable']=bool(invocation.get('mode')=='old-vs-old' and row.get('success') and receipt.get('cacheUnchanged') and row['finiteNumerics'] and row['workloadComplete'] and sources_ok and load_ok)
+    if dedicated:
+        result_file = a.directory / (run.name + '-result.json')
+        result = json.loads(result_file.read_text()) if result_file.exists() else {}
+        method = result.get('benchmark') or {}
+        row.update(method)
+        row['success'] = result.get('exit') == 0 and bool(method)
+        row['maxSampledRssBytes'] = result.get('maxSampledRssBytes')
+        row['oneMinuteLoad'] = [result[k][0] for k in ('before', 'after') if k in result]
+        row['quietHost'] = len(row['oneMinuteLoad']) == 2 and max(row['oneMinuteLoad']) <= 30
+        if dedicated == 'CubicBench':
+            row['workloadComplete'] = row['success'] and 'fingerprint of everything:' in stdout
+        row['timingUsable'] = bool(invocation.get('mode') == 'old-vs-old' and row['success']
+                                  and result.get('cacheUnchanged') and row['finiteNumerics']
+                                  and row['workloadComplete'] and sources_ok and row['quietHost'])
     rows.append(row)
 (a.directory/'summary.json').write_text(json.dumps(rows,indent=2)+'\n')
 print(json.dumps(rows,indent=2))

@@ -50,3 +50,14 @@ the disposable server harness also runs both benchmark bodies after Fabric or
 NeoForge startup and records sampled process RSS and method allocation. A
 busy-host pair retains its load samples and can be inspected as provisional
 evidence. The frame and settle-time columns require a rendered client.
+
+The first high-load, back-to-back offline CubicBench pair generated 6,357 cubes
+per member and matched the complete benchmark fingerprint 79b10f193c8a3c12.
+Both retained the cache hash and reported zero elevation, cover and climate
+failures. A ran at 33 cubes/s (4,778,310,744 bytes allocated, 906,608,640 bytes
+peak RSS), B at 39 cubes/s (4,763,068,720 bytes allocated, 643,350,528 bytes
+peak RSS). Their one-minute load samples ranged from 162 to 192. A separate
+Fabric dedicated-server run reached 28 cubes/s (1,919,607,456 bytes allocated
+during the method and 786,235,392 bytes maximum sampled RSS). The dedicated
+and JUnit harnesses produced different fingerprints and have different
+allocation windows. Compare repeatability within each harness.
