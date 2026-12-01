@@ -62,7 +62,8 @@ public final class FrozenCorpus {
                         Files.move(active, previous);
                     }
                     var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
-                    if (currentData && (biomes.keySet().stream().noneMatch(id -> id.getNamespace().equals("biomesoplenty"))
+                    String modNamespace = System.getenv("EARTH_BASELINE_BIOME_NAMESPACE");
+                    if (currentData && modNamespace != null && (biomes.keySet().stream().noneMatch(id -> id.getNamespace().equals(modNamespace))
                             || net.minecraft.core.registries.BuiltInRegistries.BLOCK.keySet().stream()
                                 .noneMatch(id -> id.getNamespace().equals("galosphere") && id.getPath().endsWith("_ore")))) {
                         throw new IllegalStateException("Required biome or ore registry is missing");
@@ -275,9 +276,34 @@ public final class FrozenCorpus {
             chunks.addRegionTicket(net.minecraft.server.level.TicketType.START, pos, 2, net.minecraft.util.Unit.INSTANCE);
             level.getChunk(column, column);
         }
-        for (int barrier = 0; barrier < 100; barrier++) {
-            if (positions.stream().allMatch(p -> level.shouldTickBlocksAt(new net.minecraft.world.level.ChunkPos(p).toLong()))) break;
-            chunks.tick(() -> true, true);
+        // Vanilla LevelTicks gates on entity data and the ticking chunk future.
+        // A distance-manager ticket alone can become ready before either one.
+        var clock = server.tickRateManager();
+        boolean frozen = clock.isFrozen();
+        clock.setFrozen(true);
+        clock.tick();
+        long deadline = System.nanoTime() + Duration.ofMinutes(3).toNanos();
+        try {
+            server.managedBlock(() -> {
+                boolean ready = true;
+                for (int column : List.of(-1, 0)) {
+                    long key = net.minecraft.world.level.ChunkPos.asLong(column, column);
+                    boolean entities = level.areEntitiesLoaded(key), ticking = chunks.isPositionTicking(key);
+                    if (System.nanoTime() > deadline && (!entities || !ticking)) {
+                        throw new IllegalStateException("Carrier " + column + " entities=" + entities
+                                + " tickingChunk=" + ticking + " ticket=" + level.shouldTickBlocksAt(key));
+                    }
+                    ready &= entities && ticking;
+                }
+                if (!ready) {
+                    chunks.pollTask();
+                    level.tick(() -> true);
+                }
+                return ready;
+            });
+        } finally {
+            clock.setFrozen(frozen);
+            clock.tick();
         }
         for (int i = 0; i < positions.size(); i++) {
             BlockPos pos = positions.get(i);
@@ -296,6 +322,12 @@ public final class FrozenCorpus {
             level.tick(() -> true);
             world.tick();
         }
+        Files.writeString(fixture.resolve("carrier-observation.json"), JSON.toJson(Map.of(
+                "gameTime", level.getGameTime(), "runsNormally", clock.runsNormally(),
+                "source", level.getFluidState(positions.get(0)).toString(),
+                "falling", level.getFluidState(positions.get(1)).toString(),
+                "downstream", level.getFluidState(downstream).toString(),
+                "fallingTickStillScheduled", level.getFluidTicks().hasScheduledTick(positions.get(1), fluids.get(1)))));
         if (level.getFluidState(downstream).isEmpty()) {
             throw new IllegalStateException("Saved water tick produced no downstream fluid at " + downstream);
         }

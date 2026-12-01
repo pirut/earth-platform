@@ -1,5 +1,6 @@
 """Install row 1A instrumentation in an explicit, disposable old-engine worktree."""
 import argparse
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,6 +30,12 @@ def main():
     shutil.copyfile(here / "SnapshotCube.java", target.parents[1] / "cubic/SnapshotCube.java")
     faults = here.parent / "faults"
     shutil.copyfile(faults / "FaultCorpus.java", target.with_name("FaultCorpus.java"))
+    mixin = "WorldGateRegionWriteMixin"
+    shutil.copyfile(faults / (mixin + ".java"), target.parents[1] / "cubic/mixin" / (mixin + ".java"))
+    config = root / "minecraft/src/main/resources/earthplatform.cubic.mixins.json"
+    settings = json.loads(config.read_text())
+    settings["mixins"].append(mixin)
+    config.write_text(json.dumps(settings, indent=2) + "\n")
     test_package = root / "minecraft/src/test/java/io/earthplatform/minecraft/cubic"
     for test in (faults / "tests").glob("*.java"):
         shutil.copyfile(test, test_package / test.name)

@@ -285,6 +285,17 @@ public final class FaultCorpus {
     // ------------------------------------------------------------------------------------------------------
     // Injected I/O failures on the real server, in one JVM.
 
+    private static volatile Path rejectCarrierDirectory;
+    private static final java.util.concurrent.atomic.AtomicInteger rejectedWrites = new java.util.concurrent.atomic.AtomicInteger();
+
+    public static void checkCarrierWrite(Path region, ChunkPos chunk) throws java.io.IOException {
+        Path directory = rejectCarrierDirectory;
+        if (directory != null && region.toAbsolutePath().normalize().getParent().equals(directory)) {
+            rejectedWrites.incrementAndGet();
+            throw new java.io.IOException("Worldgate injected carrier write failure for " + chunk + " in " + region);
+        }
+    }
+
     private static void io(Run run, Path folder) throws Exception {
         seed(run);
         open(run);
@@ -292,16 +303,17 @@ public final class FaultCorpus {
         boundary(run, "io.ready");
         Path cubes = run.active, carrier = folder.resolve("region");
 
-        // 1. The carrier save cannot write: the region directory is read-only.
-        Path carrierFile = Files.isDirectory(carrier) ? carrier : null;
-        String carrierResult = "carrier region directory missing";
-        if (carrierFile != null) {
-            setWritable(carrier, false);
-            try { run.level.getChunkSource().save(true); carrierResult = "returned normally"; }
-            catch (Throwable failure) { carrierResult = "threw " + failure; }
-            finally { setWritable(carrier, true); }
-        }
-        emit(run, "io.carrier-save-unwritable", Map.of("result", carrierResult, "afterwards", snapshot(run)));
+        // A directory permission change cannot invalidate an already-open .mca channel.
+        // Reject writes inside the actual carrier write method, before bytes change.
+        rejectedWrites.set(0);
+        rejectCarrierDirectory = carrier.toAbsolutePath().normalize();
+        String carrierResult;
+        try { run.level.getChunkSource().save(true); carrierResult = "returned normally"; }
+        catch (Exception failure) { carrierResult = "threw " + failure; }
+        finally { rejectCarrierDirectory = null; }
+        int failures = rejectedWrites.get();
+        emit(run, "io.carrier-save-injected", Map.of("result", carrierResult, "rejectedWrites", failures, "afterwards", snapshot(run)));
+        if (failures == 0) throw new IllegalStateException("Carrier write injection never fired");
         CubicEvents.save(run.level);
         emit(run, "io.cube-save-after-failed-carrier-save", snapshot(run));
 

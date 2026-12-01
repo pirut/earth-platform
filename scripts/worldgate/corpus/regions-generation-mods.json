@@ -1,0 +1,42 @@
+{
+  "fabric": [
+    {
+      "name": "Galosphere-1.21.1-1.5.4-Fabric.jar",
+      "version": "1.21.1-1.5.4",
+      "url": "https://cdn.modrinth.com/data/Kn7xyQ1v/versions/jviVa3qz/Galosphere-1.21.1-1.5.4-Fabric.jar",
+      "sha256": "d2a515c61c6791630cfe933a513c1f1a5f819dc44975a329c19be4483ddf75de"
+    },
+    {
+      "name": "regions_unexplored-fabric-1.21.1-0.5.6.1.jar",
+      "version": "A-0.5.6.1+1.21.1",
+      "url": "https://cdn.modrinth.com/data/Tkikq67H/versions/ZS3DtSyB/regions_unexplored-fabric-1.21.1-0.5.6.1.jar",
+      "sha256": "568fc411eede4e077178986734c988cc98cb6438deddc8ef2943a9a9b8bf9470"
+    },
+    {
+      "name": "TerraBlender-fabric-1.21.1-4.1.0.8.jar",
+      "version": "4.1.0.8",
+      "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/XNtIBXyQ/TerraBlender-fabric-1.21.1-4.1.0.8.jar",
+      "sha256": "f87e94a7fa1227711c3f8aea9ffac7a14e0c7be212fe50ddee95d2c6ba723cac"
+    }
+  ],
+  "neoforge": [
+    {
+      "name": "Galosphere-1.21.1-1.5.4-Neoforge.jar",
+      "version": "1.21.1-1.5.4",
+      "url": "https://cdn.modrinth.com/data/Kn7xyQ1v/versions/TrgZK6ni/Galosphere-1.21.1-1.5.4-Neoforge.jar",
+      "sha256": "5bf826affa07c45a1c6f2829f6079cfe6297d2da3142bce907722bab4987b7f6"
+    },
+    {
+      "name": "regions_unexplored-neoforge-1.21.1-0.5.6.1.jar",
+      "version": "N-0.5.6.1+1.21.1",
+      "url": "https://cdn.modrinth.com/data/Tkikq67H/versions/jITSrhFt/regions_unexplored-neoforge-1.21.1-0.5.6.1.jar",
+      "sha256": "f2e5dafdad0865a1628b9e7d5ff67e4b426007c4c15942be9ae0c46635829e42"
+    },
+    {
+      "name": "TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+      "version": "4.1.0.8",
+      "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/6e8GCrLb/TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+      "sha256": "0c49b5ef447a7f09100e9a210888a7347fbda0aa75322063991f6063b25fe3f9"
+    }
+  ]
+}

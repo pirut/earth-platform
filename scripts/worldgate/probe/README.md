@@ -39,3 +39,15 @@ The probe pins settings through CubicSettings, enables structures, searches
 the ocean site for a shipwreck or ruin, and retains underground neighbour
 cubes. Check actual generated witnesses with coverage.py. Finding a structure
 start alone does not prove it emitted a fluid tick.
+
+During live replay, wait for vanilla's entity-data and ticking-chunk futures
+before advancing the simulation clock. A ticket can satisfy block-ticking
+distance while the carrier still has outstanding I/O. The probe freezes
+simulation during this barrier and records the fluid state and whether its
+follow-up tick is still scheduled after 20 steps.
+
+Use `--generation-pack stock` without additional jars to run the old Earth
+preset by itself. `--generation-pack regions` selects the separate Regions
+Unexplored and Galosphere lock for the modded panel. The default modded pack
+uses Biomes O' Plenty. Preserve each pack's own registry receipt, cache
+manifest and comparison. Never compare one pack's output against another's.

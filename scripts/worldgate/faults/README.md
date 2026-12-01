@@ -64,3 +64,22 @@ Valid entries interleaved with rejected entries retain order and multiplicity.
 Row 2 must count rejected entries and preserve valid obligations across conversion.
 See the local raw JSON, FAULT-BASELINE.md and FAULT-TABLES.md for individual
 boundaries and observed outcomes.
+
+On a real server, changing directory permissions left already-open carrier
+region channels writable. In the disposable worktree the installer adds a
+test mixin at RegionFile.write. Mode `io` rejects writes to the fixture's
+carrier region directory during the save, counts actual IOException injections
+and rejects a run with a count of zero. This keeps a successful write through
+an open descriptor from masquerading as a carrier failure.
+
+In the NeoForge clean-shutdown control, the server had nine live follow-up
+fluid ticks before shutdown. Only the two from the first carrier save appeared
+on adoption in the next process. Later cube edits had not marked the carrier
+chunk dirty. Keep a count of follow-up ticks still in the carrier at every
+boundary, in addition to the cube-owned dispatcher queues.
+
+In the Fabric whole-carrier injection, 55 attempted chunk writes threw the
+injected IOException. The carrier save propagated a CompletionException.
+Making the cube region directory unwritable separately caused the cube-save
+wrapper to log a write error and return normally. The injected run reached its
+completion receipt. Its raw trace is faults/fabric-write-failure/trace.jsonl.

@@ -23,13 +23,16 @@ def main():
     p.add_argument("--live-carrier-pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"))
     p.add_argument("--current-data", action="store_true",
                    help="use the current Earth preset, generator settings and normal dataset cache layout")
+    p.add_argument("--generation-pack", choices=("bop", "regions", "stock"), default="bop")
     p.add_argument("--generation-mods", type=Path,
-                   help="directory containing the four checksummed generation jars for this loader")
+                   help="directory containing the checksummed generation jars for this loader")
     p.add_argument("--cache-manifest", type=Path,
                    help="cache-sha256.json issued by a completed current-data warmup")
     args = p.parse_args()
-    if args.current_data and not args.generation_mods:
+    if args.current_data and args.generation_pack != "stock" and not args.generation_mods:
         p.error("--current-data needs --generation-mods")
+    if args.generation_pack == "stock" and args.generation_mods:
+        p.error("the stock generation panel has no additional jars")
     if args.generation_mods and not args.current_data:
         p.error("generation mods belong to the current-data panel")
     if args.live_carrier_pin and not args.restart_from:
@@ -67,8 +70,12 @@ def main():
             shutil.copytree(carrier / folder, pin.parent / folder)
     env.pop("EARTH_BASELINE_CURRENT_DATA", None)
     mod_hashes = {}
-    if args.current_data:
-        lock = Path(__file__).resolve().parents[1] / "corpus/generation-mods.json"
+    env.pop("EARTH_BASELINE_BIOME_NAMESPACE", None)
+    if args.generation_mods:
+        namespace, manifest = {"bop": ("biomesoplenty", "generation-mods.json"),
+                               "regions": ("regions_unexplored", "regions-generation-mods.json")}[args.generation_pack]
+        env["EARTH_BASELINE_BIOME_NAMESPACE"] = namespace
+        lock = Path(__file__).resolve().parents[1] / "corpus" / manifest
         (game / "mods").mkdir()
         for artifact in json.loads(lock.read_text())[args.loader]:
             jar = args.generation_mods / artifact["name"]
@@ -76,6 +83,7 @@ def main():
                 raise ValueError(f"wrong generation mod checksum: {jar}")
             shutil.copyfile(jar, game / "mods" / jar.name)
             mod_hashes[jar.name] = artifact["sha256"]
+    if args.current_data:
         env["EARTH_BASELINE_CURRENT_DATA"] = "1"
         args.cache.mkdir(parents=True, exist_ok=True)
         cache_link = game / "earthplatform/cache"
@@ -99,7 +107,7 @@ def main():
     probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
         cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
-        currentData=args.current_data, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
+        currentData=args.current_data, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():

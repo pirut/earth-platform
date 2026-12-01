@@ -57,3 +57,14 @@ the pin beside existing cube regions and checks the newly selected Highlands
 settings. Coverage also reports forest biomes and air at least 16 blocks below
 the generated surface. Inspect the witnesses within the intended geographic
 site before accepting a regional forest, cave or glacial-lake claim.
+
+current/web-mercator-v1.properties is the file emitted by old Earth on
+NeoForge with the current-data preset. It records the exact elevation, cover,
+climate, forests, canopy, hydrology, river and projection settings. Its capture
+is a network-enabled warmup. Use the offline receipts to establish equality.
+
+The first current-data NeoForge warmup registered the expected Galosphere ore
+features and Biomes O' Plenty biomes, then failed in Trees.grow at the
+tree.rootPlacer read while generating the Mercator panel. The source is Earth
+1dbf1ef5. See current-warm-1/runtime.log for the exception. Registry discovery
+is insufficient to count either modded generation witness.
