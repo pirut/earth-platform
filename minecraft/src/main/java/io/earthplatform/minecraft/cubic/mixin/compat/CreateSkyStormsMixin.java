@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
 /** Compare Earth positions in the coordinates used by Create Sky's storm-height settings. */
 @Pseudo
-@Mixin(targets = "com.createskys.weather.Storms", remap = false)
+@Mixin(targets = {"com.createskys.weather.Storms", "com.createsky.weather.Storms"}, remap = false)
 abstract class CreateSkyStormsMixin {
     @ModifyVariable(method = "aboveStorms", at = @At("HEAD"), argsOnly = true, require = 0)
     private static double earthplatform$relativeStormHeight(double y, @Local(argsOnly = true) Level level) {
