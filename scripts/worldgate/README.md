@@ -56,3 +56,19 @@ Use existing parent directories and fresh destinations. Keep the hash manifest s
 The inventory includes every regular file by relative path, byte size and digest. Cube regions also emit the root metadata and every raw cube by decimal packed key. Vanilla region, entity and POI Anvil chunks emit complete typed NBT by dimension path and absolute chunk coordinate, including external chunk payloads. Player, level and saved data (including portal indices and forced heights) are decoded in full. JSON files include statistics and advancements. Preserve the completion record at EOF. A decode error or unsupported file layout must be investigated before accepting an inventory.
 
 Inventory both branches before simulation, progress them by the same scripted travel, portal, death/respawn, machine ticks and unloads, and inventory again after each of two restarts. Compare the sorted inventory streams, including missing/extra files and cube keys. For a changed region compare its decoded chunks; inspect palettes and slots as well as matched-time gameplay effects. Preserve original hashes for untouched files. Require zero lost or substituted contents, missing registry warnings, unexplained UUID changes, extra/missing cubes, duplicate ticks or dropped tick entries. Validate known edited coordinates and newly generated neighbors in-game. Row 2 consumes the measured fault traces, rows 6–9 consume the frozen pre-dispatch and post-restart captures; the row 7 private gate additionally requires these two real saves.
+
+For a disposable dedicated-server restore drill, set the checked build inputs from
+`docs/BUILDING.md` and run the following from this directory with absolute paths:
+
+```sh
+python played.py neoforge "$OLD_EARTH_CHECKOUT" "$GRADLE_9_2_1" "$NEW_EVIDENCE_DIR"
+```
+
+Use `fabric` and Gradle 9.8.2 for the second loader, with a separate output
+directory. The script requires populated Gradle dependency caches. It generates
+an Earth-preset world using a Highlands pin, forces the negative column at Y
+1600, and uses server commands to persist 11 diamonds with a custom component
+in slot 4. It checks the entire stopped save, restores it into a new directory,
+starts a fresh JVM, and reads the item back via the loopback server console.
+A typed missing-mod container and a duplicate legacy fluid tick appear in the
+independent binary controls.

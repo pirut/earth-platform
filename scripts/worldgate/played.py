@@ -1,0 +1,161 @@
+"""Generate, edit, back up and reopen an agent-made world on a dedicated loader."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import struct
+import subprocess
+import time
+
+from inventory import hashes, inventory, verified_copy
+
+
+def recv(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        block = sock.recv(size - len(data))
+        if not block:
+            raise ConnectionError("RCON connection closed")
+        data.extend(block)
+    return bytes(data)
+
+
+class Console:
+    def __init__(self, port, password):
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=30)
+        self.request(3, password)
+
+    def request(self, kind, message):
+        packet = struct.pack("<ii", 17, kind) + message.encode() + b"\0\0"
+        self.socket.sendall(struct.pack("<i", len(packet)) + packet)
+        size, = struct.unpack("<i", recv(self.socket, 4))
+        response = recv(self.socket, size)
+        if struct.unpack("<i", response[:4])[0] != 17:
+            raise ValueError("RCON authentication failed")
+        return response[8:-2].decode()
+
+    def command(self, command):
+        answer = self.request(2, command)
+        print(command, answer, flush=True)
+        return answer
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def boot(args, directory, restored):
+    password = secrets.token_hex(24)
+    rcon = port()
+    props = directory / "server.properties"
+    props.write_text(f"server-ip=127.0.0.1\nserver-port=0\nenable-rcon=true\nrcon.port={rcon}\n"
+                     f"rcon.password={password}\nonline-mode=false\nlevel-name=world\nlevel-seed=339088\n"
+                     "view-distance=2\nsimulation-distance=2\nlevel-type=earthplatform:earth\n")
+    (directory / "eula.txt").write_text("eula=true\n")
+    init = directory / "working-directory.gradle"
+    init.write_text("""allprojects {
+    afterEvaluate {
+        def directory = System.getenv('WORLDGATE_DEDICATED_DIR')
+        if (extensions.findByName('neoForge')) {
+            neoForge.runs.server.gameDirectory = file(directory)
+        }
+        if (extensions.findByName('loom')) {
+            loom.runs.server.runDir = project.relativePath(file(directory))
+        }
+    }
+}
+""")
+    env = dict(os.environ, WORLDGATE_DEDICATED_DIR=str(directory))
+    project = args.checkout / ("minecraft" if args.loader == "neoforge" else "fabric")
+    with (directory / "server-launch.log").open("wb") as log:
+        proc = subprocess.Popen([args.gradle, "--offline", "--console=plain", "--max-workers=3",
+                                 "-I", str(init), "runServer"], cwd=project, env=env, stdout=log,
+                                stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 1800
+        console = None
+        try:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"server exited {proc.returncode}, see {log.name}")
+                try:
+                    console = Console(rcon, password)
+                    break
+                except OSError:
+                    time.sleep(1)
+            if not console:
+                raise TimeoutError(f"server never ready, see {log.name}")
+            at = "execute in earthplatform:cubic positioned -8 1600 -8 run "
+            if not restored:
+                console.command(at + "forceload add ~ ~")
+            for _ in range(180):
+                if not restored:
+                    console.command(at + "setblock ~ ~ ~ minecraft:chest")
+                    console.command(at + "item replace block ~ ~ ~ container.4 with "
+                                    "minecraft:diamond[minecraft:custom_data={worldgate:1b}] 11")
+                result = console.command(at + "data get block ~ ~ ~ Items")
+                if "minecraft:diamond" in result and "worldgate" in result and "11" in result:
+                    break
+                time.sleep(1)
+            else:
+                raise AssertionError("chest/slot/components failed verification")
+            tick_stats = console.command("tick query")
+            (directory / "tick-query.json").write_text(json.dumps({
+                "tick_query": tick_stats, "load_averages": os.getloadavg(),
+                "loader": args.loader, "restored": restored
+            }, indent=2))
+            console.command("save-all flush")
+        finally:
+            if console:
+                try:
+                    console.command("stop")
+                except ConnectionError:
+                    pass
+                console.socket.close()
+            if proc.poll() is None and not console:
+                proc.terminate()
+            proc.wait(timeout=120)
+        if proc.returncode:
+            raise RuntimeError(f"server exited {proc.returncode}")
+    # Remove the ephemeral management password from evidence.
+    lines = props.read_text().splitlines()
+    props.write_text("\n".join(line for line in lines if not line.startswith("rcon.password="))+"\n")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("loader", choices=("neoforge", "fabric"))
+    p.add_argument("checkout", type=Path)
+    p.add_argument("gradle")
+    p.add_argument("output", type=Path)
+    args = p.parse_args()
+    args.output = args.output.resolve()
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    original = args.output / "original"
+    world = original / "world"
+    pin = world / "dimensions/earthplatform/cubic/generator.properties"
+    pin.parent.mkdir(parents=True)
+    pin.write_text("generator=highlands-v1\n")
+    boot(args, original, False)
+    expected = hashes(world)
+    (args.output / "hashes.json").write_text(json.dumps(expected, indent=2, sort_keys=True))
+    verified_copy(world, args.output / "backup", expected)
+    restore = args.output / "restore"
+    restore.mkdir()
+    verified_copy(args.output / "backup", restore / "world", expected)
+    for label, path in (("before", world), ("restored", restore / "world")):
+        with (args.output / f"{label}.jsonl").open("x") as stream:
+            for entry in inventory(path):
+                print(json.dumps(entry, sort_keys=True, separators=(",", ":")), file=stream)
+            print('{"complete":true}', file=stream)
+    if hashes(world) != hashes(restore / "world"):
+        raise RuntimeError("restored tree changed before boot")
+    boot(args, restore, True)
+    print("Restored chest, quantity and component verified after a fresh JVM boot.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
