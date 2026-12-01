@@ -88,6 +88,7 @@
     "compat.CreateSkyShipStrikesMixin",
     "compat.ImmersiveVehiclesWorldMixin",
     "compat.ImmersiveVehiclesEntityMixin",
+    "compat.HbmNukeRaysMixin",
     "CubicWeatherMixin",
     "CubicServerWeatherMixin",
     "CubicFreezeMixin",
