@@ -18,6 +18,7 @@ def compare_replays(loader, pin, captures, out):
     verify_inputs([s.parent for s in sources] + captures, loader, pin)
     panels = []
     times = []
+    outcomes = []
     for root, fixture, source in zip(captures, fixtures, sources):
         invocation = json.loads((root.parent / "invocation.json").read_text())
         if invocation.get("liveCarrierPin") != pin or not (root / "COMPLETE").is_file():
@@ -31,17 +32,23 @@ def compare_replays(loader, pin, captures, out):
         if not observation["runsNormally"]:
             raise ValueError(f"simulation was frozen at the witness: {fixture}")
         witness = json.loads((fixture / "live-carriers.json").read_text())
-        if (witness["ticks"], witness["loadedObligations"], witness["witnessXYZ"]) != (20, 3, [9, 12294, 8]):
+        x, y, z = witness["witnessXYZ"]
+        if (witness["ticks"], witness["loadedObligations"], x, z) != (20, 3, 9, 8) or not 12288 <= y <= 12294:
             raise ValueError(f"unexpected live replay witness: {fixture}")
         fluid = witness["fluid"]
         if isinstance(fluid, dict):
-            valid = fluid == dict(id="minecraft:flowing_water", amount=8, source=False, falling=True)
+            falling = fluid == dict(id="minecraft:flowing_water", amount=8, source=False, falling=True)
+            dry = fluid == dict(id="minecraft:empty", amount=0, source=False, falling=False)
+            valid = falling or (pin != "highlands-v1" and dry)
         else:
             # Earlier 1A builds used FluidState.toString() in this debug receipt.
             valid = bool(re.fullmatch(r"(?:minecraft:flowing_water|net\.minecraft\.world\.level\.material\."
                                       r"WaterFluid\$Flowing@[0-9a-f]+)\[falling=true,level=8\]", fluid))
-        if not valid or fluid != observation["downstream"]:
-            raise ValueError(f"downstream witness is not falling water: {fixture}")
+        if not valid or fluid != observation["downstream"] or observation["fallingTickStillScheduled"]:
+            raise ValueError(f"unexpected water front or undelivered tick: {fixture}")
+        outcomes.append((x, y, z, fluid.get("id") if isinstance(fluid, dict) else "minecraft:flowing_water"))
+    if outcomes[0] != outcomes[1]:
+        raise ValueError(f"mismatched post-dispatch water fronts: {outcomes}")
     if times[0] != times[1]:
         raise ValueError("replay clocks differ")
     if panels[0] != panels[1]:

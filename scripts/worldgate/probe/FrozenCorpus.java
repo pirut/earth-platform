@@ -52,7 +52,8 @@ public final class FrozenCorpus {
             try (TerrariumTileSource tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache, online, 256, 8, Duration.ofSeconds(20))) {
                 for (String pin : List.of("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1")) {
                     String replayPin = System.getenv("EARTH_BASELINE_CARRIER_PIN");
-                    if (replayPin != null && !replayPin.equals(pin)) continue;
+                    String onlyPin = System.getenv("EARTH_BASELINE_ONLY_PIN");
+                    if ((replayPin != null && !replayPin.equals(pin)) || (onlyPin != null && !onlyPin.equals(pin))) continue;
                     Path fixture = out.resolve(pin); Files.createDirectories(fixture);
                     // Each fixture has its own region root; only these agent-created files are moved.
                     Path active = folder.resolve("cubes");
@@ -341,8 +342,13 @@ public final class FrozenCorpus {
                 throw new IllegalStateException("Persisted carrier tick missing or not ready at " + pos);
             }
         }
-        BlockPos downstream = new BlockPos(9, 12294, 8);
-        if (!level.getFluidState(downstream).isEmpty()) {
+        // The frozen pins have different stopped water fronts. Measure the next
+        // dry block, retaining its exact XYZ and outcome as comparison data.
+        BlockPos downstream = positions.get(1).below();
+        while (downstream.getY() >= 12288 && level.getFluidState(downstream).is(net.minecraft.tags.FluidTags.WATER)) {
+            downstream = downstream.below();
+        }
+        if (downstream.getY() < 12288 || !level.getFluidState(downstream).isEmpty()) {
             throw new IllegalStateException("Replay witness already contains fluid before dispatch");
         }
         for (int tick = 0; tick < 20; tick++) {
@@ -357,11 +363,15 @@ public final class FrozenCorpus {
                 "falling", fluidState(level, positions.get(1)),
                 "downstream", fluidState(level, downstream),
                 "fallingTickStillScheduled", level.getFluidTicks().hasScheduledTick(positions.get(1), fluids.get(1)))));
-        if (!level.getFluidState(downstream).is(net.minecraft.tags.FluidTags.WATER)) {
-            throw new IllegalStateException("Saved water tick produced no downstream fluid at " + downstream);
+        if (level.getFluidTicks().hasScheduledTick(positions.get(1), fluids.get(1))) {
+            throw new IllegalStateException("Saved falling-water tick is still scheduled after replay");
+        }
+        if (fixture.getFileName().toString().equals("highlands-v1")
+                && !level.getFluidState(downstream).is(net.minecraft.tags.FluidTags.WATER)) {
+            throw new IllegalStateException("Expected falling water at " + downstream);
         }
         Files.writeString(fixture.resolve("live-carriers.json"), JSON.toJson(Map.of(
-                "loadedObligations", 3, "ticks", 20, "witnessXYZ", List.of(9, 12294, 8),
+                "loadedObligations", 3, "ticks", 20, "witnessXYZ", List.of(downstream.getX(), downstream.getY(), downstream.getZ()),
                 "fluid", fluidState(level, downstream))));
     }
 

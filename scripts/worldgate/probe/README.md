@@ -66,3 +66,13 @@ ticks and produced falling water after 20 steps. Across 99 cubes, all 405,504
 block states, 6,336 biomes, 202,752 heightmap entries and the remaining semantic
 records matched. The raw carrier files differed in LastUpdate on 18 chunks
 outside the manifest. No additional normalized field was needed.
+
+To isolate a pin in its own empty server directory and JVM, pass
+`--only-pin web-mercator-v1` on generation and restart, and verify the four
+resulting capture directories with `verify_repeats.py --pin web-mercator-v1`.
+Repeat with BTE and Highlands. The earlier three-pin historical proof used
+the fixed Highlands, Mercator, BTE order in a shared server process. Its
+post-simulation cubes put the first dry block under the water column at Y
+12294, 12291 and 12292, respectively. The live replay records that block's
+actual XYZ, verifies adoption and consumption of the saved falling-water tick,
+and compares the resulting fluid and matched clock on both sides.

@@ -21,6 +21,8 @@ def main():
     p.add_argument("--warm", action="store_true", help="allow the initial Terrarium fetch")
     p.add_argument("--restart-from", type=Path, help="previous capture directory")
     p.add_argument("--live-carrier-pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"))
+    p.add_argument("--only-pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"),
+                   help="run this pin in its own fresh world and JVM")
     p.add_argument("--current-data", action="store_true",
                    help="use the current Earth preset, generator settings and normal dataset cache layout")
     p.add_argument("--generation-pack", choices=("bop", "regions", "stock"), default="bop")
@@ -35,6 +37,8 @@ def main():
         p.error("the stock generation panel has no additional jars")
     if args.generation_mods and not args.current_data:
         p.error("generation mods belong to the current-data panel")
+    if args.only_pin and args.live_carrier_pin and args.only_pin != args.live_carrier_pin:
+        p.error("--only-pin and --live-carrier-pin differ")
     if args.live_carrier_pin and not args.restart_from:
         p.error("--live-carrier-pin needs --restart-from")
     if args.restart_from and not (args.restart_from / "COMPLETE").is_file():
@@ -66,8 +70,10 @@ def main():
     pin.parent.mkdir(parents=True)
     pin.write_text("generator=highlands-v1\n")
     env = os.environ.copy()
-    for setting in ("EARTH_FAULT_OUTPUT", "EARTH_FAULT_MODE", "EARTH_FAULT_KILL", "EARTH_BASELINE_CARRIER_PIN"):
+    for setting in ("EARTH_FAULT_OUTPUT", "EARTH_FAULT_MODE", "EARTH_FAULT_KILL", "EARTH_BASELINE_CARRIER_PIN", "EARTH_BASELINE_ONLY_PIN"):
         env.pop(setting, None)
+    if args.only_pin:
+        env["EARTH_BASELINE_ONLY_PIN"] = args.only_pin
     if args.live_carrier_pin:
         env["EARTH_BASELINE_CARRIER_PIN"] = args.live_carrier_pin
         carrier = args.restart_from / args.live_carrier_pin / "post-simulation/dimension"
@@ -112,11 +118,14 @@ def main():
     probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
         cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
-        currentData=args.current_data, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
+        currentData=args.current_data, onlyPin=args.only_pin, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():
         raise RuntimeError("server exited without completing the capture")
+    if args.only_pin and {p.name for p in capture.iterdir() if p.is_dir()} != {args.only_pin}:
+        (capture / "COMPLETE").unlink()
+        raise RuntimeError("probe did not isolate the selected pin")
     if args.current_data or expected_cache is not None:
         actual_cache = hashes(args.cache)
         if not actual_cache or (expected_cache is not None and actual_cache != expected_cache):

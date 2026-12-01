@@ -75,12 +75,14 @@ def main():
     p.add_argument("loader", choices=("neoforge", "fabric"))
     for name in ("a", "b", "restart_a", "restart_b"):
         p.add_argument(name, type=Path)
+    p.add_argument("--pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"),
+                   help="verify one independently booted pin")
     args = p.parse_args()
     roots = (args.a, args.b, args.restart_a, args.restart_b)
     if len({r.resolve() for r in roots}) != 4:
         p.error("supply four distinct completed captures")
     different = False
-    for pin in ("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"):
+    for pin in ([args.pin] if args.pin else ("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1")):
         verify_inputs(roots, args.loader, pin)
         for phase in ("pre-dispatch", "post-simulation", "post-restart"):
             pair = roots[2:] if phase == "post-restart" else roots[:2]
