@@ -1,0 +1,30 @@
+Earth Platform build 89 is a stability pass: downloads that stall or fail, saves, cube loading, the renderers and the hooks into other mods no longer hang, crash or get stuck in the cases below.
+
+Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16.14 or newer with Fabric API. Optional mods may require newer loader versions.
+
+### Fixes
+
+- **Stalled downloads:** A terrain download whose connection went quiet part-way (a Wi-Fi change, a VPN reconnecting) could hold its worker forever, and with enough of them terrain stopped loading until a restart. A download with no data for its whole timeout is now dropped and tried again; a slow one that keeps arriving is left to finish.
+- **Cut-off downloads:** A response that ended short of its announced length could be taken as whole. It is now an error and is fetched again.
+- **Refused downloads:** A data host answering "forbidden" (rate limits, a captive portal) was saved as "no data here" for good, leaving flat or bare patches until the cache was deleted. Only a real "not found" is saved now; older empty markers are asked again when online.
+- **Cache that cannot be written:** A full disk or a read-only cache folder failed terrain that had already downloaded fine. The data is used anyway and the problem is logged once.
+- **Server freezes:** The server thread could wait on terrain data while deciding whether a cube is deep underground, and a player arriving while the data host was down could stop the server. Both now wait without blocking.
+- **Cubes that never load:** A cube whose read or generation ended in an error (out of memory, another mod's class failing to load) stayed pending forever. It is now tried again.
+- **Autosave hitches:** The periodic save waited for the disk on the server thread. It now hands region files to the writer as the game does for its own chunks; `/save-all flush` and stopping still wait. `/save-off` now also holds back the cube files, so backups copy a still world.
+- **Damaged or locked region files:** One region that could not be written no longer stops the others from saving, and a region file that could not be read just now (held by a virus scanner or sync tool) no longer empties the far terrain store.
+- **Terrain meshes:** A near or far mesh whose build failed was never built again, leaving a hole or a stale block until relog, and leaked memory each time. It is now retried and its memory freed.
+- **Resource packs and video settings:** Changing resource packs in a world left near and far terrain with scrambled textures, and changing Graphics, Smooth Lighting or Biome Blend did nothing to terrain already drawn. Terrain now rebuilds, with the old one drawn until the new one is in.
+- **Far water on macOS:** Far water could go blank when its buffer grew, on drivers where a buffer copy does nothing.
+- **Shader packs:** A far-terrain shader program that failed to link could crash every frame; a failed set is now dropped whole.
+- **Other mods updating:** Earth Platform's hooks into other mods (Sable, PM Weather, Xaero's maps, Chunky and more) could stop the game from starting when one of those mods changed its internals in an update. Such a hook is now left out with a warning in the log.
+- **Axiom on NeoForge:** A rewrite meant for world height calls could also catch window and widget height calls and crash the client. It now only takes calls on world types.
+- **Leaving a world:** The clouds kept the whole previous world in memory after leaving it.
+
+### Multiplayer
+
+- **Fabric servers check the build:** Like NeoForge, a Fabric server now checks that a joining player has the same Earth Platform build, and says so plainly when they do not, where a mismatch used to fail in confusing ways. A Fabric client on this build cannot join a Fabric server on build 88 or older.
+- **Engine commands:** `/cubes enter`, `leave`, `find` and `goto` are for operators and the singleplayer owner. `/earth` travel is unchanged.
+
+### Saved worlds
+
+- None of these changes alter saved worlds.
