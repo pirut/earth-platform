@@ -150,3 +150,10 @@ primary preset uses a flat void overworld. Its saved Mercator regional panel
 had zero Mythic ore blocks on Fabric and 57 on NeoForge. Its loader-specific
 ore registrations and block-tick differences remain visible in the primary
 profile. The other overworld profile has a distinct server.properties hash.
+
+In the alternate vanilla-overworld profile, Fabric generated 28 Mythic ore
+voxels inside untouched Earth Mercator cubes. One necoium ore was at
+(−10,229,824, 1,761, −5,294,276). The 604 coordinates and their generation
+order matched the primary profile. See corpus/current/fabric-overworld-ore-witness.json
+for the first saved generation. That receipt establishes feature coverage.
+The independent pair and fresh-server replays have separate receipts.
