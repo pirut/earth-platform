@@ -37,7 +37,7 @@ import org.slf4j.Logger;
 public final class PhotonCompat {
     private static final Logger LOGGER = LogUtils.getLogger();
     /** Bumped whenever the edits change, so older copies are rebuilt. */
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
     private static final String MODE = System.getProperty("earthplatform.photon.compat", "auto");
 
     private PhotonCompat() {}
@@ -159,8 +159,11 @@ public final class PhotonCompat {
             Files.writeString(world.resolve("deferred4." + stage), SKY_SH_ENTRY.formatted(stage, stage));
         }
         Files.writeString(staging.resolve("program/earth_sky_sh.vsh"), SKY_SH_VERTEX);
+        String skyPass = Files.readString(staging.resolve("program/d4a_generate_sky_sh.csh"));
         Files.writeString(staging.resolve("program/earth_sky_sh.fsh"),
-                skyShDeclarations(Files.readString(staging.resolve("program/d4a_generate_sky_sh.csh")))
+                skyShDeclarations(skyPass)
+                // Photon before 1.3 scales its sky light by no night boost.
+                + (skyPass.contains("get_skylight_boost") ? "" : "#define EARTH_NO_SKYLIGHT_BOOST\n")
                 + (harmonicsInMatrices(Files.readString(staging.resolve("include/utility/spherical_harmonics.glsl"))) ? "#define EARTH_SH_MATRICES\n" : "")
                 + SKY_SH_MAIN);
         Files.writeString(staging.resolve(DONE), "Photon adapted by Earth Platform for an OpenGL driver without compute shaders or with 16 texture units\n");
@@ -346,7 +349,11 @@ public final class PhotonCompat {
                 }
 
                 // Each cell's share of the hemisphere's 2 pi steradians, and the sky map's brightness scale.
+            #ifdef EARTH_NO_SKYLIGHT_BOOST
+                float cell = tau / float(earth_rings * earth_segments);
+            #else
                 float cell = tau / float(earth_rings * earth_segments) * get_skylight_boost();
+            #endif
                 vec3 sky[9] = vec3[9](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
                 for (int ring = 0; ring < earth_rings; ++ring) {
                     float height = (float(ring) + 0.5) / float(earth_rings);
