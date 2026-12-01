@@ -23,7 +23,7 @@ its completion milestones and worker failures, not just the exit status.
 
 These headless measurements do not supply cold physical disk-cache evidence,
 Fabric retail-loader parity, actual server tick/frame distributions, rendered far
-quality, fixed pan/zoom, upload stalls, bytes/player, or a Mac mini run. Those gates
+quality, fixed pan/zoom, upload stalls, bytes/player, or a hardware-rendered Mac mini run. Those gates
 require the later controlled client/server scenario on agent-created worlds.
 
 ## Warmup evidence
@@ -44,3 +44,9 @@ The runner now samples levels 1–8. Warmup allowed downloads and encountered
 upstream climate and elevation failures. The first measured run held at
 one-minute load 348.95, leaving zero measured pairs. The Mac mini frame and
 settle-time measurements remain outstanding.
+
+The Mac18,5 benchmark host is the Mac mini. For loader-specific measurements,
+the disposable server harness also runs both benchmark bodies after Fabric or
+NeoForge startup and records sampled process RSS and method allocation. A
+busy-host pair retains its load samples and can be inspected as provisional
+evidence. The frame and settle-time columns require a rendered client.
