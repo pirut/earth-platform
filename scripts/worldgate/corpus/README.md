@@ -68,3 +68,9 @@ features and Biomes O' Plenty biomes, then failed in Trees.grow at the
 tree.rootPlacer read while generating the Mercator panel. The source is Earth
 1dbf1ef5. See current-warm-1/runtime.log for the exception. Registry discovery
 is insufficient to count either modded generation witness.
+
+The current directory also contains the BTE settings emitted by the same
+1dbf1ef5 CubicSettings.pinEarth call at Yosemite. Its companion Mercator
+settings matched the live capture property for property. current/preset.json
+pins both complete files and the Earth world preset, dimension, and dimension
+type resources by source revision, path and SHA-256.

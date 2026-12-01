@@ -88,3 +88,8 @@ separate directory, pass `--test-mod-dir /path/to/test-mods` to the played-save
 drill. It checks the jar hash, installs it in both disposable server runs, and
 verifies a disk drive containing a music disc with a custom component after
 restart. Keep the downloaded jars in the evidence directory.
+
+The modpack drill passed on both NeoForge and Fabric with CC: Tweaked 1.116.2.
+A fresh server read the chest at (-8, 1600, -8) and the drive at (-7, 1600, -8).
+Both original/restored inventories matched on each loader. The Fabric inventory
+contained 1,869 records including its completion marker across 31 source files.

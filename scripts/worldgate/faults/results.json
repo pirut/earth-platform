@@ -1,0 +1,41 @@
+{
+  "revision": "1dbf1ef5",
+  "javaTestsPassed": 5,
+  "processDeathBoundaries": 76,
+  "injectedStorageScenarios": 27,
+  "serverKillBoundaries": {
+    "neoforge": [
+      "r2.t1",
+      "r2.after-carrier",
+      "r3.pre-save",
+      "r2.after-cubes"
+    ],
+    "fabric": [
+      "r2.after-carrier",
+      "r3.pre-save"
+    ]
+  },
+  "dedicatedWriteFaults": {
+    "fabric": {
+      "injectedCarrierWrites": 55,
+      "carrierSaveException": "CompletionException(IOException)",
+      "cubeSaveWhenUnwritable": "returned normally",
+      "traceSHA256": "396b554270abb8586dbf27cd59a0aabef8f0879619cbe161133ca3d2b1405e8d"
+    },
+    "neoforge": {
+      "injectedCarrierWrites": 55,
+      "carrierSaveException": "CompletionException(IOException)",
+      "cubeSaveWhenUnwritable": "returned normally",
+      "traceSHA256": "7cc4d18393b7d76089797a49c522d9a4642dec16307532eaa218cc8cbd19600b"
+    }
+  },
+  "evidenceSHA256": {
+    "FAULT-BASELINE.md": "0e5d2456b192ccf20886e17330b0d1b66f38ffab830a9e59e9599e509e40e92d",
+    "FAULT-TABLES.md": "7d1407d7bfb59ba505e0ed80c4b8303320c527b640c98f18da26d4ae34b26f36",
+    "java/control.json": "293ffff47d0c1985585227311ce2a473b30c1a659662f1ac1a9dff7bbdeb8af5",
+    "java/damaged-data.json": "d2c8e2d02a8f90bb7febb55734b6cbd41e1cfe3191380d73d06e75507b66cf84",
+    "java/io-faults.json": "138f01acdfacb9029f984d663a5f8dc40c3649b11b51ed4550fd87c8f4c380b7",
+    "java/malformed-entries.json": "11c8bed655148844be77cc97457259a229fe63cbc14726fb1c67cc9a1ac19cd0",
+    "java/process-kills.json": "4c554d23473eef188b07f5925df18164e9a1c3880a9c1e00dab5c3f0b2e4ab5b"
+  }
+}

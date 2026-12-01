@@ -324,16 +324,24 @@ public final class FrozenCorpus {
         }
         Files.writeString(fixture.resolve("carrier-observation.json"), JSON.toJson(Map.of(
                 "gameTime", level.getGameTime(), "runsNormally", clock.runsNormally(),
-                "source", level.getFluidState(positions.get(0)).toString(),
-                "falling", level.getFluidState(positions.get(1)).toString(),
-                "downstream", level.getFluidState(downstream).toString(),
+                "source", fluidState(level, positions.get(0)),
+                "falling", fluidState(level, positions.get(1)),
+                "downstream", fluidState(level, downstream),
                 "fallingTickStillScheduled", level.getFluidTicks().hasScheduledTick(positions.get(1), fluids.get(1)))));
-        if (level.getFluidState(downstream).isEmpty()) {
+        if (!level.getFluidState(downstream).is(net.minecraft.tags.FluidTags.WATER)) {
             throw new IllegalStateException("Saved water tick produced no downstream fluid at " + downstream);
         }
         Files.writeString(fixture.resolve("live-carriers.json"), JSON.toJson(Map.of(
                 "loadedObligations", 3, "ticks", 20, "witnessXYZ", List.of(9, 12294, 8),
-                "fluid", level.getFluidState(downstream).toString())));
+                "fluid", fluidState(level, downstream))));
+    }
+
+    private static Map<String, Object> fluidState(ServerLevel level, BlockPos pos) {
+        var state = level.getFluidState(pos);
+        var falling = net.minecraft.world.level.material.FlowingFluid.FALLING;
+        return Map.of("id", net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(state.getType()).toString(),
+                "amount", state.getAmount(), "source", state.isSource(),
+                "falling", state.hasProperty(falling) && state.getValue(falling));
     }
 
     private static void heights(ServerCubeWorld world,List<List<Integer>> cubes,Path path) throws Exception {

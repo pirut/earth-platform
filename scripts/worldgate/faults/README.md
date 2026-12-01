@@ -83,3 +83,21 @@ injected IOException. The carrier save propagated a CompletionException.
 Making the cube region directory unwritable separately caused the cube-save
 wrapper to log a write error and return normally. The injected run reached its
 completion receipt. Its raw trace is faults/fabric-write-failure/trace.jsonl.
+
+The NeoForge whole-carrier injection also rejected 55 writes and raised
+CompletionException(IOException). Both loaders passed the independent
+dirty-carrier control. With the carrier clean, a save left its follow-up
+ticks at the old round. Marking it dirty caused the next save to write the
+new list. A failed carrier save allowed the cube region to advance, and an
+explicit dirty-carrier retry after clearing the fault wrote the newer list.
+On both loaders the separate cube-save failure returned normally and a later
+writable save succeeded. The independent channel-injection source is archived
+with the raw evidence in faults/reference-channel-probe.zip.
+
+Both loaders also regenerated a cube with a missing block palette. A save of
+the pristine replacement preserved the original region bytes. Editing and
+saving the replacement destroyed the damaged cube and its four owed ticks
+without a recovery copy. Row 2 requires quarantine for such an edited cube.
+results.json records scenario counts, real-server boundaries and report hashes.
+The Java layer distinguishes duplicate effects. The real lamp is idempotent,
+so observing its final state alone cannot certify exactly-once execution.
