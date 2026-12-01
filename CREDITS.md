@@ -236,7 +236,7 @@ The globe on the Customize screen shows NASA's Blue Marble: NASA Earth Observato
 
 **Attribution and license:**
 
-Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Admin 0 countries at 1:50m, packed into `minecraft/src/main/resources/earthplatform/countries.bin` by `minecraft/scripts/countries.py`. Public domain.
+Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Admin 0 countries at 1:10m, packed into `minecraft/src/main/resources/earthplatform/countries.bin` by `minecraft/scripts/countries.py` (with each country's GeoNames name from `countryInfo`, credited under Town names, so a town's country can be matched to its borders). Public domain.
 
 ## Town names (bundled)
 

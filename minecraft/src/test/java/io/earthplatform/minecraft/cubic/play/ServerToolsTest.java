@@ -19,6 +19,32 @@ class ServerToolsTest {
         assertNull(EarthCountries.at(30, -40), "the middle of the Atlantic");
     }
 
+    @Test void borderTownsAreInTheirOwnCountry() {
+        // #310: Drobeta-Turnu Severin, on the Romanian bank of the Danube, read as Serbia from the 1:50m borders.
+        assertEquals("Romania", EarthCountries.at(44.627, 22.653).name());
+        assertEquals("Serbia", EarthCountries.at(44.607, 22.613).name(), "Kladovo, across the river");
+        assertEquals("Romania", EarthCountries.at(43.893, 25.965).name(), "Giurgiu");
+        assertEquals("Bulgaria", EarthCountries.at(43.848, 25.954).name(), "Ruse");
+        assertEquals("Germany", EarthCountries.at(52.342, 14.545).name(), "Frankfurt (Oder)");
+        assertEquals("Poland", EarthCountries.at(52.350, 14.560).name(), "Słubice");
+        assertEquals("Estonia", EarthCountries.at(59.377, 28.190).name(), "Narva");
+        assertEquals("United States of America", EarthCountries.at(31.760, -106.487).name(), "El Paso");
+        assertEquals("Mexico", EarthCountries.at(31.690, -106.424).name(), "Ciudad Juárez");
+        assertEquals("Germany", EarthCountries.at(47.663, 9.175).name(), "Konstanz");
+        assertEquals("Slovakia", EarthCountries.at(47.763, 18.122).name(), "Komárno");
+        assertEquals("Hungary", EarthCountries.at(47.740, 18.120).name(), "Komárom");
+    }
+
+    @Test void aTownOnlyNamesItsCountryBesideABorderWithThatCountry() {
+        // Away from any border the borders alone answer, whatever town is said to be near.
+        assertEquals("France", EarthCountries.at(48.8566, 2.3522, (lat, lon) -> "Serbia").name());
+        // Beside the Danube a town of either country there names it; a town said to be in a third country does not.
+        assertEquals("Romania", EarthCountries.at(44.627, 22.653, (lat, lon) -> "Mehedinţi, Romania").name());
+        assertEquals("Serbia", EarthCountries.at(44.627, 22.653, (lat, lon) -> "Serbia").name());
+        String bordersAlone = EarthCountries.at(44.627, 22.653, (lat, lon) -> null).name();
+        assertEquals(bordersAlone, EarthCountries.at(44.627, 22.653, (lat, lon) -> "Bavaria, Germany").name());
+    }
+
     @Test void holesInCountriesStayOut() {
         assertEquals("Lesotho", EarthCountries.at(-29.6, 28.2).name());
         assertEquals("South Africa", EarthCountries.at(-26.2, 28.0).name());
