@@ -146,6 +146,14 @@ class WorldGateTest(unittest.TestCase):
         if __name__ == "__main__":
             print(json.dumps(result, sort_keys=True))
 
+    def test_empty_entity_region(self):
+        path = self.world / "entities/r.0.0.mca"
+        path.touch()
+        self.assertEqual(list(inventory.chunks(path)), [])
+        path.write_bytes(b"\x00")
+        with self.assertRaisesRegex(ValueError, "truncated Anvil header"):
+            list(inventory.chunks(path))
+
     def test_restore(self):
         self.save("first")
         digest = inventory.hashes(self.world)

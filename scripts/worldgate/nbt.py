@@ -121,6 +121,9 @@ def chunks(path):
     _, rx, rz, _ = path.name.split(".")
     with path.open("rb") as stream:
         header = stream.read(8192)
+        if not header:
+            # RegionFile creates an empty file on first access, before any chunks are saved.
+            return
         if len(header) != 8192:
             raise ValueError(f"truncated Anvil header in {path}")
         occupied = {0, 1}
