@@ -9,7 +9,7 @@ import compare
 from verify_repeats import verify_inputs
 
 
-def compare_replays(loader, pin, captures, out):
+def compare_replays(loader, pin, captures, out, generated_ids_from=None):
     captures = [root.resolve() for root in captures]
     fixtures = [root / pin for root in captures]
     sources = [Path(json.loads((f / "receipt.json").read_text())["source"]).resolve() for f in fixtures]
@@ -63,7 +63,7 @@ def compare_replays(loader, pin, captures, out):
                      phase="after-restart", allow_missing_cubes=False))
         databases.append(database)
     with (out / "diff.jsonl").open("x") as stream, redirect_stdout(stream):
-        return compare.diff(argparse.Namespace(old=databases[0], new=databases[1]))
+        return compare.diff(argparse.Namespace(old=databases[0], new=databases[1], generated_ids_from=generated_ids_from))
 
 
 if __name__ == "__main__":
@@ -73,5 +73,6 @@ if __name__ == "__main__":
     parser.add_argument("a", type=Path)
     parser.add_argument("b", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--generated-ids-from", nargs=2, type=Path, metavar=("OLD_PRE", "NEW_PRE"))
     args = parser.parse_args()
-    raise SystemExit(compare_replays(args.loader, args.pin, (args.a, args.b), args.output))
+    raise SystemExit(compare_replays(args.loader, args.pin, (args.a, args.b), args.output, args.generated_ids_from))

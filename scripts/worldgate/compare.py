@@ -9,6 +9,7 @@ import sqlite3
 import struct
 import sys
 
+from generated_ids import bijection, translate
 from nbt import chunks, field, items, parse
 
 
@@ -226,6 +227,15 @@ def diff(args):
                        for db in (old, new))
         if meta != other:
             raise ValueError(f"unmatched capture metadata: {meta} and {other}")
+        source_pair = getattr(args, "generated_ids_from", None)
+        mapping = bijection(*source_pair, meta) if source_pair else {}
+        audit = getattr(args, "write_generated_id_map", None)
+        if audit:
+            if not source_pair:
+                raise ValueError("an ID map audit requires --generated-ids-from")
+            with audit.open("x") as stream:
+                json.dump([{"old": old_id, "new": new_id} for old_id, new_id in sorted(mapping.items())],
+                          stream, indent=2)
         sql = "select * from records order by category,cube,xyz,slot"
         a, b = old.execute(sql), new.execute(sql)
         left, right = next(a, None), next(b, None)
@@ -238,16 +248,21 @@ def diff(args):
                 values.append(row[-1] if row and row[:4] == key else None)
             category, cube, pos, slot = key
             totals[category] += 1
-            if values[0] != values[1]:
+            expected = values[0]
+            if mapping and expected is not None and category in ("entities", "live_entities"):
+                expected = encode(translate(json.loads(expected), mapping))
+            if expected != values[1]:
                 counts[category] += 1
                 print(encode(dict(meta, category=category, cube=json.loads(cube), xyz=json.loads(pos),
                                   slot=slot, old=json.loads(values[0]) if values[0] else None,
-                                  new=json.loads(values[1]) if values[1] else None)))
+                                  new=json.loads(values[1]) if values[1] else None,
+                                  **({"expectedAfterUuidMap": json.loads(expected)} if expected != values[0] else {}))))
             if values[0] is not None:
                 left = next(a, None)
             if values[1] is not None:
                 right = next(b, None)
-        print(encode(dict(meta, compared=totals, differences=sum(counts.values()), by_category=counts)))
+        print(encode(dict(meta, compared=totals, differences=sum(counts.values()), by_category=counts,
+                          **({"generatedUuidChanges": sum(a != b for a, b in mapping.items())} if source_pair else {}))))
         return int(bool(counts))
 
 
@@ -264,6 +279,9 @@ def main():
     p = modes.add_parser("diff")
     for name in ("old", "new"):
         p.add_argument(name, type=Path)
+    p.add_argument("--generated-ids-from", nargs=2, type=Path, metavar=("OLD_PRE", "NEW_PRE"),
+                   help="apply the bijection of freshly generated UUIDs in these matched pre-dispatch dumps")
+    p.add_argument("--write-generated-id-map", type=Path, help="write all matched IDs to a fresh audit file")
     p.set_defaults(run=diff)
     args = parser.parse_args()
     return args.run(args)

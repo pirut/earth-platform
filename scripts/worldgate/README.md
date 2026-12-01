@@ -93,3 +93,19 @@ The modpack drill passed on both NeoForge and Fabric with CC: Tweaked 1.116.2.
 A fresh server read the chest at (-8, 1600, -8) and the drive at (-7, 1600, -8).
 Both original/restored inventories matched on each loader. The Fabric inventory
 contained 1,869 records including its completion marker across 31 source files.
+
+### Fresh generated UUIDs
+
+Strict diffs retain all UUIDs. For independent generation fixtures that create
+fresh random UUIDs, run `compare.py diff OLD NEW --generated-ids-from OLD_PRE
+NEW_PRE --write-generated-id-map MAP.json` on the first pair, then use the same
+two pre-dispatch sources for post-simulation and restart. Pair an identity only
+when both generated entries occupy the same cube, XYZ, list index, recursive
+passenger index and entity type. The tool rejects duplicate UUID definitions.
+It applies the resulting one-to-one mapping to entity and passenger UUIDs and
+known UUID references in those entities (Owner, LoveCause, AngryAt, Thrower,
+HurtBy, Target, Leash.UUID, leash.UUID and Trusted arrays). Unknown tags and
+external references retain strict typed comparison. A stale reference to a
+renamed passenger fails even if the two raw reference tags were byte-identical.
+The map and changed-identity count are review evidence. The private-save
+inventory always retains original IDs, types and references.

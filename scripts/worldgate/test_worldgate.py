@@ -95,12 +95,12 @@ class WorldGateTest(unittest.TestCase):
         for folder, tag in [("region", self.carrier), ("entities", self.live)]:
             write_chunk(self.world / folder / "r.-1.0.mca", tag)
 
-    def save(self, name):
+    def save(self, name, phase="after-restart"):
         region = {"v": n.Int(1), "cubes": n.Compound({compare.packed((-1,0,0)): self.cube, **self.extra_cubes})}
         (self.regions / "r.-1.0.0.nbt").write_bytes(gzip.compress(raw(region)))
         db = self.root / name
         compare.dump(Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
-                               heights=self.maps, output=db, phase="after-restart", allow_missing_cubes=False))
+                               heights=self.maps, output=db, phase=phase, allow_missing_cubes=False))
         return db
 
     def differences(self, old, new):
@@ -152,6 +152,27 @@ class WorldGateTest(unittest.TestCase):
         self.assertEqual(result, counts)
         if __name__ == "__main__":
             print(json.dumps(result, sort_keys=True))
+
+    def test_generated_uuid_references(self):
+        entity = self.cube["entities"][0]
+        new_id = [0, 1, 2, 99]
+        entity["Owner"] = copy.deepcopy(entity["Passengers"][0]["UUID"])
+        self.capture_carrier()
+        old = self.save("before-old", "before-dispatch")
+        entity["Passengers"][0]["UUID"] = n.IntArray(new_id)
+        entity["Owner"] = n.IntArray(new_id)
+        self.capture_carrier()
+        new = self.save("before-new", "before-dispatch")
+        args = Namespace(old=old, new=new, generated_ids_from=(old, new))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, compare.diff(args))
+        self.assertTrue(self.differences(old, new))
+        # A stale owner remains byte-identical on both sides while its target changed.
+        self.live["Entities"][0]["Owner"] = n.IntArray([0, 1, 2, 3])
+        self.write_carrier()
+        args.new = self.save("stale-reference", "before-dispatch")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(1, compare.diff(args))
 
     def test_deleted_region(self):
         original = self.save("original")
