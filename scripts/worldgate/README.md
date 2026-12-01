@@ -77,3 +77,9 @@ To exercise legacy work in a played-save drill, pass
 `--legacy-region /path/to/pre-dispatch/cubes/r.-1.-80.-1.nbt` from the captured
 Highlands panel. After the server stops, the driver checks for both tick lanes
 and adds this disjoint region before hashing and backing up the save.
+
+With the corresponding CC: Tweaked jar from `corpus/played-mods.json` in a
+separate directory, pass `--test-mod-dir /path/to/test-mods` to the played-save
+drill. It checks the jar hash, installs it in both disposable server runs, and
+verifies a disk drive containing a music disc with a custom component after
+restart. Keep the downloaded jars in the evidence directory.

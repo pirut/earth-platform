@@ -11,7 +11,7 @@ import struct
 import subprocess
 import time
 
-from inventory import hashes, inventory, verified_copy
+from inventory import digest, hashes, inventory, verified_copy
 from nbt import field, items, parse
 
 
@@ -52,6 +52,14 @@ def port():
 
 
 def boot(args, directory, restored):
+    if args.test_mod_dir:
+        lock = json.loads((Path(__file__).parent / "corpus/played-mods.json").read_text())[args.loader]
+        jar = args.test_mod_dir / lock["file"]
+        if digest(jar) != lock["sha256"]:
+            raise ValueError(f"unexpected test mod checksum: {jar.name}")
+        mods = directory / "mods"
+        mods.mkdir(exist_ok=True)
+        shutil.copy2(jar, mods / jar.name)
     password = secrets.token_hex(24)
     rcon = port()
     props = directory / "server.properties"
@@ -105,6 +113,14 @@ def boot(args, directory, restored):
                 time.sleep(1)
             else:
                 raise AssertionError("chest/slot/components failed verification")
+            if args.test_mod_dir:
+                if not restored:
+                    console.command(at + "setblock ~1 ~ ~ computercraft:disk_drive")
+                    console.command(at + "item replace block ~1 ~ ~ container.0 with "
+                                    "minecraft:music_disc_cat[minecraft:custom_data={drive_test:1b}]")
+                drive = console.command(at + "data get block ~1 ~ ~")
+                if not all(term in drive for term in ("computercraft:disk_drive", "music_disc_cat", "drive_test")):
+                    raise AssertionError("modded disk drive, item or custom component missing")
             tick_stats = console.command("tick query")
             (directory / "tick-query.json").write_text(json.dumps({
                 "tick_query": tick_stats, "load_averages": os.getloadavg(),
@@ -147,6 +163,7 @@ def main():
     p.add_argument("checkout", type=Path)
     p.add_argument("gradle")
     p.add_argument("output", type=Path)
+    p.add_argument("--test-mod-dir", type=Path, help="directory with the pinned CC: Tweaked mod")
     p.add_argument("--legacy-region", type=Path, help="nonoverlapping old-engine fixture region")
     args = p.parse_args()
     args.output = args.output.resolve()
