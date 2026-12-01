@@ -68,6 +68,7 @@ class WorldGateTest(unittest.TestCase):
         self.manifest = self.root / "panel.json"
         self.manifest.write_text(json.dumps({"seed": 19, "pin": "test", "cubes": [[-1, 0, 0]]}))
         self.cube = make_cube()
+        self.extra_cubes = {}
         self.maps = self.root / "maps"
         self.draw_heights(64)
         self.capture_carrier()
@@ -95,7 +96,7 @@ class WorldGateTest(unittest.TestCase):
             write_chunk(self.world / folder / "r.-1.0.mca", tag)
 
     def save(self, name):
-        region = {"v": n.Int(1), "cubes": n.Compound({compare.packed((-1,0,0)): self.cube})}
+        region = {"v": n.Int(1), "cubes": n.Compound({compare.packed((-1,0,0)): self.cube, **self.extra_cubes})}
         (self.regions / "r.-1.0.0.nbt").write_bytes(gzip.compress(raw(region)))
         db = self.root / name
         compare.dump(Namespace(manifest=self.manifest, regions=self.regions, dimension=self.world,
@@ -133,6 +134,9 @@ class WorldGateTest(unittest.TestCase):
         self.cube.pop("unpopulated")
         self.cube.pop("untouched")
         self.cube["future"] = n.String("opaque")
+        extra = copy.deepcopy(self.cube)
+        extra["y"] = n.Int(1)
+        self.extra_cubes[compare.packed((-1, 1, 0))] = extra
         self.draw_heights(65)
         self.carrier["fluid_ticks"][0]["p"] = n.Int(-1)
         self.carrier["block_ticks"].clear()
@@ -141,7 +145,7 @@ class WorldGateTest(unittest.TestCase):
         result = self.differences(old, self.save("mutated"))
         expected = ("blocks", "biomes", "block_entities", "entities", "extras", "block_ticks",
                     "fluid_ticks", "unpopulated", "untouched", "cube_fields", "heightmaps",
-                    "carrier_fluid_ticks", "carrier_block_ticks", "live_entities")
+                    "carrier_fluid_ticks", "carrier_block_ticks", "live_entities", "saved_keys")
         self.assertEqual(result, {category: 64 if category == "biomes" else 1 for category in expected})
         if __name__ == "__main__":
             print(json.dumps(result, sort_keys=True))

@@ -164,13 +164,21 @@ def records(args, manifest):
     groups = collections.defaultdict(list)
     for cube in panel:
         groups[tuple(n // 8 for n in cube)].append(cube)
-    for (rx, ry, rz), group in sorted(groups.items()):
-        path = args.regions / f"r.{rx}.{ry}.{rz}.nbt"
+    for path in sorted(args.regions.glob("r.*.*.*.nbt")):
+        _, rx, ry, rz, _ = path.name.split(".")
+        region_key = tuple(map(int, (rx, ry, rz)))
         region = field(parse(gzip.decompress(path.read_bytes())), "cubes", 10)
-        for cube in sorted(group):
+        for key in region:
+            saved = coordinates(field(region, key, 10))
+            if packed(saved) != key or tuple(c // 8 for c in saved) != region_key:
+                raise ValueError(f"cube {key} has inconsistent coordinates in {path}")
+            yield saved, "saved_keys", absolute(saved, (0, 0, 0)), "", key
+        for cube in sorted(groups.pop(region_key, [])):
             tag = field(region, packed(cube), 10)
             for row in cube_rows(cube, tag):
                 yield (cube, *row)
+    if groups:
+        raise ValueError(f"missing regions for manifest cubes: {groups}")
     types = manifest.get("heightmaps", ["surface", "sky", "WORLD_SURFACE", "OCEAN_FLOOR",
                                         "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES",
                                         "WORLD_SURFACE_WG", "OCEAN_FLOOR_WG"])
