@@ -457,8 +457,8 @@ public final class CubicEvents {
 
     public static void commands(CommandDispatcher<CommandSourceStack> dispatcher) {
         var root = Commands.literal("cubes");
-        root.then(Commands.literal("enter").requires(CubicEvents::mayMove).executes(context -> enter(context.getSource())));
-        root.then(Commands.literal("leave").requires(CubicEvents::mayMove).executes(context -> {
+        root.then(Commands.literal("enter").executes(context -> enter(context.getSource())));
+        root.then(Commands.literal("leave").executes(context -> {
             ServerPlayer player = context.getSource().getPlayerOrException();
             ServerLevel overworld = player.server.overworld();
             var spawn = overworld.getSharedSpawnPos();
@@ -502,7 +502,7 @@ public final class CubicEvents {
     }
 
     /**
-     * Who may use the commands that move a player: operators and a singleplayer world's owner. They are the engine's
+     * Who may use the commands that move a player anywhere (entering and leaving the world stay open to all): operators and a singleplayer world's owner. They are the engine's
      * own tools and skip whatever travel rules (permission, fares, cooldowns) a game built on it sets, and they read
      * terrain on the server thread, so on a server they are not for everyone.
      */

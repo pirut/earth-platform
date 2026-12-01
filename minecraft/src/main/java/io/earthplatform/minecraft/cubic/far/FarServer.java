@@ -105,7 +105,8 @@ public final class FarServer {
     /** Memory is short: the real columns shrink, and the stand-ins, which can all be made again in moments, go. */
     private void shed() {
         cache.shed();
-        if (MemoryPressure.high()) previewCache.clear();
+        // Null while this is being built: the hook is kept before the field below is set.
+        if (MemoryPressure.high() && previewCache != null) previewCache.clear();
     }
     /** The columns kept on disk with the world (see {@link FarStore}), or null when they are not kept. */
     @Nullable private final FarStore store;

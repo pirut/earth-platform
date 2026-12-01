@@ -750,7 +750,7 @@ public final class ServerCubeWorld extends CubeWorld {
                     // Written as it goes, so a long run does not hold every region in memory until the next save.
                     if (stored > 0 && (pregenerated += stored) >= 2048) {
                         pregenerated = 0;
-                        storage.flushLater();
+                        if (!server.noSave) storage.flushLater(); // under /save-off a backup must find the files still
                     }
                 },
                 PREGENERATE_COORDINATION_TIMEOUT_MILLIS);

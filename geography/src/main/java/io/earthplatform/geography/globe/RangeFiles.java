@@ -131,7 +131,11 @@ final class RangeFiles implements AutoCloseable {
             forbiddenUntil.remove(uri, until);
         }
         FetchResult result = fetchResult(uri, offset, length);
-        if (result.isOk()) return result.bytes();
+        if (result.isOk()) {
+            // An older build's empty marker may sit here from a refusal: left, it would be believed again offline.
+            try { java.nio.file.Files.deleteIfExists(missing); } catch (IOException | RuntimeException ignored) { }
+            return result.bytes();
+        }
         if (result.isNotFound()) {
             markMissing(missing);
         } else {

@@ -23,7 +23,7 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 ### Multiplayer
 
 - **Fabric servers check the build:** Like NeoForge, a Fabric server now checks that a joining player has the same Earth Platform build, and says so plainly when they do not, where a mismatch used to fail in confusing ways. A Fabric client on this build cannot join a Fabric server on build 88 or older.
-- **Engine commands:** `/cubes enter`, `leave`, `find` and `goto` are for operators and the singleplayer owner. `/earth` travel is unchanged.
+- **Engine commands:** `/cubes find` and `/cubes goto` are for operators and the singleplayer owner. `/cubes enter`, `/cubes leave` and `/earth` travel are unchanged.
 
 ### Saved worlds
 

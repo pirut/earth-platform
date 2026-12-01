@@ -276,11 +276,12 @@ final class FarWaterBuffers {
         /** Doubles the room, or more for a mesh larger than that, keeping every mesh where it is. */
         private void grow(int quadsWanted) {
             int grown = Math.max(quads * 2, quads + quadsWanted);
-            int bigger = GL15C.glGenBuffers();
             // Read back and upload again instead of a buffer-to-buffer copy: that copy silently does
             // nothing on some drivers (Apple's among them), which would leave every earlier mesh blank.
             java.nio.ByteBuffer kept = MemoryUtil.memAlloc((int) bytes(quads));
+            int bigger;
             try {
+                bigger = GL15C.glGenBuffers();
                 GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, vertices);
                 GL15C.glGetBufferSubData(GL31C.GL_COPY_READ_BUFFER, 0, kept);
                 GL15C.glBindBuffer(GL31C.GL_COPY_READ_BUFFER, 0);

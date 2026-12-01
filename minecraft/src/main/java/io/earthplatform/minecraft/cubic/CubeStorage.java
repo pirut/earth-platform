@@ -237,21 +237,38 @@ public final class CubeStorage {
      */
     public void flushLater() {
         if (closing.get()) return;
-        if (writing.compareAndSet(false, true)) {
-            writer.execute(() -> {
-                try { writeAll(); }
-                catch (IOException | RuntimeException failure) {
-                    // A write that keeps failing fails on every pass, every couple of seconds: said once a minute.
-                    long now = System.nanoTime();
-                    if (now - writeFailureLogged > TimeUnit.MINUTES.toNanos(1) || writeFailureLogged == 0) {
-                        writeFailureLogged = now;
-                        EarthPlatformMod.LOGGER.error("Could not write cube regions; trying again as the world runs", failure);
-                    }
-                }
-                finally { writing.set(false); }
-            });
-        }
+        startWrite();
         letGo();
+    }
+
+    /** Set when a write was asked for while one ran: regions that one had already passed may have changed since. */
+    private volatile boolean again;
+
+    /** Any thread: starts a write of the changed regions, or has the one under way run once more when it ends. */
+    private void startWrite() {
+        if (closing.get()) return;
+        if (!writing.compareAndSet(false, true)) { again = true; return; }
+        again = false;
+        try {
+                writer.execute(() -> {
+                    try { writeAll(); }
+                    catch (IOException | RuntimeException failure) {
+                        // A write that keeps failing fails on every pass, every couple of seconds: said once a minute.
+                        long now = System.nanoTime();
+                        if (now - writeFailureLogged > TimeUnit.MINUTES.toNanos(1) || writeFailureLogged == 0) {
+                            writeFailureLogged = now;
+                            EarthPlatformMod.LOGGER.error("Could not write cube regions; trying again as the world runs", failure);
+                        }
+                    }
+                    finally {
+                        writing.set(false);
+                        // Asked again while this pass ran: what it had gone past by then is written now, not at the next ask.
+                        if (again) startWrite();
+                    }
+                });
+        } catch (java.util.concurrent.RejectedExecutionException shutDown) {
+            writing.set(false);
+        }
     }
 
     /**
