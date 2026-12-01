@@ -89,3 +89,10 @@ for missing data and fallback warnings, all workload completion milestones and
 the final fingerprints. Compare within the same harness. Allocation covers all
 JVM threads during the benchmark body. RSS is the largest one-second sample
 starting at method entry. Each member records its starting and ending load.
+
+Use `--cache-name first-visit-full-cache` with the JUnit runner for a separate
+long FirstVisit warmup while preserving a previously frozen measured cache.
+Create that cache under the performance evidence root. A 600-second offline
+FirstVisit member reached near completion but had missing far elevation and
+land-cover tiles. Check the dataset failure counts and per-workload completion
+in summary.json before interpreting a first-visit or settle-time result.

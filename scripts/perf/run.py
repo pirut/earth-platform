@@ -21,6 +21,7 @@ def machine():
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--name', required=True)
+parser.add_argument('--cache-name', default='tile-cache', help='Agent-owned cache directory under the performance evidence root')
 parser.add_argument('--pairs', type=int, default=5)
 parser.add_argument('--max-load', type=float, default=30, help='Hold measured members above this one-minute load')
 parser.add_argument('--warm', action='store_true')
@@ -28,11 +29,13 @@ parser.add_argument('--place', default='Greenwich,45.0,0.0')
 parser.add_argument('--seconds', type=int, default=600)
 parser.add_argument('--bench', choices=['both','CubicBench','FirstVisitBench'], default='both')
 a = parser.parse_args()
-if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', a.name) or a.pairs < 1 or a.seconds < 1:
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', a.name) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', a.cache_name) or a.cache_name == a.name or a.pairs < 1 or a.seconds < 1:
     parser.error('Use a simple unique name, positive pairs and seconds')
 out = BASE/a.name
 out.mkdir(parents=True, exist_ok=False)
-cache = BASE/'tile-cache'; cache.mkdir(exist_ok=True)
+cache = BASE/a.cache_name
+if cache.is_symlink(): raise ValueError('expected an agent-owned cache directory')
+cache.mkdir(exist_ok=True)
 cp = (BASE/'classpath.txt').read_text().strip()
 # Preserve loader/module properties; the perf heap is explicitly fixed below.
 loader_args = [s for s in json.loads((BASE/'jvm-args.json').read_text()) if not s.startswith(('-Xmx','-Xms'))]
