@@ -1,0 +1,66 @@
+# Old-engine tick fault traces
+
+These fixtures exercise the production storage, codec and pending-tick dispatcher
+at Earth 1dbf1ef5. Install the probe in a disposable worktree with
+`../probe/install.py`. The installer copies the four Java test sources into the
+NeoForge test source set and the dedicated-server driver into the common source
+set of that worktree. Set JDK 21 and the build inputs documented in docs/BUILDING.md.
+
+From the installed worktree's minecraft directory, use:
+
+```sh
+EARTH_FAULT_EVIDENCE="$EVIDENCE/faults/java" "$GRADLE_9_2_1" test \
+  --tests 'io.earthplatform.minecraft.cubic.OldEngineFaultTraceTest'
+```
+
+The child JVM parks at a specific I/O or dispatch boundary. The test kills that
+child, opens the files it left, and compares every obligation to the uninterrupted
+control. The injected filesystem exercises listing, read, temporary write, force,
+atomic move and cleanup. The test also records malformed entries and damaged
+regions. Each run uses independent temporary directories.
+
+From this directory run a dedicated-server control and a kill/restart pair:
+
+```sh
+python run.py --checkout "$CHECKOUT" --gradle "$GRADLE_9_2_1" --loader neoforge --name nf-control --mode script
+python run.py --checkout "$CHECKOUT" --gradle "$GRADLE_9_2_1" --loader neoforge --name nf-kill --kill r2.after-carrier
+python run.py --checkout "$CHECKOUT" --gradle "$GRADLE_9_2_1" --loader neoforge --name nf-restart --mode verify --reuse nf-kill
+python fault_summary.py "$EVIDENCE/faults"
+```
+
+Use Fabric with Gradle 9.8.2 and fresh names for its traces. Use the labels from
+the control trace to select more kill points. Modes `io` and `damaged` exercise
+dedicated-server save failures and malformed cubes. The runner records the
+selected process, boundary, stopped region files, state at restart and live
+observations under `~/.t3/status-reports/earth-on-chunks3/baseline/faults`.
+The process-kill test covers data visible after a writer dies with the OS still
+running.
+
+## Row 2 comparison
+
+The original 76 process kills and 27 injected storage I/O scenarios left complete
+region files. Each regional snapshot was exactly the old or the new contents.
+All nine modeled obligations were still owed or already effected after a kill.
+Uncommitted work replayed. Different regions could recover at different saved
+rounds. Keep the per-region state and replay sequence when comparing the candidate.
+
+Transient write faults propagated from CubeStorage.flush and a later flush
+could retry them. Persistent faults left edits unwritten. A failed region read
+could cause subsequent flushes to return normally while updates in that region
+were discarded. Use a separate outcome for read failures. The region-level
+model co-locates effects with obligations, while vanilla follow-up ticks reside
+in separate carrier files. Use the dedicated-server traces for that handoff.
+
+On both dedicated loaders, death immediately after the second carrier save
+left five cube-owned ticks on disk and restored two carrier fluid ticks at
+adoption. After the subsequent cube save on NeoForge, the same fixture had
+three cube-owned ticks and two carrier fluid ticks at adoption. Compare the
+two stores at each logical boundary when measuring candidate replay.
+
+Unknown IDs and positions outside the cube are dropped without counters. A
+malformed list container can empty an entire lane. Numeric tag types coerce.
+A missing or string coordinate becomes zero and can be accepted in cube zero.
+Valid entries interleaved with rejected entries retain order and multiplicity.
+Row 2 must count rejected entries and preserve valid obligations across conversion.
+See the local raw JSON, FAULT-BASELINE.md and FAULT-TABLES.md for individual
+boundaries and observed outcomes.

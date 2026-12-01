@@ -26,6 +26,12 @@ def main():
     git(root, "apply", "--check", str(patch))
     git(root, "apply", str(patch))
     shutil.copyfile(here / "FrozenCorpus.java", target)
+    shutil.copyfile(here / "SnapshotCube.java", target.parents[1] / "cubic/SnapshotCube.java")
+    faults = here.parent / "faults"
+    shutil.copyfile(faults / "FaultCorpus.java", target.with_name("FaultCorpus.java"))
+    test_package = root / "minecraft/src/test/java/io/earthplatform/minecraft/cubic"
+    for test in (faults / "tests").glob("*.java"):
+        shutil.copyfile(test, test_package / test.name)
 
 
 if __name__ == "__main__":

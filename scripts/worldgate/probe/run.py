@@ -20,7 +20,18 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--warm", action="store_true", help="allow the initial Terrarium fetch")
     p.add_argument("--restart-from", type=Path, help="previous capture directory")
+    p.add_argument("--live-carrier-pin", choices=("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"))
+    p.add_argument("--current-data", action="store_true",
+                   help="use the current Earth preset, generator settings and normal dataset cache layout")
+    p.add_argument("--generation-mods", type=Path,
+                   help="directory containing the four checksummed generation jars for this loader")
     args = p.parse_args()
+    if args.current_data and not args.generation_mods:
+        p.error("--current-data needs --generation-mods")
+    if args.generation_mods and not args.current_data:
+        p.error("generation mods belong to the current-data panel")
+    if args.live_carrier_pin and not args.restart_from:
+        p.error("--live-carrier-pin needs --restart-from")
     if args.restart_from and not (args.restart_from / "COMPLETE").is_file():
         p.error("--restart-from needs a completed capture")
     if not args.warm and not args.cache.is_dir():
@@ -37,9 +48,37 @@ def main():
     pin = game / "world/dimensions/earthplatform/cubic/generator.properties"
     pin.parent.mkdir(parents=True)
     pin.write_text("generator=highlands-v1\n")
+    env = os.environ.copy()
+    for setting in ("EARTH_FAULT_OUTPUT", "EARTH_FAULT_MODE", "EARTH_FAULT_KILL", "EARTH_BASELINE_CARRIER_PIN"):
+        env.pop(setting, None)
+    if args.live_carrier_pin:
+        env["EARTH_BASELINE_CARRIER_PIN"] = args.live_carrier_pin
+        carrier = args.restart_from / args.live_carrier_pin / "post-simulation/dimension"
+        for folder in ("region", "entities"):
+            shutil.copytree(carrier / folder, pin.parent / folder)
+    env.pop("EARTH_BASELINE_CURRENT_DATA", None)
+    mod_hashes = {}
+    if args.current_data:
+        lock = Path(__file__).resolve().parents[1] / "corpus/generation-mods.json"
+        (game / "mods").mkdir()
+        for artifact in json.loads(lock.read_text())[args.loader]:
+            jar = args.generation_mods / artifact["name"]
+            if digest(jar) != artifact["sha256"]:
+                raise ValueError(f"wrong generation mod checksum: {jar}")
+            shutil.copyfile(jar, game / "mods" / jar.name)
+            mod_hashes[jar.name] = artifact["sha256"]
+        env["EARTH_BASELINE_CURRENT_DATA"] = "1"
+        args.cache.mkdir(parents=True, exist_ok=True)
+        cache_link = game / "earthplatform/cache"
+        cache_link.parent.mkdir()
+        cache_link.symlink_to(args.cache.resolve(), target_is_directory=True)
+        props = game / "server.properties"
+        settings = props.read_text().replace("generate-structures=false", "generate-structures=true")
+        settings = settings.replace("level-type=minecraft:flat", "level-type=earthplatform:earth")
+        props.write_text("\n".join(line for line in settings.splitlines() if not line.startswith("generator-settings=")) + "\n")
     project = args.checkout / ("fabric" if args.loader == "fabric" else "minecraft")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True).strip()
-    cmd = [args.gradle, "--no-daemon", "--console=plain", "runServer",
+    cmd = [args.gradle, "--max-workers=3", "--console=plain", "runServer",
            f"-PbaselineRun={game}", f"-PbaselineOutput={capture}",
            f"-PbaselineCache={args.cache.resolve()}", f"-PbaselineWarm={str(args.warm).lower()}"]
     if args.restart_from:
@@ -50,9 +89,10 @@ def main():
               if key.startswith(("EARTH_INSTALLED_", "EARTH_BUG_COURIER")) and Path(value).is_file()}
     probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
-        cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(server_config)), indent=2))
+        cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
+        currentData=args.current_data, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
-        subprocess.run(cmd, cwd=project, stdout=log, stderr=subprocess.STDOUT, check=True)
+        subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():
         raise RuntimeError("server exited without completing the capture")
 

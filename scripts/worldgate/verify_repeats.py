@@ -45,6 +45,31 @@ def capture(root, pin, phase):
     return manifest, files
 
 
+def verify_inputs(roots, loader, pin):
+    settings = []
+    for root in roots:
+        invocation = root / "invocation.json"
+        if not invocation.exists() and root.name == "capture":
+            invocation = root.parent / "invocation.json"
+        if json.loads(invocation.read_text())["loader"] != loader:
+            raise ValueError(f"unexpected loader in {invocation}")
+        fixture = root / pin
+        pinned = (fixture / "generator.properties").read_text().splitlines()
+        # java.util.Properties may prepend a generated timestamp in a comment.
+        properties = sorted(line for line in pinned if line and not line.startswith(("#", "!")))
+        inputs = json.loads((fixture / "inputs.json").read_text())
+        settings.append((inputs, properties))
+    if any(s != settings[0] for s in settings[1:]):
+        raise ValueError(f"{pin}: registry, JVM or generator inputs differ")
+    for original, restart in zip(roots[:2], roots[2:]):
+        run = json.loads((original / pin / "receipt.json").read_text())
+        reopened = json.loads((restart / pin / "receipt.json").read_text())
+        if run["ticks"] != 20 or run["network"] or run["pin"] != pin:
+            raise ValueError(f"expected matched offline simulation in {original}")
+        if Path(reopened["source"]).resolve() != (original / pin).resolve():
+            raise ValueError(f"restart receipt belongs to a different run: {restart}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("loader", choices=("neoforge", "fabric"))
@@ -56,6 +81,7 @@ def main():
         p.error("supply four distinct completed captures")
     different = False
     for pin in ("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1"):
+        verify_inputs(roots, args.loader, pin)
         for phase in ("pre-dispatch", "post-simulation", "post-restart"):
             pair = roots[2:] if phase == "post-restart" else roots[:2]
             (old_panel, old), (new_panel, new) = [capture(r, pin, phase) for r in pair]

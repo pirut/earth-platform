@@ -25,6 +25,10 @@ public final class FrozenCorpus {
     private FrozenCorpus() {}
     public static boolean driving() { return System.getProperty("earthplatform.baseline.output") != null; }
     public static void run(MinecraftServer server) {
+        if (FaultCorpus.active()) {
+            FaultCorpus.run(server);
+            return;
+        }
         String output = System.getProperty("earthplatform.baseline.output");
         if (output == null) return;
         try {
@@ -39,9 +43,16 @@ public final class FrozenCorpus {
             level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(false, server);
             level.getGameRules().getRule(GameRules.RULE_WEATHER_CYCLE).set(false, server);
             boolean online = Boolean.getBoolean("earthplatform.baseline.warm");
+            boolean currentData = "1".equals(System.getenv("EARTH_BASELINE_CURRENT_DATA"));
             Path cache = Path.of(System.getProperty("earthplatform.baseline.cache"));
+            if (currentData) {
+                System.setProperty("earthplatform.earth.offline", Boolean.toString(!online));
+                cache = cache.resolve(TerrariumTileSource.DATASET_ID);
+            }
             try (TerrariumTileSource tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache, online, 256, 8, Duration.ofSeconds(20))) {
                 for (String pin : List.of("highlands-v1", "web-mercator-v1", "bte-dymaxion-v1")) {
+                    String replayPin = System.getenv("EARTH_BASELINE_CARRIER_PIN");
+                    if (replayPin != null && !replayPin.equals(pin)) continue;
                     Path fixture = out.resolve(pin); Files.createDirectories(fixture);
                     // Each fixture has its own region root; only these agent-created files are moved.
                     Path active = folder.resolve("cubes");
@@ -51,20 +62,35 @@ public final class FrozenCorpus {
                         Files.move(active, previous);
                     }
                     var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+                    if (currentData && (biomes.keySet().stream().noneMatch(id -> id.getNamespace().equals("biomesoplenty"))
+                            || net.minecraft.core.registries.BuiltInRegistries.BLOCK.keySet().stream()
+                                .noneMatch(id -> id.getNamespace().equals("galosphere") && id.getPath().endsWith("_ore")))) {
+                        throw new IllegalStateException("Required biome or ore registry is missing");
+                    }
                     Files.writeString(fixture.resolve("inputs.json"),JSON.toJson(Map.of(
                         "java",System.getProperty("java.runtime.version"),"vm",System.getProperty("java.vm.name"),
-                        "structures",false,"seed",SEED,"elevation","terrarium-v1","cover","disabled",
+                        "structures",currentData,"seed",SEED,"elevation",currentData ? "see generator.properties" : "terrarium-v1","cover",currentData ? "current Earth defaults" : "disabled",
                         "biomes",biomes.keySet().stream().map(Object::toString).sorted().toList(),
                         "blocks",net.minecraft.core.registries.BuiltInRegistries.BLOCK.keySet().stream().map(Object::toString).sorted().toList(),
                         "projection",pin)));
 
                     CubeGenerator generator;
-                    if (pin.equals("highlands-v1")) generator = new HighlandsGenerator(SEED, biomes);
-                    else generator = new EarthGenerator(SEED, biomes, EarthSettings.at(37.745, -119.59, pin), tiles, null, null, null, null);
-                    String properties="generator="+generator.id()+"\n";
-                    if(generator instanceof EarthGenerator earth) properties += "earth.latitude=37.745\nearth.longitude=-119.59\nearth.metresPerBlock="+earth.settings().metresPerBlock()+"\nearth.projection="+pin+"\nearth.elevation=terrarium-v1\nearth.caves="+SurfaceGenerator.VANILLA_CAVES+"\n";
-                    Files.writeString(folder.resolve("generator.properties"),properties);
-                    Files.writeString(fixture.resolve("generator.properties"),properties);
+                    Path settingsFile = folder.resolve("generator.properties");
+                    if (currentData && !pin.equals("highlands-v1")) {
+                        Files.deleteIfExists(settingsFile);
+                        CubicSettings.pinEarth(folder, EarthSettings.at(37.745, -119.59, pin), "Yosemite");
+                        generator = CubicSettings.open(folder, SEED, biomes);
+                    } else if (pin.equals("highlands-v1")) {
+                        generator = new HighlandsGenerator(SEED, biomes);
+                        Files.writeString(settingsFile, "generator=" + generator.id() + "\n");
+                    } else {
+                        EarthSettings settings = EarthSettings.at(37.745, -119.59, pin);
+                        generator = new EarthGenerator(SEED, biomes, settings, tiles, null, null, null, null);
+                        Files.writeString(settingsFile, "generator=" + generator.id() + "\nearth.latitude=37.745\nearth.longitude=-119.59"
+                                + "\nearth.metresPerBlock=" + settings.metresPerBlock() + "\nearth.projection=" + pin
+                                + "\nearth.elevation=terrarium-v1\nearth.caves=" + SurfaceGenerator.VANILLA_CAVES + "\n");
+                    }
+                    Files.copy(settingsFile, fixture.resolve("generator.properties"));
                     String resume=System.getProperty("earthplatform.baseline.source", "");
                     if(!resume.isEmpty()) {
                         Path source=Path.of(resume).resolve(pin);
@@ -76,13 +102,23 @@ public final class FrozenCorpus {
                         ServerCubeWorld reopened=new ServerCubeWorld(level,generator);
                         ((CubicLevel)level).earthplatform$setCubes(reopened);
                         for(List<Integer> c:resumed) if(reopened.loadNow(c.get(0),c.get(1),c.get(2))==null) throw new IllegalStateException("Restart missing cube " + c);
+                        if (replayPin != null) replayCarriers(server, level, reopened, fixture);
                         heights(reopened,resumed,fixture.resolve("post-restart/heightmaps.jsonl"));
                         reopened.close(); ((CubicLevel)level).earthplatform$setCubes(null);
                         Files.createDirectories(fixture.resolve("post-restart/dimension"));
-                    copy(active,fixture.resolve("post-restart/cubes"));
-                        Path carrier=source.resolve("post-simulation/dimension");
-                        if(Files.exists(carrier)) copy(carrier,fixture.resolve("post-restart/dimension"));
-                        Files.writeString(fixture.resolve("receipt.json"),JSON.toJson(Map.of("restart","fresh JVM; cube regions reloaded; carrier copied offline, not reloaded", "source",source.toString(),"cubes",resumed.size())));
+                        copy(active,fixture.resolve("post-restart/cubes"));
+                        if (replayPin != null) {
+                            level.save(null, true, false);
+                            for (String lane : List.of("region", "entities")) {
+                                if (Files.isDirectory(folder.resolve(lane))) {
+                                    copy(folder.resolve(lane), fixture.resolve("post-restart/dimension").resolve(lane));
+                                }
+                            }
+                        } else {
+                            Path carrier = source.resolve("post-simulation/dimension");
+                            if (Files.exists(carrier)) copy(carrier,fixture.resolve("post-restart/dimension"));
+                        }
+                        Files.writeString(fixture.resolve("receipt.json"),JSON.toJson(Map.of("restart", replayPin == null ? "fresh JVM; cube regions reloaded; carrier copied offline" : "fresh JVM; carrier fluid queues loaded and simulated", "source",source.toString(),"cubes",resumed.size())));
                         continue;
                     }
                     ServerCubeWorld world = new ServerCubeWorld(level, generator);
@@ -91,9 +127,13 @@ public final class FrozenCorpus {
                     LinkedHashSet<List<Integer>> coords = new LinkedHashSet<>();
                     List<int[]> centres = new ArrayList<>();
                     if (generator instanceof EarthGenerator earth) {
-                        for (double[] place : new double[][] {{37.745,-119.59},{36.96,-122.02},{46.58,8.41},{47.0,10.0},{45.0,0}}) {
+                        double[][] places = currentData
+                                ? new double[][] {{37.745,-119.59},{36.96,-122.02},{36.95,-122.05},{64.047,-16.185},{47.0,10.0},{45.0,0}}
+                                : new double[][] {{37.745,-119.59},{36.96,-122.02},{46.58,8.41},{47.0,10.0},{45.0,0}};
+                        for (double[] place : places) {
                             double[] xz = earth.grid().toBlock(place[0],place[1]);
                             int cx = ((int)Math.floor(xz[0])) >> 4, cz = ((int)Math.floor(xz[1])) >> 4;
+                            if (currentData) generator.prepareNear(cx * 16, cz * 16);
                             centres.add(new int[]{cx, generator.surfaceY(cx*16,cz*16)>>4, cz});
                         }
                     } else { centres.add(new int[]{0,generator.surfaceY(0,0)>>4,0}); centres.add(new int[]{-1,generator.surfaceY(-16,-16)>>4,-1}); }
@@ -103,6 +143,28 @@ public final class FrozenCorpus {
                         int ground=generator.surfaceY(x*16+8,z*16+8)>>4; int[] band={ground-1,Math.max(ground+1,generator.skyTopY(x*16+8,z*16+8)>>4)};
                         for(int y=band[0];y<=band[1];y++) coords.add(List.of(x,y,z));
                     }
+                    if (currentData && generator instanceof EarthGenerator) {
+                        // The coast and ocean are adjacent fixed sites. Locate a natural shipwreck
+                        // or ocean ruin with the old engine, then retain its whole 3x3 neighbourhood.
+                        var structures = level.registryAccess().registryOrThrow(Registries.STRUCTURE);
+                        int[] ocean = centres.get(2);
+                        BlockPos start = generator.locate(structure -> {
+                            var id = structures.getKey(structure);
+                            return id != null && id.getNamespace().equals("minecraft")
+                                    && (id.getPath().contains("shipwreck") || id.getPath().startsWith("ocean_ruin"));
+                        }, ocean[0] * 16, ocean[2] * 16, 32);
+                        if (start != null) {
+                            int sx = start.getX() >> 4, sy = start.getY() >> 4, sz = start.getZ() >> 4;
+                            addNeighbourhood(world, coords, sx, sy, sz);
+                            Files.writeString(fixture.resolve("structure-search.json"), JSON.toJson(Map.of(
+                                    "xyz", List.of(start.getX(), start.getY(), start.getZ()),
+                                    "structures", generator.structuresAt(start.getX(), start.getY(), start.getZ()))));
+                        }
+                        // Match Earth-relative underground heights across both projections.
+                        for (int[] centre : centres) {
+                            addNeighbourhood(world, coords, centre[0], centre[1] - 4, centre[2]);
+                        }
+                    }
                     for(int[] c:new int[][]{{-1,-640,-1},{0,768,0}}) for(int dx=-1;dx<=1;dx++) for(int dy=-1;dy<=1;dy++) for(int dz=-1;dz<=1;dz++) coords.add(List.of(c[0]+dx,c[1]+dy,c[2]+dz));
                     world.close(); ((CubicLevel) level).earthplatform$setCubes(null);
                     // Explicit deep/high edited fixtures, with both owed tick lanes before dispatch.
@@ -110,7 +172,7 @@ public final class FrozenCorpus {
                     try {
                         CubeCodec codec = new CubeCodec(biomes);
                         for (List<Integer> c : coords) {
-                            if(c.get(1)>-600 && c.get(1)<700) continue;
+                            if (Math.abs(c.get(1) + 640) > 1 && Math.abs(c.get(1) - 768) > 1) continue;
                             int x=c.get(0),y=c.get(1),z=c.get(2);
                             var section=generator.generate(x,y,z);
                             boolean central = c.equals(List.of(-1,-640,-1)) || c.equals(List.of(0,768,0));
@@ -178,6 +240,65 @@ public final class FrozenCorpus {
         } catch(Exception error) { error.printStackTrace(); throw new IllegalStateException("Frozen corpus failed",error); }
         finally { server.halt(false); }
     }
+    private static void addNeighbourhood(ServerCubeWorld world, Set<List<Integer>> coords,
+                                         int x, int y, int z) {
+        for (int cx = x - 1; cx <= x + 1; cx++) {
+            for (int cy = y - 1; cy <= y + 1; cy++) {
+                for (int cz = z - 1; cz <= z + 1; cz++) {
+                    Cube cube = world.loadNow(cx, cy, cz);
+                    if (cube == null) throw new IllegalStateException("Failed to load neighbourhood");
+                    SnapshotCube.retain(cube);
+                    coords.add(List.of(cx, cy, cz));
+                }
+            }
+        }
+    }
+
+    /** The frozen post-simulation snapshots contain three overdue water ticks. */
+    private static void replayCarriers(MinecraftServer server, ServerLevel level, ServerCubeWorld world,
+                                       Path fixture) throws Exception {
+        var data = server.getWorldData().overworldData();
+        data.setGameTime(1020);
+        var positions = List.of(new BlockPos(9, 12296, 8), new BlockPos(9, 12295, 8),
+                                new BlockPos(-7, -10232, -8));
+        var fluids = List.of(net.minecraft.world.level.material.Fluids.WATER,
+                             net.minecraft.world.level.material.Fluids.FLOWING_WATER,
+                             net.minecraft.world.level.material.Fluids.WATER);
+        var chunks = level.getChunkSource();
+        for (int column : List.of(-1, 0)) {
+            var pos = new net.minecraft.world.level.ChunkPos(column, column);
+            chunks.addRegionTicket(net.minecraft.server.level.TicketType.START, pos, 2, net.minecraft.util.Unit.INSTANCE);
+            level.getChunk(column, column);
+        }
+        for (int barrier = 0; barrier < 100; barrier++) {
+            if (positions.stream().allMatch(p -> level.shouldTickBlocksAt(new net.minecraft.world.level.ChunkPos(p).toLong()))) break;
+            chunks.tick(() -> true, true);
+        }
+        for (int i = 0; i < positions.size(); i++) {
+            BlockPos pos = positions.get(i);
+            if (!level.shouldTickBlocksAt(new net.minecraft.world.level.ChunkPos(pos).toLong())
+                    || !level.getFluidTicks().hasScheduledTick(pos, fluids.get(i))) {
+                throw new IllegalStateException("Persisted carrier tick missing or not ready at " + pos);
+            }
+        }
+        BlockPos downstream = new BlockPos(9, 12294, 8);
+        if (!level.getFluidState(downstream).isEmpty()) {
+            throw new IllegalStateException("Replay witness already contains fluid before dispatch");
+        }
+        for (int tick = 0; tick < 20; tick++) {
+            data.setGameTime(1020 + tick);
+            level.random.setSeed(SEED + 20 + tick);
+            level.tick(() -> true);
+            world.tick();
+        }
+        if (level.getFluidState(downstream).isEmpty()) {
+            throw new IllegalStateException("Saved water tick produced no downstream fluid at " + downstream);
+        }
+        Files.writeString(fixture.resolve("live-carriers.json"), JSON.toJson(Map.of(
+                "loadedObligations", 3, "ticks", 20, "witnessXYZ", List.of(9, 12294, 8),
+                "fluid", level.getFluidState(downstream).toString())));
+    }
+
     private static void heights(ServerCubeWorld world,List<List<Integer>> cubes,Path path) throws Exception {
         Files.createDirectories(path.getParent());
         try(var writer=Files.newBufferedWriter(path)) {

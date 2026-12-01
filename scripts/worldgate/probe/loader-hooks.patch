@@ -10,7 +10,7 @@ index 4e8d3eaf..b0458c99 100644
 +// Opt-in corpus runner; all paths must belong to an agent-created run.
 +if (providers.gradleProperty('baselineOutput').isPresent()) {
 +    loom.runs.server {
-+        runDir providers.gradleProperty('baselineRun').get()
++        runDir project.relativePath(file(providers.gradleProperty('baselineRun').get()))
 +        vmArg '-Dearthplatform.baseline.output=' + providers.gradleProperty('baselineOutput').get()
 +        vmArg '-Dearthplatform.baseline.cache=' + providers.gradleProperty('baselineCache').get()
 +        vmArg '-Dearthplatform.baseline.warm=' + providers.gradleProperty('baselineWarm').getOrElse('false')

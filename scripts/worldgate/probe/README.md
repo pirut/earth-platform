@@ -19,3 +19,23 @@ Use Fabric with Gradle 9.8.2. Repeat each pair in independently generated
 directories and use the generation comparator for each phase. The restart probe
 reads cube storage in a fresh JVM. It copies the saved carrier snapshot for
 comparison. The played-save drill exercises a full-server world restore.
+
+For a live carrier restart use a fresh process for each pin:
+
+```sh
+python run.py "$CHECKOUT" neoforge "$GRADLE_9_2_1" "$OFFLINE_CACHE" "$REPLAY" \
+  --restart-from "$RUN_A/capture" --live-carrier-pin highlands-v1
+```
+
+The probe loads the two carrier columns, checks three saved water ticks,
+advances 20 simulation ticks and checks for water at (9, 12294, 8), which was
+dry before dispatch. Read the completion and live-carriers receipts together.
+
+For the current-data panel add `--current-data --generation-mods "$LOADER_JARS"`
+and use a separate dataset cache. The runner verifies the four jars against
+`../corpus/generation-mods.json` before boot. Warm the cache once with
+`--warm`, freeze hashes for every file, and run independent captures offline.
+The probe pins settings through CubicSettings, enables structures, searches
+the ocean site for a shipwreck or ruin, and retains underground neighbour
+cubes. Check actual generated witnesses with coverage.py. Finding a structure
+start alone does not prove it emitted a fluid tick.
