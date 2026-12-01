@@ -1,0 +1,83 @@
+diff --git a/fabric/build.gradle b/fabric/build.gradle
+index 4e8d3eaf..b0458c99 100644
+--- a/fabric/build.gradle
++++ b/fabric/build.gradle
+@@ -188,3 +188,16 @@ tasks.withType(JavaCompile).configureEach {
+     options.encoding = 'UTF-8'
+     options.release = 21
+ }
++
++// Opt-in corpus runner; all paths must belong to an agent-created run.
++if (providers.gradleProperty('baselineOutput').isPresent()) {
++    loom.runs.server {
++        runDir providers.gradleProperty('baselineRun').get()
++        vmArg '-Dearthplatform.baseline.output=' + providers.gradleProperty('baselineOutput').get()
++        vmArg '-Dearthplatform.baseline.cache=' + providers.gradleProperty('baselineCache').get()
++        vmArg '-Dearthplatform.baseline.warm=' + providers.gradleProperty('baselineWarm').getOrElse('false')
++        vmArg '-Dearthplatform.baseline.source=' + providers.gradleProperty('baselineSource').getOrElse('')
++        vmArg '-Xmx4G'
++        programArg '--nogui'
++    }
++}
+diff --git a/fabric/src/main/java/io/earthplatform/minecraft/fabric/EarthPlatformFabric.java b/fabric/src/main/java/io/earthplatform/minecraft/fabric/EarthPlatformFabric.java
+index 59e6b6cd..54587a55 100644
+--- a/fabric/src/main/java/io/earthplatform/minecraft/fabric/EarthPlatformFabric.java
++++ b/fabric/src/main/java/io/earthplatform/minecraft/fabric/EarthPlatformFabric.java
+@@ -77,7 +77,7 @@ public final class EarthPlatformFabric implements ModInitializer {
+         ServerWorldEvents.LOAD.register((server, level) -> CubicEvents.load(level));
+         ServerWorldEvents.UNLOAD.register((server, level) -> CubicEvents.unload(level));
+         ServerTickEvents.END_WORLD_TICK.register(level -> {
+-            CubicEvents.tick(level);
++            if (!io.earthplatform.minecraft.diagnostics.FrozenCorpus.driving()) CubicEvents.tick(level);
+             SableWind.tick(level);
+         });
+         ServerEntityEvents.ENTITY_LOAD.register(CubicPoiClaims::join);
+@@ -99,6 +99,7 @@ public final class EarthPlatformFabric implements ModInitializer {
+             EarthWorlds.started(server);
+             EarthAdmin.started(server);
+             EarthMemory.started(server);
++        io.earthplatform.minecraft.diagnostics.FrozenCorpus.run(server);
+         });
+         ServerLifecycleEvents.SERVER_STOPPING.register(server -> EarthAdmin.stopping());
+         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+diff --git a/minecraft/build.gradle b/minecraft/build.gradle
+index 9b5b89aa..742e0268 100644
+--- a/minecraft/build.gradle
++++ b/minecraft/build.gradle
+@@ -538,3 +538,15 @@ tasks.register('verifyShimArtifact') {
+     }
+ }
+ tasks.named('check') { dependsOn tasks.named('verifyShimArtifact') }
++
++// Opt-in corpus runner; all paths must belong to an agent-created run.
++if (providers.gradleProperty('baselineOutput').isPresent()) {
++    neoForge.runs.server {
++        gameDirectory = file(providers.gradleProperty('baselineRun').get())
++        systemProperty 'earthplatform.baseline.output', providers.gradleProperty('baselineOutput').get()
++        systemProperty 'earthplatform.baseline.cache', providers.gradleProperty('baselineCache').get()
++        systemProperty 'earthplatform.baseline.warm', providers.gradleProperty('baselineWarm').getOrElse('false')
++        systemProperty 'earthplatform.baseline.source', providers.gradleProperty('baselineSource').getOrElse('')
++        jvmArgument '-Xmx4G'
++    }
++}
+diff --git a/minecraft/src/neoforge/java/io/earthplatform/minecraft/neoforge/NeoForgeEvents.java b/minecraft/src/neoforge/java/io/earthplatform/minecraft/neoforge/NeoForgeEvents.java
+index ea48f3ba..0af866ba 100644
+--- a/minecraft/src/neoforge/java/io/earthplatform/minecraft/neoforge/NeoForgeEvents.java
++++ b/minecraft/src/neoforge/java/io/earthplatform/minecraft/neoforge/NeoForgeEvents.java
+@@ -91,7 +91,7 @@ public final class NeoForgeEvents {
+     @SubscribeEvent public static void unload(LevelEvent.Unload event) { CubicEvents.unload(event.getLevel()); }
+
+     @SubscribeEvent public static void levelTick(LevelTickEvent.Post event) {
+-        CubicEvents.tick(event.getLevel());
++        if (!io.earthplatform.minecraft.diagnostics.FrozenCorpus.driving()) CubicEvents.tick(event.getLevel());
+         SableWind.tick(event.getLevel());
+     }
+
+@@ -125,6 +125,7 @@ public final class NeoForgeEvents {
+         EarthWorlds.started(event.getServer());
+         EarthAdmin.started(event.getServer());
+         EarthMemory.started(event.getServer());
++        io.earthplatform.minecraft.diagnostics.FrozenCorpus.run(event.getServer());
+     }
+
+     @SubscribeEvent public static void stopping(ServerStoppingEvent event) { EarthAdmin.stopping(); }

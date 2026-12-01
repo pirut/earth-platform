@@ -1,0 +1,32 @@
+"""Install row 1A instrumentation in an explicit, disposable old-engine worktree."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("worktree", type=Path)
+    args = p.parse_args()
+    root = args.worktree.resolve()
+    if not (root / ".git").is_file():
+        raise ValueError("expected a linked worktree")
+    if git(root, "rev-parse", "HEAD") != git(root, "rev-parse", "1dbf1ef5^{commit}"):
+        raise ValueError("expected old Earth 1dbf1ef5")
+    if git(root, "status", "--porcelain"):
+        raise ValueError("expected a clean disposable worktree")
+    here = Path(__file__).resolve().parent
+    target = root / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
+    patch = here / "loader-hooks.patch"
+    git(root, "apply", "--check", str(patch))
+    git(root, "apply", str(patch))
+    shutil.copyfile(here / "FrozenCorpus.java", target)
+
+
+if __name__ == "__main__":
+    main()
