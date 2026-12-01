@@ -169,6 +169,8 @@ public final class CubicSettings {
                 if (!forestsId.isEmpty()) earth.enableForestTypes();
                 // Worlds keep coarse dirt unless they were made with it off.
                 if (!coarseDirt(properties)) earth.disableCoarseDirt();
+                // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
+                earth.caveLavaDepth(caveLavaDepth(properties));
                 yield earth;
             }
             default -> throw new IllegalStateException("Unknown cubic generator '" + id + "' in " + file);
@@ -219,6 +221,7 @@ public final class CubicSettings {
         if (!"false".equals(System.getProperty("earthplatform.earth.forests"))) properties.setProperty("earth.forests", ForestTypes.ID);
         // Pinned only when off, so a world made without the setting, or with it on, has no such line and keeps coarse dirt.
         pinCoarseDirt(properties, coarseDirtOn());
+        pinCaveLavaDepth(properties, caveLavaDepthSetting());
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
@@ -231,6 +234,30 @@ public final class CubicSettings {
 
     /** Whether a world's pinned settings keep coarse dirt: they do unless {@code earth.coarseDirt} is {@code false}. */
     static boolean coarseDirt(Properties properties) { return !"false".equals(properties.getProperty("earth.coarseDirt")); }
+
+    /**
+     * Blocks under sea level at which new worlds' caves start to fill with lava: vanilla's depth unless
+     * {@code -Dearthplatform.earth.caveLavaDepth} (or the {@code caveLavaDepth} setting) says another.
+     */
+    static int caveLavaDepthSetting() {
+        String value = System.getProperty("earthplatform.earth.caveLavaDepth");
+        if (value == null || value.isBlank()) return SurfaceGenerator.DEFAULT_LAVA_DEPTH;
+        try { return SurfaceGenerator.lavaDepth(Integer.parseInt(value.trim())); }
+        catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
+    }
+
+    /** Writes the cave lava pin: only when it is not vanilla's depth, so a world made with the default has no such line. */
+    static void pinCaveLavaDepth(Properties properties, int depth) {
+        if (depth != SurfaceGenerator.DEFAULT_LAVA_DEPTH) properties.setProperty("earth.caveLavaDepth", Integer.toString(SurfaceGenerator.lavaDepth(depth)));
+    }
+
+    /** A world's pinned cave lava depth: vanilla's unless {@code earth.caveLavaDepth} names another; a bad value keeps vanilla's. */
+    static int caveLavaDepth(Properties properties) {
+        String value = properties.getProperty("earth.caveLavaDepth");
+        if (value == null) return SurfaceGenerator.DEFAULT_LAVA_DEPTH;
+        try { return SurfaceGenerator.lavaDepth(Integer.parseInt(value.trim())); }
+        catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
+    }
 
     private static void store(Path folder, Properties properties) throws IOException {
         Files.createDirectories(folder);

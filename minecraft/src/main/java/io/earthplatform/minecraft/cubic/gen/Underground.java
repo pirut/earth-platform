@@ -167,13 +167,27 @@ final class Underground {
         return copper ? GRANITE : TUFF;
     }
 
+    /**
+     * Blocks under the lava floor (the floor capped at sea level) where vanilla's lava lies: vanilla's lava top,
+     * Y {@value #LAVA_TOP}, is this far under its sea level and valley floors. A world may pin another depth (#345).
+     */
+    static final int LAVA_DEPTH = 64 - LAVA_TOP;
+    /** The shallowest and deepest cave lava a world may ask for, in blocks under its lava floor. */
+    static final int LEAST_LAVA_DEPTH = 16, MOST_LAVA_DEPTH = 4096;
+
+    /** A cave lava depth within the range a world may pin. */
+    static int lavaDepth(int depth) { return Math.clamp(depth, LEAST_LAVA_DEPTH, MOST_LAVA_DEPTH); }
+
     /** Air, or lava strictly below 118 blocks under the floor capped at the world's sea level. */
-    static BlockState cavity(int y, int floor, int sea) {
-        int lavaFloor = Math.min(floor, sea);
-        return vanillaY(y, lavaFloor) < LAVA_TOP ? LAVA : AIR;
+    static BlockState cavity(int y, int floor, int sea) { return cavity(y, floor, sea, LAVA_DEPTH); }
+
+    /** Air, or lava strictly below {@code depth} blocks under the floor capped at the world's sea level. */
+    static BlockState cavity(int y, int floor, int sea, int depth) {
+        return y < Math.min(floor, sea) - depth ? LAVA : AIR;
     }
 
-    int lavaY(int y, int floor) { return vanillaY(y, Math.min(floor, terrain.seaLevel())); }
+    /** Blocks a cave block lies above the top of its lava: 0 at the highest lava block, negative in the lava. */
+    int aboveLava(int y, int floor) { return y - (Math.min(floor, terrain.seaLevel()) - terrain.caveLavaDepth() - 1); }
 
     /** The cave noise at a grid node: tunnels, noodles and caverns. Nodes sit every 4 blocks. */
     private double caveNode(int x, int y, int z) {

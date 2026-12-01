@@ -89,11 +89,12 @@ Mods → Earth Platform → Config, or the files in `config/`. On NeoForge the M
 | `cloudOpacity` | client | 0.72 (0.2 to 0.98) | With `layeredClouds`: the most the clouds may hide, so some of the view stays when you fly inside a bank. Changes at once |
 | `defaultHome` | common | Yosemite Valley | Where new worlds start when nobody picks: a place id from `/earth places`, or `latitude,longitude` |
 | `satelliteImagery` | common | off | Ground colors from EOX satellite imagery for new worlds (also a toggle on the Customize screen) |
+| `caveLavaDepth` | common | 118 (16 to 4096) | How many blocks under sea level caves start to fill with lava in new worlds (under the sea floor out at sea). 118 is vanilla's depth, about Y -56; larger leaves more dry caves below. Each world keeps the depth it was made with |
 | `offline` | common | off | Never download; only places already cached generate. Restart to apply |
 | `cacheLimitGb` | common | 8 | Size limit for downloaded data in GB (0 for no limit); the least recently used files go first, when the game starts and as the cache grows |
 | `anyoneCanTravel` | common | off | Let every player use `/earth goto` on servers |
 
-Command-line `-Dearthplatform.far.detail`, `-Dearthplatform.far.textured`, `-Dearthplatform.clouds.layered`, `-Dearthplatform.clouds.quality`, `-Dearthplatform.clouds.opacity`, `-Dearthplatform.earth.offline` and `-Dearthplatform.earth.imagery` still win over the files. The other on/off developer flags are also settings (see [Engine switches](#engine-switches) below), and all of them are listed in [FLAGS.md](FLAGS.md).
+Command-line `-Dearthplatform.far.detail`, `-Dearthplatform.far.textured`, `-Dearthplatform.clouds.layered`, `-Dearthplatform.clouds.quality`, `-Dearthplatform.clouds.opacity`, `-Dearthplatform.earth.offline`, `-Dearthplatform.earth.imagery` and `-Dearthplatform.earth.caveLavaDepth` still win over the files. The other on/off developer flags are also settings (see [Engine switches](#engine-switches) below), and all of them are listed in [FLAGS.md](FLAGS.md).
 
 ### Engine switches
 

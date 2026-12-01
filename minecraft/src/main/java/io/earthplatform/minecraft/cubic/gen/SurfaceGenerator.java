@@ -88,6 +88,14 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     @Nullable private volatile TerrainSlabs terrainSlabs;
     /** Whether coarse dirt may generate; worlds keep it unless they pinned it off. */
     private volatile boolean coarseDirt = true;
+    /** Blocks under sea level (or under a lower floor) below which caves fill with lava; worlds keep vanilla's depth unless they pinned another. */
+    private volatile int caveLavaDepth = Underground.LAVA_DEPTH;
+    /** Vanilla's cave lava depth, in blocks under sea level (or under a lower floor): Y -56 under a sea at Y 62. */
+    public static final int DEFAULT_LAVA_DEPTH = Underground.LAVA_DEPTH;
+    /** The shallowest and deepest cave lava a world may pin, in blocks under its lava floor. */
+    public static final int LEAST_LAVA_DEPTH = Underground.LEAST_LAVA_DEPTH, MOST_LAVA_DEPTH = Underground.MOST_LAVA_DEPTH;
+    /** A cave lava depth within the range a world may pin. */
+    public static int lavaDepth(int depth) { return Underground.lavaDepth(depth); }
 
     /** Cave noise is drawn from {@code random} after whatever the subclass drew from it. */
     protected SurfaceGenerator(long seed, Registry<Biome> biomes, RandomSource random) {
@@ -111,6 +119,13 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     public final boolean coarseDirt() { return coarseDirt; }
     /** Lets a subclass reach its own parts when coarse dirt is turned off. */
     protected void onCoarseDirtOff() {}
+    /**
+     * Sets how many blocks under sea level (or under the local floor, where that is lower) caves fill with lava, for a
+     * world that pinned it before its first cube; clamped to {@link #LEAST_LAVA_DEPTH}..{@link #MOST_LAVA_DEPTH}.
+     */
+    public final void caveLavaDepth(int depth) { caveLavaDepth = Underground.lavaDepth(depth); }
+    /** Blocks under sea level (or a lower floor) below which this world's caves hold lava. */
+    public final int caveLavaDepth() { return caveLavaDepth; }
     protected static Holder<Biome> holder(Registry<Biome> registry, ResourceKey<Biome> key) { return registry.getHolderOrThrow(key); }
 
     /** Fractal noise: {@code octaves} layers of {@code noise}, each half as strong and 2.03x as fine, averaged by weight. */
@@ -1033,7 +1048,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                     else if (rock == null && depth >= 4 && bedrock(surface.under()) && Strata.Layers.face(depth, col.height, gi)) state = surface.under();
                     // Cave mouths open the top blocks only where nothing grows on them.
                     boolean open = y <= ceiling[ci] && (depth > 1 || surface.trees() == 0 && (Underground.rock(surface.top()) || surface.top() == GRAVEL));
-                    if (open && state != Underground.BEDROCK && Underground.cave(caveField, lx, ly, lz)) state = Underground.cavity(y, floor[ci], seaLevel());
+                    if (open && state != Underground.BEDROCK && Underground.cave(caveField, lx, ly, lz)) state = Underground.cavity(y, floor[ci], seaLevel(), caveLavaDepth);
                 }
                 if (state != AIR) section.setBlockState(lx, ly, lz, state, false);
             }
