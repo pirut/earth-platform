@@ -4,12 +4,15 @@ import json
 import os
 from pathlib import Path
 import secrets
+import gzip
+import shutil
 import socket
 import struct
 import subprocess
 import time
 
 from inventory import hashes, inventory, verified_copy
+from nbt import field, items, parse
 
 
 def recv(sock, size):
@@ -125,12 +128,26 @@ def boot(args, directory, restored):
     props.write_text("\n".join(line for line in lines if not line.startswith("rcon.password="))+"\n")
 
 
+def add_legacy_region(world, donor):
+    """Add an untouched old-engine tick fixture to the stopped generated world."""
+    cubes = field(parse(gzip.decompress(donor.read_bytes())), "cubes", 10)
+    totals = {lane: sum(len(items(cube.value, lane, 10)) for cube in cubes.values()
+                        if lane in cube.value) for lane in ("block_ticks", "fluid_ticks")}
+    if not all(totals.values()):
+        raise ValueError("fixture must contain pending legacy block and fluid ticks")
+    target = world / "dimensions/earthplatform/cubic/cubes" / donor.name
+    with target.open("xb") as output, donor.open("rb") as source:
+        shutil.copyfileobj(source, output)
+    print(f"Added stopped legacy fixture {donor.name}: {totals}", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("loader", choices=("neoforge", "fabric"))
     p.add_argument("checkout", type=Path)
     p.add_argument("gradle")
     p.add_argument("output", type=Path)
+    p.add_argument("--legacy-region", type=Path, help="nonoverlapping old-engine fixture region")
     args = p.parse_args()
     args.output = args.output.resolve()
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -140,6 +157,8 @@ def main():
     pin.parent.mkdir(parents=True)
     pin.write_text("generator=highlands-v1\n")
     boot(args, original, False)
+    if args.legacy_region:
+        add_legacy_region(world, args.legacy_region)
     expected = hashes(world)
     (args.output / "hashes.json").write_text(json.dumps(expected, indent=2, sort_keys=True))
     verified_copy(world, args.output / "backup", expected)

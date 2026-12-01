@@ -94,7 +94,13 @@ def cube_rows(cube, tag):
             if tuple(n // 16 for n in pos) != cube:
                 raise ValueError(f"out-of-cube {name} at {pos}")
             yield name, pos, str(i), [kind, delay, priority]
-    for key in extras.keys() - set(lanes):
+    if "post_process" in extras:
+        for i, mark in enumerate(field(extras, "post_process", 11)):
+            if not 0 <= mark <= 4095:
+                raise ValueError(f"invalid packed post-processing position {mark} in {cube}")
+            pos = absolute(cube, (mark & 15, (mark >> 4) & 15, mark >> 8))
+            yield "post_process", pos, str(i), mark
+    for key in extras.keys() - {*lanes, "post_process"}:
         yield "extras", origin, key, extras[key]
     known = {"x", "y", "z", "blocks", "biomes", "unpopulated", "untouched", "entities",
              "block_entities", "extras", *lanes}

@@ -72,3 +72,8 @@ in slot 4. It checks the entire stopped save, restores it into a new directory,
 starts a fresh JVM, and reads the item back via the loopback server console.
 A typed missing-mod container and a duplicate legacy fluid tick appear in the
 independent binary controls.
+
+To exercise legacy work in a played-save drill, pass
+`--legacy-region /path/to/pre-dispatch/cubes/r.-1.-80.-1.nbt` from the captured
+Highlands panel. After the server stops, the driver checks for both tick lanes
+and adds this disjoint region before hashing and backing up the save.

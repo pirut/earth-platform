@@ -11,3 +11,8 @@ its root. Verify with `shasum -a 256 -c /absolute/path/to/terrarium.sha256`
 from that directory and check that its file set matches the manifest exactly.
 The coordinate panel by itself does not establish that a particular structure,
 biome, ore or pending-tick lane was exercised.
+
+The pinned engine is Earth Platform 0.1.0-beta.88, Minecraft 1.21.1,
+NeoForge 21.1.259, Fabric Loader 0.16.14, Fabric API 0.116.17+1.21.1,
+Forge Config API Port 21.1.6 and OpenJDK 21.0.13.0.3. Runtime registry
+receipts and effective settings accompany each generated capture.

@@ -129,6 +129,7 @@ class WorldGateTest(unittest.TestCase):
         self.cube["block_entities"][0]["Items"][0]["components"]["test:n"] = n.Int(7)
         self.cube["entities"][0]["Passengers"][0]["UUID"][0] = 1
         self.cube["extras"]["post_process"] = n.IntArray([1, 3])
+        self.cube["extras"]["opaque"] = n.Long(7)
         self.cube["block_ticks"][0]["delay"] = n.Int(3)
         self.cube["fluid_ticks"].pop()
         self.cube.pop("unpopulated")
@@ -146,7 +147,9 @@ class WorldGateTest(unittest.TestCase):
         expected = ("blocks", "biomes", "block_entities", "entities", "extras", "block_ticks",
                     "fluid_ticks", "unpopulated", "untouched", "cube_fields", "heightmaps",
                     "carrier_fluid_ticks", "carrier_block_ticks", "live_entities", "saved_keys")
-        self.assertEqual(result, {category: 64 if category == "biomes" else 1 for category in expected})
+        counts = dict.fromkeys(expected, 1)
+        counts.update(biomes=64, post_process=4)
+        self.assertEqual(result, counts)
         if __name__ == "__main__":
             print(json.dumps(result, sort_keys=True))
 
