@@ -20,7 +20,13 @@ class PhotonCompatTest {
         assertThrows(IllegalStateException.class, () -> PhotonCompat.replace("#define OTHER\n", "(?m)^#define SHADOW_COLOR$", "", 1));
     }
 
-    /** Runs the edits on a real Photon v1.3b when EARTH_PHOTON_ZIP names one. */
+    /** Photon 1.4 passes harmonics in matrices on every driver; 1.3b only on Intel's (its fallback file). */
+    @Test void tellsHarmonicsInMatricesFromArrays() {
+        assertTrue(PhotonCompat.harmonicsInMatrices("mat3 sh_coeff_order_2(vec3 direction) {}\nstruct sh3 {\n    mat3 f1;\n};\n"));
+        assertFalse(PhotonCompat.harmonicsInMatrices("float[9] sh_coeff_order_2(vec3 direction) {}\nvec3 sh_evaluate(vec3[9] f, vec3 direction) {}\n"));
+    }
+
+    /** Runs the edits on a real Photon (v1.3b or v1.4) when EARTH_PHOTON_ZIP names one. */
     @Test void adaptsPhoton(@TempDir Path out) throws Exception {
         String zip = System.getenv("EARTH_PHOTON_ZIP");
         assumeTrue(zip != null && Files.isRegularFile(Path.of(zip)));

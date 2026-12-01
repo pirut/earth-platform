@@ -37,7 +37,7 @@ import org.slf4j.Logger;
 public final class PhotonCompat {
     private static final Logger LOGGER = LogUtils.getLogger();
     /** Bumped whenever the edits change, so older copies are rebuilt. */
-    private static final int VERSION = 4;
+    private static final int VERSION = 5;
     private static final String MODE = System.getProperty("earthplatform.photon.compat", "auto");
 
     private PhotonCompat() {}
@@ -159,7 +159,9 @@ public final class PhotonCompat {
         }
         Files.writeString(staging.resolve("program/earth_sky_sh.vsh"), SKY_SH_VERTEX);
         Files.writeString(staging.resolve("program/earth_sky_sh.fsh"),
-                skyShDeclarations(Files.readString(staging.resolve("program/d4a_generate_sky_sh.csh"))) + SKY_SH_MAIN);
+                skyShDeclarations(Files.readString(staging.resolve("program/d4a_generate_sky_sh.csh")))
+                + (harmonicsInMatrices(Files.readString(staging.resolve("include/utility/spherical_harmonics.glsl"))) ? "#define EARTH_SH_MATRICES\n" : "")
+                + SKY_SH_MAIN);
         Files.writeString(staging.resolve(DONE), "Photon adapted by Earth Platform for an OpenGL driver without compute shaders or with 16 texture units\n");
         deleteTree(copy);
         Files.createDirectories(copy.getParent());
@@ -262,6 +264,14 @@ public final class PhotonCompat {
             """;
 
     /**
+     * Whether the pack's harmonics code passes coefficients in matrices and a struct ({@code sh3})
+     * on every driver, as Photon 1.4 does, rather than in arrays with that form only on Intel's.
+     */
+    static boolean harmonicsInMatrices(String harmonics) {
+        return !harmonics.contains("float[9] sh_coeff_order_2") && harmonics.contains("struct sh3");
+    }
+
+    /**
      * The uniform declarations and includes of the pack's own sky light pass, read from the
      * player's copy so the fragment pass sees exactly what that pass would. Compute-only lines
      * (work group size, image and shared memory) are dropped.
@@ -301,8 +311,12 @@ public final class PhotonCompat {
             const int earth_rings = 16;
             const int earth_segments = 16;
 
+            #if defined MC_GL_RENDERER_INTEL || defined EARTH_SH_MATRICES
+            #define EARTH_SH_GROUPED
+            #endif
+
             void earth_basis(vec3 dir, out float basis[9]) {
-            #ifdef MC_GL_RENDERER_INTEL
+            #ifdef EARTH_SH_GROUPED
                 mat3 grid = sh_coeff_order_2(dir);
                 for (int k = 0; k < 9; ++k) basis[k] = grid[k / 3][k % 3];
             #else
@@ -312,7 +326,7 @@ public final class PhotonCompat {
 
             vec3 earth_irradiance_up(vec3 sky[9]) {
                 const vec3 up = vec3(0.0, 1.0, 0.0);
-            #ifdef MC_GL_RENDERER_INTEL
+            #ifdef EARTH_SH_GROUPED
                 sh3 grouped;
                 grouped.f1 = mat3(sky[0], sky[1], sky[2]);
                 grouped.f2 = mat3(sky[3], sky[4], sky[5]);
