@@ -803,10 +803,11 @@ public final class EarthGenerator extends SurfaceGenerator {
         // its shore, a few metres under the water's level in the old valley's slopes, rises to it. Below its dam
         // the valley keeps its drop.
         if (cover != null) {
-            double drowned = drownedLevel(x, z);
+            boolean[] under = new boolean[1];
+            double drowned = drownedLevel(x, z, under);
             if (!Double.isNaN(drowned)) {
-                int level = Mth.floor(SEA + 0.5 + Math.abs(drowned));
-                if (drowned > 0 && y < level) { out[0] = y; out[1] = level; return; }
+                int level = Mth.floor(SEA + 0.5 + drowned);
+                if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
                 if (y < level && y >= level - DROWNED_SHORE) y = level;
             }
         }
@@ -3580,34 +3581,52 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Level, in metres, of drowned water by a column: positive where it lies under that water, as
-     * the four samples round it are drowned water or drowned land ({@link #drownedLand}), or dry
-     * land above the level beside them;
-     * negative where one of them is drowned water, whose shore may rise to it; or NaN.
+     * Level, in metres, of drowned water by a column, or NaN where there is none. {@code under}
+     * tells whether the column lies under that water, as the four samples round it are drowned
+     * water or drowned land ({@link #drownedLand}), or dry land above the level beside them; or
+     * whether only some of them are drowned water, whose shore may rise to it. The level may lie
+     * under the sea's, as the Dead Sea's does.
      */
-    private double drownedLevel(int x, int z) {
+    private double drownedLevel(int x, int z, boolean[] under) {
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         int sx = Mth.floor(x / spacing - 0.5), sz = Mth.floor(z / spacing - 0.5);
         if (!mayDrown(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES))) return Double.NaN;
         if (FAST_DROWNED && !mayBeDrowned(sx, sz)) return Double.NaN;
         if (reachLevels(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES)).drownedLand == null) return Double.NaN;
-        int under = 0, banks = 0;
-        double level = Double.NaN;
-        float[] heights = new float[4];
+        float[] found = new float[4], heights = new float[4];
         for (int c = 0; c < 4; c++) {
             int nx = sx + (c & 1), nz = sz + (c >> 1), n = Math.floorMod(nz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(nx, WATER_SAMPLES);
             Reaches near = reachLevels(Math.floorDiv(nx, WATER_SAMPLES), Math.floorDiv(nz, WATER_SAMPLES));
             Survey survey = survey(Math.floorDiv(nx, WATER_SAMPLES), Math.floorDiv(nz, WATER_SAMPLES));
             heights[c] = survey.kind[n] == DRY_LAND ? survey.metres[n] : Float.NaN;
-            float found = (near.drowned[n >> 6] >>> (n & 63) & 1) != 0 ? near.samples[n] : near.drownedLand != null ? near.drownedLand[n] : Float.NaN;
-            if (Float.isNaN(found)) continue;
-            under++;
-            level = Double.isNaN(level) ? found : Math.max(level, found);
+            found[c] = (near.drowned[n >> 6] >>> (n & 63) & 1) != 0 ? near.samples[n] : near.drownedLand != null ? near.drownedLand[n] : Float.NaN;
         }
+        return drownedAround(found, heights, under);
+    }
+
+    /**
+     * The drowned level round a column from the four samples about it, or NaN where none of them is
+     * drowned: {@code found} is each sample's drowned water or drowned land level or NaN, and
+     * {@code heights} its dry ground or NaN. {@code under[0]} is set when the column lies under the
+     * water: all four are drowned, or the rest are dry land above the level. The level is returned
+     * as it is, whichever side of the sea's level it lies: told apart from a shore by its sign, the
+     * Dead Sea's level, 400 m under the sea's, read as the sea's own, and its shores stood in
+     * pillars of water 400 blocks high.
+     */
+    static double drownedAround(float[] found, float[] heights, boolean[] under) {
+        int wet = 0, banks = 0;
+        double level = Double.NaN;
+        for (int c = 0; c < 4; c++) {
+            if (Float.isNaN(found[c])) continue;
+            wet++;
+            level = Double.isNaN(level) ? found[c] : Math.max(level, found[c]);
+        }
+        under[0] = false;
+        if (wet == 0) return Double.NaN;
         // Between drowned water and land above its level, a column under the level is the reservoir's shore.
-        for (int c = 0; c < 4 && under > 0; c++) if (!Float.isNaN(heights[c]) && heights[c] >= level) banks++;
-        if (under > 0 && under + banks == 4 && banks > 0) under = 4;
-        return under == 4 ? Math.max(1e-3, level) : under > 0 ? -Math.max(1e-3, level) : Double.NaN;
+        for (int c = 0; c < 4; c++) if (!Float.isNaN(heights[c]) && heights[c] >= level) banks++;
+        under[0] = wet == 4 || wet + banks == 4;
+        return level;
     }
 
     /**
