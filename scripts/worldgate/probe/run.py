@@ -25,12 +25,16 @@ def main():
                    help="run this pin in its own fresh world and JVM")
     p.add_argument("--current-data", action="store_true",
                    help="use the current Earth preset, generator settings and normal dataset cache layout")
+    p.add_argument("--water-witnesses-only", action="store_true",
+                   help="capture the locked coastal and glacial sites as a separate current-data panel")
     p.add_argument("--generation-pack", choices=("bop", "regions", "stock"), default="bop")
     p.add_argument("--generation-mods", type=Path,
                    help="directory containing the checksummed generation jars for this loader")
     p.add_argument("--cache-manifest", type=Path,
                    help="explicit cache-sha256.json for the selected panel (required for current-data)")
     args = p.parse_args()
+    if args.water_witnesses_only and (not args.current_data or args.only_pin not in ("web-mercator-v1", "bte-dymaxion-v1")):
+        p.error("--water-witnesses-only requires --current-data and an Earth --only-pin")
     if args.current_data and args.generation_pack != "stock" and not args.generation_mods:
         p.error("--current-data needs --generation-mods")
     if args.generation_pack == "stock" and args.generation_mods:
@@ -94,7 +98,13 @@ def main():
                 raise ValueError(f"wrong generation mod checksum: {jar}")
             shutil.copyfile(jar, game / "mods" / jar.name)
             mod_hashes[jar.name] = artifact["sha256"]
+    env.pop("EARTH_BASELINE_WATER_SITES", None)
+    env.pop("EARTH_BASELINE_WATER_ONLY", None)
     if args.current_data:
+        water_sites = Path(__file__).resolve().parents[1] / "corpus/current/water-sites.json"
+        env["EARTH_BASELINE_WATER_SITES"] = str(water_sites)
+        if args.water_witnesses_only:
+            env["EARTH_BASELINE_WATER_ONLY"] = "1"
         env["EARTH_BASELINE_CURRENT_DATA"] = "1"
         args.cache.mkdir(parents=True, exist_ok=True)
         cache_link = game / "earthplatform/cache"
@@ -118,7 +128,7 @@ def main():
     probe = args.checkout / "minecraft/src/main/java/io/earthplatform/minecraft/diagnostics/FrozenCorpus.java"
     (root / "invocation.json").write_text(json.dumps(dict(head=head, loader=args.loader, jvm=version,
         cmd=cmd, inputs=inputs, probe=digest(probe), settings=digest(game / "server.properties"),
-        currentData=args.current_data, onlyPin=args.only_pin, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
+        currentData=args.current_data, onlyPin=args.only_pin, waterPanel=args.water_witnesses_only, generationPack=args.generation_pack if args.current_data else None, generationMods=mod_hashes, liveCarrierPin=args.live_carrier_pin), indent=2))
     with (root / "runtime.log").open("w") as log:
         subprocess.run(cmd, cwd=project, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     if not (capture / "COMPLETE").is_file():

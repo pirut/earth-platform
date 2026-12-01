@@ -85,3 +85,16 @@ its actual placed blocks instead intersected cube Y 3 and 4. The current probe
 retains the placed cube bounds and their neighbors. The partial save also
 contained naturally generated Galosphere deepslate palladium ore at
 (-5, 18, -4445169) and Regions Unexplored pine taiga and logs in the Black Forest.
+
+The stopped 604-cube Mercator warmup contained 376 ordered fluid ticks, 690
+block ticks and nine generated entity tags within the cold ocean ruin's placed
+bounds. mercator-ruin-witness.json and regions-mercator-coordinates.json in
+current/ record the observed values and coordinate order. The final repeated
+offline runs provide the equality proof for this panel.
+
+The offline water discovery identified minecraft:beach and
+earthplatform:glacial_lake on both projections. Its 5,106-file cache has the
+same checksums before and after the lookup. Use current/water-cache-sha256.json
+with the independent water panel. Lookup receipts alone do not certify every
+generated cube or tick. The water-panel run captures the actual regions,
+heightmaps and live restart to compare.

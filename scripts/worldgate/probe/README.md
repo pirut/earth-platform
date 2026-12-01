@@ -76,3 +76,14 @@ post-simulation cubes put the first dry block under the water column at Y
 12294, 12291 and 12292, respectively. The live replay records that block's
 actual XYZ, verifies adoption and consumption of the saved falling-water tick,
 and compares the resulting fluid and matched clock on both sides.
+
+`panel_pair.py CHECKOUT LOADER GRADLE CACHE OUTPUT PIN` runs two independent
+single-pin generations, restarts their actual carriers, and writes semantic
+diffs for pre-dispatch, post-simulation and restart. Use fresh output roots.
+For current data, supply the same cache manifest and generation-pack arguments
+as run.py. The current Earth panel includes the exact beach and glacial-lake
+coordinates discovered offline on both projections in
+`../corpus/current/water-sites.json`. Use `--water-witnesses-only` for a
+separate run over those two surface neighborhoods and the edit fixtures.
+The optional `--match-generated-uuids` uses the pre-dispatch bijection and
+writes its complete mapping alongside the three reports.

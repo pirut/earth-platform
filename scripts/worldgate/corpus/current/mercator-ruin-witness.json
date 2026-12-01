@@ -1,0 +1,80 @@
+{
+  "cubes": 604,
+  "scope": "observed Mercator warmup pre-dispatch shape, within placed ruin bounds",
+  "bounds": [
+    [
+      -671462,
+      -671460,
+      3,
+      4,
+      -219038,
+      -219036
+    ]
+  ],
+  "counts": {
+    "minecraft:water": 6883,
+    "fluid_ticks": 376,
+    "block_ticks": 690,
+    "minecraft:suspicious_gravel": 29,
+    "minecraft:chest": 4,
+    "generated_entity_tags": 9
+  },
+  "examples": {
+    "minecraft:water": {
+      "xyz": [
+        -10743380,
+        58,
+        -3504576
+      ],
+      "value": {
+        "level": "0"
+      }
+    },
+    "fluid_ticks": {
+      "xyz": [
+        -10743356,
+        58,
+        -3504576
+      ],
+      "value": [
+        "minecraft:water",
+        5,
+        0
+      ]
+    },
+    "block_ticks": {
+      "xyz": [
+        -10743356,
+        58,
+        -3504575
+      ],
+      "value": [
+        "minecraft:gravel",
+        2,
+        0
+      ]
+    },
+    "minecraft:suspicious_gravel": {
+      "xyz": [
+        -10743351,
+        58,
+        -3504576
+      ],
+      "value": {
+        "dusted": "0"
+      }
+    },
+    "minecraft:chest": {
+      "xyz": [
+        -10743355,
+        58,
+        -3504574
+      ],
+      "value": {
+        "waterlogged": "true",
+        "facing": "north",
+        "type": "single"
+      }
+    }
+  }
+}

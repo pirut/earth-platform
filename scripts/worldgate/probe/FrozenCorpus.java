@@ -128,15 +128,28 @@ public final class FrozenCorpus {
                     server.getWorldData().overworldData().setGameTime(1000); level.setDayTime(6000); level.random.setSeed(SEED);
                     LinkedHashSet<List<Integer>> coords = new LinkedHashSet<>();
                     List<int[]> centres = new ArrayList<>();
+                    boolean waterOnly = "1".equals(System.getenv("EARTH_BASELINE_WATER_ONLY"));
                     if (generator instanceof EarthGenerator earth) {
                         double[][] places = currentData
                                 ? new double[][] {{37.745,-119.59},{36.96,-122.02},{36.95,-122.05},{64.047,-16.185},{51.4166,-116.2150},{48.2,8.2},{47.0,10.0},{45.0,0}}
                                 : new double[][] {{37.745,-119.59},{36.96,-122.02},{46.58,8.41},{47.0,10.0},{45.0,0}};
-                        for (double[] place : places) {
+                        for (double[] place : waterOnly ? new double[0][] : places) {
                             double[] xz = earth.grid().toBlock(place[0],place[1]);
                             int cx = ((int)Math.floor(xz[0])) >> 4, cz = ((int)Math.floor(xz[1])) >> 4;
                             if (currentData) generator.prepareNear(cx * 16, cz * 16);
                             centres.add(new int[]{cx, generator.surfaceY(cx*16,cz*16)>>4, cz});
+                        }
+                        if (currentData) {
+                            String path = Objects.requireNonNull(System.getenv("EARTH_BASELINE_WATER_SITES"));
+                            var allSites = JSON.fromJson(Files.readString(Path.of(path)), com.google.gson.JsonObject.class);
+                            var sites = allSites.getAsJsonArray(pin);
+                            Files.writeString(fixture.resolve("water-sites.json"), JSON.toJson(sites));
+                            for (var site : sites) {
+                                var xyz = site.getAsJsonObject().getAsJsonArray("xyz");
+                                int x = xyz.get(0).getAsInt(), y = xyz.get(1).getAsInt(), z = xyz.get(2).getAsInt();
+                                generator.prepareNear(x, z);
+                                centres.add(new int[]{x >> 4, y >> 4, z >> 4});
+                            }
                         }
                     } else { centres.add(new int[]{0,generator.surfaceY(0,0)>>4,0}); centres.add(new int[]{-1,generator.surfaceY(-16,-16)>>4,-1}); }
                     for (int[] c : centres) for(int dx=-1;dx<=1;dx++) for(int dz=-1;dz<=1;dz++) {
@@ -145,7 +158,7 @@ public final class FrozenCorpus {
                         int ground=generator.surfaceY(x*16+8,z*16+8)>>4; int[] band={ground-1,Math.max(ground+1,generator.skyTopY(x*16+8,z*16+8)>>4)};
                         for(int y=band[0];y<=band[1];y++) coords.add(List.of(x,y,z));
                     }
-                    if (currentData && generator instanceof EarthGenerator) {
+                    if (currentData && !waterOnly && generator instanceof EarthGenerator) {
                         // The coast and ocean are adjacent fixed sites. Locate a natural shipwreck
                         // or ocean ruin with the old engine, then retain its whole 3x3 neighbourhood.
                         var structures = level.registryAccess().registryOrThrow(Registries.STRUCTURE);
