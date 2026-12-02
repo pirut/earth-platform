@@ -2,6 +2,8 @@ Earth Platform build 89 is a stability pass, with fixes for the problems players
 
 Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16.14 or newer with Fabric API. Optional mods may require newer loader versions.
 
+**Fabric players:** Forge Config API Port is no longer packed inside Earth Platform. Modrinth and CurseForge launchers install it for you; if you install by hand, add [Forge Config API Port](https://modrinth.com/mod/forge-config-api-port) to your mods folder.
+
 ### Fixes
 
 - **Stalled downloads:** A terrain download whose connection went quiet part-way (a Wi-Fi change, a VPN reconnecting) could hold its worker forever, and with enough of them terrain stopped loading until a restart. A download with no data for its whole timeout is now dropped and tried again; a slow one that keeps arriving is left to finish.
@@ -60,6 +62,10 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 - **Holes in far hills:** Under BSL and Complementary, patches of far terrain could show as flat, sky-colored sheets. Culling that skips hidden far terrain read its depth map wrongly on some drivers and left out terrain in plain view. Fixed.
 - **Purple or green far terrain:** Under packs that support Distant Horizons but not Voxy, and when a pack's far-terrain code failed to build, nearby far terrain could be purple or green (#348, #308). It is now drawn with the pack's own terrain shading.
 - **Photon on Macs:** Photon 1.4 and the older 1.2a failed on Macs, where Earth Platform adapts Photon for the Mac's graphics driver. Both work now.
+
+### Credits
+
+- **Credits page:** The mod's settings screen has a new Credits button. It thanks every data source, the projects Earth Platform builds on, everyone who reported an issue and everyone who contributed code.
 
 ### Multiplayer
 
