@@ -169,8 +169,6 @@ public final class CubicSettings {
                 if (!forestsId.isEmpty()) earth.enableForestTypes();
                 // Worlds keep coarse dirt unless they were made with it off.
                 if (!coarseDirt(properties)) earth.disableCoarseDirt();
-                // Worlds keep farmland in broad ragged patches unless they were made with fields on (#342).
-                if (fields(properties)) earth.enableFields();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
                 yield earth;
@@ -223,7 +221,6 @@ public final class CubicSettings {
         if (!"false".equals(System.getProperty("earthplatform.earth.forests"))) properties.setProperty("earth.forests", ForestTypes.ID);
         // Pinned only when off, so a world made without the setting, or with it on, has no such line and keeps coarse dirt.
         pinCoarseDirt(properties, coarseDirtOn());
-        pinFields(properties, fieldsOn());
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
@@ -237,15 +234,6 @@ public final class CubicSettings {
 
     /** Whether a world's pinned settings keep coarse dirt: they do unless {@code earth.coarseDirt} is {@code false}. */
     static boolean coarseDirt(Properties properties) { return !"false".equals(properties.getProperty("earth.coarseDirt")); }
-
-    /** Whether new worlds lay farmland out in fields: they do only with {@code -Dearthplatform.earth.fields=true} (or its setting). */
-    private static boolean fieldsOn() { return "true".equals(System.getProperty("earthplatform.earth.fields")); }
-
-    /** Writes the fields pin: only when it is on, so a world made with it off has no such line and keeps its farmland as it was. */
-    static void pinFields(Properties properties, boolean on) { if (on) properties.setProperty("earth.fields", "true"); }
-
-    /** Whether a world's pinned settings lay farmland out in fields: only when {@code earth.fields} is {@code true}. */
-    static boolean fields(Properties properties) { return "true".equals(properties.getProperty("earth.fields")); }
 
     /**
      * Blocks under sea level at which new worlds' caves start to fill with lava: vanilla's depth unless

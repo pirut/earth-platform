@@ -100,7 +100,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             CLAY = Blocks.CLAY.defaultBlockState(), MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState(),
             ANDESITE = Blocks.ANDESITE.defaultBlockState(), RED_SAND = Blocks.RED_SAND.defaultBlockState(),
             TERRACOTTA = Blocks.TERRACOTTA.defaultBlockState(), RED_SANDSTONE = Blocks.RED_SANDSTONE.defaultBlockState(),
-            CALCITE = Blocks.CALCITE.defaultBlockState(), DIRT_PATH = Blocks.DIRT_PATH.defaultBlockState(), POWDER_SNOW = Blocks.POWDER_SNOW.defaultBlockState(),
+            CALCITE = Blocks.CALCITE.defaultBlockState(), POWDER_SNOW = Blocks.POWDER_SNOW.defaultBlockState(),
             ORANGE_TERRACOTTA = Blocks.ORANGE_TERRACOTTA.defaultBlockState(), DIORITE = Blocks.DIORITE.defaultBlockState(),
             POOL = Blocks.WATER.defaultBlockState(), BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             RED_TERRACOTTA = Blocks.RED_TERRACOTTA.defaultBlockState(), LIGHT_GRAY_TERRACOTTA = Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState();
@@ -278,8 +278,6 @@ public final class EarthGenerator extends SurfaceGenerator {
     private boolean realms;
     /** The forest type map, for worlds pinned to it; null keeps forests to climate alone. */
     @Nullable private ForestTypes forestTypes;
-    /** Whether farmland is laid out in fields (#342); only worlds made with the setting on. */
-    private volatile boolean fields;
     /** Explicit override for custom regional trees (mainly for tests); null reads {@link EarthConfig#customTrees()}. */
     @Nullable private Boolean customTreesOverride;
     /** Explicit override for stand canopy height in metres (mainly for tests); null reads {@link #canopy}. */
@@ -473,12 +471,6 @@ public final class EarthGenerator extends SurfaceGenerator {
         this.maps = cover != null && maps ? EarthMaps.get() : null;
         this.realms = cover != null && realms && Ecoregions.get() != null;
     }
-
-    /** Lays farmland out in fields, in a world pinned with them on before its first cube (#342). */
-    public void enableFields() { fields = true; }
-
-    /** Whether this world lays farmland out in fields. */
-    public boolean fields() { return fields; }
 
     /** Makes forests' trees follow the forest type map: needleleaf, evergreen or deciduous broadleaf as it shows. */
     public void enableForestTypes() { forestTypes = cover == null ? null : ForestTypes.get(); }
@@ -4792,7 +4784,6 @@ public final class EarthGenerator extends SurfaceGenerator {
                                 covered.grass(), covered.flowers(), covered.ferns(), covered.broadleaf(), covered.scrub());
                 }
             }
-            if (fields && code == WorldCoverSource.CROPLAND && !built && covered != null) covered = field(covered, x, z, local, steep, voxel);
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
@@ -4832,128 +4823,6 @@ public final class EarthGenerator extends SurfaceGenerator {
         }
         if (top != GRASS || slope > 6) trees = 0;
         return new Surface(b, top, top == GRASS || top == COARSE_DIRT ? DIRT : STONE, trees, spruce, birch, grass, flowers, ferns);
-    }
-
-    /** Blocks between the middles of neighboring fields, on average (#342): about 160 m, as a mid-sized European field. */
-    static final int FIELD = 160;
-
-    /**
-     * Which field a column is in and how far it is from the field's edge: the fields are the cells of a jittered
-     * grid's Voronoi diagram, so each is a convex polygon with straight sides, as farmland seen from above.
-     * {@code seed} picks the points. Returns the field's cell (i, j), its point, the blocks to the nearest edge
-     * (measured square to the edge, so a hedge along it is as wide all the way), and the cell across that edge.
-     */
-    record Parcel(long i, long j, double px, double pz, double edge, long ni, long nj) {
-        /** A number for the field, the same from every column in it. */
-        long id() { return i * 0x9E3779B97F4A7C15L ^ j * 0xC2B2AE3D27D4EB4FL; }
-
-        /** A number for the edge between this field and the one across it, the same from either side. */
-        long edgeId() {
-            long a = id(), b = i == ni && j == nj ? a : ni * 0x9E3779B97F4A7C15L ^ nj * 0xC2B2AE3D27D4EB4FL;
-            return Math.min(a, b) * 31 + Math.max(a, b);
-        }
-    }
-
-    static Parcel parcel(long seed, double x, double z) {
-        long ci = Math.floorDiv((long) Math.floor(x), FIELD), cj = Math.floorDiv((long) Math.floor(z), FIELD);
-        double[] px = new double[9], pz = new double[9];
-        long bi = 0, bj = 0;
-        int best = -1;
-        double bestD = Double.MAX_VALUE;
-        for (int k = 0; k < 9; k++) {
-            long i = ci + k % 3 - 1, j = cj + k / 3 - 1;
-            long h = fieldHash(seed, i, j);
-            // Points kept off the cell's border, so no field is a sliver and none much more than twice another.
-            px[k] = (i + 0.2 + 0.6 * ((h & 0xFFFF) / 65536.0)) * FIELD;
-            pz[k] = (j + 0.2 + 0.6 * ((h >>> 16 & 0xFFFF) / 65536.0)) * FIELD;
-            double d = (x - px[k]) * (x - px[k]) + (z - pz[k]) * (z - pz[k]);
-            if (d < bestD) { bestD = d; best = k; bi = i; bj = j; }
-        }
-        double edge = Double.MAX_VALUE;
-        int across = best;
-        for (int k = 0; k < 9; k++) {
-            if (k == best) continue;
-            double dx = px[k] - px[best], dz = pz[k] - pz[best], length = Math.sqrt(dx * dx + dz * dz);
-            // Distance to the perpendicular bisector between the two points: the edge the two fields share.
-            double d = ((px[k] + px[best]) / 2 - x) * dx / length + ((pz[k] + pz[best]) / 2 - z) * dz / length;
-            if (d < edge) { edge = d; across = k; }
-        }
-        return new Parcel(bi, bj, px[best], pz[best], edge, ci + across % 3 - 1, cj + across / 3 - 1);
-    }
-
-    private static long fieldHash(long seed, long i, long j) {
-        long h = seed ^ i * 0x9E3779B97F4A7C15L ^ j * 0xC2B2AE3D27D4EB4FL;
-        h = (h ^ h >>> 30) * 0xBF58476D1CE4E5B9L;
-        h = (h ^ h >>> 27) * 0x94D049BB133111EBL;
-        return h ^ h >>> 31;
-    }
-
-    /** What a field grows, chosen for each field by the climate: green crop, crop in rows, ploughed soil or stubble. */
-    enum Crop { GREEN, ROWS, PLOUGHED, STUBBLE }
-
-    /**
-     * A field's crop: in monsoon rice country all green; in watered desert farms mostly green with some bare; in rain-fed
-     * farmland a quarter ploughed or in stubble at any one time, up to half the drier it is, as on the steppe and Spain's meseta.
-     */
-    static Crop crop(double roll, double rain, double temperature, boolean irrigated) {
-        if (rain > 1500 && temperature > 18) return roll < 0.75 ? Crop.GREEN : Crop.ROWS;
-        double bare = irrigated ? 0.2 : 0.25 + Mth.clamp((900 - rain) * 0.0005, 0, 0.25);
-        if (roll < bare / 2) return Crop.PLOUGHED;
-        if (roll < bare) return Crop.STUBBLE;
-        return roll < bare + (1 - bare) * 0.4 ? Crop.ROWS : Crop.GREEN;
-    }
-
-    /** What runs along a field's edge: a hedge or a line of trees, a farm track, or a strip of rough grass. */
-    enum Edge { HEDGE, TRACK, MARGIN }
-
-    /** Hedges and tree lines where it is wet enough for them, as the bocage; tracks everywhere; open margins most of all where it is dry. */
-    static Edge edge(double roll, double rain, double temperature) {
-        double hedge = rain < 450 || temperature < 2 ? 0 : rain < 700 ? 0.12 : 0.3;
-        return roll < hedge ? Edge.HEDGE : roll < hedge + 0.2 ? Edge.TRACK : Edge.MARGIN;
-    }
-
-    /** Blocks from a field's edge within which a column is its hedge, track or margin. */
-    private static final double EDGE_WIDTH = 1.0;
-
-    /**
-     * A cropland column's ground in a world with fields (#342): the field it is in grows one crop, and near by its edges
-     * show a hedge, track or margin. Steep ground, snow and rock keep the cover's own ground. Crop rows run across each
-     * field in its own direction, three blocks apart; at wider voxels they are dithered, so far terrain shows the field's
-     * mean colour without moire. Only ground blocks and the trees the generator already plants: nothing that ticks.
-     */
-    private Surface field(Surface s, int x, int z, Local local, double steep, int voxel) {
-        if (steep > 0.6 || s.top() != GRASS && s.top() != COARSE_DIRT || s.biome() == snowyPlains) return s;
-        Parcel parcel = parcel(seed, x + 0.5, z + 0.5);
-        double rain = local.rain(), t = local.temperature();
-        if (voxel <= 2 && parcel.edge() < EDGE_WIDTH) {
-            Edge edge = edge((fieldHash(seed ^ 0x45444745L, parcel.edgeId(), 0) & 0xFFFF) / 65536.0, rain, t);
-            return switch (edge) {
-                case HEDGE -> new Surface(s.biome(), GRASS, DIRT, 100, 0, t < 8 ? 4 : 1, 400, 440, true, Tree.OAK, false);
-                // A path block under snow turns to dirt when next updated, so where snow lies the track is bare dirt.
-                case TRACK -> new Surface(s.biome(), s.biome().value().getBaseTemperature() < 0.15f ? DIRT : DIRT_PATH, DIRT, 0, 0, 0, 2, 2, false);
-                case MARGIN -> new Surface(s.biome(), GRASS, DIRT, 0, 0, 0, 450, 520, false);
-            };
-        }
-        long h = fieldHash(seed, parcel.id(), 1);
-        ClimateZone zone = local.zone();
-        // Farms in a desert are watered; on the steppe, as Spain's meseta and Ukraine's, most are dry-farmed.
-        boolean irrigated = zone == ClimateZone.COLD_DESERT || zone == ClimateZone.HOT_DESERT || rain < 250;
-        Crop crop = crop((h & 0xFFFF) / 65536.0, rain, t, irrigated);
-        return switch (crop) {
-            case GREEN -> new Surface(s.biome(), GRASS, DIRT, 0, 0, 0, 520, 525, false);
-            case PLOUGHED -> new Surface(s.biome(), DIRT, DIRT, 0, 0, 0, 2, 2, false);
-            case STUBBLE -> new Surface(s.biome(), COARSE_DIRT, DIRT, 0, 0, 0, 40, 40, false);
-            case ROWS -> {
-                boolean furrow;
-                if (voxel == 1) {
-                    double angle = (h >>> 16 & 0xFFFF) / 65536.0 * Math.PI;
-                    double across = (x + 0.5 - parcel.px()) * Math.cos(angle) + (z + 0.5 - parcel.pz()) * Math.sin(angle);
-                    furrow = Math.floorMod((long) Math.floor(across), 3) == 0;
-                } else furrow = Math.floorMod(mix(x, 0x524F5753L, z), 3) == 0;
-                yield furrow ? new Surface(s.biome(), DIRT, DIRT, 0, 0, 0, 2, 2, false)
-                        : new Surface(s.biome(), GRASS, DIRT, 0, 0, 0, 600, 600, false);
-            }
-        };
     }
 
     /** Ocean biome and sediment from climate and depth; southern freezing seas keep their bear-free biome. */
