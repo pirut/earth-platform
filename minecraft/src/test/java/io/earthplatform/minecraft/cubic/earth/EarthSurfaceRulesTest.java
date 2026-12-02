@@ -264,6 +264,31 @@ class EarthSurfaceRulesTest {
         // The Alps' subalpine belt, as cool in summer for its height but with continental seasons, keeps its taiga.
         assertFalse(EarthGenerator.subpolarOpen(new EarthGenerator.Local(ClimateZone.SUBARCTIC, 0.5, 9.5, 2300, ClimateSource.DFC)));
     }
+
+    @Test
+    void maritimeSubarcticGrassKeepsItsMossAndPeat() {
+        // #254 follow-up: the treeless Iceland rule also reaches Norway's outer coast (Andoya, 69 N), where it laid the
+        // hillsides out as one lawn. The open ground keeps the patches any subarctic heath has, still without a tree.
+        int[] gorge = earth.block(63.7761, -18.1753);
+        int y = earth.seaLevel() + 40;
+        var maritime = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 4.5, 10, 1600, ClimateSource.DFC);
+        assertTrue(EarthGenerator.subpolarOpen(maritime));
+        assertEquals(net.minecraft.world.level.block.Blocks.MOSS_BLOCK, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState(), 0.6).getBlock());
+        assertEquals(net.minecraft.world.level.block.Blocks.PODZOL, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState(), -0.6).getBlock());
+        assertEquals(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState(), 0.02).getBlock());
+        assertEquals(net.minecraft.world.level.block.Blocks.STONE, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), 0.6).getBlock());
+        for (int code : new int[] {WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND}) {
+            int moss = 0, peat = 0, grass = 0, columns = 0;
+            for (int dz = -160; dz < 160; dz += 5) for (int dx = -160; dx < 160; dx += 5) {
+                Surface surface = earth.covered(code, gorge[0] + dx, gorge[1] + dz, y, maritime, 0.02, 99, 0, 1);
+                columns++;
+                if (surface.top().is(net.minecraft.world.level.block.Blocks.MOSS_BLOCK)) moss++;
+                else if (surface.top().is(net.minecraft.world.level.block.Blocks.PODZOL)) peat++;
+                else if (surface.top().is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) grass++;
+            }
+            assertTrue(moss > columns / 100 && peat > columns / 100 && grass > moss + peat, "cover " + code + ": moss " + moss + " peat " + peat + " grass " + grass + " of " + columns);
+        }
+    }
     @Test
     void arcticColdPeatlandDoesNotAssignUnfrozenBogOrSwamp() {
         // Canadian Low Arctic tundra (issue #268): flat terrain, TUNDRA ecoregion, freezing mean annual temp.

@@ -5263,7 +5263,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                     }
                     // Boreal scrub and bog: dark taiga ground, moss and podzol, stunted spruce.
                     case SUBARCTIC -> t < -3 ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 250, 260, false)
-                            : subpolarOpen(local) ? new Surface(modded.shrubland, top, DIRT, lowStand(x, z, voxel) ? 0 : trees, 2, 8, 250, 260, false)
+                            : subpolarOpen(local) ? new Surface(modded.shrubland, borealGround(top, patch), DIRT, lowStand(x, z, voxel) ? 0 : trees, 2, 8, 250, 260, false)
                             : boreal(top, patch, trees, modded);
                     case TUNDRA, ICE -> new Surface(coldSnowy(x, z, local) ? snowyPlains : modded.tundra, top, DIRT, 0, 0, 0, 250, 300, false);
                     // Heath with azaleas in half of the humid temperate scrub.
@@ -5526,7 +5526,8 @@ public final class EarthGenerator extends SurfaceGenerator {
             case TUNDRA, ICE -> new Surface(modded.tundra, top, DIRT, 0, 0, 0, 300, 360, false);
             case SUBPOLAR_OCEANIC -> new Surface(modded.grassland, top, DIRT, 0, 0, 0, 330, 350, false);
             // Iceland's lowlands are subarctic by Köppen but their open grass has no spruce on it, as on the subpolar coasts.
-            case SUBARCTIC -> subpolarOpen(local) ? new Surface(modded.grassland, top, DIRT, 0, 0, 0, 330, 350, false)
+            // The ground keeps the moss and peat among its grass that any subarctic heath has: all grass, it lay as a lawn.
+            case SUBARCTIC -> subpolarOpen(local) ? new Surface(modded.grassland, borealGround(top, patch), DIRT, 0, 0, 0, 330, 350, false)
                     : boreal(top, patch, top == GRASS ? 1 : 0, modded);
             // Sunflower fields on the continental steppes and farmland.
             case CONTINENTAL -> patch > 0.45 ? new Surface(sunflowerPlains, top, DIRT, 1, 0, 1, 330, 420, false)
@@ -5549,6 +5550,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     static final double SUBPOLAR_WARMEST = 11.5;
+
     /** Most degrees the warmest month stands over the year's mean in an ocean-tempered climate (Iceland 4 to 7, the Alps 9). */
     static final double SUBPOLAR_SWING = 8;
 
@@ -5560,8 +5562,12 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Open boreal ground, between the forests of the taiga: moss and podzol among dark grass, a few spruces. */
     private Surface boreal(BlockState top, double patch, int trees, ModdedBiomes modded) {
-        BlockState ground = top != GRASS ? top : patch > 0.35 ? MOSS : patch < -0.4 ? PODZOL : GRASS;
-        return new Surface(modded.firClearing, ground, DIRT, 8 * trees, 10, 1, 300, 320, true);
+        return new Surface(modded.firClearing, borealGround(top, patch), DIRT, 8 * trees, 10, 1, 300, 320, true);
+    }
+
+    /** Open subarctic ground: patches of moss and of podzol among the grass, wherever the ground is not rock or snow already. */
+    static BlockState borealGround(BlockState top, double patch) {
+        return top != GRASS ? top : patch > 0.35 ? MOSS : patch < -0.4 ? PODZOL : GRASS;
     }
 
     /** Whether a land cover class is marsh or mangrove, which meets the sea without a beach. */
