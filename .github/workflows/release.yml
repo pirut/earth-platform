@@ -127,6 +127,15 @@ jobs:
             echo "EARTH_BUG_COURIER_JAR=$PWD/bugcourier-neoforge.jar"
           } >> "$GITHUB_ENV"
 
+      # The in-game Credits page lists everyone who opened an issue or had a pull request merged.
+      # Refresh it from GitHub so each release carries the current lists; if GitHub can't be read,
+      # the script keeps the checked-in lists and the build goes on.
+      - name: Refresh the in-game credits
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/update_credits.py
+
       - name: Build and test
         if: steps.tag.outputs.skip != 'true'
         working-directory: minecraft

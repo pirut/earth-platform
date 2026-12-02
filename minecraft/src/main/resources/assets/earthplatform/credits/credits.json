@@ -1,0 +1,176 @@
+{
+ "_comment": "Made by scripts/update_credits.py from CREDITS.md and the GitHub issue tracker. Don't edit by hand.",
+ "data": [
+  {
+   "name": "Elevation: AWS Terrain Tiles",
+   "thanks": "Thank you to Mapzen and the Tilezen community for assembling these tiles from dozens of national surveys, to Amazon Web Services for hosting them openly, and to every agency listed below."
+  },
+  {
+   "name": "Fjords and the far north: Copernicus DEM GLO-30",
+   "thanks": "Thank you to the European Union, ESA, DLR and Airbus for the Copernicus programme and for making this global model free to use."
+  },
+  {
+   "name": "United States: USGS 3DEP",
+   "thanks": "Thank you to the U.S. Geological Survey and its partners for surveying the country in such detail and putting it in the public domain."
+  },
+  {
+   "name": "Antarctica: REMA",
+   "thanks": "Thank you to the Polar Geospatial Center, the Byrd Polar and Climate Research Center and the U.S. National Science Foundation for mapping a whole continent and sharing it."
+  },
+  {
+   "name": "Canada: HRDEM",
+   "thanks": "Thank you to Natural Resources Canada and the provinces and territories whose lidar surveys it gathers."
+  },
+  {
+   "name": "France: RGE ALTI",
+   "thanks": "Thank you to IGN, the French national mapping agency, for opening its data to everyone."
+  },
+  {
+   "name": "Japan: GSI elevation tiles",
+   "thanks": "Thank you to the Geospatial Information Authority of Japan for publishing its maps as open tiles."
+  },
+  {
+   "name": "Land cover: ESA WorldCover",
+   "thanks": "Thank you to the European Space Agency and the WorldCover consortium for this open map of the whole planet."
+  },
+  {
+   "name": "Climate: CHELSA",
+   "thanks": "Thank you to Dirk Karger and the CHELSA team at WSL for these climatologies, released free for anyone to use."
+  },
+  {
+   "name": "Rivers: JRC Global Surface Water",
+   "thanks": "Thank you to the European Commission's Joint Research Centre, Google and the Copernicus programme for mapping decades of the world's surface water and sharing it without restriction."
+  },
+  {
+   "name": "Helgoland elevation: Schleswig-Holstein DGM5",
+   "thanks": "ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)."
+  },
+  {
+   "name": "Estonia's surveyed rivers",
+   "thanks": "Estonian Topographic Database (ETAK) watercourses, 2026-11-14, Republic of Estonia Land and Spatial Development Board."
+  },
+  {
+   "name": "Ecoregions: RESOLVE Ecoregions 2017",
+   "thanks": "Thank you to RESOLVE, Eric Dinerstein and the many co-authors for this map of the world's 846 ecoregions."
+  },
+  {
+   "name": "Forest types: Copernicus Global Land Service",
+   "thanks": "Thank you to the Copernicus Global Land Service, VITO and the team behind the 100 m global land cover for mapping the world's forest types and sharing them openly."
+  },
+  {
+   "name": "Tree heights: Meta and WRI canopy height maps",
+   "thanks": "Thank you to Meta and the World Resources Institute for mapping the height of the world's trees and sharing the map openly."
+  },
+  {
+   "name": "Rock: Global Lithological Map and HydroATLAS",
+   "thanks": "Thank you to Jens Hartmann and Nils Moosdorf for the Global Lithological Map, and to the HydroATLAS team for carrying it basin by basin."
+  },
+  {
+   "name": "Red ground: NASA Blue Marble",
+   "thanks": "Thank you to NASA's Earth Observatory and the GIBS team."
+  },
+  {
+   "name": "Soil: ISRIC SoilGrids",
+   "thanks": "Thank you to ISRIC - World Soil Information and the SoilGrids team."
+  },
+  {
+   "name": "Ground colors (optional): Sentinel-2 cloudless",
+   "thanks": "Thank you to EOX IT Services for their cloudless view of the Earth."
+  },
+  {
+   "name": "Spawn picker globe",
+   "thanks": "Thank you to NASA Earth Observatory and Reto Stöckli for the Blue Marble."
+  },
+  {
+   "name": "Country borders",
+   "thanks": "Thank you to Natural Earth and its volunteers for free, public domain map data."
+  },
+  {
+   "name": "Town names",
+   "thanks": "Thank you to GeoNames and its contributors for a free gazetteer of the whole world."
+  }
+ ],
+ "software": [
+  {
+   "name": "Software",
+   "thanks": "Earth Platform runs on NeoForge and on Fabric with Fabric API."
+  },
+  {
+   "name": "Distant terrain: thank you, Voxy and Distant Horizons",
+   "thanks": "Earth Platform's far terrain would not exist without Voxy by Cortex (MCRcortex) and Distant Horizons by James Seibel and contributors."
+  },
+  {
+   "name": "Culling ideas: thank you, Horizon",
+   "thanks": "Horizon, an open-source (MIT) rewrite of Minecraft: Java Edition in Rust, showed how to leave out terrain the camera can't see: culling near terrain by which faces of each section its open space joins, as Minecraft does, and occlusion culling in two phases, drawing what was seen last frame first and then testing everything else against the depth it left, in the same frame."
+  },
+  {
+   "name": "Filling every level first: thank you, SeedGen",
+   "thanks": "Voxy SeedGen and Distant Horizons SeedGen by MobiusMeansBusiness showed how fast a far view can stand when every ring is written straight at the detail it is drawn at and made finer as the player comes nearer."
+  },
+  {
+   "name": "Earlier Earth and cubic-chunks projects",
+   "thanks": "The Cubic Chunks mods, Terrarium and Terra++ (Build The Earth) proved that tall worlds and a real-scale Earth in Minecraft are possible."
+  }
+ ],
+ "issueReporters": [
+  "aaravphutane21-ui",
+  "alexreunice1-dev",
+  "Ampersand20",
+  "antoziom",
+  "asma6567723-sketch",
+  "CataclysmPig",
+  "Cheesidibb1",
+  "clods2",
+  "Cocopioche",
+  "CraizToxin",
+  "DarthKodar",
+  "DeusExMachina2295",
+  "eflamcu27",
+  "eversolea",
+  "FelixSkoglund",
+  "felixturtle",
+  "g4vg4v",
+  "Gooseious",
+  "graperpie",
+  "hyphaeman",
+  "Ilayst12",
+  "ItzTotality1",
+  "izabellasoza-cmd",
+  "j9w2vt5b2h-cmyk",
+  "jamoellm",
+  "JooshMelon",
+  "KlausCuDolce77",
+  "kokohoiko",
+  "Lars416",
+  "Le4nderS",
+  "lemoney53",
+  "M1sterYakuza",
+  "mastupidman",
+  "MaxLananas",
+  "maybeestonian",
+  "minecrafteraaron311",
+  "minecraftuser2222",
+  "neelz07",
+  "NOTjeremy1432",
+  "pigeon-nation",
+  "proalin122-arch",
+  "provesentience",
+  "RadoslavTsvetkov",
+  "Rodion-Salkov",
+  "roselinmclaughlin",
+  "RS8-2",
+  "Seatomato1",
+  "speedpilot11",
+  "supercibersport",
+  "suspicious-anon",
+  "thegreatwarrior-wq",
+  "therotmaster",
+  "verax28",
+  "WGCodings",
+  "Zmanitee"
+ ],
+ "contributors": [
+  "Cheesidibb1",
+  "VanceCStone"
+ ]
+}

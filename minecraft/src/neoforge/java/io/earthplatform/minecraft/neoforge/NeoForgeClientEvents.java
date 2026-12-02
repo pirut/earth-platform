@@ -11,6 +11,7 @@ import io.earthplatform.minecraft.platform.Loader;
 import io.earthplatform.minecraft.cubic.jet.JetHud;
 import io.earthplatform.minecraft.cubic.play.EarthWorlds;
 import io.earthplatform.minecraft.cubic.play.client.EarthCompassHud;
+import io.earthplatform.minecraft.cubic.play.client.EarthCreditsScreen;
 import io.earthplatform.minecraft.cubic.play.client.EarthFlight;
 import io.earthplatform.minecraft.cubic.play.client.EarthPlayClient;
 import net.minecraft.client.Minecraft;
@@ -48,7 +49,7 @@ public final class NeoForgeClientEvents {
 
         @SubscribeEvent public static void setup(FMLClientSetupEvent event) {
             ModList.get().getModContainerById(EarthPlatformMod.MOD_ID).orElseThrow()
-                    .registerExtensionPoint(IConfigScreenFactory.class, (IConfigScreenFactory) ConfigurationScreen::new);
+                    .registerExtensionPoint(IConfigScreenFactory.class, (IConfigScreenFactory) (mod, parent) -> EarthCreditsScreen.settings(new ConfigurationScreen(mod, parent)));
             event.enqueueWork(Flawless::offer);
         }
 
@@ -137,6 +138,7 @@ public final class NeoForgeClientEvents {
         Screen screen = event.getScreen();
         EarthPlayClient.createWorld(screen);
         EarthPlayClient.pauseMenu(screen, event.getListenersList(), event::addListener);
+        EarthCreditsScreen.addButton(screen);
     }
 
     @SubscribeEvent public static void clientCommands(RegisterClientCommandsEvent event) { PerfExportCommand.register(event.getDispatcher()); }

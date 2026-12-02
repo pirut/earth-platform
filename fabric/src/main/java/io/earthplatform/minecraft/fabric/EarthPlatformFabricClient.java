@@ -34,7 +34,7 @@ public final class EarthPlatformFabricClient implements ClientModInitializer {
         FabricPayloads.registerClient();
         // Forge Config API Port's Mod Menu integration (optional: it is only used when Mod Menu is installed) lists a
         // mod's config screen from this registry, so Mods > Earth Platform > Config opens the same screen as on NeoForge.
-        ConfigScreenFactoryRegistry.INSTANCE.register(EarthPlatformMod.MOD_ID, (modId, parent) -> new ConfigurationScreen(modId, parent));
+        ConfigScreenFactoryRegistry.INSTANCE.register(EarthPlatformMod.MOD_ID, (modId, parent) -> io.earthplatform.minecraft.cubic.play.client.EarthCreditsScreen.settings(new ConfigurationScreen(modId, parent)));
         KeyBindingHelper.registerKeyBinding(EarthFlight.KEY);
         KeyBindingHelper.registerKeyBinding(io.earthplatform.minecraft.cubic.play.client.EarthPostcardScreen.KEY);
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> Flawless.offer());
@@ -62,6 +62,7 @@ public final class EarthPlatformFabricClient implements ClientModInitializer {
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             EarthPlayClient.createWorld(screen);
             EarthPlayClient.pauseMenu(screen, Screens.getButtons(screen), Screens.getButtons(screen)::add);
+            io.earthplatform.minecraft.cubic.play.client.EarthCreditsScreen.addButton(screen);
         });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> PerfExportCommand.register(dispatcher));
     }

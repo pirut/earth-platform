@@ -4,7 +4,7 @@
 
 Earth Platform builds its world from this open data. Apart from the few small files marked bundled below, none of it ships in the mod: the mod downloads each area while you play and keeps it in `earthplatform/cache` in your game folder. Earth Platform changes these data to make a Minecraft world (resampling, block and biome choices, procedural detail), so the result is not the original data, not a survey, and not for navigation.
 
-The same credits appear in game under Mods → Earth Platform, and as a short line when you arrive on the Earth.
+The same credits appear in game under Mods → Earth Platform, on the Credits page of Earth Platform's settings (Mods → Earth Platform → Config → Credits, which also thanks everyone who reported an issue or had a pull request merged), and as a short line when you arrive on the Earth. The Credits page is made from this file and the GitHub issue tracker by `scripts/update_credits.py`, which every release runs before it builds.
 
 ## Elevation: AWS Terrain Tiles
 
