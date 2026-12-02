@@ -187,10 +187,11 @@ public final class ImagerySource implements AutoCloseable {
             }
         }
         if (!allowNetwork) throw new MissingTerrainException("Imagery tile " + name + " not cached and network access is disabled");
-        byte[] bytes = files.fetch(base.resolve(name), 0, MAX_TILE_BYTES);
-        if (bytes == null) bytes = new byte[0];
+        RangeFiles.FetchResult fetched = files.fetchResult(base.resolve(name), 0, MAX_TILE_BYTES);
+        byte[] bytes = fetched.isOk() ? fetched.bytes() : new byte[0];
         int[] pixels = decode(bytes);
-        if (cached != null) DiskCache.write(cached, bytes);
+        // A refusal (403) is not kept: on a filtered network it would blank this tile for good.
+        if (cached != null && !fetched.isForbidden()) DiskCache.save(cached, bytes);
         return pixels;
     }
 

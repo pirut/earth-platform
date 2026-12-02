@@ -125,6 +125,17 @@ final class FarColumnMesh {
     }
 
     Built build() {
+        try {
+            return buildParts();
+        } catch (Throwable failure) {
+            // The water's vertex memory is off the heap: a mesh that throws part way must not leave it behind.
+            if (waterMemory != null) waterMemory.close();
+            for (ByteBufferBuilder each : wallMemory) if (each != null) each.close();
+            throw failure;
+        }
+    }
+
+    private Built buildParts() {
         // The ground is drawn as one smooth surface rather than voxels, so only water is meshed voxel by voxel.
         // Trees are part of that surface: a leaf voxel this far out is 32 blocks or more, and as a box it floated over the slope.
         boolean smooth = smooth(job);

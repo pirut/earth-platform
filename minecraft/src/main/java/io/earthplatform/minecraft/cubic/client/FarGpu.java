@@ -308,6 +308,9 @@ final class FarGpu {
         FarArenaRanges.Allocation range = null;
         for (Arena candidate : arenas) if ((range = candidate.allocate(size)) != null) { arena = candidate; break; }
         if (arena == null) {
+            // More than a whole arena holds (only where the driver's texture buffers are small): a new one would
+            // not take it either, and was made and kept, empty, on every remesh of such a column.
+            if (size > arenaQuads) return null;
             arena = new Arena(arenaQuads);
             arenas.add(arena);
             range = arena.allocate(size);

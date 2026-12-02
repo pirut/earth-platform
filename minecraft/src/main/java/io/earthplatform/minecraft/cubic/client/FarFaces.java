@@ -39,6 +39,13 @@ final class FarFaces {
     private final ConcurrentHashMap<TintKey, Integer> tints = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<TextureAtlasSprite, Integer> averages = new ConcurrentHashMap<>();
 
+    /** Forgets everything worked out from the block atlas and the colour maps, after a resource reload. */
+    void clear() {
+        faces.clear();
+        tints.clear();
+        averages.clear();
+    }
+
     Face face(BlockState state, Direction direction) {
         Face[] cached = faces.get(state);
         if (cached == null) cached = faces.computeIfAbsent(state, this::bake);

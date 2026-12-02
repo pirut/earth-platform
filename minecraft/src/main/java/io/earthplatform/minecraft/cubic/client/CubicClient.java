@@ -33,6 +33,7 @@ public final class CubicClient {
         if (levelAccessor instanceof ClientLevel level && CubicLevel.of(level) instanceof ClientCubeWorld world) {
             world.close();
             ((CubicLevel) level).earthplatform$setCubes(null);
+            io.earthplatform.minecraft.cubic.play.client.EarthClouds.forget();
         }
     }
 
@@ -115,7 +116,7 @@ public final class CubicClient {
         tickedAt = System.nanoTime();
         hold();
         ClientCubeWorld world = ClientCubeWorld.current();
-        if (world != null) { world.checkShaders(); world.renderer().tick(); world.far().tick(); }
+        if (world != null) { world.checkShaders(); world.checkResources(); world.renderer().tick(); world.far().tick(); }
         PhotonCloudsHook.tick();
         if (world != null && Timings.LOG && ++perfTicks % PERF_TICKS == 0) {
             Runtime runtime = Runtime.getRuntime();

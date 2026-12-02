@@ -157,30 +157,30 @@ class PMWeatherCompatTest {
                 "io.earthplatform.minecraft.cubic.mixin.compat.PMWeatherServerLevelMixin"),
                 "PMWeatherServerLevelMixin must not apply when PM Weather is absent");
 
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("earthplatform.cubic.mixins.json")) {
-            assertNotNull(in, "earthplatform.cubic.mixins.json");
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("earthplatform.compat.mixins.json")) {
+            assertNotNull(in, "earthplatform.compat.mixins.json");
             JsonObject root = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
             Set<String> common = strings(root.getAsJsonArray("mixins"));
             Set<String> client = strings(root.getAsJsonArray("client"));
 
             for (String expected : List.of(
-                    "compat.PMWeatherServerConfigMixin",
-                    "compat.PMWeatherLevelUpdaterMixin",
-                    "compat.PMWeatherSeasonalUpdaterMixin",
-                    "compat.PMWeatherServerLevelMixin",
-                    "compat.PMWeatherStormBoundsMixin",
-                    "compat.PMWeatherStormPosMixin",
-                    "compat.PMWeatherSupercellMixin",
-                    "compat.PMWeatherGameBusMixin",
-                    "compat.PMWeatherMoistureMixin",
-                    "compat.PMWeatherThermodynamicsMixin",
-                    "compat.PMWeatherSoundingMixin",
-                    "compat.PMWeatherCloudsMixin",
-                    "compat.PMWeatherWeatherHandlerMixin"
+                    "PMWeatherServerConfigMixin",
+                    "PMWeatherLevelUpdaterMixin",
+                    "PMWeatherSeasonalUpdaterMixin",
+                    "PMWeatherServerLevelMixin",
+                    "PMWeatherStormBoundsMixin",
+                    "PMWeatherStormPosMixin",
+                    "PMWeatherSupercellMixin",
+                    "PMWeatherGameBusMixin",
+                    "PMWeatherMoistureMixin",
+                    "PMWeatherThermodynamicsMixin",
+                    "PMWeatherSoundingMixin",
+                    "PMWeatherCloudsMixin",
+                    "PMWeatherWeatherHandlerMixin"
             )) {
                 assertTrue(common.contains(expected), "Missing common mixin " + expected);
             }
-            assertTrue(client.contains("compat.PMWeatherVolumeShaderMixin"), "Missing client mixin PMWeatherVolumeShaderMixin");
+            assertTrue(client.contains("PMWeatherVolumeShaderMixin"), "Missing client mixin PMWeatherVolumeShaderMixin");
         }
     }
 

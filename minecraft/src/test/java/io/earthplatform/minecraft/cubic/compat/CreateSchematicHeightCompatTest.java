@@ -44,13 +44,13 @@ class CreateSchematicHeightCompatTest {
                 "io.earthplatform.minecraft.cubic.mixin.compat.SableCarrierHeightMixin"),
                 "SableCarrierHeightMixin targets vanilla LevelReader and must apply");
 
-        try (InputStream in = getClass().getClassLoader().getResourceAsStream("earthplatform.cubic.mixins.json")) {
-            assertNotNull(in, "earthplatform.cubic.mixins.json");
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("earthplatform.compat.mixins.json")) {
+            assertNotNull(in, "earthplatform.compat.mixins.json");
             JsonObject root = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
             Set<String> common = strings(root.getAsJsonArray("mixins"));
-            assertTrue(common.contains("compat.CreateSchematicLevelMixin"), "Missing compat.CreateSchematicLevelMixin");
-            assertTrue(common.contains("compat.CreateSchematicRailMixin"), "Missing compat.CreateSchematicRailMixin");
-            assertTrue(common.contains("compat.SableCarrierHeightMixin"), "Missing compat.SableCarrierHeightMixin");
+            assertTrue(common.contains("CreateSchematicLevelMixin"), "Missing compat.CreateSchematicLevelMixin");
+            assertTrue(common.contains("CreateSchematicRailMixin"), "Missing compat.CreateSchematicRailMixin");
+            assertTrue(common.contains("SableCarrierHeightMixin"), "Missing compat.SableCarrierHeightMixin");
         }
     }
 

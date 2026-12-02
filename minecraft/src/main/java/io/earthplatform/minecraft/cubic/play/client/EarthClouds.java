@@ -205,6 +205,12 @@ public final class EarthClouds {
      */
     private static float[] lastClear;
     private static Object lastFar;
+
+    /** Lets go of the world left behind, which this would otherwise keep in memory until clouds draw in another. */
+    public static void forget() {
+        lastFar = null;
+        lastClear = null;
+    }
     private static int lastTops;
     private static double lastDeck, lastX, lastZ, lastRadius;
 

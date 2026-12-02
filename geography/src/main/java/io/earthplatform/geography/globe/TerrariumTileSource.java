@@ -3,11 +3,13 @@ package io.earthplatform.geography.globe;
 import io.earthplatform.geography.MissingTerrainException;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.Map;
@@ -440,7 +442,10 @@ public final class TerrariumTileSource implements AutoCloseable {
             }
         }
         try {
-            return DataWaits.get(shared).clone();
+            // Bounded like tile(): a leader that never returns must not hold its waiters with it.
+            return DataWaits.get(shared, timeout.toMillis() * 4, TimeUnit.MILLISECONDS).clone();
+        } catch (TimeoutException late) {
+            throw new MissingTerrainException("Timed out waiting for elevation tile " + zoom + "/" + x + "/" + y);
         } catch (ExecutionException failed) {
             if (failed.getCause() instanceof IOException io) throw io;
             if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
@@ -464,7 +469,7 @@ public final class TerrariumTileSource implements AutoCloseable {
         byte[] bytes = download(zoom, x, y);
         float[] values = TerrariumPng.decode(bytes);
         if (cached != null) {
-            DiskCache.write(cached, bytes, "tile");
+            DiskCache.save(cached, bytes, "tile");
         }
         return values;
     }
@@ -502,15 +507,33 @@ public final class TerrariumTileSource implements AutoCloseable {
                 // Asked again: a host can go down while this transfer waited its turn.
                 HostBackoff.reachable(uri, "Elevation tiles");
                 long start = System.nanoTime();
-                HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                // Read as a stream under an idle deadline: the request timeout ends at the headers, and a body
+                // that stalled after them would otherwise hold this thread, its transfer slot and every waiter.
+                HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 int status = response.statusCode();
+                byte[] body;
+                InputStream rawBody = response.body();
+                BodyDeadline deadline = new BodyDeadline(rawBody, timeout);
+                try (rawBody; InputStream stream = deadline.stream()) {
+                    // Error replies are small; a body past the cap is refused below, not held.
+                    body = stream.readNBytes(MAX_TILE_BYTES + 1);
+                    if (deadline.timedOut()) throw new HttpTimeoutException("Body read stalled for " + timeout.toMillis() + " ms for " + uri);
+                    if (status == 200) verifyWhole(response, body, uri);
+                } catch (InterruptedIOException interrupted) {
+                    throw interrupted;
+                } catch (IOException bodyFailure) {
+                    if (deadline.timedOut()) throw new HttpTimeoutException("Body read stalled for " + timeout.toMillis() + " ms for " + uri);
+                    throw bodyFailure;
+                } finally {
+                    deadline.close();
+                }
                 if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, "Elevation tiles", "HTTP " + status);
                 else HostBackoff.answered(uri);
                 if (status == 200) {
                     downloads.incrementAndGet();
-                    Downloads.count("Elevation tiles", response.body().length, System.nanoTime() - start);
-                    if (response.body().length > MAX_TILE_BYTES) throw new MissingTerrainException("Oversized elevation tile " + uri);
-                    return response.body();
+                    Downloads.count("Elevation tiles", body.length, System.nanoTime() - start);
+                    if (body.length > MAX_TILE_BYTES) throw new MissingTerrainException("Oversized elevation tile " + uri);
+                    return body;
                 }
                 if (status == 403 || status == 404) throw new MissingTerrainException("Elevation tile not available (" + status + "): " + uri);
                 last = new IOException("HTTP " + status + " for " + uri);
@@ -528,6 +551,14 @@ public final class TerrariumTileSource implements AutoCloseable {
             }
         }
         throw new MissingTerrainException("Elevation tile download failed after retries: " + uri + " (" + last + ")");
+    }
+
+    /** A body shorter than its announced length was cut on the way: an error to retry, never a tile. */
+    private static void verifyWhole(HttpResponse<?> response, byte[] body, URI uri) throws IOException {
+        long announced = response.headers().firstValueAsLong("Content-Length").orElse(-1L);
+        if (announced >= 0 && announced <= MAX_TILE_BYTES && body.length != announced) {
+            throw new IOException("Truncated elevation tile (" + body.length + " of " + announced + " bytes): " + uri);
+        }
     }
 
     /** Unmended tiles beside one being mended, for {@link TileSeams#seams}: null where there is none. */

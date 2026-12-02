@@ -64,8 +64,14 @@ public final class CubicEvents {
         });
     }
 
+    /**
+     * Server thread: whether the level save now running was asked to flush (see {@code CubicSaveFlushMixin}). True
+     * outside one, so a save from anywhere else waits for the disk as before.
+     */
+    public static boolean saveFlushes = true;
+
     public static void save(LevelAccessor levelAccessor) {
-        if (levelAccessor instanceof ServerLevel level && CubicLevel.of(level) instanceof ServerCubeWorld cubes) cubes.save();
+        if (levelAccessor instanceof ServerLevel level && CubicLevel.of(level) instanceof ServerCubeWorld cubes) cubes.save(saveFlushes);
     }
 
     public static void unload(LevelAccessor levelAccessor) {
@@ -157,12 +163,24 @@ public final class CubicEvents {
                 continue;
             }
             CubeGenerator generator = cubes.generator();
-            int ground = Math.max(generator.surfaceY(arrival.x, arrival.z), generator.waterY(arrival.x, arrival.z));
-            BlockPos at = new BlockPos(arrival.x, ground, arrival.z);
-            // Nobody may be there yet: the cubes in first must not go again while the rest, or the structures, are made.
-            cubes.keepAround(arrival.holder(), at);
-            ArrivalWait.Next next = ArrivalWait.step(arrival.waited, ArrivalWait.around(cubes, at));
-            Vec3 stand = next.step() == ArrivalWait.Step.GO ? standOn(cubes, arrival.x, arrival.z, false) : null;
+            // The ground can drop out of the caches during a long wait, and reading it again can fail (data host
+            // down, cache folder unwritable). That is a tick more to wait, on the same clock: thrown from here it
+            // ended the world tick and the server with it.
+            int ground;
+            ArrivalWait.Next next;
+            Vec3 found;
+            try {
+                ground = Math.max(generator.surfaceY(arrival.x, arrival.z), generator.waterY(arrival.x, arrival.z));
+                BlockPos at = new BlockPos(arrival.x, ground, arrival.z);
+                // Nobody may be there yet: the cubes in first must not go again while the rest, or the structures, are made.
+                cubes.keepAround(arrival.holder(), at);
+                next = ArrivalWait.step(arrival.waited, ArrivalWait.around(cubes, at));
+                found = next.step() == ArrivalWait.Step.GO ? standOn(cubes, arrival.x, arrival.z, false) : null;
+            } catch (io.earthplatform.geography.MissingTerrainException unavailable) {
+                next = new ArrivalWait.Next(ArrivalWait.Step.WAIT, new ArrivalWait.Wait(arrival.waited.ticks() + 1, arrival.waited.cubesIn()));
+                found = null;
+            }
+            Vec3 stand = found;
             if (stand == null) {
                 if (next.step() == ArrivalWait.Step.GIVE_UP || arrival.waited.ticks() >= ArrivalWait.TOTAL) {
                     ARRIVALS.remove(i);
@@ -447,9 +465,9 @@ public final class CubicEvents {
             player.teleportTo(overworld, spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, player.getYRot(), player.getXRot());
             return 1;
         }));
-        root.then(Commands.literal("find").then(Commands.argument("block", net.minecraft.commands.arguments.ResourceLocationArgument.id())
+        root.then(Commands.literal("find").requires(CubicEvents::mayMove).then(Commands.argument("block", net.minecraft.commands.arguments.ResourceLocationArgument.id())
                 .executes(context -> approach(context.getSource(), net.minecraft.commands.arguments.ResourceLocationArgument.getId(context, "block")))));
-        root.then(Commands.literal("goto").then(Commands.argument("latitude", DoubleArgumentType.doubleArg(-85, 85))
+        root.then(Commands.literal("goto").requires(CubicEvents::mayMove).then(Commands.argument("latitude", DoubleArgumentType.doubleArg(-85, 85))
                 .then(Commands.argument("longitude", DoubleArgumentType.doubleArg(-180, 180)).executes(context -> travel(context.getSource(),
                         DoubleArgumentType.getDouble(context, "latitude"), DoubleArgumentType.getDouble(context, "longitude"))))));
         root.then(Commands.literal("locate").then(Commands.argument("structure", net.minecraft.commands.arguments.ResourceLocationArgument.id())
@@ -483,6 +501,17 @@ public final class CubicEvents {
         dispatcher.register(root);
     }
 
+    /**
+     * Who may use the commands that move a player anywhere (entering and leaving the world stay open to all): operators and a singleplayer world's owner. They are the engine's
+     * own tools and skip whatever travel rules (permission, fares, cooldowns) a game built on it sets, and they read
+     * terrain on the server thread, so on a server they are not for everyone.
+     */
+    private static boolean mayMove(CommandSourceStack source) {
+        if (source.hasPermission(2)) return true;
+        ServerPlayer player = source.getPlayer();
+        return player != null && source.getServer().isSingleplayerOwner(player.getGameProfile());
+    }
+
     private static int enter(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
         ServerLevel level = source.getServer().getLevel(Cubic.LEVEL);
@@ -490,7 +519,11 @@ public final class CubicEvents {
             source.sendFailure(Component.literal("The cubic world is missing from this save."));
             return 0;
         }
-        Vec3 spot = arrival(cubes);
+        Vec3 spot = ArrivalWait.orNone(() -> arrival(cubes));
+        if (spot == null) {
+            source.sendFailure(Component.literal("Could not load the ground there yet. Try again in a minute."));
+            return 0;
+        }
         player.teleportTo(level, spot.x, spot.y, spot.z, player.getYRot(), player.getXRot());
         tellPlace(source, cubes, BlockPos.containing(spot));
         String credits = cubes.generator().credits();

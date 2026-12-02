@@ -229,20 +229,46 @@ public final class CubeStorage {
         }
     }
 
+    private volatile long writeFailureLogged;
+
     /**
      * Owner thread: writes changed regions on the writer thread, unless a write is still going,
      * then lets go of regions nobody has used for a while that hold nothing unwritten.
      */
     public void flushLater() {
         if (closing.get()) return;
-        if (writing.compareAndSet(false, true)) {
-            writer.execute(() -> {
-                try { writeAll(); }
-                catch (IOException | RuntimeException failure) { EarthPlatformMod.LOGGER.error("Could not write cube regions", failure); }
-                finally { writing.set(false); }
-            });
-        }
+        startWrite();
         letGo();
+    }
+
+    /** Set when a write was asked for while one ran: regions that one had already passed may have changed since. */
+    private volatile boolean again;
+
+    /** Any thread: starts a write of the changed regions, or has the one under way run once more when it ends. */
+    private void startWrite() {
+        if (closing.get()) return;
+        if (!writing.compareAndSet(false, true)) { again = true; return; }
+        again = false;
+        try {
+                writer.execute(() -> {
+                    try { writeAll(); }
+                    catch (IOException | RuntimeException failure) {
+                        // A write that keeps failing fails on every pass, every couple of seconds: said once a minute.
+                        long now = System.nanoTime();
+                        if (now - writeFailureLogged > TimeUnit.MINUTES.toNanos(1) || writeFailureLogged == 0) {
+                            writeFailureLogged = now;
+                            EarthPlatformMod.LOGGER.error("Could not write cube regions; trying again as the world runs", failure);
+                        }
+                    }
+                    finally {
+                        writing.set(false);
+                        // Asked again while this pass ran: what it had gone past by then is written now, not at the next ask.
+                        if (again) startWrite();
+                    }
+                });
+        } catch (java.util.concurrent.RejectedExecutionException shutDown) {
+            writing.set(false);
+        }
     }
 
     /**
@@ -408,11 +434,20 @@ public final class CubeStorage {
 
     private void writeAll() throws IOException {
         Files.createDirectories(directory);
+        IOException first = null;
         for (Region region : regions.values()) {
             region.touch();
-            region.flush();
+            // Each region on its own: one that cannot be written (a read-only file, one a sync or backup tool
+            // holds open) must not keep the regions after it from being saved until the world closes.
+            try { region.flush(); }
+            catch (IOException | RuntimeException failure) {
+                IOException io = failure instanceof IOException known ? known : new IOException("Could not write " + region.file, failure);
+                if (first == null) first = io;
+                else first.addSuppressed(io);
+            }
             region.touch();
         }
+        if (first != null) throw first;
     }
 
     private void letGo() {
@@ -451,12 +486,20 @@ public final class CubeStorage {
             if (cubes != null) return cubes;
             Map<Long, CompoundTag> read = new HashMap<>();
             cubes = read;
-            byte[] bytes;
-            try { bytes = Files.readAllBytes(file); }
-            catch (NoSuchFileException absent) { loaded = true; return cubes; }
-            catch (IOException failure) { block(failure); loaded = true; return cubes; }
-            try { cubes = parse(bytes); }
-            catch (IOException | RuntimeException failure) { setAside(failure); }
+            try {
+                byte[] bytes;
+                try { bytes = Files.readAllBytes(file); }
+                catch (NoSuchFileException absent) { loaded = true; return cubes; }
+                catch (IOException failure) { block(failure); loaded = true; return cubes; }
+                try { cubes = parse(bytes); }
+                catch (IOException | RuntimeException failure) { setAside(failure); }
+            } catch (Error fatal) {
+                // Out of memory part way through, most likely. Left as the empty map above, the region read as
+                // holding nothing, its area generated again, and the next write replaced the whole file with
+                // only those new cubes. Unread instead, so the next caller reads the file again.
+                cubes = null;
+                throw fatal;
+            }
             loaded = true;
             return cubes;
         }
@@ -631,7 +674,11 @@ public final class CubeStorage {
                 CompoundTag root = new CompoundTag();
                 root.putInt("v", CubeCodec.VERSION);
                 root.put("cubes", all);
-                NbtIo.writeCompressed(root, temp);
+                // Through a plain stream: NbtIo's own path variant opens the file for synchronous writes, so every
+                // buffer of a region was its own wait on the disk, on top of the one sync below that matters.
+                try (java.io.OutputStream out = new java.io.BufferedOutputStream(Files.newOutputStream(temp), 1 << 16)) {
+                    NbtIo.writeCompressed(root, out);
+                }
                 if (closed) return;
                 // On disk before it takes the old file's place: renamed while still in the system's buffers, a power
                 // cut could leave an empty file where the region was, and with it every edit in the region.

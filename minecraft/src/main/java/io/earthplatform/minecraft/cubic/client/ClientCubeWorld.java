@@ -128,6 +128,33 @@ public final class ClientCubeWorld extends CubeWorld {
         far.shadersChanged(ids);
     }
 
+    @Nullable private Object atlasMark;
+    private int lookOptions = -1;
+
+    /**
+     * Remeshes after what vanilla rebuilds its own chunks for and nothing told ours: a resource reload, which
+     * stitches the block atlas again and moves every sprite, and the options a mesh bakes in (graphics mode,
+     * smooth lighting, biome blend). Without it terrain kept the old textures until the player left and came back.
+     */
+    public void checkResources() {
+        var options = net.minecraft.client.Minecraft.getInstance().options;
+        int now = options.graphicsMode().get().getId() | (options.ambientOcclusion().get() ? 8 : 0) | options.biomeBlendRadius().get() << 4;
+        // Sprites are made anew by every stitch, so a different object here means a different atlas layout.
+        Object mark;
+        try {
+            mark = FarFaces.sprite(net.minecraft.resources.ResourceLocation.withDefaultNamespace("block/stone"));
+        } catch (RuntimeException midReload) {
+            return;
+        }
+        boolean first = atlasMark == null;
+        boolean reloaded = mark != atlasMark, optionsChanged = now != lookOptions;
+        atlasMark = mark;
+        lookOptions = now;
+        if (first || !reloaded && !optionsChanged) return;
+        renderer.remeshAll();
+        if (reloaded) far.resourcesReloaded();
+    }
+
     /** Drops every cube; the server streams them again, for example after a respawn. */
     public void reset() {
         for (Cube cube : new java.util.ArrayList<>(cubes.values())) {

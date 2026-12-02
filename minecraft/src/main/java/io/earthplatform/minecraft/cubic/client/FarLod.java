@@ -727,14 +727,23 @@ public final class FarLod {
     private static boolean programs() {
         if (merge != null) return true;
         if (failed) return false;
+        // All five or none: with the first kept and a later one failed, the test above passed on the next frame
+        // and the passes used the programs that were never made, ending the game as soon as a shader pack was on.
+        Program[] linked = new Program[5];
         try {
-            merge = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "far water depth");
-            surface = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.SURFACE, "far water surface depth");
-            smooth = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SMOOTH, "far terrain depth smoothing");
-            deepen = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.DEEPEN, "far water depth floor");
-            sun = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SUN, "far terrain sun shadows");
+            linked[0] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "far water depth");
+            linked[1] = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.SURFACE, "far water surface depth");
+            linked[2] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SMOOTH, "far terrain depth smoothing");
+            linked[3] = Program.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.DEEPEN, "far water depth floor");
+            linked[4] = Program.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SUN, "far terrain sun shadows");
+            surface = linked[1];
+            smooth = linked[2];
+            deepen = linked[3];
+            sun = linked[4];
+            merge = linked[0];
             return true;
         } catch (IllegalStateException failure) {
+            for (Program each : linked) if (each != null) each.close();
             failed = true;
             EarthPlatformMod.LOGGER.error("Far water can't be hidden behind far terrain under shaders; far water may show through far hills", failure);
             return false;
