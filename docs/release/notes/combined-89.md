@@ -33,6 +33,7 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 - **Causeways:** Causeways built of fill across lagoons, such as those at Cape Canaveral and Tampa Bay, stay whole instead of breaking into a line of islets.
 - **Country names:** The location readout names the right country in border towns far more often (Drobeta-Turnu Severin is in Romania). Borders now come from Natural Earth's 1:10m map, which adds about half a megabyte to the jar.
 - **Salt flats:** Salt on the floors of deep basins, such as Badwater in Death Valley, stays white instead of being covered by bare rock.
+- **Farmland:** Farmland in new worlds is green. The broad brown patches of coarse dirt that covered whole farming regions, such as Ukraine, the Beauce and Kansas, are gone. Worlds made on earlier builds keep theirs.
 
 ### Other mods
 
@@ -48,7 +49,6 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 ### Settings
 
 - **Cave lava depth:** `caveLavaDepth` in the common config sets how many blocks below sea level caves fill with lava in new worlds, from 16 to 4096. The default, 118, is what worlds generate now.
-- **Farm fields:** A new world setting, off by default, lays the farmland of new worlds out as a patchwork of fields about 100 to 200 blocks across: green crops, crop rows, ploughed soil or stubble as the climate suits, with hedges, tree lines, tracks or grass margins between them.
 
 ### Travel
 
