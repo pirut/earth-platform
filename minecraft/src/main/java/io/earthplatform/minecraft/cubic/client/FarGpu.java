@@ -498,6 +498,16 @@ final class FarGpu {
         GL20C.glUniform1f(program.location("earth_FogEnd"), RenderSystem.getShaderFogEnd());
         float[] fog = RenderSystem.getShaderFogColor(), colour = RenderSystem.getShaderColor();
         GL20C.glUniform4f(program.location("earth_FogColor"), fog[0], fog[1], fog[2], fog[3]);
+        if (FarShaders.RELIEF_ON && !packMode) {
+            net.minecraft.client.multiplayer.ClientLevel level = net.minecraft.client.Minecraft.getInstance().level;
+            float angle = level == null ? 0.0F : level.getSunAngle(net.minecraft.client.Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false));
+            // The sun's path, leant a little to the south so that noon still lights one side of a ridge; the moon by night, fainter.
+            float x = -(float) Math.sin(angle), y = (float) Math.cos(angle), strength = 0.9F;
+            if (y < 0.0F) { x = -x; y = -y; strength = 0.35F; }
+            float length = (float) Math.sqrt(x * x + y * y + 0.3F * 0.3F);
+            GL20C.glUniform4f(program.location("earth_Sun"), x / length, y / length, 0.3F / length, strength);
+            GL20C.glUniform1f(program.location("earth_Haze"), 2.5F / Math.max(1.0F, FarRenderer.edge()));
+        }
         GL20C.glUniform4f(program.location("earth_ColorModulator"), colour[0], colour[1], colour[2], colour[3]);
         if (program.terrain) GL20C.glUniform4f(program.location("iris_ColorModulator"), colour[0], colour[1], colour[2], colour[3]);
         GL20C.glUniform1i(program.location("earth_Quads"), QUAD_UNIT);

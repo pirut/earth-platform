@@ -134,6 +134,8 @@ public final class EngineToggles {
             // client file, far terrain
             off(CLIENT, Group.FAR_TERRAIN, "far.smooth", RESTART, EXPERIMENTAL, SODIUM),
             off(CLIENT, Group.FAR_TERRAIN, "far.blockTextures", RESTART, EXPERIMENTAL, SODIUM),
+            on(CLIENT, Group.FAR_TERRAIN, "far.relief", RESTART, SODIUM),
+            on(CLIENT, Group.FAR_TERRAIN, "far.closeTextures", RESTART),
             on(CLIENT, Group.FAR_TERRAIN, "far.fade", RESTART, SODIUM),
             on(CLIENT, Group.FAR_TERRAIN, "far.zoom", RESTART, SODIUM),
             on(CLIENT, Group.FAR_TERRAIN, "far.nearGround", RESTART),
