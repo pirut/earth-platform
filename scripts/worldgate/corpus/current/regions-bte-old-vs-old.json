@@ -1,0 +1,74 @@
+{
+  "scope": "two independent generations on the same loader, pre-dispatch cube compounds and saved keys; excludes heightmap and Anvil sidecars",
+  "pin": "bte-dymaxion-v1",
+  "seed": 339088,
+  "entropy": {
+    "profile": "unmodified constructor inputs"
+  },
+  "counts": {
+    "cubes": 552,
+    "firstNaturalModdedOre": 1776,
+    "secondNaturalModdedOre": 1776,
+    "cubesWithRawNbtDifferences": 30
+  },
+  "semanticDifferences": {
+    "blocks": 529,
+    "entities": 2
+  },
+  "witness": {
+    "firstOre": {
+      "cube": [
+        -452808,
+        -1,
+        -654008
+      ],
+      "xyz": [
+        -7244928,
+        -16,
+        -10464114
+      ],
+      "id": "galosphere:deepslate_palladium_ore"
+    },
+    "secondOre": {
+      "cube": [
+        -452808,
+        -1,
+        -654008
+      ],
+      "xyz": [
+        -7244928,
+        -16,
+        -10464114
+      ],
+      "id": "galosphere:deepslate_palladium_ore"
+    }
+  },
+  "loader": "neoforge",
+  "modpack": "Regions Unexplored and Galosphere",
+  "blockExample": {
+    "cube": [
+      -781210,
+      80,
+      -357021
+    ],
+    "xyz": [
+      -12499348,
+      1280,
+      -5712323
+    ],
+    "slot": "",
+    "old": [
+      "minecraft:air",
+      {}
+    ],
+    "new": [
+      "regions_unexplored:pine_leaves",
+      {
+        "waterlogged": "false",
+        "distance": "1",
+        "persistent": "false"
+      }
+    ]
+  },
+  "sourceSHA256": "e5bfd6645e24b03d7f78dee52c882563296eb8d0b1cbfef3cb6a05af26d4f8dd"
+}

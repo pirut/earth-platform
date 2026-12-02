@@ -1,0 +1,30 @@
+diff --git a/minecraft/build.gradle b/minecraft/build.gradle
+index 9b5b89aa..eb2beab3 100644
+--- a/minecraft/build.gradle
++++ b/minecraft/build.gradle
+@@ -538,3 +538,13 @@ tasks.register('verifyShimArtifact') {
+     }
+ }
+ tasks.named('check') { dependsOn tasks.named('verifyShimArtifact') }
++
++if (providers.gradleProperty('panRun').isPresent()) {
++    neoForge.runs.client {
++        gameDirectory = file(providers.gradleProperty('panRun').get())
++        programArguments.addAll('--quickPlaySingleplayer','Panel','--width','960','--height','540')
++        jvmArgument '-Dearth.pan.output=' + providers.gradleProperty('panOut').get()
++        jvmArgument '-XX:ActiveProcessorCount=4'
++        jvmArgument '-Dearthplatform.earth.offline=true'
++    }
++}
+diff --git a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/client/PerformanceDiagnostics.java b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/client/PerformanceDiagnostics.java
+index 017627f1..f35f3783 100644
+--- a/minecraft/src/main/java/io/earthplatform/minecraft/cubic/client/PerformanceDiagnostics.java
++++ b/minecraft/src/main/java/io/earthplatform/minecraft/cubic/client/PerformanceDiagnostics.java
+@@ -89,6 +89,7 @@ public final class PerformanceDiagnostics {
+     static String clean(String value) {return value==null?"unknown":value.replaceAll("[\\p{Cntrl}]"," ").substring(0,Math.min(256,value.length()));}
+     /** Diagnostics must never crash the game: any failure is logged once and switches them off. */
+     public static void frame() {
++        if (System.getProperty("earth.pan.output")!=null) PanCapture.frame(Minecraft.getInstance());
+         if(disabled||!BuildInfo.diagnostics())return;
+         try {
+             long now=System.nanoTime();Minecraft mc=Minecraft.getInstance();

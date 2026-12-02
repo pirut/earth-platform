@@ -1,0 +1,13 @@
+{
+  "revision": "1dbf1ef5a4efd37ae1429be046d110f8cce2e802",
+  "seed": 339088,
+  "resources": {
+    "minecraft/src/main/resources/data/earthplatform/worldgen/world_preset/earth.json": "658e7ec2384bce6463cbca17e119fd05df0c675763b9ba144b3628815114529f",
+    "minecraft/src/main/resources/data/earthplatform/dimension/cubic.json": "f388ce5663a638b148d2b40947069273f062cdaae1bd9253048577d535960b04",
+    "minecraft/src/main/resources/data/earthplatform/dimension_type/cubic.json": "d27dc9011a5afdfc49657ea3d2b64ab5c88951e6b17c463bead7cf4931c2df55"
+  },
+  "settings": {
+    "bte-dymaxion-v1.properties": "42267e89b16fcc3bae03147a78ce973c1c92a76336126e2da1b7c01ac64677b5",
+    "web-mercator-v1.properties": "c1f67c5dd733d398f655e6d5b899ed7e19caa336a295f00224585917451e19a7"
+  }
+}

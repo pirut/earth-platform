@@ -1,0 +1,260 @@
+{
+  "seed": 339088,
+  "revision": "1dbf1ef5",
+  "web-mercator-v1": [
+    {
+      "name": "Yosemite",
+      "latLon": [
+        37.745,
+        -119.59
+      ],
+      "blockXZ": [
+        -10526923,
+        -3592714
+      ],
+      "cubeXZ": [
+        -657933,
+        -224545
+      ]
+    },
+    {
+      "name": "Santa Cruz coast",
+      "latLon": [
+        36.96,
+        -122.02
+      ],
+      "blockXZ": [
+        -10740824,
+        -3505785
+      ],
+      "cubeXZ": [
+        -671302,
+        -219112
+      ]
+    },
+    {
+      "name": "Santa Cruz offshore",
+      "latLon": [
+        36.95,
+        -122.05
+      ],
+      "blockXZ": [
+        -10743465,
+        -3504684
+      ],
+      "cubeXZ": [
+        -671467,
+        -219043
+      ]
+    },
+    {
+      "name": "Iceland glacial lagoon",
+      "latLon": [
+        64.047,
+        -16.185
+      ],
+      "blockXZ": [
+        -1424687,
+        -7402707
+      ],
+      "cubeXZ": [
+        -89043,
+        -462670
+      ]
+    },
+    {
+      "name": "Lake Louise",
+      "latLon": [
+        51.4166,
+        -116.215
+      ],
+      "blockXZ": [
+        -10229838,
+        -5294277
+      ],
+      "cubeXZ": [
+        -639365,
+        -330893
+      ]
+    },
+    {
+      "name": "Black Forest",
+      "latLon": [
+        48.2,
+        8.2
+      ],
+      "blockXZ": [
+        721805,
+        -4855315
+      ],
+      "cubeXZ": [
+        45112,
+        -303458
+      ]
+    },
+    {
+      "name": "Alpine regional forest",
+      "latLon": [
+        47.0,
+        10.0
+      ],
+      "blockXZ": [
+        880251,
+        -4698654
+      ],
+      "cubeXZ": [
+        55015,
+        -293666
+      ]
+    },
+    {
+      "name": "Greenwich sign boundary",
+      "latLon": [
+        45.0,
+        0.0
+      ],
+      "blockXZ": [
+        0,
+        -4445179
+      ],
+      "cubeXZ": [
+        0,
+        -277824
+      ]
+    }
+  ],
+  "bte-dymaxion-v1": [
+    {
+      "name": "Yosemite",
+      "latLon": [
+        37.745,
+        -119.59
+      ],
+      "blockXZ": [
+        -12499374,
+        -5712343
+      ],
+      "cubeXZ": [
+        -781211,
+        -357022
+      ]
+    },
+    {
+      "name": "Santa Cruz coast",
+      "latLon": [
+        36.96,
+        -122.02
+      ],
+      "blockXZ": [
+        -12737460,
+        -5678936
+      ],
+      "cubeXZ": [
+        -796092,
+        -354934
+      ]
+    },
+    {
+      "name": "Santa Cruz offshore",
+      "latLon": [
+        36.95,
+        -122.05
+      ],
+      "blockXZ": [
+        -12740431,
+        -5678515
+      ],
+      "cubeXZ": [
+        -796277,
+        -354908
+      ]
+    },
+    {
+      "name": "Iceland glacial lagoon",
+      "latLon": [
+        64.047,
+        -16.185
+      ],
+      "blockXZ": [
+        -7244924,
+        -10464116
+      ],
+      "cubeXZ": [
+        -452808,
+        -654008
+      ]
+    },
+    {
+      "name": "Lake Louise",
+      "latLon": [
+        51.4166,
+        -116.215
+      ],
+      "blockXZ": [
+        -11821990,
+        -7186105
+      ],
+      "cubeXZ": [
+        -738875,
+        -449132
+      ]
+    },
+    {
+      "name": "Black Forest",
+      "latLon": [
+        48.2,
+        8.2
+      ],
+      "blockXZ": [
+        3265366,
+        -4836663
+      ],
+      "cubeXZ": [
+        204085,
+        -302292
+      ]
+    },
+    {
+      "name": "Alpine regional forest",
+      "latLon": [
+        47.0,
+        10.0
+      ],
+      "blockXZ": [
+        3364159,
+        -4661450
+      ],
+      "cubeXZ": [
+        210259,
+        -291341
+      ]
+    },
+    {
+      "name": "Greenwich sign boundary",
+      "latLon": [
+        45.0,
+        0.0
+      ],
+      "blockXZ": [
+        2523344,
+        -4688651
+      ],
+      "cubeXZ": [
+        157709,
+        -293041
+      ]
+    }
+  ],
+  "editedCubes": [
+    [
+      -1,
+      -640,
+      -1
+    ],
+    [
+      0,
+      768,
+      0
+    ]
+  ]
+}

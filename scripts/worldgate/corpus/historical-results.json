@@ -1,0 +1,168 @@
+{
+  "earth": "1dbf1ef5",
+  "seed": 339088,
+  "verified": {
+    "checkedAt": "2026-12-01T05:28:50.995182+00:00",
+    "repeatCases": 18,
+    "differences": 0,
+    "completeRuntimeRuns": [
+      "neoforge-old-a",
+      "neoforge-old-a-restart",
+      "neoforge-old-b",
+      "neoforge-old-b-restart",
+      "fabric-old-a",
+      "fabric-old-a-restart",
+      "fabric-old-b",
+      "fabric-old-b-restart"
+    ],
+    "plannedCubes": {
+      "neoforge": {
+        "highlands-v1": 99,
+        "web-mercator-v1": 189,
+        "bte-dymaxion-v1": 189
+      },
+      "fabric": {
+        "highlands-v1": 99,
+        "web-mercator-v1": 189,
+        "bte-dymaxion-v1": 189
+      }
+    },
+    "frozenTileFiles": 384,
+    "binaryFilesVerified": {
+      "compiled-neoforge": 974,
+      "compiled-fabric-run": 983
+    },
+    "comparatorInputPathsVerified": 144,
+    "fullComparatorInterface": "PASS on both loaders",
+    "crossLoaderHighlandsPreDifferences": 0,
+    "scope": "historical Terrarium-only and Highlands; full row 1A incomplete; carrier snapshot copied offline on fresh-JVM cube reload"
+  },
+  "comparisons": [
+    {
+      "loader": "neoforge",
+      "pin": "highlands-v1",
+      "phase": "pre-dispatch",
+      "files": 25,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "highlands-v1",
+      "phase": "post-simulation",
+      "files": 33,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "highlands-v1",
+      "phase": "post-restart",
+      "files": 33,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "web-mercator-v1",
+      "phase": "pre-dispatch",
+      "files": 31,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "web-mercator-v1",
+      "phase": "post-simulation",
+      "files": 39,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "web-mercator-v1",
+      "phase": "post-restart",
+      "files": 39,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "bte-dymaxion-v1",
+      "phase": "pre-dispatch",
+      "files": 24,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "bte-dymaxion-v1",
+      "phase": "post-simulation",
+      "files": 32,
+      "differences": []
+    },
+    {
+      "loader": "neoforge",
+      "pin": "bte-dymaxion-v1",
+      "phase": "post-restart",
+      "files": 32,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "highlands-v1",
+      "phase": "pre-dispatch",
+      "files": 25,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "highlands-v1",
+      "phase": "post-simulation",
+      "files": 33,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "highlands-v1",
+      "phase": "post-restart",
+      "files": 33,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "web-mercator-v1",
+      "phase": "pre-dispatch",
+      "files": 31,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "web-mercator-v1",
+      "phase": "post-simulation",
+      "files": 39,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "web-mercator-v1",
+      "phase": "post-restart",
+      "files": 39,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "bte-dymaxion-v1",
+      "phase": "pre-dispatch",
+      "files": 24,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "bte-dymaxion-v1",
+      "phase": "post-simulation",
+      "files": 32,
+      "differences": []
+    },
+    {
+      "loader": "fabric",
+      "pin": "bte-dymaxion-v1",
+      "phase": "post-restart",
+      "files": 32,
+      "differences": []
+    }
+  ]
+}

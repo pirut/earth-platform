@@ -1,0 +1,93 @@
+{
+  "scope": "two independent generations on the same loader, pre-dispatch cube compounds and saved keys; excludes heightmap and Anvil sidecars",
+  "pin": "web-mercator-v1",
+  "seed": 339088,
+  "entropy": {
+    "profile": "unmodified constructor inputs"
+  },
+  "counts": {
+    "cubes": 604,
+    "firstNaturalModdedOre": 1750,
+    "secondNaturalModdedOre": 1750,
+    "cubesWithRawNbtDifferences": 16
+  },
+  "semanticDifferences": {
+    "entities": 9,
+    "blocks": 243
+  },
+  "witness": {
+    "firstOre": {
+      "cube": [
+        -1,
+        1,
+        -277824
+      ],
+      "xyz": [
+        -5,
+        18,
+        -4445169
+      ],
+      "id": "galosphere:deepslate_palladium_ore"
+    },
+    "secondOre": {
+      "cube": [
+        -1,
+        1,
+        -277824
+      ],
+      "xyz": [
+        -5,
+        18,
+        -4445169
+      ],
+      "id": "galosphere:deepslate_palladium_ore"
+    }
+  },
+  "blockExample": {
+    "cube": [
+      45111,
+      51,
+      -303459
+    ],
+    "xyz": [
+      721788,
+      824,
+      -4855334
+    ],
+    "slot": "",
+    "old": [
+      "minecraft:air",
+      {}
+    ],
+    "new": [
+      "regions_unexplored:pine_leaves",
+      {
+        "waterlogged": "false",
+        "distance": "1",
+        "persistent": "false"
+      }
+    ]
+  },
+  "entityFields": {
+    "attributes": 9,
+    "UUID": 9
+  },
+  "attributeChanges": {
+    "minecraft:generic.knockback_resistance": 9,
+    "minecraft:zombie.spawn_reinforcements": 9
+  },
+  "sourceSHA256": "bc179a11af8216cea1010a390190728e34305162bb1048a56ad931b92509fb5c",
+  "loader": "neoforge",
+  "modpack": "Regions Unexplored and Galosphere",
+  "capture": "two independent offline Mercator pre-dispatch snapshots",
+  "inputsComparedEqual": [
+    "engine revision",
+    "capture probe source",
+    "JVM",
+    "server.properties",
+    "registry lists",
+    "mod jar hashes",
+    "generator.properties settings",
+    "604-cube ordered manifest"
+  ]
+}

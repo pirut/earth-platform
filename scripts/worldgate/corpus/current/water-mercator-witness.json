@@ -1,0 +1,47 @@
+{
+  "pin": "web-mercator-v1",
+  "seed": 339088,
+  "cubes": 108,
+  "phase": "pre-dispatch",
+  "scope": "NeoForge full generation warmup",
+  "sites": [
+    {
+      "site": {
+        "biome": "minecraft:beach",
+        "xyz": [
+          -10740624,
+          68,
+          -3506272
+        ],
+        "kind": "shore"
+      },
+      "matchingQuartCells": 1584,
+      "allQuartCells": 1728,
+      "waterVoxels": 0,
+      "exampleMinXYZ": [
+        -10740640,
+        48,
+        -3506288
+      ]
+    },
+    {
+      "site": {
+        "biome": "earthplatform:glacial_lake",
+        "xyz": [
+          -10231247,
+          1829,
+          -5293628
+        ],
+        "kind": "glacial"
+      },
+      "matchingQuartCells": 1728,
+      "allQuartCells": 1728,
+      "waterVoxels": 40960,
+      "exampleMinXYZ": [
+        -10231264,
+        1792,
+        -5293648
+      ]
+    }
+  ]
+}
