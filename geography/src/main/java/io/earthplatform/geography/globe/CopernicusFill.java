@@ -50,6 +50,15 @@ import java.util.concurrent.*;
  * smooth field whatever the zoom, so near and far terrain agree, and where they are 0, nearly
  * everywhere, the tiles are left exactly as they were. Copernicus's sea, exactly 0 m, becomes the
  * tiles' open sea where the weight is whole.
+ *
+ * <p>In worlds pinned to {@value #GEOID_ID} the tiles' own detail stands wherever no weight does, and with it
+ * their blunders: a patch of ArcticDEM a hundred metres across, matched at the wrong height, stood 330 m out
+ * of the sea off Breiðamerkursandur as a mesa with straight walls. So ground the tiles put more than
+ * {@value #BLUNDER_HEIGHT} m above a sea that Copernicus keeps clear of land for a check pixel all round, and as
+ * far above the highest land Copernicus has within {@value #BLUNDER_CLEAR} check pixels, is taken for such a
+ * blunder, and becomes what Copernicus has, with the ground joined to it that stands clear above Copernicus
+ * too. Sea stacks and the feet of sea cliffs stand under higher land Copernicus has beside them, and low
+ * skerries it lacks are under that height: they stay as they were.
  */
 public final class CopernicusFill implements ElevationLayer {
     /** Pinned in a world's {@code earth.elevation}; reads {@link CopernicusSource#DATASET_ID}. */
@@ -88,6 +97,29 @@ public final class CopernicusFill implements ElevationLayer {
         final double[] wd = new double[4];
     }
     private static final int CH_WEIGHT = 0, CH_OFFSHORE_VOID = 1, CH_LAND_VOID = 2;
+    /**
+     * Height in metres from which ground of the tiles is a blunder, where Copernicus has open sea with no land for
+     * a check pixel all round: this far above the sea and above the highest land Copernicus has within
+     * {@value #BLUNDER_CLEAR} check pixels. The tallest rocks Copernicus is too coarse to hold are stacks some tens
+     * of metres high, and the foot of a sea cliff that the tiles draw a little further out than Copernicus lies
+     * under the cliff's own top.
+     */
+    static final double BLUNDER_HEIGHT = 100;
+    /** Check pixels either side whose highest land in Copernicus a blunder stands above: about half a kilometre. */
+    static final int BLUNDER_CLEAR = 4;
+    /** Metres to a step of the highest land round a check pixel of open sea, as a part keeps it. */
+    private static final double CEILING_STEP = 40;
+    /** What {@link #work} found in the parts under a tile: something to move its pixels by, and open sea. */
+    private static final int WORK_FILL = 1, WORK_SEA = 2;
+
+    /** The last square and part one tile's blunder pass read. */
+    private static final class SeaMemo {
+        boolean sized;
+        int south, west;
+        int[] dims;
+        long partKey = Long.MIN_VALUE;
+        Part part;
+    }
     /** Check pixels either side whose difference is averaged for a fill. */
     static final int SMOOTH = 2;
     /** Average height in metres above Copernicus, beside its relief, up to which the tiles stand, and from which Copernicus does. */
@@ -172,10 +204,13 @@ public final class CopernicusFill implements ElevationLayer {
      * One part of a degree square's weights (and optional offshore-void weights, land-void weights, and regional datum
      * lattice in {@value #GEOID_ID}) at the check overview: rows {@code row0} on and columns {@code column0} on of a
      * square {@code width} x {@code height} check pixels, row-major from the north; null where all are 0.
+     * {@code sea} is 0 but at the check pixels of open sea, all sea in Copernicus as the eight round them are; there
+     * it is 1 and the steps of {@value #CEILING_STEP} m, rounded up, that reach Copernicus's highest land within
+     * {@value #BLUNDER_CLEAR} check pixels. In {@value #GEOID_ID} alone; null where none is open sea.
      */
     record Part(int width, int height, int row0, int column0, int rows, int columns,
-                byte[] weights, byte[] offshoreVoid, byte[] landVoid, DatumGrid datum) {
-        static final Part NONE = new Part(0, 0, 0, 0, 0, 0, null, null, null, null);
+                byte[] weights, byte[] offshoreVoid, byte[] landVoid, DatumGrid datum, byte[] sea) {
+        static final Part NONE = new Part(0, 0, 0, 0, 0, 0, null, null, null, null, null);
     }
 
     private final CopernicusSource dem;
@@ -241,13 +276,19 @@ public final class CopernicusFill implements ElevationLayer {
         double west = tileX * 360.0 / (1 << zoom) - 180, east = (tileX + 1) * 360.0 / (1 << zoom) - 180;
         // Parts the tile and its weights' reach touch: a weight near a part's edge reads the next part.
         double margin = 0.02;
-        if (!any(Math.max(-89.9999, south - margin), Math.min(89.9999, north + margin), west - margin, east + margin, geoid)
-                && !hasImpossibleDepth(values)) return;
+        int work = work(Math.max(-89.9999, south - margin), Math.min(89.9999, north + margin), west - margin, east + margin, geoid);
         double mid = Math.toRadians((north + south) / 2);
         double pixel = EARTH_CIRCUMFERENCE * Math.cos(mid) / size;
         int overview = (int) Math.max(0, Math.min(CopernicusSource.MAX_OVERVIEW, Math.floor(Math.log(pixel / COPERNICUS_METRES) / Math.log(2))));
-        double[] longitude = new double[TerrariumTileSource.TILE_SIZE];
-        for (int px = 0; px < longitude.length; px++) longitude[px] = (tileX * 256L + px + 0.5) * 360.0 / size - 180;
+        double[] longitude = null;
+        // Pixels a blunder's flood has already set to Copernicus's land, which the fill below leaves alone.
+        byte[] settled = null;
+        if ((work & WORK_SEA) != 0 && tallerThan(values, BLUNDER_HEIGHT)) {
+            longitude = longitudes(tileX, size);
+            settled = clearBlunders(values, tileY, size, longitude, overview);
+        }
+        if ((work & WORK_FILL) == 0 && !hasImpossibleDepth(values)) return;
+        if (longitude == null) longitude = longitudes(tileX, size);
         Memo memo = FAST_WEIGHT ? new Memo() : null;
         if (!geoid) {
             for (int py = 0; py < TerrariumTileSource.TILE_SIZE; py++) {
@@ -275,7 +316,7 @@ public final class CopernicusFill implements ElevationLayer {
             for (int px = 0; px < TerrariumTileSource.TILE_SIZE; px++) {
                 int i = py * TerrariumTileSource.TILE_SIZE + px;
                 float t = values[i];
-                if (t == 0f) continue;
+                if (t == 0f || (settled != null && settled[i] == SETTLED)) continue;
                 if (t < TileRepair.IMPOSSIBLE_DEPTH) {
                     double c = dem.metres(latitude, longitude[px], overview);
                     if (Double.isNaN(c)) continue;
@@ -350,6 +391,132 @@ public final class CopernicusFill implements ElevationLayer {
         return false;
     }
 
+    private static boolean tallerThan(float[] values, double metres) {
+        for (float v : values) if (v > metres) return true;
+        return false;
+    }
+
+    private static double[] longitudes(int tileX, long size) {
+        double[] longitude = new double[TerrariumTileSource.TILE_SIZE];
+        for (int px = 0; px < longitude.length; px++) longitude[px] = (tileX * 256L + px + 0.5) * 360.0 / size - 180;
+        return longitude;
+    }
+
+    /** A pixel {@link #clearBlunders} set to Copernicus's land. */
+    private static final byte SETTLED = 2;
+
+    /**
+     * Clears a tile's blunders: ground more than {@value #BLUNDER_HEIGHT} m above the sea, and above the highest
+     * land Copernicus has near, where Copernicus has open sea, with the ground joined to it that stands more than
+     * {@value #AGREE} m above everything Copernicus has within {@value #BLUNDER_REACH} of its pixels: the rest of
+     * the blunder, to its foot on the beach. All of it becomes what Copernicus has there. See the class notes.
+     *
+     * @return the pixels marked {@link #SETTLED} where any were set to Copernicus's land, else null
+     */
+    private byte[] clearBlunders(float[] values, int tileY, long size, double[] longitude, int overview) {
+        final int side = TerrariumTileSource.TILE_SIZE;
+        SeaMemo seaMemo = new SeaMemo();
+        Memo memo = new Memo();
+        double[] wd = new double[4];
+        double[] latitudes = null;
+        byte[] seen = null;
+        int[] stack = null;
+        boolean anySettled = false;
+        for (int py = 0; py < side; py++) {
+            double latitude = latitudes != null ? latitudes[py] : latitude(tileY * 256L + py + 0.5, size);
+            for (int px = 0; px < side; px++) {
+                int i = py * side + px;
+                if (!(values[i] > BLUNDER_HEIGHT)) continue;
+                int open = sea(latitude, longitude[px], seaMemo);
+                if (open == 0) continue;
+                double above = BLUNDER_HEIGHT + (open - 1) * CEILING_STEP;
+                if (!(values[i] > above)) continue;
+                sample(latitude, longitude[px], memo, wd);
+                if (!(values[i] - wd[1] > above)) continue;
+                if (seen == null) {
+                    seen = new byte[side * side];
+                    stack = new int[side * side];
+                    latitudes = new double[side];
+                    for (int y = 0; y < side; y++) latitudes[y] = latitude(tileY * 256L + y + 0.5, size);
+                }
+                if (seen[i] != 0) continue;
+                int top = 0;
+                stack[top++] = i;
+                seen[i] = 1;
+                while (top > 0) {
+                    int at = stack[--top], x = at % side, y = at / side;
+                    if (seen[at] != SETTLED) values[at] = 0f;
+                    for (int n = 0; n < 4; n++) {
+                        int nx = x + (n == 0 ? -1 : n == 1 ? 1 : 0), ny = y + (n == 2 ? -1 : n == 3 ? 1 : 0);
+                        if (nx < 0 || ny < 0 || nx >= side || ny >= side) continue;
+                        int next = ny * side + nx;
+                        if (seen[next] != 0 || !(values[next] > 0f)) continue;
+                        seen[next] = 1;
+                        sample(latitudes[ny], longitude[nx], memo, wd);
+                        double base = values[next] - wd[1];
+                        // Only what stands clear above all that Copernicus has close by: a sand bar or a shore that
+                        // the tiles draw further out than Copernicus is no part of the blunder that touches it.
+                        if (sea(latitudes[ny], longitude[nx], seaMemo) != 0) {
+                            if (base > AGREE) stack[top++] = next;
+                            continue;
+                        }
+                        double c = dem.metres(latitudes[ny], longitude[nx], overview);
+                        if (Double.isNaN(c) || !(base - c > AGREE) || !(base - highest(latitudes[ny], longitude[nx], overview) > AGREE)) continue;
+                        if (Math.abs(c) >= SEA_CRUMB) {
+                            values[next] = (float) c;
+                            seen[next] = SETTLED;
+                            anySettled = true;
+                        }
+                        stack[top++] = next;
+                    }
+                }
+            }
+        }
+        return anySettled ? seen : null;
+    }
+
+    /** Copernicus's pixels either side that a blunder's edge must stand above. */
+    private static final int BLUNDER_REACH = 2;
+
+    /** The highest Copernicus has within {@value #BLUNDER_REACH} of its pixels of a point at an overview; 0 at sea. */
+    private double highest(double latitude, double longitude, int overview) {
+        int[] dims = dem.size(latitude, longitude, overview);
+        if (dims == null) return 0;
+        double high = 0;
+        for (int j = -BLUNDER_REACH; j <= BLUNDER_REACH; j++) {
+            double lat = latitude + (double) j / dims[1];
+            if (Math.abs(lat) >= 90) continue;
+            for (int k = -BLUNDER_REACH; k <= BLUNDER_REACH; k++) {
+                double c = dem.metres(lat, longitude + (double) k / dims[0], overview);
+                if (c > high) high = c;
+            }
+        }
+        return high;
+    }
+
+    /** A part's {@code sea} at a point: 0 but where Copernicus has open sea. */
+    private int sea(double latitude, double longitude, SeaMemo memo) {
+        longitude = CopernicusSource.wrap(longitude);
+        int south = Math.min(89, (int) Math.floor(latitude)), west = (int) Math.floor(longitude);
+        if (!memo.sized || memo.south != south || memo.west != west) {
+            memo.dims = dem.size(south + 0.5, west + 0.5, CHECK_OVERVIEW);
+            memo.sized = true;
+            memo.south = south;
+            memo.west = west;
+            memo.partKey = Long.MIN_VALUE;
+        }
+        if (memo.dims == null) return 0;
+        int width = memo.dims[0], height = memo.dims[1];
+        int row = row(latitude, south, height), column = column(longitude, west, width);
+        long key = partKey(south, west, part(row, height), part(column, width));
+        if (memo.partKey != key) {
+            memo.part = part(south, west, width, height, part(row, height), part(column, width));
+            memo.partKey = key;
+        }
+        Part here = memo.part;
+        return here.sea == null ? 0 : here.sea[(row - here.row0) * here.columns + column - here.column0] & 0xFF;
+    }
+
     /** Works out together the parts {@link #any} would ask of a box one by one; a failure is left for it to meet. */
     private void checks(double south, double north, double west, double east) {
         List<Runnable> squares = new ArrayList<>();
@@ -385,6 +552,15 @@ public final class CopernicusFill implements ElevationLayer {
 
     /** Whether any part in a box of latitudes and longitudes has non-zero weights (or datum shifts when {@code includeDatum}). */
     private boolean any(double south, double north, double west, double east, boolean includeDatum) {
+        return (work(south, north, west, east, includeDatum) & WORK_FILL) != 0;
+    }
+
+    /**
+     * {@link #WORK_FILL} where any part in a box of latitudes and longitudes has non-zero weights (or datum shifts
+     * when {@code includeDatum}), and {@link #WORK_SEA} where any has open sea.
+     */
+    private int work(double south, double north, double west, double east, boolean includeDatum) {
+        int found = 0;
         for (int s = (int) Math.floor(south); s <= (int) Math.floor(north); s++)
             for (int w = (int) Math.floor(west); w <= (int) Math.floor(east); w++) {
                 int square = wrapWest(w);
@@ -397,10 +573,13 @@ public final class CopernicusFill implements ElevationLayer {
                 for (int pr = part(top, height); pr <= part(bottom, height); pr++)
                     for (int pc = part(left, width); pc <= part(right, width); pc++) {
                         Part p = part(s, square, width, height, pr, pc);
-                        if (p.weights != null || p.offshoreVoid != null || p.landVoid != null || (includeDatum && p.datum != null)) return true;
+                        if (p.weights != null || p.offshoreVoid != null || p.landVoid != null || (includeDatum && p.datum != null)) found |= WORK_FILL;
+                        if (p.sea != null) found |= WORK_SEA;
+                        // Only worlds with the datum look for open sea.
+                        if (found == (WORK_FILL | WORK_SEA) || (!geoid && found != 0)) return found;
                     }
             }
-        return false;
+        return found;
     }
 
     private static int row(double latitude, int south, int height) { return (int) Math.max(0, Math.min(height - 1, Math.floor((south + 1 - latitude) * height))); }
@@ -943,11 +1122,32 @@ public final class CopernicusFill implements ElevationLayer {
                 }
             }
         }
+        // Where Copernicus has open sea: no land in the check pixel or the eight round it. Past its squares is ocean.
+        byte[] sea = null;
+        if (geoid) {
+            for (int r = 0; r < rows; r++) for (int c = 0; c < columns; c++) {
+                int at = (r + m) * across + c + m;
+                if (!(Math.abs(copernicus[at]) <= SEA_CRUMB)) continue;
+                boolean open = true;
+                for (int j = -1; j <= 1 && open; j++) for (int k = -1; k <= 1; k++) {
+                    float v = copernicus[at + j * across + k];
+                    if (v == v && Math.abs(v) > SEA_CRUMB) { open = false; break; }
+                }
+                if (!open) continue;
+                float high = 0;
+                for (int j = -BLUNDER_CLEAR; j <= BLUNDER_CLEAR; j++) for (int k = -BLUNDER_CLEAR; k <= BLUNDER_CLEAR; k++) {
+                    float v = copernicus[at + j * across + k];
+                    if (v > high) high = v;
+                }
+                if (sea == null) sea = new byte[rows * columns];
+                sea[r * columns + c] = (byte) Math.min(255, 1 + (int) Math.ceil(high / CEILING_STEP));
+            }
+        }
         return new Part(width, height, row0, column0, rows, columns,
                 any ? weights : null,
                 anyOffshoreVoid ? offshoreVoid : null,
                 anyLandVoid ? landVoidWeights : null,
-                datumOut);
+                datumOut, sea);
     }
 
     /**
