@@ -121,6 +121,8 @@
   "earthplatform.configuration.farSmooth.tooltip": "Draws far ground smooth instead of blocky, trees included. The four finest levels, which show your edits, keep their blocks, and so does a column with near cubes drawn within its height. Restart the game to apply.",
   "earthplatform.configuration.farBlockTextures": "Experimental: block textures",
   "earthplatform.configuration.farBlockTextures.tooltip": "Far textures keep one block's size at every level instead of half a voxel's, fade to their average color as they shrink to a few pixels, and coarse voxels are lit by their slope. Not tried under a shader pack. Restart the game to apply.",
+  "earthplatform.configuration.farCloseTextures": "Block-sized textures on loading far terrain",
+  "earthplatform.configuration.farCloseTextures.tooltip": "While far terrain loads, coarse stand-ins seen up close keep block-sized textures. Off shows giant texture pixels on them, for comparing. Restart the game to apply.",
   "earthplatform.configuration.farRelief": "Sun-lit far hills and haze",
   "earthplatform.configuration.farRelief.tooltip": "Without a shader pack, far hills are lit by the sun or the moon across their slopes and fade into a light haze with distance, so ranges show their shape. Off keeps the flat vanilla lighting. Restart the game to apply.",
   "earthplatform.configuration.farFade": "Fade between far levels",
