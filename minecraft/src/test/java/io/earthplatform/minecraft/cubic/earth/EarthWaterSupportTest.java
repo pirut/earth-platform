@@ -128,4 +128,30 @@ class EarthWaterSupportTest {
             assertEquals(EarthGenerator.SEA, out[1], "the bay is still the sea");
         }
     }
+
+    @Test
+    void groundThatKeepsFallingAwayIsAHillside() {
+        // A mountain's face above a shore (#254): 0.5 down for every metre out, then the sea, with an islet beyond.
+        assertTrue(EarthGenerator.hillside(40, new double[] {28, 16, 0, 9}));
+        // The same face far up: nothing but slope below.
+        assertTrue(EarthGenerator.hillside(300, new double[] {285, 270, 240, 215}));
+    }
+
+    @Test
+    void aGorgeOrAHollowIsNoHillside() {
+        // The far wall of a gorge rises again beyond its floor, as under Victoria Falls.
+        assertFalse(EarthGenerator.hillside(864, new double[] {850, 800, 790, 850}));
+        // A narrow gully's far bank stands as high as the column within the first reaches.
+        assertFalse(EarthGenerator.hillside(120, new double[] {112, 119, 130, 140}));
+        // A tarn's bank: the ground levels out below it, falling less than water is stripped on.
+        assertFalse(EarthGenerator.hillside(200, new double[] {198, 197, 197, 196}));
+    }
+
+    @Test
+    void levelWaterFarBelowASlopingColumnIsOtherWater() {
+        assertTrue(EarthGenerator.levelWith(3, 9));
+        assertTrue(EarthGenerator.levelWith(104, 100));
+        assertFalse(EarthGenerator.levelWith(0.5, 16));
+        assertFalse(EarthGenerator.levelWith(130, 100));
+    }
 }

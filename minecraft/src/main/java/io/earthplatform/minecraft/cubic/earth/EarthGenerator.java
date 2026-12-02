@@ -726,19 +726,20 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (cover != null && cover(memo, x, z, voxel) == WorldCoverSource.WATER) {
             // Water joined through water to the open sea at sea level is the sea, though the survey under it reads far
             // above it, as where a coarse ocean grid fills a lagoon with its island's slopes; but water mapped on a
-            // steep slope of real ground, as a cliff's shadow, is not.
-            if (seaWater(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel)) {
+            // steep slope of real ground, as a cliff's shadow, is not, nor is the surface water record's on a hillside.
+            boolean river = rivers != null && rawCover(memo, x, z, voxel) == RIVER;
+            boolean hillside = river && hillsideRiver(dem, memo, x, z, voxel, metres, sample);
+            if (!hillside && seaWater(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel)) {
                 out[0] = lagoonBed(x, z, metres, voxel);
                 out[1] = SEA;
                 return;
             }
-            boolean river = rivers != null && rawCover(memo, x, z, voxel) == RIVER;
             // A mountainside the land cover maps as water (#254) is land, whatever level the water round it has,
             // unless a stream is traced down it or level water lies beside it, as in any shadow reach. Its foot,
             // about the sea's level, is left to the shore's own rules, so the coast keeps the survey's line.
-            boolean mountainside = !river && hydrologyV2 && metres > TIDAL && onMountainside(x, z)
+            boolean mountainside = hillside || !river && hydrologyV2 && metres > TIDAL && onMountainside(x, z)
                     && mountainsideLand(dem, memo, x, z, voxel);
-            boolean[] lakeFlags = river ? null : new boolean[3];
+            boolean[] lakeFlags = river ? null : new boolean[4];
             int surface = mountainside ? SEA : river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags);
             boolean isGlacial = lakeFlags != null && lakeFlags[0];
             boolean isFalling = lakeFlags != null && lakeFlags[1];
@@ -775,9 +776,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             }
             // Large mountain-shadow optical water masks span both cliffs and moderate talus aprons with no flat surface.
             // Strip unbacked sloping water inside a detected mountain-shadow reach in hydrology v2.
-            if (!shadow && isShadowReachCandidate(x, z, river, lakeFlags, surface)) {
-                shadow = shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1]);
-            }
+            if (!shadow) shadow = slopeShadow(dem, memo, x, z, x, z, voxel, river, lakeFlags, surface, metres, sample);
             // A pond on ground a sea cliff's face cuts away goes with the ground, rather than hanging on the face.
             if (!shadow && surface > SEA + 1 && voxel <= CLIFF_VOXEL) {
                 seaCliff(dem, x, z, surface, voxel, out);
@@ -872,6 +871,69 @@ public final class EarthGenerator extends SurfaceGenerator {
         return lakeFlags != null && lakeFlags[2] && !lakeFlags[0] && !lakeFlags[1];
     }
 
+    /**
+     * Whether a river-map column, water only the surface water record maps and the land cover does not, is a
+     * shadow on a hillside (#254): above the tide's reach, on a slope no stream is traced down and no level
+     * water lies beside ({@link #shouldStripShadowReach}), with the ground falling away below it
+     * ({@link #hillside}). The record takes the shadow of a mountain's face for water as the land cover does,
+     * and such a column is land even where the sea's samples reach it: left to them, the sea climbed the foot
+     * of the face in a strip that sloped up it and ended in a straight wall along the samples' edge.
+     */
+    private boolean hillsideRiver(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double metres, double[] sample) {
+        return hydrologyV2 && metres > TIDAL && shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1])
+                && hillside(dem, x, z, metres, sample[0], sample[1]);
+    }
+
+    /**
+     * Whether a water column in hydrology v2 is a shadow on a slope rather than water: in a detected
+     * mountain-shadow reach ({@link #isShadowReachCandidate}), or a lake's with nothing to hold it level, no
+     * surveyed reach beside it and no level but its own ground's ({@link #lakeSurface}), on a hillside
+     * ({@link #hillside}); and in either case on a slope no stream is traced down and no level water lies
+     * beside ({@link #shouldStripShadowReach}). Unheld water took its ground's height column by column, so on
+     * a hillside it lay as a pond whose surface sloped tens of blocks from one end to the other.
+     */
+    private boolean slopeShadow(GlobalElevation dem, CoverMemo memo, int x, int z, double px, double pz, int voxel, boolean river,
+                                @Nullable boolean[] lakeFlags, int surface, double metres, double[] sample) {
+        boolean reach = isShadowReachCandidate(px, pz, river, lakeFlags, surface);
+        boolean unheld = hydrologyV2 && lakeFlags != null && lakeFlags[3] && !lakeFlags[0] && !lakeFlags[1];
+        if (!reach && !unheld) return false;
+        if (!shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1])) return false;
+        return reach || hillside(dem, x, z, metres, sample[0], sample[1]);
+    }
+
+    /** Metres down a slope from a column at which {@link #hillside} reads the ground: the first two must fall away, the rest must not rise again. */
+    static final double[] HILLSIDE_REACH = {24, 48, 96, 144};
+
+    private boolean hillside(GlobalElevation dem, int x, int z, double metres, double gx, double gz) {
+        double slope = Math.hypot(gx, gz);
+        if (slope == 0) return false;
+        double metresPerBlock = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (!(metresPerBlock > 0) || !Double.isFinite(metresPerBlock)) metresPerBlock = 1;
+        double[] below = new double[HILLSIDE_REACH.length];
+        for (int k = 0; k < below.length; k++) {
+            double blocks = HILLSIDE_REACH[k] / metresPerBlock;
+            below[k] = dem.metres(x + 0.5 - gx / slope * blocks, z + 0.5 - gz / slope * blocks);
+        }
+        return hillside(metres, below);
+    }
+
+    /**
+     * Whether ground lies on an open hillside, where no water stands: {@code below} is the ground's height at
+     * each of {@link #HILLSIDE_REACH}'s distances straight down the slope from a column at height {@code here}.
+     * Over the first two the ground keeps falling at more than the flattest slope water is stripped on
+     * ({@link #SHADOW_FLAT_GRAD}), and farther out it does not rise more than a {@link #DROP} again: ground that
+     * does is the far wall of a gorge or a hollow, which holds a river or a tarn, as the gorges under Victoria
+     * Falls do. Below a slope that runs down to the sea, a rise beyond is an islet or the far shore, and no wall.
+     */
+    static boolean hillside(double here, double[] below) {
+        double lowest = here;
+        for (int k = 0; k < below.length; k++) {
+            if (k < 2 ? below[k] > here - SHADOW_FLAT_GRAD * HILLSIDE_REACH[k] : lowest > TIDAL && below[k] > lowest + DROP) return false;
+            lowest = Math.min(lowest, below[k]);
+        }
+        return true;
+    }
+
     /** Physical surface slope (metres of vertical rise per physical ground metre), matching {@link #waterSlope}. */
     private double physicalSlope(int x, int z, double gx, double gz) {
         double blockSlope = Math.hypot(gx, gz);
@@ -910,7 +972,8 @@ public final class EarthGenerator extends SurfaceGenerator {
                                       int voxel, double metres, double[] sample, double steep, boolean classifySea) {
         boolean river = rivers != null && rawCover(memo, sx, sz, voxel) == RIVER;
         if (!river && metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel)) return DRY;
-        boolean[] lakeFlags = river ? null : new boolean[3];
+        if (river && hillsideRiver(dem, memo, sx, sz, voxel, metres, sample)) return DRY;
+        boolean[] lakeFlags = river ? null : new boolean[4];
         int surface = river ? riverSurface(px, pz) : lakeSurface(dem, px, pz, voxel, lakeFlags);
         boolean isGlacial = lakeFlags != null && lakeFlags[0];
         boolean isFalling = lakeFlags != null && lakeFlags[1];
@@ -923,10 +986,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (isCoastalSea(dem, sx, sz, metres, sample[2], steep, voxel, surface)) {
             return classifySea ? SEA : DRY;
         }
-        if (isShadowReachCandidate(px, pz, river, lakeFlags, surface)
-                && shouldStripShadowReach(dem, memo, sx, sz, voxel, sample[0], sample[1])) {
-            return DRY;
-        }
+        if (slopeShadow(dem, memo, sx, sz, px, pz, voxel, river, lakeFlags, surface, metres, sample)) return DRY;
         return surface;
     }
 
@@ -1105,7 +1165,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /**
      * LOD-invariant 8-direction exact 2D grid DDA (Amanatides &amp; Woo) from column centre {@code (x + 0.5, z + 0.5)}
-     * for continuously connected flat water ({@link #physicalSlope} {@code <= SHADOW_FLAT_GRAD}) within
+     * for continuously connected flat water ({@link #physicalSlope} {@code <= SHADOW_FLAT_GRAD}, {@link #levelWith} the column) within
      * {@value #FLAT_PROBE_METRES} physical metres, capped at {@value #FLAT_PROBE_MAX_BLOCKS} blocks so 32 m stays
      * exact up to 82.8° N without bounding-box blowup near the poles. Visits every traversed column with exact
      * corner ties ({@code tMaxX == tMaxZ}) and exact half-open {@code [tEnter, tExit)} radial ownership while
@@ -1120,13 +1180,22 @@ public final class EarthGenerator extends SurfaceGenerator {
         double maxBlocks = Math.min(FLAT_PROBE_METRES * invMpb, FLAT_PROBE_MAX_BLOCKS);
         double demStepBlocks = Math.max(1.0, FLAT_PROBE_SLOPE_STEP_METRES * invMpb);
         double[] probe = new double[3];
+        double here = dem.metres(x + 0.5, z + 0.5);
         return hasNearbyFlatWater(x, z, gx, gz, maxBlocks, demStepBlocks,
                 (px, pz) -> isConnectedWater(memo, px, pz, voxel),
                 (px, pz) -> {
-                    dem.sample(px + 0.5, pz + 0.5, probe);
-                    return physicalSlope(px, pz, probe[0], probe[1]) <= SHADOW_FLAT_GRAD;
+                    double metres = dem.sample(px + 0.5, pz + 0.5, probe);
+                    return physicalSlope(px, pz, probe[0], probe[1]) <= SHADOW_FLAT_GRAD && levelWith(metres, here);
                 });
     }
+
+    /**
+     * Whether level ground under water, at {@code metres}, can be the same water as a sloping column's at
+     * {@code here}: within a {@link #DROP} of it, as a reach joins water only within a drop. Level water
+     * farther below or above is other water, and kept the columns in line with it up a mountain's foot
+     * as streaks of water sloping up from the sea.
+     */
+    static boolean levelWith(double metres, double here) { return !(Math.abs(metres - here) > DROP); }
 
     /** Least rise of a cliff's face per block back from the sea; blocks a cove may cut in or a headland stand out; blocks within which the whole face climbs. */
     private static final double CLIFF_SLOPE = 1.5, CLIFF_COVE = 7, CLIFF_REACH = 36;
@@ -1544,6 +1613,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         double[] sample = new double[3];
         double metres = dem.sample(x + 0.5, z + 0.5, sample);
         double steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
+        if (rivers != null && rawCover(memo, x, z, voxel) == RIVER && hillsideRiver(dem, memo, x, z, voxel, metres, sample)) return DRY;
         if (seaWater(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel)) return SEA;
         return resolveWaterSurfaceV2(dem, memo, x, z, x, z, voxel, metres, sample, steep, true);
     }
@@ -2672,6 +2742,11 @@ public final class EarthGenerator extends SurfaceGenerator {
      * never more than {@value #DIP} below it either. A drowned level is the shores' and may stand
      * far above the old bed; when the bank beside the column sits with the ground instead, as a
      * canyon river's does or the pool under a falls, the level comes down to that bank.
+     *
+     * <p>{@code flagsOut}, when given, takes whether the nearest surveyed sample is glacial, falling or a
+     * mountain shadow's, and last whether nothing holds the water level: no surveyed reach lies beside the
+     * column and the cells' levels lie under its ground, so it stands at its own ground's height
+     * ({@link #slopeShadow}).
      */
     private int lakeSurface(GlobalElevation dem, double x, double z, int voxel) {
         return lakeSurface(dem, x, z, voxel, null);
@@ -2824,8 +2899,12 @@ public final class EarthGenerator extends SurfaceGenerator {
             flagsOut[0] = glacialNear;
             if (flagsOut.length > 1) flagsOut[1] = fallingNear;
             if (flagsOut.length > 2) flagsOut[2] = shadowNear;
+            if (flagsOut.length > 3) flagsOut[3] = false;
         }
-        if (Double.isNaN(level)) return local;
+        if (Double.isNaN(level)) {
+            if (flagsOut != null && flagsOut.length > 3) flagsOut[3] = true;
+            return local;
+        }
         int surface = Mth.floor(SEA + 0.5 + level);
         // A drowned level, and a falls face snapped to the reach above it, can sit on the wall rather than
         // the channel. The bank on this column's own ground brings it down; a reservoir's shore, up at the
@@ -2834,7 +2913,10 @@ public final class EarthGenerator extends SurfaceGenerator {
         if ((drowned || fallingNear) && surface > column + BANK)
             surface = WaterLevels.capToBanks(surface, column, bankEdge(dem, x, z, voxel, column), BANK);
         if (fallingNear) return surface;
-        if (relief > MOUNTAINS && !drowned && !glacialNear) surface = Math.max(surface, local - DIP);
+        if (relief > MOUNTAINS && !drowned && !glacialNear) {
+            if (found == 0 && surface < local - DIP && flagsOut != null && flagsOut.length > 3) flagsOut[3] = true;
+            surface = Math.max(surface, local - DIP);
+        }
         // Nor, in any country, does water with no surveyed reach of its own beside it take the level of other
         // water more than a drop under its own ground, which no reach joins it to: a small lake beside a bay or
         // a fjord, in a cell whose only reach is the sea's, sank to the sea's level in a sheer-walled pit, its
@@ -2844,8 +2926,10 @@ public final class EarthGenerator extends SurfaceGenerator {
         // and lifted to its ground it stood as a walled block of water in the middle of the lagoon.
         else if (!drowned && !glacialNear && found == 0 && otherWater(surface, Mth.floor(SEA + 0.5 + floor))
                 && !(surface <= SEA + 2 * TIDAL && (besideSea(Mth.floor(x), Mth.floor(z)) || joinsOpenSea(Mth.floor(x), Mth.floor(z))))
-                && !heldNearby(surface, wetGroundNearby(survey, x, z, voxel)))
+                && !heldNearby(surface, wetGroundNearby(survey, x, z, voxel))) {
             surface = Math.max(surface, local - DIP);
+            if (flagsOut != null && flagsOut.length > 3) flagsOut[3] = true;
+        }
         // Nor does a lake lie under the sea's level where the ground round it doesn't: a cell's water samples include
         // the sea, whose survey reads the bathymetry, and the Exumas' salt ponds took its depth, twenty and thirty
         // blocks under the sea beside them. Below-sea lakes, as the Dead Sea, have their ground as low.
