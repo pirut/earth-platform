@@ -1723,4 +1723,96 @@ class ElevationArcticRepairTest {
             ((ExecutorService) server.getExecutor()).shutdownNow();
         }
     }
+
+    /**
+     * A patch of the tiles matched hundreds of metres too high over open sea (#355: a mesa with straight walls off
+     * Breiðamerkursandur) becomes what Copernicus has, foot on the beach included, while a low skerry Copernicus
+     * lacks, a sand bar that touches the blunder, a cliff top that overhangs Copernicus's coast, the shore beside
+     * the blunder and everything else stay exactly as they were.
+     */
+    @Test
+    void glo30FillV3ClearsTallBlunderOverOpenSeaAndKeepsSkerriesAndCliffs() throws Exception {
+        int zoom = 12;
+        int tx = mercatorTileX(zoom, -19.5), ty = mercatorTileY(zoom, 63.5);
+        // The coast runs through the middle of the tile: land north of it, Copernicus's sea south.
+        double coast = tileLat(zoom, ty, SIDE / 2), middle = tileLon(zoom, tx, SIDE / 2);
+        DoubleBinaryOperator ground = (lat, lon) -> lat > coast ? 60.0 + 20.0 * Math.sin(lon * 40.0) : 0.0;
+        Map<String, byte[]> files = new HashMap<>();
+        for (int s = 62; s <= 64; s++)
+            for (int w = -21; w <= -19; w++)
+                files.put(CopernicusSource.name(s, w) + ".tif", syntheticCog(s, w, 512, 128, ground));
+        HttpServer server = cogServer(files);
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/cop/");
+        try (var dem = new CopernicusSource(base, null, true, 32, 4, Duration.ofSeconds(5))) {
+            double datumOffset = 55.0;
+            // The check zoom has the ground alone, 55 m high as ArcticDEM stands; the blunder is in the fine tile only.
+            CopernicusFill.Tiles checkTiles = (z, x, y) -> {
+                float[] t = new float[SIDE * SIDE];
+                for (int py = 0; py < SIDE; py++) {
+                    double lat = tileLat(z, y, py);
+                    for (int px = 0; px < SIDE; px++) {
+                        double g = ground.applyAsDouble(lat, tileLon(z, x, px));
+                        t[py * SIDE + px] = g == 0.0 ? 0f : (float) (g + datumOffset);
+                    }
+                }
+                return t;
+            };
+            CopernicusFill v3 = new CopernicusFill(dem, checkTiles, (lat, lon) -> false, true, 16);
+            double cell = 1.0 / 128;
+            float[] plain = new float[SIDE * SIDE], blundered = new float[SIDE * SIDE], cliffed = new float[SIDE * SIDE];
+            boolean[] blunder = new boolean[SIDE * SIDE], skerry = new boolean[SIDE * SIDE], overhang = new boolean[SIDE * SIDE];
+            boolean[] bar = new boolean[SIDE * SIDE];
+            int seeds = 0, feet = 0;
+            for (int py = 0; py < SIDE; py++) {
+                double lat = tileLat(zoom, ty, py);
+                for (int px = 0; px < SIDE; px++) {
+                    int i = py * SIDE + px;
+                    double lon = tileLon(zoom, tx, px), g = ground.applyAsDouble(lat, lon);
+                    plain[i] = g == 0.0 ? 0f : (float) (g + datumOffset);
+                    // A low rock out at sea that Copernicus lacks, in every tile.
+                    skerry[i] = Math.abs(lat - (coast - 2.2 * cell)) < 0.0005 && Math.abs(lon - (middle + 0.03)) < 0.001;
+                    if (skerry[i]) plain[i] = 30f;
+                    // A sand bar 6 m above the sea that Copernicus lacks too, right against the blunder's side.
+                    bar[i] = lat < coast - 2.1 * cell && lat > coast - 2.3 * cell && lon - middle >= 0.004 && lon - middle < 0.006;
+                    if (bar[i]) plain[i] = (float) (v3.datum(lat, lon) + 6.0);
+                    blundered[i] = cliffed[i] = plain[i];
+                    // The blunder: a block from a quarter of a check pixel inland to far out over the open sea.
+                    blunder[i] = lat < coast + 0.25 * cell && lat > coast - 2.4 * cell && Math.abs(lon - middle) < 0.004;
+                    if (blunder[i]) {
+                        blundered[i] = (float) (400.0 + 80.0 * Math.sin(lat * 3000.0) + datumOffset);
+                        if (lat < coast - 2.0 * cell) seeds++;
+                        if (lat > coast) feet++;
+                    }
+                    // A real plateau whose brink the tiles put half a check pixel past Copernicus's coast.
+                    overhang[i] = lat < coast && lat > coast - 0.5 * cell;
+                    if (lat > coast - 0.5 * cell && lat < coast + 3.0 * cell) cliffed[i] = (float) (300.0 + datumOffset);
+                }
+            }
+            assertTrue(seeds > 100 && feet > 20, "the blunder must reach from the beach to the open sea, got " + seeds + " and " + feet);
+
+            float[] plainOut = plain.clone(), out = blundered.clone(), cliffOut = cliffed.clone();
+            v3.apply(plainOut, zoom, tx, ty);
+            v3.apply(out, zoom, tx, ty);
+            v3.apply(cliffOut, zoom, tx, ty);
+            assertEquals(datumOffset, v3.datum(coast + 2.0 * cell, middle), 1.5, "the land round it is shifted by the datum");
+
+            for (int i = 0; i < SIDE * SIDE; i++) {
+                double lat = tileLat(zoom, ty, i / SIDE);
+                if (!blunder[i]) {
+                    assertEquals(plainOut[i], out[i], 0f, "ground beside the blunder must stay exactly as it was at " + i);
+                } else {
+                    double c = dem.metres(lat, tileLon(zoom, tx, i % SIDE), 0);
+                    if (c == 0) assertEquals(0f, out[i], 0f, "the blunder over Copernicus's sea must be open sea at " + i);
+                    else assertEquals(c, out[i], 0.01, "the blunder's foot on the beach must be Copernicus's land at " + i);
+                    if (lat > coast + 1.0 / 512) assertEquals(plainOut[i], out[i], 3f, "the beach under the blunder's foot must be as beside it at " + i);
+                }
+                if (skerry[i]) assertTrue(out[i] > 5f && plainOut[i] > 5f, "a low skerry Copernicus lacks must stay, got " + out[i]);
+                if (bar[i]) assertEquals(6f, out[i], 0.5f, "a sand bar that touches the blunder must stay");
+                if (overhang[i]) assertTrue(cliffOut[i] > 200f, "a cliff top past Copernicus's coast must stand, got " + cliffOut[i]);
+            }
+        } finally {
+            server.stop(0);
+            ((ExecutorService) server.getExecutor()).shutdownNow();
+        }
+    }
 }
