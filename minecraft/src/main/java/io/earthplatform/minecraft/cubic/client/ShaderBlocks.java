@@ -26,6 +26,12 @@ final class ShaderBlocks {
     /** The pack's Voxy fragment code for the current dimension, or null when it has none (see {@link FarPackPatch}). */
     @Nullable static FarShaders.PackPatch voxyPatch() { return IRIS ? FarPackPatch.current() : null; }
 
+    /** The active pack's solid terrain program as far terrain code (see {@link FarTerrainPack}), or null. */
+    @Nullable static FarShaders.PackPatch terrainPatch() { return IRIS ? FarPackPatch.terrain() : null; }
+
+    /** Called when the pack's Voxy code doesn't build for far terrain: from then on far terrain is drawn as under a pack without it. */
+    static void voxyFailed(FarShaders.PackPatch patch) { if (IRIS) FarPackPatch.failed(patch); }
+
     /** True while a shader pack draws its shadow map, when only shadow casters are wanted. */
     static boolean shadowPass() {
         return IRIS && net.irisshaders.iris.api.v0.IrisApi.getInstance().isRenderingShadowPass();

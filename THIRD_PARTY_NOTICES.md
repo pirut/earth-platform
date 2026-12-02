@@ -11,10 +11,7 @@ Earth Platform is licensed LGPL-3.0-only (see LICENSE and COPYING). This file li
 
 ## Fabric jar
 
-The Fabric jar nests, unmodified and with their own licenses, as Fabric's jar-in-jar libraries in `META-INF/jars`:
-
-- [Forge Config API Port](https://github.com/Fuzss/forgeconfigapiport) 21.1.6 by Fuzs, Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). Its source is at that address. It gives Fabric NeoForge's config classes, so Earth Platform's settings files and screen are the same on both loaders.
-- [NightConfig](https://github.com/TheElectronWill/night-config) core and toml 3.8.0 by TheElectronWill, nested inside Forge Config API Port, GNU Lesser General Public License 3.0.
+The Fabric jar nests no other mods or libraries. It requires [Forge Config API Port](https://github.com/Fuzss/forgeconfigapiport) (21.1.6 or newer) by Fuzs, Mozilla Public License 2.0, installed as a separate mod; Modrinth and CurseForge list it as a required dependency, so launchers install it with Earth Platform. It gives Fabric NeoForge's config classes, so Earth Platform's settings files and screen are the same on both loaders. Earth Platform only builds against it.
 
 ## Distant Horizons
 

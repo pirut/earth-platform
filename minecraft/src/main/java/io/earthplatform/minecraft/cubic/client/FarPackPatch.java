@@ -41,6 +41,24 @@ public final class FarPackPatch {
         }
     }
 
+    /** The active pack's solid terrain program for the current dimension as far terrain code (see {@link FarTerrainPack}), or null. */
+    @Nullable static FarShaders.PackPatch terrain() {
+        ShaderPack pack = Iris.getCurrentPack().orElse(null);
+        ProgramSet programs = pack == null ? null : pack.getProgramSet(Iris.getCurrentDimension());
+        return programs == null ? null : FarTerrainPack.patch(programs);
+    }
+
+    /**
+     * Called when a pack's Voxy code doesn't build for far terrain: from the next frame far terrain
+     * is drawn as under a pack without it (with its solid terrain program), never in plain colours
+     * written into targets the pack keeps its own encoded data in.
+     */
+    static void failed(FarShaders.PackPatch patch) {
+        synchronized (PATCHES) {
+            PATCHES.values().removeIf(held -> held == patch);
+        }
+    }
+
     /** The active pack's Voxy code for the current dimension, or what stands in for it, or null when it has none. */
     @Nullable static FarShaders.PackPatch current() {
         ShaderPack pack = Iris.getCurrentPack().orElse(null);

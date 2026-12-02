@@ -54,6 +54,13 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 
 - **Natural features by name:** `/earth find`, `/earth visit` and the travel map's search now find some 20,000 well-known lakes, peaks, waterfalls, glaciers, canyons and parks, such as `/earth visit Skogafoss`. Names come from GeoNames (CC BY 4.0).
 
+### Shader packs
+
+- **Complementary Reimagined and Unbound:** Version r5.10 failed to load with far terrain and fell back to no shaders. It loads now (Iris's limit of 16 color targets is raised to 32, #337).
+- **Holes in far hills:** Under BSL and Complementary, patches of far terrain could show as flat, sky-colored sheets. Culling that skips hidden far terrain read its depth map wrongly on some drivers and left out terrain in plain view. Fixed.
+- **Purple or green far terrain:** Under packs that support Distant Horizons but not Voxy, and when a pack's far-terrain code failed to build, nearby far terrain could be purple or green (#348, #308). It is now drawn with the pack's own terrain shading.
+- **Photon on Macs:** Photon 1.4 and the older 1.2a failed on Macs, where Earth Platform adapts Photon for the Mac's graphics driver. Both work now.
+
 ### Multiplayer
 
 - **Fabric servers check the build:** Like NeoForge, a Fabric server now checks that a joining player has the same Earth Platform build, and says so plainly when they do not, where a mismatch used to fail in confusing ways. A Fabric client on this build cannot join a Fabric server on build 88 or older.

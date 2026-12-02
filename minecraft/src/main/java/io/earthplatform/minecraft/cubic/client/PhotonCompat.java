@@ -37,7 +37,7 @@ import org.slf4j.Logger;
 public final class PhotonCompat {
     private static final Logger LOGGER = LogUtils.getLogger();
     /** Bumped whenever the edits change, so older copies are rebuilt. */
-    private static final int VERSION = 4;
+    private static final int VERSION = 6;
     private static final String MODE = System.getProperty("earthplatform.photon.compat", "auto");
 
     private PhotonCompat() {}
@@ -144,7 +144,8 @@ public final class PhotonCompat {
                 "#ifdef EARTH_DEPTH_FROM_COMBINED\n$1vec3 reflection = vec3(0.0);\n#else\n$1$2\n#endif", 1));
         edit(staging, "program/d4_deferred_shading.fsh", PhotonCompat::deferredShading);
         // Voxy's own far water buffer (colortex16) doesn't exist under Iris; Photon only reads it for far water we don't draw.
-        edit(staging, "program/c1_blend_layers.fsh", text -> replace(text,
+        // Photon before 1.3 has no Voxy code and no such line.
+        edit(staging, "program/c1_blend_layers.fsh", text -> !text.contains("colortex16") ? text : replace(text,
                 "(?m)^([ \\t]*)vec4 gbuffer_data = texelFetch\\(colortex16, texel, 0\\);[ \\t]*$",
                 "$1vec4 gbuffer_data = vec4(0.0);", 1));
         // The cloud shadow map's pass refuses to compile without Cloud Shadows; it is switched off then instead.
@@ -158,8 +159,13 @@ public final class PhotonCompat {
             Files.writeString(world.resolve("deferred4." + stage), SKY_SH_ENTRY.formatted(stage, stage));
         }
         Files.writeString(staging.resolve("program/earth_sky_sh.vsh"), SKY_SH_VERTEX);
+        String skyPass = Files.readString(staging.resolve("program/d4a_generate_sky_sh.csh"));
         Files.writeString(staging.resolve("program/earth_sky_sh.fsh"),
-                skyShDeclarations(Files.readString(staging.resolve("program/d4a_generate_sky_sh.csh"))) + SKY_SH_MAIN);
+                skyShDeclarations(skyPass)
+                // Photon before 1.3 scales its sky light by no night boost.
+                + (skyPass.contains("get_skylight_boost") ? "" : "#define EARTH_NO_SKYLIGHT_BOOST\n")
+                + (harmonicsInMatrices(Files.readString(staging.resolve("include/utility/spherical_harmonics.glsl"))) ? "#define EARTH_SH_MATRICES\n" : "")
+                + SKY_SH_MAIN);
         Files.writeString(staging.resolve(DONE), "Photon adapted by Earth Platform for an OpenGL driver without compute shaders or with 16 texture units\n");
         deleteTree(copy);
         Files.createDirectories(copy.getParent());
@@ -262,6 +268,14 @@ public final class PhotonCompat {
             """;
 
     /**
+     * Whether the pack's harmonics code passes coefficients in matrices and a struct ({@code sh3})
+     * on every driver, as Photon 1.4 does, rather than in arrays with that form only on Intel's.
+     */
+    static boolean harmonicsInMatrices(String harmonics) {
+        return !harmonics.contains("float[9] sh_coeff_order_2") && harmonics.contains("struct sh3");
+    }
+
+    /**
      * The uniform declarations and includes of the pack's own sky light pass, read from the
      * player's copy so the fragment pass sees exactly what that pass would. Compute-only lines
      * (work group size, image and shared memory) are dropped.
@@ -301,8 +315,12 @@ public final class PhotonCompat {
             const int earth_rings = 16;
             const int earth_segments = 16;
 
+            #if defined MC_GL_RENDERER_INTEL || defined EARTH_SH_MATRICES
+            #define EARTH_SH_GROUPED
+            #endif
+
             void earth_basis(vec3 dir, out float basis[9]) {
-            #ifdef MC_GL_RENDERER_INTEL
+            #ifdef EARTH_SH_GROUPED
                 mat3 grid = sh_coeff_order_2(dir);
                 for (int k = 0; k < 9; ++k) basis[k] = grid[k / 3][k % 3];
             #else
@@ -312,7 +330,7 @@ public final class PhotonCompat {
 
             vec3 earth_irradiance_up(vec3 sky[9]) {
                 const vec3 up = vec3(0.0, 1.0, 0.0);
-            #ifdef MC_GL_RENDERER_INTEL
+            #ifdef EARTH_SH_GROUPED
                 sh3 grouped;
                 grouped.f1 = mat3(sky[0], sky[1], sky[2]);
                 grouped.f2 = mat3(sky[3], sky[4], sky[5]);
@@ -331,7 +349,11 @@ public final class PhotonCompat {
                 }
 
                 // Each cell's share of the hemisphere's 2 pi steradians, and the sky map's brightness scale.
+            #ifdef EARTH_NO_SKYLIGHT_BOOST
+                float cell = tau / float(earth_rings * earth_segments);
+            #else
                 float cell = tau / float(earth_rings * earth_segments) * get_skylight_boost();
+            #endif
                 vec3 sky[9] = vec3[9](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
                 for (int ring = 0; ring < earth_rings; ++ring) {
                     float height = (float(ring) + 0.5) / float(earth_rings);

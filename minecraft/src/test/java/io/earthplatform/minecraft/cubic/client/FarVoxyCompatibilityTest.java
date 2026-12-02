@@ -3,19 +3,37 @@ package io.earthplatform.minecraft.cubic.client;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.lwjgl.opengl.GL11C.GL_NONE;
 import static org.lwjgl.opengl.GL30C.GL_COLOR_ATTACHMENT0;
 import static org.lwjgl.opengl.GL30C.GL_COLOR_ATTACHMENT1;
 import static org.lwjgl.opengl.GL30C.GL_COLOR_ATTACHMENT2;
 
+import com.google.common.collect.ImmutableSet;
+import com.google.gson.JsonParser;
+import io.earthplatform.minecraft.cubic.compat.OptionalMixins;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 class FarVoxyCompatibilityTest {
     private static final String HEADER = "#version 330 core\n#define EARTH_INDEXED\n";
@@ -122,6 +140,68 @@ class FarVoxyCompatibilityTest {
                 }
                 assertEquals(0, validator.exitValue(), "glslang failed for fixture:\n" + fixture + "\n" + Files.readString(output));
             }
+        }
+    }
+
+    @Test void expandsIrisRenderTargetsForVoxyPacks() {
+        Set<Integer> iris18 = IntStream.range(0, 16).boxed().collect(ImmutableSet.toImmutableSet());
+        Set<Integer> expanded = FarLod.expandRenderTargets(iris18);
+        assertEquals(32, expanded.size());
+        for (int i = 0; i < 32; i++) assertTrue(expanded.contains(i), "Missing colortex" + i);
+        // Complementary r5.10 writes colortex18 and colortex19 in deferred1 when VOXY is defined.
+        assertTrue(expanded.contains(18) && expanded.contains(19));
+
+        Set<Integer> iris110 = IntStream.range(0, 32).boxed().collect(ImmutableSet.toImmutableSet());
+        assertSame(iris110, FarLod.expandRenderTargets(iris110));
+        Set<Integer> larger = IntStream.range(0, 40).boxed().collect(ImmutableSet.toImmutableSet());
+        assertSame(larger, FarLod.expandRenderTargets(larger));
+        assertNull(FarLod.expandRenderTargets(null));
+    }
+
+    @Test void registersRenderTargetsMixinAsOptionalClientMixin() throws Exception {
+        try (var input = getClass().getClassLoader().getResourceAsStream("earthplatform.cubic.mixins.json")) {
+            assertNotNull(input);
+            var root = JsonParser.parseString(new String(input.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+            Set<String> common = new HashSet<>();
+            root.getAsJsonArray("mixins").forEach(e -> common.add(e.getAsString()));
+            Set<String> client = new HashSet<>();
+            root.getAsJsonArray("client").forEach(e -> client.add(e.getAsString()));
+            assertTrue(client.contains("CubicIrisRenderTargetsMixin"));
+            assertFalse(common.contains("CubicIrisRenderTargetsMixin"));
+        }
+        OptionalMixins plugin = new OptionalMixins();
+        assertFalse(plugin.shouldApplyMixin(
+                "net.irisshaders.iris.shaderpack.properties.PackRenderTargetDirectives",
+                "io.earthplatform.minecraft.cubic.mixin.CubicIrisRenderTargetsMixin"));
+    }
+
+    @Test void irisJarMatchesRenderTargetsMixinTarget() throws Exception {
+        String jar = System.getenv("EARTH_INSTALLED_IRIS_JAR");
+        assumeTrue(jar != null && Files.isRegularFile(Path.of(jar)));
+        try (ZipFile zip = new ZipFile(jar)) {
+            ZipEntry entry = zip.getEntry("net/irisshaders/iris/shaderpack/properties/PackRenderTargetDirectives.class");
+            assertNotNull(entry, "PackRenderTargetDirectives missing from Iris jar");
+            boolean[] found = new boolean[2]; // [0] = field, [1] = <clinit>
+            try (var in = zip.getInputStream(entry)) {
+                new ClassReader(in).accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+                        if ("BASELINE_SUPPORTED_RENDER_TARGETS".equals(name)
+                                && "Ljava/util/Set;".equals(descriptor)
+                                && (access & (Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL))
+                                        == (Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL)) {
+                            found[0] = true;
+                        }
+                        return null;
+                    }
+
+                    @Override public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                        if ("<clinit>".equals(name) && "()V".equals(descriptor)) found[1] = true;
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            }
+            assertTrue(found[0], "Expected public static final Set BASELINE_SUPPORTED_RENDER_TARGETS");
+            assertTrue(found[1], "Expected <clinit> on PackRenderTargetDirectives");
         }
     }
 }

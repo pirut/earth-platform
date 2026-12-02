@@ -72,6 +72,7 @@ final class FarHiddenCull {
             uniform float earth_Grow;
             uniform float earth_Margin;
             uniform sampler2D earth_Pyramid;
+            uniform ivec2 earth_Base;
 
             void main() {
                 uint i = gl_GlobalInvocationID.x;
@@ -104,7 +105,9 @@ final class FarHiddenCull {
                         // The level whose texels (2^(level + 1) pixels) the box spans at most two of each way.
                         float span = max(b.x - a.x, b.y - a.y);
                         int level = clamp(int(ceil(log2(max(span, 1.0)))) - 1, 0, earth_Levels - 1);
-                        ivec2 size = textureSize(earth_Pyramid, level);
+                        // Each level's size worked out from the base's, as resize makes them: Mesa's llvmpipe answered textureSize
+                        // wrongly for the smaller levels, which then read as 0 and left ranges in plain view out of the shading pass.
+                        ivec2 size = max(earth_Base >> level, ivec2(1));
                         ivec2 t0 = min(ivec2(a) >> (level + 1), size - 1), t1 = min(ivec2(b) >> (level + 1), size - 1);
                         float farthest = 0.0;
                         for (int y = t0.y; y <= t1.y; y++)
@@ -271,6 +274,7 @@ final class FarHiddenCull {
         GL20C.glUniform2f(GL20C.glGetUniformLocation(cull, "earth_Screen"), width, height);
         GL20C.glUniform1i(GL20C.glGetUniformLocation(cull, "earth_Ranges"), ranges);
         GL20C.glUniform1i(GL20C.glGetUniformLocation(cull, "earth_Levels"), levels);
+        GL20C.glUniform2i(GL20C.glGetUniformLocation(cull, "earth_Base"), Math.max(1, width / 2), Math.max(1, height / 2));
         GL20C.glUniform1f(GL20C.glGetUniformLocation(cull, "earth_Grow"), grow);
         GL20C.glUniform1f(GL20C.glGetUniformLocation(cull, "earth_Margin"), DEPTH_MARGIN);
         GL30C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, Bindings.boxBinding(), boxes);

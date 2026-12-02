@@ -1,0 +1,16 @@
+{
+  "neoforge": {
+    "file": "cc-tweaked-1.21.1-forge-1.116.2.jar",
+    "url": "https://cdn.modrinth.com/data/gu7yAYhd/versions/VfbdrEu0/cc-tweaked-1.21.1-forge-1.116.2.jar",
+    "sha256": "4a04bcfb3cc20847e4dde5d520f29b1a97a050a64c4dd72c48adef68f82df2b2",
+    "mod": "computercraft",
+    "version": "1.116.2"
+  },
+  "fabric": {
+    "file": "cc-tweaked-1.21.1-fabric-1.116.2.jar",
+    "url": "https://cdn.modrinth.com/data/gu7yAYhd/versions/Pi7pgf8B/cc-tweaked-1.21.1-fabric-1.116.2.jar",
+    "sha256": "e92299b97196a6556d2c32133f1f039c91d67f245f9ab8851f7a18bb5fe4d162",
+    "mod": "computercraft",
+    "version": "1.116.2"
+  }
+}

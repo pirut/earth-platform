@@ -1,0 +1,33 @@
+{
+  "pin": "web-mercator-v1",
+  "profile": "normal-overworld-fabric-mythic-mercator",
+  "cubes": 604,
+  "naturalOreCount": 28,
+  "example": {
+    "name": "mythicupgrades:necoium_ore",
+    "cube": [
+      -639364,
+      110,
+      -330893
+    ],
+    "xyz": [
+      -10229824,
+      1761,
+      -5294276
+    ]
+  },
+  "engine": "1dbf1ef5a4efd37ae1429be046d110f8cce2e802",
+  "seed": 339088,
+  "loader": "fabric",
+  "overworld": "minecraft:normal",
+  "targetDimension": "earthplatform:cubic",
+  "generationPack": "regions-mythic",
+  "barrier": "pre-dispatch",
+  "frozenCoordinateSHA256": "7a91fa92a4d7d48b42e352f46231e0ce0c9601284f7045ada17ae069b1c51537",
+  "initialServerPropertiesSHA256": "7e23735dbc53f3d3e6fc755dc503c33b4216098cb5836a9f025bdee72ff4d83a",
+  "currentPresetCounts": {
+    "web-mercator-v1": 0,
+    "bte-dymaxion-v1": 0
+  },
+  "sourceSHA256": "1b8e1e30099abf6c0b0e8789a45c956c29175f29ab5448be6e7def51d119f994"
+}

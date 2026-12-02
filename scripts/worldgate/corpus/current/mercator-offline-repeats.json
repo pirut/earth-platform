@@ -1,0 +1,122 @@
+[
+  {
+    "profile": "seeded-mythic-fabric-mercator",
+    "loader": "fabric",
+    "seed": 339088,
+    "pin": "web-mercator-v1",
+    "phases": [
+      {
+        "phase": "pre-dispatch",
+        "counts": {
+          "cubes": 604,
+          "voxelStates": 2473984,
+          "biomeCells": 38656,
+          "heightValues": 1236992,
+          "regionFiles": 43
+        },
+        "differences": {},
+        "heightFileSHA256": [
+          "b42bbf42534851d0b523660cdedfd50d1a510c67ae529db36160de4ad1189ab9",
+          "14c1f9f0d3f54cc28b479351d9ef1b2f08c337e26499f4d8c58eab6e1c135056"
+        ],
+        "receiptSHA256": "ef7b5ca2f701b0b10cece88e128a42fc8c5cc1b0ccfdf8bbd4d320bcf257ff69"
+      },
+      {
+        "phase": "post-simulation",
+        "counts": {
+          "cubes": 604,
+          "voxelStates": 2473984,
+          "biomeCells": 38656,
+          "heightValues": 1236992,
+          "regionFiles": 43
+        },
+        "differences": {},
+        "heightFileSHA256": [
+          "b42bbf42534851d0b523660cdedfd50d1a510c67ae529db36160de4ad1189ab9",
+          "14c1f9f0d3f54cc28b479351d9ef1b2f08c337e26499f4d8c58eab6e1c135056"
+        ],
+        "receiptSHA256": "428f9e549dd3488410b8367660307b92ccea13d9362d58e3e31e6fdfc088a37c"
+      }
+    ]
+  },
+  {
+    "profile": "seeded-mythic-neoforge-web-mercator-v1",
+    "loader": "neoforge",
+    "seed": 339088,
+    "pin": "web-mercator-v1",
+    "phases": [
+      {
+        "phase": "pre-dispatch",
+        "counts": {
+          "cubes": 604,
+          "voxelStates": 2473984,
+          "biomeCells": 38656,
+          "heightValues": 1236992,
+          "regionFiles": 43
+        },
+        "differences": {},
+        "heightFileSHA256": [
+          "14c1f9f0d3f54cc28b479351d9ef1b2f08c337e26499f4d8c58eab6e1c135056",
+          "14c1f9f0d3f54cc28b479351d9ef1b2f08c337e26499f4d8c58eab6e1c135056"
+        ],
+        "receiptSHA256": "0b3eaea2bea53fe73fe4aac320793b3a943bcf76ca7ef88f9d669742ad3065c7"
+      },
+      {
+        "phase": "post-simulation",
+        "counts": {
+          "cubes": 604,
+          "voxelStates": 2473984,
+          "biomeCells": 38656,
+          "heightValues": 1236992,
+          "regionFiles": 43
+        },
+        "differences": {},
+        "heightFileSHA256": [
+          "14c1f9f0d3f54cc28b479351d9ef1b2f08c337e26499f4d8c58eab6e1c135056",
+          "14c1f9f0d3f54cc28b479351d9ef1b2f08c337e26499f4d8c58eab6e1c135056"
+        ],
+        "receiptSHA256": "b4e1ed54d25af3668d8cc56a07c01744e1219fd7d0eb4710a82ad9a8703b4b18"
+      }
+    ]
+  },
+  {
+    "profile": "water-stock-fabric-mercator",
+    "loader": "fabric",
+    "seed": 339088,
+    "pin": "web-mercator-v1",
+    "phases": [
+      {
+        "phase": "pre-dispatch",
+        "counts": {
+          "cubes": 108,
+          "voxelStates": 442368,
+          "biomeCells": 6912,
+          "heightValues": 221184,
+          "regionFiles": 20
+        },
+        "differences": {},
+        "heightFileSHA256": [
+          "87bd30c67d4208da6ad9658f78ab8dca024253e04aaba606cf057a19f1840747",
+          "b940cfa108e84c7d9248c0c7d5bedda3eaa413ff1f337f5a87f68b9ae3f1987f"
+        ],
+        "receiptSHA256": "f08de452dcfa5d737e4a36ac1d378242ce665b967d9e7240fc30921563b267ef"
+      },
+      {
+        "phase": "post-simulation",
+        "counts": {
+          "cubes": 108,
+          "voxelStates": 442368,
+          "biomeCells": 6912,
+          "heightValues": 221184,
+          "regionFiles": 20
+        },
+        "differences": {},
+        "heightFileSHA256": [
+          "87bd30c67d4208da6ad9658f78ab8dca024253e04aaba606cf057a19f1840747",
+          "b940cfa108e84c7d9248c0c7d5bedda3eaa413ff1f337f5a87f68b9ae3f1987f"
+        ],
+        "receiptSHA256": "c1bb5ce258a89e6943677184125c21c8a3b44fdb54e5fac8fb48de2ebb8c1bdf"
+      }
+    ]
+  }
+]

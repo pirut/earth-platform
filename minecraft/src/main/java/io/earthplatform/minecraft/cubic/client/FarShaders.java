@@ -1306,7 +1306,14 @@ final class FarShaders {
                 if (EARTH_FADE == 1 ? dither < coarse : dither >= coarse) discard;
             }
             #endif
+            #ifdef EARTH_NEAR_ONLY
+            in vec3 earth_position;
+            uniform float earth_NearReach;
+            #endif
             void earth_terrainBefore() {
+            #ifdef EARTH_NEAR_ONLY
+                if (length(earth_position.xz) >= earth_NearReach) discard;
+            #endif
             #ifdef EARTH_FADE
                 earth_fade();
             #endif
@@ -1317,9 +1324,12 @@ final class FarShaders {
             """;
 
     /** The fragment shader for a pack's solid terrain program: far terrain's discard checks first, then the pack's full fragment shader. */
-    static String terrainFragment(String header, PackPatch patch, int fade, boolean ground) {
+    static String terrainFragment(String header, PackPatch patch, int fade, boolean ground) { return terrainFragment(header, patch, fade, ground, false); }
+
+    /** The same; with {@code nearOnly}, only inside the game's blocks' reach (far terrain near by under a pack's Distant Horizons program). */
+    static String terrainFragment(String header, PackPatch patch, int fade, boolean ground, boolean nearOnly) {
         String[] pack = split(patch.fragment());
-        return dhHeader(header, patch.fragment()) + pack[0] + (ground ? GROUND : "") + fade(fade)
+        return dhHeader(header, patch.fragment()) + pack[0] + (nearOnly ? "#define EARTH_NEAR_ONLY\n" : "") + (ground ? GROUND : "") + fade(fade)
                 + TERRAIN_BEFORE + pack[1] + "\nvoid main() {\n    earth_terrainBefore();\n    earth_terrainMain();\n}\n";
     }
 

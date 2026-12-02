@@ -289,10 +289,15 @@ class CubeStorageShutdownTest {
         CubeStorage old = new CubeStorage(world, millis(300), KEEP, file -> {}, file -> { inside.countDown(); awaitUninterruptibly(letGo); });
         assertEquals(1, old.read(EDITED).getInt("revision"));
         old.put(EDITED, tag(2));
+        // The write is started and inside the rename before close is asked for. Started by close itself, a slow machine
+        // could take longer than the stall timeout to get a worker as far as the rename; close then rightly gave up on
+        // it before it began, the rename never came, and this test failed on timing alone. Nothing times the writer
+        // here, so the wait is only against a writer that never gets there at all.
+        old.flushLater();
+        assertTrue(inside.await(2, TimeUnit.MINUTES), "a worker reached the rename");
         try (var pool = Executors.newSingleThreadExecutor()) {
             Future<?> closing = pool.submit(() -> { old.close(); return null; });
             try {
-                assertTrue(inside.await(5, TimeUnit.SECONDS), "a worker reached the rename");
                 // Longer than the stall timeout and than any bounded wait for the lock: the rename has begun, close must wait for it.
                 assertThrows(TimeoutException.class, () -> closing.get(2500, TimeUnit.MILLISECONDS), "close returned with a rename still to come");
             } finally {

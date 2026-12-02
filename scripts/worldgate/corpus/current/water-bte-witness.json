@@ -1,0 +1,47 @@
+{
+  "pin": "bte-dymaxion-v1",
+  "seed": 339088,
+  "cubes": 108,
+  "phase": "pre-dispatch",
+  "scope": "NeoForge full generation warmup",
+  "sites": [
+    {
+      "site": {
+        "biome": "minecraft:beach",
+        "xyz": [
+          -12737110,
+          66,
+          -5679425
+        ],
+        "kind": "shore"
+      },
+      "matchingQuartCells": 1416,
+      "allQuartCells": 1728,
+      "waterVoxels": 0,
+      "exampleMinXYZ": [
+        -12737136,
+        48,
+        -5679456
+      ]
+    },
+    {
+      "site": {
+        "biome": "earthplatform:glacial_lake",
+        "xyz": [
+          -11823270,
+          1829,
+          -7185910
+        ],
+        "kind": "glacial"
+      },
+      "matchingQuartCells": 1472,
+      "allQuartCells": 1728,
+      "waterVoxels": 41710,
+      "exampleMinXYZ": [
+        -11823296,
+        1792,
+        -7185936
+      ]
+    }
+  ]
+}

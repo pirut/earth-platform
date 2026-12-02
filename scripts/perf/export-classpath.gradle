@@ -1,0 +1,14 @@
+// Preserve ModDevGradle's loader-aware unit-test launch configuration.
+allprojects {
+    afterEvaluate {
+        tasks.register('perfClasspath') {
+            def unit = tasks.named('test', Test).get()
+            dependsOn unit.taskDependencies.getDependencies(unit)
+            doLast {
+                def target = file(System.getenv('EARTH_PERF_CLASSPATH'))
+                target.text = unit.classpath.asPath
+                new File(target.parentFile, 'jvm-args.json').text = groovy.json.JsonOutput.toJson(unit.allJvmArgs)
+            }
+        }
+    }
+}
