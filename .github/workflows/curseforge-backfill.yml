@@ -12,6 +12,13 @@ on:
       tags:
         description: Releases to upload, oldest first, separated by spaces (for example "combined-70 combined-71 combined-72 combined-73")
         required: true
+      only:
+        description: Which jars to upload. Pick fabric when CurseForge already has the NeoForge jar of these builds.
+        type: choice
+        default: both
+        options:
+          - both
+          - fabric
 
 permissions:
   contents: read
@@ -26,6 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAGS: ${{ github.event.inputs.tags }}
+          ONLY: ${{ github.event.inputs.only }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           CURSEFORGE_PROJECT: ${{ vars.CURSEFORGE_PROJECT || secrets.CURSEFORGE_PROJECT }}
         run: |
@@ -40,7 +48,12 @@ jobs:
               --pattern "earthplatform-$tag.jar" --pattern "earthplatform-fabric-$tag.jar" \
               || { echo "::error::Could not download the jars of $tag."; exit 1; }
             ( cd "$dir" && sha256sum *.jar )
-            # VERSION stays 0.1.0-alpha.N so the display name matches the build. The upload
-            # script publishes that as CurseForge release type beta, for both jars.
-            TAG="$tag" VERSION="0.1.0-alpha.${tag#combined-}" bash .github/scripts/curseforge-upload.sh "$dir"
+            # VERSION is the mod version in the GitHub release's title ("Earth Platform 0.1.0-beta.89
+            # (build 89)"), so the display name matches the build. Older titles without one fall back
+            # to 0.1.0-alpha.N. The upload script publishes either as CurseForge release type beta.
+            version=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json name --jq .name \
+              | sed -n 's/^Earth Platform \([0-9][0-9.]*-[a-z]*\.[0-9]*\) .*/\1/p')
+            [ -n "$version" ] || version="0.1.0-alpha.${tag#combined-}"
+            if [ "$ONLY" = fabric ]; then export CURSEFORGE_ONLY=fabric; fi
+            TAG="$tag" VERSION="$version" bash .github/scripts/curseforge-upload.sh "$dir"
           done

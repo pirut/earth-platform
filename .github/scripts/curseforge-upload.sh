@@ -4,6 +4,7 @@
 # Usage: curseforge-upload.sh <folder with earthplatform-$TAG.jar and earthplatform-fabric-$TAG.jar>
 # Environment: TAG (combined-NN), VERSION (0.1.0-alpha.NN), CURSEFORGE_TOKEN, CURSEFORGE_PROJECT,
 # GITHUB_REPOSITORY. Changelog: docs/release/notes/$TAG.md from the checkout.
+# Optional: CURSEFORGE_ONLY=fabric (upload only the Fabric jar).
 # Skips with a notice when the token or project id is missing. CURSEFORGE_DRY_RUN=1 checks the token
 # and looks up the tags but uploads nothing.
 set -euo pipefail
@@ -52,7 +53,10 @@ upload() { # display-name jar game-version-ids-json relations-json
   echo "Uploaded $2 to CurseForge as file $(jq -r .id curseforge-response.json). It goes live after CurseForge's review."
 }
 optional='[{"slug": "sodium", "type": "optionalDependency"}, {"slug": "irisshaders", "type": "optionalDependency"}]'
-upload "Earth Platform $VERSION (NeoForge)" "earthplatform-$TAG.jar" "[$minecraft, $neoforge]" "$optional"
+# CURSEFORGE_ONLY=fabric uploads just the Fabric jar, for a build whose NeoForge jar CurseForge already has.
+if [ "${CURSEFORGE_ONLY:-}" != fabric ]; then
+  upload "Earth Platform $VERSION (NeoForge)" "earthplatform-$TAG.jar" "[$minecraft, $neoforge]" "$optional"
+fi
 if [ ! -f "$dist/earthplatform-fabric-$TAG.jar" ]; then echo "$TAG has no Fabric jar (Fabric builds start at build 67)."; exit 0; fi
 upload "Earth Platform $VERSION (Fabric)" "earthplatform-fabric-$TAG.jar" "$(jq -nc --argjson q "${quilt:-null}" "[$minecraft, $fabric, \$q] | map(select(. != null))")" \
-  "$(jq -c '. + [{"slug": "fabric-api", "type": "requiredDependency"}, {"slug": "forge-config-api-port-fabric", "type": "requiredDependency"}]' <<<"$optional")"
+  "$(jq -c '. + [{"slug": "fabric-api", "type": "requiredDependency"}, {"slug": "forge-config-api-port", "type": "requiredDependency"}]' <<<"$optional")"
