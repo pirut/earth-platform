@@ -19,7 +19,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /** Create Sky tracks storms per dimension; use Earth's manager for Earth players and commands. */
 @Pseudo
-@Mixin(targets = "com.createskys.weather.StormManager", remap = false)
+@Mixin(targets = {"com.createskys.weather.StormManager", "com.createsky.weather.StormManager"}, remap = false)
 abstract class CreateSkyStormManagerMixin {
     @Inject(method = "hasWeather", at = @At("HEAD"), cancellable = true, require = 0)
     private static void earthplatform$earthHasWeather(Level level, CallbackInfoReturnable<Boolean> result) {

@@ -72,6 +72,25 @@ class UndergroundTest {
         }
     }
 
+    @Test void aWorldsPinnedLavaDepthMovesTheLavaAndTheDungeonsClearOfIt() {
+        // #345: the default is vanilla's depth exactly; another depth moves the lava top with it.
+        for (int y = -200; y < 0; y++) assertEquals(Underground.cavity(y, 2000, 62), Underground.cavity(y, 2000, 62, SurfaceGenerator.DEFAULT_LAVA_DEPTH));
+        assertEquals(Underground.AIR, Underground.cavity(62 - 400, 2000, 62, 400));
+        assertEquals(Underground.LAVA, Underground.cavity(62 - 401, 2000, 62, 400));
+        assertEquals(Underground.AIR, Underground.cavity(-2000 - 400, -2000, 62, 400), "out at sea it counts from the seabed");
+        assertEquals(Underground.LAVA, Underground.cavity(-2000 - 401, -2000, 62, 400));
+        assertEquals(SurfaceGenerator.MOST_LAVA_DEPTH, SurfaceGenerator.lavaDepth(Integer.MAX_VALUE));
+        assertEquals(SurfaceGenerator.LEAST_LAVA_DEPTH, SurfaceGenerator.lavaDepth(0));
+
+        HighlandsGenerator vanilla = new HighlandsGenerator(7, biomes), deep = new HighlandsGenerator(7, biomes);
+        deep.caveLavaDepth(400);
+        int sea = vanilla.seaLevel();
+        // The highest lava block is 0 above the lava; dungeons keep more than two blocks clear of it.
+        assertEquals(0, vanilla.underground().aboveLava(sea - 119, sea + 500));
+        assertEquals(0, deep.underground().aboveLava(sea - 401, sea + 500));
+        assertEquals(1, deep.underground().aboveLava(sea - 400, sea - 0 + 10));
+    }
+
     @Test void mountainRockAndOreHeightsStillUseTheUncappedFloor() {
         Underground under = new HighlandsGenerator(7, biomes).underground();
         // These heights are above the new lava ceiling but still in mountain deepslate.

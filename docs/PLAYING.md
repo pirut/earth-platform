@@ -19,7 +19,7 @@ Press **F8** to take a postcard: a screenshot without the hotbar, your hand or c
 | `/earth goto <latitude> <longitude>` | Go anywhere, e.g. `/earth goto 46.5935 7.9090` |
 | `/earth places` | List famous places; click one to go there |
 | `/earth visit <town>` | Go to where a town is, e.g. `/earth visit Zermatt` or `/earth visit Paris, Texas`. Any town of 1,000 people or more; the biggest of that name unless you add a state or country. The Earth here is wild land, so you arrive at the town's spot, not in a town |
-| `/earth find <name>` | List the towns and famous places a name could mean; click one to go there |
+| `/earth find <name>` | List the towns, famous places and well-known natural features (some 20,000 lakes, peaks, waterfalls, glaciers, canyons and parks) a name could mean; click one to go there. `/earth visit` and the travel map's search find them too, e.g. `/earth visit Skogafoss` |
 | `/earth code` | Your place code: twelve letters and digits holding where you stand and which way you face |
 | `/earth code <code>` | Go to the spot a place code holds, facing the same way, e.g. `/earth code S6GV-H1C2-DS2C` |
 | `/earth where` | Your latitude, longitude, real height and country, and how stretched the map is there (blocks are 1 m wide only at the world's home latitude) |
@@ -89,11 +89,12 @@ Mods → Earth Platform → Config, or the files in `config/`. On NeoForge the M
 | `cloudOpacity` | client | 0.72 (0.2 to 0.98) | With `layeredClouds`: the most the clouds may hide, so some of the view stays when you fly inside a bank. Changes at once |
 | `defaultHome` | common | Yosemite Valley | Where new worlds start when nobody picks: a place id from `/earth places`, or `latitude,longitude` |
 | `satelliteImagery` | common | off | Ground colors from EOX satellite imagery for new worlds (also a toggle on the Customize screen) |
+| `caveLavaDepth` | common | 118 (16 to 4096) | How many blocks under sea level caves start to fill with lava in new worlds (under the sea floor out at sea). 118 is vanilla's depth, about Y -56; larger leaves more dry caves below. Each world keeps the depth it was made with |
 | `offline` | common | off | Never download; only places already cached generate. Restart to apply |
 | `cacheLimitGb` | common | 8 | Size limit for downloaded data in GB (0 for no limit); the least recently used files go first, when the game starts and as the cache grows |
 | `anyoneCanTravel` | common | off | Let every player use `/earth goto` on servers |
 
-Command-line `-Dearthplatform.far.detail`, `-Dearthplatform.far.textured`, `-Dearthplatform.clouds.layered`, `-Dearthplatform.clouds.quality`, `-Dearthplatform.clouds.opacity`, `-Dearthplatform.earth.offline` and `-Dearthplatform.earth.imagery` still win over the files. The other on/off developer flags are also settings (see [Engine switches](#engine-switches) below), and all of them are listed in [FLAGS.md](FLAGS.md).
+Command-line `-Dearthplatform.far.detail`, `-Dearthplatform.far.textured`, `-Dearthplatform.clouds.layered`, `-Dearthplatform.clouds.quality`, `-Dearthplatform.clouds.opacity`, `-Dearthplatform.earth.offline`, `-Dearthplatform.earth.imagery` and `-Dearthplatform.earth.caveLavaDepth` still win over the files. The other on/off developer flags are also settings (see [Engine switches](#engine-switches) below), and all of them are listed in [FLAGS.md](FLAGS.md).
 
 ### Engine switches
 

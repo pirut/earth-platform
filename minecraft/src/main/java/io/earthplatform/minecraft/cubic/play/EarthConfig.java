@@ -5,6 +5,7 @@ import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.earth.EarthSettings;
 import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.platform.Loader;
 import io.earthplatform.minecraft.platform.Platform;
 import java.util.EnumSet;
@@ -43,6 +44,7 @@ public final class EarthConfig {
     public static final ModConfigSpec.ConfigValue<String> DEFAULT_PROJECTION;
     public static final ModConfigSpec.BooleanValue OFFLINE;
     public static final ModConfigSpec.BooleanValue SATELLITE_IMAGERY;
+    public static final ModConfigSpec.IntValue CAVE_LAVA_DEPTH;
     public static final ModConfigSpec.BooleanValue CUSTOM_TREES;
     public static final ModConfigSpec.IntValue CACHE_LIMIT_GB;
     public static final ModConfigSpec.BooleanValue ANYONE_CAN_TRAVEL;
@@ -127,6 +129,10 @@ public final class EarthConfig {
         SATELLITE_IMAGERY = common.comment("Color the ground of new Earth worlds from satellite photos (EOX Sentinel-2 cloudless imagery,",
                         "downloaded like the terrain). Off by default; existing worlds keep what they were made with.")
                 .translation(key("satelliteImagery")).define("satelliteImagery", false);
+        CAVE_LAVA_DEPTH = common.comment("How many blocks under sea level caves in new Earth worlds start to fill with lava (under the sea floor out at sea).",
+                        "Default " + SurfaceGenerator.DEFAULT_LAVA_DEPTH + ", as deep under sea level as vanilla's lava lies (about Y -56). Larger puts the lava deeper,",
+                        "leaving more dry caves to explore; " + SurfaceGenerator.MOST_LAVA_DEPTH + " leaves almost none. Existing worlds keep the depth they were made with.")
+                .translation(key("caveLavaDepth")).defineInRange("caveLavaDepth", SurfaceGenerator.DEFAULT_LAVA_DEPTH, SurfaceGenerator.LEAST_LAVA_DEPTH, SurfaceGenerator.MOST_LAVA_DEPTH);
         CUSTOM_TREES = common.comment("Grow diverse, climate-adapted regional trees (palms, emergent rainforest canopies, tall boreal pines,",
                         "Mediterranean cypresses and stone pines, savanna baobabs and flat-top acacias, and taller broadleaf oaks and birches)",
                         "using vanilla blocks. Set to false for classic vanilla Minecraft trees. Applies to newly generated chunks.")
@@ -315,6 +321,7 @@ public final class EarthConfig {
         } else if (config.getSpec() == COMMON_SPEC) {
             property("earthplatform.earth.offline", Boolean.toString(OFFLINE.get()));
             property("earthplatform.earth.imagery", Boolean.toString(SATELLITE_IMAGERY.get()));
+            property("earthplatform.earth.caveLavaDepth", Integer.toString(CAVE_LAVA_DEPTH.get()));
             applyToggles(EngineToggles.Side.COMMON);
             // An edited file takes effect on a running server at once, as /earth settings does.
             var server = Platform.INSTANCE.currentServer();
@@ -337,7 +344,7 @@ public final class EarthConfig {
     /** Engine properties given on the command line, which the file never overrides. */
     private static final java.util.Set<String> FROM_COMMAND_LINE = java.util.stream.Stream.of(
             "earthplatform.far.detail", "earthplatform.far.textured", "earthplatform.clouds.layered", "earthplatform.clouds.quality",
-            "earthplatform.clouds.opacity", "earthplatform.earth.offline", "earthplatform.earth.imagery")
+            "earthplatform.clouds.opacity", "earthplatform.earth.offline", "earthplatform.earth.imagery", "earthplatform.earth.caveLavaDepth")
             .filter(key -> System.getProperty(key) != null).collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     /** Sets satellite imagery from the Create World screen: saved to the file and in effect for the next new world. */

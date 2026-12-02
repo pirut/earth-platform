@@ -313,6 +313,8 @@
   "earthplatform.configuration.cacheLimit.tooltip": "Largest size of the downloaded Earth data. The least recently used files are removed when the game starts. 0 keeps everything.",
   "earthplatform.configuration.satelliteImagery": "Satellite imagery for new worlds",
   "earthplatform.configuration.satelliteImagery.tooltip": "Color the ground of new Earth worlds from satellite photos (EOX Sentinel-2 cloudless imagery, downloaded like the terrain). Existing worlds keep what they were made with.",
+  "earthplatform.configuration.caveLavaDepth": "Cave lava depth",
+  "earthplatform.configuration.caveLavaDepth.tooltip": "How many blocks under sea level caves in new Earth worlds start to fill with lava (under the sea floor out at sea). 118 is as deep as vanilla's lava lies; larger leaves more dry caves. Applies to worlds you make after changing it.",
   "earthplatform.configuration.customTrees": "Custom regional trees",
   "earthplatform.configuration.customTrees.tooltip": "Grow regional tree shapes tailored to Earth's climates (palms, rainforest canopy trees, tall boreal pines, Mediterranean cypresses and stone pines, savanna baobabs and flat-top acacias, and taller broadleaf oaks and birches) using vanilla blocks. Turn off for classic vanilla Minecraft trees. Applies to newly generated chunks.",
   "earthplatform.configuration.anyoneCanTravel": "Everyone can use /earth visit and goto",

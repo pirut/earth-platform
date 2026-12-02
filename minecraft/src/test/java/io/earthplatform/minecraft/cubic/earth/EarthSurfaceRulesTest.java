@@ -244,6 +244,51 @@ class EarthSurfaceRulesTest {
         assertNotEquals(0, grass.trees());
     }
 
+
+    @Test
+    void icelandsOpenGrassGrowsNoSpruce() {
+        // #280/#281: Köppen puts southern Iceland in Dfc/ET, so its zone is SUBARCTIC; WorldCover sees grass, and so should we.
+        int[] gorge = earth.block(63.7761, -18.1753);
+        int y = earth.seaLevel() + 40;
+        var iceland = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 5, 10.5, 2300, ClimateSource.DFC);
+        assertTrue(EarthGenerator.subpolarOpen(iceland));
+        Surface grass = earth.covered(WorldCoverSource.GRASSLAND, gorge[0], gorge[1], y, iceland, 0.02, 50, 0, 1);
+        assertEquals(0, grass.trees(), "open grass in a cool maritime subarctic climate");
+        // The same cool summers inland, where the year averages below freezing, keep the forest-tundra's scattered spruce.
+        var forestTundra = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -1, 10.5, 400, ClimateSource.ET);
+        assertFalse(EarthGenerator.subpolarOpen(forestTundra));
+        Surface tundraGrass = earth.covered(WorldCoverSource.GRASSLAND, gorge[0], gorge[1], y, forestTundra, 0.02, 50, 0, 1);
+        assertTrue(tundraGrass.trees() > 0, tundraGrass.toString());
+        // Warm-summered boreal open ground is untouched.
+        assertFalse(EarthGenerator.subpolarOpen(new EarthGenerator.Local(ClimateZone.SUBARCTIC, 2, 15, 600, ClimateSource.DFC)));
+        // The Alps' subalpine belt, as cool in summer for its height but with continental seasons, keeps its taiga.
+        assertFalse(EarthGenerator.subpolarOpen(new EarthGenerator.Local(ClimateZone.SUBARCTIC, 0.5, 9.5, 2300, ClimateSource.DFC)));
+    }
+
+    @Test
+    void maritimeSubarcticGrassKeepsItsMossAndPeat() {
+        // #254 follow-up: the treeless Iceland rule also reaches Norway's outer coast (Andoya, 69 N), where it laid the
+        // hillsides out as one lawn. The open ground keeps the patches any subarctic heath has, still without a tree.
+        int[] gorge = earth.block(63.7761, -18.1753);
+        int y = earth.seaLevel() + 40;
+        var maritime = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 4.5, 10, 1600, ClimateSource.DFC);
+        assertTrue(EarthGenerator.subpolarOpen(maritime));
+        assertEquals(net.minecraft.world.level.block.Blocks.MOSS_BLOCK, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState(), 0.6).getBlock());
+        assertEquals(net.minecraft.world.level.block.Blocks.PODZOL, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState(), -0.6).getBlock());
+        assertEquals(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState(), 0.02).getBlock());
+        assertEquals(net.minecraft.world.level.block.Blocks.STONE, EarthGenerator.borealGround(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), 0.6).getBlock());
+        for (int code : new int[] {WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND}) {
+            int moss = 0, peat = 0, grass = 0, columns = 0;
+            for (int dz = -160; dz < 160; dz += 5) for (int dx = -160; dx < 160; dx += 5) {
+                Surface surface = earth.covered(code, gorge[0] + dx, gorge[1] + dz, y, maritime, 0.02, 99, 0, 1);
+                columns++;
+                if (surface.top().is(net.minecraft.world.level.block.Blocks.MOSS_BLOCK)) moss++;
+                else if (surface.top().is(net.minecraft.world.level.block.Blocks.PODZOL)) peat++;
+                else if (surface.top().is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) grass++;
+            }
+            assertTrue(moss > columns / 100 && peat > columns / 100 && grass > moss + peat, "cover " + code + ": moss " + moss + " peat " + peat + " grass " + grass + " of " + columns);
+        }
+    }
     @Test
     void arcticColdPeatlandDoesNotAssignUnfrozenBogOrSwamp() {
         // Canadian Low Arctic tundra (issue #268): flat terrain, TUNDRA ecoregion, freezing mean annual temp.
@@ -276,6 +321,25 @@ class EarthSurfaceRulesTest {
         Surface coldBorealBog = earth.covered(WorldCoverSource.WETLAND, hudson[0], hudson[1], earth.seaLevel() + 50, coldBoreal, 0.02, 50, 0, 1);
         assertNotNull(coldBorealBog);
         assertTrue(coldBorealBog.biome().is(Biomes.SWAMP), "flat cold boreal Hudson Bay wetland (warmest >= 10 C, mean < -3 C) must remain peatland");
+
+        // Where it is so cold the taiga round it is snowy (Kolyma lowland, mean -11 C, warmest 13 C), a mire is frozen and
+        // snowed on like its surroundings (#268): a snowy biome, ice for its pools, never a thawed dark bog.
+        int[] kolyma = earth.block(66.5, 150.0);
+        assertNotEquals(Ecoregions.TUNDRA, Ecoregions.get().biome(Ecoregions.get().ecoregion(66.5, 150.0)));
+        var snowyBoreal = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -11.0, 13.0, 300, ClimateSource.DFD);
+        boolean pool = false;
+        for (int code : new int[]{WorldCoverSource.WETLAND, WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND, WorldCoverSource.MOSS_AND_LICHEN})
+            for (int dx = 0; dx < 400; dx += 7) {
+                Surface s = earth.covered(code, kolyma[0] + dx, kolyma[1] + dx / 3, earth.seaLevel() + 50, snowyBoreal, 0.02, 50, 0, 1);
+                assertNotNull(s);
+                assertTrue(s.biome().value().getBaseTemperature() < 0.15f, "frozen mire should be snowy, got " + s.biome() + " for cover " + code);
+                assertFalse(s.top().is(Blocks.WATER), "a frozen mire's pools are ice, not open water");
+                pool |= s.top().is(Blocks.ICE);
+            }
+        assertTrue(pool, "a frozen mire keeps its pools, frozen over");
+        assertTrue(earth.covered(WorldCoverSource.WETLAND, kolyma[0], kolyma[1], earth.seaLevel() + 50,
+                new EarthGenerator.Local(ClimateZone.SUBARCTIC, -9.0, 13.0, 300, ClimateSource.DFD), 0.02, 50, 0, 1).biome().is(Biomes.SWAMP),
+                "a mire among taiga that is not snowy stays a thawed bog");
     }
 
     @Test
@@ -415,6 +479,11 @@ class EarthSurfaceRulesTest {
             assertEquals(0, speck.trees(), "isolated dry NO_DATA speck in tropical sea must not fall back to TREE_COVER");
             assertTrue(speck.biome().is(Biomes.BEACH) || speck.biome().is(Biomes.STONY_SHORE),
                     "isolated offshore speck should be treeless shore, got " + speck.biome());
+            // A taller sea stack the cover sees only as sea (#246: a jungle tree stood on one off Guam) grows no trees either.
+            for (int rise : new int[] {5, 9, 14, 30}) {
+                Surface stack = oceanEarth.surface(pos[0], pos[1], oceanEarth.seaLevel() + rise, EarthGenerator.DRY, 0, 1, null);
+                assertEquals(0, stack.trees(), "a sea stack " + rise + " m high grows no trees");
+            }
         } finally {
             server.stop(0);
         }

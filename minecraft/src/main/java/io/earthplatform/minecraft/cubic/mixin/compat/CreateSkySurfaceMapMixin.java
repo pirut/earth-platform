@@ -19,7 +19,7 @@ import org.spongepowered.asm.mixin.injection.At;
 
 /** Supply Earth surface heights for Create Sky's cloud-shadow map. */
 @Pseudo
-@Mixin(targets = "com.createskys.client.SurfaceMap", remap = false)
+@Mixin(targets = {"com.createskys.client.SurfaceMap", "com.createsky.client.SurfaceMap"}, remap = false)
 abstract class CreateSkySurfaceMapMixin {
     @WrapOperation(method = "scan", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/multiplayer/ClientChunkCache;getChunk(IIZ)Lnet/minecraft/world/level/chunk/LevelChunk;"), require = 0)

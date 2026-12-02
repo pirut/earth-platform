@@ -24,6 +24,11 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * NeoForge and Fabric. Never triggers disk or network climate fetches on game ticks.
  */
 public final class PMWeatherCompat {
+    /** A PM Weather storm's level, for mixins into storm subclasses that do not declare the field themselves. */
+    public interface StormLevel {
+        @Nullable Level earthplatform$level();
+    }
+
     /** Standard troposphere lapse-rate denominator (1 / 0.0065 C per metre). */
     public static final float STANDARD_LAPSE_DENOMINATOR = 153.84616f;
 

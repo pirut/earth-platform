@@ -12,19 +12,22 @@ import java.util.zip.GZIPInputStream;
 /**
  * Every town of 1,000 people or more, from GeoNames (CC BY 4.0), bundled in the jar by
  * {@code scripts/towns.py}, so a player can go to a place by its name: where it is on the Earth,
- * not the town itself, since the Earth here is wild land. Nothing is looked up over the network.
+ * not the town itself, since the Earth here is wild land. Some twenty thousand well-known natural
+ * features (lakes, waterfalls, peaks, glaciers, canyons, parks and the like, from the same
+ * gazetteer, by {@code scripts/features.py}) are found the same way (#338). Nothing is looked up over the network.
  * The towns are kept packed as they come out of the jar (about 4 MB) and searched in place,
  * most people first, so "Paris" finds the one in France before the one in Texas.
  */
 public final class EarthTowns {
-    /** A town found by name: its name, its state or province and country, and where it is. */
-    public record Town(String name, String region, double latitude, double longitude) {
+    /** A town or natural feature found by name: its name, its state or province and country, and where it is. */
+    public record Town(String name, String region, double latitude, double longitude, boolean natural) {
+        public Town(String name, String region, double latitude, double longitude) { this(name, region, latitude, longitude, false); }
         public String label() { return name + ", " + region; }
     }
 
     private record Packed(byte[] data, String[] regions, int[] starts) {}
 
-    private static volatile Packed packed;
+    private static volatile Packed packed, features;
 
     private EarthTowns() {}
 
@@ -32,16 +35,26 @@ public final class EarthTowns {
      * The towns that match what a player typed, best first, at most {@code limit}: names that are
      * the query, then names that start with it, then names that hold it, each most people first.
      * Case, spaces, accents and punctuation don't count. Words after a comma narrow the state or
-     * country: "Springfield, Illinois".
+     * country: "Springfield, Illinois". Natural features count as towns do, after the towns that match
+     * as well: "Victoria Falls" finds the town, then the falls.
      */
     public static List<Town> search(String query, int limit) {
         int comma = query.indexOf(',');
         String wanted = simple(comma < 0 ? query : query.substring(0, comma));
         String where = comma < 0 ? "" : simple(query.substring(comma + 1));
         if (wanted.isEmpty() || limit <= 0) return List.of();
-        Packed towns = packed();
         byte[] key = wanted.getBytes(StandardCharsets.US_ASCII);
         List<Town> same = new ArrayList<>(), starts = new ArrayList<>(), holds = new ArrayList<>();
+        collect(packed(), false, key, where, limit, same, starts, holds);
+        collect(features(), true, key, where, limit, same, starts, holds);
+        List<Town> all = new ArrayList<>(same);
+        all.addAll(starts);
+        all.addAll(holds);
+        return List.copyOf(all.subList(0, Math.min(limit, all.size())));
+    }
+
+    /** Adds the entries of one list that match {@code key} to the lists for each kind of match. */
+    private static void collect(Packed towns, boolean natural, byte[] key, String where, int limit, List<Town> same, List<Town> starts, List<Town> holds) {
         int[] at = new int[1];
         for (int start : towns.starts) {
             if (same.size() >= limit) break;
@@ -57,12 +70,8 @@ public final class EarthTowns {
             String region = towns.regions[(int) varint(towns.data, at)];
             if (!where.isEmpty() && !simple(region).contains(where)) continue;
             double latitude = unzig(varint(towns.data, at)) / 1000.0, longitude = unzig(varint(towns.data, at)) / 1000.0;
-            into.add(new Town(new String(towns.data, nameAt, nameLength, StandardCharsets.UTF_8), region, latitude, longitude));
+            into.add(new Town(new String(towns.data, nameAt, nameLength, StandardCharsets.UTF_8), region, latitude, longitude, natural));
         }
-        List<Town> all = new ArrayList<>(same);
-        all.addAll(starts);
-        all.addAll(holds);
-        return List.copyOf(all.subList(0, Math.min(limit, all.size())));
     }
 
     /** The town nearest a point, within {@code km} of it, or null. A town counts by its center, as the list gives it. */
@@ -147,16 +156,27 @@ public final class EarthTowns {
         Packed loaded = packed;
         if (loaded == null) {
             synchronized (EarthTowns.class) {
-                if (packed == null) packed = load();
+                if (packed == null) packed = load("towns.bin");
                 loaded = packed;
             }
         }
         return loaded;
     }
 
-    private static Packed load() {
-        try (InputStream in = EarthTowns.class.getResourceAsStream("/earthplatform/towns.bin")) {
-            if (in == null) throw new IOException("towns.bin is missing from the jar");
+    private static Packed features() {
+        Packed loaded = features;
+        if (loaded == null) {
+            synchronized (EarthTowns.class) {
+                if (features == null) features = load("features.bin");
+                loaded = features;
+            }
+        }
+        return loaded;
+    }
+
+    private static Packed load(String file) {
+        try (InputStream in = EarthTowns.class.getResourceAsStream("/earthplatform/" + file)) {
+            if (in == null) throw new IOException(file + " is missing from the jar");
             byte[] data = new GZIPInputStream(in).readAllBytes();
             if (data.length < 4 || data[0] != 'E' || data[1] != 'P' || data[2] != 'T' || data[3] != '1') throw new IOException("not a town file");
             int[] at = {4};
@@ -177,7 +197,7 @@ public final class EarthTowns {
             }
             return new Packed(data, regions, starts);
         } catch (IOException | RuntimeException failure) {
-            EarthPlatformMod.LOGGER.warn("The town list could not be read: {}", failure.toString());
+            EarthPlatformMod.LOGGER.warn("The place list {} could not be read: {}", file, failure.toString());
             return new Packed(new byte[0], new String[0], new int[0]);
         }
     }

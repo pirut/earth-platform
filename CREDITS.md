@@ -236,7 +236,7 @@ The globe on the Customize screen shows NASA's Blue Marble: NASA Earth Observato
 
 **Attribution and license:**
 
-Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Admin 0 countries at 1:50m, packed into `minecraft/src/main/resources/earthplatform/countries.bin` by `minecraft/scripts/countries.py`. Public domain.
+Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Admin 0 countries at 1:10m, packed into `minecraft/src/main/resources/earthplatform/countries.bin` by `minecraft/scripts/countries.py` (with each country's GeoNames name from `countryInfo`, credited under Town names, so a town's country can be matched to its borders). Public domain.
 
 ## Town names (bundled)
 
@@ -246,7 +246,7 @@ Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.
 
 **Attribution and license:**
 
-Town names and positions from [GeoNames](https://www.geonames.org/) (`cities1000`, `admin1CodesASCII` and `countryInfo` from https://download.geonames.org/export/dump/), packed into `minecraft/src/main/resources/earthplatform/towns.bin` by `minecraft/scripts/towns.py` (names, regions and positions rounded to 1/1000 degree; nothing else kept). Licensed under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+Town names and positions from [GeoNames](https://www.geonames.org/) (`cities1000`, `admin1CodesASCII` and `countryInfo` from https://download.geonames.org/export/dump/), packed into `minecraft/src/main/resources/earthplatform/towns.bin` by `minecraft/scripts/towns.py` (names, regions and positions rounded to 1/1000 degree; nothing else kept). Natural feature names and positions from the same gazetteer (`allCountries`, with `alternateNamesV2` for which have an English Wikipedia page), packed into `minecraft/src/main/resources/earthplatform/features.bin` by `minecraft/scripts/features.py` in the same way. Licensed under [Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Software
 

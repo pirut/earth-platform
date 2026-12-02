@@ -118,6 +118,27 @@ class CoarseDirtToggleTest {
         assertEquals(coarseWhenOn, replaced);
     }
 
+    /** #342: worlds made since build 89 have no brown fallow patches in their farmland; older worlds keep theirs. */
+    @Test void farmlandIsGreenOnlyInWorldsPinnedSo() {
+        EarthGenerator green = new EarthGenerator(1234L, biomes, EarthSettings.at(0, 0), tiles, cover, null, null);
+        green.enableGreenFarmland();
+        assertFalse(on.greenFarmland());
+        int brownBefore = 0, same = 0;
+        for (ClimateZone zone : ClimateZone.values()) for (int rain : new int[] {300, 450, 700, 1100, 1800}) for (int i = 0; i < 60; i++) {
+            int x = i * 977 - 15000, z = i * 1301 + 4000, y = on.seaLevel() + 40;
+            var local = new EarthGenerator.Local(zone, 14.0, 22.0, rain, ClimateSource.ET);
+            Surface old = on.covered(WorldCoverSource.CROPLAND, x, z, y, local, 0.15 + (i % 5) * 0.2, i * 7 % 100, 1, 1);
+            Surface now = green.covered(WorldCoverSource.CROPLAND, x, z, y, local, 0.15 + (i % 5) * 0.2, i * 7 % 100, 1, 1);
+            if (old == null || now == null) continue;
+            assertFalse(now.top().is(Blocks.COARSE_DIRT), zone + " rain " + rain + " farmland still has coarse dirt");
+            if (old.top() == COARSE) brownBefore++;
+            else if (old.top().is(Blocks.GRASS_BLOCK)) { assertEquals(old, now, "farmland that was green is untouched"); same++; }
+            assertEquals(old.biome(), now.biome());
+        }
+        assertTrue(brownBefore > 50, "the sweep must reach the fallow rule to prove anything: " + brownBefore);
+        assertTrue(same > 50);
+    }
+
     @Test void coarseDirtOnDryLandBecomesDirtAndOnWetSoilBecomesGrass() {
         var savanna = biomes.getHolderOrThrow(Biomes.SAVANNA);
         var forest = biomes.getHolderOrThrow(Biomes.FOREST);

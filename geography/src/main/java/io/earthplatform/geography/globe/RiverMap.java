@@ -82,6 +82,8 @@ public final class RiverMap {
     static final int FLOOR = 3;
     /** Longest spur, in pixels, pruned off stream courses; and pixels round a narrow river's water a stream gives way within. */
     static final int SPUR = 3, BESIDE = 12;
+    /** How far from wide water, in pixels, narrow water is that water's own rim rather than a river. */
+    static final int RIM = WIDE;
     /** Strength of the smallest stream's line, enough that it stays unbroken where it runs aslant. */
     private static final float STREAM = 0.7f;
     /** Global-coordinate, order-invariant river gap joining; shares the {@link SurfaceWaterSource#DATASET_ID} disk cache. */
@@ -422,6 +424,13 @@ public final class RiverMap {
         if (streams != null) {
             boolean[] wide = open(solid, span, WIDE), narrow = new boolean[n];
             for (int k = 0; k < n; k++) narrow[k] = solid[k] && !wide[k];
+            // The ragged rim of wide water, left over round the discs that fit in it, is no narrow river that
+            // shows a stream's course: beside a fjord or a lake it kept every stream from its last stretch to the
+            // shore, and the stream stopped short of the water it runs into.
+            if (globalJoin) {
+                boolean[] shore = grow(wide, span, RIM);
+                for (int k = 0; k < n; k++) narrow[k] &= !shore[k];
+            }
             boolean[] beside = grow(narrow, span, BESIDE);
             for (int k = 0; k < n; k++) if (streams[k] > 0 && !beside[k]) {
                 f[k] = Math.max(f[k], streams[k]);

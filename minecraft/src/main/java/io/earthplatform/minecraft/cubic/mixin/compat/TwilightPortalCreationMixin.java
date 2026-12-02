@@ -15,7 +15,8 @@ import org.spongepowered.asm.mixin.injection.At;
  * Earth world the player lives in the Earth dimension, so portals may form there too.
  */
 @Pseudo
-@Mixin(targets = "twilightforest.events.TFTickHandler", remap = false)
+// Twilight Forest 4.8 moved the check from TFTickHandler to ProgressionEvents.
+@Mixin(targets = {"twilightforest.events.TFTickHandler", "twilightforest.events.ProgressionEvents"}, remap = false)
 abstract class TwilightPortalCreationMixin {
     @WrapOperation(method = "checkForPortalCreation", require = 0,
             at = @At(value = "INVOKE", target = "Lnet/minecraft/resources/ResourceLocation;equals(Ljava/lang/Object;)Z", ordinal = 0))
