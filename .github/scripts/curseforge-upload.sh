@@ -55,4 +55,4 @@ optional='[{"slug": "sodium", "type": "optionalDependency"}, {"slug": "irisshade
 upload "Earth Platform $VERSION (NeoForge)" "earthplatform-$TAG.jar" "[$minecraft, $neoforge]" "$optional"
 if [ ! -f "$dist/earthplatform-fabric-$TAG.jar" ]; then echo "$TAG has no Fabric jar (Fabric builds start at build 67)."; exit 0; fi
 upload "Earth Platform $VERSION (Fabric)" "earthplatform-fabric-$TAG.jar" "$(jq -nc --argjson q "${quilt:-null}" "[$minecraft, $fabric, \$q] | map(select(. != null))")" \
-  "$(jq -c '. + [{"slug": "fabric-api", "type": "requiredDependency"}]' <<<"$optional")"
+  "$(jq -c '. + [{"slug": "fabric-api", "type": "requiredDependency"}, {"slug": "forge-config-api-port-fabric", "type": "requiredDependency"}]' <<<"$optional")"

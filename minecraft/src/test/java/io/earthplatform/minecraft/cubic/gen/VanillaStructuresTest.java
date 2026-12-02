@@ -225,8 +225,11 @@ class VanillaStructuresTest {
         RegistryAccess registries = singleStructureRegistries("test_temple", surface);
         Thread server = Thread.currentThread();
         java.util.concurrent.atomic.AtomicInteger readOnServer = new java.util.concurrent.atomic.AtomicInteger();
+        // Layout aside waits for this gate, so it can't finish between the first lookups below and make them racy.
+        java.util.concurrent.CountDownLatch aside = new java.util.concurrent.CountDownLatch(1);
         VanillaStructures.Host host = hostOf((x, z) -> {
             if (Thread.currentThread() == server) readOnServer.incrementAndGet();
+            else try { aside.await(20, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             return 100;
         });
         VanillaStructures structures = new VanillaStructures(null, registries, randomState, true, host, 1L);
@@ -236,6 +239,7 @@ class VanillaStructuresTest {
         assertTrue(structures.startsAt(0, 0).isEmpty());
         assertNull(structures.startOf(surface, 0, 0));
         assertEquals(0, readOnServer.get(), "terrain read on the server thread for a lookup");
+        aside.countDown();
 
         // Laid out aside, then known: in the end every start another thread lays out there.
         int all = new VanillaStructures(null, registries, randomState, true, hostOf((x, z) -> 100), 1L).startsAt(0, 0).size();

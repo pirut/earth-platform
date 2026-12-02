@@ -112,8 +112,9 @@ dependencies {
     }
     modImplementation "net.fabricmc:fabric-loader:${loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    // Forge Config API Port is a mod of its own: players install it next to Earth Platform (Modrinth and CurseForge
+    // list it as a required dependency, so launchers fetch it). It is never nested in the jar.
     modImplementation "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}"
-    include "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}"
 
     // NeoForge's classpath carries these annotations; vanilla Fabric does not.
     compileOnly 'com.google.code.findbugs:jsr305:3.0.2'
@@ -129,7 +130,8 @@ processResources {
     // NeoForge's metadata template stays in ../minecraft/src/main/templates and is not a resource.
     def props = [mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version,
                  minecraft_version: minecraft_version, loader_version_range: loader_version_range,
-                 fabric_api_version_range: fabric_api_version_range]
+                 fabric_api_version_range: fabric_api_version_range,
+                 forge_config_api_port_version: forge_config_api_port_version]
     inputs.properties props
     filesMatching('fabric.mod.json') { expand props }
 }
