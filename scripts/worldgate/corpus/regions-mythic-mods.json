@@ -1,0 +1,54 @@
+{
+  "fabric": [
+    {
+      "name": "regions_unexplored-fabric-1.21.1-0.5.6.1.jar",
+      "version": "A-0.5.6.1+1.21.1",
+      "url": "https://cdn.modrinth.com/data/Tkikq67H/versions/ZS3DtSyB/regions_unexplored-fabric-1.21.1-0.5.6.1.jar",
+      "sha256": "568fc411eede4e077178986734c988cc98cb6438deddc8ef2943a9a9b8bf9470"
+    },
+    {
+      "name": "TerraBlender-fabric-1.21.1-4.1.0.8.jar",
+      "version": "4.1.0.8",
+      "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/XNtIBXyQ/TerraBlender-fabric-1.21.1-4.1.0.8.jar",
+      "sha256": "f87e94a7fa1227711c3f8aea9ffac7a14e0c7be212fe50ddee95d2c6ba723cac"
+    },
+    {
+      "name": "mythicupgrades-fabric-1.21.1-5.1.0.jar",
+      "version": "5.1.0",
+      "url": "https://cdn.modrinth.com/data/ERH7cFoy/versions/v0Asz1bK/mythicupgrades-fabric-1.21.1-5.1.0.jar",
+      "sha256": "995aca653e04c359d831efca5a73348a2a030a833495a2acffb5995b0deb2c51"
+    },
+    {
+      "name": "cloth-config-15.0.140-fabric.jar",
+      "version": "15.0.140+fabric",
+      "url": "https://cdn.modrinth.com/data/9s6osm5g/versions/HpMb5wGb/cloth-config-15.0.140-fabric.jar",
+      "sha256": "33894e95da3af59014b39d126586d5241e07ea39f8618763e30dab637405f95f"
+    }
+  ],
+  "neoforge": [
+    {
+      "name": "regions_unexplored-neoforge-1.21.1-0.5.6.1.jar",
+      "version": "N-0.5.6.1+1.21.1",
+      "url": "https://cdn.modrinth.com/data/Tkikq67H/versions/jITSrhFt/regions_unexplored-neoforge-1.21.1-0.5.6.1.jar",
+      "sha256": "f2e5dafdad0865a1628b9e7d5ff67e4b426007c4c15942be9ae0c46635829e42"
+    },
+    {
+      "name": "TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+      "version": "4.1.0.8",
+      "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/6e8GCrLb/TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+      "sha256": "0c49b5ef447a7f09100e9a210888a7347fbda0aa75322063991f6063b25fe3f9"
+    },
+    {
+      "name": "mythicupgrades-neoforge-1.21.1-5.1.0.jar",
+      "version": "5.1.0",
+      "url": "https://cdn.modrinth.com/data/ERH7cFoy/versions/UQvrrZMy/mythicupgrades-neoforge-1.21.1-5.1.0.jar",
+      "sha256": "69293e28ac900d0fe7718acd31ddf3a5f7f7a1d50260b107ddd0ccce0b6085c7"
+    },
+    {
+      "name": "cloth-config-15.0.140-neoforge.jar",
+      "version": "15.0.140+neoforge",
+      "url": "https://cdn.modrinth.com/data/9s6osm5g/versions/izKINKFg/cloth-config-15.0.140-neoforge.jar",
+      "sha256": "65e722e0d98431a07c45f8bdd8d529a217cc8c175fde1740248bd5c1b4f3c0d4"
+    }
+  ]
+}

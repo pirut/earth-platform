@@ -1,0 +1,70 @@
+{
+  "scope": "independent Fabric and NeoForge generation, pre-dispatch cube compounds and saved keys; excludes heightmap and Anvil sidecars",
+  "pin": "web-mercator-v1",
+  "seed": 339088,
+  "entropy": {
+    "treeConstructors": 33748,
+    "profile": "constructor-seeds-v1",
+    "seed": 1456373385157488,
+    "entityConstructors": 20
+  },
+  "counts": {
+    "cubes": 604,
+    "cubesWithRawNbtDifferences": 47,
+    "neoforgeNaturalModdedOre": 57,
+    "fabricNaturalModdedOre": 0
+  },
+  "semanticDifferences": {
+    "blocks": 5073,
+    "entities": 9,
+    "block_ticks": 91
+  },
+  "witness": {
+    "neoforgeOre": {
+      "cube": [
+        -1,
+        2,
+        -277823
+      ],
+      "xyz": [
+        -4,
+        46,
+        -4445168
+      ],
+      "id": "mythicupgrades:necoium_ore"
+    }
+  },
+  "compareDirection": {
+    "old": "fabric",
+    "new": "neoforge"
+  },
+  "profiles": {
+    "modpack": "regions-mythic",
+    "constructorInputs": "constructor-seeds-v1",
+    "entityUUIDs": "literal (cross-loader diagnostic only)"
+  },
+  "blockExample": {
+    "cube": [
+      -1,
+      1,
+      -277824
+    ],
+    "xyz": [
+      -13,
+      26,
+      -4445183
+    ],
+    "slot": "",
+    "old": [
+      "minecraft:deepslate",
+      {
+        "axis": "y"
+      }
+    ],
+    "new": [
+      "minecraft:smooth_basalt",
+      {}
+    ]
+  },
+  "sourceSHA256": "ec20f5ddd121ac51c2e4443e82344fe03d39cb39b49837746dad5c785fd45f94"
+}

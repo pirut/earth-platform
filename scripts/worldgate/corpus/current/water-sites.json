@@ -1,0 +1,42 @@
+{
+  "web-mercator-v1": [
+    {
+      "biome": "minecraft:beach",
+      "xyz": [
+        -10740624,
+        68,
+        -3506272
+      ],
+      "kind": "shore"
+    },
+    {
+      "biome": "earthplatform:glacial_lake",
+      "xyz": [
+        -10231247,
+        1829,
+        -5293628
+      ],
+      "kind": "glacial"
+    }
+  ],
+  "bte-dymaxion-v1": [
+    {
+      "biome": "minecraft:beach",
+      "xyz": [
+        -12737110,
+        66,
+        -5679425
+      ],
+      "kind": "shore"
+    },
+    {
+      "biome": "earthplatform:glacial_lake",
+      "xyz": [
+        -11823270,
+        1829,
+        -7185910
+      ],
+      "kind": "glacial"
+    }
+  ]
+}

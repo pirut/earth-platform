@@ -17,6 +17,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  worldgate-controls:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Compare generated binary fixtures and verify a restored inventory
+        run: |
+          python3 -m venv "$RUNNER_TEMP/worldgate"
+          "$RUNNER_TEMP/worldgate/bin/pip" install nbtlib==2.0.4
+          "$RUNNER_TEMP/worldgate/bin/python" scripts/worldgate/test_worldgate.py -v
+
   build:
     runs-on: ubuntu-latest
     steps:

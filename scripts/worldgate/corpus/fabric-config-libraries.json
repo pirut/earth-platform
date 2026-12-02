@@ -1,0 +1,9 @@
+{
+  "artifact": "forgeconfigapiport-fabric-21.1.6.jar",
+  "sha256": "4beff352b046500b02189ea74b94acbf8b69046fe571e69228aedda50a23f5e0",
+  "module": "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:21.1.6",
+  "nested": {
+    "META-INF/jars/core-3.8.0.jar": "809dd2a7a730d54949d6b41fc9daf45a1c1ce78107c154f204d458b3593cfa07",
+    "META-INF/jars/toml-3.8.0.jar": "30bef27ba17cd1cf4706d9dfe154ed172de5af68a681b6b588b714788c859e92"
+  }
+}

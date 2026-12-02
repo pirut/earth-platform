@@ -1,0 +1,126 @@
+{
+  "pin": "bte-dymaxion-v1",
+  "loader": "neoforge",
+  "seed": 339088,
+  "scope": "current-data warmup; within placed structure cube bounds before dispatch",
+  "cubes": 552,
+  "locatedXYZ": [
+    -12740483,
+    93,
+    -5678237
+  ],
+  "placedCubeBounds": [
+    [
+      -796281,
+      -796280,
+      3,
+      3,
+      -354891,
+      -354890
+    ]
+  ],
+  "counts": {
+    "minecraft:water": 4543,
+    "fluid_ticks": 100,
+    "minecraft:suspicious_gravel": 8,
+    "minecraft:chest": 1,
+    "entities": 2,
+    "block_ticks": 70
+  },
+  "examples": {
+    "minecraft:water": {
+      "cube": [
+        -796281,
+        3,
+        -354891
+      ],
+      "xyz": [
+        -12740496,
+        58,
+        -5678256
+      ],
+      "value": {
+        "level": "0"
+      }
+    },
+    "fluid_ticks": {
+      "cube": [
+        -796281,
+        3,
+        -354891
+      ],
+      "xyz": [
+        -12740486,
+        58,
+        -5678241
+      ],
+      "value": [
+        "minecraft:water",
+        5,
+        0
+      ]
+    },
+    "minecraft:suspicious_gravel": {
+      "cube": [
+        -796281,
+        3,
+        -354890
+      ],
+      "xyz": [
+        -12740484,
+        58,
+        -5678239
+      ],
+      "value": {
+        "dusted": "0"
+      }
+    },
+    "minecraft:chest": {
+      "cube": [
+        -796281,
+        3,
+        -354890
+      ],
+      "xyz": [
+        -12740481,
+        58,
+        -5678238
+      ],
+      "value": {
+        "waterlogged": "true",
+        "facing": "north",
+        "type": "single"
+      }
+    },
+    "entities": {
+      "cube": [
+        -796281,
+        3,
+        -354890
+      ],
+      "xyz": [
+        -12740485,
+        59,
+        -5678238
+      ],
+      "value": "minecraft:drowned"
+    },
+    "block_ticks": {
+      "cube": [
+        -796281,
+        3,
+        -354890
+      ],
+      "xyz": [
+        -12740486,
+        58,
+        -5678240
+      ],
+      "value": [
+        "minecraft:gravel",
+        2,
+        0
+      ]
+    }
+  }
+}

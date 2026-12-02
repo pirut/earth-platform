@@ -1,0 +1,54 @@
+{
+  "fabric": [
+    {
+      "name": "Galosphere-1.21.1-1.5.4-Fabric.jar",
+      "version": "1.21.1-1.5.4",
+      "url": "https://cdn.modrinth.com/data/Kn7xyQ1v/versions/jviVa3qz/Galosphere-1.21.1-1.5.4-Fabric.jar",
+      "sha256": "d2a515c61c6791630cfe933a513c1f1a5f819dc44975a329c19be4483ddf75de"
+    },
+    {
+      "name": "BiomesOPlenty-fabric-1.21.1-21.1.0.14.jar",
+      "version": "21.1.0.14",
+      "url": "https://cdn.modrinth.com/data/HXF82T3G/versions/fhyqphwv/BiomesOPlenty-fabric-1.21.1-21.1.0.14.jar",
+      "sha256": "12b70618d74324fda96e8ae051c99ea56ceba192e3edbfc7d39e87aceac7199c"
+    },
+    {
+      "name": "GlitchCore-fabric-1.21.1-2.1.0.2.jar",
+      "version": "2.1.0.2",
+      "url": "https://cdn.modrinth.com/data/s3dmwKy5/versions/sux8kYHe/GlitchCore-fabric-1.21.1-2.1.0.2.jar",
+      "sha256": "7cbec4ae898c3011bf785dd58155e3478ed2bc92ff240ec39a607951e7c1b139"
+    },
+    {
+      "name": "TerraBlender-fabric-1.21.1-4.1.0.8.jar",
+      "version": "4.1.0.8",
+      "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/XNtIBXyQ/TerraBlender-fabric-1.21.1-4.1.0.8.jar",
+      "sha256": "f87e94a7fa1227711c3f8aea9ffac7a14e0c7be212fe50ddee95d2c6ba723cac"
+    }
+  ],
+  "neoforge": [
+    {
+      "name": "Galosphere-1.21.1-1.5.4-Neoforge.jar",
+      "version": "1.21.1-1.5.4",
+      "url": "https://cdn.modrinth.com/data/Kn7xyQ1v/versions/TrgZK6ni/Galosphere-1.21.1-1.5.4-Neoforge.jar",
+      "sha256": "5bf826affa07c45a1c6f2829f6079cfe6297d2da3142bce907722bab4987b7f6"
+    },
+    {
+      "name": "BiomesOPlenty-neoforge-1.21.1-21.1.0.14.jar",
+      "version": "21.1.0.14",
+      "url": "https://cdn.modrinth.com/data/HXF82T3G/versions/BtZKRp69/BiomesOPlenty-neoforge-1.21.1-21.1.0.14.jar",
+      "sha256": "5f3c8d752c2e0464eca8c9527d8ffe498129fd37a2fe86a266b64c98371763b1"
+    },
+    {
+      "name": "GlitchCore-neoforge-1.21.1-2.1.0.2.jar",
+      "version": "2.1.0.2",
+      "url": "https://cdn.modrinth.com/data/s3dmwKy5/versions/S2TfWrZR/GlitchCore-neoforge-1.21.1-2.1.0.2.jar",
+      "sha256": "59d2a3fb3d6877e43018fd6a2b199d526074a864276a5f49091409a1cdc62fae"
+    },
+    {
+      "name": "TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+      "version": "4.1.0.8",
+      "url": "https://cdn.modrinth.com/data/kkmrDlKT/versions/6e8GCrLb/TerraBlender-neoforge-1.21.1-4.1.0.8.jar",
+      "sha256": "0c49b5ef447a7f09100e9a210888a7347fbda0aa75322063991f6063b25fe3f9"
+    }
+  ]
+}
