@@ -880,8 +880,10 @@ public final class EarthGenerator extends SurfaceGenerator {
      * of the face in a strip that sloped up it and ended in a straight wall along the samples' edge.
      */
     private boolean hillsideRiver(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double metres, double[] sample) {
-        return hydrologyV2 && metres > TIDAL && shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1])
-                && hillside(dem, x, z, metres, sample[0], sample[1]);
+        // The hillside is read first: it is a few heights, and the other walks the ground all round the column.
+        return hydrologyV2 && metres > TIDAL && physicalSlope(x, z, sample[0], sample[1]) > SHADOW_FLAT_GRAD
+                && hillside(dem, x, z, metres, sample[0], sample[1])
+                && shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1]);
     }
 
     /**
@@ -897,8 +899,8 @@ public final class EarthGenerator extends SurfaceGenerator {
         boolean reach = isShadowReachCandidate(px, pz, river, lakeFlags, surface);
         boolean unheld = hydrologyV2 && lakeFlags != null && lakeFlags[3] && !lakeFlags[0] && !lakeFlags[1];
         if (!reach && !unheld) return false;
-        if (!shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1])) return false;
-        return reach || hillside(dem, x, z, metres, sample[0], sample[1]);
+        if (!reach && !hillside(dem, x, z, metres, sample[0], sample[1])) return false;
+        return shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1]);
     }
 
     /** Metres down a slope from a column at which {@link #hillside} reads the ground: the first two must fall away, the rest must not rise again. */
@@ -952,6 +954,22 @@ public final class EarthGenerator extends SurfaceGenerator {
                                            double gx, double gz) {
         if (physicalSlope(x, z, gx, gz) <= SHADOW_FLAT_GRAD) return false;
         if (relief(x, z) <= MOUNTAINS) return false;
+        // The rest walks the ground round the column, and a column is asked more than once: for its own water, for
+        // the shore of the land beside it and for the level of the water round it. The answer is the column's own,
+        // {@code gx} and {@code gz} being its own slope, so it is worked out once.
+        if (memo == null) return stripShadowReach(dem, null, x, z, voxel, gx, gz);
+        long key = (quick() ? 1L << 58 : 0) | (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4
+                | Integer.numberOfTrailingZeros(voxel) & 15;
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+        if (memo.stripKeys[slot] == key && memo.stripTiles[slot] == dem) return memo.strips[slot];
+        boolean strip = stripShadowReach(dem, memo, x, z, voxel, gx, gz);
+        memo.stripKeys[slot] = key;
+        memo.stripTiles[slot] = dem;
+        memo.strips[slot] = strip;
+        return strip;
+    }
+
+    private boolean stripShadowReach(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double gx, double gz) {
         if (surveyedRivers && voxel <= RIVER_VOXEL && EstonianRivers.contains(grid, x + 0.5, z + 0.5, voxel)) return false;
         if (hasNearbyFlatWater(dem, memo, x, z, voxel, gx, gz)) return false;
         if (rivers != null && voxel <= RIVER_VOXEL) {
@@ -1181,11 +1199,26 @@ public final class EarthGenerator extends SurfaceGenerator {
         double demStepBlocks = Math.max(1.0, FLAT_PROBE_SLOPE_STEP_METRES * invMpb);
         double[] probe = new double[3];
         double here = dem.metres(x + 0.5, z + 0.5);
+        long quick = memo != null && quick() ? 1L << 58 : 0;
         return hasNearbyFlatWater(x, z, gx, gz, maxBlocks, demStepBlocks,
                 (px, pz) -> isConnectedWater(memo, px, pz, voxel),
                 (px, pz) -> {
-                    double metres = dem.sample(px + 0.5, pz + 0.5, probe);
-                    return physicalSlope(px, pz, probe[0], probe[1]) <= SHADOW_FLAT_GRAD && levelWith(metres, here);
+                    // Columns side by side walk over the same ground, each column of it read some sixty times:
+                    // its height and whether it lies level are kept.
+                    if (memo == null) {
+                        double metres = dem.sample(px + 0.5, pz + 0.5, probe);
+                        return physicalSlope(px, pz, probe[0], probe[1]) <= SHADOW_FLAT_GRAD && levelWith(metres, here);
+                    }
+                    long key = quick | (long) (px & 0x7FFFFFF) << 31 | (long) (pz & 0x7FFFFFF) << 4;
+                    int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+                    if (memo.flatKeys[slot] != key || memo.flatTiles[slot] != dem) {
+                        double metres = dem.sample(px + 0.5, pz + 0.5, probe);
+                        memo.flatKeys[slot] = key;
+                        memo.flatTiles[slot] = dem;
+                        memo.flatMetres[slot] = metres;
+                        memo.flats[slot] = physicalSlope(px, pz, probe[0], probe[1]) <= SHADOW_FLAT_GRAD;
+                    }
+                    return memo.flats[slot] && levelWith(memo.flatMetres[slot], here);
                 });
     }
 
@@ -2134,7 +2167,18 @@ public final class EarthGenerator extends SurfaceGenerator {
         final long[] shoreKeys = new long[COVER_MEMO_SIZE];
         final Object[] shoreTiles = new Object[COVER_MEMO_SIZE];
         final int[] shoreLevels = new int[COVER_MEMO_SIZE];
+        /** {@link #shouldStripShadowReach}'s answers: column, tiles they were read from, and answer. */
+        final long[] stripKeys = new long[COVER_MEMO_SIZE];
+        final Object[] stripTiles = new Object[COVER_MEMO_SIZE];
+        final boolean[] strips = new boolean[COVER_MEMO_SIZE];
+        /** The ground {@link #hasNearbyFlatWater} walks over: column, tiles it was read from, height and whether it lies level. */
+        final long[] flatKeys = new long[COVER_MEMO_SIZE];
+        final Object[] flatTiles = new Object[COVER_MEMO_SIZE];
+        final double[] flatMetres = new double[COVER_MEMO_SIZE];
+        final boolean[] flats = new boolean[COVER_MEMO_SIZE];
         CoverMemo() {
+            Arrays.fill(flatKeys, -1L);
+            Arrays.fill(stripKeys, -1L);
             Arrays.fill(shoreKeys, -1L);
             Arrays.fill(keys, -1L);
             Arrays.fill(wcKeys, -1L);
