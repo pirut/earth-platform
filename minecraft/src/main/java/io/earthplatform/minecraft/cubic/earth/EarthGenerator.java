@@ -2060,7 +2060,12 @@ public final class EarthGenerator extends SurfaceGenerator {
         final int[] codes = new int[COVER_MEMO_SIZE];
         final long[] wcKeys = new long[COVER_MEMO_SIZE];
         final boolean[] wcWater = new boolean[COVER_MEMO_SIZE];
+        /** {@link #shoreWater}'s answers: column, tiles they were read from, and level. */
+        final long[] shoreKeys = new long[COVER_MEMO_SIZE];
+        final Object[] shoreTiles = new Object[COVER_MEMO_SIZE];
+        final int[] shoreLevels = new int[COVER_MEMO_SIZE];
         CoverMemo() {
+            Arrays.fill(shoreKeys, -1L);
             Arrays.fill(keys, -1L);
             Arrays.fill(wcKeys, -1L);
         }
@@ -4518,16 +4523,42 @@ public final class EarthGenerator extends SurfaceGenerator {
                     if (cover(memo, sx, sz, voxel) == WorldCoverSource.WATER && !seaWater(px, pz, voxel)) {
                         best = Math.max(best, waterSurface(dem, px, pz, voxel));
                     }
-                } else if (cover(memo, sx, sz, voxel) == WorldCoverSource.WATER) {
-                    double metres = dem.sample(sx + 0.5, sz + 0.5, sample);
-                    double steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
-                    if (seaWater(px, pz, voxel) && seaGround(dem, sx, sz, metres, steep, voxel)) continue;
-                    int surface = resolveWaterSurfaceV2(dem, memo, sx, sz, px, pz, voxel, metres, sample, steep, false);
+                } else {
+                    int surface = px == sx && pz == sz ? shoreWater(dem, memo, sx, sz, voxel, sample)
+                            : shoreWaterAt(dem, memo, sx, sz, px, pz, voxel, sample);
                     if (surface != DRY) best = Math.max(best, surface);
                 }
             }
         }
         return best;
+    }
+
+    /**
+     * {@link #shoreWaterAt} of a whole column, remembered: each land column asks eight columns round it, so
+     * a column of water beside land is asked for by eight of them, and along a mountainside's shadow, where
+     * the answer walks the ground round it ({@link #hasNearbyFlatWater}), working it out each time cost four
+     * times a column's whole other work. The answer is the column's own and does not change.
+     */
+    private int shoreWater(GlobalElevation dem, CoverMemo memo, int sx, int sz, int voxel, double[] sample) {
+        long key = (quick() ? 1L << 58 : 0) | (long) (sx & 0x7FFFFFF) << 31 | (long) (sz & 0x7FFFFFF) << 4
+                | Integer.numberOfTrailingZeros(voxel) & 15;
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+        if (memo.shoreKeys[slot] == key && memo.shoreTiles[slot] == dem) return memo.shoreLevels[slot];
+        int surface = shoreWaterAt(dem, memo, sx, sz, sx, sz, voxel, sample);
+        memo.shoreKeys[slot] = key;
+        memo.shoreTiles[slot] = dem;
+        memo.shoreLevels[slot] = surface;
+        return surface;
+    }
+
+    /** The lake or river surface a land column's shore finds at a point beside it, or {@link #DRY}: the sea is none. */
+    private int shoreWaterAt(GlobalElevation dem, CoverMemo memo, int sx, int sz, double px, double pz, int voxel,
+                             double[] sample) {
+        if (cover(memo, sx, sz, voxel) != WorldCoverSource.WATER) return DRY;
+        double metres = dem.sample(sx + 0.5, sz + 0.5, sample);
+        double steep = Math.min(2.5, Math.sqrt(sample[0] * sample[0] + sample[1] * sample[1]));
+        if (seaWater(px, pz, voxel) && seaGround(dem, sx, sz, metres, steep, voxel)) return DRY;
+        return resolveWaterSurfaceV2(dem, memo, sx, sz, px, pz, voxel, metres, sample, steep, false);
     }
 
     // Climate, biomes and ground surface --------------------------------------------------------
