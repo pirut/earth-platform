@@ -286,6 +286,7 @@ final class FarShaders {
             out vec3 earth_position;
             flat out vec3 earth_anchor;
             flat out float earth_reach;
+            flat out float earth_tileScale;
             #ifdef EARTH_FADE
             uniform uint earth_Now;
             // Each level's fade length in hundredths of a second, by the coarser level's number (see FarFade).
@@ -436,7 +437,10 @@ final class FarShaders {
             #ifndef EARTH_BLOCK_TEXTURES
                 // Further out a texture spans more blocks, two to a voxel side, so each voxel reads as a
                 // block of its own at any distance instead of a blur of tiny repeats.
-                earth_tile /= max(1.0, v * 0.5);
+                earth_tileScale = max(1.0, v * 0.5);
+                earth_tile /= earth_tileScale;
+            #else
+                earth_tileScale = 1.0;
             #endif
 
                 uint look = q.w & 0xFFFFFu;
@@ -462,6 +466,12 @@ final class FarShaders {
             #endif
             """;
 
+    /**
+     * Whether a coarse voxel seen close repeats its texture more often instead of showing giant pixels (see
+     * {@code earth_here}); {@code -Dearthplatform.far.closeTextures=false} for comparing.
+     */
+    static final boolean CLOSE_TEXTURES = !"false".equals(System.getProperty("earthplatform.far.closeTextures"));
+
     /** Shared by both fragment shaders: the face's texel (or average colour), before tint. */
     private static final String SAMPLE = SMOOTH_IN + """
             #ifndef EARTH_TILE_IN
@@ -472,6 +482,7 @@ final class FarShaders {
             flat in uint earth_face;
             flat in uint earth_light;
             flat in uint earth_look;
+            flat in float earth_tileScale;
 
             uniform sampler2D earth_Atlas;
             uniform usamplerBuffer earth_Quads;
@@ -522,7 +533,13 @@ final class FarShaders {
             bool earth_looked = false;
             vec4 earth_hereSprite;
             vec2 earth_hereTile;
+            vec2 earth_hereDx;
+            vec2 earth_hereDy;
             vec3 earth_hereAverage;
+
+            // The most pixels one repeat of a coarse voxel's texture may span before it repeats more often.
+            const float earth_RepeatPixels = """ + (CLOSE_TEXTURES ? "40.0" : "1.0e9") + """
+            ;
 
             void earth_here() {
                 if (earth_looked) return;
@@ -530,6 +547,18 @@ final class FarShaders {
                 earth_hereSprite = earth_sprite;
                 earth_hereTile = earth_tile;
                 earth_hereAverage = earth_average;
+                earth_hereDx = dFdx(earth_tile);
+                earth_hereDy = dFdy(earth_tile);
+                if (earth_smooth < 0.5 && earth_tileScale > 1.0) {
+                    // A coarse voxel's texture spans half the voxel, so far away each voxel reads as a block. Seen
+                    // close, while finer levels are still on their way, that made slabs of giant pixels: there the
+                    // texture repeats twice as often for each doubling of its size on screen, down to one block.
+                    float pixels = 1.0 / max(max(length(earth_hereDx), length(earth_hereDy)), 1e-6);
+                    float finer = min(exp2(ceil(log2(max(pixels / earth_RepeatPixels, 1.0)))), earth_tileScale);
+                    earth_hereTile *= finer;
+                    earth_hereDx *= finer;
+                    earth_hereDy *= finer;
+                }
                 if (earth_smooth < 0.5 || (earth_flags & 1u) == 0u) return;
                 ivec2 cell = clamp(ivec2(floor(earth_cellAt)), ivec2(0), ivec2(15));
                 uint id = texelFetch(earth_Quads, earth_grid + (cell.y + 1) * 18 + cell.x + 1).w;
@@ -543,6 +572,8 @@ final class FarShaders {
                 if (n.y * n.y > 0.5 * dot(n, n)) earth_hereTile = w.xz;
                 else if (abs(n.z) >= abs(n.x)) earth_hereTile = vec2(n.z > 0.0 ? w.x : -w.x, -w.y);
                 else earth_hereTile = vec2(n.x > 0.0 ? -w.z : w.z, -w.y);
+                earth_hereDx = dFdx(earth_hereTile);
+                earth_hereDy = dFdy(earth_hereTile);
             }
 
             vec2 earth_atlasUv() {
@@ -554,11 +585,15 @@ final class FarShaders {
                 if (earth_smooth > 0.5 && (earth_flags & 1u) == 0u) return vec4(earth_vcolour, 1.0);
                 if ((earth_flags & 1u) == 0u) return vec4(earth_average, 1.0);
                 earth_here();
-            #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE)
+            #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
                 float detail = 1.0;
+            #if defined(EARTH_RELIEF) && !defined(EARTH_BLOCK_TEXTURES)
+                // A texture repeating within a pixel or so shimmers as the camera moves; it fades to its average there.
+                detail = 1.0 - smoothstep(0.35, 1.0, max(length(earth_hereDx), length(earth_hereDy)));
+            #endif
             #ifdef EARTH_BLOCK_TEXTURES
                 // A texture repeating within a few pixels fades to its average instead of breaking into stripes.
-                float footprint = max(length(dFdx(earth_hereTile)), length(dFdy(earth_hereTile)));
+                float footprint = max(length(earth_hereDx), length(earth_hereDy));
                 detail = 1.0 - smoothstep(0.125, 0.5, footprint);
             #endif
             #ifdef EARTH_ATMOSPHERE
@@ -568,8 +603,8 @@ final class FarShaders {
                 if (detail <= 0.0) return vec4(earth_smooth > 0.5 ? earth_vcolour : earth_hereAverage, 1.0);
             #endif
                 vec2 size = earth_hereSprite.zw - earth_hereSprite.xy;
-                vec4 texel = textureGrad(earth_Atlas, earth_atlasUv(), dFdx(earth_hereTile) * size, dFdy(earth_hereTile) * size);
-            #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE)
+                vec4 texel = textureGrad(earth_Atlas, earth_atlasUv(), earth_hereDx * size, earth_hereDy * size);
+            #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
                 texel.rgb = mix(earth_hereAverage, texel.rgb, detail);
             #endif
                 // Smooth ground's colour blends from voxel column to voxel column; the texture keeps its pattern on top.
@@ -675,15 +710,36 @@ final class FarShaders {
             }
             """;
 
+    /**
+     * Defined unless {@code -Dearthplatform.far.relief=false}: without a pack, far ground too small on screen to show its
+     * blocks' own faces is lit by the sun (or the moon) across its slope, so hills and ranges show their shape, and
+     * air between the camera and the ground hazes it toward the horizon's colour, so ridge stands behind ridge.
+     */
+    static final boolean RELIEF_ON = !"false".equals(System.getProperty("earthplatform.far.relief"));
+    private static final String RELIEF = RELIEF_ON ? "#define EARTH_RELIEF\n" : "";
+
     /** Vanilla look: lightmap, side shading and linear fog, as rendertype_solid does; with the high-altitude haze when it is on. */
-    static final String FRAGMENT = ATMOSPHERE + SAMPLE + SHADE + """
+    static final String FRAGMENT = ATMOSPHERE + RELIEF + SAMPLE + SHADE + """
+            #ifdef EARTH_RELIEF
+            // Towards the sun or the moon (xyz), and how strongly it lights slopes (w); how thick the haze is, per block.
+            uniform vec4 earth_Sun;
+            uniform float earth_Haze;
+
+            // The light a slope gets next to flat ground's: more facing the sun, less turned away.
+            float earth_relief() {
+                vec3 slope = earth_slope();
+                if (slope == vec3(0.0)) return 1.0;
+                float lit = (dot(slope, earth_Sun.xyz) - earth_Sun.y) / max(earth_Sun.y, 0.45);
+                return 1.0 + earth_Sun.w * (1.0 - earth_faceShare()) * clamp(lit, -0.3, 0.25);
+            }
+            #endif
             uniform sampler2D earth_Lightmap;
             uniform vec4 earth_ColorModulator;
             uniform float earth_FogStart;
             uniform float earth_FogEnd;
             uniform vec4 earth_FogColor;
             in float earth_edge;
-            #ifdef EARTH_ATMOSPHERE
+            #if defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
             in vec3 earth_position;
             #endif
 
@@ -706,11 +762,22 @@ final class FarShaders {
                 earth_readLook();
                 vec4 colour = earth_sample();
                 colour.rgb *= earth_tint * earth_shade();
+            #ifdef EARTH_RELIEF
+                colour.rgb *= earth_relief();
+            #endif
                 vec2 light = clamp(earth_levels() / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0));
                 colour *= texture(earth_Lightmap, light) * earth_ColorModulator;
                 float fog = earth_distance <= earth_FogStart ? 0.0
                         : earth_distance < earth_FogEnd ? smoothstep(earth_FogStart, earth_FogEnd, earth_distance) : 1.0;
                 fog = max(fog, earth_edge);
+            #ifdef EARTH_RELIEF
+                // Two hazes: the thin air of the first few kilometres, which sets ridge behind ridge, and the long haze to the horizon.
+                // The haze lies in the low air: a line of sight down from high above crosses less of it, as one up to a summit does.
+                float above = max(-earth_position.y, 0.0) / """ + HAZE_HEIGHT + """
+                ;
+                float hazed = earth_distance * (above > 0.01 ? (1.0 - exp(-above)) / above : 1.0);
+                fog = max(fog, 0.3 * (1.0 - exp(-hazed / 5000.0)) + 0.5 * (1.0 - exp(-hazed * earth_Haze)));
+            #endif
             #ifdef EARTH_ATMOSPHERE
                 // From high up, the air between the camera and the ground far below hazes it.
                 fog = max(fog, earth_Atmosphere * (1.0 - exp(-length(earth_position) / 18000.0)) * 0.65);
