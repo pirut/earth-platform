@@ -26,7 +26,7 @@ Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16
 - **Water walls at the Dead Sea:** Shores of lakes below sea level filled with water up to normal sea level, in pillars and curtains hundreds of blocks tall. Water there now stays at the lake's own level.
 - **Streams reach the shore:** Streams and rivers now run all the way into fjords and lakes, where their last stretch used to be missing (Geirangerfjord).
 - **Sunken lakes:** A small lake beside lower water no longer sinks into a walled pit.
-- **Bays cut into mountains:** A shadowed mountainside beside a fjord that the land-cover map marks as water is no longer flooded as sea or cut into straight-walled bays (Måtind, Norway). For worlds created on build 85 or later.
+- **Water on mountainsides:** Fixed walls and pits of water on steep coastal mountainsides (Måtind on Andøya, Trollveggen, Na Pali): water that satellite data mistakes for a mountain's shadow no longer climbs the slope or cuts straight-walled bays into it. For worlds created on build 85 or later.
 - **Tundra bogs:** Bogs in climates where the forest around them is snowy are now snowy with frozen pools, also with Biomes O' Plenty.
 - **Trees in the sea:** Rocks standing out of the sea that the land cover sees as water no longer grow a lone tree.
 - **Iceland:** Open grass and scrub in cool maritime climates such as southern Iceland and the Aleutians no longer grow scattered spruce. The Alps keep their subalpine forest.
