@@ -4690,6 +4690,15 @@ public final class EarthGenerator extends SurfaceGenerator {
         return new Surface(s.biome(), grass ? GRASS : DIRT, s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), !grass);
     }
 
+    /** Whether farmland is all green, with no fallow patches of coarse dirt (#342); only worlds made since build 89. */
+    private volatile boolean greenFarmland;
+
+    /** Keeps farmland green, in a world pinned so before its first cube (#342). */
+    public void enableGreenFarmland() { greenFarmland = true; }
+
+    /** Whether this world keeps its farmland green. */
+    public boolean greenFarmland() { return greenFarmland; }
+
     /** Imagery ground rules for this world's grid and seed, reading from any imagery source; for {@link ImageryCalibration}. */
     ImageryGround imageryGround(ImagerySource source) {
         ImageryGround made = new ImageryGround(source, grid, seed);
@@ -5158,11 +5167,16 @@ public final class EarthGenerator extends SurfaceGenerator {
                 // The drier the plains the more of it: about four fields in five in Kansas' wheat country.
                 double bare = local.rain() < 900 || zone == ClimateZone.MEDITERRANEAN ? -0.25 - Mth.clamp((900 - local.rain()) * 0.0015, 0, 0.6)
                         : local.rain() > 1500 && t > 18 ? 9 : 0.62;
-                BlockState top = rocky != null ? rocky : fallow > bare ? COARSE_DIRT : GRASS;
+                // Worlds made since build 89 keep farmland green (#342): the brown patches covered whole farming regions.
+                BlockState top = rocky != null ? rocky : !greenFarmland && fallow > bare ? COARSE_DIRT : GRASS;
                 if (t < -3) return new Surface(snowyPlains, top, DIRT, 0, 0, 0, 160, 170, false);
                 // Monsoon rice country is green, not savanna olive with acacias.
                 if (bare > 1) return new Surface(plains, top, DIRT, 1, 0, 0, 330, 360, false);
-                return grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
+                Surface farmed = grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
+                // Tended land has none of the bare earth dry grassland wears between its tufts.
+                if (greenFarmland && rocky == null && !moor && farmed.under() == DIRT && farmed.top() != GRASS)
+                    farmed = new Surface(farmed.biome(), GRASS, DIRT, farmed.trees(), farmed.spruce(), farmed.birch(), farmed.grass(), farmed.flowers(), farmed.ferns(), farmed.broadleaf(), false);
+                return farmed;
             }
             case WorldCoverSource.GRASSLAND -> {
                 if (cliff || rocky != null && t < -3) return rock();

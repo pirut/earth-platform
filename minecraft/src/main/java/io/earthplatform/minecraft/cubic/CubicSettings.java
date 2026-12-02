@@ -169,6 +169,8 @@ public final class CubicSettings {
                 if (!forestsId.isEmpty()) earth.enableForestTypes();
                 // Worlds keep coarse dirt unless they were made with it off.
                 if (!coarseDirt(properties)) earth.disableCoarseDirt();
+                // Worlds made before build 89 keep their farmland's brown fallow patches (#342).
+                if (FARMLAND_GREEN.equals(properties.getProperty("earth.farmland"))) earth.enableGreenFarmland();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
                 yield earth;
@@ -222,9 +224,13 @@ public final class CubicSettings {
         // Pinned only when off, so a world made without the setting, or with it on, has no such line and keeps coarse dirt.
         pinCoarseDirt(properties, coarseDirtOn());
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
+        properties.setProperty("earth.farmland", FARMLAND_GREEN);
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
+
+    /** The farmland pin of worlds made since build 89: all green, with no fallow patches of coarse dirt (#342). */
+    static final String FARMLAND_GREEN = "green";
 
     /** Whether new worlds get coarse dirt: they do unless {@code -Dearthplatform.earth.coarseDirt=false} (or its setting) says not. */
     private static boolean coarseDirtOn() { return !"false".equals(System.getProperty("earthplatform.earth.coarseDirt")); }
