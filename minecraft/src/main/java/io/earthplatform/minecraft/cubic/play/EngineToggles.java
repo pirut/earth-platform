@@ -364,7 +364,7 @@ public final class EngineToggles {
     /**
      * NightConfig lives in its own class so a loader without it fails here, caught by {@link #readBooleans}, and not
      * when {@link EngineToggles} initializes. It is on the class path before any mod runs on both loaders: FML ships it,
-     * and Forge Config API Port nests it in the Fabric jar.
+     * and on Fabric the Forge Config API Port mod, which Earth Platform requires, nests it.
      */
     private static final class TomlReader {
         static void read(BufferedReader in, Map<List<String>, Boolean> into) {

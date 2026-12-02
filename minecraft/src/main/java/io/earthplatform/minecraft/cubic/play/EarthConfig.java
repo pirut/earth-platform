@@ -20,7 +20,7 @@ import net.neoforged.neoforge.common.TranslatableEnum;
  * The player-facing settings, in config/earthplatform-client.toml and earthplatform-common.toml
  * and on the mod's config screen. Engine settings still read their {@code -D} system properties;
  * a property given on the command line wins over the file. NeoForge's config system runs them on
- * both loaders: on Fabric it is Forge Config API Port's copy, bundled in the jar, so the files and
+ * both loaders: on Fabric it is Forge Config API Port's copy (a required mod, installed next to it), so the files and
  * the screen are the same. The loader registers the two specs and calls {@link #apply} as they load.
  */
 public final class EarthConfig {

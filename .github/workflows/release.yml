@@ -224,9 +224,10 @@ jobs:
             echo "Uploaded $1 to Modrinth: https://modrinth.com/mod/earth-platform/version/$(jq -r .id modrinth-response.json)"
           }
           upload "$VERSION" "$TITLE" "earthplatform-$TAG.jar" '["neoforge"]' '[]'
-          # Fabric API's Modrinth project id is P7dR8mSH.
+          # Fabric API's Modrinth project id is P7dR8mSH; Forge Config API Port's is ohNO6lps (it is no longer
+          # nested in the Fabric jar, so launchers install it from this dependency).
           upload "$VERSION+fabric" "$TITLE for Fabric" "earthplatform-fabric-$TAG.jar" '["fabric", "quilt"]' \
-            '[{"project_id": "P7dR8mSH", "dependency_type": "required"}]'
+            '[{"project_id": "P7dR8mSH", "dependency_type": "required"}, {"project_id": "ohNO6lps", "dependency_type": "required"}]'
 
       # Uploads the jars to CurseForge as betas for Minecraft 1.21.1, with the build's notes as the
       # changelog: the NeoForge jar as one file, the Fabric jar (Fabric and Quilt, needing Fabric API)
