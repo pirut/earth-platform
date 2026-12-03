@@ -53,6 +53,7 @@
     "SimulatedAltitudeMixin",
     "SableSkyMixin",
     "SableSkyReachMixin",
+    "DeepSeasWaterMixin",
     "SpatialPlaneMixin",
     "SpatialColumnMixin",
     "AeCompassMixin",
