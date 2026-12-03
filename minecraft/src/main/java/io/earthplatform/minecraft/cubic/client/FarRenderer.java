@@ -39,11 +39,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.culling.Frustum;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -118,7 +116,6 @@ public final class FarRenderer {
     private boolean bandFade;
     /** How long each level's fades last at the camera's speed. */
     private final FarFade fadeLength = new FarFade();
-    private static final ResourceLocation WHITE = ResourceLocation.fromNamespaceAndPath(EarthPlatformMod.MOD_ID, "block/far_white");
     private static final int PLAN_TICKS = 10, MASK_TICKS = 4, RETRY_TICKS = 200, KEEP_TICKS = 1200, MAX_COLUMNS = 8000,
             SETTLE_TICKS = 3, HIDDEN_SETTLE_TICKS = 40, UPLOADS_PER_FRAME = 8, MESHES_IN_FLIGHT = 128;
     /** Speeds only elytra and the jet stream reach, in blocks a second. */
@@ -1716,15 +1713,9 @@ public final class FarRenderer {
         }
     }
 
-    /**
-     * The middle two texels of the plain white sprite (u0, v0, u1, v1) for untextured water. The
-     * span is kept, not collapsed to a point, as shader packs derive surface tangents from it.
-     */
+    /** The middle two texels of the plain white sprite (u0, v0, u1, v1) for untextured water; see {@link FarFaces#white}. */
     private static float[] white() {
-        TextureAtlasSprite white = FarFaces.sprite(WHITE);
-        float du = (white.getU1() - white.getU0()) / 16.0F, dv = (white.getV1() - white.getV0()) / 16.0F;
-        float u = (white.getU0() + white.getU1()) / 2, v = (white.getV0() + white.getV1()) / 2;
-        return new float[] {u - du, v - dv, u + du, v + dv};
+        return FarFaces.white();
     }
 
     // Drawing ------------------------------------------------------------------------------------
