@@ -421,6 +421,8 @@ public final class FarRenderer {
         boolean maskStale;
         /** Received since the last mask, which works its cubes out whole rather than from what changed (see {@link FarRenderer#maskChanges}). */
         boolean unmasked;
+        /** The packet it came in, kept only for a replay recorder's snapshots (see {@link FarRenderer#KEEP_SENT}). */
+        @Nullable CubePayloads.FarColumnData sent;
         @Nullable FarGpu.Allocation faces;
         @Nullable FarWaterBuffers.Mesh water;
         /** Water walls by side (north, south, west, east), drawn where that side's column is not. */
@@ -777,6 +779,7 @@ public final class FarRenderer {
             column = new Column(payload.key(), payload.bottom(), sections, unsigned(payload.drops()), null, payload.preview());
         }
         column.lastWanted = ticks;
+        if (KEEP_SENT) column.sent = payload;
         Column old = columns.put(column.key, column);
         columnsVersion++;
         places.add(column);
@@ -2948,9 +2951,26 @@ public final class FarRenderer {
         scale(metresPerBlock, previews, MercatorGrid.PROJECTION_ID);
     }
 
+    /**
+     * Whether each column keeps the packet it came in: only with Flashback installed, whose snapshots
+     * hold the far terrain the client has (see {@link ClientCubeWorld#snapshot}). A replay cannot ask
+     * the server for columns, so without them a replay started past its first moments had no far terrain.
+     */
+    private static final boolean KEEP_SENT = io.earthplatform.minecraft.platform.Loader.INSTANCE.isModLoaded("flashback")
+            && !"false".equals(System.getProperty("earthplatform.far.replaySnapshots"));
+    private String projectionId = MercatorGrid.PROJECTION_ID;
+
+    /** The scale and every column held, as the packets that brought them (see {@link ClientCubeWorld#snapshot}). Client thread. */
+    void snapshot(java.util.function.Consumer<net.minecraft.network.protocol.common.custom.CustomPacketPayload> out) {
+        // No stand-ins are offered in a replay: its server answers no requests.
+        out.accept(new CubePayloads.EarthScale(metresPerBlock, false, projectionId));
+        for (Column column : columns.values()) if (column.sent != null) out.accept(column.sent);
+    }
+
     /** Sets an Earth world's metres per block and projection, from the server. */
     public void scale(double metresPerBlock, boolean previews, String projectionId) {
         this.metresPerBlock = metresPerBlock;
+        this.projectionId = projectionId;
         this.projection = metresPerBlock > 0 ? GlobeProjection.of(projectionId, metresPerBlock) : null;
         // The first plan went out before the server said so: plan again now, to ask for the stand-ins at once.
         if (previews && !previewsOffered) planNow = true;

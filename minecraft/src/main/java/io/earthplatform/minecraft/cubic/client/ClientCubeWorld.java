@@ -89,6 +89,35 @@ public final class ClientCubeWorld extends CubeWorld {
         CubicMaps.columnChanged(client, cube.x, cube.z);
     }
 
+    /**
+     * Everything this client holds, as the packets that would bring it back: the far terrain's scale and
+     * columns, each column's sky tops, then every cube with its block entities. A replay recorder (Flashback)
+     * writes them into each snapshot, so playing a replay from any point rebuilds the world as it stood
+     * there, rather than only what the server happened to send after it. Client thread.
+     */
+    public void snapshot(java.util.function.Consumer<net.minecraft.network.protocol.common.custom.CustomPacketPayload> out) {
+        far.snapshot(out);
+        for (var entry : tops.long2ObjectEntrySet()) {
+            long column = entry.getLongKey();
+            out.accept(new CubePayloads.ColumnTops(CubeKey.columnX(column), CubeKey.columnZ(column), entry.getValue().clone()));
+        }
+        for (Cube cube : cubes.values()) {
+            java.util.List<CompoundTag> entities = new java.util.ArrayList<>();
+            for (BlockEntity entity : cube.blockEntities().values()) {
+                if (entity.isRemoved()) continue;
+                try {
+                    CompoundTag tag = entity.getUpdateTag(client.registryAccess());
+                    BlockPos pos = entity.getBlockPos();
+                    tag.putInt("x", pos.getX()); tag.putInt("y", pos.getY()); tag.putInt("z", pos.getZ());
+                    entities.add(tag);
+                } catch (RuntimeException unsaved) {
+                    // One block entity a mod cannot write on the client costs only that one in the replay.
+                }
+            }
+            out.accept(new CubePayloads.CubeData(cube.x, cube.y, cube.z, CubeCodec.sectionBytes(cube.section), entities));
+        }
+    }
+
     public void unload(long[] keys) {
         for (long key : keys) {
             Cube cube = cubes.get(key);
