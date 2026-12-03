@@ -36,6 +36,11 @@ public final class CubicEvents {
 
     public static void load(LevelAccessor levelAccessor) {
         if (!(levelAccessor instanceof ServerLevel level) || !Cubic.isCubic(level.dimension())) return;
+        // A replay's levels are rebuilt by its recorded cube packets: nothing is made or sent there.
+        if (io.earthplatform.minecraft.cubic.compat.FlashbackCompat.replayServer(level.getServer())) {
+            EarthPlatformMod.LOGGER.info("Cubic world: {} plays back from a replay; its cubes come from the recording", level.dimension().location());
+            return;
+        }
         var folder = DimensionType.getStorageFolder(level.dimension(), level.getServer().getWorldPath(LevelResource.ROOT));
         CubeGenerator generator = CubicSettings.open(folder, level.getSeed(), level.registryAccess().registryOrThrow(Registries.BIOME));
         ((CubicLevel) level).earthplatform$setCubes(new ServerCubeWorld(level, generator));

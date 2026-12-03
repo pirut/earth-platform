@@ -59,8 +59,9 @@ public final class CubicClient {
 
     /** Whether a replay is playing: no server is there to send terrain again. */
     public static boolean inReplay() {
-        var player = Minecraft.getInstance().player;
-        return player != null && inReplay(player);
+        Minecraft minecraft = Minecraft.getInstance();
+        var player = minecraft.player;
+        return player != null && (inReplay(player) || io.earthplatform.minecraft.cubic.compat.FlashbackCompat.replayServer(minecraft.getSingleplayerServer()));
     }
 
     /** Whether this frame began through {@link #frame}; a video renderer draws frames without it. */
