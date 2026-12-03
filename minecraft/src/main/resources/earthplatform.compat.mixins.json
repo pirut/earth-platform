@@ -93,7 +93,8 @@
     "BloodyBitsSpatterMixin",
     "WakesCubicHeightMixin",
     "SodiumSectionDirtyMixin",
-    "PMWeatherVolumeShaderMixin"
+    "PMWeatherVolumeShaderMixin",
+    "FlashbackSnapshotMixin"
   ],
   "injectors": {
     "defaultRequire": 0

@@ -50,7 +50,8 @@ public final class OptionalMixins implements IMixinConfigPlugin {
      * names and it silently matches nothing there (ModCompatMixinsTest checks this).
      */
     static final Set<String> ON_FABRIC = Set.of("ComputerCraftTurtleMoveMixin", "ComputerCraftModemRangeMixin", "SodiumSectionDirtyMixin",
-            "XaeroMinimapWriterMixin", "XaeroWorldMapWriterMixin", "XaeroWorldMapDimensionMixin", "XaeroWorldMapSlopeMixin");
+            "XaeroMinimapWriterMixin", "XaeroWorldMapWriterMixin", "XaeroWorldMapDimensionMixin", "XaeroWorldMapSlopeMixin",
+            "FlashbackSnapshotMixin");
 
     /** Compat mixins targeting vanilla classes that should only apply when their companion mod is loaded. */
     private static final java.util.Map<String, String> REQUIRES_MOD_CLASS = java.util.Map.of(
