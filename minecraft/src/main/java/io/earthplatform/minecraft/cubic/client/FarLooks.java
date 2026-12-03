@@ -85,9 +85,14 @@ final class FarLooks {
         data[at + 4] = face.rgb() & 0xFFFFFF;
         data[at + 5] = tint & 0xFFFFFF;
         data[at + 6] = blockId(state);
-        data[at + 7] = (textured ? TEXTURED : 0) | material(state) << MATERIAL_SHIFT;
+        data[at + 7] = flags(state, face, textured);
         ids.put(key, id);
         return id;
+    }
+
+    /** A look's flags: textured only where the level wants textures and the face has one to show (see {@link FarFaces.Face#plain}). */
+    static int flags(BlockState state, FarFaces.Face face, boolean textured) {
+        return (textured && !face.plain() ? TEXTURED : 0) | material(state) << MATERIAL_SHIFT;
     }
 
     private int blockId(BlockState state) { return blockIds == null ? 0 : Math.max(0, blockIds.getOrDefault(state, 0)); }
@@ -163,6 +168,8 @@ final class FarLooks {
             data[at + 2] = Float.floatToIntBits(face.u1());
             data[at + 3] = Float.floatToIntBits(face.v1());
             data[at + 4] = face.rgb() & 0xFFFFFF;
+            // A face can gain or lose its texture with the resource packs.
+            data[at + 7] = flags(key.state(), face, key.textured());
         }
         reloads++;
         rebinds++;
