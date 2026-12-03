@@ -107,6 +107,27 @@ public final class CopernicusFill implements ElevationLayer {
     static final double BLUNDER_HEIGHT = 100;
     /** Check pixels either side whose highest land in Copernicus a blunder stands above: about half a kilometre. */
     static final int BLUNDER_CLEAR = 4;
+    /**
+     * Metres by which ground of the tiles, less the datum and less how far they stand above Copernicus round it,
+     * stands above the highest Copernicus has close by, from which it is a blunder on land; it wholly is
+     * {@value #LAND_BLUNDER_SPAN} m over that. On flat ground Copernicus holds every hill and knoll that the tiles
+     * do; among crags, a quarter of its relief over three check pixels more, up to {@value #LAND_BLUNDER_RELIEF} m,
+     * as its 30 m pixels and the tiles' disagree most there. The blunders stand a hundred metres and more over it.
+     */
+    static final double LAND_BLUNDER = 20, LAND_BLUNDER_RELIEF = 30, LAND_BLUNDER_SPAN = 25;
+    /** Check pixels either side of the ring whose difference from Copernicus is the ground round a blunder's. */
+    private static final int LAND_BLUNDER_RING = 4;
+    /**
+     * Metres under a blunder's height from which the check's tiles, read at {@value #LAND_BLUNDER_POINTS}² points
+     * across a check pixel against Copernicus at the check's pixels, have the pixel read again in the finer tiles of
+     * zoom {@value #LAND_BLUNDER_ZOOM}, at {@value #LAND_BLUNDER_FINE_POINTS}² points: the check's round a blunder
+     * a couple of hundred metres across down to half its height; but never under {@value #LAND_BLUNDER_SEEN} m,
+     * within which the two agree over most flat ground.
+     */
+    static final double LAND_BLUNDER_CANDIDATE = 22, LAND_BLUNDER_SEEN = 8;
+    private static final int LAND_BLUNDER_POINTS = 3, LAND_BLUNDER_ZOOM = 13, LAND_BLUNDER_FINE_POINTS = 8;
+    /** Copernicus overview a blunder on land is measured against: its full pixels, about 30 m. */
+    private static final int LAND_BLUNDER_OVERVIEW = 0;
     /** Metres to a step of the highest land round a check pixel of open sea, as a part keeps it. */
     private static final double CEILING_STEP = 40;
     /** What {@link #work} found in the parts under a tile: something to move its pixels by, and open sea. */
@@ -986,6 +1007,7 @@ public final class CopernicusFill implements ElevationLayer {
                 landVoid[idx] = true;
             }
         }
+        float[] landBlunder = geoid && fullDatum != null ? landBlunders(south, west, width, height, row0, column0, rows, columns, m, copernicus, fullDatum, landWindow) : null;
         byte[] weights = new byte[rows * columns];
         byte[] offshoreVoid = null, landVoidWeights = null;
         boolean any = false, anyOffshoreVoid = false, anyLandVoid = false;
@@ -1101,6 +1123,10 @@ public final class CopernicusFill implements ElevationLayer {
                         }
                     }
                 }
+                // A blunder on land, and the check pixels round it, which hold its flanks, become Copernicus's.
+                if (landBlunder != null && weight < 1 && !negOverSea)
+                    for (int j = pr - 1; j <= pr + 1; j++) for (int k = pc - 1; k <= pc + 1; k++)
+                        weight = Math.max(weight, landBlunder[j * across + k]);
                 int quantised = (int) Math.round(weight * 255);
                 weights[r * columns + c] = (byte) quantised;
                 any |= quantised > 0;
@@ -1148,6 +1174,123 @@ public final class CopernicusFill implements ElevationLayer {
                 anyOffshoreVoid ? offshoreVoid : null,
                 anyLandVoid ? landVoidWeights : null,
                 datumOut, sea);
+    }
+
+    /**
+     * How much each check pixel of a part, and of the one-pixel ring round it, is a blunder on land, from 0 to 1,
+     * over the check's window ({@code across} = columns + 2m); null where none is. Only where the tiles carry the
+     * ellipsoid's datum, which is where they come from ArcticDEM: its stereo heights matched clouds and shadows
+     * at the wrong height in patches a few hundred metres across, which stood as round hills and mesas, a
+     * hundred metres and more high, on Iceland's plains and slopes (#366). The tiles are read at
+     * {@value #LAND_BLUNDER_POINTS}² points across a check pixel, so a blunder smaller than one is still seen, and
+     * set against the highest Copernicus has within a check pixel of it at its full pixels, which reach a hill's or
+     * a crag's top as the tiles do. Blunders over Copernicus's sea are {@link #clearBlunders}'.
+     */
+    private float[] landBlunders(int south, int west, int width, int height, int row0, int column0, int rows, int columns,
+                                 int m, float[] copernicus, DatumGrid datum, Window land) {
+        int across = columns + 2 * m;
+        // Check pixels whose check tiles stand well above Copernicus somewhere across them, with the datum there.
+        Terrarium coarse = new Terrarium();
+        int[] candidates = new int[16];
+        // Each candidate's offset, and the height above Copernicus from which it is a blunder.
+        double[] offsets = new double[32];
+        int count = 0;
+        for (int r = m - 1; r <= m + rows; r++) {
+            double latitude = south + 1.0 - (row0 + r - m + 0.5) / height;
+            if (Math.abs(latitude) >= 89) continue;
+            for (int c = m - 1; c <= m + columns; c++) {
+                double longitude = west + (column0 + c - m + 0.5) / width;
+                double offset = datum.at(latitude, longitude);
+                if (offset == 0) continue;
+                // And by as much again as the tiles stand above Copernicus over the land round it: where the datum falls
+                // short of that, as it tapers toward a coast, and where the two differ over a kilometre or more, as over
+                // lava or ice laid down or worn away between their surveys. A blunder stands above the ground round it.
+                double misfit = Math.max(land.mean(Math.max(0, r - WIDE), Math.max(0, c - WIDE), Math.min(rows + 2 * m - 1, r + WIDE), Math.min(across - 1, c + WIDE)),
+                        ring(land, r, c, LAND_BLUNDER_RING));
+                if (misfit > 0) offset += misfit;
+                float low = Float.MAX_VALUE, high = -Float.MAX_VALUE;
+                for (int j = r - 1; j <= r + 1; j++) for (int k = c - 1; k <= c + 1; k++) {
+                    float v = copernicus[j * across + k];
+                    if (v == v) { low = Math.min(low, v); high = Math.max(high, v); }
+                }
+                if (!(high > SEA_CRUMB)) continue;
+                double from = LAND_BLUNDER + Math.min(LAND_BLUNDER_RELIEF, RELIEF_SHARE * (high - low));
+                if (!(above(coarse, latitude, longitude, height, width, LAND_BLUNDER_POINTS, offset, CHECK_OVERVIEW, 0) > Math.max(LAND_BLUNDER_SEEN, from - LAND_BLUNDER_CANDIDATE))) continue;
+                if (count == candidates.length) {
+                    candidates = Arrays.copyOf(candidates, 2 * count);
+                    offsets = Arrays.copyOf(offsets, 4 * count);
+                }
+                candidates[count] = r * across + c;
+                offsets[2 * count] = offset;
+                offsets[2 * count++ + 1] = from;
+            }
+        }
+        if (count == 0) return null;
+        // The check's tiles round a small blunder off by half and more: read the finer ones, all at once, against the
+        // highest Copernicus has within a pixel and a half of each point at its full pixels, which a crag's top
+        // reaches as well as the tiles do.
+        Terrarium fine = new Terrarium(LAND_BLUNDER_ZOOM);
+        List<Runnable> reads = new ArrayList<>();
+        java.util.Set<Long> asked = new java.util.HashSet<>(), blocks = new java.util.HashSet<>();
+        for (int n = 0; n < count; n++) {
+            int r = candidates[n] / across, c = candidates[n] % across;
+            double latitude = south + 1.0 - (row0 + r - m + 0.5) / height, longitude = west + (column0 + c - m + 0.5) / width;
+            for (double lat : new double[] {latitude + 0.5 / height, latitude - 0.5 / height})
+                for (double lon : new double[] {longitude - 0.5 / width, longitude + 0.5 / width}) {
+                    long key = fine.key(lat, lon);
+                    if (asked.add(key)) reads.add(() -> fine.load(key));
+                }
+            // Copernicus's full pixels, a block of them about every twentieth of a degree.
+            if (blocks.add((long) Math.floor(latitude * 20) << 32 ^ (long) Math.floor(longitude * 20) & 0xFFFFFFFFL))
+                reads.add(() -> dem.metres(latitude, longitude, LAND_BLUNDER_OVERVIEW));
+        }
+        RangeFiles.all(reads);
+        float[] found = null;
+        for (int n = 0; n < count; n++) {
+            int r = candidates[n] / across, c = candidates[n] % across;
+            double latitude = south + 1.0 - (row0 + r - m + 0.5) / height, longitude = west + (column0 + c - m + 0.5) / width;
+            double excess = above(fine, latitude, longitude, height, width, LAND_BLUNDER_FINE_POINTS, offsets[2 * n], LAND_BLUNDER_OVERVIEW, 1);
+            double from = offsets[2 * n + 1], blunder = ramp(excess, from, from + LAND_BLUNDER_SPAN);
+            if (blunder <= 0) continue;
+            if (found == null) found = new float[across * (rows + 2 * m)];
+            found[candidates[n]] = (float) blunder;
+        }
+        return found;
+    }
+
+    /** The mean over the check pixels from 2 to {@code reach} either side of one, NaN-free; 0 where none is known. */
+    private static double ring(Window window, int r, int c, int reach) {
+        int outer = window.count(r - reach, c - reach, r + reach, c + reach), inner = window.count(r - 1, c - 1, r + 1, c + 1);
+        if (outer - inner <= 0) return 0;
+        return (window.mean(r - reach, c - reach, r + reach, c + reach) * outer - window.mean(r - 1, c - 1, r + 1, c + 1) * inner) / (outer - inner);
+    }
+
+    /**
+     * How far the tiles, less {@code offset}, stand at most above Copernicus at {@code points}² points spread across
+     * a check pixel: above the highest Copernicus has at an overview within {@code reach} of its pixels of each point.
+     * Where Copernicus has the sea or no file at a point, the point is not weighed.
+     */
+    private double above(Terrarium tiles, double latitude, double longitude, int height, int width, int points, double offset, int overview, int reach) {
+        int[] dims = dem.size(latitude, longitude, overview);
+        if (dims == null) return 0;
+        double most = 0;
+        for (int j = 0; j < points; j++) {
+            double lat = latitude + (0.5 - (j + 0.5) / points) / height;
+            for (int k = 0; k < points; k++) {
+                double lon = longitude + ((k + 0.5) / points - 0.5) / width;
+                double t = tiles.metres(lat, lon) - offset;
+                if (!(t - most > SEA_CRUMB)) continue;
+                double c = -Double.MAX_VALUE;
+                for (int dj = -reach; dj <= reach && t - c > most; dj++)
+                    for (int dk = -reach; dk <= reach; dk++) {
+                        double v = dem.metres(lat + (double) dj / dims[1], lon + (double) dk / dims[0], overview);
+                        if (v == v && v > c) c = v;
+                    }
+                if (!(c > SEA_CRUMB)) continue;
+                most = Math.max(most, t - c);
+            }
+        }
+        return most;
     }
 
     /**
@@ -1299,14 +1442,30 @@ public final class CopernicusFill implements ElevationLayer {
         }
     }
 
-    /** Bilinear Terrarium metres at the check zoom, remembering the tiles read. */
+    /** Bilinear Terrarium metres at the check zoom, or another, remembering the tiles read. */
     private final class Terrarium {
-        private final Map<Long, float[]> read = new java.util.HashMap<>();
+        private final int zoom;
+        private final Map<Long, float[]> read = new ConcurrentHashMap<>();
         private long key = -1;
         private float[] tile;
 
+        Terrarium() { this(CHECK_ZOOM); }
+
+        Terrarium(int zoom) { this.zoom = zoom; }
+
+        /** The key of the tile holding a point. */
+        long key(double latitude, double longitude) {
+            long size = (long) TerrariumTileSource.TILE_SIZE << zoom;
+            long gx = Math.floorMod((long) Math.floor((CopernicusSource.wrap(longitude) + 180) / 360 * size), size);
+            long gy = Math.max(0, Math.min(size - 1, (long) Math.floor(Mercator.row(Math.toRadians(Math.max(-85.0511, Math.min(85.0511, latitude))), size))));
+            return (gx >> 8) << 32 | gy >> 8;
+        }
+
+        /** Reads the tile of a key ahead of {@link #metres}. */
+        void load(long key) { read.computeIfAbsent(key, k -> tiles.tile(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL))); }
+
         double metres(double latitude, double longitude) {
-            long size = (long) TerrariumTileSource.TILE_SIZE << CHECK_ZOOM;
+            long size = (long) TerrariumTileSource.TILE_SIZE << zoom;
             double phi = Math.toRadians(Math.max(-85.0511, Math.min(85.0511, latitude)));
             double px = (CopernicusSource.wrap(longitude) + 180) / 360 * size - 0.5;
             double py = Mercator.row(phi, size) - 0.5;
@@ -1322,7 +1481,7 @@ public final class CopernicusFill implements ElevationLayer {
             long k = (gx >> 8) << 32 | gy >> 8;
             if (k != key) {
                 int tx = (int) (gx >> 8), ty = (int) (gy >> 8);
-                tile = read.computeIfAbsent(k, unused -> tiles.tile(CHECK_ZOOM, tx, ty));
+                tile = read.computeIfAbsent(k, unused -> tiles.tile(zoom, tx, ty));
                 key = k;
             }
             return tile[(int) ((gy & 255) * 256 + (gx & 255))];

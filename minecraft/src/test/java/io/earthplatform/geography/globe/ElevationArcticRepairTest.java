@@ -1815,4 +1815,74 @@ class ElevationArcticRepairTest {
             ((ExecutorService) server.getExecutor()).shutdownNow();
         }
     }
+
+    /**
+     * A patch of the tiles matched two hundred metres too high on land (#366: round hills and mesas on the plains
+     * and slopes round Skógafoss) becomes what Copernicus has, while a real hill of the same size that Copernicus
+     * has too, and all the ground away from the blunder, stay as they were.
+     */
+    @Test
+    void glo30FillV3ClearsTallBlunderOnLandAndKeepsRealHills() throws Exception {
+        int zoom = 12;
+        int tx = mercatorTileX(zoom, -19.5), ty = mercatorTileY(zoom, 63.5);
+        double blunderLat = tileLat(zoom, ty, SIDE / 2), blunderLon = tileLon(zoom, tx, SIDE / 4);
+        double hillLat = blunderLat, hillLon = tileLon(zoom, tx, 3 * SIDE / 4);
+        // A round hill some 1.5 km across and 200 m high.
+        DoubleBinaryOperator lump = (lat, lon) -> {
+            double d = Math.hypot((lat) / 0.0065, lon / 0.0145);
+            return d >= 1 ? 0 : 200.0 * 0.5 * (1 + Math.cos(Math.PI * d));
+        };
+        DoubleBinaryOperator land = (lat, lon) -> 60.0 + 20.0 * Math.sin(lon * 40.0);
+        DoubleBinaryOperator real = (lat, lon) -> land.applyAsDouble(lat, lon) + lump.applyAsDouble(lat - hillLat, lon - hillLon);
+        Map<String, byte[]> files = new HashMap<>();
+        for (int s = 62; s <= 64; s++)
+            for (int w = -21; w <= -19; w++)
+                files.put(CopernicusSource.name(s, w) + ".tif", syntheticCog(s, w, 512, 128, real));
+        HttpServer server = cogServer(files);
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/cop/");
+        try (var dem = new CopernicusSource(base, null, true, 32, 4, Duration.ofSeconds(5))) {
+            double datumOffset = 55.0;
+            DoubleBinaryOperator blundered = (lat, lon) -> real.applyAsDouble(lat, lon) + lump.applyAsDouble(lat - blunderLat, lon - blunderLon);
+            // The tiles at every zoom, ArcticDEM's height above the ellipsoid, with and without the blunder.
+            CopernicusFill.Tiles plainTiles = (z, x, y) -> tile(z, x, y, real, datumOffset);
+            CopernicusFill.Tiles blunderTiles = (z, x, y) -> tile(z, x, y, blundered, datumOffset);
+            CopernicusFill plainFill = new CopernicusFill(dem, plainTiles, (lat, lon) -> false, true, 16);
+            CopernicusFill blunderFill = new CopernicusFill(dem, blunderTiles, (lat, lon) -> false, true, 16);
+            float[] plainOut = tile(zoom, tx, ty, real, datumOffset), out = tile(zoom, tx, ty, blundered, datumOffset);
+            plainFill.apply(plainOut, zoom, tx, ty);
+            blunderFill.apply(out, zoom, tx, ty);
+            assertEquals(datumOffset, blunderFill.datum(hillLat, hillLon), 1.5, "the land round it is shifted by the datum");
+
+            double cell = 1.0 / 128;
+            int cleared = 0;
+            for (int i = 0; i < SIDE * SIDE; i++) {
+                double lat = tileLat(zoom, ty, i / SIDE), lon = tileLon(zoom, tx, i % SIDE);
+                double c = dem.metres(lat, lon, 0);
+                double fromBlunder = Math.hypot((lat - blunderLat) / cell, (lon - blunderLon) / cell);
+                if (lump.applyAsDouble(lat - blunderLat, lon - blunderLon) > 100) {
+                    assertEquals(c, out[i], 6.0, "the blunder must be what Copernicus has at " + i);
+                    cleared++;
+                } else if (fromBlunder > 3.5) {
+                    // The datum, a median over kilometres, may move by a few millimetres for the blunder's samples in it.
+                    assertEquals(plainOut[i], out[i], 0.05f, "ground away from the blunder must stay as it was at " + i);
+                }
+                if (lump.applyAsDouble(lat - hillLat, lon - hillLon) > 20)
+                    assertEquals(real.applyAsDouble(lat, lon), out[i], 6.0, "the real hill must stand as it is at " + i);
+            }
+            assertTrue(cleared > 1000, "the blunder must cover much of the tile, got " + cleared);
+        } finally {
+            server.stop(0);
+            ((ExecutorService) server.getExecutor()).shutdownNow();
+        }
+    }
+
+    /** A tile of ground at a zoom, standing {@code offset} m above it as ArcticDEM does over the ellipsoid. */
+    private static float[] tile(int zoom, int x, int y, DoubleBinaryOperator ground, double offset) {
+        float[] t = new float[SIDE * SIDE];
+        for (int py = 0; py < SIDE; py++) {
+            double lat = tileLat(zoom, y, py);
+            for (int px = 0; px < SIDE; px++) t[py * SIDE + px] = (float) (ground.applyAsDouble(lat, tileLon(zoom, x, px)) + offset);
+        }
+        return t;
+    }
 }
