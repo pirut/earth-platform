@@ -607,6 +607,8 @@ final class FarShaders {
             #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
                 texel.rgb = mix(earth_hereAverage, texel.rgb, detail);
             #endif
+                // A cut-out texture's holes (leaves) are deeper leaves in a far voxel, not black: the shaded average fills them.
+                texel.rgb = mix(earth_hereAverage * 0.6, texel.rgb, texel.a);
                 // Smooth ground's colour blends from voxel column to voxel column; the texture keeps its pattern on top.
                 if (earth_smooth > 0.5) return vec4(earth_vcolour * min(texel.rgb / max(earth_hereAverage, vec3(1.0 / 255.0)), vec3(3.0)), 1.0);
                 return vec4(texel.rgb, 1.0);
@@ -661,7 +663,13 @@ final class FarShaders {
             #else
                 float pixels = 2.0 / max(length(fwidth(earth_tile)), 1e-5);
             #endif
+            #ifdef EARTH_FACE_LIGHT
+                // Without a pack nothing resolves the steps' own shadows, so the faces keep their light until a
+                // voxel is about a pixel: far hills read as stacked blocks, not as one smooth lit slope.
+                return smoothstep(0.75, 2.25, pixels);
+            #else
                 return smoothstep(2.0, 10.0, pixels);
+            #endif
             }
 
             float earth_slopeShare() {
@@ -718,8 +726,16 @@ final class FarShaders {
     static final boolean RELIEF_ON = !"false".equals(System.getProperty("earthplatform.far.relief"));
     private static final String RELIEF = RELIEF_ON ? "#define EARTH_RELIEF\n" : "";
 
+    /**
+     * Defined unless {@code -Dearthplatform.far.faceLight=false}: without a pack, far blocks keep their own faces' light
+     * (lit tops, shaded sides) down to about a pixel a voxel, instead of handing it to their ground's slope from ten
+     * pixels down, which made far hills look like one smooth surface.
+     */
+    static final boolean FACE_LIGHT_ON = !"false".equals(System.getProperty("earthplatform.far.faceLight"));
+    private static final String FACE_LIGHT = FACE_LIGHT_ON ? "#define EARTH_FACE_LIGHT\n" : "";
+
     /** Vanilla look: lightmap, side shading and linear fog, as rendertype_solid does; with the high-altitude haze when it is on. */
-    static final String FRAGMENT = ATMOSPHERE + RELIEF + SAMPLE + SHADE + """
+    static final String FRAGMENT = ATMOSPHERE + RELIEF + FACE_LIGHT + SAMPLE + SHADE + """
             #ifdef EARTH_RELIEF
             // Towards the sun or the moon (xyz), and how strongly it lights slopes (w); how thick the haze is, per block.
             uniform vec4 earth_Sun;
