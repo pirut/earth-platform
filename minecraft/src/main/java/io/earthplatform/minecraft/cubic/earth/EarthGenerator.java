@@ -880,6 +880,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     private boolean isCoastalSea(GlobalElevation dem, int x, int z, double metres, double seaMask, double steep, int voxel, int surface) {
         return seaMask > 0.02 && surface <= SEA
                 || surface <= SEA + 2 && joinsOpenSea(x, z)
+                || surface <= SEA + TIDAL && townHarbour(x, z) && joinsOpenSea(x, z)
                 || Math.abs(surface - SEA) <= TIDAL && besideSea(x, z)
                 || surface <= SEA + 2 * TIDAL && seaWater(x, z, voxel)
                 || surface > SEA + TIDAL && besideSea(x, z) && seaBeside(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel);
@@ -2274,7 +2275,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Per {@value #TOWN_TILE}-block tile, the samples of town river water whose level climbs, as far as they have been read. */
     final HydroCache<long[]> townClimbs = new HydroCache<>(1 << 10);
     private final ConcurrentHashMap<Long, CompletableFuture<long[]>> townClimbsInFlight = new ConcurrentHashMap<>();
-    private static final long[] NO_CLIMB = new long[0];
+    static final long[] NO_CLIMB = new long[0];
 
     /**
      * Whether a narrow river among buildings ({@link #narrowRiver}) climbs: its level, joined
@@ -2358,7 +2359,18 @@ public final class EarthGenerator extends SurfaceGenerator {
             int x = x0 + k % side * TOWN_STEP, z = z0 + k / side * TOWN_STEP;
             level[k] = groundNode(Math.floorDiv(x, RIVER_NODE), Math.floorDiv(z, RIVER_NODE));
         }
-        int half = (per * per + 63) / 64;
+        return climbingSamples(town, level, side, reach, TOWN_CLIMB);
+    }
+
+    /**
+     * Of a square of samples {@code side} across, a tile's own in the middle with {@code reach} of
+     * margin all round: which of the tile's town river samples have water joined to them, eight
+     * ways round through town river samples within {@code reach} samples, whose levels span
+     * {@code climb} metres or more; then which are town river samples at all, as bits. Or
+     * {@link #NO_CLIMB} where none climbs.
+     */
+    static long[] climbingSamples(boolean[] town, float[] level, int side, int reach, double climb) {
+        int per = side - 2 * reach, half = (per * per + 63) / 64;
         long[] bits = new long[2 * half];
         boolean climbs = false;
         it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue queue = new it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue();
@@ -2368,7 +2380,6 @@ public final class EarthGenerator extends SurfaceGenerator {
             if (!town[start]) continue;
             int k = (j - reach) * per + i - reach;
             bits[half + (k >> 6)] |= 1L << (k & 63);
-            // The water joined to this sample within the reach, eight ways round.
             float low = level[start], high = low;
             seen.clear();
             seen.set(start);
@@ -2387,7 +2398,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                     queue.enqueue(m);
                 }
             }
-            if (high - low >= TOWN_CLIMB) {
+            if (high - low >= climb) {
                 bits[k >> 6] |= 1L << (k & 63);
                 climbs = true;
             }
@@ -4439,6 +4450,31 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Most blocks a pond or creek beside the sea may stand above or below it and still be the sea's own; and how far, in blocks, it may lie from the sea. */
     private static final int TIDAL = 6, TIDAL_REACH = 256;
+
+    /** Blocks round a column at which {@link #townHarbour} reads the shore, and how many points it reads. */
+    private static final int HARBOUR_RING = 192, HARBOUR_POINTS = 16;
+
+    /**
+     * Whether water lies in a town's harbour: most of the land {@value #HARBOUR_RING} blocks round
+     * it is built up. Over a harbour among towers the surface models read the piers, the moored
+     * boats and the towers' shadows on the water, and Sydney's Cockle Bay, joined to the open sea
+     * through Darling Harbour, read four to eleven metres up: it stood as a lake four blocks over
+     * the sea, which the sea cliff's coves broke into a speckle of sea and lake a few blocks apart.
+     * Water there that joins the open sea within a tide's height of it is the sea.
+     */
+    private boolean townHarbour(int x, int z) {
+        int land = 0, built = 0;
+        for (int k = 0; k < HARBOUR_POINTS; k++) {
+            double angle = 2 * Math.PI * k / HARBOUR_POINTS;
+            GeoPoint at = grid.tryGeographic(x + 0.5 + Math.cos(angle) * HARBOUR_RING, z + 0.5 + Math.sin(angle) * HARBOUR_RING);
+            if (at == null) continue;
+            int code = cover.code(at.latitude(), at.longitude(), 0);
+            if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) continue;
+            land++;
+            if (code == WorldCoverSource.BUILT_UP) built++;
+        }
+        return land >= HARBOUR_POINTS / 4 && built * 5 >= land * 3;
+    }
 
     /** Whether the sea lies within {@value #TIDAL_REACH} blocks of a column, by the water samples' survey. */
     private boolean besideSea(int x, int z) {
