@@ -208,7 +208,7 @@
   "earthplatform.configuration.farReuseOrder": "Reuse the far draw order",
   "earthplatform.configuration.farReuseOrder.tooltip": "Each view of the far columns puts them in order starting from the last view's. Off sorts them afresh every frame, for comparing. Restart the game to apply.",
   "earthplatform.configuration.farRingOrder": "Far terrain loads outward in rings",
-  "earthplatform.configuration.farRingOrder.tooltip": "Distant terrain comes in as rings growing out from you, nearest first. Off fills every detail level's own ring at once and brings the horizon in first, as before. Restart the game to apply.",
+  "earthplatform.configuration.farRingOrder.tooltip": "Distant terrain comes in as rings growing out from you, nearest first. Off fills every detail level's own ring at once, as before. Restart the game to apply.",
   "earthplatform.configuration.farIndexed": "Draw far faces indexed",
   "earthplatform.configuration.farIndexed.tooltip": "Off draws six corners per face instead of indexed faces. Restart the game to apply.",
   "earthplatform.configuration.farIndexedAllocator": "Find far GPU space by size",

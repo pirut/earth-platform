@@ -1158,11 +1158,6 @@ public final class FarRenderer {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
-        if (RING_ORDER) {
-            // In view first, the levels' own rings from the player outward, then the middles the same way.
-            int middle = Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest) ? 1 : 0;
-            return (inView(key, bx, bz) ? 0 : 4L << 40) + ((long) middle << 40) + Math.min(blocksAway(x0, z0, width, bx, bz) * 16 + level, (1L << 40) - 1);
-        }
         int tier = level >= BACKDROP_LEVEL ? 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest) ? 2 : 1;
         return (inView(key, bx, bz) ? 0 : 4L << 40) + ((long) tier << 40) + ((long) (Far.MAX_LEVEL - level) << 32) + Math.min(Math.max(dx, dz), (1L << 32) - 1);
     }
@@ -1215,10 +1210,11 @@ public final class FarRenderer {
      * for them close up after every move. Columns out of view, and the two coarsest levels, wait.
      */
     /**
-     * Whether far terrain comes in as rings growing out from the player: every order here goes by how many blocks
-     * away a column is, whatever its level. Before, each level filled its own ring from its inside out at once and
-     * the stand-ins came from the horizon in, so the far levels, a few columns covering kilometres each, stood
-     * finished while the ground between them and the player was still coming.
+     * Whether far terrain's real columns come in as rings growing out from the player: asked for and first meshed by
+     * how many blocks away they are, whatever their level. Before, each level filled its own ring from its inside
+     * out at once, so the far levels, a few columns covering kilometres each, stood finished while the ground
+     * between them and the player was still coming. The quick stand-ins keep their own order, the horizon first:
+     * brought in nearest first they stood as slabs over the player's ground until the real columns replaced them.
      * {@code -Dearthplatform.far.ringOrder=false} for the old order, for comparing.
      */
     static final boolean RING_ORDER = !"false".equals(System.getProperty("earthplatform.far.ringOrder"));
@@ -1249,6 +1245,11 @@ public final class FarRenderer {
         if (!Far.refined(level, x, z, bx, bz, finest)) return order;
         int rings = Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level)));
         if (rings >= Far.hole(level) - 1) return order;
+        // In rings, with stand-ins to fill the view, a middle's real column waits behind every drawn one: it would
+        // only replace its stand-in, and coming late it was drawn whole over the finer columns already there until
+        // the last of them was in. With no stand-ins the middles are the only fill, and keep their old early place.
+        if (RING_ORDER && previewsOffered && PREVIEWS) return order + (1L << 32);
+        if (RING_ORDER) order = (long) (Math.max(dx, dz) * 100 * behind * later) / width * 8 + level;
         return level <= STAND_IN_LEVELS && !childrenReady(level, x, z, bx, bz) ? order : order + (1L << 32);
     }
 
