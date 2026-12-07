@@ -24,7 +24,7 @@ abstract class SableOriginObjectMixin {
     private static void earthplatform$createBox(long scene, int id, double hx, double hy, double hz, double mass, double[] pose, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
         if (origin != null) {
-            origin.bodyAdded(pose[0], pose[2]);
+            origin.bodyAdded(id, pose[0], pose[2]);
             pose[0] -= origin.blockX();
             pose[2] -= origin.blockZ();
         }
@@ -44,7 +44,7 @@ abstract class SableOriginObjectMixin {
     @WrapOperation(method = "remove", require = 0, at = @At(value = "INVOKE", target = R3D + "removeBox(JI)V"))
     private void earthplatform$removeBox(long scene, int id, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null) origin.bodyRemoved();
+        if (origin != null) origin.bodyRemoved(id);
         original.call(scene, id);
     }
 
@@ -55,13 +55,15 @@ abstract class SableOriginObjectMixin {
             origin.bodyAdded(points[0], points[2]);
             origin.toPhysics(points, count);
         }
-        return original.call(scene, radius, segment, points, count);
+        long handle = original.call(scene, radius, segment, points, count);
+        if (origin != null) origin.ropeAdded(handle, radius, segment);
+        return handle;
     }
 
     @WrapOperation(method = "readPose", require = 0, at = @At(value = "INVOKE", target = R3D + "queryRope(JJ)[D"))
     private double[] earthplatform$readRope(long scene, long handle, Operation<double[]> original) {
-        double[] points = original.call(scene, handle);
         SableOrigin origin = SableOrigin.find(scene);
+        double[] points = original.call(scene, origin == null ? handle : origin.rope(handle));
         if (origin != null && points != null) origin.fromPhysics(points);
         return points;
     }
@@ -72,17 +74,43 @@ abstract class SableOriginObjectMixin {
         if (origin != null) {
             x -= origin.blockX();
             z -= origin.blockZ();
+            origin.ropeStartChanged(handle);
+            handle = origin.rope(handle);
         }
         original.call(scene, handle, x, y, z);
+    }
+
+    @WrapOperation(method = "removeFirstPoint", require = 0, at = @At(value = "INVOKE", target = R3D + "removeRopePointAtStart(JJ)V"))
+    private void earthplatform$removeRopePoint(long scene, long handle, Operation<Void> original) {
+        SableOrigin origin = SableOrigin.find(scene);
+        if (origin != null) origin.ropeStartChanged(handle);
+        original.call(scene, origin == null ? handle : origin.rope(handle));
+    }
+
+    @WrapOperation(method = "setFirstSegmentLength", require = 0, at = @At(value = "INVOKE", target = R3D + "setRopeFirstSegmentLength(JJD)V"))
+    private void earthplatform$ropeLength(long scene, long handle, double length, Operation<Void> original) {
+        SableOrigin origin = SableOrigin.find(scene);
+        if (origin != null) origin.ropeFirstLength(handle, length);
+        original.call(scene, origin == null ? handle : origin.rope(handle), length);
+    }
+
+    @WrapOperation(method = "wakeUp", require = 0, at = @At(value = "INVOKE", target = R3D + "wakeUpRope(JJ)V"))
+    private void earthplatform$wakeRope(long scene, long handle, Operation<Void> original) {
+        SableOrigin origin = SableOrigin.find(scene);
+        original.call(scene, origin == null ? handle : origin.rope(handle));
     }
 
     /** An attachment to no ship (id -1) is a point in the world. */
     @WrapOperation(method = "setAttachment", require = 0, at = @At(value = "INVOKE", target = R3D + "setRopeAttachment(JJIDDDZ)V"))
     private void earthplatform$attachRope(long scene, long handle, int body, double x, double y, double z, boolean end, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null && body == SableOrigin.WORLD) {
-            x -= origin.blockX();
-            z -= origin.blockZ();
+        if (origin != null) {
+            origin.ropeAttached(handle, body, x, y, z, end);
+            handle = origin.rope(handle);
+            if (body == SableOrigin.WORLD) {
+                x -= origin.blockX();
+                z -= origin.blockZ();
+            }
         }
         original.call(scene, handle, body, x, y, z, end);
     }
@@ -90,7 +118,10 @@ abstract class SableOriginObjectMixin {
     @WrapOperation(method = "remove", require = 0, at = @At(value = "INVOKE", target = R3D + "removeRope(JJ)J"))
     private long earthplatform$removeRope(long scene, long handle, Operation<Long> original) {
         SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null) origin.bodyRemoved();
-        return original.call(scene, handle);
+        if (origin == null) return original.call(scene, handle);
+        origin.bodyRemoved();
+        long rope = origin.rope(handle);
+        origin.ropeRemoved(handle);
+        return original.call(scene, rope);
     }
 }
