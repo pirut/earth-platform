@@ -129,6 +129,13 @@ public final class FarRenderer {
      * left thousands queued in the old order, and the view in front waited behind them.
      */
     private static final int IN_FLIGHT = Integer.getInteger("earthplatform.far.inFlight", 192);
+    /**
+     * The most asked for at once when the server keeps up (see {@link FarRequestWindow}), {@code
+     * -Dearthplatform.far.mostInFlight}; setting {@code earthplatform.far.inFlight} keeps it at that number as before.
+     */
+    private static final int MOST_IN_FLIGHT = System.getProperty("earthplatform.far.inFlight") != null ? IN_FLIGHT
+            : Math.clamp(Integer.getInteger("earthplatform.far.mostInFlight", 4096), IN_FLIGHT, 16384);
+    private final FarRequestWindow inFlight = new FarRequestWindow(IN_FLIGHT, MOST_IN_FLIGHT);
     /** Far mesher threads: two, or a quarter of the cores on bigger machines, so meshing keeps up with the server's workers. */
     private static final int MESH_THREADS = Math.clamp(Integer.getInteger("earthplatform.far.meshThreads", Math.clamp(Runtime.getRuntime().availableProcessors() / 4, 2, 4)), 1, 16);
     private static final ExecutorService MESHER = Executors.newFixedThreadPool(MESH_THREADS,
@@ -750,6 +757,7 @@ public final class FarRenderer {
     public void receive(CubePayloads.FarColumnData payload) {
         if (closed || !Far.valid(payload.key())) return;
         if(BuildInfo.diagnostics()){diagnosticReceivedColumns++;diagnosticReceivedEstimatedBytes+=payload.size();}
+        if (!payload.preview()) inFlight.received();
         if (payload.preview()) {
             // A stand-in that comes after the real column is of no use; and the real one stays asked for.
             Column have = columns.get(payload.key());
@@ -881,6 +889,7 @@ public final class FarRenderer {
         reach = Far.reach();
         outer = Far.outer();
         ticks++;
+        inFlight.tick();
         var player = Minecraft.getInstance().player;
         if (closed || player == null) return;
         // A rider's own velocity stays at nothing; its boat's is how fast it goes.
@@ -1149,6 +1158,11 @@ public final class FarRenderer {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
+        if (RING_ORDER) {
+            // In view first, the levels' own rings from the player outward, then the middles the same way.
+            int middle = Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest) ? 1 : 0;
+            return (inView(key, bx, bz) ? 0 : 4L << 40) + ((long) middle << 40) + Math.min(blocksAway(x0, z0, width, bx, bz) * 16 + level, (1L << 40) - 1);
+        }
         int tier = level >= BACKDROP_LEVEL ? 0 : Far.refined(level, Far.x(key), Far.z(key), bx, bz, finest) ? 2 : 1;
         return (inView(key, bx, bz) ? 0 : 4L << 40) + ((long) tier << 40) + ((long) (Far.MAX_LEVEL - level) << 32) + Math.min(Math.max(dx, dz), (1L << 32) - 1);
     }
@@ -1163,7 +1177,7 @@ public final class FarRenderer {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
-        return (inView(key, bx, bz) ? -1L << 40 : 4L << 40) + Math.max(dx, dz);
+        return (inView(key, bx, bz) ? -1L << 40 : 4L << 40) + (RING_ORDER ? blocksAway(x0, z0, width, bx, bz) : Math.max(dx, dz));
     }
 
     /** Stand-ins received and how many of them their real columns have replaced, for diagnostics. */
@@ -1171,9 +1185,10 @@ public final class FarRenderer {
 
     /** Tops the columns asked of the server back up to {@link #IN_FLIGHT}, in the plan's order; the server makes them in the order asked. */
     private void request() {
-        if (planned >= plan.size() || requested.size() >= IN_FLIGHT) return;
+        int window = inFlight.size();
+        if (planned >= plan.size() || requested.size() >= window) return;
         LongArrayList keys = new LongArrayList();
-        while (planned < plan.size() && requested.size() < IN_FLIGHT && keys.size() < CubePayloads.FarRequest.MAX_KEYS) {
+        while (planned < plan.size() && requested.size() < window && keys.size() < CubePayloads.FarRequest.MAX_KEYS) {
             long key = plan.getLong(planned++);
             Column have = held(key);
             if (have != null && !have.preview || requested.containsKey(key)) continue;
@@ -1199,6 +1214,21 @@ public final class FarRenderer {
      * columns right around the player come first instead of last, when coarse voxels stood in
      * for them close up after every move. Columns out of view, and the two coarsest levels, wait.
      */
+    /**
+     * Whether far terrain comes in as rings growing out from the player: every order here goes by how many blocks
+     * away a column is, whatever its level. Before, each level filled its own ring from its inside out at once and
+     * the stand-ins came from the horizon in, so the far levels, a few columns covering kilometres each, stood
+     * finished while the ground between them and the player was still coming.
+     * {@code -Dearthplatform.far.ringOrder=false} for the old order, for comparing.
+     */
+    static final boolean RING_ORDER = !"false".equals(System.getProperty("earthplatform.far.ringOrder"));
+
+    /** How far in blocks the nearest point of a square is from a position, as the crow flies. */
+    static long blocksAway(long x0, long z0, int width, int bx, int bz) {
+        long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
+        return (long) Math.sqrt((double) dx * dx + (double) dz * dz);
+    }
+
     private long priority(long key, int bx, int bz) {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
@@ -1213,7 +1243,8 @@ public final class FarRenderer {
         // Columns out of view wait: up to ViewOrder.BEHIND times as far for one right behind.
         double behind = ViewOrder.later(x0 + width / 2.0 - bx, z0 + width / 2.0 - bz, lookX, lookZ, width);
         double later = level == 7 ? LEVEL_7_LATER : level == 8 ? LEVEL_8_LATER : 1.0;
-        long order = (long) (Math.max(dx, dz) * 100 * behind * later) / width * 8 + level;
+        long order = RING_ORDER ? (long) (blocksAway(x0, z0, width, bx, bz) * behind) * 16 + level
+                : (long) (Math.max(dx, dz) * 100 * behind * later) / width * 8 + level;
         int x = Far.x(key), z = Far.z(key);
         if (!Far.refined(level, x, z, bx, bz, finest)) return order;
         int rings = Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level)));

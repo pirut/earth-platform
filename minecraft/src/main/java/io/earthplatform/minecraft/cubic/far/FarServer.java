@@ -52,7 +52,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  */
 public final class FarServer {
     /** Most far columns sent to a player in a tick, {@code -Dearthplatform.far.sendPerTick}. */
-    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 64));
+    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 1024));
     /** Most quick stand-ins sent to a player in a tick: small, and what fills the view on arriving. */
     private static final int PREVIEWS_PER_TICK = 1024;
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();

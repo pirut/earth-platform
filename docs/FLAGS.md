@@ -59,7 +59,7 @@ A world pins its elevation layers when it is made, but the bare-earth ground (`B
 | `earthplatform.far.textured` | from settings | Far levels drawn with block textures; coarser ones use flat colors. Same as the `texturedLevels` setting | `FarRenderer` |
 | `earthplatform.far.threads` | (cores - 2) / 2, 2 to 12 | Server workers that make far columns | `FarServer.WORKERS` |
 | `earthplatform.far.mostThreads` | workers + 24, up to 64 | Most far columns made at once; only `far.threads` of them use the processor, the rest wait on downloads | `FarServer.MOST_WORKERS` |
-| `earthplatform.far.sendPerTick` | 64 | Most far columns the server sends a player in a tick | `FarServer` |
+| `earthplatform.far.sendPerTick` | 1024 | Most far columns the server sends a player in a tick | `FarServer` |
 | `earthplatform.far.meshThreads` | cores / 4, 2 to 4 | Client threads that mesh far columns | `FarRenderer` |
 | `earthplatform.cubes.threads` | cores - 2, up to 4 | Server workers that make cubes near players | `ServerCubeWorld` |
 | `earthplatform.cubes.meshThreads` | cores / 2, up to 3 | Client threads that mesh cubes | `CubeRenderer` |
@@ -72,6 +72,7 @@ A world pins its elevation layers when it is made, but the bare-earth ground (`B
 | `earthplatform.far.firstMeshOrder` | on | Far columns never meshed go ahead of remeshes, real ones first; `false` for comparing | `FarRenderer.FIRST_MESH_ORDER` |
 | `earthplatform.far.meshQueue` | on | The far meshers' queue grows with the frame time; `false` keeps it at 128 | `FarRenderer.MESH_QUEUE` |
 | `earthplatform.far.inFlight` | 192 | Far columns a client asks for before earlier ones arrive | `FarRenderer` |
+| `earthplatform.far.mostInFlight` | 4096 | The most far columns a client asks for at once when the server keeps up: the number follows a second of what the server has lately sent, between `far.inFlight` and this. Setting `far.inFlight` keeps it fixed at that number | `FarRenderer`, `FarRequestWindow` |
 | `earthplatform.far.visibility` | edge of the far view | Haze distance in meters, as a real-world visibility | `FarRenderer` |
 | `earthplatform.far.fade` | on | `false` makes far levels meet at a seam instead of fading into each other | `FarRenderer` |
 | `earthplatform.far.zoom` | on | `false` keeps the far levels round the player alone, as before, instead of also sharpening the far terrain a zoomed view (spyglass, zoom mod) looks at | `FarRenderer` |
@@ -122,6 +123,7 @@ A world pins its elevation layers when it is made, but the bare-earth ground (`B
 | `earthplatform.far.maskChanges` | on | Each far mask (which near cubes each far column leaves out, as the near terrain draws them) starts from the last one: the cubes drawn, gone or sunk since change only the columns they are inside, and only columns received since have their cubes worked out whole. `false` works every column's cubes out afresh each time, for comparing. The same cubes for every column | `FarRenderer` |
 | `earthplatform.far.checkMask` | `false` | Also works every far column's cubes out afresh after each mask and logs a warning naming any column whose cubes differ, for testing `far.maskChanges` | `FarRenderer` |
 | `earthplatform.far.reuseOrder` | on | Each view of the far columns puts them in order (nearest first) starting from the last view's order while the walk stands, setting right only what the camera's move changed and merging in the columns that came into view; `false` sorts them afresh every frame, for comparing. The same order | `FarRenderer`, `FarOrder` |
+| `earthplatform.far.ringOrder` | on | Far terrain comes in as rings growing out from the player: real columns, stand-ins and first meshes all go by blocks from the player whatever their level; `false` fills every level's own ring at once and brings stand-ins from the horizon in, as before, for comparing | `FarRenderer` |
 | `earthplatform.far.indexedAllocator` | on | Finds free GPU space by size; `false` scans free ranges by address, for comparing | `FarGpu` |
 | `earthplatform.far.cacheCoverage` | on | Works out once per far column which parts near cubes cover; `false` looks them up per block, for comparing | `FarMesher`, `FarColumnMesh` |
 | `earthplatform.far.runMesher` | on | Meshes plain far columns (level 3 and coarser, one biome per column, no near cubes) from vertical runs of blocks, with the same faces in the same order; anything else uses the block-by-block mesher. `false` always uses the block-by-block mesher, for comparing | `FarMesher` |
