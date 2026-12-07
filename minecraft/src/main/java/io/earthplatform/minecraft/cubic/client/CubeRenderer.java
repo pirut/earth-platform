@@ -911,8 +911,8 @@ public final class CubeRenderer {
         Vec3 position = camera.getPosition();
         boolean any = false;
         LongOpenHashSet caves = caveSeen;
-        FlywheelCompat.sync(world.client(), world.cubes());
-        for (Cube cube : world.cubes()) {
+        FlywheelCompat.sync(world.client(), world.cubesWithBlockEntities());
+        for (Cube cube : world.cubesWithBlockEntities()) {
             if (cube.blockEntities().isEmpty()) continue;
             // In a cube behind rock, as its terrain is, unless the renderer reaches out of it (a beacon's beam).
             boolean hidden = caves != null && !caves.contains(cube.key);

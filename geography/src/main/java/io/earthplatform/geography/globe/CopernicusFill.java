@@ -1549,7 +1549,21 @@ public final class CopernicusFill implements ElevationLayer {
         }
 
         /** Reads the tile of a key ahead of {@link #metres}. */
-        void load(long key) { read.computeIfAbsent(key, k -> tiles.tile(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL))); }
+        void load(long key) { tileOf(key); }
+
+        /**
+         * A key's tile, read outside the map: a read inside {@code computeIfAbsent} waited on its download while
+         * holding the map's lock, which pins a virtual thread to its carrier. A new place had more such waits than
+         * carriers, so the downloads' own threads could not run to read their bodies until a timeout ended them.
+         * The tile source shares one download among all who ask.
+         */
+        private float[] tileOf(long k) {
+            float[] known = read.get(k);
+            if (known != null) return known;
+            float[] fetched = tiles.tile(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL));
+            float[] raced = read.putIfAbsent(k, fetched);
+            return raced != null ? raced : fetched;
+        }
 
         double metres(double latitude, double longitude) {
             long size = (long) TerrariumTileSource.TILE_SIZE << zoom;
@@ -1567,8 +1581,7 @@ public final class CopernicusFill implements ElevationLayer {
             gy = Math.max(0, Math.min(size - 1, gy));
             long k = (gx >> 8) << 32 | gy >> 8;
             if (k != key) {
-                int tx = (int) (gx >> 8), ty = (int) (gy >> 8);
-                tile = read.computeIfAbsent(k, unused -> tiles.tile(zoom, tx, ty));
+                tile = tileOf(k);
                 key = k;
             }
             return tile[(int) ((gy & 255) * 256 + (gx & 255))];
