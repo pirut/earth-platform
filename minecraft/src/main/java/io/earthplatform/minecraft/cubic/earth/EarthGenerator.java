@@ -266,6 +266,8 @@ public final class EarthGenerator extends SurfaceGenerator {
         strayCells.shed();
         coverWater.shed();
         riverNodes.shed();
+        groundNodes.shed();
+        townClimbs.shed();
         crests.shed();
         mayDrown.shed();
         openSea.shed();
@@ -2005,6 +2007,35 @@ public final class EarthGenerator extends SurfaceGenerator {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) i << 32 | j & 0xFFFFFFFFL);
         Float known = riverNodes.get(key);
         if (known != null) return known;
+        double cx = (double) i * RIVER_NODE, cz = (double) j * RIVER_NODE;
+        double lowest = groundNode(i, j);
+        // Surveyed water nearby: its level, where it is lower.
+        double spacing = (double) WATER_CELL / WATER_SAMPLES, sx = cx / spacing - 0.5, sz = cz / spacing - 0.5;
+        int bx = Mth.floor(sx), bz = Mth.floor(sz);
+        for (int dj = 0; dj <= 1; dj++) for (int di = 0; di <= 1; di++) {
+            int si = bx + di, sj = bz + dj;
+            float height = reachLevels(Math.floorDiv(si, WATER_SAMPLES), Math.floorDiv(sj, WATER_SAMPLES))
+                    .samples[Math.floorMod(sj, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(si, WATER_SAMPLES)];
+            if (!Float.isNaN(height)) lowest = Math.min(lowest, height);
+        }
+        float level = (float) lowest;
+        riverNodes.put(key, level);
+        return level;
+    }
+
+    /** River levels at their points from the ground alone, before surveyed water nearby lowers them, as far as they have been read. */
+    final HydroCache<Float> groundNodes = new HydroCache<>(1 << 15);
+
+    /**
+     * The level a river at a point of {@link #riverNode}'s lattice takes from the ground round it
+     * alone: the lowest ground within {@value #RIVER_RUN} blocks, or within {@value #RIVER_REACH}
+     * read against the slope less {@value #RIVER_SINK} m where that is higher. It reads the
+     * elevation and nothing else, so the land cover's rules can read it too.
+     */
+    private float groundNode(int i, int j) {
+        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) i << 32 | j & 0xFFFFFFFFL);
+        Float known = groundNodes.get(key);
+        if (known != null) return known;
         GlobalElevation dem = elevation[TerrariumTileSource.MAX_ZOOM];
         double cx = (double) i * RIVER_NODE, cz = (double) j * RIVER_NODE, run = Double.MAX_VALUE;
         int reach = RIVER_REACH / 8, across = 2 * reach + 1;
@@ -2017,18 +2048,8 @@ public final class EarthGenerator extends SurfaceGenerator {
             run = Math.min(run, metres);
             if (d2 <= RIVER_REACH * RIVER_REACH) near[(dz / 8 + reach) * across + dx / 8 + reach] = metres;
         }
-        double lowest = Math.max(run, channel(near, reach) - RIVER_SINK);
-        // Surveyed water nearby: its level, where it is lower.
-        double spacing = (double) WATER_CELL / WATER_SAMPLES, sx = cx / spacing - 0.5, sz = cz / spacing - 0.5;
-        int bx = Mth.floor(sx), bz = Mth.floor(sz);
-        for (int dj = 0; dj <= 1; dj++) for (int di = 0; di <= 1; di++) {
-            int si = bx + di, sj = bz + dj;
-            float height = reachLevels(Math.floorDiv(si, WATER_SAMPLES), Math.floorDiv(sj, WATER_SAMPLES))
-                    .samples[Math.floorMod(sj, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(si, WATER_SAMPLES)];
-            if (!Float.isNaN(height)) lowest = Math.min(lowest, height);
-        }
-        float level = (float) lowest;
-        riverNodes.put(key, level);
+        float level = (float) Math.max(run, channel(near, reach) - RIVER_SINK);
+        groundNodes.put(key, level);
         return level;
     }
 
@@ -2241,8 +2262,137 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (rivers != null && voxel <= RIVER_VOXEL && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE
                 && code != WorldCoverSource.WETLAND
                 && rivers.strength(point.latitude(), point.longitude()) >= RiverMap.EDGE
-                && (code != WorldCoverSource.BUILT_UP || narrowRiver(point))) return RIVER;
+                && (code != WorldCoverSource.BUILT_UP || narrowRiver(point) && !climbingTownRiver(x, z, point))) return RIVER;
         return code;
+    }
+
+    /** Blocks between the samples {@link #climbingTownRiver} reads, and across the tiles it reads them in at once. */
+    private static final int TOWN_STEP = 8, TOWN_TILE = 256;
+    /** Blocks along a town's river within which its level may not climb {@value #TOWN_CLIMB} metres. */
+    private static final int TOWN_REACH = 300;
+    private static final double TOWN_CLIMB = 6;
+    /** Per {@value #TOWN_TILE}-block tile, the samples of town river water whose level climbs, as far as they have been read. */
+    final HydroCache<long[]> townClimbs = new HydroCache<>(1 << 10);
+    private final ConcurrentHashMap<Long, CompletableFuture<long[]>> townClimbsInFlight = new ConcurrentHashMap<>();
+    private static final long[] NO_CLIMB = new long[0];
+
+    /**
+     * Whether a narrow river among buildings ({@link #narrowRiver}) climbs: its level, joined
+     * through the river map's water among buildings, rises or falls {@value #TOWN_CLIMB} metres
+     * within {@value #TOWN_REACH} blocks, and no stream drained from the elevation runs there. Water
+     * lies level; a town's canals, as Amsterdam's, Venice's, Bangkok's klongs or London's Regent's
+     * Canal, hold within a few metres over such a stretch, locks and all. But the surface water
+     * record reads the shadows in a skyscraper district's street canyons as faint water too, and
+     * where the district stands on a hill the river map's lines climb it street by street: over
+     * Sydney's CBD, Hong Kong's Central and the edges of Chicago's Loop they rose ten to thirty
+     * metres in a few hundred, and their water stood in trenches cut across the slope or spilled
+     * over the streets beside them. A stream down such a hill drains ground above it, and keeps.
+     */
+    private boolean climbingTownRiver(double x, double z, GeoPoint point) {
+        if (rivers.drained(point.latitude(), point.longitude())) return false;
+        int ix = Mth.floor(x), iz = Mth.floor(z);
+        int tx = Math.floorDiv(ix, TOWN_TILE), tz = Math.floorDiv(iz, TOWN_TILE);
+        long[] climbs = townClimbs(tx, tz);
+        // The samples round the column, nearest first: the first among town river water decides.
+        int per = TOWN_TILE / TOWN_STEP, half = (per * per + 63) / 64;
+        int si = Math.floorDiv(ix - tx * TOWN_TILE + TOWN_STEP / 2, TOWN_STEP), sj = Math.floorDiv(iz - tz * TOWN_TILE + TOWN_STEP / 2, TOWN_STEP);
+        for (int ring = 0; ring <= 2; ring++) {
+            boolean any = false, climbing = false;
+            for (int dj = -ring; dj <= ring; dj++) for (int di = -ring; di <= ring; di++) {
+                if (Math.max(Math.abs(di), Math.abs(dj)) != ring) continue;
+                int a = si + di, b = sj + dj;
+                // Samples past this tile's edge are read from the tile they lie in.
+                int ax = tx * TOWN_TILE + a * TOWN_STEP, bz = tz * TOWN_TILE + b * TOWN_STEP;
+                int otx = Math.floorDiv(ax, TOWN_TILE), otz = Math.floorDiv(bz, TOWN_TILE);
+                long[] bits = otx == tx && otz == tz ? climbs : townClimbs(otx, otz);
+                if (bits == NO_CLIMB) continue;
+                int k = (Math.floorMod(bz, TOWN_TILE) / TOWN_STEP) * per + Math.floorMod(ax, TOWN_TILE) / TOWN_STEP;
+                if ((bits[half + (k >> 6)] >>> (k & 63) & 1) == 0) continue;
+                any = true;
+                if ((bits[k >> 6] >>> (k & 63) & 1) != 0) climbing = true;
+            }
+            if (any) return climbing;
+        }
+        return false;
+    }
+
+    /**
+     * A tile's samples, {@value #TOWN_STEP} blocks apart: which are town river water whose level
+     * climbs ({@link #climbingTownRiver}), then which are town river water at all, as bits; or
+     * {@link #NO_CLIMB} where none climbs.
+     */
+    private long[] townClimbs(int tx, int tz) {
+        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) tx << 32 | tz & 0xFFFFFFFFL);
+        long[] known = townClimbs.get(key);
+        if (known != null) return known;
+        return singleFlight(townClimbsInFlight, key, () -> {
+            long[] cached = townClimbs.get(key);
+            if (cached != null) return cached;
+            long[] computed = computeTownClimbs(tx, tz);
+            townClimbs.put(key, computed);
+            return computed;
+        });
+    }
+
+    private long[] computeTownClimbs(int tx, int tz) {
+        int per = TOWN_TILE / TOWN_STEP, reach = TOWN_REACH / TOWN_STEP, side = per + 2 * reach;
+        int x0 = tx * TOWN_TILE - reach * TOWN_STEP, z0 = tz * TOWN_TILE - reach * TOWN_STEP;
+        boolean[] town = new boolean[side * side];
+        boolean any = false;
+        // The tile's own samples first: with no town river water there, there is nothing to read round it.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
+                boolean inside = i >= reach && i < reach + per && j >= reach && j < reach + per;
+                if (inside != (pass == 0)) continue;
+                GeoPoint at = grid.tryGeographic(x0 + i * TOWN_STEP + 0.5, z0 + j * TOWN_STEP + 0.5);
+                if (at == null || cover.code(at.latitude(), at.longitude(), 0) != WorldCoverSource.BUILT_UP) continue;
+                if (rivers.strength(at.latitude(), at.longitude()) < RiverMap.EDGE || !narrowRiver(at)) continue;
+                town[j * side + i] = true;
+                if (inside) any = true;
+            }
+            if (!any) return NO_CLIMB;
+        }
+        float[] level = new float[side * side];
+        for (int k = 0; k < level.length; k++) {
+            if (!town[k]) continue;
+            int x = x0 + k % side * TOWN_STEP, z = z0 + k / side * TOWN_STEP;
+            level[k] = groundNode(Math.floorDiv(x, RIVER_NODE), Math.floorDiv(z, RIVER_NODE));
+        }
+        int half = (per * per + 63) / 64;
+        long[] bits = new long[2 * half];
+        boolean climbs = false;
+        it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue queue = new it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue();
+        java.util.BitSet seen = new java.util.BitSet(side * side);
+        for (int j = reach; j < reach + per; j++) for (int i = reach; i < reach + per; i++) {
+            int start = j * side + i;
+            if (!town[start]) continue;
+            int k = (j - reach) * per + i - reach;
+            bits[half + (k >> 6)] |= 1L << (k & 63);
+            // The water joined to this sample within the reach, eight ways round.
+            float low = level[start], high = low;
+            seen.clear();
+            seen.set(start);
+            queue.enqueue(start);
+            while (!queue.isEmpty()) {
+                int c = queue.dequeueInt(), ci = c % side, cj = c / side;
+                for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
+                    int a = ci + di, b = cj + dj;
+                    if (a < 0 || b < 0 || a >= side || b >= side) continue;
+                    if ((a - i) * (a - i) + (b - j) * (b - j) > reach * reach) continue;
+                    int m = b * side + a;
+                    if (!town[m] || seen.get(m)) continue;
+                    seen.set(m);
+                    low = Math.min(low, level[m]);
+                    high = Math.max(high, level[m]);
+                    queue.enqueue(m);
+                }
+            }
+            if (high - low >= TOWN_CLIMB) {
+                bits[k >> 6] |= 1L << (k & 63);
+                climbs = true;
+            }
+        }
+        return climbs ? bits : NO_CLIMB;
     }
 
     /** Surface water pixels either side of a river among buildings within which it must reach its banks. */
