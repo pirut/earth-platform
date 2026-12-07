@@ -85,4 +85,29 @@ class ResidentCubesTest {
             assertTrue(found, "cube " + dx + "," + dy + "," + dz + " not kept");
         }
     }
+
+    @Test void aTimedHoldLapsesUnlessKeptAgainAndAPlainHoldStays() {
+        ResidentCubes resident = new ResidentCubes();
+        long[] cage = ResidentCubes.around(LANDING), other = ResidentCubes.around(new BlockPos(0, 64, 0));
+        resident.keepUntil("elevator", cage, 40);
+        resident.keep("arrival", other);
+        assertEquals(0, resident.lapse(39));
+        assertTrue(resident.holds(cage[0]));
+        // Kept again while it moves: the new tick counts.
+        resident.keepUntil("elevator", cage, 80);
+        assertEquals(0, resident.lapse(40));
+        assertTrue(resident.holds(cage[0]), "kept again, it must outlast its first tick");
+        assertEquals(1, resident.lapse(80));
+        assertFalse(resident.holds(cage[0]));
+        assertTrue(resident.holds(other[0]), "a hold with no tick never lapses");
+        assertEquals(0, resident.lapse(1000));
+        // Released early, it is not let go again later; kept plainly, it no longer lapses.
+        resident.keepUntil("elevator", cage, 10);
+        resident.release("elevator");
+        assertEquals(0, resident.lapse(10));
+        resident.keepUntil("elevator", cage, 10);
+        resident.keep("elevator", cage);
+        assertEquals(0, resident.lapse(10));
+        assertTrue(resident.holds(cage[0]));
+    }
 }
