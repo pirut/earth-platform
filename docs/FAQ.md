@@ -94,6 +94,9 @@ Yes. Pick the Earth world with `/chunky world earthplatform:cubic`, then set a c
 **How big do Earth saves get?**
 Like vanilla, the Earth saves the ground it generates, but only the surface: from one cube under the ground up to the treetops, plus anything you change at any depth. Untouched rock below and empty sky above are rebuilt when needed. That comes to about 2 to 4 MB per square kilometer explored, where a vanilla world uses about 20. Ground saved before an update keeps the terrain it was made with, as in vanilla.
 
+**Which mods can't run with Earth Platform?**
+C2Chunk, another cubic-chunks mod: it changes the world's height limits that Earth Platform builds on, and squeezed the Earth world into 16 blocks. The game refuses to start with both installed; remove C2Chunk to play. FastAsyncWorldEdit runs only on Paper-style servers (see WorldEdit above).
+
 **A mod acts as if blocks aren't there, or as if I'm outside the world.**
 Some mods check the world's height limits themselves and don't know the Earth world is 32,768 blocks tall. Please report it with the mod's name and version; Create, Waystones, Mekanism and CC: Tweaked's turtles and wireless modems had this and are fixed.
 

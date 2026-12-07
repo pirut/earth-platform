@@ -163,6 +163,16 @@ config="${mod_id}.create.mixins.json"
     ordering="AFTER"
     side="CLIENT"
 
+# C2Chunk 0.0.6 is a cubic-chunks engine of its own: it overrides Level's min height and height and the dimension
+# type's limits, which shrank the Earth's cubic world to Y 0..16 (#371). The two can't share a game.
+[[dependencies.${mod_id}]]
+    modId="c2chunk"
+    type="incompatible"
+    reason="C2Chunk is another cubic-chunks engine. It changes the world height and the dimension types that Earth Platform builds on (it shrinks the cubic world to Y 0..16), so both cannot run together. Remove C2Chunk to play."
+    versionRange="*"
+    ordering="NONE"
+    side="BOTH"
+
 [modproperties.${mod_id}]
 bugcourier_tracker="github:pirut/earth-platform"
 bugcourier_labels="bug,bug-courier"
