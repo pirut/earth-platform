@@ -4743,6 +4743,46 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** A column's climate at height y: its zone, mean and warmest-quarter temperatures (°C) and rainfall (mm a year). */
     record Local(ClimateZone zone, double temperature, double warmest, double rain, int koppen) {}
 
+    /** Yearly rain in mm under which a tropical climate's woods are seasonal, not rainforest, in worlds pinned so (#369). */
+    static final double RAINFOREST_RAIN = 1500;
+    /** Yearly rain in mm under which they are seasonal too where the ecoregion is dry forest or scrub (#369). */
+    static final double DRY_ECOREGION_RAIN = 1800;
+
+    /**
+     * A place's climate zone. In worlds pinned to {@link #enableSeasonalTropics}, a climate rainforest by its Köppen class
+     * is seasonal tropics where too little rain falls for rainforest, or where the ecoregion is dry forest or scrub and
+     * the rain no more than middling: CHELSA has much of the Caribbean, as Antigua and Kingston on 1000 to 1500 mm and
+     * Barbados' scrub on 1500 to 1800, as monsoon or rainforest climate, all dense jungle, where the islands are dry
+     * forest, scrub and grass (#369). Wet ground in a dry ecoregion, as St Lucia's mountains on over 2000 mm, keeps its jungle.
+     */
+    private ClimateZone zone(ClimateSource.Climate c, GeoPoint point) {
+        ClimateZone zone = ClimateZone.of(c.koppen(), c.meanTemperature(), c.warmestQuarter());
+        if (!seasonalTropics || zone != ClimateZone.RAINFOREST || c.precipitation() >= DRY_ECOREGION_RAIN) return zone;
+        return seasonalZone(zone, c.precipitation(), c.precipitation() >= RAINFOREST_RAIN && dryEcoregion(point.latitude(), point.longitude()));
+    }
+
+    /** A rainforest climate's zone in worlds pinned to seasonal tropics, for whether its ecoregion is dry (#369). */
+    static ClimateZone seasonalZone(ClimateZone zone, double rain, boolean dryEcoregion) {
+        return zone == ClimateZone.RAINFOREST && (rain < RAINFOREST_RAIN || rain < DRY_ECOREGION_RAIN && dryEcoregion) ? ClimateZone.TROPICAL_DRY : zone;
+    }
+
+    /** Whether a place's ecoregion is tropical dry forest or desert and xeric scrub. */
+    private boolean dryEcoregion(double latitude, double longitude) {
+        Ecoregions map = cover == null ? null : Ecoregions.get();
+        if (map == null) return false;
+        int biome = map.biome(map.ecoregion(latitude, longitude));
+        return biome == Ecoregions.TROPICAL_DRY || biome == Ecoregions.DESERT;
+    }
+
+    /** Whether tropical climates follow their rain and ecoregion as well as Köppen (#369); only worlds made since build 91. */
+    private volatile boolean seasonalTropics;
+
+    /** Makes rainforest climates on too little rain, or in dry ecoregions, seasonal tropics, in a world pinned so before its first cube (#369). */
+    public void enableSeasonalTropics() { seasonalTropics = true; }
+
+    /** Whether this world's tropics follow rain and ecoregion as well as Köppen. */
+    public boolean seasonalTropics() { return seasonalTropics; }
+
     /** The real climate at a column and height, or one from latitude and height where there is none. */
     private Local local(int x, int z, int y) {
         int metres = Math.max(0, y - SEA);
@@ -4750,8 +4790,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             // A quick stand-in reads every thirty-second row alone, at the column's own longitude and height.
             GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
             ClimateSource.Climate c = point != null && Math.abs(point.latitude()) <= 90 ? climate.coarse(point.latitude(), point.longitude(), metres) : null;
-            if (c != null) return new Local(ClimateZone.of(c.koppen(), c.meanTemperature(), c.warmestQuarter()),
-                    c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
+            if (c != null) return new Local(zone(c, point), c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
         } else if (climate != null) {
             // Zone borders follow the 1 km grid; a gentle warp of a few hundred metres bends them, and finer layers down
             // to a few blocks fray them, so forest gives way to taiga in tongues and patches rather than along a curve.
@@ -4762,8 +4801,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                     z + 0.5 + (warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
                             + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C5AL) * 3);
             ClimateSource.Climate c = point == null ? null : climate.at(point.latitude(), point.longitude(), metres);
-            if (c != null) return new Local(ClimateZone.of(c.koppen(), c.meanTemperature(), c.warmestQuarter()),
-                    c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
+            if (c != null) return new Local(zone(c, point), c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
         }
         double t = temperature(x, z, y);
         return new Local(ClimateZone.of(ClimateSource.NO_DATA, t, t + 10), t, t + 10, 800, ClimateSource.NO_DATA);
@@ -6556,7 +6594,9 @@ public final class EarthGenerator extends SurfaceGenerator {
                 if (local.zone() == ClimateZone.RAINFOREST && !evergreenBroadleaf && tropicalForest(x, z))
                     yield new Surface(sparseJungle, GRASS, DIRT, 60, 0, 0, 180, 200, true, Tree.JUNGLE);
                 // Evergreen forest on a drier climate's wet hills, as on the Western Ghats' slopes and in the Atlantic Forest.
-                if (local.zone() == ClimateZone.TROPICAL_DRY && evergreenBroadleaf && evergreen > 0.6 && local.rain() > 1000 && tropicalForest(x, z))
+                // Not in a dry ecoregion on middling rain, where the evergreen woods are dry forest, as round Kingston (#369).
+                if (local.zone() == ClimateZone.TROPICAL_DRY && evergreenBroadleaf && evergreen > 0.6 && local.rain() > 1000 && tropicalForest(x, z)
+                        && !(seasonalTropics && local.rain() < DRY_ECOREGION_RAIN && dryEcoregion(p.latitude(), p.longitude())))
                     yield new Surface(modded.rainforest, GRASS, DIRT, 80, 0, 0, 160, 170, true, Tree.JUNGLE);
                 yield null;
             }
