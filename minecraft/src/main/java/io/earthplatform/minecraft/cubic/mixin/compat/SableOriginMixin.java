@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.mixin.compat;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.earthplatform.minecraft.cubic.CubicLevel;
+import io.earthplatform.minecraft.cubic.compat.SableNatives;
 import io.earthplatform.minecraft.cubic.compat.SableOrigin;
 import net.minecraft.server.level.ServerLevel;
 import org.spongepowered.asm.mixin.Mixin;
@@ -34,7 +35,7 @@ abstract class SableOriginMixin {
     private void earthplatform$createShip(long scene, int id, double[] pose, Operation<Void> original) {
         if (CubicLevel.of(level) != null) {
             SableOrigin origin = SableOrigin.of(scene);
-            origin.bodyAdded(pose[0], pose[2]);
+            origin.bodyAdded(id, pose[0], pose[2]);
             origin.toPhysicsPose(pose);
         }
         original.call(scene, id, pose);
@@ -49,7 +50,7 @@ abstract class SableOriginMixin {
     @WrapOperation(method = "remove", require = 0, at = @At(value = "INVOKE", target = R3D + "removeSubLevel(JI)V"))
     private void earthplatform$removeShip(long scene, int id, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null) origin.bodyRemoved();
+        if (origin != null) origin.bodyRemoved(id);
         original.call(scene, id);
     }
 
@@ -70,8 +71,31 @@ abstract class SableOriginMixin {
             target = R3D + "setKinematicContraptionTransform(JI[D[D[D)V"))
     private void earthplatform$moveContraption(long scene, int id, double[] centerOfMass, double[] pose, double[] velocity, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
-        if (origin != null) origin.contraptionToPhysics(id, pose);
+        if (origin != null) origin.contraptionMoved(id, centerOfMass, pose, velocity);
         original.call(scene, id, centerOfMass, pose, velocity);
+    }
+
+    /**
+     * Once a tick, before physics: when a ship has got far from the origin, the scene follows it
+     * ({@link SableOrigin#maybeRebase}).
+     */
+    @WrapOperation(method = "prePhysicsTicks", require = 0, at = @At(value = "INVOKE", target = R3D + "tick(JD)V"))
+    private void earthplatform$follow(long scene, double step, Operation<Void> original) {
+        SableOrigin origin = SableOrigin.find(scene);
+        if (origin != null) {
+            SableNatives natives = SableNatives.of(scene);
+            if (natives != null) origin.maybeRebase(natives);
+        }
+        original.call(scene, step);
+    }
+
+    /** Collision points on the world itself come back in the scene's space; sounds and particles want the world's. */
+    @WrapOperation(method = "processCollisionEffects", require = 0, at = @At(value = "INVOKE", target = R3D + "clearCollisions(J)[D"))
+    private double[] earthplatform$collisions(long scene, Operation<double[]> original) {
+        double[] reports = original.call(scene);
+        SableOrigin origin = SableOrigin.find(scene);
+        if (origin != null && reports != null) origin.collisionsFromPhysics(reports);
+        return reports;
     }
 
     @WrapOperation(method = "teleport", require = 0, at = @At(value = "INVOKE", target = R3D + "teleportObject(JIDDDDDDD)V"))
@@ -99,7 +123,7 @@ abstract class SableOriginMixin {
     private void earthplatform$addChunk(long scene, int x, int y, int z, int[] states, boolean world, int shipId, Operation<Void> original) {
         if (world && CubicLevel.of(level) != null) {
             SableOrigin origin = SableOrigin.of(scene);
-            origin.chunkAdded(x, y, z);
+            origin.chunkAdded(x, y, z, states);
             original.call(scene, origin.chunkX(x), y, origin.chunkZ(z), states, world, shipId);
         } else {
             original.call(scene, x, y, z, states, world, shipId);
@@ -123,6 +147,7 @@ abstract class SableOriginMixin {
             SableOrigin origin = SableOrigin.find(scene);
             // Nothing of the world is in the scene yet, so there is no section to edit.
             if (origin == null || !origin.isSet()) return;
+            origin.blockChanged(x, y, z, state);
             original.call(scene, x - origin.blockX(), y, z - origin.blockZ(), state);
         } else {
             original.call(scene, x, y, z, state);

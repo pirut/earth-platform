@@ -3,8 +3,6 @@ package io.earthplatform.minecraft.cubic.mixin.compat;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.earthplatform.minecraft.cubic.compat.SableOrigin;
-import org.joml.Quaterniond;
-import org.joml.Vector3d;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
@@ -35,7 +33,7 @@ abstract class SableOriginConstraintMixin {
         SableOrigin origin = SableOrigin.find(scene);
         long handle = original.call(scene, a, b, earthplatform$x(origin, a, p1x), p1y, earthplatform$z(origin, a, p1z),
                 earthplatform$x(origin, b, p2x), p2y, earthplatform$z(origin, b, p2z), qx, qy, qz, qw);
-        if (origin != null) origin.constraintAdded(handle, a, b);
+        if (origin != null) origin.constraintAdded(handle, a, b, new double[] {p1x, p1y, p1z, qx, qy, qz, qw}, new double[] {p2x, p2y, p2z, 0, 0, 0, 1});
         return handle;
     }
 
@@ -54,13 +52,12 @@ abstract class SableOriginConstraintMixin {
         if (origin == null || a != SableOrigin.WORLD) {
             long handle = original.call(scene, a, b, earthplatform$x(origin, a, p1x), p1y, earthplatform$z(origin, a, p1z),
                     earthplatform$x(origin, b, p2x), p2y, earthplatform$z(origin, b, p2z), qx, qy, qz, qw);
-            if (origin != null) origin.constraintAdded(handle, a, b);
+            if (origin != null) origin.constraintAdded(handle, a, b, new double[] {p1x, p1y, p1z, qx, qy, qz, qw}, new double[] {p2x, p2y, p2z, 0, 0, 0, 1});
             return handle;
         }
-        Vector3d moved = new Quaterniond(qx, qy, qz, qw).transformInverse(new Vector3d(origin.blockX() - p1x, 0, origin.blockZ() - p1z));
         long handle = original.call(scene, a, b, 0.0, p1y, 0.0, earthplatform$x(origin, b, p2x), p2y, earthplatform$z(origin, b, p2z), qx, qy, qz, qw);
-        origin.constraintAdded(handle, a, b);
-        origin.motorShift(handle, new double[] {moved.x, moved.y, moved.z});
+        origin.constraintAdded(handle, a, b, null, new double[] {p2x, p2y, p2z, 0, 0, 0, 1});
+        origin.staffAdded(handle, p1x, p1z, qx, qy, qz, qw);
         return handle;
     }
 
@@ -69,7 +66,14 @@ abstract class SableOriginConstraintMixin {
     private void earthplatform$motor(long scene, long handle, int axis, double target, double stiffness, double damping, boolean flag, double max, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
         double[] moved = origin == null || axis > 2 ? null : origin.motorShift(handle);
+        if (moved != null) origin.motorSet(handle, axis, target, stiffness, damping, flag, max);
         original.call(scene, handle, axis, moved == null ? target : target - moved[axis], stiffness, damping, flag, max);
+    }
+
+    /** A hinge end's frame: Rapier turns the axis into a rotation itself, which a rebase must give back the same. */
+    private static double[] earthplatform$hinge(double x, double y, double z, double ax, double ay, double az) {
+        double[] q = SableOrigin.hingeFrame(ax, ay, az);
+        return new double[] {x, y, z, q[0], q[1], q[2], q[3]};
     }
 
     @WrapOperation(method = "create", require = 0, at = @At(value = "INVOKE", target = R3D + "addRotaryConstraint(JIIDDDDDDDDDDDD)J"))
@@ -78,7 +82,7 @@ abstract class SableOriginConstraintMixin {
         SableOrigin origin = SableOrigin.find(scene);
         long handle = original.call(scene, a, b, earthplatform$x(origin, a, p1x), p1y, earthplatform$z(origin, a, p1z),
                 earthplatform$x(origin, b, p2x), p2y, earthplatform$z(origin, b, p2z), a1x, a1y, a1z, a2x, a2y, a2z);
-        if (origin != null) origin.constraintAdded(handle, a, b);
+        if (origin != null) origin.constraintAdded(handle, a, b, earthplatform$hinge(p1x, p1y, p1z, a1x, a1y, a1z), earthplatform$hinge(p2x, p2y, p2z, a2x, a2y, a2z));
         return handle;
     }
 
@@ -89,7 +93,7 @@ abstract class SableOriginConstraintMixin {
         SableOrigin origin = SableOrigin.find(scene);
         long handle = original.call(scene, a, b, earthplatform$x(origin, a, p1x), p1y, earthplatform$z(origin, a, p1z),
                 earthplatform$x(origin, b, p2x), p2y, earthplatform$z(origin, b, p2z), q1x, q1y, q1z, q1w, q2x, q2y, q2z, q2w, flags);
-        if (origin != null) origin.constraintAdded(handle, a, b);
+        if (origin != null) origin.constraintAdded(handle, a, b, new double[] {p1x, p1y, p1z, q1x, q1y, q1z, q1w}, new double[] {p2x, p2y, p2z, q2x, q2y, q2z, q2w});
         return handle;
     }
 
@@ -98,6 +102,7 @@ abstract class SableOriginConstraintMixin {
     private void earthplatform$frame(long scene, long handle, int frame, double x, double y, double z, double qx, double qy, double qz, double qw, Operation<Void> original) {
         SableOrigin origin = SableOrigin.find(scene);
         if (origin != null && origin.worldFrame(handle, frame)) {
+            origin.frameSet(handle, frame, x, y, z, qx, qy, qz, qw);
             x -= origin.blockX();
             z -= origin.blockZ();
         }
