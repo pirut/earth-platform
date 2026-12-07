@@ -160,6 +160,34 @@ class CreateHeightMixinsTest {
         assertEquals(List.of(), CreateHeightMixins.shortfalls(unlisted, none));
     }
 
+    /**
+     * Create Big Cannons refuses to assemble a cannon whose assembly spot is outside the level's build height
+     * ("Cannon assembly area ... is out of bounds"), which in a cubic level was anywhere above the carrier.
+     * The audited mount check is rewritten like Create's own, and the rewritten check passes far above it.
+     */
+    @Test void bigCannonsMountCheckIsRewrittenAndPassesAboveTheCarrier() throws Exception {
+        ClassNode target = node(CreateHeightMixins.CBC + "cannon_control/cannon_mount/CannonMountBlockEntity");
+        MethodNode assemble = method(target, "assemble", "()V");
+        assemble.instructions.add(new InsnNode(Opcodes.RETURN));
+        MethodNode check = method(target, "check", "(L" + LEVEL + ";L" + POS + ";)Z");
+        check.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        check.instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        check.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, LEVEL, "isOutsideBuildHeight", "(L" + POS + ";)Z", false));
+        check.instructions.add(new InsnNode(Opcodes.IRETURN));
+        Map<String, Integer> sites = new HashMap<>();
+        assertEquals(1, CreateHeightMixins.rewrite(target, sites));
+        assertEquals(List.of("isOutsideBuildHeight", "isOutsideBuildHeight"), calls(check));
+        // The real assemble()V makes the call; this stand-in does not, so the audit reports exactly that site.
+        assertEquals(List.of("assemble()V : net/minecraft/world/level/Level.isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z (0 of 1)"),
+                CreateHeightMixins.shortfalls(target, sites));
+        assertTrue(CreateHeightMixins.AUDIT.stream().filter(site -> site.clazz().startsWith(CreateHeightMixins.CBC)).allMatch(CreateHeightMixins.Site::rewrite),
+                "every Big Cannons call bounds gameplay and is rewritten");
+
+        Cubic cubic = new Cubic();
+        assertFalse(CreateHeights.isOutsideBuildHeight(cubic, new BlockPos(0, 3002, 0), true), "a cannon at Y 3002 assembles in a cubic level");
+        assertTrue(CreateHeights.isOutsideBuildHeight(new Flat(), new BlockPos(0, 3002, 0), true), "other levels keep their own answer");
+    }
+
     @Test void everySkippedSiteIsAnAuditEntryAndTheTargetsAreExactlyTheRewrittenClasses() {
         for (var site : CreateHeightMixins.AUDIT)
             assertEquals(!site.rewrite(), CreateHeightMixins.SKIP.getOrDefault(site.clazz(), Set.of()).contains(site.method()), site.toString());

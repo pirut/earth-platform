@@ -20,6 +20,9 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
@@ -67,7 +70,11 @@ public final class FabricClientPlatform implements ClientPlatform {
 
     @Override public TextureAtlasSprite fluidStill(FluidState fluid, BlockAndTintGetter level, BlockPos pos) {
         FluidRenderHandler handler = FluidRenderHandlerRegistry.INSTANCE.get(fluid.getType());
-        return handler.getFluidSprites(level, pos, fluid)[0];
+        // A modded fluid with no render handler has no still texture: the missing one, which far terrain draws plain.
+        TextureAtlasSprite[] sprites = handler == null ? null : handler.getFluidSprites(level, pos, fluid);
+        return sprites == null || sprites.length == 0 || sprites[0] == null
+                ? Minecraft.getInstance().getModelManager().getAtlas(InventoryMenu.BLOCK_ATLAS).getSprite(MissingTextureAtlasSprite.getLocation())
+                : sprites[0];
     }
 
     @Override public NativeImage originalImage(SpriteContents contents) { return ((SpriteContentsAccess) contents).earthplatform$originalImage(); }

@@ -5,7 +5,8 @@
   "plugin": "io.earthplatform.minecraft.cubic.compat.create.CreateHeightMixins",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "CreateHeightTargetsMixin"
+    "CreateHeightTargetsMixin",
+    "BigCannonsHeightTargetsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

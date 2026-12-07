@@ -171,6 +171,8 @@ public final class CubicSettings {
                 if (!coarseDirt(properties)) earth.disableCoarseDirt();
                 // Worlds made before build 89 keep their farmland's brown fallow patches (#342).
                 if (FARMLAND_GREEN.equals(properties.getProperty("earth.farmland"))) earth.enableGreenFarmland();
+                // Worlds made before build 91 keep rainforest wherever Köppen has it (#369).
+                if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
                 yield earth;
@@ -225,12 +227,16 @@ public final class CubicSettings {
         pinCoarseDirt(properties, coarseDirtOn());
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
         properties.setProperty("earth.farmland", FARMLAND_GREEN);
+        properties.setProperty("earth.tropics", TROPICS_SEASONAL);
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
 
     /** The farmland pin of worlds made since build 89: all green, with no fallow patches of coarse dirt (#342). */
     static final String FARMLAND_GREEN = "green";
+
+    /** The tropics pin of worlds made since build 91: rainforest climates on little rain or in dry ecoregions are seasonal (#369). */
+    static final String TROPICS_SEASONAL = "seasonal";
 
     /** Whether new worlds get coarse dirt: they do unless {@code -Dearthplatform.earth.coarseDirt=false} (or its setting) says not. */
     private static boolean coarseDirtOn() { return !"false".equals(System.getProperty("earthplatform.earth.coarseDirt")); }
@@ -356,7 +362,8 @@ public final class CubicSettings {
             else if (CopernicusFill.GEOID_ID.equals(ids[i])) {
                 WorldCoverSource cover = cover();
                 layers.add(new CopernicusFill(copernicus(), (zoom, x, y) -> made[0].cleaned(zoom, x, y),
-                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE, true, 512));
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER, true, 512));
             }
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());

@@ -404,7 +404,9 @@ class CubeStorageShutdownTest {
     @Test void flushWaitsForAHealthyBacklogLongerThanTheStallTimeoutAndLeavesNothingPending(@TempDir Path directory) throws Exception {
         int regions = 80;
         AtomicBoolean armed = new AtomicBoolean();
-        long stall = millis(600);
+        // flush writes on one thread, so the backlog is about 80 x 50 ms = 4 s. The stall timeout must stay well under
+        // that, yet well over one region write on a loaded CI disk: at 600 ms a single slow write was judged a stall.
+        long stall = millis(2000);
         CubeStorage storage = slowWorld(directory, regions, 50, stall, armed);
         armed.set(true);
         for (int i = 1; i <= regions; i++) storage.put(cubeOfRegion(i), tag(2));

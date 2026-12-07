@@ -48,4 +48,19 @@ class TowersTest {
         Towers towers = towers(ground);
         assertEquals(0, towers.towerness(32, 32), 1e-9);
     }
+
+    @Test void aCityOfTowersStaysAsItIs() {
+        // The elevation reads a city's towers as a narrow hill, as Sydney's CBD stands 100 m over its streets (#373).
+        DoubleBinaryOperator roofs = (x, z) -> hill(x, z, 120, 95);
+        Towers city = new Towers(1, new Towers.Globe() {
+            @Override public double metres(double x, double z) { return roofs.applyAsDouble(x, z); }
+            @Override public double metresPerBlock(double z) { return 1; }
+            @Override public boolean built(double x, double z) { return Math.hypot(x - 32, z - 32) < 300; }
+        });
+        assertEquals(0, city.towerness(32, 32), 1e-9);
+        for (int x = -200; x <= 260; x += 20) {
+            double m = roofs.applyAsDouble(x, 32);
+            assertEquals(m, city.shape(x, 32, m, 1), 1e-9, "at " + x);
+        }
+    }
 }

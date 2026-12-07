@@ -515,10 +515,12 @@ final class FarColumnMesh {
     int colour(BlockState state, Holder<Biome> biome, Direction direction) {
         FarFaces.Face face = job.faces().face(state, direction);
         int tint = job.faces().tint(state, biome, face);
-        int rgb = texturedWater ? tint : multiply(face.rgb(), tint);
+        // A plain face (no texture to show, see FarFaces.Face#plain) lies on the white sprite and carries its colour here.
+        boolean textured = texturedWater && !face.plain();
+        int rgb = textured ? tint : multiply(face.rgb(), tint);
         // Flat faces have no texture to carry water's see-through alpha, so the vertices do. Merged water
         // this far out stands for deep water, nearly opaque, so the bed under it does not show through.
-        int alpha = texturedWater ? 255 : Math.max(COARSE_WATER_ALPHA, face.rgb() >>> 24);
+        int alpha = textured ? 255 : Math.max(COARSE_WATER_ALPHA, face.rgb() >>> 24);
         return alpha << 24 | shade(rgb, job.shade()[direction.get3DDataValue()]);
     }
 

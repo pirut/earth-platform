@@ -602,6 +602,31 @@ public final class ServerCubeWorld extends CubeWorld {
     public ChunkTickets tickets() { return tickets; }
 
     /**
+     * Server thread. Keeps these cubes ({@link CubeKey#pack} keys) loaded for {@code holder}, in place of what it kept
+     * before, for {@code ticks} ticks unless kept again: for a machine that moves through cubes no player is near, such
+     * as an elevator's cage on its way to a far floor, which keeps its way again every tick while it moves and needs
+     * nothing to let go once it stops. Cubes not loaded are asked of the workers, never made here. Holders compare by
+     * {@code equals}, as for {@link #keepAround}.
+     */
+    public void keepFor(Object holder, int ticks, long[] keys) {
+        if (closed) return;
+        resident.keepUntil(holder, keys, (long) this.ticks + Math.max(1, ticks));
+        for (long key : keys) if (!cubes.containsKey(key)) request(key, true);
+    }
+
+    /**
+     * Server thread. The saved cubes of one cube column, at any height, as {@link CubeKey#pack} keys: where blocks a
+     * player placed can be, though nobody is near. Empty when the save can't be read.
+     */
+    public it.unimi.dsi.fastutil.longs.LongList savedIn(int cubeX, int cubeZ) {
+        try { return storage.savedIn(cubeX, cubeX, cubeZ, cubeZ); }
+        catch (java.io.IOException failure) {
+            EarthPlatformMod.LOGGER.warn("Could not list the saved cubes of column {}, {}", cubeX, cubeZ, failure);
+            return it.unimi.dsi.fastutil.longs.LongList.of();
+        }
+    }
+
+    /**
      * Server thread. Keeps the cubes about a block loaded for {@code holder} (an arrival waiting to
      * land there), in place of what it kept before, until {@link #release}d or the world closes.
      */
@@ -1123,6 +1148,7 @@ public final class ServerCubeWorld extends CubeWorld {
             adoptReady(result);
         }
         for (Long key; (key = droppedKeys.poll()) != null; ) pending.remove(key.longValue());
+        resident.lapse(ticks);
         surveys.drain(ticks);
         far.nearWaiting(!pending.isEmpty());
         int h = horizontalRadius(), v = Cubic.VERTICAL_RADIUS;

@@ -21,6 +21,8 @@ public final class ResidentCubes {
     static final int BELOW = 1, ABOVE = 3;
 
     private final Map<Object, long[]> held = new HashMap<>();
+    /** Holds that let go by themselves (see {@link #keepUntil}): holder, and the tick it lapses at. */
+    private final Map<Object, Long> lapsing = new HashMap<>();
     private final Long2IntOpenHashMap cubes = new Long2IntOpenHashMap(), columns = new Long2IntOpenHashMap();
 
     /** The cubes about a block an arrival there may read. */
@@ -33,8 +35,9 @@ public final class ResidentCubes {
         return keys;
     }
 
-    /** Keeps these cubes for {@code holder}, in place of what it kept before. */
+    /** Keeps these cubes for {@code holder}, in place of what it kept before, until released (a timed hold it had no longer lapses). */
     public void keep(Object holder, long[] keys) {
+        lapsing.remove(holder);
         long[] had = held.get(holder);
         if (had != null && Arrays.equals(had, keys)) return;
         release(holder);
@@ -45,8 +48,28 @@ public final class ResidentCubes {
         }
     }
 
+    /**
+     * Keeps these cubes for {@code holder} as {@link #keep} does, until tick {@code until} unless kept again: for a
+     * machine that moves through cubes no player is near (an elevator's cage on its way to a far floor), which keeps
+     * its cubes again every tick while it moves and needs nothing to let go once it stops. {@link #lapse} lets go.
+     */
+    public void keepUntil(Object holder, long[] keys, long until) {
+        keep(holder, keys);
+        lapsing.put(holder, until);
+    }
+
+    /** Lets go of the {@link #keepUntil} holds whose tick has come; returns how many. */
+    public int lapse(long now) {
+        if (lapsing.isEmpty()) return 0;
+        List<Object> due = new java.util.ArrayList<>();
+        for (Map.Entry<Object, Long> entry : lapsing.entrySet()) if (entry.getValue() <= now) due.add(entry.getKey());
+        for (Object holder : due) release(holder);
+        return due.size();
+    }
+
     /** Lets go of what {@code holder} kept, if anything. */
     public void release(Object holder) {
+        lapsing.remove(holder);
         long[] had = held.remove(holder);
         if (had == null) return;
         for (long key : had) {
@@ -70,6 +93,7 @@ public final class ResidentCubes {
 
     public void clear() {
         held.clear();
+        lapsing.clear();
         cubes.clear();
         columns.clear();
     }
