@@ -212,6 +212,8 @@ public final class EarthClouds {
         lastClear = null;
     }
     private static int lastTops;
+    private static long lastAt;
+    private static final long REFRESH_NANOS = 100_000_000L;
     private static double lastDeck, lastX, lastZ, lastRadius;
 
     /**
@@ -223,6 +225,11 @@ public final class EarthClouds {
         ClientCubeWorld world = ClientCubeWorld.current();
         if (world != null && lastClear != null && lastFar == world.far() && lastTops == world.far().topsVersion()
                 && lastDeck == deck && lastX == camX && lastZ == camZ && lastRadius == radius) return lastClear;
+        // Moving, or while far terrain is still coming in, every frame asked for a fresh one, which was a
+        // quarter of the render thread in flight. One a tenth of a second old is out by a few blocks at
+        // flying speed, on cells hundreds of blocks wide.
+        long now = System.nanoTime();
+        if (world != null && lastClear != null && lastFar == world.far() && now - lastAt < REFRESH_NANOS) return lastClear;
         float[] clear = new float[(GRID + 1) * (GRID + 1)];
         Arrays.fill(clear, 1);
         if (world == null) return clear;
@@ -240,6 +247,7 @@ public final class EarthClouds {
             }
         }
         lastClear = clear;
+        lastAt = now;
         lastFar = world.far();
         lastTops = world.far().topsVersion();
         lastDeck = deck;
