@@ -224,7 +224,8 @@ class CubicBench {
                     java.util.concurrent.Callable<FarColumn> job = () -> {
                         long cpu0 = CPU.getCurrentThreadCpuTime();
                         FarColumn column = new FarColumn();
-                        gen.farColumn(Far.level(key), Far.x(key), Far.z(key), column);
+                        if ("1".equals(System.getenv("EARTH_BENCH_COMPACT"))) gen.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), column);
+                        else gen.farColumn(Far.level(key), Far.x(key), Far.z(key), column);
                         farCpu.addAndGet(CPU.getCurrentThreadCpuTime() - cpu0);
                         return column;
                     };
