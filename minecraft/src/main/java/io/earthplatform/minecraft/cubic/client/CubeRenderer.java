@@ -51,7 +51,8 @@ import org.joml.Matrix4f;
  * the vanilla terrain shaders, the way LevelRenderer draws its own sections.
  */
 public final class CubeRenderer {
-    private static final int THREAD_COUNT = Math.max(1, Math.min(3, Runtime.getRuntime().availableProcessors() / 2));
+    /** Cube mesher threads: up to three, or {@code -Dearthplatform.cubes.meshThreads}. */
+    private static final int THREAD_COUNT = Math.clamp(Integer.getInteger("earthplatform.cubes.meshThreads", Math.min(3, Runtime.getRuntime().availableProcessors() / 2)), 1, 16);
     private static final ExecutorService POOL = Executors.newFixedThreadPool(THREAD_COUNT,
             NamedThreads.numbered("Earth cube mesher", Thread.NORM_PRIORITY - 1));
     private static final int NEIGHBOUR_WAIT_TICKS = 20;
@@ -910,8 +911,8 @@ public final class CubeRenderer {
         Vec3 position = camera.getPosition();
         boolean any = false;
         LongOpenHashSet caves = caveSeen;
-        FlywheelCompat.sync(world.client(), world.cubes());
-        for (Cube cube : world.cubes()) {
+        FlywheelCompat.sync(world.client(), world.cubesWithBlockEntities());
+        for (Cube cube : world.cubesWithBlockEntities()) {
             if (cube.blockEntities().isEmpty()) continue;
             // In a cube behind rock, as its terrain is, unless the renderer reaches out of it (a beacon's beam).
             boolean hidden = caves != null && !caves.contains(cube.key);

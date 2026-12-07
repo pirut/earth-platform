@@ -225,7 +225,7 @@ public final class ServerCubeWorld extends CubeWorld {
             if (columns != null && problem.keptAs() != null) columns.savesLost();
         });
         this.far = new FarServer(generator, storage, codec, level.registryAccess().registryOrThrow(Registries.BIOME));
-        int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 2));
+        int threads = Math.clamp(Integer.getInteger("earthplatform.cubes.threads", Math.min(4, Runtime.getRuntime().availableProcessors() - 2)), 1, 32);
         this.workers = Executors.newFixedThreadPool(threads, NamedThreads.numbered("Earth cube worker", THREADS, Thread.NORM_PRIORITY - 1));
         this.reads = Executors.newFixedThreadPool(2, NamedThreads.numbered("Earth cube reader", THREADS, Thread.NORM_PRIORITY - 1));
         this.surveys = new ColumnSurveys(SurfaceFlight.ENABLED, ALL_BURIED, workers,
