@@ -21,9 +21,10 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
- * One rewrite for every place Create bounds gameplay by the level's build height, instead of a
- * mixin per call. The classes come from an audit of Create 6.0.10 and are listed in
- * {@code CreateHeightTargetsMixin}; after the mixins apply, every call there to a level's
+ * One rewrite for every place Create, or an add-on built on its contraptions, bounds gameplay by the
+ * level's build height, instead of a mixin per call. The classes come from an audit of Create 6.0.10
+ * and Create Big Cannons 5.11.7 and are listed in {@code CreateHeightTargetsMixin} and
+ * {@code BigCannonsHeightTargetsMixin}; after the mixins apply, every call there to a level's
  * {@code getMinBuildHeight}, {@code getMaxBuildHeight}, {@code getHeight} or
  * {@code isOutsideBuildHeight} has its answer passed through {@link CreateHeights}, which swaps in
  * the cubes' range in a cubic level and keeps the answer everywhere else.
@@ -82,6 +83,8 @@ public final class CreateHeightMixins implements IMixinConfigPlugin {
     }
 
     private static final String C = "com/simibubi/create/";
+    /** Create Big Cannons, which builds its cannons from Create contraptions. */
+    static final String CBC = "rbasamoyai/createbigcannons/";
     private static final String LEVEL = "net/minecraft/world/level/Level.";
     private static final String MIN = LEVEL + "getMinBuildHeight()I", MAX = LEVEL + "getMaxBuildHeight()I", OUTSIDE = LEVEL + "isOutsideBuildHeight(Lnet/minecraft/core/BlockPos;)Z";
     private static final String BLOCK_AND_TINT = "net/minecraft/world/level/BlockAndTintGetter.";
@@ -119,7 +122,25 @@ public final class CreateHeightMixins implements IMixinConfigPlugin {
             new Site(C + "content/equipment/potatoCannon/AllPotatoProjectileEntityHitActions$ChorusTeleport",
                     "execute(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/phys/EntityHitResult;Lcom/simibubi/create/api/equipment/potatoCannon/PotatoProjectileEntityHitAction$Type;)Z",
                     LEVEL + "getHeight()I", 1, false),
-            new Site(C + "content/legacy/ChromaticCompoundItem", "onEntityItemUpdate(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/item/ItemEntity;)Z", MIN, 1, false));
+            new Site(C + "content/legacy/ChromaticCompoundItem", "onEntityItemUpdate(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/item/ItemEntity;)Z", MIN, 1, false),
+            // Create Big Cannons 5.11.7: cannon mounts, carriages and fixed mounts refuse to assemble a cannon outside
+            // the build height; cannon loaders, cannon builders and Aeronautics/Sable assembly stop at it.
+            new Site(CBC + "cannon_control/cannon_mount/CannonMountBlockEntity", "assemble()V", OUTSIDE, 1, true),
+            new Site(CBC + "cannon_control/fixed_cannon_mount/FixedCannonMountBlockEntity", "assemble()V", OUTSIDE, 1, true),
+            new Site(CBC + "cannon_control/carriage/CannonCarriageBlockEntity",
+                    "assemble(Lrbasamoyai/createbigcannons/cannon_control/carriage/CannonCarriageEntity;)V", OUTSIDE, 1, true),
+            new Site(CBC + "cannon_loading/CannonLoadingContraption", "moveBlock(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/Direction;Ljava/util/Queue;Ljava/util/Set;)Z", OUTSIDE, 1, true),
+            new Site(CBC + "cannon_loading/CannonLoadingContraption",
+                    "addToInitialFrontier(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;Ljava/util/Queue;)Z", OUTSIDE, 1, true),
+            new Site(CBC + "crafting/builtup/CannonBuildingContraption",
+                    "addToInitialFrontier(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;Ljava/util/Queue;)Z", OUTSIDE, 1, true),
+            new Site(CBC + "remix/ContraptionRemix",
+                    "customChecks(Lcom/simibubi/create/content/contraptions/Contraption;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;"
+                            + "Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Ljava/util/Queue;Ljava/util/Set;"
+                            + "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V", OUTSIDE, 1, true),
+            new Site(CBC + "compat/simulated/SimulatedCompat",
+                    "attachCannonBlocksFromMount(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Ljava/util/Set;)Ljava/lang/Iterable;",
+                    OUTSIDE, 1, true));
 
     /** The audited methods the rewrite leaves alone, by class: method name and descriptor. */
     static final Map<String, Set<String>> SKIP = AUDIT.stream().filter(site -> !site.rewrite())
@@ -133,14 +154,14 @@ public final class CreateHeightMixins implements IMixinConfigPlugin {
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) { return create && Loader.INSTANCE.hasClass(targetClassName); }
 
     @Override public void postApply(String targetClassName, ClassNode target, String mixinClassName, IMixinInfo mixinInfo) {
-        if (!mixinClassName.endsWith(".CreateHeightTargetsMixin")) return;
+        if (!mixinClassName.endsWith("HeightTargetsMixin")) return;
         Map<String, Integer> sites = new HashMap<>();
         int count = rewrite(target, sites);
         LOG.debug("Rewrote {} Create height calls in {} ({} so far)", count, targetClassName, TOTAL.addAndGet(count));
         List<String> missing = shortfalls(target, sites);
         if (!missing.isEmpty())
-            LOG.warn("{} has fewer height calls than the audit of Create 6.0.10 expects: {}. Another mod's @Redirect may have replaced them, "
-                    + "or this Create version differs; those sites keep the carrier's range.", targetClassName, missing);
+            LOG.warn("{} has fewer height calls than the audit (Create 6.0.10, Create Big Cannons 5.11.7) expects: {}. Another mod's @Redirect "
+                    + "may have replaced them, or that mod's version differs; those sites keep the carrier's range.", targetClassName, missing);
     }
 
     /** Rewrites the height calls in one class and returns how many it changed. */
