@@ -1,6 +1,12 @@
-Earth Platform build 91 cleans up far-north terrain in Iceland and beyond, gives the dry tropics the right plants, fixes purple far terrain, and makes Create Deep Seas, Create Aeronautics, Create Big Cannons and elevator mods work properly in the Earth world.
+Earth Platform build 91 fixes first visits that hung for minutes since build 90, cleans up far-north terrain in Iceland and beyond, gives the dry tropics the right plants, fixes purple far terrain, and makes Create Deep Seas, Create Aeronautics, Create Big Cannons and elevator mods work properly in the Earth world.
 
 Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16.14 or newer with Fabric API. Optional mods may require newer loader versions.
+
+### Speed
+
+- **First visits no longer hang for minutes:** Since build 90, travelling to a place for the first time could take two minutes or more on a fast connection, with "Body read stalled" and "unreachable" in the log, and distant terrain that never finished loading. Elevation downloads were waiting on each other until none could be read. Measured in a test with an empty cache at Mount Rainier: the data fetch did not finish in 7 minutes before and takes 4.3 seconds now.
+- **Chests and signs cost less to draw:** The renderer went through every loaded cube each frame to find the few holding a chest or a sign. It now keeps a list of them.
+- **Plain clouds cost less while flying:** Without a shader pack, the cloud deck worked out where mountains poke through it on every frame the camera moved. It now does that ten times a second.
 
 ### Terrain
 
