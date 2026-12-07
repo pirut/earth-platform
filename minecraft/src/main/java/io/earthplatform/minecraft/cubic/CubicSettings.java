@@ -356,7 +356,8 @@ public final class CubicSettings {
             else if (CopernicusFill.GEOID_ID.equals(ids[i])) {
                 WorldCoverSource cover = cover();
                 layers.add(new CopernicusFill(copernicus(), (zoom, x, y) -> made[0].cleaned(zoom, x, y),
-                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE, true, 512));
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER, true, 512));
             }
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());

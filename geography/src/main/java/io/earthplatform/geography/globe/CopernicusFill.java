@@ -151,6 +151,8 @@ public final class CopernicusFill implements ElevationLayer {
     static final int WIDE = 20;
     /** Wide average height in metres above Copernicus up to which the tiles stand, and from which Copernicus does. */
     static final double OFFSET_AGREE = 8, OFFSET_DISAGREE = 16;
+    /** Share of the wide window under trees from which the tiles lying under Copernicus beyond SRTM are kept, and wholly by. */
+    static final double COARSE_TREES_FROM = 0.05, COARSE_TREES_TO = 0.2;
     /** Stronger threshold for negative regional datum shifts so tall boreal forest canopy under bare-earth lidar never triggers a false negative datum. */
     private static final double NEGATIVE_OFFSET_AGREE = 22, NEGATIVE_OFFSET_DISAGREE = 30;
     /** Polar latitude taper bounds (degrees) reaching 1.0 right at SRTM's orthometric 56°S..60°N boundaries. */
@@ -196,6 +198,9 @@ public final class CopernicusFill implements ElevationLayer {
     /** Whether the land cover maps snow or ice at a latitude and longitude, read at about the check's pixels. */
     public interface Ice { boolean at(double latitude, double longitude); }
 
+    /** Whether the land cover maps trees at a latitude and longitude, read at about the check's pixels. */
+    public interface Wooded { boolean at(double latitude, double longitude); }
+
     /** Parts a degree square is checked in, along each side, so a place's first tiles wait on a sixteenth of it. */
     static final int PARTS = 4;
     /** Bands of a part's rows read together on a check: about as many as the tiles and blocks a part's margin crosses. */
@@ -237,6 +242,8 @@ public final class CopernicusFill implements ElevationLayer {
     private final CopernicusSource dem;
     private final Tiles tiles;
     private final Ice ice;
+    /** Null for no {@link #coarseUnder} rule. */
+    private final Wooded wooded;
     private final boolean geoid;
     private final int maxParts;
     private final LruMap<Long, Part> parts = new LruMap<>(64);
@@ -249,9 +256,18 @@ public final class CopernicusFill implements ElevationLayer {
 
     /** @param geoid true for {@value #GEOID_ID} regional land-only datum subtraction */
     public CopernicusFill(CopernicusSource dem, Tiles tiles, Ice ice, boolean geoid, int maxParts) {
+        this(dem, tiles, ice, null, geoid, maxParts);
+    }
+
+    /**
+     * @param wooded where the land cover has trees, for {@value #GEOID_ID}: beyond SRTM, open land where the tiles lie
+     *               under Copernicus takes Copernicus (see {@link #coarseUnder}); null leaves such land as the tiles have it
+     */
+    public CopernicusFill(CopernicusSource dem, Tiles tiles, Ice ice, Wooded wooded, boolean geoid, int maxParts) {
         this.dem = dem;
         this.tiles = tiles;
         this.ice = ice;
+        this.wooded = geoid ? wooded : null;
         this.geoid = geoid;
         this.maxParts = maxParts;
     }
@@ -1007,6 +1023,9 @@ public final class CopernicusFill implements ElevationLayer {
                 landVoid[idx] = true;
             }
         }
+        // Trees round each check pixel, for the coarse filler's rule, only where the tiles lie under Copernicus at all.
+        Window coarse = wooded != null && beyondSrtm(south + 1.0 - (double) row0 / height, south + 1.0 - (double) (row0 + rows) / height)
+                ? trees(landWindow, south, west, width, height, row0, column0, across, down, m) : null;
         float[] landBlunder = geoid && fullDatum != null ? landBlunders(south, west, width, height, row0, column0, rows, columns, m, copernicus, fullDatum, landWindow) : null;
         byte[] weights = new byte[rows * columns];
         byte[] offshoreVoid = null, landVoidWeights = null;
@@ -1057,6 +1076,9 @@ public final class CopernicusFill implements ElevationLayer {
                         }
                         weight = Math.max(weight, ramp(sunk[pr * across + pc], AGREE, DISAGREE));
                     }
+                    // Beyond SRTM, open land that the tiles have from a coarse filler lying under Copernicus (#372).
+                    if (coarse != null && localDatum == 0 && weight < 1)
+                        weight = Math.max(weight, coarseUnder(lat, offset, landWindow, copernicus, coarse, across, pr, pc));
                 }
                 double voidWeight = 0, landVoidWeight = 0;
                 if (!geoid) {
@@ -1174,6 +1196,71 @@ public final class CopernicusFill implements ElevationLayer {
                 anyOffshoreVoid ? offshoreVoid : null,
                 anyLandVoid ? landVoidWeights : null,
                 datumOut, sea);
+    }
+
+    /** Whether any latitude between these lies outside SRTM's 56°S to 60°N, where the composite has no SRTM. */
+    private static boolean beyondSrtm(double north, double south) { return north > DATUM_NORTH_FROM || south < -DATUM_SOUTH_FROM; }
+
+    /** How far outside SRTM a latitude lies: 0 inside it, 1 a degree past its edge's taper. */
+    private static double beyondSrtm(double latitude) {
+        return Math.max(ramp(latitude, DATUM_NORTH_FROM, DATUM_NORTH_TO), ramp(-latitude, DATUM_SOUTH_FROM, DATUM_SOUTH_TO));
+    }
+
+    /**
+     * The share of trees in the land cover round each check pixel of a part's window, as a window of 1 where the
+     * cover has trees and 0 where it has not; null where the tiles nowhere in the part lie under Copernicus
+     * by as much as {@link #coarseUnder} asks, so the cover is never read for nothing.
+     */
+    private Window trees(Window land, int south, int west, int width, int height, int row0, int column0, int across, int down, int m) {
+        boolean under = false;
+        for (int r = m; r < down - m && !under; r++) for (int c = m; c < across - m; c++) {
+            double near = land.mean(r - SMOOTH, c - SMOOTH, r + SMOOTH, c + SMOOTH), wide = land.mean(r - WIDE, c - WIDE, r + WIDE, c + WIDE);
+            if (-near > AGREE || -wide > OFFSET_AGREE) { under = true; break; }
+        }
+        if (!under) return null;
+        float[] wooded = new float[across * down];
+        for (int r = 0; r < down; r++) {
+            double latitude = south + 1.0 - (row0 + r - m + 0.5) / height;
+            for (int c = 0; c < across; c++) {
+                if (Math.abs(latitude) >= 90) { wooded[r * across + c] = Float.NaN; continue; }
+                double longitude = CopernicusSource.wrap(west + (column0 + c - m + 0.5) / width);
+                wooded[r * across + c] = this.wooded.at(latitude, longitude) ? 1f : 0f;
+            }
+        }
+        return new Window(wooded, across, down);
+    }
+
+    /**
+     * Weight toward Copernicus of a check pixel on open land beyond SRTM where the tiles lie under it (#372). North of
+     * 60°N the composite takes ArcticDEM, on the ellipsoid and so standing over Copernicus, which the datum brings down;
+     * where ArcticDEM has gaps, as on Vestmannaeyjar and Grímsey and in strips a few kilometres wide across Iceland, it
+     * filled them from a far coarser survey on the sea's datum, which lies 10 to 50 m under the real ground, rounds its
+     * hills off and stands in blocks a hundred metres and more across with straight edges, out into the sea. Copernicus
+     * holds the ground there to within a few metres of the surveyed tops. Its surface stands over bare ground only by
+     * the trees and buildings on it, so where the land round about has hardly any trees, the tiles lying well under it
+     * are the tiles' fault: from {@value #OFFSET_AGREE} m to {@value #OFFSET_DISAGREE} m under it over the wide window, as
+     * an offset of the whole ground, or from {@value #AGREE} m to {@value #DISAGREE} m plus a quarter of its relief over
+     * the narrow one. Woods, where Copernicus stands on the canopy over the tiles' bare earth, keep the tiles, from
+     * {@value #COARSE_TREES_FROM} of the wide window under trees to wholly at {@value #COARSE_TREES_TO}.
+     */
+    private static double coarseUnder(double latitude, double offset, Window land, float[] copernicus, Window trees, int across, int pr, int pc) {
+        double band = beyondSrtm(latitude);
+        if (band <= 0) return 0;
+        double weight = ramp(-offset, OFFSET_AGREE, OFFSET_DISAGREE);
+        double near = -land.mean(pr - SMOOTH, pc - SMOOTH, pr + SMOOTH, pc + SMOOTH);
+        if (weight < 1 && near > AGREE) {
+            float low = Float.MAX_VALUE, high = -Float.MAX_VALUE;
+            for (int j = pr - SMOOTH; j <= pr + SMOOTH; j++) for (int k = pc - SMOOTH; k <= pc + SMOOTH; k++) {
+                float v = copernicus[j * across + k];
+                if (v == v) { low = Math.min(low, v); high = Math.max(high, v); }
+            }
+            double allow = high >= low ? RELIEF_SHARE * (high - low) : 0;
+            weight = Math.max(weight, ramp(near, AGREE + allow, DISAGREE + allow));
+        }
+        if (weight <= 0) return 0;
+        double wooded = trees.mean(pr - WIDE, pc - WIDE, pr + WIDE, pc + WIDE);
+        if (wooded != wooded) return 0;
+        return weight * band * (1 - ramp(wooded, COARSE_TREES_FROM, COARSE_TREES_TO));
     }
 
     /**

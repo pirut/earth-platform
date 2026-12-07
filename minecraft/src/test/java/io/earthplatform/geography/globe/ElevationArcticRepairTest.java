@@ -1876,6 +1876,44 @@ class ElevationArcticRepairTest {
         }
     }
 
+    @Test
+    void glo30FillV3LiftsCoarseLowFillOnOpenLandBeyondSrtmButNotUnderTreesOrWithinSrtm() throws Exception {
+        // #372: where ArcticDEM has gaps (Vestmannaeyjar, Grimsey, strips across Iceland) the tiles come from a coarse
+        // survey on the sea's datum some 10 to 50 m under the ground. Copernicus holds the ground there.
+        DoubleBinaryOperator ground = (lat, lon) -> 120.0 + 40.0 * Math.sin((lat - 63.0) * 6.0) + 20.0 * Math.cos((lon + 20.0) * 5.0);
+        double under = -18.0;
+        Map<String, byte[]> files = new HashMap<>();
+        for (int s : new int[] {44, 45, 46, 62, 63, 64})
+            for (int w = -21; w <= -19; w++)
+                files.put(CopernicusSource.name(s, w) + ".tif", syntheticCog(s, w, 512, 128, ground));
+        HttpServer server = cogServer(files);
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/cop/");
+        try (var dem = new CopernicusSource(base, null, true, 32, 4, Duration.ofSeconds(5))) {
+            CopernicusFill.Tiles coarse = (z, x, y) -> tile(z, x, y, ground, under);
+            CopernicusFill open = new CopernicusFill(dem, coarse, (lat, lon) -> false, (lat, lon) -> false, true, 16);
+            CopernicusFill woods = new CopernicusFill(dem, coarse, (lat, lon) -> false, (lat, lon) -> true, true, 16);
+            CopernicusFill before = new CopernicusFill(dem, coarse, (lat, lon) -> false, true, 16);
+            int zoom = 15;
+            for (double lat : new double[] {63.45, 45.45}) {
+                int tx = mercatorTileX(zoom, -19.5), ty = mercatorTileY(zoom, lat);
+                float[] o = tile(zoom, tx, ty, ground, under), w = tile(zoom, tx, ty, ground, under), b = tile(zoom, tx, ty, ground, under);
+                open.apply(o, zoom, tx, ty);
+                woods.apply(w, zoom, tx, ty);
+                before.apply(b, zoom, tx, ty);
+                for (int i : new int[] {0, 128 * SIDE + 128, SIDE * SIDE - 1}) {
+                    double real = ground.applyAsDouble(tileLat(zoom, ty, i / SIDE), tileLon(zoom, tx, i % SIDE));
+                    assertEquals(real + under, b[i], 0.5, "without the land cover the tiles stay as they are at " + lat);
+                    assertEquals(real + under, w[i], 0.5, "under trees, where Copernicus stands on the canopy, the tiles stay at " + lat);
+                    if (lat > 60) assertEquals(real, o[i], 3.0, "beyond SRTM, open land takes Copernicus");
+                    else assertEquals(real + under, o[i], 0.5, "within SRTM the tiles stay as they are");
+                }
+            }
+        } finally {
+            server.stop(0);
+            ((ExecutorService) server.getExecutor()).shutdownNow();
+        }
+    }
+
     /** A tile of ground at a zoom, standing {@code offset} m above it as ArcticDEM does over the ellipsoid. */
     private static float[] tile(int zoom, int x, int y, DoubleBinaryOperator ground, double offset) {
         float[] t = new float[SIDE * SIDE];
