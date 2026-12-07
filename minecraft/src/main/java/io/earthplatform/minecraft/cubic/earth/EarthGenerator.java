@@ -394,6 +394,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             @Override public double metres(double x, double z) { return plain[TOWER_ZOOM].metres(x, z); }
             @Override public double metresPerBlock(double z) { return grid.groundMetresPerBlock(0, z); }
             @Override public double metresPerBlock(double x, double z) { return grid.groundMetresPerBlock(x, z); }
+            @Override public boolean built(double x, double z) { return builtUp(x, z); }
         });
         // Register memory pressure hook last so every HydroCache field is guaranteed initialized before shedCaches() can run.
         this.pressure = MemoryPressure.keep(this::shedCaches);
@@ -450,6 +451,24 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (coarse == null) rough = coarse = new GlobalElevation(grid, tiles::tile, 6);
         double[] b = grid.toBlock(latitude, longitude);
         return coarse.metres(b[0], b[1]);
+    }
+
+    /** Metres between the land cover samples {@link #builtUp} reads round a point. */
+    private static final double BUILT_STEP = 30;
+
+    /**
+     * Whether the land cover has buildings over most of the ground round a block position: five or more of nine
+     * samples {@value #BUILT_STEP} m apart. The elevation's surface models read a city's roofs as ground.
+     */
+    boolean builtUp(double x, double z) {
+        if (cover == null) return false;
+        double step = BUILT_STEP / grid.groundMetresPerBlock(x, z);
+        int built = 0;
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            GeoPoint p = grid.tryGeographic(x + i * step, z + j * step);
+            if (p != null && cover.code(p.latitude(), p.longitude(), 0) == WorldCoverSource.BUILT_UP && ++built >= 5) return true;
+        }
+        return false;
     }
 
     /** Block X and Z of a latitude and longitude. */

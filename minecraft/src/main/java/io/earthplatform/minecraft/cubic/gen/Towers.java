@@ -14,7 +14,8 @@ import net.minecraft.world.level.levelgen.synth.SimplexNoise;
  * their shape in the tiles: a hill at least {@value #TALL_RISE} m over the ground round it, narrow
  * for its height, standing on ground that lies low all round it and over much of the land round
  * it. Rolling hills, mountain ranges, volcanic cones, knolls among gullies and a range's edge
- * beside a plain all fail one of those, and stay as they are.
+ * beside a plain all fail one of those, and stay as they are, and so do the roofs of a city's
+ * towers, which the elevation reads as such a hill.
  * Such a hill takes a steep profile between the ground round it and its top.
  *
  * <p>Clusters the tiles merge into one broad hill, as many of Guilin's, and pillars the tiles do not
@@ -28,6 +29,11 @@ public final class Towers {
         double metresPerBlock(double z);
         /** Ground metres spanned by one block at (x, z); projections with spatially varying scale override this. */
         default double metresPerBlock(double x, double z) { return metresPerBlock(z); }
+        /**
+         * Whether a block position lies among a town's buildings. The elevation reads their roofs: a city's
+         * cluster of towers stands as a narrow hill a hundred metres over the streets, as Sydney's does.
+         */
+        default boolean built(double x, double z) { return false; }
     }
 
     /** Blocks across a cell of the top and base envelopes, and of the survey for hilltops. */
@@ -186,6 +192,8 @@ public final class Towers {
             if (m > top) { top = m; tx = x; tz = z; }
         }
         top = Math.max(0, top);
+        // A hilltop among buildings is their roofs, not a tower of rock (#373).
+        if (globe.built(tx, tz)) return NONE;
         double metresPerBlock = globe.metresPerBlock(tx, tz), step = HILL_REACH / STEPS / metresPerBlock;
         double[] ground = new double[RAYS * STEPS];
         double base = top;
