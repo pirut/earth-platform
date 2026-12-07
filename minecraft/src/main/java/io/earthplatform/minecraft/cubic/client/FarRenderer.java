@@ -1050,13 +1050,9 @@ public final class FarRenderer {
                 seen = zoomColumns(zoom, horizon, bx, bz, finest, hole);
                 if (seen.size() <= FarZoom.MAX_COLUMNS) break;
             }
-            Long2LongOpenHashMap order = new Long2LongOpenHashMap(seen.size());
-            for (int i = 0; i < seen.size(); i++) {
-                long key = seen.getLong(i);
-                // Coarsest first, then by how near the middle of the view, in ten-thousandths.
-                order.put(key, (long) (Far.MAX_LEVEL - Far.level(key)) << 32 | (long) ((1 - zoom.central(key)) * 1e4));
-            }
-            seen.unstableSort((a, b) -> Long.compare(order.get(a), order.get(b)));
+            FarZoom zoomedView = zoom;
+            // Coarsest first, then by how near the middle of the view, in ten-thousandths.
+            sortByRank(seen, key -> (long) (Far.MAX_LEVEL - Far.level(key)) << 32 | (long) ((1 - zoomedView.central(key)) * 1e4));
             for (int i = 0; i < Math.min(seen.size(), FarZoom.MAX_COLUMNS); i++) {
                 long key = seen.getLong(i);
                 zoomed.add(key);
@@ -1084,9 +1080,7 @@ public final class FarRenderer {
         requested.long2IntEntrySet().removeIf(entry -> !Far.kept(entry.getLongKey(), bx, bz, finest, hole, outer)
                 && (lead == null || !Far.kept(entry.getLongKey(), lead[0], lead[1], finest, hole, outer)) && !zoomed.contains(entry.getLongKey())
                 || ticks - entry.getIntValue() > RETRY_TICKS);
-        Long2LongOpenHashMap order = new Long2LongOpenHashMap(missing.size());
-        for (int i = 0; i < missing.size(); i++) order.put(missing.getLong(i), priority(missing.getLong(i), bx, bz));
-        missing.unstableSort((a, b) -> Long.compare(order.get(a), order.get(b)));
+        sortByRank(missing, key -> priority(key, bx, bz));
         // What a zoomed view looks at comes first, already in order: the player is looking right at it, and behind
         // everything else it sharpened only once the whole far view had loaded.
         plan.clear();
@@ -1114,14 +1108,27 @@ public final class FarRenderer {
      * level and in view first, nearest first, then the middles in view, which stand in for the finer
      * levels until those come; then the same behind.
      */
+    /**
+     * Sorts {@code keys} in place by {@code rank}, lowest first, and by key among equal ranks. Each rank is worked
+     * out once and sorted beside its key: looking both ranks up in a map at every comparison, tens of thousands of
+     * keys every plan, was about a seventh of the render thread while a far view filled.
+     */
+    static void sortByRank(LongArrayList keys, java.util.function.LongUnaryOperator rank) {
+        int size = keys.size();
+        if (size < 2) return;
+        long[] ranks = new long[size], sorted = keys.toLongArray();
+        for (int i = 0; i < size; i++) ranks[i] = rank.applyAsLong(sorted[i]);
+        it.unimi.dsi.fastutil.longs.LongArrays.quickSort(ranks, sorted);
+        keys.clear();
+        keys.addElements(0, sorted, 0, size);
+    }
+
     private void askPreviews(LongArrayList bare, int bx, int bz) {
         previewsAsked.long2IntEntrySet().removeIf(entry -> ticks - entry.getIntValue() > RETRY_TICKS);
         LongArrayList ask = new LongArrayList();
         for (int i = 0; i < bare.size(); i++) if (!previewsAsked.containsKey(bare.getLong(i))) ask.add(bare.getLong(i));
         if (ask.isEmpty()) return;
-        Long2LongOpenHashMap order = new Long2LongOpenHashMap(ask.size());
-        for (int i = 0; i < ask.size(); i++) order.put(ask.getLong(i), standInOrder(ask.getLong(i), bx, bz));
-        ask.unstableSort((a, b) -> Long.compare(order.get(a), order.get(b)));
+        sortByRank(ask, key -> standInOrder(key, bx, bz));
         for (int from = 0; from < ask.size(); from += CubePayloads.FarPreviewRequest.MAX_KEYS) {
             long[] keys = ask.subList(from, Math.min(ask.size(), from + CubePayloads.FarPreviewRequest.MAX_KEYS)).toLongArray();
             for (long key : keys) previewsAsked.put(key, ticks);
