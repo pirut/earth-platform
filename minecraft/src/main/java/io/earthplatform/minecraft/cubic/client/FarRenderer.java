@@ -1693,7 +1693,8 @@ public final class FarRenderer {
                 vertexBytes += result.bytes() - column.bytes;
                 column.bytes = result.bytes();
                 gpu.free(column.faces);
-                column.faces = gpu.upload(result.quads(), result.counts(), result.grid());
+                column.faces = gpu.upload(result.quads(), result.counts(), result.points());
+                gpu.colours(column.slot, column.faces);
                 column.meshedCubes = column.buildingCubes;
                 column.water = waterBuffers.upload(column.water, result.water(), column.x0, column.baseY(), column.z0);
                 column.wallSides = 0;

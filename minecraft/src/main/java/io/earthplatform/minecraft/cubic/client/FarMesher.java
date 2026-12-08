@@ -121,13 +121,19 @@ final class FarMesher {
      * faces per group in order, the points of its smooth ground (see {@link FarSmoothGround}) or null, and
      * its water, drawn see-through after everything opaque.
      */
-    record Built(long key, int version, int[] quads, int[] counts, @Nullable int[] grid, @Nullable Part water, @Nullable Part[] waterWalls) {
+    record Built(long key, int version, int[] quads, int[] counts, @Nullable int[] grid, @Nullable int[] colours, @Nullable Part water,
+                 @Nullable Part[] waterWalls) {
+        Built(long key, int version, int[] quads, int[] counts, @Nullable int[] grid, @Nullable Part water, @Nullable Part[] waterWalls) {
+            this(key, version, quads, counts, grid, null, water, waterWalls);
+        }
+        /** What is uploaded after the faces: smooth ground's points, or a blocky column's top colours (see {@link FarColumnMesh#colours}), or null. */
+        @Nullable int[] points() { return grid != null ? grid : colours; }
         void free() {
             if (water != null) water.free();
             for (Part wall : waterWalls) if (wall != null) wall.free();
         }
         long bytes() {
-            long bytes = quads.length * 4L + (grid == null ? 0 : grid.length * 4L) + (water == null ? 0 : water.bytes());
+            long bytes = quads.length * 4L + (points() == null ? 0 : points().length * 4L) + (water == null ? 0 : water.bytes());
             for (Part wall : waterWalls) if (wall != null) bytes += wall.bytes();
             return bytes;
         }

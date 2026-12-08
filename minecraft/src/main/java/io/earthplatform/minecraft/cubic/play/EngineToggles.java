@@ -137,6 +137,7 @@ public final class EngineToggles {
             on(CLIENT, Group.FAR_TERRAIN, "far.relief", RESTART, SODIUM),
             on(CLIENT, Group.FAR_TERRAIN, "far.faceLight", RESTART),
             on(CLIENT, Group.FAR_TERRAIN, "far.crowns", RESTART),
+            on(CLIENT, Group.FAR_TERRAIN, "far.gradient", RESTART),
             on(CLIENT, Group.FAR_TERRAIN, "far.closeTextures", RESTART),
             on(CLIENT, Group.FAR_TERRAIN, "far.fade", RESTART, SODIUM),
             on(CLIENT, Group.FAR_TERRAIN, "far.zoom", RESTART, SODIUM),

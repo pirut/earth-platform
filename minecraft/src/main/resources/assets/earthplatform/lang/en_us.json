@@ -125,6 +125,8 @@
   "earthplatform.configuration.farCloseTextures.tooltip": "While far terrain loads, coarse stand-ins seen up close keep block-sized textures. Off shows giant texture pixels on them, for comparing. Restart the game to apply.",
   "earthplatform.configuration.farFaceLight": "Far blocks lit face by face",
   "earthplatform.configuration.farFaceLight.tooltip": "Without a shader pack, far blocks keep lit tops and shaded sides until they are about a pixel wide, so far hills look like stacked blocks. Off lights them as one smooth slope from farther in. Restart the game to apply.",
+  "earthplatform.configuration.farGradient": "Blend far block colors",
+  "earthplatform.configuration.farGradient.tooltip": "Without a shader pack, the colors of far blocks 8 blocks wide and wider run into each other across their edges, the way biome colors blend up close, instead of each ending in a hard square. The blocks keep their shape. Restart the game to apply.",
   "earthplatform.configuration.farCrowns": "Tree crowns on far forests",
   "earthplatform.configuration.farCrowns.tooltip": "Without a shader pack, far forests too coarse to show single trees are shaded block by block as tree crowns with dark gaps between, instead of as one even sheet of leaves. Restart the game to apply.",
   "earthplatform.configuration.farRelief": "Sun-lit far hills and haze",

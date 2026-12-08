@@ -165,12 +165,13 @@ final class FarColumnMesh {
         if (!smooth) emitBottomCap();
         IntArrayList[] groups = new IntArrayList[GROUPS];
         for (int g = 0; g < GROUPS; g++) groups[g] = new IntArrayList();
-        int[] grid = null;
+        int[] grid = null, colours = null;
         if (smooth) {
             grid = new FarSmoothGround(this).emit(groups);
         } else {
             opaqueFlat.emitQuads(this, groups);
             emitSides(groups);
+            if (FarShaders.GRADIENT_ON && job.level() >= FarShaders.GRADIENT_FROM) colours = colours();
         }
         waterFlat.emitWater(this);
         int total = 0;
@@ -182,7 +183,62 @@ final class FarColumnMesh {
         Part waterPart = part(water, waterMemory);
         Part[] wallParts = new Part[4];
         for (int wall = 0; wall < 4; wall++) wallParts[wall] = part(waterWalls[wall], wallMemory[wall]);
-        return new Built(job.key(), job.version(), quads, counts, grid, waterPart, wallParts);
+        return new Built(job.key(), job.version(), quads, counts, grid, colours, waterPart, wallParts);
+    }
+
+    /** The ints of {@link #colours}: 18 x 18 voxel columns, uploaded four to a texel. */
+    static final int COLOUR_INTS = 18 * 18;
+    /** Marks a voxel column topped by leaves: leaves and ground do not blend into each other. */
+    private static final int LEAVES = 1 << 24;
+
+    /**
+     * The colour of what tops each voxel column (water aside), from one voxel column past each edge: this column's
+     * and the facing edges of the columns around it, so colours blend across column edges as within them
+     * (see {@code earth_gradient} in {@link FarShaders}). A column not here yet lends this one's edge.
+     */
+    int[] colours() {
+        int[] grid = new int[COLOUR_INTS];
+        boolean[] known = new boolean[COLOUR_INTS];
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            int cell = z * 16 + x;
+            int row = job.packet() == null ? FarMesher.top(job.sections(), x, z, true)
+                    : job.packet().top(cell, state -> !state.isAir() && !seeThrough(state));
+            BlockState state = at(job, x, row, z);
+            Holder<Biome> biome = row < 0 ? null : FarMesher.biome(job, x, row, z);
+            grid[(z + 1) * 18 + x + 1] = colour(row == groundRows[cell] ? cover(cell, state) : state, biome);
+            known[(z + 1) * 18 + x + 1] = true;
+        }
+        for (int cz = -1; cz <= 16; cz++) for (int cx = -1; cx <= 16; cx++) {
+            boolean insideX = cx >= 0 && cx < 16, insideZ = cz >= 0 && cz < 16;
+            if (insideX && insideZ) continue;
+            Side next = insideX || insideZ ? (job.sides() == null ? null : job.sides()[side(cx, cz)])
+                    : job.diagonals() == null ? null : job.diagonals()[(cz < 0 ? 0 : 2) + (cx < 0 ? 0 : 1)];
+            if (next == null || next.sections() == null && next.packet() == null) continue;
+            int x = cx & 15, z = cz & 15, row;
+            BlockState state;
+            Holder<Biome> biome = null;
+            if (next.packet() != null) {
+                row = next.packet().top(z * 16 + x, each -> !each.isAir() && !seeThrough(each));
+                state = row < 0 ? GROUND : next.packet().block(x, row, z);
+                if (row >= 0) biome = next.packet().biome(x, z);
+            } else {
+                row = FarMesher.top(next.sections(), x, z, true);
+                state = at(next.sections(), row, x, z);
+                if (row >= 0) biome = next.sections()[row >> 4].getBiomes().get(x >> 2, (row & 15) >> 2, z >> 2);
+            }
+            grid[(cz + 1) * 18 + cx + 1] = colour(state, biome);
+            known[(cz + 1) * 18 + cx + 1] = true;
+        }
+        for (int cz = -1; cz <= 16; cz++) for (int cx = -1; cx <= 16; cx++) {
+            int at = (cz + 1) * 18 + cx + 1;
+            if (!known[at]) grid[at] = grid[(Mth.clamp(cz, 0, 15) + 1) * 18 + Mth.clamp(cx, 0, 15) + 1];
+        }
+        return grid;
+    }
+
+    private int colour(BlockState state, @Nullable Holder<Biome> biome) {
+        FarFaces.Face face = job.faces().face(state, Direction.UP);
+        return multiply(face.rgb(), job.faces().tint(state, biome, face)) | (state.is(net.minecraft.tags.BlockTags.LEAVES) ? LEAVES : 0);
     }
 
     @Nullable private static Part part(@Nullable BufferBuilder builder, @Nullable ByteBufferBuilder memory) {

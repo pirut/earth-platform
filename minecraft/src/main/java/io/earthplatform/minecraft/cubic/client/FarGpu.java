@@ -50,6 +50,8 @@ import org.lwjgl.system.MemoryUtil;
  */
 final class FarGpu {
     private static final int QUAD_UNIT = 3, LOOK_UNIT = 4, COLUMN_UNIT = 5, ATLAS_UNIT = 0, LIGHT_UNIT = 2, BLOCKS_UNIT = 1;
+    /** Past the units {@link FarLod} keeps for the game's depth. */
+    private static final int GRID_UNIT = 8;
     /** Faces per buffer texture: 64 MB each. */
     private static final int ARENA_QUADS = 1 << 22;
 
@@ -73,6 +75,11 @@ final class FarGpu {
      */
     private static final boolean BATCH_STAMPS = !"false".equals(System.getProperty("earthplatform.far.batchStamps"));
     private final DirtyTexels stamped = new DirtyTexels();
+    /**
+     * By column slot, the texel its faces' grid of top colours starts at in their arena, or 0 for none (see
+     * {@link #colours}): the far terrain's own shader blends coarse voxels' colours from it.
+     */
+    private final TextureBuffer grids = new TextureBuffer(GL30C.GL_RGBA32I, 4096, true);
     private boolean stamping;
     private final TextureBuffer looks = new TextureBuffer(GL30C.GL_RGBA32UI, 8192, true);
     private final it.unimi.dsi.fastutil.ints.IntArrayList freeSlots = new it.unimi.dsi.fastutil.ints.IntArrayList();
@@ -135,7 +142,7 @@ final class FarGpu {
 
     /** A column's faces in one arena: {@code counts} faces per group, starting at {@code start}. */
     /** A column's faces in an arena; smooth when they include smooth ground, whose slopes can face the camera from below. */
-    record Allocation(Arena arena, FarArenaRanges.Allocation range, int start, int size, int[] counts, int[] firsts, boolean smooth) {}
+    record Allocation(Arena arena, FarArenaRanges.Allocation range, int start, int size, int[] counts, int[] firsts, boolean smooth, int colours) {}
 
     FarGpu() {
         RenderSystem.assertOnRenderThread();
@@ -246,10 +253,23 @@ final class FarGpu {
         int slot = freeSlots.isEmpty() ? nextSlot++ : freeSlots.popInt();
         columns.ensure(slot + 1);
         columns.upload(slot, new int[] {x0, baseY, z0, level});
+        colours(slot, null);
         return slot;
     }
 
     void freeSlot(int slot) { freeSlots.add(slot); }
+
+    /**
+     * Notes where the faces now drawn for a slot keep their grid of top colours (see {@link FarColumnMesh#colours}),
+     * or with null or faces that have none, that the slot has no such grid.
+     */
+    void colours(int slot, @Nullable Allocation faces) {
+        if (!FarShaders.GRADIENT_ON || slot < 0) return;
+        int value = faces == null ? 0 : faces.colours;
+        grids.ensure(slot + 1);
+        if (grids.contents[slot * 4] == value) return;
+        grids.upload(slot, new int[] {value, 0, 0, 0});
+    }
 
     /** Now on the fade clock: hundredths of a second, wrapping in 27 bits; never 0, which stands for "not fading". */
     static int now() {
@@ -325,7 +345,8 @@ final class FarGpu {
         int[] firsts = new int[counts.length];
         for (int i = 0, at = start; i < counts.length; at += counts[FarMesher.STORED[i]], i++) firsts[FarMesher.STORED[i]] = at;
         quadBytes += size * 16L;
-        return new Allocation(arena, range, start, size, counts.clone(), firsts, grid != null);
+        boolean smooth = grid != null && grid.length != FarColumnMesh.COLOUR_INTS;
+        return new Allocation(arena, range, start, size, counts.clone(), firsts, smooth, grid != null && !smooth ? start + faces : 0);
     }
 
     void free(@Nullable Allocation allocation) {
@@ -376,6 +397,7 @@ final class FarGpu {
         if (blocksBound) bind2d(BLOCKS_UNIT, FarBlockDepth.texture(), packMode);
         bindBuffer(LOOK_UNIT, looks.texture);
         bindBuffer(COLUMN_UNIT, columns.texture);
+        if (FarShaders.GRADIENT_ON && !packMode) bindBuffer(GRID_UNIT, grids.texture);
         GlStateManager._activeTexture(previousActive);
         previousVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
         GL30C.glBindVertexArray(vao);
@@ -513,6 +535,7 @@ final class FarGpu {
         GL20C.glUniform1i(program.location("earth_Quads"), QUAD_UNIT);
         GL20C.glUniform1i(program.location("earth_Looks"), LOOK_UNIT);
         GL20C.glUniform1i(program.location("earth_Columns"), COLUMN_UNIT);
+        if (FarShaders.GRADIENT_ON && !packMode) GL20C.glUniform1i(program.location("earth_Grids"), GRID_UNIT);
         GL20C.glUniform1i(program.location("earth_Atlas"), ATLAS_UNIT);
         GL20C.glUniform1i(program.location("earth_Lightmap"), LIGHT_UNIT);
         GL20C.glUniform1i(program.location("earth_GameDepth"), FarLod.vanillaUnit());
@@ -614,6 +637,7 @@ final class FarGpu {
         flush();
         recording = null;
         for (int unit : new int[] {QUAD_UNIT, LOOK_UNIT, COLUMN_UNIT}) bindBuffer(unit, 0);
+        if (FarShaders.GRADIENT_ON && !packMode) bindBuffer(GRID_UNIT, 0);
         restore2d(ATLAS_UNIT);
         restore2d(LIGHT_UNIT);
         if (blocksBound) restore2d(BLOCKS_UNIT);
@@ -1406,6 +1430,7 @@ final class FarGpu {
         for (Arena arena : arenas) arena.close();
         arenas.clear();
         columns.close();
+        grids.close();
         looks.close();
         for (Program[] programs : new Program[][] {vanilla, precise, pack, packNear, vanillaGround, packGround, packNearGround})
             if (programs != null) for (Program program : programs) if (program != null) program.close();
