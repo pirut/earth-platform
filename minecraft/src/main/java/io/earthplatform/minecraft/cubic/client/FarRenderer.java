@@ -1298,8 +1298,13 @@ public final class FarRenderer {
             // A column is drawn in its four children only once all four are there (see childrenReady), so the four
             // count as in or out of view together, by their parent's middle: with each on its own, the one behind
             // the player came seconds after its three in view, and their parent stood whole over them until then.
-            long px0 = level < Far.MAX_LEVEL ? (long) (x >> 1) * 2 * width : x0, pz0 = level < Far.MAX_LEVEL ? (long) (z >> 1) * 2 * width : z0;
-            int pwidth = level < Far.MAX_LEVEL ? 2 * width : width;
+            // The coarsest real middles go by their grandparent, the coarsest level's column: its other three
+            // children near the player are stand-ins left unmeshed (see overGround), ready only once their own four
+            // are in. Going by the parent alone, those twelve came after every finer column for two kilometres
+            // round, and on a Mac the coarsest stand-in stood whole over ground that was all there from 3 s until 12 s.
+            int up = level == STAND_IN_LEVELS && level + 2 <= Far.MAX_LEVEL ? 2 : level < Far.MAX_LEVEL ? 1 : 0;
+            int pwidth = width << up;
+            long px0 = (long) (x >> up) * pwidth, pz0 = (long) (z >> up) * pwidth;
             double together = viewWeight(px0, pz0, pwidth, bx, bz, lookX, lookZ);
             // How far, too, is the parent's distance: a column at some distance shows only once every coarser column
             // over it has given way, each to its own four, and those four reach up to their width further out. Ranked
