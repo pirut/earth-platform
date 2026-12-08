@@ -283,6 +283,8 @@
   "earthplatform.configuration.climateRowChunks.tooltip": "Keeps CHELSA climate rows in memory as 2048-column chunks. Off keeps them whole, which decodes whole rows far more often. The same values. Restart the game to apply.",
   "earthplatform.configuration.copernicusFastWeight": "Fast Copernicus fill weights",
   "earthplatform.configuration.copernicusFastWeight.tooltip": "Off makes the Copernicus fill ask the shared caches for each tile pixel's check size and part, for comparing. The same weights. Restart the game to apply.",
+  "earthplatform.configuration.earthDryCells": "Skip water lookups in dry areas",
+  "earthplatform.configuration.earthDryCells.tooltip": "Where a whole area of the land cover map holds no water and no river, the terrain rules that look for water beside each column are answered at once. The world comes out the same. Off asks every point, as before. Restart the game to apply.",
   "earthplatform.configuration.earthEveryLayer": "Lay every elevation layer over every tile",
   "earthplatform.configuration.earthEveryLayer.tooltip": "On lays every elevation layer over every tile, as before, also where a later layer replaces a tile whole. The same tiles; for comparing how long a trip waits. Restart the game to apply.",
   "earthplatform.configuration.cubesFastBlobs": "Fast ore and rock blobs",

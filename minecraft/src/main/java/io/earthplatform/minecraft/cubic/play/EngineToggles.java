@@ -227,6 +227,7 @@ public final class EngineToggles {
             on(COMMON, Group.SPEEDUPS, "climate.rowChunks", RESTART),
             on(COMMON, Group.SPEEDUPS, "copernicus.fastWeight", RESTART),
             off(COMMON, Group.SPEEDUPS, "earth.everyLayer", RESTART),
+            on(COMMON, Group.SPEEDUPS, "earth.dryCells", RESTART),
             on(COMMON, Group.SPEEDUPS, "cubes.fastBlobs", RESTART),
             on(COMMON, Group.SPEEDUPS, "cubes.plainRandom", RESTART),
             on(COMMON, Group.SPEEDUPS, "cubes.fastLight", RESTART),
