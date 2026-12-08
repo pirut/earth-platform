@@ -22,6 +22,8 @@ The first release of Earth Platform for Minecraft 1.21.1 and NeoForge 21.1.
 - Optional ground colors guided by Sentinel-2 cloudless satellite imagery (off by default).
 - No cities: built-up land becomes the wild land around it.
 
+- Other mods can build into the terrain as it generates (`EarthPlaces.decorateCubes`), and read a column's generated ground height (`EarthPlaces.groundY`).
+
 ### Survival
 - Ordinary survival at any height: mining, crafting, light, death and respawn.
 - The ground you explore is saved with the world, as in vanilla, so places you've been load from the save. Only the surface and what you change are kept, about 2 to 4 MB per square kilometer.
