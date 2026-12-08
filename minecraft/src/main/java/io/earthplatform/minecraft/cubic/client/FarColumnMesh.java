@@ -186,19 +186,20 @@ final class FarColumnMesh {
         return new Built(job.key(), job.version(), quads, counts, grid, colours, waterPart, wallParts);
     }
 
-    /** The ints of {@link #colours}: 18 x 18 voxel columns, uploaded four to a texel. */
-    static final int COLOUR_INTS = 18 * 18;
+    /** The ints of {@link #colours}: 18 x 18 voxel columns, two to an int and eight to a texel. */
+    static final int COLOUR_INTS = 164;
     /** Marks a voxel column topped by leaves: leaves and ground do not blend into each other. */
-    private static final int LEAVES = 1 << 24;
+    private static final int LEAVES = 1 << 15;
 
     /**
      * The colour of what tops each voxel column (water aside), from one voxel column past each edge: this column's
      * and the facing edges of the columns around it, so colours blend across column edges as within them
-     * (see {@code earth_gradient} in {@link FarShaders}). A column not here yet lends this one's edge.
+     * (see {@code earth_gradient} in {@link FarShaders}). A column not here yet lends this one's edge. Each is 16
+     * bits, five each of red, green and blue under {@link #LEAVES}; null when all are one colour, which blends into nothing.
      */
-    int[] colours() {
-        int[] grid = new int[COLOUR_INTS];
-        boolean[] known = new boolean[COLOUR_INTS];
+    @Nullable int[] colours() {
+        int[] grid = new int[18 * 18];
+        boolean[] known = new boolean[18 * 18];
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             int cell = z * 16 + x;
             int row = job.packet() == null ? FarMesher.top(job.sections(), x, z, true)
@@ -233,12 +234,28 @@ final class FarColumnMesh {
             int at = (cz + 1) * 18 + cx + 1;
             if (!known[at]) grid[at] = grid[(Mth.clamp(cz, 0, 15) + 1) * 18 + Mth.clamp(cx, 0, 15) + 1];
         }
-        return grid;
+        int[] packed = new int[COLOUR_INTS];
+        boolean even = true;
+        for (int at = 0; at < grid.length; at++) {
+            even &= grid[at] == grid[0];
+            packed[at >> 1] |= grid[at] << (at & 1) * 16;
+        }
+        return even ? null : packed;
     }
 
+    /** The block and biome {@link #colour} was last asked for: next-door voxel columns mostly share both. */
+    @Nullable private BlockState colouredState;
+    @Nullable private Holder<Biome> colouredBiome;
+    private int coloured;
+
     private int colour(BlockState state, @Nullable Holder<Biome> biome) {
+        if (state == colouredState && biome == colouredBiome) return coloured;
         FarFaces.Face face = job.faces().face(state, Direction.UP);
-        return multiply(face.rgb(), job.faces().tint(state, biome, face)) | (state.is(net.minecraft.tags.BlockTags.LEAVES) ? LEAVES : 0);
+        int rgb = multiply(face.rgb(), job.faces().tint(state, biome, face));
+        coloured = (rgb >> 19 & 31) << 10 | (rgb >> 11 & 31) << 5 | rgb >> 3 & 31 | (state.is(net.minecraft.tags.BlockTags.LEAVES) ? LEAVES : 0);
+        colouredState = state;
+        colouredBiome = biome;
+        return coloured;
     }
 
     @Nullable private static Part part(@Nullable BufferBuilder builder, @Nullable ByteBufferBuilder memory) {

@@ -80,6 +80,7 @@ final class FarGpu {
      * {@link #colours}): the far terrain's own shader blends coarse voxels' colours from it.
      */
     private final TextureBuffer grids = new TextureBuffer(GL30C.GL_RGBA32I, 4096, true);
+    private final DirtyTexels gridded = new DirtyTexels();
     private boolean stamping;
     private final TextureBuffer looks = new TextureBuffer(GL30C.GL_RGBA32UI, 8192, true);
     private final it.unimi.dsi.fastutil.ints.IntArrayList freeSlots = new it.unimi.dsi.fastutil.ints.IntArrayList();
@@ -268,7 +269,9 @@ final class FarGpu {
         int value = faces == null ? 0 : faces.colours;
         grids.ensure(slot + 1);
         if (grids.contents[slot * 4] == value) return;
-        grids.upload(slot, new int[] {value, 0, 0, 0});
+        // Uploaded together before the next draw: one write per column taken held every frame up behind it.
+        grids.contents[slot * 4] = value;
+        gridded.mark(slot);
     }
 
     /** Now on the fade clock: hundredths of a second, wrapping in 27 bits; never 0, which stands for "not fading". */
@@ -397,7 +400,10 @@ final class FarGpu {
         if (blocksBound) bind2d(BLOCKS_UNIT, FarBlockDepth.texture(), packMode);
         bindBuffer(LOOK_UNIT, looks.texture);
         bindBuffer(COLUMN_UNIT, columns.texture);
-        if (FarShaders.GRADIENT_ON && !packMode) bindBuffer(GRID_UNIT, grids.texture);
+        if (FarShaders.GRADIENT_ON && !packMode) {
+            gridded.flush(grids::uploadRange);
+            bindBuffer(GRID_UNIT, grids.texture);
+        }
         GlStateManager._activeTexture(previousActive);
         previousVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
         GL30C.glBindVertexArray(vao);

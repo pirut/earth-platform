@@ -593,9 +593,14 @@ final class FarShaders {
             }
 
             #ifdef EARTH_GRADIENT
+            // A voxel column's top colour as its mesh keeps it: five bits each of red, green and blue, and whether it is leaves.
             uint earth_topColour(ivec2 cell) {
                 int at = cell.y * 18 + cell.x;
-                return texelFetch(earth_Quads, earth_grid + (at >> 2))[at & 3];
+                return (texelFetch(earth_Quads, earth_grid + (at >> 3))[(at >> 1) & 3] >> (uint(at & 1) * 16u)) & 0xFFFFu;
+            }
+
+            vec3 earth_topRgb(uint colour) {
+                return vec3(float((colour >> 10) & 31u), float((colour >> 5) & 31u), float(colour & 31u)) / 31.0;
             }
 
             // What a coarse voxel's colour gains or loses towards the voxels around it: each top's colour holds at its
@@ -606,16 +611,16 @@ final class FarShaders {
                 vec2 inward = earth_face == 2u ? vec2(0.0, 1.0) : earth_face == 3u ? vec2(0.0, -1.0)
                         : earth_face == 4u ? vec2(1.0, 0.0) : earth_face == 5u ? vec2(-1.0, 0.0) : vec2(0.0);
                 uint own = earth_topColour(clamp(ivec2(floor(earth_cellAt + inward * 0.5)), ivec2(0), ivec2(15)) + 1);
-                uint kind = own >> 24;
+                uint kind = own >> 15;
                 if (kind != (((earth_flags >> 4) & 15u) == 1u ? 1u : 0u)) return vec3(0.0);
                 vec2 at = clamp(earth_cellAt + 0.5, vec2(0.0), vec2(17.0));
                 ivec2 first = min(ivec2(floor(at)), ivec2(16));
                 vec2 part = at - vec2(first);
-                vec3 mine = earth_lookRgb(own);
+                vec3 mine = earth_topRgb(own);
                 uint a = earth_topColour(first), b = earth_topColour(first + ivec2(1, 0));
                 uint c = earth_topColour(first + ivec2(0, 1)), d = earth_topColour(first + ivec2(1, 1));
-                vec3 ca = a >> 24 == kind ? earth_lookRgb(a) : mine, cb = b >> 24 == kind ? earth_lookRgb(b) : mine;
-                vec3 cc = c >> 24 == kind ? earth_lookRgb(c) : mine, cd = d >> 24 == kind ? earth_lookRgb(d) : mine;
+                vec3 ca = a >> 15 == kind ? earth_topRgb(a) : mine, cb = b >> 15 == kind ? earth_topRgb(b) : mine;
+                vec3 cc = c >> 15 == kind ? earth_topRgb(c) : mine, cd = d >> 15 == kind ? earth_topRgb(d) : mine;
                 // The texture is tinted after this, so the change is given as the tint will scale it.
                 return (mix(mix(ca, cb, part.x), mix(cc, cd, part.x), part.y) - mine) / max(earth_tint, vec3(1.0 / 255.0));
             }
