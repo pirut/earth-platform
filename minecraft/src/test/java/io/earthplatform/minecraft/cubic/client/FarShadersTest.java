@@ -42,7 +42,9 @@ class FarShadersTest {
         String source = FarShaders.packVertex("#version 330 core\n", "vec2 earth_taaOffset() { return vec2(0.0); }\n");
         assertTrue(source.startsWith("#version 330 core\n#define EARTH_JITTER\n"), source);
         assertTrue(source.indexOf("earth_taaOffset() {") < source.indexOf("void main()"));
-        assertEquals("#version 330 core\n" + FarShaders.VERTEX, FarShaders.packVertex("#version 330 core\n", null));
+        // A pack's far terrain has no colour gradient (see far.gradient); otherwise it is the game's own vertex shader.
+        assertEquals("#version 330 core\n" + FarShaders.VERTEX.replace("#define EARTH_GRADIENT\n", ""),
+                FarShaders.packVertex("#version 330 core\n", null));
     }
 
     /** Photon v1.3b's voxy_opaque.glsl normal, which comes from Voxy's own example. */
