@@ -15,9 +15,24 @@ for the blocks in each world.
 | `toLatLon(Level, x, z)` | `double[]{latitude, longitude}` for a block position, or `null`. |
 | `seaLevel(Level)` | The block height of sea level (62). A block of height is a real metre, so elevation is `y - seaLevel`. |
 | `metresPerBlock(Level, x, z)` | Real metres one block spans east-west at that spot (`/earth where` calls it the stretch), or 0 off the Earth. |
+| `groundY(Level, x, z)` | The generated ground height of a column (the top solid block of the terrain as generated, before any building), or `Integer.MIN_VALUE` off the Earth. On the server thread it never waits, and answers `Integer.MIN_VALUE` while that ground is not worked out yet; elsewhere it may wait for map data. |
+| `decorateCubes(CubeDecorator)` | Adds to Earth cubes as they generate (below). |
 
 Every method is cheap, works on the server and the client, and answers "not an Earth world" for the Nether, the End
 and any other level. The class only gains methods; existing ones keep their meaning.
+
+## Building into the terrain
+
+`decorateCubes` lets a mod add blocks to cubes as they are generated, so what it builds is part of the terrain the
+first time anyone sees it, rather than placed after the cube loads. Register a `CubeDecorator` once during setup. It
+runs on the cube workers for every generated cube (never one read from the save), before the cube is in the level:
+
+- write into the cube's `LevelChunkSection` at `(x & 15, y & 15, z & 15)`, and add block entity tags at absolute
+  positions inside the cube to the list it is given; never touch the level;
+- be fast, thread-safe and deterministic: cubes nobody changed are not saved, but made again, decorators included;
+- `groundY` (an `IntBinaryOperator` of x and z) gives a column's generated ground height and may wait for map data.
+
+This is the same hook as Chunks3's `CubeDecorators`. The far terrain does not show what decorators add.
 
 ## Using it
 

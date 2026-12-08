@@ -6,10 +6,20 @@ import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
 import io.earthplatform.minecraft.cubic.mixin.NetherPortalAccess;
+import io.earthplatform.minecraft.cubic.ArrivalWait;
+import io.earthplatform.minecraft.cubic.CubeKey;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.Set;
 import javax.annotation.Nullable;
 import net.minecraft.BlockUtil;
+import net.minecraft.ChatFormatting;
+import net.minecraft.Util;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -59,66 +69,194 @@ public final class CubicPortals {
     }
 
     /**
-     * Where a Nether portal leads an entity standing in it, when that is the cubic world: always
-     * for players who live there, and for anything else when the portal was built from it.
+     * What a Nether portal in the Nether does with an entity this tick, when it leads to the cubic world: the move
+     * there, or none yet ({@link #WAIT}) while the cubes at its exit are made.
      */
-    @Nullable public static net.minecraft.world.level.portal.DimensionTransition fromNether(ServerLevel nether, Entity entity, BlockPos portal) {
+    public record Exit(@Nullable DimensionTransition transition) {}
+
+    /** No move this tick: the cubes at the exit are being made, and the entity stays in the portal to try again. */
+    public static final Exit WAIT = new Exit(null);
+
+    /** Ticks the cubes a waiting crossing asked for stay held after the entity last stood in the portal. */
+    private static final int HOLD_TICKS = 40;
+    /** How far, in blocks, the target may shift (an entity moving about in the portal) and still be the same crossing. */
+    private static final int SAME_CROSSING = 32;
+
+    /** What holds the cubes a crossing waits on: a type of its own, so no other holder can collide with it. */
+    private record CrossingHold(UUID entity) {}
+
+    /**
+     * A crossing into the cubic world waiting on its exit: the column it comes out at, the ground there (read off the
+     * server thread, once a portal has to be built), and the server ticks it began and was last asked about on.
+     */
+    private static final class Crossing {
+        final ServerCubeWorld cubes;
+        final int x, z, since;
+        int seen;
+        @Nullable CompletableFuture<Integer> ground;
+        boolean told;
+
+        Crossing(ServerCubeWorld cubes, int x, int z, int since) {
+            this.cubes = cubes;
+            this.x = x;
+            this.z = z;
+            this.since = since;
+            this.seen = since;
+        }
+    }
+
+    /** Whether a crossing aimed at one column, asked about again aiming at another, is the same crossing. */
+    static boolean sameCrossing(int x, int z, int targetX, int targetZ) {
+        return Math.max(Math.abs(x - targetX), Math.abs(z - targetZ)) <= SAME_CROSSING;
+    }
+
+    /** Whether a crossing begun on server tick {@code since} has waited past {@link ArrivalWait#GIVE_UP} by {@code now}. */
+    static boolean overdue(int since, int now) { return now - since > ArrivalWait.GIVE_UP; }
+
+    /** Server thread. Crossings waiting on their exit, by entity. */
+    private static final Map<UUID, Crossing> CROSSINGS = new HashMap<>();
+
+    /**
+     * Where a Nether portal leads an entity standing in it, when that is the cubic world: always for players who live
+     * there, and for anything else when the portal was built from it. Null when it leads elsewhere (vanilla's way).
+     *
+     * <p>Only cubes already loaded are read here, and no map data: the Nether at eight times scale often comes out
+     * where nobody has been, whose cubes (and, for a generator that downloads its data, the ground itself) can take
+     * many seconds to make. Those are asked for off the server thread and held, and {@link #WAIT} keeps the entity in
+     * the portal, asking again each tick, until they are in; a crossing whose cubes can't be had by
+     * {@link ArrivalWait#GIVE_UP} is given up, and the entity must step out and back in to try again.
+     */
+    @Nullable public static Exit fromNether(ServerLevel nether, Entity entity, BlockPos portal) {
         ServerLevel cubic = cubicLevel(nether);
         if (cubic == null || !(CubicLevel.of(cubic) instanceof ServerCubeWorld cubes)) return null;
+        int now = nether.getServer().getTickCount();
+        CROSSINGS.values().removeIf(waiting -> now - waiting.seen > HOLD_TICKS);
         double scale = DimensionType.getTeleportationScale(nether.dimensionType(), cubic.dimensionType());
         BlockPos target = cubic.getWorldBorder().clampToBounds(entity.getX() * scale, entity.getY(), entity.getZ() * scale);
+        UUID id = entity.getUUID();
+        Crossing crossing = CROSSINGS.get(id);
+        if (crossing == null || crossing.cubes != cubes || !sameCrossing(crossing.x, crossing.z, target.getX(), target.getZ())) {
+            crossing = new Crossing(cubes, target.getX(), target.getZ(), now);
+            CROSSINGS.put(id, crossing);
+        }
+        // An entity shifting about in the portal keeps the column it first aimed at, so its wait carries on.
+        target = new BlockPos(crossing.x, target.getY(), crossing.z);
+        CrossingHold hold = new CrossingHold(id);
         Registry registry = Registry.of(cubic);
-        BlockPos found = nearest(cubes, registry, target, SEARCH);
-        if (found == null) found = nearest(cubes, registry, target, LINK_SEARCH);
+        BlockPos found = nearest(cubes, registry, hold, target, SEARCH);
+        if (found == null) found = nearest(cubes, registry, hold, target, LINK_SEARCH);
+        if (found == NOT_READY) return waiting(entity, crossing, now);
         boolean home = entity instanceof ServerPlayer player && player.getTags().contains(HOME_TAG);
-        if (found == null && !home) return null;
+        if (found == null && !home) {
+            CROSSINGS.remove(id);
+            return null;
+        }
 
         BlockUtil.FoundRectangle exit;
         // The exit keeps a portal ticket, as vanilla's does: what keeps a portal item loop's far side loaded and ticking.
-        net.minecraft.world.level.portal.DimensionTransition.PostDimensionTransition after;
+        DimensionTransition.PostDimensionTransition after;
         if (found != null) {
             BlockState state = cubes.getBlockState(found);
             exit = BlockUtil.getLargestRectangleAround(found, state.getValue(NetherPortalBlock.AXIS), 21, Direction.Axis.Y, 21,
                     pos -> cubes.getBlockState(pos) == state);
             BlockPos ticketAt = found;
-            after = net.minecraft.world.level.portal.DimensionTransition.PLAY_PORTAL_SOUND.then(arrived -> arrived.placePortalTicket(ticketAt));
+            after = DimensionTransition.PLAY_PORTAL_SOUND.then(arrived -> arrived.placePortalTicket(ticketAt));
         } else {
+            // A new portal: the ground under it is read off the server thread, as a generator may fetch it over the network.
+            if (crossing.ground == null) {
+                CubeGenerator generator = cubes.generator();
+                int x = crossing.x, z = crossing.z;
+                crossing.ground = CompletableFuture.supplyAsync(() -> {
+                    generator.prepareNear(x, z);
+                    return Math.max(generator.surfaceY(x, z), generator.waterY(x, z));
+                }, Util.ioPool());
+            }
+            if (!crossing.ground.isDone()) return waiting(entity, crossing, now);
+            int ground;
+            try {
+                ground = crossing.ground.join();
+            } catch (RuntimeException failed) {
+                io.earthplatform.minecraft.EarthPlatformMod.LOGGER.warn("The ground past a Nether portal at {}, {} could not be read: {}", crossing.x, crossing.z, failed.toString());
+                return givenUp(entity, id);
+            }
+            if (!buildReady(cubes, hold, crossing.x, ground, crossing.z)) return waiting(entity, crossing, now);
             Direction.Axis axis = nether.getBlockState(portal).getOptionalValue(NetherPortalBlock.AXIS).orElse(Direction.Axis.X);
-            exit = build(cubic, cubes, target.getX(), target.getZ(), axis);
-            after = net.minecraft.world.level.portal.DimensionTransition.PLAY_PORTAL_SOUND.then(net.minecraft.world.level.portal.DimensionTransition.PLACE_PORTAL_TICKET);
+            exit = build(cubic, cubes, crossing.x, ground, crossing.z, axis);
+            after = DimensionTransition.PLAY_PORTAL_SOUND.then(DimensionTransition.PLACE_PORTAL_TICKET);
         }
-        return NetherPortalAccess.earthplatform$exit(entity, portal, exit, cubic, after);
+        CROSSINGS.remove(id);
+        return new Exit(NetherPortalAccess.earthplatform$exit(entity, portal, exit, cubic, after));
     }
 
-    /** The registered portal block closest to a target column within a square, checked against the real block. */
-    @Nullable private static BlockPos nearest(ServerCubeWorld cubes, Registry registry, BlockPos target, int search) {
+    /**
+     * A crossing waits a tick more: vanilla set the entity's portal cooldown before asking where the portal leads,
+     * which would hold it in the portal without asking again until it stepped out, so the cooldown is cleared.
+     */
+    private static Exit waiting(Entity entity, Crossing crossing, int now) {
+        crossing.seen = now;
+        if (overdue(crossing.since, now)) return givenUp(entity, entity.getUUID());
+        entity.setPortalCooldown(0);
+        if (!crossing.told && entity instanceof ServerPlayer player) {
+            crossing.told = true;
+            player.displayClientMessage(Component.literal("Loading the ground past the portal...").withStyle(ChatFormatting.GRAY), true);
+        }
+        return WAIT;
+    }
+
+    /** A crossing whose exit can't be had now: dropped, and the cooldown vanilla set keeps the entity from trying again until it steps out. */
+    private static Exit givenUp(Entity entity, UUID id) {
+        CROSSINGS.remove(id);
+        if (entity instanceof ServerPlayer player)
+            player.displayClientMessage(Component.literal("The ground past this portal could not be loaded yet. Step out and try again in a minute."), false);
+        return WAIT;
+    }
+
+    /** {@link #nearest}'s answer while the cubes about a registered portal are still being made. */
+    private static final BlockPos NOT_READY = new BlockPos(Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE);
+
+    /**
+     * The registered portal block closest to a target column within a square, checked against the real block once the
+     * cubes about it are in; {@link #NOT_READY} (compared by identity) while they are asked of the workers and held.
+     */
+    @Nullable private static BlockPos nearest(ServerCubeWorld cubes, Registry registry, Object hold, BlockPos target, int search) {
         while (true) {
-            BlockPos best = null;
-            long bestDistance = Long.MAX_VALUE;
-            for (BlockPos pos : registry.portals) {
-                long dx = pos.getX() - target.getX(), dz = pos.getZ() - target.getZ();
-                if (Math.abs(dx) > search || Math.abs(dz) > search) continue;
-                // Prefer the nearest column, then the lowest block, so the rectangle grows from its bottom.
-                long distance = (dx * dx + dz * dz) * 65536L + (pos.getY() - (long) CubeWorld.MIN_Y);
-                if (distance < bestDistance) { bestDistance = distance; best = pos; }
-            }
+            // Prefer the nearest column, then the lowest block, so the rectangle grows from its bottom.
+            BlockPos best = registry.nearest(target, search);
             if (best == null) return null;
-            cubes.loadAround(best);
+            // The frame round it is read next, up to 21 blocks off.
+            if (!held(cubes, hold, best.getX() >> 4, best.getY() >> 4, best.getZ() >> 4, 1, 1)) return NOT_READY;
             if (cubes.getBlockState(best).is(Blocks.NETHER_PORTAL)) return best;
             registry.remove(best);
         }
     }
 
+    /** Whether the cubes a new portal at a column reads and builds in are in: holds them, asking the workers for the rest. */
+    private static boolean buildReady(ServerCubeWorld cubes, Object hold, int x, int ground, int z) {
+        return held(cubes, hold, x >> 4, ground >> 4, z >> 4, 2, 1);
+    }
+
     /**
-     * Builds a portal near a column: on the nearest level dry ground with room to step out, else
-     * on an obsidian platform at the target, clearing the space around it like vanilla does.
+     * Holds the cubes within {@code across} cubes of a cube sideways and {@code up} up and down for {@code hold},
+     * asking the workers for those not loaded (never made here); whether they are all loaded now.
      */
-    private static BlockUtil.FoundRectangle build(ServerLevel level, ServerCubeWorld cubes, int x, int z, Direction.Axis axis) {
-        CubeGenerator generator = cubes.generator();
-        int ground = Math.max(generator.surfaceY(x, z), generator.waterY(x, z));
-        for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) for (int dy = -1; dy <= 1; dy++) {
-            cubes.loadNow((x >> 4) + dx, (ground >> 4) + dy, (z >> 4) + dz);
+    private static boolean held(ServerCubeWorld cubes, Object hold, int cx, int cy, int cz, int across, int up) {
+        long[] keys = new long[(2 * across + 1) * (2 * across + 1) * (2 * up + 1)];
+        int i = 0;
+        boolean all = true;
+        for (int dz = -across; dz <= across; dz++) for (int dx = -across; dx <= across; dx++) for (int dy = -up; dy <= up; dy++) {
+            keys[i++] = CubeKey.pack(cx + dx, cy + dy, cz + dz);
+            if (!cubes.isLoaded(new BlockPos((cx + dx) << 4, (cy + dy) << 4, (cz + dz) << 4))) all = false;
         }
+        cubes.keepFor(hold, HOLD_TICKS, keys);
+        return all;
+    }
+
+    /**
+     * Builds a portal near a column whose ground is known, with its cubes loaded (see {@link #buildReady}): on the
+     * nearest level dry ground with room to step out, else on an obsidian platform at the target, clearing the space
+     * around it like vanilla does.
+     */
+    private static BlockUtil.FoundRectangle build(ServerLevel level, ServerCubeWorld cubes, int x, int ground, int z, Direction.Axis axis) {
         Direction along = axis == Direction.Axis.X ? Direction.EAST : Direction.SOUTH;
         Direction across = along.getClockWise();
         BlockPos spot = null;
@@ -196,6 +334,19 @@ public final class CubicPortals {
             int[] packed = tag.getIntArray("portals");
             for (int i = 0; i + 2 < packed.length; i += 3) registry.portals.add(new BlockPos(packed[i], packed[i + 1], packed[i + 2]));
             return registry;
+        }
+
+        /** The portal block nearest a target column within a square of {@code search} blocks, then the lowest; null for none. */
+        @Nullable BlockPos nearest(BlockPos target, int search) {
+            BlockPos best = null;
+            long bestDistance = Long.MAX_VALUE;
+            for (BlockPos pos : portals) {
+                long dx = pos.getX() - target.getX(), dz = pos.getZ() - target.getZ();
+                if (Math.abs(dx) > search || Math.abs(dz) > search) continue;
+                long distance = (dx * dx + dz * dz) * 65536L + (pos.getY() - (long) CubeWorld.MIN_Y);
+                if (distance < bestDistance) { bestDistance = distance; best = pos; }
+            }
+            return best;
         }
 
         void add(BlockPos pos) { if (portals.add(pos)) setDirty(); }

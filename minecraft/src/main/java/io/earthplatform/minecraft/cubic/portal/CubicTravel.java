@@ -4,6 +4,7 @@ import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
+import io.earthplatform.minecraft.cubic.play.EarthWorlds;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -31,6 +32,9 @@ public final class CubicTravel {
     public static DimensionTransition home(ServerPlayer player, DimensionTransition target) {
         if (!CubicPortals.livesInCubic(player) || Cubic.isCubic(target.newLevel().dimension())) return target;
         if (player.getRespawnPosition() != null && !target.missingRespawnBlock()) return target;
+        // An Earth world lands players in its stand-in overworld itself, finding the ground off the server thread: they
+        // wait there as on joining. Searching and loading the landing here held the server thread past its watchdog.
+        if (target.newLevel().dimension() == Level.OVERWORLD && EarthWorlds.landsArrivals()) return target;
         ServerLevel cubic = CubicPortals.cubicLevel(player.serverLevel());
         if (cubic == null || !(CubicLevel.of(cubic) instanceof ServerCubeWorld cubes)) return target;
         // Its ground could not be loaded, or the landing search found the terrain unavailable: vanilla's respawn, rather than a hole or a crash.

@@ -134,6 +134,9 @@ public final class EarthWorlds {
 
     public static void stopped() { session = null; chosen = null; }
 
+    /** Whether the running world brings players in its overworld to the Earth itself, off the server thread (an Earth world does). */
+    public static boolean landsArrivals() { return session != null; }
+
     public static void loggedIn(Player entity) {
         if (entity instanceof ServerPlayer player) {
             EarthSolar.sync(player);
@@ -569,24 +572,25 @@ public final class EarthWorlds {
         // A moved spawn whose landing is still being found: travel there like any trip.
         if (found == null && spawn.isPresent())
             return CubicEvents.travel(source, player, spawn.get().latitude(), spawn.get().longitude(), spawn.get().viewLatitude(), spawn.get().viewLongitude(), fare, null);
+        // A player still waiting to come into the Earth lands at its spawn anyway.
+        if (running != null && running.waiting.contains(player.getUUID())) {
+            source.sendSuccess(() -> Component.literal(source.getPlayer() == player ? "You are still on your way into the Earth."
+                    : player.getGameProfile().getName() + " is still on the way into the Earth."), false);
+            return 1;
+        }
         int[] view = Session.view(cubes);
-        Vec3 spot = found != null ? CubicEvents.arrivalAtIfAvailable(cubes, found) : CubicEvents.arrivalIfAvailable(cubes, view);
-        if (spot == null) {
-            source.sendFailure(Component.literal("Could not load the ground at the server spawn yet. Try again in a minute."));
-            return 0;
-        }
-        float yaw = CubicEvents.lookOut(cubes, spot, CubicEvents.facing(spot, view, player.getYRot()));
-        // Charged only once the move is confirmed: a mod vetoing the teleport leaves them where they were, unpaid.
-        if (!EarthRules.land(source, player, fare, () -> {
-            player.teleportTo(level, spot.x, spot.y, spot.z, yaw, 0.0F);
-            return CubicEvents.arrivedAt(player, level, spot);
-        })) return 0;
-        CubicEvents.cancelTrip(cubes, player); // landed another way: a trip still pending must not pull them off
-        if (source.getPlayer() == player) {
-            try { return CubicEvents.where(source); } catch (com.mojang.brigadier.exceptions.CommandSyntaxException notAPlayer) { return 1; }
-        }
-        source.sendSuccess(() -> Component.literal("Sent " + player.getGameProfile().getName() + " to the server spawn."), true);
-        return 1;
+        int[] start = Session.start(cubes);
+        // The landing search (when the start's is not found yet) reads ground kilometres out, from the network where it
+        // is new, and the cubes there may be new: both off the server thread, the player landing as a trip once they are in.
+        net.minecraft.util.RandomSource random = net.minecraft.util.RandomSource.create(level.random.nextLong());
+        java.util.function.Supplier<int[]> find = found != null ? () -> CubicEvents.scatter(cubes, found, random) : () -> {
+            cubes.generator().prepareNear(start[0], start[1]);
+            return CubicEvents.scatter(cubes, CubicEvents.landing(cubes, start, view), random);
+        };
+        // The player hears where they landed; anyone who sent them, that they arrived.
+        java.util.function.Consumer<Vec3> landed = source.getPlayer() == player ? null
+                : stand -> source.sendSuccess(() -> Component.literal("Sent " + player.getGameProfile().getName() + " to the server spawn."), true);
+        return CubicEvents.landAt(source, player, find, view, fare, landed);
     }
 
     /** A waiting player's scattered spot, or null (they wait) where the elevation it samples cannot be had now. */
