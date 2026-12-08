@@ -885,6 +885,48 @@ public final class FarRenderer {
         if (column.due < 0) due(column, ticks + SETTLE_TICKS);
     }
 
+    /**
+     * For finding a coarse column left drawn: with {@code -Dearthplatform.far.chainLog=N}, every half second the log gets the
+     * state of the columns at every level under the player, N blocks ahead and 4N blocks ahead (FARCHAIN lines): held as
+     * a stand-in or real, meshed, drawn, asked for, in its level's middle or ring, ready, and its children's.
+     */
+    private static final int CHAIN_LOG = Integer.getInteger("earthplatform.far.chainLog", 0);
+
+    private void chainLog(int bx, int bz) {
+        for (int ahead : new int[] {0, CHAIN_LOG, CHAIN_LOG * 4}) {
+            int px = bx + (int) (lookX * ahead), pz = bz + (int) (lookZ * ahead);
+            StringBuilder out = new StringBuilder("FARCHAIN tick " + ticks + " ahead " + ahead + " finest " + finest + " window " + inFlight.size()
+                    + " asked " + requested.size() + " planned " + planned + "/" + plan.size() + " meshing " + meshing + " standInsAsked " + previewsAsked.size() + " |");
+            for (int level = Far.MAX_LEVEL; level >= Far.MIN_LEVEL; level--) {
+                int x = Far.column(px, level), z = Far.column(pz, level);
+                Column column = held(level, x, z);
+                int kids = 0, kidsReal = 0, kidsAsked = 0;
+                if (level > Far.MIN_LEVEL) for (int d = 0; d < 4; d++) {
+                    Column kid = held(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1));
+                    if (kid != null && kid.meshed) kids++;
+                    if (kid != null && !kid.preview) kidsReal++;
+                    if (requested.containsKey(Far.key(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1)))) kidsAsked++;
+                }
+                out.append(" L").append(level).append(':').append(column == null ? "none" : (column.preview ? "standin" : "real") + (column.meshed ? "+meshed" : "") + (drawn(column) ? "+DRAWN" : ""))
+                        .append(requested.containsKey(Far.key(level, x, z)) ? "+asked" : "")
+                        .append(column != null && column.split ? "+split" : "").append(column != null && column.stamp != 0 ? "+fading" : "")
+                        .append(column != null && column.throughStamp != 0 ? "+through" : "").append(column != null && column.unmasked ? "+unmasked" : "")
+                        .append(Far.refined(level, x, z, bx, bz, finest) ? " mid" : " ring")
+                        .append(level > Far.MIN_LEVEL && ready(level, x, z, bx, bz) ? " ready" : "")
+                        .append(" kids ").append(kids).append("m/").append(kidsReal).append("r/").append(kidsAsked).append('a');
+                if (level >= 7) for (int d = 0; d < 4; d++) {
+                    int kx = 2 * x + (d & 1), kz = 2 * z + (d >> 1);
+                    Column kid = held(level - 1, kx, kz);
+                    int grand = 0;
+                    for (int e = 0; e < 4; e++) { Column g = held(level - 2, 2 * kx + (e & 1), 2 * kz + (e >> 1)); if (g != null && g.meshed) grand++; else if (g != null) grand += 10; }
+                    out.append(" [k").append(d).append(kid == null ? " none" : kid.preview ? " standin" : " real").append(kid != null && kid.meshed ? "+meshed" : "")
+                            .append(ready(level - 1, kx, kz, bx, bz) ? " ready" : " NOTREADY").append(" grand ").append(grand).append(']');
+                }
+            }
+            EarthPlatformMod.LOGGER.info(out.toString());
+        }
+    }
+
     /** Asks for missing columns, forgets old ones, refreshes masks and starts due meshes. */
     public void tick() {
         // A far distance set since the last tick, from the pause menu or the settings file, takes effect here.
@@ -907,6 +949,7 @@ public final class FarRenderer {
         lookX = -Math.sin(yaw);
         lookZ = Math.cos(yaw);
         int bx = player.getBlockX(), bz = player.getBlockZ();
+        if (CHAIN_LOG > 0 && ticks % 10 == 0) chainLog(bx, bz);
         zoom(player);
         submitDue(bx, bz);
         if (ticks % PLAN_TICKS == 0 || planNow) {
