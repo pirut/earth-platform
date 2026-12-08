@@ -82,6 +82,13 @@ class CubicBench {
         MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
         lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder ->
                 biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+        // Vanilla's block and biome tags, as a world has them: trees ask for the soil they stand on (without these no
+        // tree passed its footing and the far trees were never drawn), and the cover rules ask biomes' kinds.
+        if (!"0".equals(System.getenv("EARTH_BENCH_TAGS"))) {
+            String jar = System.getProperty("earthplatform.test.minecraftJar").replace("-merged.jar", "-client-extra-aka-minecraft-resources.jar");
+            bindTags(jar, "block", net.minecraft.core.registries.BuiltInRegistries.BLOCK);
+            bindTagsAfter = () -> { try { bindTags(jar, "worldgen/biome", biomes); } catch (java.io.IOException e) { throw new RuntimeException(e); } };
+        }
         // The mod's own biomes, from its data pack.
         for (String name : List.of("glacial_lake")) {
             try (var in = CubicBench.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + name + ".json")) {
@@ -91,6 +98,7 @@ class CubicBench {
                         biome, RegistrationInfo.BUILT_IN);
             }
         }
+        if (bindTagsAfter != null) bindTagsAfter.run();
         // The same sources as a new world in the game: the Copernicus fill, 3DEP, REMA and traced rivers too.
         CopernicusSource copernicus = new CopernicusSource(CopernicusSource.AWS_COPERNICUS, cache.resolve(CopernicusSource.DATASET_ID), true, 12, 8, Duration.ofSeconds(30));
         TerrariumTileSource[] source = new TerrariumTileSource[1];
@@ -243,6 +251,8 @@ class CubicBench {
                     for (MessageDigest each : new MessageDigest[] {farDigest, levelDigest}) {
                         each.update(java.nio.ByteBuffer.allocate(4).putInt(column.bottom).array());
                         for (short drop : column.drops) each.update((byte) drop);
+                        // Columns sent as runs alone: their runs, blocks and biomes too, so the fingerprint covers what a player sees.
+                        if (column.packet != null && "1".equals(System.getenv("EARTH_BENCH_RUNS"))) packetPrint(each, column.packet);
                     }
                     for (LevelChunkSection section : column.sections) {
                         if (section != null) {
@@ -289,6 +299,55 @@ class CubicBench {
             digest.update(section.getBiomes().get(i & 3, i >> 4, i >> 2 & 3).unwrapKey().orElseThrow().location().toString()
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
+    }
+
+    private static Runnable bindTagsAfter;
+
+    /** Binds vanilla's tags of one kind from the game jar onto a registry, following tags that name tags. */
+    private static <T> void bindTags(String merged, String kind, net.minecraft.core.Registry<T> registry) throws java.io.IOException {
+        java.util.Map<String, List<String>> raw = new java.util.TreeMap<>();
+        try (var jar = new java.util.zip.ZipFile(merged)) {
+            String root = "data/minecraft/tags/" + kind + "/";
+            for (var entries = jar.entries(); entries.hasMoreElements(); ) {
+                var entry = entries.nextElement();
+                if (!entry.getName().startsWith(root) || !entry.getName().endsWith(".json")) continue;
+                List<String> values = new ArrayList<>();
+                try (var in = new java.io.InputStreamReader(jar.getInputStream(entry))) {
+                    for (var value : com.google.gson.JsonParser.parseReader(in).getAsJsonObject().getAsJsonArray("values"))
+                        values.add(value.isJsonObject() ? value.getAsJsonObject().get("id").getAsString() : value.getAsString());
+                }
+                raw.put("minecraft:" + entry.getName().substring(root.length(), entry.getName().length() - 5), values);
+            }
+        }
+        if (raw.isEmpty()) throw new java.io.IOException("no " + kind + " tags in " + merged);
+        java.util.Map<net.minecraft.tags.TagKey<T>, List<net.minecraft.core.Holder<T>>> tags = new java.util.HashMap<>();
+        for (String name : raw.keySet()) {
+            List<net.minecraft.core.Holder<T>> members = new ArrayList<>();
+            java.util.ArrayDeque<String> open = new java.util.ArrayDeque<>(List.of("#" + name));
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            while (!open.isEmpty()) {
+                String next = open.pop();
+                if (!seen.add(next)) continue;
+                if (next.startsWith("#")) open.addAll(raw.getOrDefault(next.substring(1), List.of()));
+                else registry.getHolder(net.minecraft.resources.ResourceLocation.parse(next)).ifPresent(members::add);
+            }
+            tags.put(net.minecraft.tags.TagKey.create(registry.key(), net.minecraft.resources.ResourceLocation.parse(name)), members);
+        }
+        ((MappedRegistry<T>) registry).bindTags(tags);
+    }
+
+    private static void packetPrint(MessageDigest digest, io.earthplatform.minecraft.cubic.gen.FarSurfacePacket packet) {
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(8);
+        for (int cell = 0; cell < 256; cell++) {
+            for (int run = packet.firstRun(cell); run < packet.afterLastRun(cell); run++) {
+                buffer.clear();
+                buffer.putInt(packet.runEnd(run)).putInt(net.minecraft.world.level.block.Block.getId(packet.runState(run)));
+                digest.update(buffer.array());
+            }
+            digest.update((byte) 0xff);
+        }
+        for (int i = 0; i < 16; i++) digest.update(packet.biome((i & 3) * 4, (i >> 2) * 4).unwrapKey().orElseThrow().location().toString()
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private static long distance(long key, int px, int pz) {
