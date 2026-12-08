@@ -134,6 +134,9 @@ public final class EarthWorlds {
 
     public static void stopped() { session = null; chosen = null; }
 
+    /** Whether the running world brings players in its overworld to the Earth itself, off the server thread (an Earth world does). */
+    public static boolean landsArrivals() { return session != null; }
+
     public static void loggedIn(Player entity) {
         if (entity instanceof ServerPlayer player) {
             EarthSolar.sync(player);
