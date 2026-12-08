@@ -268,6 +268,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         riverNodes.shed();
         groundNodes.shed();
         townClimbs.shed();
+        dryCells.shed();
         crests.shed();
         mayDrown.shed();
         openSea.shed();
@@ -2138,7 +2139,8 @@ public final class EarthGenerator extends SurfaceGenerator {
         long key = (long) (ix & 0x7FFFFFF) << 31 | (long) (iz & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.keys[slot] == key) return memo.codes[slot];
-        int code = coverAt(ix, iz, voxel);
+        int kind = cellCover(memo, ix, iz, voxel);
+        int code = kind >= 0 ? kind : coverAt(ix, iz, voxel);
         memo.keys[slot] = key;
         memo.codes[slot] = code;
         return code;
@@ -2217,7 +2219,11 @@ public final class EarthGenerator extends SurfaceGenerator {
         final Object[] flatTiles = new Object[COVER_MEMO_SIZE];
         final double[] flatMetres = new double[COVER_MEMO_SIZE];
         final boolean[] flats = new boolean[COVER_MEMO_SIZE];
+        /** {@link #waterless}'s answers by cell. */
+        final long[] dryKeys = new long[256];
+        final int[] dry = new int[256];
         CoverMemo() {
+            Arrays.fill(dryKeys, -1L);
             Arrays.fill(flatKeys, -1L);
             Arrays.fill(stripKeys, -1L);
             Arrays.fill(shoreKeys, -1L);
@@ -4844,6 +4850,7 @@ public final class EarthGenerator extends SurfaceGenerator {
      * none, so the shore can be kept from dipping under it.
      */
     private int shore(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        if (waterless(memo, x, z, voxel)) return DRY;
         int best = DRY;
         double near = Math.max(3, voxel), far = Math.max(8, 2.5 * voxel);
         double[] sample = hydrologyV2 ? new double[3] : null;
@@ -4864,6 +4871,92 @@ public final class EarthGenerator extends SurfaceGenerator {
             }
         }
         return best;
+    }
+
+    /**
+     * Whether no land cover read within a shore's reach of a column can come out as water: {@link #shore} asks
+     * eight points round every land column, and far from any water, which is most ground, each answer was a map
+     * projection, two noise reads, a land cover pixel and a river map read to learn there is none. The answer
+     * here is for the column's whole cell (16 voxels each way, 128 blocks at least) and is worked out once per cell: every land
+     * cover pixel the cell and a margin round it can reach is read at the overviews {@link #coverAt} reads them
+     * at, and the river map is asked for any river near. True only where all of that shows no water, so every
+     * read {@link #shore} would have made there is known to come back dry. Only on the Mercator grid, whose
+     * cells are boxes of latitude and longitude. {@code -Dearthplatform.earth.dryCells=false} asks each point
+     * as before.
+     */
+    private boolean waterless(CoverMemo memo, int x, int z, int voxel) { return cellCover(memo, x, z, voxel) != CELL_WET; }
+
+    /** A cell where water or a river may be read, and one of several kinds of land with neither. */
+    private static final int CELL_WET = -1, CELL_LAND = -2;
+
+    /**
+     * What every land cover read in a column's cell comes to, where the whole cell and the margin round it hold
+     * one kind of land and no river: the kind, which {@link #coverAt} then answers with no projection, noise or
+     * pixel read. Else {@link #CELL_LAND} where it holds several kinds but no water, or {@link #CELL_WET}.
+     */
+    private int cellCover(CoverMemo memo, int x, int z, int voxel) {
+        if (!DRY_CELLS || mercator == null || cover == null) return CELL_WET;
+        int level = Integer.numberOfTrailingZeros(voxel), shift = Math.max(level + 4, DRY_CELL_SHIFT);
+        int cx = x >> shift, cz = z >> shift;
+        boolean quick = quick();
+        long key = (quick ? 1L << 61 : 0) | (long) level << 56 | (long) (cx & 0xFFFFFFF) << 28 | cz & 0xFFFFFFF;
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> DRY_MEMO_SHIFT);
+        if (memo.dryKeys[slot] == key) return memo.dry[slot];
+        // Shared between the workers: columns side by side are made on different threads and ask about the same cells.
+        Integer known = dryCells.get(key);
+        int kind = known != null ? known : dryCell(cx, cz, level, quick);
+        if (known == null) dryCells.put(key, kind);
+        memo.dryKeys[slot] = key;
+        memo.dry[slot] = kind;
+        return kind;
+    }
+
+    private static final boolean DRY_CELLS = !"false".equals(System.getProperty("earthplatform.earth.dryCells"));
+    private static final int DRY_MEMO_SHIFT = 64 - 8;
+    private final HydroCache<Integer> dryCells = new HydroCache<>(1 << 15);
+    /** The least a cell is across, as a power of two of blocks: 16 voxels each way, but no smaller than this. */
+    private static final int DRY_CELL_SHIFT = 7;
+    /** Latitudes and longitudes round Estonia, whose surveyed rivers are drawn from their own records ({@link EstonianRivers}). */
+    private static final double DRY_SURVEYED_SOUTH = 56, DRY_SURVEYED_NORTH = 61, DRY_SURVEYED_WEST = 20, DRY_SURVEYED_EAST = 30;
+
+    private static final int CELL_UNREAD = -3;
+
+    private int dryCell(int cx, int cz, int level, boolean quick) {
+        int voxel = 1 << level, size = 1 << Math.max(level + 4, DRY_CELL_SHIFT);
+        double x0 = (double) cx * size, z0 = (double) cz * size;
+        // A shore reads as far as max(8, 2.5 voxels) from its column, at whole blocks, and a read's point wanders by
+        // under a land cover pixel (warpCoverX) and is taken at the block's middle.
+        double mNorth = grid.groundMetresPerBlock(x0, z0), mSouth = grid.groundMetresPerBlock(x0, z0 + size);
+        if (!(mNorth > 0) || !(mSouth > 0)) return CELL_WET;
+        double pixelBlocks = PIXEL_METRES / Math.min(mNorth, mSouth);
+        double margin = Math.max(8, 2.5 * voxel) + 2 + pixelBlocks;
+        GeoPoint a = grid.tryGeographic(x0 - margin, z0 - margin), b = grid.tryGeographic(x0 + size + margin, z0 + size + margin);
+        if (a == null || b == null) return CELL_WET;
+        double south = Math.min(a.latitude(), b.latitude()), north = Math.max(a.latitude(), b.latitude());
+        double west = a.longitude(), east = b.longitude();
+        if (!(west < east) || east - west > 5 || !(Math.abs(south) < 89) || !(Math.abs(north) < 89)) return CELL_WET;
+        boolean streams = rivers != null && voxel <= RIVER_VOXEL && !quick;
+        if (streams && surveyedRivers && north > DRY_SURVEYED_SOUTH && south < DRY_SURVEYED_NORTH && east > DRY_SURVEYED_WEST && west < DRY_SURVEYED_EAST) return CELL_WET;
+        // Every overview a read in the box may be made at: the overview follows the ground's scale, which follows latitude.
+        int low = Math.min(overview(mNorth, voxel), overview(mSouth, voxel)), high = Math.max(overview(mNorth, voxel), overview(mSouth, voxel));
+        int kind = CELL_UNREAD;
+        for (int overview = low; overview <= high; overview++) {
+            // Steps under a pixel of that overview, both ends read: every pixel the box touches is read.
+            double step = 0.9 * (1 << overview) / WorldCoverSource.PIXELS_PER_DEGREE;
+            int rows = (int) Math.ceil((north - south) / step), columns = (int) Math.ceil((east - west) / step);
+            for (int j = 0; j <= rows; j++) {
+                double latitude = Math.min(north, south + j * step);
+                for (int i = 0; i <= columns; i++) {
+                    int code = cover.code(latitude, Math.min(east, west + i * step), overview);
+                    if (code == WorldCoverSource.WATER) return CELL_WET;
+                    if (kind == CELL_UNREAD) kind = code;
+                    else if (kind != code) kind = CELL_LAND;
+                }
+            }
+        }
+        // No river either: every river map pixel a strength in the box reads is under the level that makes a river.
+        if (streams && !rivers.weakerThan(south, north, west, east, RiverMap.EDGE)) return CELL_WET;
+        return kind == CELL_UNREAD ? CELL_WET : kind;
     }
 
     /**

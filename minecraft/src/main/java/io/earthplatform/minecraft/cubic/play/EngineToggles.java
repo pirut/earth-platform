@@ -183,6 +183,9 @@ public final class EngineToggles {
             on(CLIENT, Group.SPEEDUPS, "far.movePatches", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.maskChanges", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.reuseOrder", RESTART),
+            on(CLIENT, Group.SPEEDUPS, "far.ringOrder", RESTART),
+            on(CLIENT, Group.SPEEDUPS, "far.fadeThrough", RESTART),
+            on(CLIENT, Group.SPEEDUPS, "far.instantLoad", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.indexed", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.indexedAllocator", RESTART),
             off(CLIENT, Group.SPEEDUPS, "far.splitRanges", RESTART),
@@ -211,6 +214,8 @@ public final class EngineToggles {
             on(COMMON, Group.WORLD_DATA, "earth.coarseDirt", NEW_WORLDS),
             // common file, far terrain
             on(COMMON, Group.FAR_TERRAIN, "far.previews", RESTART),
+            on(COMMON, Group.FAR_TERRAIN, "far.pushBackdrop", RESTART),
+            on(COMMON, Group.FAR_TERRAIN, "far.warmGround", RESTART),
             // common file, flying
             off(COMMON, Group.FLYING, "cubic.flightSurface", RESTART, EXPERIMENTAL),
             // common file, nearby blocks
@@ -222,6 +227,7 @@ public final class EngineToggles {
             on(COMMON, Group.SPEEDUPS, "climate.rowChunks", RESTART),
             on(COMMON, Group.SPEEDUPS, "copernicus.fastWeight", RESTART),
             off(COMMON, Group.SPEEDUPS, "earth.everyLayer", RESTART),
+            on(COMMON, Group.SPEEDUPS, "earth.dryCells", RESTART),
             on(COMMON, Group.SPEEDUPS, "cubes.fastBlobs", RESTART),
             on(COMMON, Group.SPEEDUPS, "cubes.plainRandom", RESTART),
             on(COMMON, Group.SPEEDUPS, "cubes.fastLight", RESTART),

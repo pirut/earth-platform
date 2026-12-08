@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import java.util.function.LongConsumer;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.NamedThreads;
@@ -52,7 +53,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  */
 public final class FarServer {
     /** Most far columns sent to a player in a tick, {@code -Dearthplatform.far.sendPerTick}. */
-    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 64));
+    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 1024));
     /** Most quick stand-ins sent to a player in a tick: small, and what fills the view on arriving. */
     private static final int PREVIEWS_PER_TICK = 1024;
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
@@ -252,6 +253,79 @@ public final class FarServer {
         Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
             if (!cache.containsKey(key) && !previewCache.containsKey(key)) submitPreview(key, false);
         });
+    }
+
+    /** Whether the first real columns round a landing are made during the wait for it; {@code -Dearthplatform.far.warmGround=false} for comparing. */
+    private static final boolean WARM_GROUND = !"false".equals(System.getProperty("earthplatform.far.warmGround"));
+    /** The coarsest level whose real columns stand in for the finer ones (the client's {@code STAND_IN_LEVELS}). */
+    private static final int GROUND_TOP = 6;
+
+    /**
+     * The real columns a client must hold before the ground at a place shows as more than the backdrop: the sixteen
+     * level 6 columns under the coarsest column there, which that column waits for before it gives way, and at each
+     * finer level the sixteen under the column two levels up, which let each level give way to the next down to
+     * the finest at the place itself. Ninety-six columns, coarsest first.
+     */
+    static void ground(int bx, int bz, LongConsumer out) {
+        for (int level = Math.min(GROUND_TOP, Far.MAX_LEVEL - 2); level >= Far.MIN_LEVEL; level--) {
+            int x0 = Far.column(bx, level + 2) << 2, z0 = Far.column(bz, level + 2) << 2;
+            for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) out.accept(Far.key(level, x0 + dx, z0 + dz));
+        }
+    }
+
+    /**
+     * Makes the first real columns round a place (see {@link #ground}) ahead of a player landing there, on the far
+     * workers, once the landing's own data is in: a second's work during a wait of several, where before the
+     * client asked for them on landing and the ground stood as the backdrop's slab for two to three seconds.
+     */
+    public void warmGround(int bx, int bz) {
+        if (closed || !WARM_GROUND) return;
+        ground(bx, bz, key -> {
+            if (cache.containsKey(key)) return;
+            workers.execute(() -> {
+                if (closed) return;
+                try { make(key, true); }
+                catch (RuntimeException | IOException | Error failure) { /* made when a player asks for it, and reported then */ }
+            });
+        });
+    }
+
+    /** Whether a player landing from a travel is sent the backdrop made ahead at once; {@code -Dearthplatform.far.pushBackdrop=false} for comparing. */
+    private static final boolean PUSH_BACKDROP = !"false".equals(System.getProperty("earthplatform.far.pushBackdrop"));
+
+    /**
+     * Sends a player who has just landed at a place the backdrop stand-ins made ahead for it (see {@link
+     * #warmPreviews}), without waiting to be asked: the client asks only once it has planned its new view, and
+     * until the answer came the first second after a travel could be sky alone. Returns how many of the place's
+     * columns were ready to go and how many there are, as {@code ready << 32 | all}.
+     */
+    public long sendWarmed(ServerPlayer player, int bx, int bz) {
+        if (closed || !previews || !PUSH_BACKDROP) return 0;
+        Session session = session(player);
+        int[] counts = new int[2];
+        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+            counts[1]++;
+            if (session.sent.contains(key)) return;
+            CubePayloads.FarColumnData real = cache.get(key);
+            if (real != null) {
+                counts[0]++;
+                if (session.queued.add(key)) session.outgoing.add(real);
+                return;
+            }
+            CubePayloads.FarColumnData made = previewCache.get(key);
+            if (made == null) return;
+            counts[0]++;
+            session.queue(made);
+        });
+        // And the first real ground made ahead (see warmGround), which the backdrop gives way to.
+        if (WARM_GROUND) ground(bx, bz, key -> {
+            counts[1]++;
+            CubePayloads.FarColumnData real = cache.get(key);
+            if (real == null || session.sent.contains(key)) return;
+            counts[0]++;
+            if (session.queued.add(key)) session.outgoing.add(real);
+        });
+        return (long) counts[0] << 32 | counts[1];
     }
 
     /**

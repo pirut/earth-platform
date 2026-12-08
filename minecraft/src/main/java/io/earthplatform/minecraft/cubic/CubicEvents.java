@@ -215,6 +215,9 @@ public final class CubicEvents {
                     io.earthplatform.minecraft.cubic.play.EarthMap.failed(arrival.player);
                     return;
                 }
+                // The horizon made during the wait goes with the landing, not a round trip after it.
+                long backdrop = cubes.far().sendWarmed(arrival.player, arrival.x, arrival.z);
+                EarthPlatformMod.LOGGER.debug("Far terrain sent with the landing: {} of {} columns ready", backdrop >>> 32, (int) backdrop);
                 io.earthplatform.minecraft.cubic.play.EarthMap.arrived(arrival.player);
                 if (arrival.landed != null) arrival.landed.accept(stand);
                 else tellPlace(arrival.source, cubes, BlockPos.containing(stand));
@@ -653,6 +656,8 @@ public final class CubicEvents {
             String fetched = Downloads.since(before);
             before = Downloads.totals();
             int[] spot = landing(earth, centre, famous ? 2048 : 256, famous);
+            // The first real far ground round the spot, made while the cubes there are: sent with the landing (see sendWarmed).
+            cubes.far().warmGround(spot[0], spot[1]);
             long landed = System.nanoTime();
             EarthPlatformMod.LOGGER.info("Travel to {}, {}: data {} ms ({}); landing {} ms ({})", latitude, longitude,
                     (prepared - start) / 1_000_000, fetched, (landed - prepared) / 1_000_000, Downloads.since(before));
