@@ -436,6 +436,15 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** A column's surface for a quick stand-in, as {@link #farSurface} gives it. */
     protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) { return farSurface(level, x, z, ground, water, slope); }
 
+    /** Blocks a far forest's top stands above its ground at one voxel: about the height of that kind of tree, varied from voxel to voxel. */
+    private int crownHeight(BlockState leaves, int wx, int wz) {
+        int roll = (int) Math.floorMod(mix(wx, 0x43524F574EL, wz) >>> 20, 100);
+        Block block = leaves.getBlock();
+        if (block == Blocks.JUNGLE_LEAVES) return 7 + roll % 8;
+        if (block == Blocks.SPRUCE_LEAVES || block == Blocks.SNOW_BLOCK || block == Blocks.DARK_OAK_LEAVES) return 6 + roll % 7;
+        return 4 + roll % 5;
+    }
+
     /** Blocks a forest's crowns stand above the ground where trees are not drawn one by one: a voxel of the 8-block level. */
     private static final int CROWN = 8;
     /** Solid rock kept below the lowest ground in fine far columns, so cave mouths do not immediately reach {@code vy = 0}. */
@@ -457,6 +466,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         BlockState[] top = new BlockState[256], under = new BlockState[256], crown = new BlockState[256];
         boolean[] ice = new boolean[256];
         Strata.Layers[] rock = new Strata.Layers[256];
+        int[] lift = new int[256], tall = new int[256];
         int[] pours = new int[256];
         java.util.Arrays.fill(pours, Integer.MIN_VALUE);
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
@@ -473,16 +483,21 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                     && !top[cell].is(Blocks.POWDER_SNOW)) top[cell] = SNOW_BLOCK;
             under[cell] = v > 2 && !bedrock(surface.under()) ? STONE : surface.under();
             rock[cell] = preview ? null : layers(wx, wz);
-            // Voxels wider than a tree show forests as leaves: at 8 blocks a voxel above the ground, about a tree's
-            // height, so they meet the rasterised trees nearer; wider voxels would stand too tall, so leaves lie on the ground voxel.
+            // Voxels wider than a tree show forests as leaves. The ground voxel turns to leaves and its top rises by a
+            // tree's height, each 8-block square or wider voxel by its own, so a far forest stands above the ground
+            // round it with an uneven top, as the trees nearer do, instead of as one flat slab of leaves.
             if (v >= 8) {
                 BlockState leaves = water[g] > h ? null : canopy(surface, wx, wz, v);
-                if (leaves != null && v == 8) crown[cell] = leaves;
-                else if (leaves != null) top[cell] = leaves;
+                if (leaves != null) {
+                    top[cell] = leaves;
+                    lift[cell] = crownHeight(leaves, wx, wz);
+                }
             } else if (preview && water[g] <= h) {
                 // A quick stand-in rasterises no trees: forests stand as the crowns the 8-block level draws, one to
                 // each 8-block square, until the real column brings the trees themselves.
-                crown[cell] = canopy(surface, (wx & ~7) + 4, (wz & ~7) + 4, 8);
+                int sx = (wx & ~7) + 4, sz = (wz & ~7) + 4;
+                crown[cell] = canopy(surface, sx, sz, 8);
+                if (crown[cell] != null) tall[cell] = crownHeight(crown[cell], sx, sz);
             }
             min = Math.min(min, h);
             max = Math.max(max, Math.max(h, water[g]));
@@ -494,10 +509,15 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 max = Math.max(max, beside);
             }
         }
+        for (int cell = 0; cell < 256; cell++) if (lift[cell] != 0) {
+            int g = ((cell >> 4) + 1) * 18 + (cell & 15) + 1;
+            ground[g] += lift[cell];
+            max = Math.max(max, ground[g]);
+        }
         // Room for trees: drawn as they are out to 4-block voxels, sequoias out to 16 (when farGiants allows).
         boolean giants = !preview && v <= 16 && farGiants(x0 + width / 2, z0 + width / 2, v);
         if (giants) max += Sequoia.TALLEST + 2;
-        else if (v <= 4) max += preview ? CROWN : Trees.TALLEST + 2;
+        else if (v <= 4) max += preview ? 2 * CROWN : Trees.TALLEST + 2;
         else if (v == 8) max += v;
         int depth = level <= Far.EDIT_LEVELS ? Math.max(v, CAVE_DEPTH) : v;
         int bottom = (min - depth) >> (level + 4), highest = max >> (level + 4);
@@ -568,7 +588,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                         if (rock[cz * 16 + cx] != null) state = rock[cz * 16 + cx].at(y0 + (v >> 1));
                         else if (state == STONE && bedrock(under[cz * 16 + cx])) state = under[cz * 16 + cx];
                     }
-                    if (state == AIR && crown[cz * 16 + cx] != null && ground[g] < y0 && ground[g] >= y0 - Math.max(v, CROWN)) state = crown[cz * 16 + cx];
+                    if (state == AIR && crown[cz * 16 + cx] != null && ground[g] < y0 && ground[g] >= y0 - Math.max(v, tall[cz * 16 + cx])) state = crown[cz * 16 + cx];
                     if (state == AIR && y0 <= pours[cz * 16 + cx]) state = WATER;
                     if (state != AIR) section.setBlockState(cx, vy, cz, state, false);
                 }
