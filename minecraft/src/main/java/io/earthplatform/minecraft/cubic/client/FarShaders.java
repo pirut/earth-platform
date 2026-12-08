@@ -581,6 +581,36 @@ final class FarShaders {
                 return earth_hereSprite.xy + fract(earth_hereTile) * (earth_hereSprite.zw - earth_hereSprite.xy);
             }
 
+            #ifdef EARTH_CROWNS
+            // Leaves on a voxel too wide to hold single trees, seen close enough to tell blocks apart, would be one
+            // even sheet. There the blocks are shaded as tree crowns seen from outside: lit crowns a few blocks
+            // wide, a darker ring round each and dark gaps between, block by block, the same from any distance.
+            vec2 earth_crowns() {
+                if (earth_tileScale < 4.0 || ((earth_flags >> 4) & 15u) != 1u || earth_smooth > 0.5) return vec2(1.0, 0.0);
+                vec2 at = earth_tile * earth_tileScale;
+                // Seen at a low angle a block is wide but not deep: the two together say whether crowns still show.
+                float pixels = 1.0 / max(sqrt(length(dFdx(at)) * length(dFdy(at))), 1e-6);
+                // Too small to tell blocks apart, the sheet keeps the crowns' and gaps' brightness together.
+                float shown = smoothstep(0.7, 1.8, pixels);
+                if (shown <= 0.0) return vec2(0.86, 0.0);
+                vec2 block = floor(at) + 0.5;
+                vec2 cell = floor(block / 6.0);
+                float shade = 0.45;
+                for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                    vec2 c = cell + vec2(float(i), float(j));
+                    vec3 roll = fract(sin(vec3(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)), dot(c, vec2(419.2, 371.9)))) * 43758.5453);
+                    vec2 centre = (c + 0.2 + 0.6 * roll.xy) * 6.0;
+                    float radius = 1.6 + 1.9 * roll.z;
+                    vec2 d = abs(block - centre);
+                    // Crowns are squares with their corners cut, as a tree's leaves are.
+                    float reach = max(max(d.x, d.y), (d.x + d.y) * 0.7);
+                    if (reach <= radius - 1.0) shade = max(shade, 1.0 + 0.24 * (roll.z - 0.5));
+                    else if (reach <= radius) shade = max(shade, 0.74);
+                }
+                return vec2(mix(0.86, shade, shown), shown);
+            }
+            #endif
+
             vec4 earth_sample() {
                 if (earth_smooth > 0.5 && (earth_flags & 1u) == 0u) return vec4(earth_vcolour, 1.0);
                 if ((earth_flags & 1u) == 0u) return vec4(earth_average, 1.0);
@@ -609,6 +639,11 @@ final class FarShaders {
             #endif
                 // A cut-out texture's holes (leaves) are deeper leaves in a far voxel, not black: the shaded average fills them.
                 texel.rgb = mix(earth_hereAverage * 0.6, texel.rgb, texel.a);
+            #ifdef EARTH_CROWNS
+                // The leaf texture a coarse voxel wears is many blocks wide; under the crowns it gives way to the leaves' colour.
+                vec2 crowns = earth_crowns();
+                texel.rgb = mix(texel.rgb, earth_hereAverage, 0.75 * crowns.y) * crowns.x;
+            #endif
                 // Smooth ground's colour blends from voxel column to voxel column; the texture keeps its pattern on top.
                 if (earth_smooth > 0.5) return vec4(earth_vcolour * min(texel.rgb / max(earth_hereAverage, vec3(1.0 / 255.0)), vec3(3.0)), 1.0);
                 return vec4(texel.rgb, 1.0);
@@ -734,8 +769,15 @@ final class FarShaders {
     static final boolean FACE_LIGHT_ON = !"false".equals(System.getProperty("earthplatform.far.faceLight"));
     private static final String FACE_LIGHT = FACE_LIGHT_ON ? "#define EARTH_FACE_LIGHT\n" : "";
 
+    /**
+     * Defined unless {@code -Dearthplatform.far.crowns=false}: without a pack, leaves on far voxels too wide for single trees are
+     * shaded block by block as tree crowns with gaps between (see {@code earth_crowns}), instead of as one even sheet.
+     */
+    static final boolean CROWNS_ON = !"false".equals(System.getProperty("earthplatform.far.crowns"));
+    private static final String CROWNS = CROWNS_ON ? "#define EARTH_CROWNS\n" : "";
+
     /** Vanilla look: lightmap, side shading and linear fog, as rendertype_solid does; with the high-altitude haze when it is on. */
-    static final String FRAGMENT = ATMOSPHERE + RELIEF + FACE_LIGHT + SAMPLE + SHADE + """
+    static final String FRAGMENT = ATMOSPHERE + RELIEF + FACE_LIGHT + CROWNS + SAMPLE + SHADE + """
             #ifdef EARTH_RELIEF
             // Towards the sun or the moon (xyz), and how strongly it lights slopes (w); how thick the haze is, per block.
             uniform vec4 earth_Sun;
