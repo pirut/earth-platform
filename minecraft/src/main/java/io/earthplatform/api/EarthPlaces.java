@@ -69,6 +69,45 @@ public final class EarthPlaces {
         return projection == null ? 0 : projection.groundMetresPerBlock(x, z);
     }
 
+    /**
+     * The generated ground height of a column in this level: the y of the top solid block of the terrain as
+     * generated (before any building), or {@link Integer#MIN_VALUE} when the level is not an Earth world or, on the
+     * server thread, while that ground is not worked out yet (it never waits there). Off the server thread it may
+     * wait for map data. Server levels only.
+     */
+    public static int groundY(Level level, int x, int z) {
+        if (!(level instanceof net.minecraft.server.level.ServerLevel server) || projection(level) == null) return Integer.MIN_VALUE;
+        CubeWorld cubes = CubicLevel.of(level);
+        if (!(cubes instanceof io.earthplatform.minecraft.cubic.ServerCubeWorld world)) return Integer.MIN_VALUE;
+        var generator = world.generator();
+        int y = server.getServer().isSameThread() ? generator.surfaceYIfKnown(x, z) : generator.surfaceY(x, z);
+        return y == io.earthplatform.minecraft.cubic.gen.CubeGenerator.UNKNOWN_Y ? Integer.MIN_VALUE : y;
+    }
+
+    /**
+     * Adds to Earth cubes as they are generated, so what a mod builds is part of the terrain the first time anyone
+     * sees it. See {@link CubeDecorator}. Call once, during mod setup.
+     */
+    public static void decorateCubes(CubeDecorator decorator) {
+        java.util.Objects.requireNonNull(decorator, "decorator");
+        io.earthplatform.minecraft.cubic.gen.CubeDecorators.register(
+                (level, x, y, z, section, blockEntities, ground) -> decorator.decorate(level, x, y, z, section, blockEntities, ground::surfaceY));
+    }
+
+    /**
+     * Adds to one freshly generated Earth cube. Runs on the cube workers, once for every generated cube (never one
+     * read from the save), before the cube is in the level: write into {@code section} at {@code (x & 15, y & 15,
+     * z & 15)} and add block entity tags (absolute positions inside the cube) to {@code blockEntities}; never touch
+     * the level. Must be fast, thread-safe and deterministic, since unedited cubes are made again rather than saved.
+     * {@code groundY} answers a column's generated ground height (top solid block) and may wait for map data.
+     */
+    @FunctionalInterface
+    public interface CubeDecorator {
+        void decorate(net.minecraft.server.level.ServerLevel level, int cubeX, int cubeY, int cubeZ,
+                      net.minecraft.world.level.chunk.LevelChunkSection section, java.util.List<net.minecraft.nbt.CompoundTag> blockEntities,
+                      java.util.function.IntBinaryOperator groundY);
+    }
+
     @Nullable private static GlobeProjection projection(Level level) {
         if (!(level instanceof CubicLevel)) return null;
         CubeWorld cubes = CubicLevel.of(level);

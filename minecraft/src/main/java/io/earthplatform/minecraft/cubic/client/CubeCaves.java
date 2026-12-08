@@ -110,16 +110,33 @@ final class CubeCaves {
     }
 
     /**
-     * Whether the line from cube (x, y, z)'s middle back to the camera runs only through cubes already reached, looked
-     * at every half cube along it (vanilla looks along it the same way, in its own steps). A cube past a wall the search
-     * went round, down a long tunnel, fails it: the wall stands between it and the camera.
+     * Whether a line from cube (x, y, z) back to the camera runs only through cubes already reached, looked at every
+     * half cube along it (vanilla looks along it the same way, in its own steps): from the cube's middle, or failing
+     * that from just inside any of its corners. A cube past a wall the search went round, down a long tunnel, fails
+     * them all: the wall stands between it and the camera. The middle alone hid ground in plain sight: on a hillside
+     * the middle of a cube the ground crosses high up lies under the ground, and the line from there to a camera
+     * standing on the same slope runs through the buried cubes below the ones between, so whole strips of the hill
+     * more than {@link #CHECK_FROM} blocks off were left out, with far terrain cut away under them as drawn.
      */
     private static boolean seesBack(int x, int y, int z, int sx0, int sy0, int sz0, double camX, double camY, double camZ,
                                     LongOpenHashSet reached) {
+        double px = (x << 4) + 8, py = (y << 4) + 8, pz = (z << 4) + 8;
+        if (seesBack(x, y, z, px, py, pz, sx0, sy0, sz0, camX, camY, camZ, reached)) return true;
+        for (int corner = 0; corner < 8; corner++) {
+            if (seesBack(x, y, z, px + ((corner & 1) == 0 ? -CORNER : CORNER), py + ((corner & 2) == 0 ? -CORNER : CORNER),
+                    pz + ((corner & 4) == 0 ? -CORNER : CORNER), sx0, sy0, sz0, camX, camY, camZ, reached)) return true;
+        }
+        return false;
+    }
+
+    /** How far from a cube's middle, along each axis, the corners {@link #seesBack} looks from lie: half a block inside it. */
+    private static final double CORNER = 7.5;
+
+    private static boolean seesBack(int x, int y, int z, double px, double py, double pz, int sx0, int sy0, int sz0,
+                                    double camX, double camY, double camZ, LongOpenHashSet reached) {
         // The search goes out a step at a time, so every cube fewer steps from the camera's than this one has been
         // reached already if it ever will be; those as many steps away or more may not have been yet, and are not asked.
         int steps0 = Math.abs(x - sx0) + Math.abs(y - sy0) + Math.abs(z - sz0);
-        double px = (x << 4) + 8, py = (y << 4) + 8, pz = (z << 4) + 8;
         double dx = camX - px, dy = camY - py, dz = camZ - pz;
         double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
         int steps = (int) (length / 8.0);

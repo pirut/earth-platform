@@ -129,6 +129,13 @@ public final class FarRenderer {
      * left thousands queued in the old order, and the view in front waited behind them.
      */
     private static final int IN_FLIGHT = Integer.getInteger("earthplatform.far.inFlight", 192);
+    /**
+     * The most asked for at once when the server keeps up (see {@link FarRequestWindow}), {@code
+     * -Dearthplatform.far.mostInFlight}; setting {@code earthplatform.far.inFlight} keeps it at that number as before.
+     */
+    private static final int MOST_IN_FLIGHT = System.getProperty("earthplatform.far.inFlight") != null ? IN_FLIGHT
+            : Math.clamp(Integer.getInteger("earthplatform.far.mostInFlight", 4096), IN_FLIGHT, 16384);
+    private final FarRequestWindow inFlight = new FarRequestWindow(IN_FLIGHT, MOST_IN_FLIGHT);
     /** Far mesher threads: two, or a quarter of the cores on bigger machines, so meshing keeps up with the server's workers. */
     private static final int MESH_THREADS = Math.clamp(Integer.getInteger("earthplatform.far.meshThreads", Math.clamp(Runtime.getRuntime().availableProcessors() / 4, 2, 4)), 1, 16);
     private static final ExecutorService MESHER = Executors.newFixedThreadPool(MESH_THREADS,
@@ -433,6 +440,8 @@ public final class FarRenderer {
         /** Whether its children were drawn in its place last frame, and when it last began to fade (see {@link FarGpu#now}), or 0. */
         boolean split;
         int stamp;
+        /** When a coarser column's fade was handed through it to its children (see {@link FarRenderer#handOver}), or 0, and the level whose length that fade runs on. */
+        int throughStamp, throughLevel;
         /**
          * The level whose fade length (see {@link FarFade}) its stamp runs on: its own when it splits
          * or merges, its parent's when it fades in or out under it.
@@ -750,6 +759,7 @@ public final class FarRenderer {
     public void receive(CubePayloads.FarColumnData payload) {
         if (closed || !Far.valid(payload.key())) return;
         if(BuildInfo.diagnostics()){diagnosticReceivedColumns++;diagnosticReceivedEstimatedBytes+=payload.size();}
+        if (!payload.preview()) inFlight.received();
         if (payload.preview()) {
             // A stand-in that comes after the real column is of no use; and the real one stays asked for.
             Column have = columns.get(payload.key());
@@ -875,12 +885,55 @@ public final class FarRenderer {
         if (column.due < 0) due(column, ticks + SETTLE_TICKS);
     }
 
+    /**
+     * For finding a coarse column left drawn: with {@code -Dearthplatform.far.chainLog=N}, every half second the log gets the
+     * state of the columns at every level under the player, N blocks ahead and 4N blocks ahead (FARCHAIN lines): held as
+     * a stand-in or real, meshed, drawn, asked for, in its level's middle or ring, ready, and its children's.
+     */
+    private static final int CHAIN_LOG = Integer.getInteger("earthplatform.far.chainLog", 0);
+
+    private void chainLog(int bx, int bz) {
+        for (int ahead : new int[] {0, CHAIN_LOG, CHAIN_LOG * 4}) {
+            int px = bx + (int) (lookX * ahead), pz = bz + (int) (lookZ * ahead);
+            StringBuilder out = new StringBuilder("FARCHAIN tick " + ticks + " ahead " + ahead + " finest " + finest + " window " + inFlight.size()
+                    + " asked " + requested.size() + " planned " + planned + "/" + plan.size() + " meshing " + meshing + " standInsAsked " + previewsAsked.size() + " |");
+            for (int level = Far.MAX_LEVEL; level >= Far.MIN_LEVEL; level--) {
+                int x = Far.column(px, level), z = Far.column(pz, level);
+                Column column = held(level, x, z);
+                int kids = 0, kidsReal = 0, kidsAsked = 0;
+                if (level > Far.MIN_LEVEL) for (int d = 0; d < 4; d++) {
+                    Column kid = held(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1));
+                    if (kid != null && kid.meshed) kids++;
+                    if (kid != null && !kid.preview) kidsReal++;
+                    if (requested.containsKey(Far.key(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1)))) kidsAsked++;
+                }
+                out.append(" L").append(level).append(':').append(column == null ? "none" : (column.preview ? "standin" : "real") + (column.meshed ? "+meshed" : "") + (drawn(column) ? "+DRAWN" : ""))
+                        .append(requested.containsKey(Far.key(level, x, z)) ? "+asked" : "")
+                        .append(column != null && column.split ? "+split" : "").append(column != null && column.stamp != 0 ? "+fading" : "")
+                        .append(column != null && column.throughStamp != 0 ? "+through" : "").append(column != null && column.unmasked ? "+unmasked" : "")
+                        .append(Far.refined(level, x, z, bx, bz, finest) ? " mid" : " ring")
+                        .append(level > Far.MIN_LEVEL && ready(level, x, z, bx, bz) ? " ready" : "")
+                        .append(" kids ").append(kids).append("m/").append(kidsReal).append("r/").append(kidsAsked).append('a');
+                if (level >= 7) for (int d = 0; d < 4; d++) {
+                    int kx = 2 * x + (d & 1), kz = 2 * z + (d >> 1);
+                    Column kid = held(level - 1, kx, kz);
+                    int grand = 0;
+                    for (int e = 0; e < 4; e++) { Column g = held(level - 2, 2 * kx + (e & 1), 2 * kz + (e >> 1)); if (g != null && g.meshed) grand++; else if (g != null) grand += 10; }
+                    out.append(" [k").append(d).append(kid == null ? " none" : kid.preview ? " standin" : " real").append(kid != null && kid.meshed ? "+meshed" : "")
+                            .append(ready(level - 1, kx, kz, bx, bz) ? " ready" : " NOTREADY").append(" grand ").append(grand).append(']');
+                }
+            }
+            EarthPlatformMod.LOGGER.info(out.toString());
+        }
+    }
+
     /** Asks for missing columns, forgets old ones, refreshes masks and starts due meshes. */
     public void tick() {
         // A far distance set since the last tick, from the pause menu or the settings file, takes effect here.
         reach = Far.reach();
         outer = Far.outer();
         ticks++;
+        inFlight.tick();
         var player = Minecraft.getInstance().player;
         if (closed || player == null) return;
         // A rider's own velocity stays at nothing; its boat's is how fast it goes.
@@ -896,6 +949,7 @@ public final class FarRenderer {
         lookX = -Math.sin(yaw);
         lookZ = Math.cos(yaw);
         int bx = player.getBlockX(), bz = player.getBlockZ();
+        if (CHAIN_LOG > 0 && ticks % 10 == 0) chainLog(bx, bz);
         zoom(player);
         submitDue(bx, bz);
         if (ticks % PLAN_TICKS == 0 || planNow) {
@@ -1018,7 +1072,10 @@ public final class FarRenderer {
             }
             if (!Far.refined(level, x, z, bx, bz, finest)) {
                 if (level <= finest + 1 && inView(key, bx, bz)) { near[0]++; if (!held) near[1]++; }
-                boolean meshed = held && places.meshed(level, x, z);
+                // Settled is the real column meshed: a stand-in meshed counted too, and the share settled read 100%
+                // over a view still drawn in stand-ins.
+                Column has = held ? held(key) : null;
+                boolean meshed = has != null && !has.preview && places.meshed(level, x, z);
                 counts[0]++;
                 if (meshed) counts[1]++;
                 if (inView(key, bx, bz)) {
@@ -1050,13 +1107,9 @@ public final class FarRenderer {
                 seen = zoomColumns(zoom, horizon, bx, bz, finest, hole);
                 if (seen.size() <= FarZoom.MAX_COLUMNS) break;
             }
-            Long2LongOpenHashMap order = new Long2LongOpenHashMap(seen.size());
-            for (int i = 0; i < seen.size(); i++) {
-                long key = seen.getLong(i);
-                // Coarsest first, then by how near the middle of the view, in ten-thousandths.
-                order.put(key, (long) (Far.MAX_LEVEL - Far.level(key)) << 32 | (long) ((1 - zoom.central(key)) * 1e4));
-            }
-            seen.unstableSort((a, b) -> Long.compare(order.get(a), order.get(b)));
+            FarZoom zoomedView = zoom;
+            // Coarsest first, then by how near the middle of the view, in ten-thousandths.
+            sortByRank(seen, key -> (long) (Far.MAX_LEVEL - Far.level(key)) << 32 | (long) ((1 - zoomedView.central(key)) * 1e4));
             for (int i = 0; i < Math.min(seen.size(), FarZoom.MAX_COLUMNS); i++) {
                 long key = seen.getLong(i);
                 zoomed.add(key);
@@ -1084,15 +1137,14 @@ public final class FarRenderer {
         requested.long2IntEntrySet().removeIf(entry -> !Far.kept(entry.getLongKey(), bx, bz, finest, hole, outer)
                 && (lead == null || !Far.kept(entry.getLongKey(), lead[0], lead[1], finest, hole, outer)) && !zoomed.contains(entry.getLongKey())
                 || ticks - entry.getIntValue() > RETRY_TICKS);
-        Long2LongOpenHashMap order = new Long2LongOpenHashMap(missing.size());
-        for (int i = 0; i < missing.size(); i++) order.put(missing.getLong(i), priority(missing.getLong(i), bx, bz));
-        missing.unstableSort((a, b) -> Long.compare(order.get(a), order.get(b)));
+        sortByRank(missing, key -> priority(key, bx, bz));
         // What a zoomed view looks at comes first, already in order: the player is looking right at it, and behind
         // everything else it sharpened only once the whole far view had loaded.
         plan.clear();
         plan.addAll(zoomMissing);
         plan.addAll(missing);
         planned = 0;
+        replanned = true;
         if (previews) {
             askPreviews(zoomBare, bx, bz);
             askPreviews(bare, bx, bz);
@@ -1114,14 +1166,27 @@ public final class FarRenderer {
      * level and in view first, nearest first, then the middles in view, which stand in for the finer
      * levels until those come; then the same behind.
      */
+    /**
+     * Sorts {@code keys} in place by {@code rank}, lowest first, and by key among equal ranks. Each rank is worked
+     * out once and sorted beside its key: looking both ranks up in a map at every comparison, tens of thousands of
+     * keys every plan, was about a seventh of the render thread while a far view filled.
+     */
+    static void sortByRank(LongArrayList keys, java.util.function.LongUnaryOperator rank) {
+        int size = keys.size();
+        if (size < 2) return;
+        long[] ranks = new long[size], sorted = keys.toLongArray();
+        for (int i = 0; i < size; i++) ranks[i] = rank.applyAsLong(sorted[i]);
+        it.unimi.dsi.fastutil.longs.LongArrays.quickSort(ranks, sorted);
+        keys.clear();
+        keys.addElements(0, sorted, 0, size);
+    }
+
     private void askPreviews(LongArrayList bare, int bx, int bz) {
         previewsAsked.long2IntEntrySet().removeIf(entry -> ticks - entry.getIntValue() > RETRY_TICKS);
         LongArrayList ask = new LongArrayList();
         for (int i = 0; i < bare.size(); i++) if (!previewsAsked.containsKey(bare.getLong(i))) ask.add(bare.getLong(i));
         if (ask.isEmpty()) return;
-        Long2LongOpenHashMap order = new Long2LongOpenHashMap(ask.size());
-        for (int i = 0; i < ask.size(); i++) order.put(ask.getLong(i), standInOrder(ask.getLong(i), bx, bz));
-        ask.unstableSort((a, b) -> Long.compare(order.get(a), order.get(b)));
+        sortByRank(ask, key -> standInOrder(key, bx, bz));
         for (int from = 0; from < ask.size(); from += CubePayloads.FarPreviewRequest.MAX_KEYS) {
             long[] keys = ask.subList(from, Math.min(ask.size(), from + CubePayloads.FarPreviewRequest.MAX_KEYS)).toLongArray();
             for (long key : keys) previewsAsked.put(key, ticks);
@@ -1156,17 +1221,69 @@ public final class FarRenderer {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
-        return (inView(key, bx, bz) ? -1L << 40 : 4L << 40) + Math.max(dx, dz);
+        if (!RING_ORDER) return (inView(key, bx, bz) ? -1L << 40 : 4L << 40) + Math.max(dx, dz);
+        // In the order they were asked for: a column behind the player can be one of the four, or sixteen, a coarse
+        // column in view waits for before it gives way (see priority). Left behind everything in view, the level 6
+        // columns behind the player were meshed last, and on a Mac the coarsest stand-in stood over ground that was
+        // all there from 3 s until 10 s.
+        return Math.min(priority(key, bx, bz), 1L << 39) - (1L << 40);
     }
 
     /** Stand-ins received and how many of them their real columns have replaced, for diagnostics. */
     public String previews() { return previewsOffered ? previewsReceived + " stand-ins, " + previewsReplaced + " replaced" : "no stand-ins"; }
 
+    /**
+     * The most columns at the head of a new plan asked for once more though they are asked for already, {@code
+     * -Dearthplatform.far.refresh}, 0 for none. The server makes what waits in the order of the latest plan it was told
+     * of (see {@code FarSchedule}), so after a turn or a move what the player looks at now is made before what was
+     * asked for earlier. A server without that ignores columns asked for twice.
+     */
+    private static final int REFRESH = Math.max(0, Integer.getInteger("earthplatform.far.refresh", 2048));
+    /** Set when a new plan takes over, until the server is told of it. */
+    private boolean replanned;
+
+    /**
+     * Tells the server the plan is new, then asks in the plan's order for the head of it: columns asked for and not
+     * back once more, and between them the columns the new plan puts ahead that were never asked for. For those there
+     * is room for a second window over the usual one, or after a turn the old view's columns, all still asked for,
+     * would leave none for the new view until they came.
+     */
+    private void refresh() {
+        if (requested.isEmpty()) return;
+        LongArrayList keys = new LongArrayList();
+        LongOpenHashSet batch = new LongOpenHashSet();
+        int room = Math.min(MOST_IN_FLIGHT, 2 * inFlight.size()) - requested.size(), fresh = 0, upTo = 0;
+        boolean full = room <= 0;
+        for (int i = 0; i < plan.size() && keys.size() < REFRESH; i++) {
+            long key = plan.getLong(i);
+            if (requested.containsKey(key)) { if (batch.add(key)) keys.add(key); }
+            else if (!full) {
+                Column have = held(key);
+                if ((have == null || have.preview) && batch.add(key)) {
+                    keys.add(key);
+                    requested.put(key, ticks);
+                    full = ++fresh >= room;
+                }
+            }
+            if (!full) upTo = i + 1;
+        }
+        if (keys.isEmpty()) return;
+        planned = upTo;
+        Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(new long[0]));
+        for (int from = 0; from < keys.size(); from += CubePayloads.FarRequest.MAX_KEYS)
+            Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(keys.subList(from, Math.min(keys.size(), from + CubePayloads.FarRequest.MAX_KEYS)).toLongArray()));
+    }
+
     /** Tops the columns asked of the server back up to {@link #IN_FLIGHT}, in the plan's order; the server makes them in the order asked. */
     private void request() {
-        if (planned >= plan.size() || requested.size() >= IN_FLIGHT) return;
+        if (replanned) {
+            replanned = false;
+            if (REFRESH > 0) refresh();
+        }
+        int window = inFlight.size();
+        if (planned >= plan.size() || requested.size() >= window) return;
         LongArrayList keys = new LongArrayList();
-        while (planned < plan.size() && requested.size() < IN_FLIGHT && keys.size() < CubePayloads.FarRequest.MAX_KEYS) {
+        while (planned < plan.size() && requested.size() < window && keys.size() < CubePayloads.FarRequest.MAX_KEYS) {
             long key = plan.getLong(planned++);
             Column have = held(key);
             if (have != null && !have.preview || requested.containsKey(key)) continue;
@@ -1192,6 +1309,51 @@ public final class FarRenderer {
      * columns right around the player come first instead of last, when coarse voxels stood in
      * for them close up after every move. Columns out of view, and the two coarsest levels, wait.
      */
+    /**
+     * Whether far terrain's real columns come in as rings growing out from the player: asked for and first meshed by
+     * how many blocks away they are, whatever their level. Before, each level filled its own ring from its inside
+     * out at once, so the far levels, a few columns covering kilometres each, stood finished while the ground
+     * between them and the player was still coming. The quick stand-ins keep their own order, the horizon first:
+     * brought in nearest first they stood as slabs over the player's ground until the real columns replaced them.
+     * A middle's real column comes just before its children, and four siblings count as in view together.
+     * {@code -Dearthplatform.far.ringOrder=false} for the old order, for comparing.
+     */
+    static final boolean RING_ORDER = !"false".equals(System.getProperty("earthplatform.far.ringOrder"));
+
+    /** How far in blocks the nearest point of a square is from a position, as the crow flies. */
+    static long blocksAway(long x0, long z0, int width, int bx, int bz) {
+        long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
+        return (long) Math.sqrt((double) dx * dx + (double) dz * dz);
+    }
+
+    /**
+     * How much later a square out of view is asked for: {@link ViewOrder#later} at the point of it nearest the way
+     * the player looks. A square reaching into view counts as in view, so a coarse column never weighs more than
+     * the finer ones inside it.
+     */
+    static double viewWeight(long x0, long z0, int width, int bx, int bz, double lookX, double lookZ) {
+        double ax = x0 - bx, az = z0 - bz, cx = ax + width, cz = az + width;
+        if (ax <= 0 && cx >= 0 && az <= 0 && cz >= 0) return 1.0;
+        // The look ray through the square: straight ahead of the player.
+        double near = 0, far = Double.MAX_VALUE;
+        boolean hit = true;
+        if (lookX != 0) { double a = ax / lookX, b = cx / lookX; near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b)); }
+        else hit = ax <= 0 && cx >= 0;
+        if (lookZ != 0) { double a = az / lookZ, b = cz / lookZ; near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b)); }
+        else hit &= az <= 0 && cz >= 0;
+        if (hit && near <= far) return 1.0;
+        return Math.min(Math.min(ViewOrder.later(ax, az, lookX, lookZ, 0), ViewOrder.later(cx, az, lookX, lookZ, 0)),
+                Math.min(ViewOrder.later(ax, cz, lookX, lookZ, 0), ViewOrder.later(cx, cz, lookX, lookZ, 0)));
+    }
+
+    /**
+     * How many times as far real far terrain straight behind the player counts as when it is asked for and first
+     * meshed in ring order ({@code -Dearthplatform.far.behind}, 4 as it was), and the blocks round the player within
+     * which ground behind counts as it is ({@code -Dearthplatform.far.allRound}).
+     */
+    static final double FAR_BEHIND = Math.max(1.0, Double.parseDouble(System.getProperty("earthplatform.far.behind", "16")));
+    static final int ALL_ROUND = Integer.getInteger("earthplatform.far.allRound", 512);
+
     private long priority(long key, int bx, int bz) {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
@@ -1204,10 +1366,42 @@ public final class FarRenderer {
         // level's outer edge under them comes in last of its ring, and without them a band of
         // sky showed there.
         // Columns out of view wait: up to ViewOrder.BEHIND times as far for one right behind.
+        int x = Far.x(key), z = Far.z(key);
+        if (RING_ORDER) {
+            // A column is drawn in its four children only once all four are there (see childrenReady), so the four
+            // count as in or out of view together, by their parent's middle: with each on its own, the one behind
+            // the player came seconds after its three in view, and their parent stood whole over them until then.
+            // The coarsest real middles go by their grandparent, the coarsest level's column: its other three
+            // children near the player are stand-ins left unmeshed (see overGround), ready only once their own four
+            // are in. Going by the parent alone, those twelve came after every finer column for two kilometres
+            // round, and on a Mac the coarsest stand-in stood whole over ground that was all there from 3 s until 12 s.
+            int up = level == STAND_IN_LEVELS && level + 2 <= Far.MAX_LEVEL ? 2 : level < Far.MAX_LEVEL ? 1 : 0;
+            int pwidth = width << up;
+            long px0 = (long) (x >> up) * pwidth, pz0 = (long) (z >> up) * pwidth;
+            double together = viewWeight(px0, pz0, pwidth, bx, bz, lookX, lookZ);
+            // What is in view comes first by far: a third of the far columns are in view, and with ground behind
+            // counting only four times as far they waited on the other two thirds, twice as long as they need.
+            // Round the player's feet everything keeps its turn, so a look over the shoulder finds the ground there.
+            if (together > 1.0 && ViewOrder.BEHIND > 1.0) {
+                together = blocksAway(px0, pz0, pwidth, bx, bz) < ALL_ROUND ? 1.0 : 1.0 + (together - 1.0) * (FAR_BEHIND - 1.0) / (ViewOrder.BEHIND - 1.0);
+            }
+            // How far, too, is the parent's distance: a column at some distance shows only once every coarser column
+            // over it has given way, each to its own four, and those four reach up to their width further out. Ranked
+            // by their own distance they came after thousands of finer columns nearer by, and the coarse slab over
+            // the player's ground stood for seconds. A parent is never further than its children, so going by it
+            // each column's whole chain is asked for before the column itself.
+            long away = (long) (blocksAway(px0, pz0, pwidth, bx, bz) * together) * 32;
+            long drawn = away + 16 + (Far.MAX_LEVEL - level);
+            if (!Far.refined(level, x, z, bx, bz, finest)) return drawn;
+            if (Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level))) >= Far.hole(level) - 1) return drawn;
+            // A middle, which finer columns will be drawn over: it is what stands there until its four children are
+            // in, and what lets its own parent give way to it, so it comes just before them, coarsest first. One
+            // whose children are all there is no longer needed, and waits behind everything drawn.
+            return level <= STAND_IN_LEVELS && !childrenReady(level, x, z, bx, bz) ? away + (Far.MAX_LEVEL - level) : drawn + (1L << 32);
+        }
         double behind = ViewOrder.later(x0 + width / 2.0 - bx, z0 + width / 2.0 - bz, lookX, lookZ, width);
         double later = level == 7 ? LEVEL_7_LATER : level == 8 ? LEVEL_8_LATER : 1.0;
         long order = (long) (Math.max(dx, dz) * 100 * behind * later) / width * 8 + level;
-        int x = Far.x(key), z = Far.z(key);
         if (!Far.refined(level, x, z, bx, bz, finest)) return order;
         int rings = Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level)));
         if (rings >= Far.hole(level) - 1) return order;
@@ -3205,6 +3399,54 @@ public final class FarRenderer {
      * goto it usually has none, and waiting for every child down to the finest level left the
      * ground around the player empty until the whole tree under it had arrived.
      */
+    /**
+     * Whether a column giving way hands over at once to the finest columns ready under it; {@code
+     * -Dearthplatform.far.fadeThrough=false} for the old way, for comparing. Before, each level faded in over its
+     * parent and only then gave way to its own children, so after a travel, with every level under the coarsest
+     * stand-in long since meshed, the view still stepped down one level every half second: three seconds on a Mac
+     * from the stand-in letting go to the ground at its finest.
+     */
+    /**
+     * Whether a column gives way to its children without a fade while the far view is still loading (see {@link
+     * #loadingView}); {@code -Dearthplatform.far.instantLoad=false} fades always, for comparing.
+     */
+    private static final boolean INSTANT_LOAD = !"false".equals(System.getProperty("earthplatform.far.instantLoad"));
+
+    /**
+     * Whether the far view is still coming in: under three quarters of the far terrain in view is real and meshed,
+     * as after a travel or on joining. Flying on over loaded terrain, with only the few new columns at the edge
+     * missing, it is not, and levels fade into each other as before.
+     */
+    private boolean loadingView() { return settledInView * 4 < wantedInView * 3; }
+
+    private static final boolean FADE_THROUGH = !"false".equals(System.getProperty("earthplatform.far.fadeThrough"));
+
+    /**
+     * Starts the fade of a column's children over it, at {@code now} on {@code fadeLevel}'s length. A child that
+     * would give way to its own children as soon as its fade was done (see {@link #visit}) is passed through
+     * instead: marked split, with no fade of its own, and its children fade in over the column in its place, and
+     * so on down. A child not meshed draws nothing, so its children are looked at the same way.
+     */
+    private void handOver(@Nullable Column column, int level, int x, int z, int bx, int bz, int now, int fadeLevel) {
+        for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
+            Column child = kid(column, level, x, z, dx, dz);
+            int cx = 2 * x + dx, cz = 2 * z + dz;
+            boolean meshed = child != null && child.meshed;
+            if (FADE_THROUGH && level - 1 > Far.MIN_LEVEL && (meshed ? !child.split && !child.merging : true)
+                    && Far.refined(level - 1, cx, cz, bx, bz, finest) && childrenReady(level - 1, cx, cz, bx, bz)) {
+                if (meshed) {
+                    child.split = true;
+                    stamp(child, 0, level - 1);
+                }
+                if (child != null) {
+                    child.throughStamp = now;
+                    child.throughLevel = fadeLevel;
+                }
+                handOver(child, level - 1, cx, cz, bx, bz, now, fadeLevel);
+            } else if (meshed) stamp(child, now, fadeLevel);
+        }
+    }
+
     private void visit(@Nullable Column column, int level, int x, int z, int bx, int bz, boolean fading, long key) {
         if (column != null) {
             if (PARTIAL_WALKS) {
@@ -3254,21 +3496,24 @@ public final class FarRenderer {
                         return;
                     }
                     column.split = true;
-                    stamp(column, now, level);
-                    for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
-                        Column child = kid(column, level, x, z, dx, dz);
-                        if (child != null && child.meshed) stamp(child, now, level);
-                    }
+                    // While the view is still loading, at once: the fade is there so terrain does not pop as the
+                    // camera moves, and after a travel it only kept ground that was ready off the screen.
+                    int start = INSTANT_LOAD && loadingView() ? 0 : now;
+                    stamp(column, start, level);
+                    handOver(column, level, x, z, bx, bz, start, level);
                 }
                 arriving = age(column, now) < fadeLength.ticks(level);
             } else if (column != null) column.split = true;
+            // A column handed straight through (see handOver) passes its parent's fade on to its children, and so
+            // does one not meshed, which draws nothing of its own.
+            boolean through = fading && (!meshed || column.throughStamp != 0 && (pickNow - column.throughStamp & 0x7FFFFFF) < fadeLength.ticks(column.throughLevel));
             if (band || arriving) {
                 column.fade = FarGpu.FADE_IN;
                 addDrawn(column, key);
             }
             int parent = cullTree.open();
             for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++)
-                visit(kid(column, level, x, z, dx, dz), level - 1, 2 * x + dx, 2 * z + dz, bx, bz, band || arriving, childKey(key, level, dz * 2 + dx));
+                visit(kid(column, level, x, z, dx, dz), level - 1, 2 * x + dx, 2 * z + dz, bx, bz, band || arriving || FADE_THROUGH && through, childKey(key, level, dz * 2 + dx));
             cullTree.close(parent);
             return;
         }

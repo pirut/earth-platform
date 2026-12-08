@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import java.util.function.LongConsumer;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.NamedThreads;
@@ -52,7 +53,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  */
 public final class FarServer {
     /** Most far columns sent to a player in a tick, {@code -Dearthplatform.far.sendPerTick}. */
-    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 64));
+    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 1024));
     /** Most quick stand-ins sent to a player in a tick: small, and what fills the view on arriving. */
     private static final int PREVIEWS_PER_TICK = 1024;
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
@@ -254,6 +255,79 @@ public final class FarServer {
         });
     }
 
+    /** Whether the first real columns round a landing are made during the wait for it; {@code -Dearthplatform.far.warmGround=false} for comparing. */
+    private static final boolean WARM_GROUND = !"false".equals(System.getProperty("earthplatform.far.warmGround"));
+    /** The coarsest level whose real columns stand in for the finer ones (the client's {@code STAND_IN_LEVELS}). */
+    private static final int GROUND_TOP = 6;
+
+    /**
+     * The real columns a client must hold before the ground at a place shows as more than the backdrop: the sixteen
+     * level 6 columns under the coarsest column there, which that column waits for before it gives way, and at each
+     * finer level the sixteen under the column two levels up, which let each level give way to the next down to
+     * the finest at the place itself. Ninety-six columns, coarsest first.
+     */
+    static void ground(int bx, int bz, LongConsumer out) {
+        for (int level = Math.min(GROUND_TOP, Far.MAX_LEVEL - 2); level >= Far.MIN_LEVEL; level--) {
+            int x0 = Far.column(bx, level + 2) << 2, z0 = Far.column(bz, level + 2) << 2;
+            for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) out.accept(Far.key(level, x0 + dx, z0 + dz));
+        }
+    }
+
+    /**
+     * Makes the first real columns round a place (see {@link #ground}) ahead of a player landing there, on the far
+     * workers, once the landing's own data is in: a second's work during a wait of several, where before the
+     * client asked for them on landing and the ground stood as the backdrop's slab for two to three seconds.
+     */
+    public void warmGround(int bx, int bz) {
+        if (closed || !WARM_GROUND) return;
+        ground(bx, bz, key -> {
+            if (cache.containsKey(key)) return;
+            workers.execute(() -> {
+                if (closed) return;
+                try { make(key, true); }
+                catch (RuntimeException | IOException | Error failure) { /* made when a player asks for it, and reported then */ }
+            });
+        });
+    }
+
+    /** Whether a player landing from a travel is sent the backdrop made ahead at once; {@code -Dearthplatform.far.pushBackdrop=false} for comparing. */
+    private static final boolean PUSH_BACKDROP = !"false".equals(System.getProperty("earthplatform.far.pushBackdrop"));
+
+    /**
+     * Sends a player who has just landed at a place the backdrop stand-ins made ahead for it (see {@link
+     * #warmPreviews}), without waiting to be asked: the client asks only once it has planned its new view, and
+     * until the answer came the first second after a travel could be sky alone. Returns how many of the place's
+     * columns were ready to go and how many there are, as {@code ready << 32 | all}.
+     */
+    public long sendWarmed(ServerPlayer player, int bx, int bz) {
+        if (closed || !previews || !PUSH_BACKDROP) return 0;
+        Session session = session(player);
+        int[] counts = new int[2];
+        Far.around(bx, bz, Math.max(Far.PREVIEW_LEVEL, Far.BACKDROP_LEVEL), key -> {
+            counts[1]++;
+            if (session.sent.contains(key)) return;
+            CubePayloads.FarColumnData real = cache.get(key);
+            if (real != null) {
+                counts[0]++;
+                if (session.queued.add(key)) session.outgoing.add(real);
+                return;
+            }
+            CubePayloads.FarColumnData made = previewCache.get(key);
+            if (made == null) return;
+            counts[0]++;
+            session.queue(made);
+        });
+        // And the first real ground made ahead (see warmGround), which the backdrop gives way to.
+        if (WARM_GROUND) ground(bx, bz, key -> {
+            counts[1]++;
+            CubePayloads.FarColumnData real = cache.get(key);
+            if (real == null || session.sent.contains(key)) return;
+            counts[0]++;
+            if (session.queued.add(key)) session.outgoing.add(real);
+        });
+        return (long) counts[0] << 32 | counts[1];
+    }
+
     /**
      * Queues quick stand-ins for the coarsest levels' columns a player holds nothing for yet. Each is
      * sent as soon as it is made, ahead of the real columns, which the player asks for as before and
@@ -320,7 +394,20 @@ public final class FarServer {
     /** A finished column for one player, or for everyone holding it when {@code player} is null. */
     private record Made(@Nullable UUID player, CubePayloads.FarColumnData column) {}
 
+    /**
+     * Whether the far workers make each player's waiting columns best first by that player's latest plan (see
+     * {@link FarSchedule}), {@code -Dearthplatform.far.schedule=false} for the order they were asked in.
+     */
+    private static final boolean SCHEDULE = !"false".equals(System.getProperty("earthplatform.far.schedule"));
+    /** The sessions whose waiting columns the far workers take from, in turn; and whose turn it is. */
+    private final java.util.concurrent.CopyOnWriteArrayList<Session> lanes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.concurrent.atomic.AtomicInteger turn = new java.util.concurrent.atomic.AtomicInteger();
+
     private static final class Session {
+        final UUID id;
+        Session(UUID id) { this.id = id; }
+        /** Columns asked for and not yet taken by a far worker, best first; locked on itself. */
+        final FarSchedule waiting = new FarSchedule();
         /** Its player left the world: columns still queued for it are for nobody. */
         volatile boolean gone;
         final LongOpenHashSet queued = new LongOpenHashSet();
@@ -464,9 +551,20 @@ public final class FarServer {
         int bx = player.getBlockX(), bz = player.getBlockZ();
         session.bx = bx;
         session.bz = bz;
+        // A request of no columns says the client has planned again: what it asks for next comes before all that waits.
+        if (keys.length == 0) {
+            if (SCHEDULE) synchronized (session.waiting) { session.waiting.again(); }
+            return;
+        }
         for (long key : keys) {
-            if (!mayQueue(session.queued.size())) break;
-            if (!Far.valid(key) || session.queued.contains(key)) continue;
+            if (!Far.valid(key)) continue;
+            if (session.queued.contains(key)) {
+                if (SCHEDULE) synchronized (session.waiting) {
+                    if (session.waiting.waits(key)) session.waiting.put(key, session.zoomed.contains(key));
+                }
+                continue;
+            }
+            if (!mayQueue(session.queued.size())) { if (SCHEDULE) continue; else break; }
             boolean zoomed = !Far.near(key, bx, bz);
             if (zoomed) {
                 if (session.zoomed.size() >= ZOOMED || !Far.inReach(key, bx, bz)) continue;
@@ -475,15 +573,42 @@ public final class FarServer {
             session.queued.add(key);
             CubePayloads.FarColumnData cached = cache.get(key);
             if (cached != null) session.outgoing.add(cached);
+            else if (SCHEDULE) {
+                synchronized (session.waiting) { session.waiting.put(key, zoomed); }
+                workers.execute(this::makeBest);
+            }
             else submit(id, session, key, zoomed);
         }
+    }
+
+    /** Makes the column that is wanted most now, of all that wait: each player's best in turn. */
+    private void makeBest() {
+        Object[] all = lanes.toArray();
+        if (all.length == 0) return;
+        int first = Math.floorMod(turn.getAndIncrement(), all.length);
+        for (int i = 0; i < all.length; i++) {
+            Session session = (Session) all[(first + i) % all.length];
+            if (session.gone) continue;
+            long key;
+            boolean zoomed;
+            synchronized (session.waiting) {
+                key = session.waiting.take();
+                zoomed = session.waiting.zoomedTaken();
+            }
+            if (key == FarSchedule.NONE) continue;
+            make(session.id, session, key, zoomed);
+            return;
+        }
+        // Its column was for a player who has left.
+        skipped.incrementAndGet();
     }
 
     /** A player's session, started on its first request with word of the Earth's scale and whether stand-ins are to be had. */
     private Session session(ServerPlayer player) {
         Session session = sessions.get(player.getUUID());
         if (session == null) {
-            sessions.put(player.getUUID(), session = new Session());
+            sessions.put(player.getUUID(), session = new Session(player.getUUID()));
+            lanes.add(session);
             if (generator instanceof EarthGenerator earth) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.EarthScale(earth.grid().metresPerBlock(), previews, earth.grid().id()));
         }
         return session;
@@ -496,7 +621,11 @@ public final class FarServer {
 
     /** {@code zoomed} for a column a zoomed view asked for, which is made while the player stays within its reach. */
     private void submit(@Nullable UUID player, @Nullable Session session, long key, boolean zoomed) {
-        workers.execute(() -> {
+        workers.execute(() -> make(player, session, key, zoomed));
+    }
+
+    private void make(@Nullable UUID player, @Nullable Session session, long key, boolean zoomed) {
+        {
             if (session != null && session.gone) { skipped.incrementAndGet(); return; }
             // After a teleport the old place's columns can be thousands deep in the queue: skip them.
             if (session != null && !(zoomed ? Far.inReach(key, session.bx, session.bz) : Far.near(key, session.bx, session.bz))) {
@@ -528,7 +657,7 @@ public final class FarServer {
                     EarthPlatformMod.LOGGER.warn("Could not make far column {} ({} failures so far)", key, failures.get(), failure);
                 }
             }
-        });
+        }
     }
 
     /** A saved cube changed: its columns at the levels that can show it get remade for everyone holding them. */
@@ -854,6 +983,7 @@ public final class FarServer {
         sessions.entrySet().removeIf(entry -> {
             if (present.contains(entry.getKey())) return false;
             entry.getValue().gone = true;
+            lanes.remove(entry.getValue());
             return true;
         });
     }
@@ -893,6 +1023,7 @@ public final class FarServer {
             for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) forget(Far.key(level, cubeX >> level, cubeZ >> level));
         }
         sessions.clear();
+        lanes.clear();
         if (store != null) store.close();
     }
 }

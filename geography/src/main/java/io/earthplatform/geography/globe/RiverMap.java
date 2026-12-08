@@ -200,6 +200,25 @@ public final class RiverMap {
         return sum / 255.0;
     }
 
+    /**
+     * Whether {@link #strength} is under a level everywhere in a box of latitude and longitude: every pixel any
+     * read in the box takes in (two each way round it) is under it, and a strength is a weighted mean of those.
+     * False where it cannot tell cheaply.
+     */
+    public boolean weakerThan(double south, double north, double west, double east, double level) {
+        double x0 = (west + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5, x1 = (east + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5;
+        double y0 = (SurfaceWaterSource.NORTH - north) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5, y1 = (SurfaceWaterSource.NORTH - south) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5;
+        if (!(x0 <= x1) || !(y0 <= y1) || x1 - x0 > 4096 || y1 - y0 > 4096 || Math.abs(x0) > 1e9 || Math.abs(y0) > 1e9) return false;
+        // A whole byte under the level, with one to spare for rounding in the sums.
+        int most = (int) Math.floor(level * 255) - 1;
+        for (int row = (int) Math.floor(y0) - 1, last = (int) Math.floor(y1) + 2; row <= last; row++) {
+            for (int column = (int) Math.floor(x0) - 1, end = (int) Math.floor(x1) + 2; column <= end; column++) {
+                if (pixel(column, row) > most) return false;
+            }
+        }
+        return true;
+    }
+
     /** Original per-pixel sampler, also an exact-output oracle for the optimized path. */
     double strengthReference(double latitude, double longitude) {
         double fx = (longitude + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE - 0.5;

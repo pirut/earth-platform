@@ -101,11 +101,12 @@ public final class CubicEvents {
      * {@code fare} what it costs, charged only once it lands.
      */
     private record Arrival(CommandSourceStack source, ServerPlayer player, long token, ResourceKey<Level> from, double latitude, double longitude,
-                           int x, int z, ArrivalWait.Wait waited, @Nullable int[] view, @Nullable io.earthplatform.minecraft.cubic.play.EarthRules.Fare fare) {
+                           int x, int z, ArrivalWait.Wait waited, @Nullable int[] view, @Nullable io.earthplatform.minecraft.cubic.play.EarthRules.Fare fare,
+                           @Nullable java.util.function.Consumer<Vec3> landed) {
         /** What keeps the cubes at the landing loaded while it waits (see {@link ServerCubeWorld#keepAround}). */
         String holder() { return "trip:" + player.getUUID(); }
 
-        Arrival waiting(ArrivalWait.Wait then) { return new Arrival(source, player, token, from, latitude, longitude, x, z, then, view, fare); }
+        Arrival waiting(ArrivalWait.Wait then) { return new Arrival(source, player, token, from, latitude, longitude, x, z, then, view, fare, landed); }
     }
 
     private static final List<Arrival> ARRIVALS = new ArrayList<>();
@@ -214,8 +215,12 @@ public final class CubicEvents {
                     io.earthplatform.minecraft.cubic.play.EarthMap.failed(arrival.player);
                     return;
                 }
+                // The horizon made during the wait goes with the landing, not a round trip after it.
+                long backdrop = cubes.far().sendWarmed(arrival.player, arrival.x, arrival.z);
+                EarthPlatformMod.LOGGER.debug("Far terrain sent with the landing: {} of {} columns ready", backdrop >>> 32, (int) backdrop);
                 io.earthplatform.minecraft.cubic.play.EarthMap.arrived(arrival.player);
-                tellPlace(arrival.source, cubes, BlockPos.containing(stand));
+                if (arrival.landed != null) arrival.landed.accept(stand);
+                else tellPlace(arrival.source, cubes, BlockPos.containing(stand));
             });
         }
     }
@@ -272,13 +277,22 @@ public final class CubicEvents {
      */
     public static int[] scatter(ServerCubeWorld cubes, int[] spot) {
         if (!(cubes.level() instanceof ServerLevel level)) return spot;
+        return scatter(cubes, spot, level.random);
+    }
+
+    /**
+     * As {@link #scatter(ServerCubeWorld, int[])}, drawing from {@code random}: off the server thread, a source of the
+     * caller's own, as the level's may only be drawn from on its thread.
+     */
+    public static int[] scatter(ServerCubeWorld cubes, int[] spot, net.minecraft.util.RandomSource random) {
+        if (!(cubes.level() instanceof ServerLevel level)) return spot;
         // An Earth world sets the rule to 0 so vanilla never searches the stand-in overworld for a
         // spawn; the Earth then scatters over vanilla's default instead.
         int rule = level.getServer().getSpawnRadius(level), radius = rule > 0 ? rule : DEFAULT_SPAWN_RADIUS;
         CubeGenerator generator = cubes.generator();
         int ground = generator.surfaceY(spot[0], spot[1]);
         for (int attempt = 0; attempt < 16; attempt++) {
-            int x = spot[0] + level.random.nextInt(radius * 2 + 1) - radius, z = spot[1] + level.random.nextInt(radius * 2 + 1) - radius;
+            int x = spot[0] + random.nextInt(radius * 2 + 1) - radius, z = spot[1] + random.nextInt(radius * 2 + 1) - radius;
             int y = generator.surfaceY(x, z);
             if (generator.waterY(x, z) < y && Math.abs(y - ground) <= Math.max(2, radius / 2)) return new int[]{x, z};
         }
@@ -524,15 +538,16 @@ public final class CubicEvents {
             source.sendFailure(Component.literal("The cubic world is missing from this save."));
             return 0;
         }
-        Vec3 spot = ArrivalWait.orNone(() -> arrival(cubes));
-        if (spot == null) {
-            source.sendFailure(Component.literal("Could not load the ground there yet. Try again in a minute."));
-            return 0;
-        }
-        player.teleportTo(level, spot.x, spot.y, spot.z, player.getYRot(), player.getXRot());
-        tellPlace(source, cubes, BlockPos.containing(spot));
-        String credits = cubes.generator().credits();
-        if (!credits.isEmpty()) source.sendSuccess(() -> Component.literal(credits).withStyle(ChatFormatting.GRAY), false);
+        // Any player may run this. The landing search reads ground kilometres out, from the network where it is new,
+        // and the cubes there may be new: the search runs on the IO pool and the player lands as a trip, once the
+        // workers have the cubes, so neither holds the server thread.
+        net.minecraft.util.RandomSource random = net.minecraft.util.RandomSource.create(level.random.nextLong());
+        source.sendSuccess(() -> Component.literal("Finding ground in the cubic world...").withStyle(ChatFormatting.GRAY), false);
+        landWhenFound(source, player, cubes, beginTrip(player), Double.NaN, Double.NaN, () -> scatter(cubes, landing(cubes, null), random), null, null, stand -> {
+            tellPlace(source, cubes, BlockPos.containing(stand));
+            String credits = cubes.generator().credits();
+            if (!credits.isEmpty()) source.sendSuccess(() -> Component.literal(credits).withStyle(ChatFormatting.GRAY), false);
+        });
         return 1;
     }
 
@@ -623,12 +638,10 @@ public final class CubicEvents {
         }
         // This trip supersedes any the player was on: their older fetches and arrival are dropped from now.
         TripStart setOff = begun != null ? begun : beginTrip(player);
-        long trip = setOff.token;
-        ResourceKey<Level> from = setOff.from;
         int[] target = earth.block(latitude, longitude);
         int[] view = Double.isNaN(viewLatitude) ? null : earth.block(viewLatitude, viewLongitude);
         source.sendSuccess(() -> Component.literal("Fetching terrain around " + earth.place(target[0], target[1]) + "...").withStyle(ChatFormatting.GRAY), false);
-        CompletableFuture.supplyAsync(() -> {
+        landWhenFound(source, player, cubes, setOff, latitude, longitude, () -> {
             // How long each part takes and what it downloads, so a slow first visit shows whether the network is why.
             Map<String, long[]> before = Downloads.totals();
             long start = System.nanoTime();
@@ -643,6 +656,8 @@ public final class CubicEvents {
             String fetched = Downloads.since(before);
             before = Downloads.totals();
             int[] spot = landing(earth, centre, famous ? 2048 : 256, famous);
+            // The first real far ground round the spot, made while the cubes there are: sent with the landing (see sendWarmed).
+            cubes.far().warmGround(spot[0], spot[1]);
             long landed = System.nanoTime();
             EarthPlatformMod.LOGGER.info("Travel to {}, {}: data {} ms ({}); landing {} ms ({})", latitude, longitude,
                     (prepared - start) / 1_000_000, fetched, (landed - prepared) / 1_000_000, Downloads.since(before));
@@ -653,7 +668,40 @@ public final class CubicEvents {
                         (System.nanoTime() - landed) / 1_000_000, Downloads.since(far));
             });
             return spot;
-        }, Util.ioPool()).whenComplete((spot, failure) -> source.getServer().execute(() -> {
+        }, view, fare, null);
+        return 1;
+    }
+
+    /**
+     * Sends a player to the column {@code find} works out (a server spawn's landing, say), found on the IO pool and
+     * landed on once its cubes are made, as a trip: it supersedes any trip they were on, and {@code fare} (null for
+     * free) is charged only once it lands. {@code landed}, if given, says what to tell once landed, in place of
+     * where they stand. Server thread.
+     */
+    public static int landAt(CommandSourceStack source, ServerPlayer player, java.util.function.Supplier<int[]> find, @Nullable int[] view,
+                             @Nullable io.earthplatform.minecraft.cubic.play.EarthRules.Fare fare, @Nullable java.util.function.Consumer<Vec3> landed) {
+        ServerLevel level = source.getServer().getLevel(Cubic.LEVEL);
+        if (level == null || !(CubicLevel.of(level) instanceof ServerCubeWorld cubes)) {
+            source.sendFailure(Component.literal("The cubic world is missing from this save."));
+            return 0;
+        }
+        landWhenFound(source, player, cubes, beginTrip(player), Double.NaN, Double.NaN, find, view, fare, landed);
+        return 1;
+    }
+
+    /**
+     * The rest of every trip: {@code find} works out the column to land on, on the IO pool as it may read ground not
+     * fetched yet, then the player waits in an {@link Arrival} for the cubes there and lands as {@link #arrive} allows,
+     * so nothing is searched, fetched or made on the server thread. {@code latitude} and {@code longitude} name the place
+     * for a retry to keep its wait (NaN for none); {@code landed}, if given, says what to tell once landed, in place of where
+     * they stand.
+     */
+    private static void landWhenFound(CommandSourceStack source, ServerPlayer player, ServerCubeWorld cubes, TripStart setOff,
+                                      double latitude, double longitude, java.util.function.Supplier<int[]> find, @Nullable int[] view,
+                                      @Nullable io.earthplatform.minecraft.cubic.play.EarthRules.Fare fare, @Nullable java.util.function.Consumer<Vec3> landed) {
+        long trip = setOff.token;
+        ResourceKey<Level> from = setOff.from;
+        CompletableFuture.supplyAsync(find, Util.ioPool()).whenComplete((spot, failure) -> source.getServer().execute(() -> {
             UUID id = player.getUUID();
             // A fetch for a trip since superseded or called off (a personal spawn given up, a newer trip) is dropped.
             if (!stillOn(source, player, setOff)) return; // told in one line when a death or another dimension called it off
@@ -674,9 +722,8 @@ public final class CubicEvents {
                 if (waiting.latitude == latitude && waiting.longitude == longitude) TRIPS.remember(id, latitude, longitude, waiting.waited);
                 return true;
             });
-            ARRIVALS.add(new Arrival(source, player, trip, from, latitude, longitude, spot[0], spot[1], TRIPS.resume(id, latitude, longitude), view, fare));
+            ARRIVALS.add(new Arrival(source, player, trip, from, latitude, longitude, spot[0], spot[1], TRIPS.resume(id, latitude, longitude), view, fare, landed));
         }));
-        return 1;
     }
 
     /** Test helper: stand next to the nearest loaded block of a kind, facing it. */
