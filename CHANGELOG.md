@@ -77,6 +77,7 @@ The first release of Earth Platform for Minecraft 1.21.1 and NeoForge 21.1.
 - Cobblemon spawns Pokémon in the Earth world; Aether and Twilight Forest portals take you there and back.
 - Chunky pre-generates the Earth world: the ground in the area you give it is generated and saved, so arriving there later loads it from the save.
 - `/locate biome` and Nature's Compass find the Earth's biomes; Quark and Handcrafted work at any height; Lithium no longer drops players through the ground.
+- Other mods can put things at real places: `io.earthplatform.api.EarthPlaces` turns a latitude and longitude into block coordinates in any Earth world and back ([Java API](docs/API.md)).
 - JEI, EMI, Jade, AppleSkin, Ars Nouveau, AE2 networks, Refined Storage 2, Iron's Spells, FTB Quests and Teams, Farmer's Delight, Sophisticated Backpacks, Supplementaries, YUNG's structures and Open Parties and Claims work unchanged.
 
 ### Known issues

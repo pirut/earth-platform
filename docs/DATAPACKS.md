@@ -1,6 +1,6 @@
 # Datapacks and quest mods
 
-Earth Platform adds one thing for datapacks and quest mods to build on: an advancement criterion that says a player is at a real place on the Earth. Quest books that can wait on an advancement, such as Heracles, can use it too.
+Earth Platform adds one thing for datapacks and quest mods to build on: an advancement criterion that says a player is at a real place on the Earth. Quest books that can wait on an advancement, such as Heracles, can use it too. Mods can turn real places into block positions with the [Java API](API.md).
 
 ## `earthplatform:reached_place`
 
