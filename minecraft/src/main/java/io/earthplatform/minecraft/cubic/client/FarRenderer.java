@@ -883,6 +883,34 @@ public final class FarRenderer {
         if (column.due < 0) due(column, ticks + SETTLE_TICKS);
     }
 
+    /** DEBUG, not for merging: every half second, the state of the columns over the ground this many blocks ahead and under the player. */
+    private static final int CHAIN_LOG = Integer.getInteger("earthplatform.far.chainLog", 0);
+
+    private void chainLog(int bx, int bz) {
+        for (int ahead : new int[] {0, CHAIN_LOG, CHAIN_LOG * 4}) {
+            int px = bx + (int) (lookX * ahead), pz = bz + (int) (lookZ * ahead);
+            StringBuilder out = new StringBuilder("FARCHAIN tick " + ticks + " ahead " + ahead + " finest " + finest + " window " + inFlight.size()
+                    + " asked " + requested.size() + " planned " + planned + "/" + plan.size() + " meshing " + meshing + " standInsAsked " + previewsAsked.size() + " |");
+            for (int level = Far.MAX_LEVEL; level >= Far.MIN_LEVEL; level--) {
+                int x = Far.column(px, level), z = Far.column(pz, level);
+                Column column = held(level, x, z);
+                int kids = 0, kidsReal = 0, kidsAsked = 0;
+                if (level > Far.MIN_LEVEL) for (int d = 0; d < 4; d++) {
+                    Column kid = held(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1));
+                    if (kid != null && kid.meshed) kids++;
+                    if (kid != null && !kid.preview) kidsReal++;
+                    if (requested.containsKey(Far.key(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1)))) kidsAsked++;
+                }
+                out.append(" L").append(level).append(':').append(column == null ? "none" : (column.preview ? "standin" : "real") + (column.meshed ? "+meshed" : "") + (drawn(column) ? "+DRAWN" : ""))
+                        .append(requested.containsKey(Far.key(level, x, z)) ? "+asked" : "")
+                        .append(Far.refined(level, x, z, bx, bz, finest) ? " mid" : " ring")
+                        .append(level > Far.MIN_LEVEL && ready(level, x, z, bx, bz) ? " ready" : "")
+                        .append(" kids ").append(kids).append("m/").append(kidsReal).append("r/").append(kidsAsked).append('a');
+            }
+            EarthPlatformMod.LOGGER.info(out.toString());
+        }
+    }
+
     /** Asks for missing columns, forgets old ones, refreshes masks and starts due meshes. */
     public void tick() {
         // A far distance set since the last tick, from the pause menu or the settings file, takes effect here.
@@ -905,6 +933,7 @@ public final class FarRenderer {
         lookX = -Math.sin(yaw);
         lookZ = Math.cos(yaw);
         int bx = player.getBlockX(), bz = player.getBlockZ();
+        if (CHAIN_LOG > 0 && ticks % 10 == 0) chainLog(bx, bz);
         zoom(player);
         submitDue(bx, bz);
         if (ticks % PLAN_TICKS == 0 || planNow) {
