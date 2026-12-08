@@ -1144,6 +1144,7 @@ public final class FarRenderer {
         plan.addAll(zoomMissing);
         plan.addAll(missing);
         planned = 0;
+        replanned = true;
         if (previews) {
             askPreviews(zoomBare, bx, bz);
             askPreviews(bare, bx, bz);
@@ -1231,8 +1232,54 @@ public final class FarRenderer {
     /** Stand-ins received and how many of them their real columns have replaced, for diagnostics. */
     public String previews() { return previewsOffered ? previewsReceived + " stand-ins, " + previewsReplaced + " replaced" : "no stand-ins"; }
 
+    /**
+     * The most columns at the head of a new plan asked for once more though they are asked for already, {@code
+     * -Dearthplatform.far.refresh}, 0 for none. The server makes what waits in the order of the latest plan it was told
+     * of (see {@code FarSchedule}), so after a turn or a move what the player looks at now is made before what was
+     * asked for earlier. A server without that ignores columns asked for twice.
+     */
+    private static final int REFRESH = Math.max(0, Integer.getInteger("earthplatform.far.refresh", 2048));
+    /** Set when a new plan takes over, until the server is told of it. */
+    private boolean replanned;
+
+    /**
+     * Tells the server the plan is new, then asks in the plan's order for the head of it: columns asked for and not
+     * back once more, and between them the columns the new plan puts ahead that were never asked for. For those there
+     * is room for a second window over the usual one, or after a turn the old view's columns, all still asked for,
+     * would leave none for the new view until they came.
+     */
+    private void refresh() {
+        if (requested.isEmpty()) return;
+        LongArrayList keys = new LongArrayList();
+        LongOpenHashSet batch = new LongOpenHashSet();
+        int room = Math.min(MOST_IN_FLIGHT, 2 * inFlight.size()) - requested.size(), fresh = 0, upTo = 0;
+        boolean full = room <= 0;
+        for (int i = 0; i < plan.size() && keys.size() < REFRESH; i++) {
+            long key = plan.getLong(i);
+            if (requested.containsKey(key)) { if (batch.add(key)) keys.add(key); }
+            else if (!full) {
+                Column have = held(key);
+                if ((have == null || have.preview) && batch.add(key)) {
+                    keys.add(key);
+                    requested.put(key, ticks);
+                    full = ++fresh >= room;
+                }
+            }
+            if (!full) upTo = i + 1;
+        }
+        if (keys.isEmpty()) return;
+        planned = upTo;
+        Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(new long[0]));
+        for (int from = 0; from < keys.size(); from += CubePayloads.FarRequest.MAX_KEYS)
+            Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(keys.subList(from, Math.min(keys.size(), from + CubePayloads.FarRequest.MAX_KEYS)).toLongArray()));
+    }
+
     /** Tops the columns asked of the server back up to {@link #IN_FLIGHT}, in the plan's order; the server makes them in the order asked. */
     private void request() {
+        if (replanned) {
+            replanned = false;
+            if (REFRESH > 0) refresh();
+        }
         int window = inFlight.size();
         if (planned >= plan.size() || requested.size() >= window) return;
         LongArrayList keys = new LongArrayList();

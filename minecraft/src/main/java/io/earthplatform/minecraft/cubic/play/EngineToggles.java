@@ -216,6 +216,7 @@ public final class EngineToggles {
             on(COMMON, Group.FAR_TERRAIN, "far.previews", RESTART),
             on(COMMON, Group.FAR_TERRAIN, "far.pushBackdrop", RESTART),
             on(COMMON, Group.FAR_TERRAIN, "far.warmGround", RESTART),
+            on(COMMON, Group.FAR_TERRAIN, "far.schedule", RESTART),
             // common file, flying
             off(COMMON, Group.FLYING, "cubic.flightSurface", RESTART, EXPERIMENTAL),
             // common file, nearby blocks

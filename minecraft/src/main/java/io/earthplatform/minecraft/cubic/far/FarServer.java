@@ -394,7 +394,20 @@ public final class FarServer {
     /** A finished column for one player, or for everyone holding it when {@code player} is null. */
     private record Made(@Nullable UUID player, CubePayloads.FarColumnData column) {}
 
+    /**
+     * Whether the far workers make each player's waiting columns best first by that player's latest plan (see
+     * {@link FarSchedule}), {@code -Dearthplatform.far.schedule=false} for the order they were asked in.
+     */
+    private static final boolean SCHEDULE = !"false".equals(System.getProperty("earthplatform.far.schedule"));
+    /** The sessions whose waiting columns the far workers take from, in turn; and whose turn it is. */
+    private final java.util.concurrent.CopyOnWriteArrayList<Session> lanes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.concurrent.atomic.AtomicInteger turn = new java.util.concurrent.atomic.AtomicInteger();
+
     private static final class Session {
+        final UUID id;
+        Session(UUID id) { this.id = id; }
+        /** Columns asked for and not yet taken by a far worker, best first; locked on itself. */
+        final FarSchedule waiting = new FarSchedule();
         /** Its player left the world: columns still queued for it are for nobody. */
         volatile boolean gone;
         final LongOpenHashSet queued = new LongOpenHashSet();
@@ -538,9 +551,20 @@ public final class FarServer {
         int bx = player.getBlockX(), bz = player.getBlockZ();
         session.bx = bx;
         session.bz = bz;
+        // A request of no columns says the client has planned again: what it asks for next comes before all that waits.
+        if (keys.length == 0) {
+            if (SCHEDULE) synchronized (session.waiting) { session.waiting.again(); }
+            return;
+        }
         for (long key : keys) {
-            if (!mayQueue(session.queued.size())) break;
-            if (!Far.valid(key) || session.queued.contains(key)) continue;
+            if (!Far.valid(key)) continue;
+            if (session.queued.contains(key)) {
+                if (SCHEDULE) synchronized (session.waiting) {
+                    if (session.waiting.waits(key)) session.waiting.put(key, session.zoomed.contains(key));
+                }
+                continue;
+            }
+            if (!mayQueue(session.queued.size())) { if (SCHEDULE) continue; else break; }
             boolean zoomed = !Far.near(key, bx, bz);
             if (zoomed) {
                 if (session.zoomed.size() >= ZOOMED || !Far.inReach(key, bx, bz)) continue;
@@ -549,15 +573,42 @@ public final class FarServer {
             session.queued.add(key);
             CubePayloads.FarColumnData cached = cache.get(key);
             if (cached != null) session.outgoing.add(cached);
+            else if (SCHEDULE) {
+                synchronized (session.waiting) { session.waiting.put(key, zoomed); }
+                workers.execute(this::makeBest);
+            }
             else submit(id, session, key, zoomed);
         }
+    }
+
+    /** Makes the column that is wanted most now, of all that wait: each player's best in turn. */
+    private void makeBest() {
+        Object[] all = lanes.toArray();
+        if (all.length == 0) return;
+        int first = Math.floorMod(turn.getAndIncrement(), all.length);
+        for (int i = 0; i < all.length; i++) {
+            Session session = (Session) all[(first + i) % all.length];
+            if (session.gone) continue;
+            long key;
+            boolean zoomed;
+            synchronized (session.waiting) {
+                key = session.waiting.take();
+                zoomed = session.waiting.zoomedTaken();
+            }
+            if (key == FarSchedule.NONE) continue;
+            make(session.id, session, key, zoomed);
+            return;
+        }
+        // Its column was for a player who has left.
+        skipped.incrementAndGet();
     }
 
     /** A player's session, started on its first request with word of the Earth's scale and whether stand-ins are to be had. */
     private Session session(ServerPlayer player) {
         Session session = sessions.get(player.getUUID());
         if (session == null) {
-            sessions.put(player.getUUID(), session = new Session());
+            sessions.put(player.getUUID(), session = new Session(player.getUUID()));
+            lanes.add(session);
             if (generator instanceof EarthGenerator earth) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.EarthScale(earth.grid().metresPerBlock(), previews, earth.grid().id()));
         }
         return session;
@@ -570,7 +621,11 @@ public final class FarServer {
 
     /** {@code zoomed} for a column a zoomed view asked for, which is made while the player stays within its reach. */
     private void submit(@Nullable UUID player, @Nullable Session session, long key, boolean zoomed) {
-        workers.execute(() -> {
+        workers.execute(() -> make(player, session, key, zoomed));
+    }
+
+    private void make(@Nullable UUID player, @Nullable Session session, long key, boolean zoomed) {
+        {
             if (session != null && session.gone) { skipped.incrementAndGet(); return; }
             // After a teleport the old place's columns can be thousands deep in the queue: skip them.
             if (session != null && !(zoomed ? Far.inReach(key, session.bx, session.bz) : Far.near(key, session.bx, session.bz))) {
@@ -602,7 +657,7 @@ public final class FarServer {
                     EarthPlatformMod.LOGGER.warn("Could not make far column {} ({} failures so far)", key, failures.get(), failure);
                 }
             }
-        });
+        }
     }
 
     /** A saved cube changed: its columns at the levels that can show it get remade for everyone holding them. */
@@ -928,6 +983,7 @@ public final class FarServer {
         sessions.entrySet().removeIf(entry -> {
             if (present.contains(entry.getKey())) return false;
             entry.getValue().gone = true;
+            lanes.remove(entry.getValue());
             return true;
         });
     }
@@ -967,6 +1023,7 @@ public final class FarServer {
             for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) forget(Far.key(level, cubeX >> level, cubeZ >> level));
         }
         sessions.clear();
+        lanes.clear();
         if (store != null) store.close();
     }
 }
