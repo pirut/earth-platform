@@ -6435,7 +6435,8 @@ public final class EarthGenerator extends SurfaceGenerator {
         return weight < 0.25 ? -1 : sum / weight;
     }
 
-    @Override protected boolean cappedCrowns() { return canopy != null; }
+    /** Leaves over trees' bare log ends, in worlds that read the canopy map, unless the player chose vanilla trees. */
+    @Override protected boolean cappedCrowns() { return canopy != null && customTrees(); }
 
     /** Palms other mods add to a biome grow only where the climate allows, by the same rule as the regional ones. */
     @Override protected boolean palmsGrow(int x, int z, int y) {
@@ -6444,6 +6445,9 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected boolean customTrees() { return customTreesOverride != null ? customTreesOverride : EarthConfig.customTrees(); }
+
+    /** Far columns kept on disk show the trees they were made with, so turning custom trees off or on makes them again. */
+    @Override public String farFingerprint() { return customTrees() ? "" : "vanillaTrees"; }
 
     @Override @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) {
         Local local = local(x, z, y);
@@ -6604,9 +6608,11 @@ public final class EarthGenerator extends SurfaceGenerator {
     /**
      * Whether giant trees may stand near a column: in worlds that read the canopy map, where its 256-block cell or
      * the nine columns past its edge hold a reading of giant height, in conifer country. Elsewhere no forest
-     * column asks the map twice. Older worlds keep the Sierra Nevada's sequoia belt.
+     * column asks the map twice. Older worlds keep the Sierra Nevada's sequoia belt. None where the player chose
+     * vanilla trees ({@link EarthConfig#customTrees()} off).
      */
     @Override protected boolean giants(int x, int z) {
+        if (!customTrees()) return false;
         if (canopy == null) return oldRegion(x, z, OldRegions::sequoiaBelt);
         if (quick()) return false;
         int gx = x >> GIANT_CELL_BITS, gz = z >> GIANT_CELL_BITS;
@@ -6647,6 +6653,7 @@ public final class EarthGenerator extends SurfaceGenerator {
      * height, wherever on Earth that is. Worlds made before the map keep the Sierra Nevada's real sequoia groves.
      */
     private boolean sequoias(int x, int z, int y, int voxel) {
+        if (!customTrees()) return false;
         if (canopy == null) { GeoPoint p = grid.tryGeographic(x, z); return p != null && OldRegions.grove(p, y - SEA); }
         if (quick() || voxel > 8 || !giants(x, z) || !coniferCountry(x, z)) return false;
         // Read a few dozen blocks aside, by broad noise: the map is stitched from strips of imagery that read heights
