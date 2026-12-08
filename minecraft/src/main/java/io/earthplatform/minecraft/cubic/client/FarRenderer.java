@@ -440,6 +440,8 @@ public final class FarRenderer {
         /** Whether its children were drawn in its place last frame, and when it last began to fade (see {@link FarGpu#now}), or 0. */
         boolean split;
         int stamp;
+        /** When a coarser column's fade was handed through it to its children (see {@link FarRenderer#handOver}), or 0, and the level whose length that fade runs on. */
+        int throughStamp, throughLevel;
         /**
          * The level whose fade length (see {@link FarFade}) its stamp runs on: its own when it splits
          * or merges, its parent's when it fades in or out under it.
@@ -3292,6 +3294,41 @@ public final class FarRenderer {
      * goto it usually has none, and waiting for every child down to the finest level left the
      * ground around the player empty until the whole tree under it had arrived.
      */
+    /**
+     * Whether a column giving way hands over at once to the finest columns ready under it; {@code
+     * -Dearthplatform.far.fadeThrough=false} for the old way, for comparing. Before, each level faded in over its
+     * parent and only then gave way to its own children, so after a travel, with every level under the coarsest
+     * stand-in long since meshed, the view still stepped down one level every half second: three seconds on a Mac
+     * from the stand-in letting go to the ground at its finest.
+     */
+    private static final boolean FADE_THROUGH = !"false".equals(System.getProperty("earthplatform.far.fadeThrough"));
+
+    /**
+     * Starts the fade of a column's children over it, at {@code now} on {@code fadeLevel}'s length. A child that
+     * would give way to its own children as soon as its fade was done (see {@link #visit}) is passed through
+     * instead: marked split, with no fade of its own, and its children fade in over the column in its place, and
+     * so on down. A child not meshed draws nothing, so its children are looked at the same way.
+     */
+    private void handOver(@Nullable Column column, int level, int x, int z, int bx, int bz, int now, int fadeLevel) {
+        for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
+            Column child = kid(column, level, x, z, dx, dz);
+            int cx = 2 * x + dx, cz = 2 * z + dz;
+            boolean meshed = child != null && child.meshed;
+            if (FADE_THROUGH && level - 1 > Far.MIN_LEVEL && (meshed ? !child.split && !child.merging : true)
+                    && Far.refined(level - 1, cx, cz, bx, bz, finest) && childrenReady(level - 1, cx, cz, bx, bz)) {
+                if (meshed) {
+                    child.split = true;
+                    stamp(child, 0, level - 1);
+                }
+                if (child != null) {
+                    child.throughStamp = now;
+                    child.throughLevel = fadeLevel;
+                }
+                handOver(child, level - 1, cx, cz, bx, bz, now, fadeLevel);
+            } else if (meshed) stamp(child, now, fadeLevel);
+        }
+    }
+
     private void visit(@Nullable Column column, int level, int x, int z, int bx, int bz, boolean fading, long key) {
         if (column != null) {
             if (PARTIAL_WALKS) {
@@ -3342,20 +3379,20 @@ public final class FarRenderer {
                     }
                     column.split = true;
                     stamp(column, now, level);
-                    for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
-                        Column child = kid(column, level, x, z, dx, dz);
-                        if (child != null && child.meshed) stamp(child, now, level);
-                    }
+                    handOver(column, level, x, z, bx, bz, now, level);
                 }
                 arriving = age(column, now) < fadeLength.ticks(level);
             } else if (column != null) column.split = true;
+            // A column handed straight through (see handOver) passes its parent's fade on to its children, and so
+            // does one not meshed, which draws nothing of its own.
+            boolean through = fading && (!meshed || column.throughStamp != 0 && (pickNow - column.throughStamp & 0x7FFFFFF) < fadeLength.ticks(column.throughLevel));
             if (band || arriving) {
                 column.fade = FarGpu.FADE_IN;
                 addDrawn(column, key);
             }
             int parent = cullTree.open();
             for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++)
-                visit(kid(column, level, x, z, dx, dz), level - 1, 2 * x + dx, 2 * z + dz, bx, bz, band || arriving, childKey(key, level, dz * 2 + dx));
+                visit(kid(column, level, x, z, dx, dz), level - 1, 2 * x + dx, 2 * z + dz, bx, bz, band || arriving || FADE_THROUGH && through, childKey(key, level, dz * 2 + dx));
             cullTree.close(parent);
             return;
         }
