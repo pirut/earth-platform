@@ -1232,6 +1232,26 @@ public final class FarRenderer {
         return (long) Math.sqrt((double) dx * dx + (double) dz * dz);
     }
 
+    /**
+     * How much later a square out of view is asked for: {@link ViewOrder#later} at the point of it nearest the way
+     * the player looks. A square reaching into view counts as in view, so a coarse column never weighs more than
+     * the finer ones inside it.
+     */
+    static double viewWeight(long x0, long z0, int width, int bx, int bz, double lookX, double lookZ) {
+        double ax = x0 - bx, az = z0 - bz, cx = ax + width, cz = az + width;
+        if (ax <= 0 && cx >= 0 && az <= 0 && cz >= 0) return 1.0;
+        // The look ray through the square: straight ahead of the player.
+        double near = 0, far = Double.MAX_VALUE;
+        boolean hit = true;
+        if (lookX != 0) { double a = ax / lookX, b = cx / lookX; near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b)); }
+        else hit = ax <= 0 && cx >= 0;
+        if (lookZ != 0) { double a = az / lookZ, b = cz / lookZ; near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b)); }
+        else hit &= az <= 0 && cz >= 0;
+        if (hit && near <= far) return 1.0;
+        return Math.min(Math.min(ViewOrder.later(ax, az, lookX, lookZ, 0), ViewOrder.later(cx, az, lookX, lookZ, 0)),
+                Math.min(ViewOrder.later(ax, cz, lookX, lookZ, 0), ViewOrder.later(cx, cz, lookX, lookZ, 0)));
+    }
+
     private long priority(long key, int bx, int bz) {
         int level = Far.level(key), width = Far.width(level);
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
@@ -1251,9 +1271,14 @@ public final class FarRenderer {
             // the player came seconds after its three in view, and their parent stood whole over them until then.
             long px0 = level < Far.MAX_LEVEL ? (long) (x >> 1) * 2 * width : x0, pz0 = level < Far.MAX_LEVEL ? (long) (z >> 1) * 2 * width : z0;
             int pwidth = level < Far.MAX_LEVEL ? 2 * width : width;
-            double together = ViewOrder.later(px0 + pwidth / 2.0 - bx, pz0 + pwidth / 2.0 - bz, lookX, lookZ, pwidth);
-            long away = (long) (blocksAway(x0, z0, width, bx, bz) * together) * 32;
-            long drawn = away + 16 + level;
+            double together = viewWeight(px0, pz0, pwidth, bx, bz, lookX, lookZ);
+            // How far, too, is the parent's distance: a column at some distance shows only once every coarser column
+            // over it has given way, each to its own four, and those four reach up to their width further out. Ranked
+            // by their own distance they came after thousands of finer columns nearer by, and the coarse slab over
+            // the player's ground stood for seconds. A parent is never further than its children, so going by it
+            // each column's whole chain is asked for before the column itself.
+            long away = (long) (blocksAway(px0, pz0, pwidth, bx, bz) * together) * 32;
+            long drawn = away + 16 + (Far.MAX_LEVEL - level);
             if (!Far.refined(level, x, z, bx, bz, finest)) return drawn;
             if (Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level))) >= Far.hole(level) - 1) return drawn;
             // A middle, which finer columns will be drawn over: it is what stands there until its four children are
