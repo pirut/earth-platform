@@ -185,6 +185,7 @@ public final class EngineToggles {
             on(CLIENT, Group.SPEEDUPS, "far.reuseOrder", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.ringOrder", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.fadeThrough", RESTART),
+            on(CLIENT, Group.SPEEDUPS, "far.instantLoad", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.indexed", RESTART),
             on(CLIENT, Group.SPEEDUPS, "far.indexedAllocator", RESTART),
             off(CLIENT, Group.SPEEDUPS, "far.splitRanges", RESTART),

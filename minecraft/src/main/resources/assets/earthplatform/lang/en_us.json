@@ -217,6 +217,8 @@
   "earthplatform.configuration.farPushBackdrop.tooltip": "After a travel, the server sends the horizon it made during the wait at once instead of waiting to be asked. Restart the game to apply.",
   "earthplatform.configuration.farWarmGround": "Make the landing's far ground ahead",
   "earthplatform.configuration.farWarmGround.tooltip": "During a travel's wait, the server makes the first distant terrain round the landing spot, so it shows as you land. Restart the game to apply.",
+  "earthplatform.configuration.farInstantLoad": "No fade while far terrain loads",
+  "earthplatform.configuration.farInstantLoad.tooltip": "While a distant view is still loading, as after a travel, terrain appears the moment it is ready instead of fading in. Once the view is loaded, detail levels fade into each other as before. Restart the game to apply.",
   "earthplatform.configuration.farIndexed": "Draw far faces indexed",
   "earthplatform.configuration.farIndexed.tooltip": "Off draws six corners per face instead of indexed faces. Restart the game to apply.",
   "earthplatform.configuration.farIndexedAllocator": "Find far GPU space by size",
