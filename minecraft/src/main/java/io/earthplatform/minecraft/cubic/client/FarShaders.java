@@ -255,7 +255,7 @@ final class FarShaders {
      */
     static final String PRECISE_DEPTH = "#define EARTH_PRECISE_DEPTH\n";
 
-    static final String VERTEX = vertex(CURVATURE);
+    static final String VERTEX = vertex(CURVATURE + (gradient() ? "#define EARTH_GRADIENT\n" : ""));
 
     /** The vertex shader under a pack: never curved (see {@link EarthView}). */
     private static final String PACK_VERTEX = vertex("");
@@ -270,6 +270,10 @@ final class FarShaders {
             #endif
             uniform usamplerBuffer earth_Quads;
             uniform isamplerBuffer earth_Columns;
+            #ifdef EARTH_GRADIENT
+            // Where each column slot's grid of top colours starts among its faces, or 0 (see FarGpu#colours).
+            uniform isamplerBuffer earth_Grids;
+            #endif
             uniform mat4 earth_ModelView;
             uniform mat4 earth_Projection;
             uniform ivec3 earth_CameraBlock;
@@ -384,6 +388,13 @@ final class FarShaders {
                 } else {
                     vec2 ab = vec2(CORNERS[int(face) * 4 + corner]);
                     local = earth_local(face, ab, x, y, z, width, extent, v);
+            #ifdef EARTH_GRADIENT
+                    // Coarse voxels: where the corner lies among the column's voxel columns, for blending their colours.
+                    if (level >= 3) {
+                        earth_grid = texelFetch(earth_Grids, int((q.x >> 25) | ((q.z >> 20) << 7))).x;
+                        earth_cellAt = local.xz / v;
+                    }
+            #endif
                     // Faces merged to different lengths meet mid-edge, where rounding leaves pinholes
                     // that show the sky through the ground; each face reaches about half a pixel
                     // past its edges, which closes them.
@@ -581,9 +592,87 @@ final class FarShaders {
                 return earth_hereSprite.xy + fract(earth_hereTile) * (earth_hereSprite.zw - earth_hereSprite.xy);
             }
 
+            #ifdef EARTH_GRADIENT
+            // A voxel column's top colour as its mesh keeps it: five bits each of red, green and blue, and whether it is leaves.
+            uint earth_topColour(ivec2 cell) {
+                int at = cell.y * 18 + cell.x;
+                return (texelFetch(earth_Quads, earth_grid + (at >> 3))[(at >> 1) & 3] >> (uint(at & 1) * 16u)) & 0xFFFFu;
+            }
+
+            vec3 earth_topRgb(uint colour) {
+                return vec3(float((colour >> 10) & 31u), float((colour >> 5) & 31u), float(colour & 31u)) / 31.0;
+            }
+
+            // What a coarse voxel's colour gains or loses towards the voxels around it: each top's colour holds at its
+            // middle and runs evenly into its neighbours' across the edges, as a far texture's colours would. Leaves
+            // and ground do not run into each other, so trees keep their outline.
+            vec3 earth_gradient() {
+                if (earth_grid == 0 || earth_smooth > 0.5) return vec3(0.0);
+                vec2 inward = earth_face == 2u ? vec2(0.0, 1.0) : earth_face == 3u ? vec2(0.0, -1.0)
+                        : earth_face == 4u ? vec2(1.0, 0.0) : earth_face == 5u ? vec2(-1.0, 0.0) : vec2(0.0);
+                uint own = earth_topColour(clamp(ivec2(floor(earth_cellAt + inward * 0.5)), ivec2(0), ivec2(15)) + 1);
+                uint kind = own >> 15;
+                if (kind != (((earth_flags >> 4) & 15u) == 1u ? 1u : 0u)) return vec3(0.0);
+                vec2 at = clamp(earth_cellAt + 0.5, vec2(0.0), vec2(17.0));
+                ivec2 first = min(ivec2(floor(at)), ivec2(16));
+                vec2 part = at - vec2(first);
+                vec3 mine = earth_topRgb(own);
+                uint a = earth_topColour(first), b = earth_topColour(first + ivec2(1, 0));
+                uint c = earth_topColour(first + ivec2(0, 1)), d = earth_topColour(first + ivec2(1, 1));
+                vec3 ca = a >> 15 == kind ? earth_topRgb(a) : mine, cb = b >> 15 == kind ? earth_topRgb(b) : mine;
+                vec3 cc = c >> 15 == kind ? earth_topRgb(c) : mine, cd = d >> 15 == kind ? earth_topRgb(d) : mine;
+                // The texture is tinted after this, so the change is given as the tint will scale it.
+                return (mix(mix(ca, cb, part.x), mix(cc, cd, part.x), part.y) - mine) / max(earth_tint, vec3(1.0 / 255.0));
+            }
+            #define earth_blended(colour) max((colour) + earth_gradient(), vec3(0.0))
+            #else
+            #define earth_blended(colour) (colour)
+            #endif
+
+            #ifdef EARTH_CROWNS
+            // Leaves on a voxel too wide to hold single trees, seen close enough to tell blocks apart, would be one
+            // even sheet. There the blocks are shaded as tree crowns seen from outside: lit crowns a few blocks
+            // wide, a darker ring round each and dark gaps between, block by block, the same from any distance.
+            vec2 earth_crowns() {
+                uint material = (earth_flags >> 4) & 15u;
+                // Water, lava and lights keep their look.
+                if (earth_tileScale < 4.0 || earth_smooth > 0.5 || material == 12u || material == 6u || material == 15u) return vec2(1.0, 0.0);
+                vec2 at = earth_tile * earth_tileScale;
+                // Seen at a low angle a block is wide but not deep: the two together say whether crowns still show.
+                float pixels = 1.0 / max(sqrt(length(dFdx(at)) * length(dFdy(at))), 1e-6);
+                if (material != 1u) {
+                    // Other ground on a voxel that wide wears a texture many blocks across too. Where blocks can be told
+                    // apart it gives way to the block's colour, a little lighter or darker from block to block.
+                    float blocks = smoothstep(1.5, 3.0, pixels);
+                    if (blocks <= 0.0) return vec2(1.0, 0.0);
+                    vec2 b = floor(at);
+                    float roll = fract(sin(dot(b, vec2(127.1, 311.7))) * 43758.5453);
+                    return vec2(mix(1.0, 0.93 + 0.14 * roll, blocks), 0.8 * blocks);
+                }
+                // Too small to tell blocks apart, the sheet keeps the crowns' and gaps' brightness together.
+                float shown = smoothstep(0.7, 1.8, pixels);
+                if (shown <= 0.0) return vec2(0.86, 0.0);
+                vec2 block = floor(at) + 0.5;
+                vec2 cell = floor(block / 6.0);
+                float shade = 0.45;
+                for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                    vec2 c = cell + vec2(float(i), float(j));
+                    vec3 roll = fract(sin(vec3(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)), dot(c, vec2(419.2, 371.9)))) * 43758.5453);
+                    vec2 centre = (c + 0.2 + 0.6 * roll.xy) * 6.0;
+                    float radius = 1.6 + 1.9 * roll.z;
+                    vec2 d = abs(block - centre);
+                    // Crowns are squares with their corners cut, as a tree's leaves are.
+                    float reach = max(max(d.x, d.y), (d.x + d.y) * 0.7);
+                    if (reach <= radius - 1.0) shade = max(shade, 1.0 + 0.24 * (roll.z - 0.5));
+                    else if (reach <= radius) shade = max(shade, 0.74);
+                }
+                return vec2(mix(0.86, shade, shown), shown);
+            }
+            #endif
+
             vec4 earth_sample() {
                 if (earth_smooth > 0.5 && (earth_flags & 1u) == 0u) return vec4(earth_vcolour, 1.0);
-                if ((earth_flags & 1u) == 0u) return vec4(earth_average, 1.0);
+                if ((earth_flags & 1u) == 0u) return vec4(earth_blended(earth_average), 1.0);
                 earth_here();
             #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
                 float detail = 1.0;
@@ -600,7 +689,7 @@ final class FarShaders {
                 // Seen from high up, textures past half a kilometre fade into their even colour.
                 detail *= 1.0 - earth_Atmosphere * smoothstep(512.0, 4096.0, earth_distance);
             #endif
-                if (detail <= 0.0) return vec4(earth_smooth > 0.5 ? earth_vcolour : earth_hereAverage, 1.0);
+                if (detail <= 0.0) return vec4(earth_smooth > 0.5 ? earth_vcolour : earth_blended(earth_hereAverage), 1.0);
             #endif
                 vec2 size = earth_hereSprite.zw - earth_hereSprite.xy;
                 vec4 texel = textureGrad(earth_Atlas, earth_atlasUv(), earth_hereDx * size, earth_hereDy * size);
@@ -609,9 +698,14 @@ final class FarShaders {
             #endif
                 // A cut-out texture's holes (leaves) are deeper leaves in a far voxel, not black: the shaded average fills them.
                 texel.rgb = mix(earth_hereAverage * 0.6, texel.rgb, texel.a);
+            #ifdef EARTH_CROWNS
+                // The leaf texture a coarse voxel wears is many blocks wide; under the crowns it gives way to the leaves' colour.
+                vec2 crowns = earth_crowns();
+                texel.rgb = mix(texel.rgb, earth_hereAverage, 0.75 * crowns.y) * crowns.x;
+            #endif
                 // Smooth ground's colour blends from voxel column to voxel column; the texture keeps its pattern on top.
                 if (earth_smooth > 0.5) return vec4(earth_vcolour * min(texel.rgb / max(earth_hereAverage, vec3(1.0 / 255.0)), vec3(3.0)), 1.0);
-                return vec4(texel.rgb, 1.0);
+                return vec4(earth_blended(texel.rgb), 1.0);
             }
 
             vec2 earth_levels() {
@@ -734,8 +828,27 @@ final class FarShaders {
     static final boolean FACE_LIGHT_ON = !"false".equals(System.getProperty("earthplatform.far.faceLight"));
     private static final String FACE_LIGHT = FACE_LIGHT_ON ? "#define EARTH_FACE_LIGHT\n" : "";
 
+    /**
+     * Defined unless {@code -Dearthplatform.far.crowns=false}: without a pack, leaves on far voxels too wide for single trees are
+     * shaded block by block as tree crowns with gaps between (see {@code earth_crowns}), instead of as one even sheet.
+     */
+    static final boolean CROWNS_ON = !"false".equals(System.getProperty("earthplatform.far.crowns"));
+    private static final String CROWNS = CROWNS_ON ? "#define EARTH_CROWNS\n" : "";
+
+    /**
+     * On unless {@code -Dearthplatform.far.gradient=false}: without a pack, the colours of far voxels of 8 blocks and wider
+     * run into each other across their edges instead of ending square (see {@code earth_gradient} and
+     * {@link FarColumnMesh#colours}). Blocks keep their shape; only colour blends.
+     */
+    static final boolean GRADIENT_ON = gradient();
+    /** The first level whose voxels' colours blend: 8-block voxels, the first too coarse to show single blocks. */
+    static final int GRADIENT_FROM = 3;
+    /** Read on its own: the vertex shader's text is put together before {@link #GRADIENT_ON} is set. */
+    private static boolean gradient() { return !"false".equals(System.getProperty("earthplatform.far.gradient")); }
+    private static final String GRADIENT = GRADIENT_ON ? "#define EARTH_GRADIENT\n" : "";
+
     /** Vanilla look: lightmap, side shading and linear fog, as rendertype_solid does; with the high-altitude haze when it is on. */
-    static final String FRAGMENT = ATMOSPHERE + RELIEF + FACE_LIGHT + SAMPLE + SHADE + """
+    static final String FRAGMENT = ATMOSPHERE + RELIEF + FACE_LIGHT + CROWNS + GRADIENT + SAMPLE + SHADE + """
             #ifdef EARTH_RELIEF
             // Towards the sun or the moon (xyz), and how strongly it lights slopes (w); how thick the haze is, per block.
             uniform vec4 earth_Sun;
