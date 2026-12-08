@@ -340,11 +340,18 @@ final class FarGpu {
             if (range == null) return null;
         }
         int start = range.start();
-        if (grid != null) {
-            for (int i = 0; i < quads.length; i += 4) if ((quads[i] >> 10 & 7) >= FarMesher.SMOOTH_TOP) quads[i + 1] = start + faces;
-            arena.buffer.upload(start + faces, grid);
+        if (grid != null && grid.length == FarColumnMesh.COLOUR_INTS) {
+            // A blocky column's top colours go up in the same write as its faces: a second write a column cost as much time again.
+            int[] both = Arrays.copyOf(quads, quads.length + grid.length);
+            System.arraycopy(grid, 0, both, quads.length, grid.length);
+            arena.buffer.upload(start, both);
+        } else {
+            if (grid != null) {
+                for (int i = 0; i < quads.length; i += 4) if ((quads[i] >> 10 & 7) >= FarMesher.SMOOTH_TOP) quads[i + 1] = start + faces;
+                arena.buffer.upload(start + faces, grid);
+            }
+            arena.buffer.upload(start, quads);
         }
-        arena.buffer.upload(start, quads);
         int[] firsts = new int[counts.length];
         for (int i = 0, at = start; i < counts.length; at += counts[FarMesher.STORED[i]], i++) firsts[FarMesher.STORED[i]] = at;
         quadBytes += size * 16L;
