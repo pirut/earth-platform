@@ -18,7 +18,8 @@ abstract class CubicPortalMixin {
     @Inject(method = "getPortalDestination", at = @At("HEAD"), cancellable = true)
     private void earthplatform$toCubic(ServerLevel level, Entity entity, BlockPos pos, CallbackInfoReturnable<DimensionTransition> result) {
         if (level.dimension() != Level.NETHER) return;
-        DimensionTransition transition = CubicPortals.fromNether(level, entity, pos);
-        if (transition != null) result.setReturnValue(transition);
+        // Null: the portal leads where vanilla says. A null move: none this tick, while the cubes at the exit are made.
+        CubicPortals.Exit exit = CubicPortals.fromNether(level, entity, pos);
+        if (exit != null) result.setReturnValue(exit.transition());
     }
 }
