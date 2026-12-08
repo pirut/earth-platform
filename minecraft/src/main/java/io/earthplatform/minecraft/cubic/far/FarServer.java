@@ -365,11 +365,16 @@ public final class FarServer {
         }
     }
 
+    static String storeStamp(String version, String commit, CubeGenerator generator, String registries) {
+        String mode = generator.farFingerprint();
+        return version + "|" + commit + "|" + generator.id() + (mode.isEmpty() ? "" : "|" + mode) + "|" + registries;
+    }
+
     @Nullable private static FarStore openStore(java.nio.file.Path directory, CubeGenerator generator, Registry<Biome> biomes) {
         String version = io.earthplatform.minecraft.diagnostics.BuildInfo.version(), commit = io.earthplatform.minecraft.diagnostics.BuildInfo.commit();
         boolean released = !version.equals("development") || !commit.equals("unknown");
         if (STORE.equals("false") || !released && !STORE.equals("true")) return null;
-        return new FarStore(directory, version + "|" + commit + "|" + generator.id() + "|" + registryPrint(biomes),
+        return new FarStore(directory, storeStamp(version, commit, generator, registryPrint(biomes)),
                 STORE_BYTES, EarthPlatformMod.LOGGER::info);
     }
 

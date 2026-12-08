@@ -133,10 +133,11 @@ public final class EarthConfig {
                         "Default " + SurfaceGenerator.DEFAULT_LAVA_DEPTH + ", as deep under sea level as vanilla's lava lies (about Y -56). Larger puts the lava deeper,",
                         "leaving more dry caves to explore; " + SurfaceGenerator.MOST_LAVA_DEPTH + " leaves almost none. Existing worlds keep the depth they were made with.")
                 .translation(key("caveLavaDepth")).defineInRange("caveLavaDepth", SurfaceGenerator.DEFAULT_LAVA_DEPTH, SurfaceGenerator.LEAST_LAVA_DEPTH, SurfaceGenerator.MOST_LAVA_DEPTH);
-        CUSTOM_TREES = common.comment("Grow diverse, climate-adapted regional trees (palms, emergent rainforest canopies, tall boreal pines,",
-                        "Mediterranean cypresses and stone pines, savanna baobabs and flat-top acacias, and taller broadleaf oaks and birches)",
-                        "using vanilla blocks. Set to false for classic vanilla Minecraft trees. Applies to newly generated chunks.")
-                .translation(key("customTrees")).define("customTrees", true);
+        CUSTOM_TREES = common.comment("Grow Earth's own tree shapes: climate-adapted regional trees (palms, emergent rainforest canopies, tall boreal pines,",
+                        "Mediterranean cypresses and stone pines, savanna baobabs and flat-top acacias, and taller broadleaf oaks and birches),",
+                        "giant sequoias, redwoods and firs in their real groves, and leaf caps over bare log tops, all from vanilla blocks.",
+                        "Set to false for vanilla Minecraft trees only, near and far. Applies to newly generated land after the world reloads.")
+                .translation(key("customTrees")).worldRestart().define("customTrees", true);
         ANYONE_CAN_TRAVEL = common.comment("Let every player use /earth goto. When false, only operators can (singleplayer always can).")
                 .translation(key("anyoneCanTravel")).define("anyoneCanTravel", false);
         ANYONE_CAN_USE_HOMES = common.comment("Let every player save a home with /earth sethome and go back with /earth home, and go to the server spawn",
