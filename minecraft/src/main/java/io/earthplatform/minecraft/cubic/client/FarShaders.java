@@ -586,10 +586,21 @@ final class FarShaders {
             // even sheet. There the blocks are shaded as tree crowns seen from outside: lit crowns a few blocks
             // wide, a darker ring round each and dark gaps between, block by block, the same from any distance.
             vec2 earth_crowns() {
-                if (earth_tileScale < 4.0 || ((earth_flags >> 4) & 15u) != 1u || earth_smooth > 0.5) return vec2(1.0, 0.0);
+                uint material = (earth_flags >> 4) & 15u;
+                // Water, lava and lights keep their look.
+                if (earth_tileScale < 4.0 || earth_smooth > 0.5 || material == 12u || material == 6u || material == 15u) return vec2(1.0, 0.0);
                 vec2 at = earth_tile * earth_tileScale;
                 // Seen at a low angle a block is wide but not deep: the two together say whether crowns still show.
                 float pixels = 1.0 / max(sqrt(length(dFdx(at)) * length(dFdy(at))), 1e-6);
+                if (material != 1u) {
+                    // Other ground on a voxel that wide wears a texture many blocks across too. Where blocks can be told
+                    // apart it gives way to the block's colour, a little lighter or darker from block to block.
+                    float blocks = smoothstep(1.5, 3.0, pixels);
+                    if (blocks <= 0.0) return vec2(1.0, 0.0);
+                    vec2 b = floor(at);
+                    float roll = fract(sin(dot(b, vec2(127.1, 311.7))) * 43758.5453);
+                    return vec2(mix(1.0, 0.93 + 0.14 * roll, blocks), 0.8 * blocks);
+                }
                 // Too small to tell blocks apart, the sheet keeps the crowns' and gaps' brightness together.
                 float shown = smoothstep(0.7, 1.8, pixels);
                 if (shown <= 0.0) return vec2(0.86, 0.0);
