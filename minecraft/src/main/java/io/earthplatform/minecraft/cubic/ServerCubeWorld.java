@@ -441,13 +441,21 @@ public final class ServerCubeWorld extends CubeWorld {
         }
     }
 
+    /** Other mods' additions to a cube the generator just made ({@link io.earthplatform.minecraft.cubic.gen.CubeDecorators}). */
+    private LevelChunkSection decorate(int x, int y, int z, LevelChunkSection section, List<CompoundTag> blockEntities) {
+        if (section != null && io.earthplatform.minecraft.cubic.gen.CubeDecorators.any()) {
+            io.earthplatform.minecraft.cubic.gen.CubeDecorators.apply(server, x, y, z, section, blockEntities, generator::surfaceY);
+        }
+        return section;
+    }
+
     /** A generated cube; a failure is a gap tried again shortly. */
     private Ready generateCube(long key, int x, int y, int z) {
         try {
             List<CompoundTag> blockEntities = new ArrayList<>(), entities = new ArrayList<>();
             List<CubeCodec.PendingTick<Block>> blockTicks = new ArrayList<>();
             List<CubeCodec.PendingTick<Fluid>> fluidTicks = new ArrayList<>();
-            LevelChunkSection section = generator.generate(x, y, z, blockEntities, entities, blockTicks, fluidTicks);
+            LevelChunkSection section = decorate(x, y, z, generator.generate(x, y, z, blockEntities, entities, blockTicks, fluidTicks), blockEntities);
             CubeCodec.PendingTicks ticks = blockTicks.isEmpty() && fluidTicks.isEmpty()
                     ? CubeCodec.PendingTicks.EMPTY
                     : new CubeCodec.PendingTicks(List.copyOf(blockTicks), List.copyOf(fluidTicks));
@@ -749,7 +757,7 @@ public final class ServerCubeWorld extends CubeWorld {
             List<CompoundTag> blockEntities = new ArrayList<>(), entities = new ArrayList<>();
             List<CubeCodec.PendingTick<Block>> blockTicks = new ArrayList<>();
             List<CubeCodec.PendingTick<Fluid>> fluidTicks = new ArrayList<>();
-            LevelChunkSection section = generator.generate(cubeX, y, cubeZ, blockEntities, entities, blockTicks, fluidTicks);
+            LevelChunkSection section = decorate(cubeX, y, cubeZ, generator.generate(cubeX, y, cubeZ, blockEntities, entities, blockTicks, fluidTicks), blockEntities);
             CubeCodec.PendingTicks ticks = blockTicks.isEmpty() && fluidTicks.isEmpty()
                     ? CubeCodec.PendingTicks.EMPTY
                     : new CubeCodec.PendingTicks(List.copyOf(blockTicks), List.copyOf(fluidTicks));
