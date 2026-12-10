@@ -84,25 +84,19 @@ public final class ClientCubeWorld extends CubeWorld {
         return super.loadedCubes();
     }
 
-    @Override @Nullable public Cube cube(long key) {
-        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
-        return super.cube(key);
-    }
-
     @Override @Nullable public Cube cubeAtBlock(int x, int y, int z) {
         if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
         return super.cubeAtBlock(x, y, z);
     }
 
     @Override public int getBrightness(LightLayer layer, BlockPos pos) {
-        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
         int light = renderer.light(pos, layer);
         return light >= 0 ? light : super.getBrightness(layer, pos);
     }
 
     /** Client thread: drains zero-copy singleplayer near-cube events delivered via {@link LocalPipe}. */
     public void drainLocalPipe() {
-        if (drainingLocalPipe || !isOwnerThread()) return;
+        if (drainingLocalPipe || !isOwnerThread() || renderer.isScheduling()) return;
         if (!LocalPipe.hasCubes(localPipeToken)) return;
         drainingLocalPipe = true;
         try {
