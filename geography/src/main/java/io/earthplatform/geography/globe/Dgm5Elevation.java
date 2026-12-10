@@ -20,9 +20,12 @@ public final class Dgm5Elevation implements ElevationLayer {
 
     @Override public String id() { return ID; }
 
-    boolean covers(int zoom, int x, int y) {
+    @Override public boolean covers(int zoom, int x, int y) {
         return zoom >= MIN_ZOOM && zoom <= ZOOM && COVERAGE.covers(zoom, x, y);
     }
+
+    @Override public boolean usesPrefetch() { return false; }
+    @Override public boolean usesPlan() { return false; }
 
     @Override public void refine(int zoom, int x, int y, float[] values) {
         if (!covers(zoom, x, y)) return;

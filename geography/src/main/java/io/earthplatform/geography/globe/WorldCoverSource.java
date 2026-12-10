@@ -59,13 +59,13 @@ public final class WorldCoverSource implements AutoCloseable {
     private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
 
     /**
-     * The four blocks a thread read last, by two bits of their key: the rules that look round a column
-     * read rings of points in other blocks and other overviews between its own, and with one block
-     * remembered each of those went back to the shared memory and its lock.
+     * The sixteen blocks a thread read last, by four bits of their key: the rules that look round a column
+     * read rings of points in other blocks and other overviews between its own, and with more slots
+     * remembered each avoids returning to the shared memory LRU and its lock.
      */
     private static final class Last {
-        final long[] keys = new long[4];
-        final byte[][] blocks = new byte[4][];
+        final long[] keys = new long[16];
+        final byte[][] blocks = new byte[16][];
         Last() { java.util.Arrays.fill(keys, -1); }
     }
 
@@ -105,7 +105,7 @@ public final class WorldCoverSource implements AutoCloseable {
         long px = Math.min(last, Math.min(full - 1, (long) fx) >> overview), py = Math.min(last, Math.min(full - 1, Math.max(0, (long) fy)) >> overview);
         long key = blockKey(square, overview, (int) (py >> 10), (int) (px >> 10));
         Last cached = recent.get();
-        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 62);
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 60);
         if (cached.keys[slot] != key) {
             cached.blocks[slot] = block(square, overview, (int) (py >> 10), (int) (px >> 10));
             cached.keys[slot] = key;
@@ -113,6 +113,69 @@ public final class WorldCoverSource implements AutoCloseable {
         byte[] block = cached.blocks[slot];
         if (block.length == 0) return NO_DATA;
         return block[(int) ((py & 1023) << 10 | (px & 1023))] & 0xFF;
+    }
+
+    /**
+     * Vectorized raw-block scan over a geographic box at one overview: returns {@code stopCode} as
+     * soon as any pixel equals it, the uniform class code ({@code >= 0}) if every pixel in the box
+     * has that same class, {@code -1} if multiple non-{@code stopCode} classes appear, or
+     * {@link Integer#MIN_VALUE} when the box crosses the antimeridian or poles and should fall back.
+     */
+    public int scanBox(double south, double west, double north, double east, int overview, int stopCode) {
+        if (overview < 0 || overview > MAX_OVERVIEW || !(south <= north) || !(west <= east)
+                || south < -89.99 || north > 89.99 || west < -180.0 || east >= 180.0) {
+            return Integer.MIN_VALUE;
+        }
+        long full = (long) SQUARE * PIXELS_PER_DEGREE;
+        long last = (full >> overview) - 1;
+        int sqSouth0 = Math.floorDiv((int) Math.floor(south), SQUARE) * SQUARE;
+        int sqSouth1 = Math.floorDiv((int) Math.floor(north), SQUARE) * SQUARE;
+        int sqWest0 = Math.floorDiv((int) Math.floor(west), SQUARE) * SQUARE;
+        int sqWest1 = Math.floorDiv((int) Math.floor(east), SQUARE) * SQUARE;
+        int seen = -2;
+        for (int sqS = sqSouth0; sqS <= sqSouth1; sqS += SQUARE) {
+            if (sqS >= 90) continue;
+            double latLo = Math.max(south, sqS);
+            double latHi = Math.min(north, Math.nextDown((double) (sqS + SQUARE)));
+            if (latHi < latLo) continue;
+            long py0 = Math.min(last, Math.min(full - 1, Math.max(0L, (long) ((sqS + SQUARE - latHi) * PIXELS_PER_DEGREE))) >> overview);
+            long py1 = Math.min(last, Math.min(full - 1, Math.max(0L, (long) ((sqS + SQUARE - latLo) * PIXELS_PER_DEGREE))) >> overview);
+            int br0 = (int) (py0 >> 10), br1 = (int) (py1 >> 10);
+            for (int sqW = sqWest0; sqW <= sqWest1; sqW += SQUARE) {
+                double lonLo = Math.max(west, sqW);
+                double lonHi = Math.min(east, Math.nextDown((double) (sqW + SQUARE)));
+                if (lonHi < lonLo) continue;
+                long px0 = Math.min(last, Math.min(full - 1, Math.max(0L, (long) ((lonLo - sqW) * PIXELS_PER_DEGREE))) >> overview);
+                long px1 = Math.min(last, Math.min(full - 1, Math.max(0L, (long) ((lonHi - sqW) * PIXELS_PER_DEGREE))) >> overview);
+                int bc0 = (int) (px0 >> 10), bc1 = (int) (px1 >> 10);
+                int sq = square(sqS, sqW);
+                for (int br = br0; br <= br1; br++) {
+                    int r0 = Math.max(0, (int) (py0 - ((long) br << 10)));
+                    int r1 = Math.min(1023, (int) (py1 - ((long) br << 10)));
+                    for (int bc = bc0; bc <= bc1; bc++) {
+                        byte[] blk = block(sq, overview, br, bc);
+                        if (blk.length == 0) {
+                            if (stopCode == NO_DATA) return NO_DATA;
+                            if (seen == -2) seen = NO_DATA;
+                            else if (seen != NO_DATA) seen = -1;
+                            continue;
+                        }
+                        int c0 = Math.max(0, (int) (px0 - ((long) bc << 10)));
+                        int c1 = Math.min(1023, (int) (px1 - ((long) bc << 10)));
+                        for (int r = r0; r <= r1; r++) {
+                            int rowBase = r << 10;
+                            for (int c = c0; c <= c1; c++) {
+                                int code = blk[rowBase | c] & 0xFF;
+                                if (code == stopCode) return stopCode;
+                                if (seen == -2) seen = code;
+                                else if (seen != code) seen = -1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return seen;
     }
 
     /**

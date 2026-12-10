@@ -14,6 +14,19 @@ public interface ElevationLayer {
     String id();
 
     /**
+     * Cheap pure bounds/coverage check (no I/O) for whether this layer may touch tile {@code (zoom, x, y)}.
+     * Returning {@code false} skips speculative virtual threads in {@link TerrariumTileSource#early} and
+     * avoids cloning the 256 KiB tile array in {@link TerrariumTileSource#refine}.
+     */
+    default boolean covers(int zoom, int x, int y) { return true; }
+
+    /** Whether {@link #prefetch} performs real work (defaults to {@code true} for custom layers). */
+    default boolean usesPrefetch() { return true; }
+
+    /** Whether {@link #plan} performs real work (defaults to {@code true} for custom layers). */
+    default boolean usesPlan() { return true; }
+
+    /**
      * Refines a {@link TerrariumTileSource#TILE_SIZE}-square Web Mercator tile in place: metres, row
      * by row from the north. Throws {@link io.earthplatform.geography.MissingTerrainException} when
      * the layer covers the tile but its data can't be had.

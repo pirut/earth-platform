@@ -1,6 +1,9 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +66,9 @@ public final class Drainage {
     private final GlobalElevation.Tiles tiles;
     private final Rain rain;
     private final int maxRegions;
+    private final Path cacheRoot;
+    private final long cacheKeyHash;
+    private static final int REGION_CACHE_VERSION = 1;
     private final LruMap<Long, Region> memory = new LruMap<>(16);
     private final Map<Long, InFlight> inFlight = new ConcurrentHashMap<>();
     volatile Runnable onProducerFinished;
@@ -132,14 +138,25 @@ public final class Drainage {
 
     /** @param rain yearly precipitation, or null to count all ground as wet */
     public Drainage(GlobalElevation.Tiles tiles, Rain rain, int maxRegions) {
+        this(tiles, rain, maxRegions, null, null);
+    }
+
+    public Drainage(TerrariumTileSource tiles, Rain rain, int maxRegions) {
+        this((GlobalElevation.Tiles) tiles::tile, rain, maxRegions, null, null);
+    }
+
+    public Drainage(TerrariumTileSource tiles, Rain rain, int maxRegions, Path cacheRoot, String cacheKey) {
+        this((GlobalElevation.Tiles) tiles::tile, rain, maxRegions, cacheRoot, cacheKey);
+    }
+
+    /** @param cacheRoot optional processed-region disk cache directory, or null for memory only */
+    public Drainage(GlobalElevation.Tiles tiles, Rain rain, int maxRegions, Path cacheRoot, String cacheKey) {
         this.tiles = Objects.requireNonNull(tiles);
         this.rain = rain;
         if (maxRegions < 2) throw new IllegalArgumentException("Drainage needs room for at least two tiles");
         this.maxRegions = maxRegions;
-    }
-
-    public Drainage(TerrariumTileSource tiles, Rain rain, int maxRegions) {
-        this((GlobalElevation.Tiles) tiles::tile, rain, maxRegions);
+        this.cacheRoot = cacheRoot;
+        this.cacheKeyHash = cacheRoot == null ? 0L : ProcessedCache.hash64("drainage|" + REGION_CACHE_VERSION + "|" + (rain != null) + "|" + (cacheKey == null ? "" : cacheKey));
     }
 
     /** Every stream step starting inside an area. */
@@ -301,6 +318,8 @@ public final class Drainage {
     }
 
     private Region drain(int tx, int ty) {
+        Region cached = readRegionCache(tx, ty);
+        if (cached != null) return cached;
         int across = 1 << ZOOM;
         float[] height = new float[SIDE * SIDE];
         List<Runnable> loads = new ArrayList<>();
@@ -371,7 +390,41 @@ public final class Drainage {
             for (int d = 0; d < 8; d++) if (NX[d] == dx && NY[d] == dy) step[out] = (byte) d;
             gathered[out] = area[at];
         }
-        return new Region(step, gathered);
+        Region region = new Region(step, gathered);
+        writeRegionCache(tx, ty, region);
+        return region;
+    }
+
+    private Region readRegionCache(int tx, int ty) {
+        if (cacheRoot == null) return null;
+        Path path = cacheRoot.resolve(tx + "/" + ty + ".drain");
+        int pixels = TILE * TILE;
+        byte[] payload = ProcessedCache.readVariable(path, ProcessedCache.MAGIC_DRAINAGE, REGION_CACHE_VERSION,
+                cacheKeyHash, ZOOM, tx, ty, pixels + pixels * 4);
+        if (payload == null || payload.length < pixels) return null;
+        byte[] step = new byte[pixels];
+        System.arraycopy(payload, 0, step, 0, pixels);
+        int streams = 0;
+        for (int i = 0; i < pixels; i++) if (step[i] >= 0) streams++;
+        if (payload.length != pixels + streams * 4) return null;
+        float[] area = new float[pixels];
+        ByteBuffer in = ByteBuffer.wrap(payload, pixels, streams * 4).order(ByteOrder.BIG_ENDIAN);
+        for (int i = 0; i < pixels; i++) if (step[i] >= 0) area[i] = Float.intBitsToFloat(in.getInt());
+        return new Region(step, area);
+    }
+
+    private void writeRegionCache(int tx, int ty, Region region) {
+        if (cacheRoot == null) return;
+        int pixels = TILE * TILE;
+        int streams = 0;
+        for (int i = 0; i < pixels; i++) if (region.step[i] >= 0) streams++;
+        byte[] payload = new byte[pixels + streams * 4];
+        System.arraycopy(region.step, 0, payload, 0, pixels);
+        ByteBuffer out = ByteBuffer.wrap(payload, pixels, streams * 4).order(ByteOrder.BIG_ENDIAN);
+        for (int i = 0; i < pixels; i++) if (region.step[i] >= 0) out.putInt(Float.floatToRawIntBits(region.area[i]));
+        byte[] encoded = ProcessedCache.encode(ProcessedCache.MAGIC_DRAINAGE, REGION_CACHE_VERSION,
+                cacheKeyHash, ZOOM, tx, ty, payload, payload.length);
+        DiskCache.save(cacheRoot.resolve(tx + "/" + ty + ".drain"), encoded, "drain");
     }
 
     /** Share of its rain the ground sends on, at one row of points {@value #RAIN_STEP} pixels apart over the window. */

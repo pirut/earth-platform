@@ -149,6 +149,21 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** The same for a far level's voxel centre; levels with big voxels may use coarser, cheaper data. */
     protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
+    /** Horizontal reach in blocks of any tree crown from its origin. */
+    protected static final int TREE_REACH = Trees.REACH;
+
+    /**
+     * Optional cheap upper bound on {@code surface.trees() * Trees.full(kind) * 256 / 100} at {@code (x, z)}
+     * without reading neighbour heights for slope; returns {@code -1} if unavailable.
+     */
+    protected int maxTreeRoll(int x, int z, int ground, int water) { return -1; }
+
+    /**
+     * Whether any tree might grow in the chunks reaching {@code [x0..x0+width-1, z0..z0+width-1]} when all
+     * interior surface cells have {@code trees() == 0}. Defaults to {@code true} for conservative subclasses.
+     */
+    protected boolean mayHaveTreesNear(int x0, int z0, int width) { return true; }
+
     /** Columns at most two above this level keep caves well under the ground, so seabeds and shores hold their water. */
     protected abstract int shoreLevel();
 
@@ -233,14 +248,51 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     // Columns ------------------------------------------------------------------------------------
 
-    /** Heights and water for a cube column with a one-block border, plus per-column cover. */
-    private record Column(int[] height, int[] water, Surface[] surface, Strata.Layers[] layers, int min, int max, int maxWater) {}
+    /** Cached per-chunk cave floor/roof/ceiling geometry, computed lazily on the first non-sky cube in the column. */
+    private static final class CaveInfo {
+        final int[] floor, roof, baseCeiling;
+        final int minFloor, maxFloor, minNear, maxNear;
+        final boolean needsCliffCheck;
+        @Nullable volatile int[] cliffCeiling;
+
+        CaveInfo(int[] floor, int[] roof, int[] baseCeiling, int minFloor, int maxFloor, int minNear, int maxNear, boolean needsCliffCheck) {
+            this.floor = floor;
+            this.roof = roof;
+            this.baseCeiling = baseCeiling;
+            this.minFloor = minFloor;
+            this.maxFloor = maxFloor;
+            this.minNear = minNear;
+            this.maxNear = maxNear;
+            this.needsCliffCheck = needsCliffCheck;
+        }
+    }
+
+    /** Heights and water for a cube column with a one-block border, plus per-column cover and lazy cave info. */
+    private static final class Column {
+        final int[] height, water;
+        final Surface[] surface;
+        final Strata.Layers[] layers;
+        final int min, max, maxWater;
+        @Nullable volatile CaveInfo caveInfo;
+
+        Column(int[] height, int[] water, Surface[] surface, Strata.Layers[] layers, int min, int max, int maxWater) {
+            this.height = height;
+            this.water = water;
+            this.surface = surface;
+            this.layers = layers;
+            this.min = min;
+            this.max = max;
+            this.maxWater = maxWater;
+        }
+    }
 
     /**
      * Keys of the generators' caches go through a mix: a boxed Long hashes as x ^ z, so nearby
      * cells shared a handful of buckets, and lookups crawled through the bins' trees.
      */
     private static long columnKey(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix(((long) cx << 32) | (cz & 0xFFFFFFFFL)); }
+
+    final boolean hasColumnCached(int cx, int cz) { return columns.containsKey(columnKey(cx, cz)); }
 
     private Column column(int cx, int cz) {
         long key = columnKey(cx, cz);
@@ -271,6 +323,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         Column made = new Column(h, w, surface, layers, min, max, maxWater);
         if (columns.size() > MemoryPressure.scaled(8192)) columns.clear();
         columns.putIfAbsent(key, made);
+        if (maxGrounds.size() > MemoryPressure.scaled(32768)) maxGrounds.clear();
+        maxGrounds.putIfAbsent(key, max);
         return made;
     }
 
@@ -290,6 +344,30 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     @Override public final int highestSurface(int cubeX, int cubeZ) {
         Column column = column(cubeX, cubeZ);
         return Math.max(column.max, column.maxWater);
+    }
+
+    /**
+     * Batch 16x16 initial sky-blocking block Y for cube column {@code (cx, cz)}, matching the default
+     * {@link #skyTopY(int, int)} ({@link #surfaceY}) while sharing one {@link #column} evaluation.
+     */
+    public int[] skyTopsColumn(int cx, int cz) {
+        Column col = column(cx, cz);
+        int[] tops = new int[256];
+        for (int z = 0; z < 16; z++) System.arraycopy(col.height, (z + 1) * 18 + 1, tops, z << 4, 16);
+        return tops;
+    }
+
+    /**
+     * Whether cube {@code (cx, cy, cz)} is guaranteed all air by this generator (strictly above terrain,
+     * water, local and overhanging trees, and any structure reaching this column).
+     */
+    public final boolean isPureSky(int cx, int cy, int cz) {
+        Column col = column(cx, cz);
+        int y0 = cy << 4;
+        if (y0 <= Math.max(col.max + vegetation.tallest(cx, cz), col.maxWater)) return false;
+        if (vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) return false;
+        VanillaStructures structures = vanilla;
+        return structures == null || (structures.laidOut(cx, cz) && structures.startsAt(cx, cz).isEmpty());
     }
 
     @Override public final int surfaceY(int x, int z) {
@@ -317,6 +395,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Exact maximum ground height in chunk (cx, cz), scanning all 256 columns without generating surface cover. */
     final int maxGround(int cx, int cz) {
         long key = columnKey(cx, cz);
+        Column col = columns.get(key);
+        if (col != null) return col.max;
         Integer known = maxGrounds.get(key);
         if (known != null) return known;
         if (maxGrounds.size() > MemoryPressure.scaled(32768)) maxGrounds.clear();
@@ -386,6 +466,16 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
     }
 
+    /** Ground and water packed as {@code (long) ground << 32 | (water & 0xFFFFFFFFL)} in a single lookup. */
+    final long groundAndWater(int x, int z) {
+        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        if (cached != null) {
+            int gi = ((z & 15) + 1) * 18 + (x & 15) + 1;
+            return (long) cached.height[gi] << 32 | (cached.water[gi] & 0xFFFFFFFFL);
+        }
+        return groundOf(x, z);
+    }
+
     @Override public final int waterY(int x, int z) {
         Column cached = columns.get(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.water[((z & 15) + 1) * 18 + (x & 15) + 1];
@@ -413,7 +503,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** The column as runs, or null where only the dense form can hold it. */
     @Nullable public final FarSurfacePacket surfacePacket(int level, int columnX, int columnZ) {
-        if (level < Far.MIN_LEVEL || level > Far.MAX_LEVEL) throw new IllegalArgumentException("Unsupported far level");
+        if (level < Far.FINEST_LEVEL || level > Far.MAX_LEVEL) throw new IllegalArgumentException("Unsupported far level");
         FarColumn out = new FarColumn();
         farColumn(level, columnX, columnZ, out, true, false, false, false);
         return out.packet;
@@ -425,7 +515,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Override public void farPreview(int level, int columnX, int columnZ, FarColumn out) {
         previewing(level);
-        try { farColumn(level, columnX, columnZ, out, false, true, true, true); }
+        try { farColumn(level, columnX, columnZ, out, level >= 3, false, true, true); }
         finally { previewing(0); }
     }
 
@@ -462,14 +552,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             ground[j * 18 + i] = Math.max(sample[0], floor);
             water[j * 18 + i] = sample[1];
         }
+        // Room for giant sequoias out to 16-block voxels (when farGiants allows).
+        boolean giants = !preview && v <= 16 && farGiants(x0 + width / 2, z0 + width / 2, v);
         @SuppressWarnings("unchecked") Holder<Biome>[] biome = new Holder[256];
         BlockState[] top = new BlockState[256], under = new BlockState[256], crown = new BlockState[256];
-        boolean[] ice = new boolean[256];
+        boolean[] ice = new boolean[256], isBedrock = new boolean[256];
         Strata.Layers[] rock = new Strata.Layers[256];
         int[] lift = new int[256], tall = new int[256];
         int[] pours = new int[256];
         java.util.Arrays.fill(pours, Integer.MIN_VALUE);
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
+        boolean anyRock = false, anyBedrockUnder = false, anyTrees = false;
+        boolean checkTrees = v <= 2 && !preview && !giants;
         for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
             int g = (cz + 1) * 18 + cx + 1, h = ground[g], cell = cz * 16 + cx;
             int wx = x0 + cx * v + half, wz = z0 + cz * v + half;
@@ -481,8 +575,16 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             // Cold dry ground under the snow Vegetation lays on it nearer.
             if (water[g] <= h && Trees.snowy(surface) && !top[cell].is(Blocks.ICE) && !top[cell].is(Blocks.PACKED_ICE)
                     && !top[cell].is(Blocks.POWDER_SNOW)) top[cell] = SNOW_BLOCK;
-            under[cell] = v > 2 && !bedrock(surface.under()) ? STONE : surface.under();
-            rock[cell] = preview ? null : layers(wx, wz);
+            boolean cellBedrock = bedrock(surface.under());
+            isBedrock[cell] = cellBedrock;
+            if (cellBedrock) anyBedrockUnder = true;
+            under[cell] = v > 2 && !cellBedrock ? STONE : surface.under();
+            Strata.Layers cellRock = preview ? null : layers(wx, wz);
+            rock[cell] = cellRock;
+            if (cellRock != null) anyRock = true;
+            if (checkTrees && !anyTrees && (surface.trees() > 0 || ModdedBiomes.isModdedBiome(surface.biome()))) {
+                anyTrees = true;
+            }
             // Voxels wider than a tree show forests as leaves. The ground voxel turns to leaves and its top rises by a
             // tree's height, each 8-block square or wider voxel by its own, so a far forest stands above the ground
             // round it with an uneven top, as the trees nearer do, instead of as one flat slab of leaves.
@@ -497,7 +599,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 // each 8-block square, until the real column brings the trees themselves.
                 int sx = (wx & ~7) + 4, sz = (wz & ~7) + 4;
                 crown[cell] = canopy(surface, sx, sz, 8);
-                if (crown[cell] != null) tall[cell] = crownHeight(crown[cell], sx, sz);
+                if (crown[cell] != null) {
+                    tall[cell] = crownHeight(crown[cell], sx, sz);
+                    max = Math.max(max, h + Math.max(v, tall[cell]));
+                }
+            } else if (v == 4 && !giants && water[g] <= h) {
+                // 4-block far voxels place standing crowns directly from the column's surface grid, avoiding
+                // scanning 36 full-resolution tree chunks (1,300+ level-0 height and cover probes) per column.
+                crown[cell] = canopy(surface, wx, wz, 4);
+                if (crown[cell] != null) {
+                    tall[cell] = crownHeight(crown[cell], wx, wz);
+                    max = Math.max(max, h + Math.max(v, tall[cell]));
+                }
             }
             min = Math.min(min, h);
             max = Math.max(max, Math.max(h, water[g]));
@@ -514,10 +627,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             ground[g] += lift[cell];
             max = Math.max(max, ground[g]);
         }
-        // Room for trees: drawn as they are out to 4-block voxels, sequoias out to 16 (when farGiants allows).
-        boolean giants = !preview && v <= 16 && farGiants(x0 + width / 2, z0 + width / 2, v);
+        int surfaceMax = max;
+        // Room for trees: rasterised out to 2-block voxels (4-block uses standing crowns above), sequoias out to 16.
         if (giants) max += Sequoia.TALLEST + 2;
-        else if (v <= 4) max += preview ? 2 * CROWN : Trees.TALLEST + 2;
+        else if (v <= 2) max += preview ? 2 * CROWN : Trees.TALLEST + 2;
+        else if (v == 4 && preview) max += 2 * CROWN;
         else if (v == 8) max += v;
         int depth = level <= Far.EDIT_LEVELS ? Math.max(v, CAVE_DEPTH) : v;
         int bottom = (min - depth) >> (level + 4), highest = max >> (level + 4);
@@ -531,7 +645,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
         // First bounded case: no rasterized trees or vertical strata. Every unsupported case
         // retains the original dense path, including all fine far levels and giant groves.
-        if (packets && v >= 8 && !giants && java.util.Arrays.stream(rock).allMatch(java.util.Objects::isNull)) {
+        boolean canPacket = v >= 8 && !giants && !anyRock;
+        if (packets && canPacket) {
             int[] runOffsets = new int[257];
             long[] packedRuns = new long[1024];
             int totalRuns = 0;
@@ -544,6 +659,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 // All discrete state changes lie next to one of these exact integer thresholds.
                 for (int k = 0; k < 3; k++) {
                     int threshold = k == 0 ? ground[g] : k == 1 ? water[g] : pours[cell];
+                    if (threshold == DRY) continue;
                     long row = Math.floorDiv((long) threshold, v) - (long) bottom * 16;
                     for (int delta = -3; delta <= 3; delta++) cuts[count++] = (int) Math.clamp(row + delta, 0, rows);
                 }
@@ -555,7 +671,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                     int y0 = base + from * v;
                     BlockState state = voxel(ground[g], water[g], y0, v, top[cell], under[cell]);
                     if (state == WATER && ice[cell] && y0 + v > water[g]) state = Blocks.ICE.defaultBlockState();
-                    if (ground[g] >= y0 + v && state != WATER && state == STONE && bedrock(under[cell])) state = under[cell];
+                    if (ground[g] >= y0 + v && state != WATER && state == STONE && isBedrock[cell]) state = under[cell];
                     if (state == AIR && crown[cell] != null && ground[g] < y0 && ground[g] >= y0 - v) state = crown[cell];
                     if (state == AIR && y0 <= pours[cell]) state = WATER;
                     if (runCount == 0 || runStates[runCount - 1] != state) runStates[runCount++] = state;
@@ -573,31 +689,118 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             return;
         }
         if (!dense) return;
+        Holder<Biome> centerBiome = biome[8 * 16 + 8];
+        boolean uniformBiome = true;
+        for (int qz = 0; qz < 4 && uniformBiome; qz++) for (int qx = 0; qx < 4; qx++) {
+            if (biome[(qz * 4 + 1) * 16 + qx * 4 + 1] != centerBiome) { uniformBiome = false; break; }
+        }
         LevelChunkSection[] stack = new LevelChunkSection[sections];
+        boolean[] nonEmpty = new boolean[sections];
+        boolean[] allStone = new boolean[sections];
+        BlockState iceState = Blocks.ICE.defaultBlockState();
         for (int si = 0; si < sections; si++) {
-            LevelChunkSection section = new LevelChunkSection(
-                    new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES), farBiomes(biome));
             int sectionY = (bottom + si) * width;
-            for (int vy = 0; vy < 16; vy++) {
-                int y0 = sectionY + vy * v;
-                for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
-                    int g = (cz + 1) * 18 + cx + 1;
-                    BlockState state = voxel(ground[g], water[g], y0, v, top[cz * 16 + cx], under[cz * 16 + cx]);
-                    if (state == WATER && ice[cz * 16 + cx] && y0 + v > water[g]) state = Blocks.ICE.defaultBlockState();
-                    if (ground[g] >= y0 + v && state != WATER) {
-                        if (rock[cz * 16 + cx] != null) state = rock[cz * 16 + cx].at(y0 + (v >> 1));
-                        else if (state == STONE && bedrock(under[cz * 16 + cx])) state = under[cz * 16 + cx];
+            // Sky sections strictly above all ground, water, standing crowns and pours hold only air until farTrees writes them.
+            if (sectionY > surfaceMax) continue;
+            if (canPacket) {
+                // Dense oracle for packet-eligible columns (v >= 8, !giants, !anyRock): preserve exact (y, z, x) palette order.
+                LevelChunkSection section = new LevelChunkSection(
+                        new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
+                        farBiomes(biome, uniformBiome));
+                boolean wrote = false;
+                for (int vy = 0; vy < 16; vy++) {
+                    int y0 = sectionY + vy * v;
+                    if (y0 > surfaceMax) break;
+                    for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
+                        int g = (cz + 1) * 18 + cx + 1, cell = cz * 16 + cx;
+                        BlockState state = voxel(ground[g], water[g], y0, v, top[cell], under[cell]);
+                        if (state == WATER && ice[cell] && y0 + v > water[g]) state = iceState;
+                        if (ground[g] >= y0 + v && state != WATER && state == STONE && isBedrock[cell]) state = under[cell];
+                        if (state == AIR && crown[cell] != null && ground[g] < y0 && ground[g] >= y0 - Math.max(v, tall[cell])) state = crown[cell];
+                        if (state == AIR && y0 <= pours[cell]) state = WATER;
+                        if (state != AIR) {
+                            section.setBlockState(cx, vy, cz, state, false);
+                            wrote = true;
+                        }
                     }
-                    if (state == AIR && crown[cz * 16 + cx] != null && ground[g] < y0 && ground[g] >= y0 - Math.max(v, tall[cz * 16 + cx])) state = crown[cz * 16 + cx];
-                    if (state == AIR && y0 <= pours[cz * 16 + cx]) state = WATER;
-                    if (state != AIR) section.setBlockState(cx, vy, cz, state, false);
+                }
+                if (wrote) {
+                    stack[si] = section;
+                    nonEmpty[si] = true;
+                }
+                continue;
+            }
+            // Fast dense path for L1–L2 (v <= 4), giant groves and strata columns:
+            // 1. Solid-stone underground sections use a single-valued PalettedContainer (0 setBlockState calls instead of 4,096).
+            int topRowY = sectionY + 15 * v;
+            if (!anyRock && !anyBedrockUnder && topRowY + 3 * v <= min) {
+                stack[si] = new LevelChunkSection(
+                        new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, STONE, PalettedContainer.Strategy.SECTION_STATES),
+                        farBiomes(biome, uniformBiome));
+                nonEmpty[si] = true;
+                allStone[si] = true;
+                continue;
+            }
+            // 2. Mixed surface sections hoist per-column lookups into the outer (cz, cx) loop and skip all air rows above colMaxY.
+            LevelChunkSection section = new LevelChunkSection(
+                    new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
+                    farBiomes(biome, uniformBiome));
+            boolean wrote = false;
+            for (int cz = 0; cz < 16; cz++) {
+                int gRow = (cz + 1) * 18 + 1, cRow = cz << 4;
+                for (int cx = 0; cx < 16; cx++) {
+                    int g = gRow + cx, cell = cRow | cx;
+                    int h = ground[g], w = water[g], pour = pours[cell];
+                    BlockState crownState = crown[cell];
+                    int crownSpan = crownState != null ? Math.max(v, tall[cell]) : 0;
+                    int crownTop = crownState != null ? h + crownSpan : Integer.MIN_VALUE;
+                    int colMaxY = Math.max(Math.max(h, w), Math.max(pour, crownTop));
+                    if (colMaxY < sectionY) continue;
+                    int maxVy = Math.min(15, (colMaxY - sectionY) >> level);
+                    int ceiling = (w != DRY && w > h) ? Math.floorDiv(w, v) * v : Integer.MAX_VALUE;
+                    BlockState topState = top[cell], underState = under[cell];
+                    boolean cellIce = ice[cell], cellBedrock = isBedrock[cell];
+                    Strata.Layers cellRock = rock[cell];
+                    for (int vy = 0; vy <= maxVy; vy++) {
+                        int y0 = sectionY + vy * v;
+                        BlockState state;
+                        if (ceiling != Integer.MAX_VALUE && y0 >= ceiling) {
+                            state = y0 == ceiling ? WATER : AIR;
+                        } else if (h < y0) {
+                            state = ceiling == Integer.MAX_VALUE ? AIR : WATER;
+                        } else if (h < y0 + v || y0 + v == ceiling) {
+                            state = topState;
+                        } else {
+                            state = (h < y0 + 2 * v || y0 + 2 * v == ceiling) ? underState : STONE;
+                        }
+                        if (state == WATER && cellIce && y0 + v > w) state = iceState;
+                        if (h >= y0 + v && state != WATER) {
+                            if (cellRock != null) state = cellRock.at(y0 + half);
+                            else if (state == STONE && cellBedrock) state = underState;
+                        }
+                        if (state == AIR && crownState != null && h < y0 && h >= y0 - crownSpan) state = crownState;
+                        if (state == AIR && y0 <= pour) state = WATER;
+                        if (state != AIR) {
+                            section.setBlockState(cx, vy, cz, state, false);
+                            wrote = true;
+                        }
+                    }
                 }
             }
-            stack[si] = section;
+            if (wrote) {
+                stack[si] = section;
+                nonEmpty[si] = true;
+            }
         }
-        if (!preview && (v <= 4 || giants)) farTrees(level, x0, z0, bottom, stack, v > 4);
-        for (LevelChunkSection section : stack) {
-            section.recalcBlockCounts();
+        boolean ranTrees = !preview && (giants || (v <= 2 && (anyTrees || mayHaveTreesNear(x0, z0, width))));
+        if (ranTrees) farTrees(level, x0, z0, bottom, stack, nonEmpty, biome, uniformBiome, v > 2);
+        for (int si = 0; si < sections; si++) {
+            if (!nonEmpty[si]) {
+                out.sections.add(null);
+                continue;
+            }
+            LevelChunkSection section = stack[si];
+            if (!allStone[si]) section.recalcBlockCounts();
             out.sections.add(section.hasOnlyAir() ? null : section);
         }
     }
@@ -632,8 +835,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return (short) Math.clamp(Math.round(drop * Far.DROP_UNIT), 0, v * Far.DROP_UNIT - 1);
     }
 
-    private PalettedContainer<Holder<Biome>> farBiomes(Holder<Biome>[] biome) {
+    private PalettedContainer<Holder<Biome>> farBiomes(Holder<Biome>[] biome, boolean uniform) {
         PalettedContainer<Holder<Biome>> container = new PalettedContainer<>(biomeIds, biome[8 * 16 + 8], PalettedContainer.Strategy.SECTION_BIOMES);
+        if (uniform) return container;
         for (int qz = 0; qz < 4; qz++) for (int qx = 0; qx < 4; qx++) {
             Holder<Biome> b = biome[(qz * 4 + 1) * 16 + qx * 4 + 1];
             for (int qy = 0; qy < 4; qy++) container.set(qx, qy, qz, b);
@@ -641,47 +845,123 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return container;
     }
 
+    /** Per-thread reusable scratch buffers for {@link #farTrees}, zeroing only touched voxel indices. */
+    private static final class FarTreeScratch {
+        static final int MAX_POOLED = 16 * 16 * 64;
+        int[] leafCount;
+        int[] logCount;
+        int[] snowCount;
+        BlockState[] leafKind;
+        BlockState[] logKind;
+        int[] touched = new int[1024];
+        int touchedCount;
+
+        FarTreeScratch(int size) {
+            this.leafCount = new int[size];
+            this.logCount = new int[size];
+            this.snowCount = new int[size];
+            this.leafKind = new BlockState[size];
+            this.logKind = new BlockState[size];
+        }
+
+        void ensureSize(int n) {
+            if (leafCount.length < n) {
+                leafCount = new int[n];
+                logCount = new int[n];
+                snowCount = new int[n];
+                leafKind = new BlockState[n];
+                logKind = new BlockState[n];
+            }
+            touchedCount = 0;
+        }
+
+        void mark(int i) {
+            if (leafCount[i] == 0 && logCount[i] == 0 && snowCount[i] == 0) {
+                if (touchedCount == touched.length) touched = java.util.Arrays.copyOf(touched, touched.length * 2);
+                touched[touchedCount++] = i;
+            }
+        }
+
+        void clear() {
+            for (int k = 0; k < touchedCount; k++) {
+                int i = touched[k];
+                leafCount[i] = 0;
+                logCount[i] = 0;
+                snowCount[i] = 0;
+                leafKind[i] = null;
+                logKind[i] = null;
+            }
+            touchedCount = 0;
+        }
+    }
+
+    private static final ThreadLocal<FarTreeScratch> FAR_TREE_SCRATCH =
+            ThreadLocal.withInitial(() -> new FarTreeScratch(16 * 16 * 16));
+
     /**
-     * Rasterises the real trees into voxels of 2 or 4 blocks, or only the sequoias into wider
+     * Rasterises the real trees into voxels of 1 or 2 blocks, or only the sequoias into wider
      * ones: a voxel turns to crown or log once a quarter of it is tree (an eighth for sequoias, whose
      * crowns are looser than a voxel that wide), and to log only where the trunk has next to no leaves by it.
      */
-    private void farTrees(int level, int x0, int z0, int bottom, LevelChunkSection[] stack, boolean giantsOnly) {
+    private void farTrees(int level, int x0, int z0, int bottom, LevelChunkSection[] stack, boolean[] nonEmpty,
+                          Holder<Biome>[] biome, boolean uniformBiome, boolean giantsOnly) {
         int v = 1 << level, width = 16 * v, height = stack.length * 16, baseY = bottom * width;
-        int[] leafCount = new int[16 * 16 * height], logCount = new int[leafCount.length], snowCount = new int[leafCount.length];
-        BlockState[] leafKind = new BlockState[leafCount.length], logKind = new BlockState[leafCount.length];
-        TreeShape.Sink sink = (x, y, z, state, kind) -> {
-            if (kind == TreeShape.GROUND) return;
-            int vx = (x - x0) >> level, vz = (z - z0) >> level, vy = (y - baseY) >> level;
-            if (vx < 0 || vz < 0 || vx > 15 || vz > 15 || vy < 0 || vy >= height) return;
-            int i = (vy * 16 + vz) * 16 + vx;
-            Block block = state.getBlock();
-            // Crowns and trunks only: vines, cocoa and roots are too small to show.
-            if (block instanceof LeavesBlock || block instanceof HugeMushroomBlock) { leafCount[i]++; leafKind[i] = state; }
-            else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { logCount[i]++; logKind[i] = state; }
-            else if (block == Blocks.SNOW) snowCount[i]++;
-        };
-        vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
-        int quarter = Math.max(1, v * v * v / (giantsOnly ? 8 : 4));
-        // A sequoia's crown is clumps on long branches: a wide voxel shows as crown on far fewer leaves. Its trunk is
-        // drawn as crown too: out here the forest round it is a flat sheet of leaves, and a voxel-wide trunk on that
-        // is a brown post, where a dark spire is what a giant looks like from this far.
-        int loose = giantsOnly ? v * v * v / 24 : Integer.MAX_VALUE;
-        for (int i = 0; i < leafCount.length; i++) {
-            if (leafCount[i] + logCount[i] < quarter && leafCount[i] < loose) continue;
-            int vx = i & 15, vz = i >> 4 & 15, vy = i >> 8;
-            LevelChunkSection section = stack[vy >> 4];
-            if (!section.getBlockState(vx, vy & 15, vz).isAir()) continue;
-            // A trunk inside its crown shows as crown: a voxel is log only where the trunk stands nearly bare, or a
-            // thick trunk under a thin top would stand out of the forest as a brown post as wide as the voxel.
-            BlockState state = leafCount[i] >= loose || leafCount[i] * 4 >= logCount[i] ? leafKind[i] : logCount[i] < quarter ? null : giantsOnly ? Vegetation.leaves(Tree.SEQUOIA) : logKind[i];
-            // Crowns' top leaves under snow that covers a quarter of the voxel, lying in it or just above, show white;
-            // the leaves below them stay green, as the trees' sides do nearer.
-            boolean above = i + 256 < snowCount.length;
-            int snow = snowCount[i] + (above ? snowCount[i + 256] : 0);
-            boolean covered = above && (leafCount[i + 256] >= quarter || logCount[i + 256] >= quarter);
-            if (state == leafKind[i] && !covered && snow > 0 && snow * 4 >= v * v) state = SNOW_BLOCK;
-            if (state != null) section.setBlockState(vx, vy & 15, vz, state, false);
+        int totalVoxels = 16 * 16 * height;
+        FarTreeScratch scratch = totalVoxels <= FarTreeScratch.MAX_POOLED
+                ? FAR_TREE_SCRATCH.get() : new FarTreeScratch(totalVoxels);
+        scratch.ensureSize(totalVoxels);
+        int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
+        BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
+        try {
+            TreeShape.Sink sink = (x, y, z, state, kind) -> {
+                if (kind == TreeShape.GROUND) return;
+                int vx = (x - x0) >> level, vz = (z - z0) >> level, vy = (y - baseY) >> level;
+                if (vx < 0 || vz < 0 || vx > 15 || vz > 15 || vy < 0 || vy >= height) return;
+                int i = (vy * 16 + vz) * 16 + vx;
+                Block block = state.getBlock();
+                // Crowns and trunks only: vines, cocoa and roots are too small to show.
+                if (block instanceof LeavesBlock || block instanceof HugeMushroomBlock) { scratch.mark(i); leafCount[i]++; leafKind[i] = state; }
+                else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { scratch.mark(i); logCount[i]++; logKind[i] = state; }
+                else if (block == Blocks.SNOW) { scratch.mark(i); snowCount[i]++; }
+            };
+            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
+            int touchedCount = scratch.touchedCount;
+            if (touchedCount == 0) return;
+            int quarter = Math.max(1, v * v * v / (giantsOnly ? 8 : 4));
+            // A sequoia's crown is clumps on long branches: a wide voxel shows as crown on far fewer leaves. Its trunk is
+            // drawn as crown too: out here the forest round it is a flat sheet of leaves, and a voxel-wide trunk on that
+            // is a brown post, where a dark spire is what a giant looks like from this far.
+            int loose = giantsOnly ? v * v * v / 24 : Integer.MAX_VALUE;
+            int[] touched = scratch.touched;
+            for (int k = 0; k < touchedCount; k++) {
+                int i = touched[k];
+                if (leafCount[i] + logCount[i] < quarter && leafCount[i] < loose) continue;
+                int vx = i & 15, vz = i >> 4 & 15, vy = i >> 8;
+                int si = vy >> 4;
+                LevelChunkSection section = stack[si];
+                if (section != null && !section.getBlockState(vx, vy & 15, vz).isAir()) continue;
+                // A trunk inside its crown shows as crown: a voxel is log only where the trunk stands nearly bare, or a
+                // thick trunk under a thin top would stand out of the forest as a brown post as wide as the voxel.
+                BlockState state = leafCount[i] >= loose || leafCount[i] * 4 >= logCount[i] ? leafKind[i] : logCount[i] < quarter ? null : giantsOnly ? Vegetation.leaves(Tree.SEQUOIA) : logKind[i];
+                // Crowns' top leaves under snow that covers a quarter of the voxel, lying in it or just above, show white;
+                // the leaves below them stay green, as the trees' sides do nearer.
+                boolean above = i + 256 < totalVoxels;
+                int snow = snowCount[i] + (above ? snowCount[i + 256] : 0);
+                boolean covered = above && (leafCount[i + 256] >= quarter || logCount[i + 256] >= quarter);
+                if (state == leafKind[i] && !covered && snow > 0 && snow * 4 >= v * v) state = SNOW_BLOCK;
+                if (state != null) {
+                    if (section == null) {
+                        section = new LevelChunkSection(
+                                new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
+                                farBiomes(biome, uniformBiome));
+                        stack[si] = section;
+                    }
+                    section.setBlockState(vx, vy & 15, vz, state, false);
+                    nonEmpty[si] = true;
+                }
+            }
+        } finally {
+            scratch.clear();
         }
     }
 
@@ -701,7 +981,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         // voxels fill nearer, about 80 columns, overlapping at random: 1 - e^-(trees per column x 80). Otherwise
         // forests turn paler and browner past the last standing crowns.
         int attempts = trees * Trees.full(kind);
-        int covered = v == 8 ? attempts * 3 / 4 : (int) (1000 * (1 - Math.exp(-attempts / 25600.0 * 80)));
+        int covered = v <= 8 ? attempts * 3 / 4 : (int) (1000 * (1 - Math.exp(-attempts / 25600.0 * 80)));
         if (Math.floorMod(r, 1000) >= Math.min(950, covered)) return null;
         // Where snow falls it lies on most crowns, as it does on the trees nearer.
         return Trees.snowy(surface) && Math.floorMod(r >>> 40, 3) != 0 ? SNOW_BLOCK : Vegetation.leaves(kind);
@@ -749,14 +1029,42 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return generate(cx, cy, cz, blockEntities, entities, new ArrayList<>(), new ArrayList<>());
     }
 
+    /**
+     * Generates a read-only cube's blocks and biomes identically to {@link #generate(int, int, int, List, List, List, List)}
+     * for zoom snapshots, skipping bee-nest NBT, pending-tick lists, and stray entity/tick pruning that
+     * zoom snapshots discard, and fast-pathing pure-sky cubes to a uniform air section.
+     */
+    public LevelChunkSection generateZoom(int cx, int cy, int cz) {
+        Column col = column(cx, cz);
+        int y0 = cy << 4;
+        VanillaStructures structures = vanilla;
+        if (y0 > Math.max(col.max + vegetation.tallest(cx, cz), col.maxWater)
+                && !vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) {
+            LevelChunkSection air = new LevelChunkSection(
+                    new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
+                    biomes(col, col.surface[8 * 16 + 8].biome()));
+            if (structures == null || (structures.laidOut(cx, cz) && structures.startsAt(cx, cz).isEmpty())) {
+                return air;
+            }
+            if (structures.place(air, cx, cy, cz, new ArrayList<>(), new ArrayList<>(), null, null)) {
+                air.recalcBlockCounts();
+            }
+            return air;
+        }
+        LevelChunkSection section = terrain(cx, cy, cz, new ArrayList<>(), new ArrayList<>());
+        if (structures != null && structures.place(section, cx, cy, cz, new ArrayList<>(), new ArrayList<>(), null, null)) {
+            section.recalcBlockCounts();
+        }
+        return section;
+    }
+
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
                                                 List<io.earthplatform.minecraft.cubic.CubeCodec.PendingTick<Block>> blockTicks,
                                                 List<io.earthplatform.minecraft.cubic.CubeCodec.PendingTick<net.minecraft.world.level.material.Fluid>> fluidTicks) {
         LevelChunkSection section = terrain(cx, cy, cz, blockEntities, entities);
         Vegetation.bees(section, cx << 4, cy << 4, cz << 4, blockEntities);
         VanillaStructures structures = vanilla;
-        if (structures != null) {
-            structures.place(section, cx, cy, cz, blockEntities, entities, blockTicks, fluidTicks);
+        if (structures != null && structures.place(section, cx, cy, cz, blockEntities, entities, blockTicks, fluidTicks)) {
             section.recalcBlockCounts();
         }
         dropStrayBlockEntities(section, cx, cy, cz, blockEntities);
@@ -1017,72 +1325,43 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             section.recalcBlockCounts();
             return section;
         }
-        double[] caveField = y0 > col.max ? null : below.caveField(x0, y0, z0);
-        int[] floor = new int[256], roof = new int[256], ceiling = new int[256];
-        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-            int ci = lz * 16 + lx, gi = (lz + 1) * 18 + lx + 1, h = col.height[gi];
-            floor[ci] = below.floor(x0 + lx, z0 + lz, h);
-            int slope = Math.abs(col.height[gi + 1] - col.height[gi - 1]) + Math.abs(col.height[gi + 18] - col.height[gi - 18]);
-            roof[ci] = below.caveRoof(x0 + lx, z0 + lz, h, col.water[gi], slope);
-            ceiling[ci] = h - roof[ci];
-        }
         if (y0 <= col.max) {
-            int shell = Underground.CLIFF_SHELL;
-            int minNear = col.min, maxNear = col.max;
-            for (int d = -shell; d <= 15 + shell; d += 5) {
-                int p1 = surfaceY(x0 + d, z0 - shell), p2 = surfaceY(x0 + d, z0 + 15 + shell);
-                int p3 = surfaceY(x0 - shell, z0 + d), p4 = surfaceY(x0 + 15 + shell, z0 + d);
-                minNear = Math.min(minNear, Math.min(Math.min(p1, p2), Math.min(p3, p4)));
-                maxNear = Math.max(maxNear, Math.max(Math.max(p1, p2), Math.max(p3, p4)));
-            }
-            if (maxNear - minNear > 1 && y0 + 15 >= minNear - 16) {
-                int side = 16 + 2 * shell;
-                int[] near = new int[side * side];
-                for (int nz = 0; nz < side; nz++) for (int nx = 0; nx < side; nx++) {
-                    int lx = nx - shell, lz = nz - shell;
-                    near[nz * side + nx] = lx >= -1 && lx <= 16 && lz >= -1 && lz <= 16
-                            ? col.height[(lz + 1) * 18 + lx + 1]
-                            : surfaceY(x0 + lx, z0 + lz);
-                }
+            double[] caveField = below.caveField(x0, y0, z0);
+            CaveInfo ci = caveInfo(col, x0, z0);
+            int[] floor = ci.floor;
+            int[] ceiling = ci.needsCliffCheck && y0 + 15 >= ci.minNear - 16 ? cliffCeiling(col, ci, x0, z0) : ci.baseCeiling;
+            boolean checkLargeVein = below.mayHaveLargeVein(x0, y0, z0, ci.minFloor, ci.maxFloor);
+            for (int ly = 0; ly < 16; ly++) {
+                int y = y0 + ly;
                 for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-                    int ci = lz * 16 + lx, r = roof[ci];
-                    if (r <= 0) continue;
-                    int reach = Math.min(r - 1, shell);
-                    int ox = lx + shell, oz = lz + shell, cap = near[oz * side + ox];
-                    for (int dz = -reach; dz <= reach; dz++) {
-                        int span = reach - Math.abs(dz);
-                        int row = (oz + dz) * side + ox;
-                        for (int dx = -span; dx <= span; dx++) {
-                            int dist = Math.abs(dx) + Math.abs(dz);
-                            if (dist == 0) continue;
-                            int c = near[row + dx] + dist;
-                            if (c < cap) cap = c;
-                        }
+                    int idx = lz * 16 + lx, gi = (lz + 1) * 18 + lx + 1, h = col.height[gi];
+                    Surface surface = col.surface[idx];
+                    BlockState state;
+                    if (y > h) state = y <= col.water[gi] ? WATER : falls(col.water, gi, y) ? FALLING_WATER : AIR;
+                    else {
+                        int depth = h - y;
+                        if (depth == 0) state = surface.top();
+                        else if (depth < 4) state = surface.under();
+                        else state = below.rock(x0 + lx, y, z0 + lz, floor[idx], checkLargeVein);
+                        Strata.Layers rock = col.layers[idx];
+                        if (rock != null && rock.shows(depth, col.height, gi)) state = rock.at(y);
+                        else if (rock == null && depth >= 4 && bedrock(surface.under()) && Strata.Layers.face(depth, col.height, gi)) state = surface.under();
+                        // Cave mouths open the top blocks only where nothing grows on them.
+                        boolean open = y <= ceiling[idx] && (depth > 1 || surface.trees() == 0 && (Underground.rock(surface.top()) || surface.top() == GRAVEL));
+                        if (open && state != Underground.BEDROCK && Underground.cave(caveField, lx, ly, lz)) state = Underground.cavity(y, floor[idx], seaLevel(), caveLavaDepth);
                     }
-                    ceiling[ci] = cap - r;
+                    if (state != AIR) section.setBlockState(lx, ly, lz, state, false);
                 }
             }
-        }
-        for (int ly = 0; ly < 16; ly++) {
-            int y = y0 + ly;
-            for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-                int ci = lz * 16 + lx, gi = (lz + 1) * 18 + lx + 1, h = col.height[gi];
-                Surface surface = col.surface[ci];
-                BlockState state;
-                if (y > h) state = y <= col.water[gi] ? WATER : falls(col.water, gi, y) ? FALLING_WATER : AIR;
-                else {
-                    int depth = h - y;
-                    if (depth == 0) state = surface.top();
-                    else if (depth < 4) state = surface.under();
-                    else state = below.rock(x0 + lx, y, z0 + lz, floor[ci]);
-                    Strata.Layers rock = col.layers[ci];
-                    if (rock != null && rock.shows(depth, col.height, gi)) state = rock.at(y);
-                    else if (rock == null && depth >= 4 && bedrock(surface.under()) && Strata.Layers.face(depth, col.height, gi)) state = surface.under();
-                    // Cave mouths open the top blocks only where nothing grows on them.
-                    boolean open = y <= ceiling[ci] && (depth > 1 || surface.trees() == 0 && (Underground.rock(surface.top()) || surface.top() == GRAVEL));
-                    if (open && state != Underground.BEDROCK && Underground.cave(caveField, lx, ly, lz)) state = Underground.cavity(y, floor[ci], seaLevel(), caveLavaDepth);
+        } else if (y0 <= col.maxWater) {
+            for (int ly = 0; ly < 16; ly++) {
+                int y = y0 + ly;
+                if (y > col.maxWater) break;
+                for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+                    int gi = (lz + 1) * 18 + lx + 1;
+                    BlockState state = y <= col.water[gi] ? WATER : falls(col.water, gi, y) ? FALLING_WATER : AIR;
+                    if (state != AIR) section.setBlockState(lx, ly, lz, state, false);
                 }
-                if (state != AIR) section.setBlockState(lx, ly, lz, state, false);
             }
         }
         if (!underground) vegetation.decorate(section, x0, y0, z0, col.height, col.water, col.surface);
@@ -1093,6 +1372,70 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         if (y0 <= col.max) below.finish(section, cx, cy, cz, caves, blockEntities, entities);
         section.recalcBlockCounts();
         return section;
+    }
+
+    private CaveInfo caveInfo(Column col, int x0, int z0) {
+        CaveInfo cached = col.caveInfo;
+        if (cached != null) return cached;
+        int[] floor = new int[256], roof = new int[256], baseCeiling = new int[256];
+        int minFloor = Integer.MAX_VALUE, maxFloor = Integer.MIN_VALUE;
+        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+            int ci = lz * 16 + lx, gi = (lz + 1) * 18 + lx + 1, h = col.height[gi];
+            int f = below.floor(x0 + lx, z0 + lz, h);
+            floor[ci] = f;
+            if (f < minFloor) minFloor = f;
+            if (f > maxFloor) maxFloor = f;
+            int slope = Math.abs(col.height[gi + 1] - col.height[gi - 1]) + Math.abs(col.height[gi + 18] - col.height[gi - 18]);
+            int r = below.caveRoof(x0 + lx, z0 + lz, h, col.water[gi], slope);
+            roof[ci] = r;
+            baseCeiling[ci] = h - r;
+        }
+        int shell = Underground.CLIFF_SHELL;
+        int minNear = col.min, maxNear = col.max;
+        for (int d = -shell; d <= 15 + shell; d += 5) {
+            int p1 = surfaceY(x0 + d, z0 - shell), p2 = surfaceY(x0 + d, z0 + 15 + shell);
+            int p3 = surfaceY(x0 - shell, z0 + d), p4 = surfaceY(x0 + 15 + shell, z0 + d);
+            minNear = Math.min(minNear, Math.min(Math.min(p1, p2), Math.min(p3, p4)));
+            maxNear = Math.max(maxNear, Math.max(Math.max(p1, p2), Math.max(p3, p4)));
+        }
+        CaveInfo made = new CaveInfo(floor, roof, baseCeiling, minFloor, maxFloor, minNear, maxNear, maxNear - minNear > 1);
+        col.caveInfo = made;
+        return made;
+    }
+
+    private int[] cliffCeiling(Column col, CaveInfo ci, int x0, int z0) {
+        int[] cached = ci.cliffCeiling;
+        if (cached != null) return cached;
+        int shell = Underground.CLIFF_SHELL;
+        int side = 16 + 2 * shell;
+        int[] near = new int[side * side];
+        for (int nz = 0; nz < side; nz++) for (int nx = 0; nx < side; nx++) {
+            int lx = nx - shell, lz = nz - shell;
+            near[nz * side + nx] = lx >= -1 && lx <= 16 && lz >= -1 && lz <= 16
+                    ? col.height[(lz + 1) * 18 + lx + 1]
+                    : surfaceY(x0 + lx, z0 + lz);
+        }
+        int[] ceiling = ci.baseCeiling.clone();
+        int[] roof = ci.roof;
+        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+            int idx = lz * 16 + lx, r = roof[idx];
+            if (r <= 0) continue;
+            int reach = Math.min(r - 1, shell);
+            int ox = lx + shell, oz = lz + shell, cap = near[oz * side + ox];
+            for (int dz = -reach; dz <= reach; dz++) {
+                int span = reach - Math.abs(dz);
+                int row = (oz + dz) * side + ox;
+                for (int dx = -span; dx <= span; dx++) {
+                    int dist = Math.abs(dx) + Math.abs(dz);
+                    if (dist == 0) continue;
+                    int c = near[row + dx] + dist;
+                    if (c < cap) cap = c;
+                }
+            }
+            ceiling[idx] = cap - r;
+        }
+        ci.cliffCeiling = ceiling;
+        return ceiling;
     }
 
     private PalettedContainer<Holder<Biome>> biomes(Column col, Holder<Biome> fallback) {

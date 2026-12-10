@@ -13,12 +13,16 @@ public final class Timings {
     /** -Dearthplatform.cubic.perf=true logs every timing every few seconds. */
     public static final boolean LOG = Boolean.getBoolean("earthplatform.cubic.perf");
 
-    public static final Timings FAR_MAKE = new Timings("far make"), FAR_MESH = new Timings("far mesh"),
+    public static final Timings FAR_MAKE = new Timings("far make"), FAR_DECODE = new Timings("far decode"), FAR_DECODE_TICK = new Timings("far decode tick"),
+            FAR_MESH = new Timings("far mesh"),
             FAR_UPLOAD = new Timings("far upload"), FAR_DRAW = new Timings("far draw"), FAR_WALK = new Timings("far walk"), FAR_WATER = new Timings("far water"), CUBE_MESH = new Timings("cube mesh"),
             CUBE_UPLOAD = new Timings("cube upload"), CUBE_DRAW = new Timings("cube draw"), CUBE_CAVES = new Timings("cube caves"),
             CUBE_SNAPSHOT = new Timings("cube snapshot"), CUBE_LIGHT = new Timings("cube light"), FRAME = new Timings("frame"),
             SERVER_TICK = new Timings("server cubes"), CUBE_UNLOAD = new Timings("cube unload"), CUBE_FLUSH = new Timings("cube flush"),
-            CHUNK_TICKETS = new Timings("chunk tickets");
+            CHUNK_TICKETS = new Timings("chunk tickets"),
+            ZOOM_SOURCE = new Timings("zoom source"), ZOOM_HALO = new Timings("zoom halo"),
+            ZOOM_MESH = new Timings("zoom mesh"), ZOOM_UPLOAD = new Timings("zoom upload"),
+            ZOOM_ACTIVATION = new Timings("zoom activation");
 
     private final String name;
     private final LongAdder count = new LongAdder(), nanos = new LongAdder();

@@ -223,7 +223,8 @@ final class FarLodShaders {
 
     /**
      * One step of {@link FarLod#shadows}: red is 1 where a far hill stands between the pixel and the sun,
-     * green how far the ground around closes in above the pixel (walls and floors of valleys).
+     * green how far the ground around closes in above the pixel (walls and floors of valleys),
+     * blue is {@code log2(max(-view.z, 1.0))} for frame-reprojection disocclusion rejection, and alpha is 1 on terrain.
      */
     static final String SUN = """
             #version 330 core
@@ -235,7 +236,7 @@ final class FarLodShaders {
             uniform vec3 earth_Up;
             uniform vec2 earth_Focal;
             in vec2 earth_uv;
-            out vec2 earth_shadow;
+            out vec4 earth_shadow;
 
             vec3 earth_view(vec2 uv, float depth) {
                 vec4 view = earth_FarInverse * vec4(vec3(uv, depth) * 2.0 - 1.0, 1.0);
@@ -282,13 +283,14 @@ final class FarLodShaders {
 
             void main() {
                 float depth = texelFetch(earth_Game, ivec2(gl_FragCoord.xy), 0).r;
-                earth_shadow = vec2(0.0);
+                earth_shadow = vec4(0.0);
                 if (depth >= 1.0) return;
                 vec3 start = earth_view(earth_uv, depth);
                 float distance = length(start);
                 // Interleaved noise spreads the steps between neighbouring pixels.
                 float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-                earth_shadow = vec2(earth_sun(start, distance, noise), earth_occlusion(start, distance, noise));
+                earth_shadow = vec4(earth_sun(start, distance, noise), earth_occlusion(start, distance, noise),
+                        log2(max(-start.z, 1.0)), 1.0);
             }
             """;
 }

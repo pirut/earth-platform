@@ -77,6 +77,17 @@ public final class HrdemElevation implements ElevationLayer, AutoCloseable {
 
     @Override public String id() { return DATASET_ID; }
 
+    @Override public boolean covers(int zoom, int x, int y) {
+        if (zoom < MIN_ZOOM) return false;
+        int size = TerrariumTileSource.TILE_SIZE;
+        double world = (double) size * (1L << zoom);
+        double north = MercatorTileLayer.latitude(world, (double) y * size), south = MercatorTileLayer.latitude(world, (double) (y + 1) * size);
+        double west = (double) x * size / world * 360 - 180, east = (double) (x + 1) * size / world * 360 - 180;
+        return !(south > NORTH || north < SOUTH || east < -142 || west > -52);
+    }
+
+    @Override public boolean usesPrefetch() { return false; }
+
     /** What the lidar holds under a tile's pixels: each one's share of data around it, and its metres where that share is over half. */
     private record Readings(double[] shares, double[] metres) {
         /** A tile the lidar has nothing for. */

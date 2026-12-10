@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import java.nio.FloatBuffer;
+import net.minecraft.client.Minecraft;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL13C;
 import org.lwjgl.opengl.GL14C;
@@ -17,6 +18,8 @@ import org.lwjgl.opengl.GL30C;
  * on frames that need it. Render thread only.
  */
 public final class FarBlockDepth {
+    /** Opt-in per-frame GL error checks ({@code -Dearthplatform.gl.checkErrors=true}); off by default to avoid driver sync stalls. */
+    private static final boolean CHECK_ERRORS = Boolean.getBoolean("earthplatform.gl.checkErrors");
     private static int texture, framebuffer, width, height, format;
     /** The fixed-point range of the depth last copied (see {@link #steps}). */
     private static float fixed;
@@ -24,18 +27,47 @@ public final class FarBlockDepth {
     private static boolean copying;
     /** Neither way works on this GL: far terrain draws as before. */
     private static boolean failed;
+    /** Last two texture ids confirmed to bind cleanly as GL_TEXTURE_2D (typically main colour and depth). */
+    private static int verifiedTexA, verifiedTexB;
+    /** Cached validated metadata for Minecraft's main render target so steady-state frames skip glGet* queries. */
+    private static int cachedMainFbo, cachedMainDepthTex, cachedMainWidth, cachedMainHeight, cachedMainFormat;
+    private static int lastSourceFormat;
 
     private FarBlockDepth() {}
 
     public static int texture() { return texture; }
+
+    static int lastSourceFormat() { return lastSourceFormat; }
 
     /**
      * Copies the depth of the framebuffer being drawn into, at that framebuffer's own size (see {@link #boundSize}); false
      * when there is none it can copy, and far terrain then draws as before.
      */
     public static boolean copy() {
+        if (failed) return false;
+        RenderSystem.assertOnRenderThread();
+        int drawn = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
+        if (drawn == 0) return false;
+        Minecraft mc = Minecraft.getInstance();
+        var main = mc == null ? null : mc.getMainRenderTarget();
+        if (main != null && drawn == main.frameBufferId && drawn == cachedMainFbo
+                && main.getDepthTextureId() == cachedMainDepthTex && cachedMainDepthTex > 0
+                && main.width == cachedMainWidth && main.height == cachedMainHeight
+                && cachedMainFormat != 0) {
+            return copyKnown(drawn, cachedMainWidth, cachedMainHeight, cachedMainFormat);
+        }
         int[] size = boundSize();
-        return size != null && copy(size[0], size[1]);
+        if (size == null) return false;
+        boolean ok = copyVerified(drawn, size[0], size[1]);
+        if (ok && main != null && drawn == main.frameBufferId
+                && main.width == size[0] && main.height == size[1] && main.getDepthTextureId() > 0) {
+            cachedMainFbo = drawn;
+            cachedMainDepthTex = main.getDepthTextureId();
+            cachedMainWidth = size[0];
+            cachedMainHeight = size[1];
+            cachedMainFormat = lastSourceFormat;
+        }
+        return ok;
     }
 
     /**
@@ -68,12 +100,15 @@ public final class FarBlockDepth {
             int active = GlStateManager._getActiveTexture();
             GlStateManager._activeTexture(GL13C.GL_TEXTURE0);
             int bound = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            while (GL11C.glGetError() != GL11C.GL_NO_ERROR) {}
+            boolean verifyBind = CHECK_ERRORS || (name != verifiedTexA && name != verifiedTexB);
+            if (verifyBind) while (GL11C.glGetError() != GL11C.GL_NO_ERROR) {}
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, name);
             // A texture of another kind (an array, a cube map, a multisampled one) refuses the bind.
-            if (GL11C.glGetError() == GL11C.GL_NO_ERROR)
+            if (!verifyBind || GL11C.glGetError() == GL11C.GL_NO_ERROR) {
+                if (verifyBind) { verifiedTexB = verifiedTexA; verifiedTexA = name; }
                 size = new int[] {GL11C.glGetTexLevelParameteri(GL11C.GL_TEXTURE_2D, level, GL11C.GL_TEXTURE_WIDTH),
                         GL11C.glGetTexLevelParameteri(GL11C.GL_TEXTURE_2D, level, GL11C.GL_TEXTURE_HEIGHT)};
+            }
             GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, bound);
             GlStateManager._activeTexture(active);
         } else if (type == GL30C.GL_RENDERBUFFER && name != 0) {
@@ -97,14 +132,27 @@ public final class FarBlockDepth {
         if (drawn == 0) return false;
         int[] bound = boundSize();
         if (bound == null || bound[0] != targetWidth || bound[1] != targetHeight) return false;
+        return copyVerified(drawn, targetWidth, targetHeight);
+    }
+
+    /** Copies depth when the caller has already verified {@code drawn}'s size via {@link #boundSize}. */
+    static boolean copyVerified(int drawn, int targetWidth, int targetHeight) {
+        if (failed || drawn == 0) return false;
         int source = sourceFormat();
-        if (source == 0) return false;
+        return source != 0 && copyKnown(drawn, targetWidth, targetHeight, source);
+    }
+
+    /** Fast path when the caller has already validated {@code drawn}, its size, and its depth format. */
+    static boolean copyKnown(int drawn, int targetWidth, int targetHeight, int source) {
+        if (failed || drawn == 0 || source == 0) return false;
+        lastSourceFormat = source;
         int wanted = copying ? GL30C.GL_DEPTH_COMPONENT32F : source;
         fixed = fixedRange(source);
         boolean fresh = texture == 0 || targetWidth != width || targetHeight != height || wanted != format;
         if (fresh) allocate(targetWidth, targetHeight, wanted);
-        // Only this copy's own errors count, whether the allocation is new or reused.
-        while (GL11C.glGetError() != GL11C.GL_NO_ERROR) {}
+        boolean check = fresh || CHECK_ERRORS;
+        // Only check GL errors on fresh allocation/resize (or when earthplatform.gl.checkErrors=true) to avoid per-frame sync stalls.
+        if (check) while (GL11C.glGetError() != GL11C.GL_NO_ERROR) {}
         int read = GL11C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
         // Some drivers leave depth alone in a blit while depth writes are off, and a scissor clips it.
         boolean mask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK), scissor = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
@@ -127,7 +175,8 @@ public final class FarBlockDepth {
         GlStateManager._glBindFramebuffer(GL30C.GL_READ_FRAMEBUFFER, read);
         if (scissor) GL11C.glEnable(GL11C.GL_SCISSOR_TEST);
         GL11C.glDepthMask(mask);
-        if (GL11C.glGetError() == GL11C.GL_NO_ERROR) return true;
+        if (!check || GL11C.glGetError() == GL11C.GL_NO_ERROR) return true;
+        cachedMainFbo = 0;
         if (!fresh) {
             // The driver rejected a copy into what it had: whatever the texture holds is an earlier frame's. Start from a new
             // allocation next time, and draw this pass as before.
@@ -137,7 +186,7 @@ public final class FarBlockDepth {
         if (!copying) {
             copying = true;
             EarthPlatformMod.LOGGER.info("The game's depth does not blit into a matching format; far terrain copies it instead");
-            return copy(targetWidth, targetHeight);
+            return copyKnown(drawn, targetWidth, targetHeight, source);
         }
         failed = true;
         EarthPlatformMod.LOGGER.warn("Could not copy the game's depth; far terrain may cover nearby blocks while they load");

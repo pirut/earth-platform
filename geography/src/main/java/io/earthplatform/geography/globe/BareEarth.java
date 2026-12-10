@@ -150,6 +150,8 @@ public final class BareEarth implements GlobalElevation.Tiles {
     private final Cover cover;
     /** Where worked-out fields are kept on disk, or null to keep them in memory only. */
     private final Path cacheRoot;
+    /** Non-zero hash of {@code (elevationId, coverVersion)} enabling fast-key disk cache hits before loading inputs. */
+    private final long sourceKeyHash;
     private final Dgm5Elevation detailedGround;
     private final int maxFields, maxTiles;
     private final LruMap<Long, Field> fields = new LruMap<>(64);
@@ -159,27 +161,42 @@ public final class BareEarth implements GlobalElevation.Tiles {
 
     /** @param cacheRoot optional disk cache directory for the worked-out fields, or null for memory only */
     public BareEarth(TerrariumTileSource tiles, WorldCoverSource cover, Path cacheRoot) {
-        this(tiles, cover, cacheRoot, null);
+        this(tiles, cover, cacheRoot, null, null);
     }
 
     public BareEarth(TerrariumTileSource tiles, WorldCoverSource cover, Path cacheRoot, Dgm5Elevation detailedGround) {
+        this(tiles, cover, cacheRoot, detailedGround, null);
+    }
+
+    /**
+     * @param sourceKey stable identity of the elevation pin and land-cover version (e.g.
+     *                  {@code elevationId + "|" + WorldCoverSource.DATASET_ID}) enabling fast-key
+     *                  {@code .field} cache hits before loading tiles or land cover, or null to
+     *                  always verify by full input digest
+     */
+    public BareEarth(TerrariumTileSource tiles, WorldCoverSource cover, Path cacheRoot, Dgm5Elevation detailedGround, String sourceKey) {
         this(tiles::tile, new Cover() {
             @Override public int code(double latitude, double longitude) { return cover.code(latitude, longitude, 0); }
             @Override public void codes(double[] latitudes, double[] longitudes, byte[] out) { cover.codes(latitudes, longitudes, out); }
             @Override public void prefetch(double south, double west, double north, double east) { cover.prefetch(south, west, north, east, 0); }
-        }, 160, 256, cacheRoot, detailedGround);
+        }, 160, 256, cacheRoot, detailedGround, sourceKey);
     }
 
     BareEarth(GlobalElevation.Tiles tiles, Cover cover, int maxFields, int maxTiles) { this(tiles, cover, maxFields, maxTiles, null); }
 
     BareEarth(GlobalElevation.Tiles tiles, Cover cover, int maxFields, int maxTiles, Path cacheRoot) {
-        this(tiles, cover, maxFields, maxTiles, cacheRoot, null);
+        this(tiles, cover, maxFields, maxTiles, cacheRoot, null, null);
     }
 
     BareEarth(GlobalElevation.Tiles tiles, Cover cover, int maxFields, int maxTiles, Path cacheRoot, Dgm5Elevation detailedGround) {
+        this(tiles, cover, maxFields, maxTiles, cacheRoot, detailedGround, null);
+    }
+
+    BareEarth(GlobalElevation.Tiles tiles, Cover cover, int maxFields, int maxTiles, Path cacheRoot, Dgm5Elevation detailedGround, String sourceKey) {
         this.tiles = tiles;
         this.cover = cover;
         this.cacheRoot = cacheRoot;
+        this.sourceKeyHash = ProcessedCache.hash64(sourceKey);
         this.detailedGround = detailedGround;
         this.maxFields = maxFields;
         this.maxTiles = maxTiles;
@@ -398,6 +415,13 @@ public final class BareEarth implements GlobalElevation.Tiles {
 
     /** Works out a tile's field from the tiles and land cover round it. */
     private Field compute(int tileX, int tileY) {
+        Path cached = cacheRoot == null ? null : cacheRoot.resolve(ZOOM + "/" + tileX + "/" + tileY + ".field");
+        // Fast-key disk cache lookup by (elevationId, coverVersion, tx, ty) BEFORE loading all 9 z12 tiles,
+        // 262k WorldCover pixels, and hashing 524k inputs.
+        if (cached != null && sourceKeyHash != 0L) {
+            Field fast = BareEarthCache.readBySourceKey(cached, sourceKeyHash, tileX, tileY);
+            if (fast != null) return fast;
+        }
         long size = (long) SIZE << ZOOM;
         long gx0 = (long) tileX * SIZE - MARGIN, gy0 = (long) tileY * SIZE - MARGIN;
         // This method waits on downloads between its steps, and each step's loop is in a method of its own that
@@ -415,7 +439,12 @@ public final class BareEarth implements GlobalElevation.Tiles {
         int[] seen = scout(latitude, longitude);
         int built = seen[0], forest = seen[1], open = seen[2], samples = seen[3];
         boolean towns = built >= 2, clearings = forest >= MIXED * samples && open >= MIXED * samples;
-        if (!towns && !clearings) return NONE;
+        if (!towns && !clearings) {
+            if (cached != null && sourceKeyHash != 0L) {
+                DiskCache.save(cached, BareEarthCache.write(NONE, 0L, sourceKeyHash, tileX, tileY), "field");
+            }
+            return NONE;
+        }
 
         int n = SPAN * SPAN;
         float[] dem = new float[n];
@@ -426,18 +455,17 @@ public final class BareEarth implements GlobalElevation.Tiles {
         if (reads.size() > 1) RangeFiles.all(reads);
         copy(size, gx0, gy0, dem);
         double metres = 2 * Math.PI * EARTH_RADIUS * Math.cos(Math.toRadians(latitude[SPAN / 2])) / size;
-        if (cacheRoot == null) return compute(dem, code, metres, towns, clearings);
+        if (cached == null) return compute(dem, code, metres, towns, clearings);
         // Kept with a digest of what it was worked out from, so a field is never read back over changed tiles or cover.
         long digest = BareEarthCache.digest(dem, code);
-        Path cached = cacheRoot.resolve(ZOOM + "/" + tileX + "/" + tileY + ".field");
-        Field field = BareEarthCache.read(cached, digest);
-        if (field != null) return field;
-        field = compute(dem, code, metres, towns, clearings);
-        try {
-            DiskCache.write(cached, BareEarthCache.write(field, digest));
-        } catch (IOException failure) {
-            // The cache only saves work; the field is good without it.
+        Field field = BareEarthCache.read(cached, digest, sourceKeyHash, tileX, tileY);
+        if (field != null) {
+            // Upgrade legacy v2 files in place to v3 fast-key format when a source key is active.
+            if (sourceKeyHash != 0L) DiskCache.save(cached, BareEarthCache.write(field, digest, sourceKeyHash, tileX, tileY), "field");
+            return field;
         }
+        field = compute(dem, code, metres, towns, clearings);
+        DiskCache.save(cached, BareEarthCache.write(field, digest, sourceKeyHash, tileX, tileY), "field");
         return field;
     }
 

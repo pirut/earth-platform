@@ -15,4 +15,20 @@ public interface Payloads {
     <T extends CustomPacketPayload> Payloads toClient(CustomPacketPayload.Type<T> type, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, Consumer<T> handler);
 
     <T extends CustomPacketPayload> Payloads toServer(CustomPacketPayload.Type<T> type, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, BiConsumer<T, ServerPlayer> handler);
+
+    /**
+     * Registers an optional server-to-client channel whose absence on either side does not block connecting.
+     * Senders must check {@link Platform#canSendToPlayer} before sending on it.
+     */
+    default <T extends CustomPacketPayload> Payloads optionalToClient(CustomPacketPayload.Type<T> type, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, Consumer<T> handler) {
+        return toClient(type, codec, handler);
+    }
+
+    /**
+     * Registers an optional client-to-server channel whose absence on either side does not block connecting.
+     * Senders must check {@link ClientPlatform#canSendToServer} before sending on it.
+     */
+    default <T extends CustomPacketPayload> Payloads optionalToServer(CustomPacketPayload.Type<T> type, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, BiConsumer<T, ServerPlayer> handler) {
+        return toServer(type, codec, handler);
+    }
 }

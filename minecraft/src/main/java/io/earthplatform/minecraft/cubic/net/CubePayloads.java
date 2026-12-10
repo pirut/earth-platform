@@ -174,6 +174,224 @@ public final class CubePayloads {
         @Override public Type<EarthScale> type() { return TYPE; }
     }
 
+    // Optional zoom patch payloads (registered on optional channels; EarthScale and VERSION stay byte-identical) -----
+
+    private static int varIntSize(int v) {
+        int n = 1;
+        while ((v & ~0x7F) != 0) { v >>>= 7; n++; }
+        return n;
+    }
+
+    private static int varLongSize(long v) {
+        int n = 1;
+        while ((v & ~0x7FL) != 0L) { v >>>= 7; n++; }
+        return n;
+    }
+
+    /**
+     * Server zoom capabilities, sent on join, dimension change, or config change only when the client
+     * advertises the optional zoom channel. Clients must not send {@link ZoomAim} until enabled here.
+     */
+    public record ZoomCaps(boolean enabled, boolean offThreadSupported, int maxPatchRadius, int maxTileHeight, int revision) implements CustomPacketPayload {
+        public static final Type<ZoomCaps> TYPE = new Type<>(id("zoom_caps"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ZoomCaps> CODEC = StreamCodec.of((buf, p) -> {
+            buf.writeBoolean(p.enabled);
+            buf.writeBoolean(p.offThreadSupported);
+            buf.writeVarInt(p.maxPatchRadius);
+            buf.writeVarInt(p.maxTileHeight);
+            buf.writeVarInt(p.revision);
+        }, buf -> new ZoomCaps(
+                buf.readBoolean(),
+                buf.readBoolean(),
+                Math.clamp(buf.readVarInt(), 0, 128),
+                Math.clamp(buf.readVarInt(), 1, 32),
+                buf.readVarInt()));
+        @Override public Type<ZoomCaps> type() { return TYPE; }
+    }
+
+    /**
+     * Client's current zoom aim only — never arbitrary tile coordinates. When {@code active} is false,
+     * tells the server that zoom ended so it cancels any pending snapshot jobs for the player.
+     */
+    public record ZoomAim(boolean active, double eyeX, double eyeY, double eyeZ,
+                          double lookX, double lookY, double lookZ,
+                          float fovFactor, int requestedRadius, float curvature,
+                          double nearReach, int sequence) implements CustomPacketPayload {
+        public static final Type<ZoomAim> TYPE = new Type<>(id("zoom_aim"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ZoomAim> CODEC = StreamCodec.of((buf, p) -> {
+            buf.writeBoolean(p.active);
+            buf.writeVarInt(p.sequence);
+            if (p.active) {
+                buf.writeDouble(p.eyeX); buf.writeDouble(p.eyeY); buf.writeDouble(p.eyeZ);
+                buf.writeDouble(p.lookX); buf.writeDouble(p.lookY); buf.writeDouble(p.lookZ);
+                buf.writeFloat(p.fovFactor);
+                buf.writeVarInt(p.requestedRadius);
+                buf.writeFloat(p.curvature);
+                buf.writeDouble(p.nearReach);
+            }
+        }, buf -> {
+            boolean active = buf.readBoolean();
+            int seq = buf.readVarInt();
+            if (!active) return clear(seq);
+            return new ZoomAim(true,
+                    buf.readDouble(), buf.readDouble(), buf.readDouble(),
+                    buf.readDouble(), buf.readDouble(), buf.readDouble(),
+                    buf.readFloat(), buf.readVarInt(), buf.readFloat(), buf.readDouble(), seq);
+        });
+
+        public static ZoomAim clear(int sequence) {
+            return new ZoomAim(false, 0, 0, 0, 0, 0, 1, 1.0f, 0, 0.0f, 0, sequence);
+        }
+
+        @Override public Type<ZoomAim> type() { return TYPE; }
+    }
+
+    /**
+     * Rate-limited client retry/nack for columns within the server's active {@link ZoomPlan} that were
+     * dropped due to decode/memory/mesh/upload failure. The server strictly intersects with its active plan
+     * so clients can never request arbitrary coordinates.
+     */
+    public record ZoomRetry(int planSequence, long[] columns) implements CustomPacketPayload {
+        public static final int MAX_COLUMNS = 16;
+        public static final Type<ZoomRetry> TYPE = new Type<>(id("zoom_retry"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ZoomRetry> CODEC = StreamCodec.of((buf, p) -> {
+            buf.writeVarInt(p.planSequence);
+            int n = Math.min(p.columns.length, MAX_COLUMNS);
+            buf.writeVarInt(n);
+            for (int i = 0; i < n; i++) buf.writeLong(p.columns[i]);
+        }, buf -> {
+            int seq = buf.readVarInt();
+            int n = buf.readVarInt();
+            if (n < 0 || n > MAX_COLUMNS) throw new IllegalArgumentException("ZoomRetry column count out of bounds: " + n);
+            long[] cols = new long[n];
+            for (int i = 0; i < n; i++) cols[i] = buf.readLong();
+            return new ZoomRetry(seq, cols);
+        });
+        @Override public Type<ZoomRetry> type() { return TYPE; }
+    }
+
+    /**
+     * Server-selected spiral of tile columns for the player's latest validated {@link ZoomAim}.
+     * Tells the client which tiles are wanted (and where the server ray hit) without letting the client choose coordinates.
+     */
+    public record ZoomPlan(int sequence, int capsRevision, boolean active,
+                           double hitX, double hitY, double hitZ, int effectiveRadius,
+                           long[] columns) implements CustomPacketPayload {
+        public static final int MAX_COLUMNS = 256;
+        public static final int PACKET_OVERHEAD = 24;
+        public static final Type<ZoomPlan> TYPE = new Type<>(id("zoom_plan"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ZoomPlan> CODEC = StreamCodec.of((buf, p) -> {
+            buf.writeVarInt(p.sequence);
+            buf.writeVarInt(p.capsRevision);
+            buf.writeBoolean(p.active);
+            if (p.active) {
+                buf.writeDouble(p.hitX); buf.writeDouble(p.hitY); buf.writeDouble(p.hitZ);
+                buf.writeVarInt(p.effectiveRadius);
+                int n = Math.min(p.columns.length, MAX_COLUMNS);
+                buf.writeVarInt(n);
+                for (int i = 0; i < n; i++) buf.writeLong(p.columns[i]);
+            }
+        }, buf -> {
+            int seq = buf.readVarInt(), capsRev = buf.readVarInt();
+            boolean active = buf.readBoolean();
+            if (!active) return empty(seq, capsRev);
+            double hx = buf.readDouble(), hy = buf.readDouble(), hz = buf.readDouble();
+            int radius = Math.clamp(buf.readVarInt(), 0, 128);
+            int n = buf.readVarInt();
+            if (n < 0 || n > MAX_COLUMNS) throw new IllegalArgumentException("ZoomPlan column count out of bounds: " + n);
+            long[] cols = new long[n];
+            for (int i = 0; i < n; i++) cols[i] = buf.readLong();
+            if (!Double.isFinite(hx) || !Double.isFinite(hy) || !Double.isFinite(hz)) {
+                throw new IllegalArgumentException("ZoomPlan hit coordinates must be finite");
+            }
+            return new ZoomPlan(seq, capsRev, true, hx, hy, hz, radius, cols);
+        });
+
+        public static ZoomPlan empty(int sequence, int capsRevision) {
+            return new ZoomPlan(sequence, capsRevision, false, 0, 0, 0, 0, new long[0]);
+        }
+
+        /** Exact encoded wire bytes including packet framing overhead, for strict pacing. */
+        public int wireSize() {
+            int bytes = PACKET_OVERHEAD + varIntSize(sequence) + varIntSize(capsRevision) + 1;
+            if (!active) return bytes;
+            int n = Math.min(columns.length, MAX_COLUMNS);
+            return bytes + 24 + varIntSize(effectiveRadius) + varIntSize(n) + n * 8;
+        }
+
+        @Override public Type<ZoomPlan> type() { return TYPE; }
+    }
+
+    /**
+     * Server-selected framed zoom tile payload. Large ready tiles are split into bounded frames
+     * ({@code partIndex} of {@code partCount}) so no single packet ever overshoots the per-player or
+     * world per-tick wire cap. Status-only notifications ({@link #STATUS_TALL}, {@link #STATUS_INVALIDATED})
+     * carry {@code partCount == 0} and empty {@code data}. Never carries block-entity NBT.
+     */
+    public record ZoomTile(int cx, int cz, long revision, byte status,
+                           int partIndex, int partCount, byte[] data) implements CustomPacketPayload {
+        public static final byte STATUS_READY = 0;
+        public static final byte STATUS_TALL = 1;
+        public static final byte STATUS_INVALIDATED = 2;
+        public static final byte STATUS_FAILED = 3;
+        public static final int MAX_HEIGHT = 32;
+        public static final int MAX_COORD = 2_000_000;
+        /** Absolute cube-Y bound well within CubeKey's 20-bit signed Y and block-Y shift (Integer.MAX_VALUE >> 4). */
+        public static final int MAX_CUBE_Y = 500_000;
+        /** Matches MAX_TILE_WIRE_BYTES (2 MiB) at the minimum 2 KiB frame cap (~1976 payload bytes/frame => <= 1062 parts). */
+        public static final int MAX_PARTS = 1100;
+        public static final int MAX_PART_BYTES = 48 * 1024;
+        public static final int MAX_TILE_WIRE_BYTES = 2 * 1024 * 1024;
+        public static final int FRAME_OVERHEAD = 36;
+        private static final byte[] EMPTY = new byte[0];
+
+        public static final Type<ZoomTile> TYPE = new Type<>(id("zoom_tile"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ZoomTile> CODEC = StreamCodec.of((buf, p) -> {
+            buf.writeVarInt(p.cx);
+            buf.writeVarInt(p.cz);
+            buf.writeVarLong(p.revision);
+            buf.writeByte(p.status);
+            if (p.status == STATUS_READY) {
+                buf.writeVarInt(p.partIndex);
+                buf.writeVarInt(p.partCount);
+                buf.writeByteArray(p.data);
+            }
+        }, buf -> {
+            int cx = buf.readVarInt(), cz = buf.readVarInt();
+            if (cx < -MAX_COORD || cx > MAX_COORD || cz < -MAX_COORD || cz > MAX_COORD) {
+                throw new IllegalArgumentException("ZoomTile coords out of bounds: " + cx + "," + cz);
+            }
+            long revision = buf.readVarLong();
+            byte status = buf.readByte();
+            if (status < STATUS_READY || status > STATUS_FAILED) {
+                throw new IllegalArgumentException("ZoomTile status out of bounds: " + status);
+            }
+            if (status != STATUS_READY) {
+                return new ZoomTile(cx, cz, revision, status, 0, 0, EMPTY);
+            }
+            int partIndex = buf.readVarInt();
+            int partCount = buf.readVarInt();
+            if (partCount < 1 || partCount > MAX_PARTS || partIndex < 0 || partIndex >= partCount) {
+                throw new IllegalArgumentException("ZoomTile framing out of bounds: " + partIndex + "/" + partCount);
+            }
+            byte[] data = buf.readByteArray(MAX_PART_BYTES);
+            return new ZoomTile(cx, cz, revision, status, partIndex, partCount, data);
+        });
+
+        public static ZoomTile statusOnly(int cx, int cz, long revision, byte status) {
+            return new ZoomTile(cx, cz, revision, status, 0, 0, EMPTY);
+        }
+
+        /** Exact encoded wire bytes including packet framing overhead, for strict pacing. */
+        public int wireSize() {
+            int bytes = FRAME_OVERHEAD + varIntSize(cx) + varIntSize(cz) + varLongSize(revision) + 1;
+            if (status != STATUS_READY) return bytes;
+            return bytes + varIntSize(partIndex) + varIntSize(partCount) + varIntSize(data.length) + data.length;
+        }
+
+        @Override public Type<ZoomTile> type() { return TYPE; }
+    }
+
     /** Version of this group of payloads; NeoForge refuses a connection whose two sides differ. */
     public static final String VERSION = "cubic-4";
 
@@ -189,6 +407,16 @@ public final class CubePayloads {
         });
         registrar.toServer(FarPreviewRequest.TYPE, FarPreviewRequest.CODEC, (p, player) -> {
             if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.far().requestPreviews(player, p.keys());
+        });
+        // Optional zoom patch channels: clients or servers without them connect normally and stay LOD.
+        registrar.optionalToClient(ZoomCaps.TYPE, ZoomCaps.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.zoomCaps(p); });
+        registrar.optionalToClient(ZoomPlan.TYPE, ZoomPlan.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.zoomPlan(p); });
+        registrar.optionalToClient(ZoomTile.TYPE, ZoomTile.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.zoomTile(p); });
+        registrar.optionalToServer(ZoomAim.TYPE, ZoomAim.CODEC, (p, player) -> {
+            if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.zoom().handleAim(player, p);
+        });
+        registrar.optionalToServer(ZoomRetry.TYPE, ZoomRetry.CODEC, (p, player) -> {
+            if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.zoom().handleRetry(player, p);
         });
     }
 }

@@ -70,11 +70,13 @@ public final class CubicSettings {
     private static CanopySource canopy;
     /** The {@code earth.plants} pin of worlds whose cacti, bamboo and cherries grow by ecoregion realm and climate. */
     public static final String PLANT_REALMS = "realms-v1";
+    private static final String DGM5_SUFFIX = "+" + Dgm5Elevation.ID;
     private static final Map<String, BareEarth> ground = new HashMap<>();
     private static ClimateSource climate;
     private static SurfaceWaterSource surfaceWater;
-    private static Drainage drainage;
-    private static RiverMap rivers, riversAndStreams, riversV2, riversAndStreamsV2;
+    private static final Map<String, Drainage> drainages = new HashMap<>();
+    private static RiverMap rivers, riversV2;
+    private static final Map<String, RiverMap> riversAndStreamsByKey = new HashMap<>();
     private static ImagerySource imagery;
     /** Test-only override for {@link #cacheFolder()} so headless unit tests can exercise {@link #open}. */
     static volatile Path cacheFolderOverride;
@@ -137,7 +139,7 @@ public final class CubicSettings {
                 if (!cavesId.isEmpty() && !SurfaceGenerator.VANILLA_CAVES.equals(cavesId))
                     throw new IllegalStateException("Unsupported caves '" + cavesId + "' in " + file);
                 EarthGenerator earth = new EarthGenerator(seed, biomes, settings, tiles(elevationId), coverId.isEmpty() ? null : cover(), coverId.isEmpty() ? null : climate(),
-                        coverId.isEmpty() || imageryId.isEmpty() ? null : imagery(), coverId.isEmpty() || riversId.isEmpty() ? null : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin),
+                        coverId.isEmpty() || imageryId.isEmpty() ? null : imagery(), coverId.isEmpty() || riversId.isEmpty() ? null : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId),
                         coverId.isEmpty() || groundId.isEmpty() ? null : bareEarth(elevationId));
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 if (hydrologyV2) earth.enableHydrologyV2();
@@ -332,6 +334,23 @@ public final class CubicSettings {
         return pin;
     }
 
+    /** Strips the thin Helgoland DGM5 suffix so base elevation tiles are shared across tiles(), bareEarth(), and drainage(). */
+    static String baseElevationPin(String pin) {
+        return pin.endsWith(DGM5_SUFFIX) ? pin.substring(0, pin.length() - DGM5_SUFFIX.length()) : pin;
+    }
+
+    /** Short filesystem-safe directory for versioned binary processed disk caches. */
+    private static Path processedCache(String kind, String identity) {
+        byte[] utf8 = identity.getBytes(StandardCharsets.UTF_8);
+        long h = 0xCBF29CE484222325L ^ utf8.length;
+        for (byte b : utf8) {
+            h ^= (b & 0xFFL);
+            h *= 0x100000001B3L;
+        }
+        h ^= h >>> 30; h *= 0xBF58476D1CE4E5B9L; h ^= h >>> 27; h *= 0x94D049BB133111EBL; h ^= h >>> 31;
+        return cacheFolder().resolve("processed").resolve(kind).resolve(String.format(Locale.ROOT, "%016x", h));
+    }
+
     /** Elevation as new worlds read it. */
     public static synchronized TerrariumTileSource tiles() { return tiles(elevation()); }
 
@@ -343,6 +362,16 @@ public final class CubicSettings {
     public static synchronized TerrariumTileSource tiles(String pin) {
         TerrariumTileSource known = tiles.get(pin);
         if (known != null) return known;
+        // Apply DGM5 only as a thin Helgoland-bbox overlay wrapper over the shared base source so
+        // tiles(), bareEarth(), and drainage() share ONE base TerrariumTileSource & CopernicusFill.
+        if (pin.endsWith(DGM5_SUFFIX)) {
+            String basePin = pin.substring(0, pin.length() - DGM5_SUFFIX.length());
+            TerrariumTileSource base = tiles(basePin);
+            known = TerrariumTileSource.overlay(base, new Dgm5Elevation())
+                    .withProcessedCache(processedCache("elevation", pin), pin);
+            tiles.put(pin, known);
+            return known;
+        }
         String[] ids = pin.split("\\+");
         boolean v2;
         if (TerrariumTileSource.DATASET_ID.equals(ids[0])) v2 = false;
@@ -381,7 +410,8 @@ public final class CubicSettings {
             // sixteenth of the heap, from 256 to 1,024 of them. Fetching them is mostly a wait on the round
             // trip, so many go at once.
             known = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                    tilesKept(), transfers(16, 48), Duration.ofSeconds(20), layers, v2);
+                    tilesKept(), transfers(16, 48), Duration.ofSeconds(20), layers, v2)
+                    .withProcessedCache(processedCache("elevation", pin), pin);
         } catch (IOException failure) {
             throw new UncheckedIOException("Could not open the elevation tile cache at " + cache, failure);
         }
@@ -525,22 +555,21 @@ public final class CubicSettings {
         for (int i = 0; i < usgs.length; i++) {
             if (usgs[i] != null) { usgs[i].close(); usgs[i] = null; }
         }
-        drainage = null;
+        drainages.clear();
         rivers = null;
-        riversAndStreams = null;
         riversV2 = null;
-        riversAndStreamsV2 = null;
+        riversAndStreamsByKey.clear();
     }
 
     /** Old worlds retain the frozen legacy ground source. DGM5 replaces the corrected surface where it has data. */
     private static synchronized BareEarth bareEarth(String pin) {
-        String survey = "+" + Dgm5Elevation.ID;
         String groundPin = bareEarthPin(pin);
         return ground.computeIfAbsent(groundPin, id -> {
-            boolean surveyed = id.endsWith(survey);
-            String correction = surveyed ? id.substring(0, id.length() - survey.length()) : id;
+            boolean surveyed = id.endsWith(DGM5_SUFFIX);
+            String correction = surveyed ? id.substring(0, id.length() - DGM5_SUFFIX.length()) : id;
+            String sourceKey = correction + "|" + WorldCoverSource.DATASET_ID;
             return new BareEarth(tiles(correction), cover(), bareEarthCache(cacheFolder(), correction),
-                    surveyed ? new Dgm5Elevation() : null);
+                    surveyed ? new Dgm5Elevation() : null, sourceKey);
         });
     }
 
@@ -648,10 +677,16 @@ public final class CubicSettings {
     static synchronized RiverMap rivers(boolean globalJoin) {
         // Each traced square keeps 64 KiB.
         if (globalJoin) {
-            if (riversV2 == null) riversV2 = new RiverMap(surfaceWater(), null, 256, true);
+            if (riversV2 == null) {
+                String key = RiverMap.V2_ID + "|no-streams";
+                riversV2 = new RiverMap(surfaceWater(), null, 256, true, processedCache("rivers", key), key);
+            }
             return riversV2;
         }
-        if (rivers == null) rivers = new RiverMap(surfaceWater(), null, 256, false);
+        if (rivers == null) {
+            String key = SurfaceWaterSource.DATASET_ID + "|no-streams";
+            rivers = new RiverMap(surfaceWater(), null, 256, false, processedCache("rivers", key), key);
+        }
         return rivers;
     }
 
@@ -664,31 +699,23 @@ public final class CubicSettings {
     }
 
     static synchronized RiverMap riversAndStreams(boolean globalJoin) {
-        if (globalJoin) {
-            if (riversAndStreamsV2 == null) riversAndStreamsV2 = new RiverMap(surfaceWater(), drainage(), 256, true);
-            return riversAndStreamsV2;
-        }
-        if (riversAndStreams == null) riversAndStreams = new RiverMap(surfaceWater(), drainage(), 256, false);
-        return riversAndStreams;
+        return riversAndStreams(globalJoin, baselineElevation());
     }
 
-    private static synchronized Drainage drainage() {
-        if (drainage == null) {
-            Path caches = cacheFolder();
-            boolean network = !Boolean.getBoolean("earthplatform.earth.offline");
-            try {
-                // Elevation and rain of their own, the composite alone and the rainfall rows alone: a first visit
-                // then downloads what streams need beside the terrain's own, never queued behind it. Each drained
-                // tile keeps 320 KiB.
-                Path tiles = caches.resolve(TerrariumTileSource.DATASET_ID.toLowerCase(Locale.ROOT));
-                TerrariumTileSource elevation = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, tiles, network, 64, 16, Duration.ofSeconds(20));
-                ClimateSource rain = new ClimateSource(ClimateSource.CHELSA, caches.resolve(ClimateSource.DATASET_ID), network, 32, 8, Duration.ofSeconds(30));
-                drainage = new Drainage(elevation, rain::precipitation, 24);
-            } catch (IOException failure) {
-                throw new UncheckedIOException("Could not open the stream caches under " + caches, failure);
-            }
-        }
-        return drainage;
+    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin) {
+        String basePin = baseElevationPin(elevationPin);
+        String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|" + Drainage.ID + "|" + basePin;
+        return riversAndStreamsByKey.computeIfAbsent(key, k -> new RiverMap(
+                surfaceWater(), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
+    }
+
+    private static synchronized Drainage drainage(String elevationPin) {
+        String basePin = baseElevationPin(elevationPin);
+        return drainages.computeIfAbsent(basePin, id -> {
+            // Share ONE base TerrariumTileSource and ONE ClimateSource across tiles(), bareEarth(), and drainage().
+            String cacheKey = id + "|" + ClimateSource.DATASET_ID;
+            return new Drainage(tiles(id), climate()::precipitation, 24, processedCache("drainage", cacheKey), cacheKey);
+        });
     }
 
     /** Surface water occurrence, cached on disk beside the elevation tiles. */

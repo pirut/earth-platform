@@ -229,15 +229,18 @@ final class FarShaders {
     static final String GROUND = "#define EARTH_GROUND\n";
 
     /** Blocks of height over which the haze thins to about a third (1/e): roughly how deep the hazy lower air is. */
-    private static final float HAZE_HEIGHT = 1000.0F;
+    static final float HAZE_HEIGHT = 1000.0F;
 
     /**
-     * Defined when far textures keep one block's size at every level, with
-     * {@code -Dearthplatform.far.blockTextures=true}: further out they fade to their average colour as
-     * they shrink to a few pixels, and coarse voxels are lit by their slope until a block, not a voxel,
-     * spans a few pixels. Off, a texture spans half a voxel, so each voxel reads as a block of its own.
+     * Defined unless {@code -Dearthplatform.far.blockTextures=false}: far textures keep true 1-block
+     * world-space tiling at every level (hardware trilinear + anisotropic mipmaps in {@link FarTextureArray}
+     * eliminate shimmer and giant stretched sprites).
      */
-    private static final String BLOCK_TEXTURES = Boolean.getBoolean("earthplatform.far.blockTextures") ? "#define EARTH_BLOCK_TEXTURES\n" : "";
+    static final boolean BLOCK_TEXTURES_ON = !"false".equals(System.getProperty("earthplatform.far.blockTextures"));
+    private static final String BLOCK_TEXTURES = BLOCK_TEXTURES_ON ? "#ifndef EARTH_BLOCK_TEXTURES\n#define EARTH_BLOCK_TEXTURES\n#endif\n" : "";
+
+    /** Defined when {@link FarTextureArray} has sprites uploaded on unit 0 (replacing {@code earth_Atlas}). */
+    static final String TEX_ARRAY = "#define EARTH_TEX_ARRAY\n";
 
     /**
      * Defined with {@code far.curvature}: far terrain drops away with the Earth's curve (see {@link EarthView}).
@@ -291,6 +294,14 @@ final class FarShaders {
             flat out vec3 earth_anchor;
             flat out float earth_reach;
             flat out float earth_tileScale;
+            out float earth_worldY;
+            out float earth_ao;
+            out vec3 earth_worldMod;
+            out float earth_fromTop;
+            #ifdef EARTH_PATCH_MASK
+            uniform ivec4 earth_PatchInfo;
+            out vec3 earth_patchPos;
+            #endif
             #ifdef EARTH_FADE
             uniform uint earth_Now;
             // Each level's fade length in hundredths of a second, by the coarser level's number (see FarFade).
@@ -340,6 +351,38 @@ final class FarShaders {
                 return vec3(float((colour >> 16) & 255u), float((colour >> 8) & 255u), float(colour & 255u)) / 255.0;
             }
 
+            float earth_vHash2(uvec2 p) {
+                uint h = p.x * 374761393u + p.y * 668265263u;
+                h = (h ^ (h >> 13)) * 1274126177u;
+                return float((h ^ (h >> 16)) & 0xFFFFu) * (1.0 / 65535.0);
+            }
+
+            float earth_vNoise(vec2 p, uint mask) {
+                ivec2 i = ivec2(floor(p));
+                vec2 f = fract(p);
+                f = f * f * (3.0 - 2.0 * f);
+                uint x0 = uint(i.x) & mask, x1 = uint(i.x + 1) & mask;
+                uint y0 = uint(i.y) & mask, y1 = uint(i.y + 1) & mask;
+                float a = earth_vHash2(uvec2(x0, y0));
+                float b = earth_vHash2(uvec2(x1, y0));
+                float c = earth_vHash2(uvec2(x0, y1));
+                float d = earth_vHash2(uvec2(x1, y1));
+                return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+            }
+
+            vec3 earth_vMacroMod(vec3 worldMod, float dist, uint extraFlags) {
+                if ((extraFlags & 16u) != 0u) return vec3(1.0);
+                float weight = smoothstep(140.0, 420.0, dist);
+                if (weight <= 0.0) return vec3(1.0);
+                float n1 = earth_vNoise(worldMod.xz * 0.125, 511u);
+                float n2 = earth_vNoise(worldMod.xz * 0.015625, 63u);
+                float m = (n1 * 0.45 + n2 * 0.55) * 2.0 - 1.0;
+                float amp = (extraFlags & 8u) != 0u ? 0.035 : 0.085;
+                float luma = 1.0 + m * amp * weight;
+                vec3 chroma = vec3(1.0 + 0.024 * m * weight, 1.0 + 0.008 * m * weight, 1.0 - 0.024 * m * weight);
+                return chroma * luma;
+            }
+
             void main() {
             #ifdef EARTH_INDEXED
                 // Drawn by index: four corners a face, 0 1 2 0 2 3 picked by the indices.
@@ -351,8 +394,12 @@ final class FarShaders {
             #endif
                 uvec4 q = texelFetch(earth_Quads, quadIndex);
                 uint face = (q.x >> 10) & 7u;
+                bool isSmooth = face >= 6u;
                 float width = float(((q.x >> 13) & 15u) + 1u);
-                ivec4 column = texelFetch(earth_Columns, int((q.x >> 25) | ((q.z >> 20) << 7)));
+                int slotIdx = isSmooth
+                        ? int((q.x >> 25) | ((q.z >> 20) << 7))
+                        : int((q.x >> 25) | (((q.z >> 20) & 0x3FFu) << 7));
+                ivec4 column = texelFetch(earth_Columns, slotIdx);
                 // The slot's fourth int holds the level, and above it when the column last began to fade (see FarGpu#stamp).
                 int level = column.w & 15;
                 float v = float(1 << level);
@@ -365,7 +412,8 @@ final class FarShaders {
                 earth_vnormal = vec3(0.0, 1.0, 0.0);
                 earth_cellAt = vec2(0.0);
                 earth_grid = 0;
-                if (face >= 6u) {
+                earth_fromTop = 0.0;
+                if (isSmooth) {
                     // Smooth ground: each corner is a grid point of the column, whose height, colour and slope follow the faces.
                     uint side = q.w >> 20;
                     uint shown = face == 6u ? 1u : 2u + side;
@@ -385,13 +433,18 @@ final class FarShaders {
                     earth_vnormal = face == 6u ? earth_decodeNormal(point.z)
                             : vec3(side == 2u ? -1.0 : side == 3u ? 1.0 : 0.0, 0.0, side == 0u ? -1.0 : side == 1u ? 1.0 : 0.0);
                     face = shown;
+                    earth_ao = 1.0;
                 } else {
                     vec2 ab = vec2(CORNERS[int(face) * 4 + corner]);
                     local = earth_local(face, ab, x, y, z, width, extent, v);
+                    if (face >= 2u) earth_fromTop = (1.0 - ab.y) * float(extent) / 16.0;
+                    uint aoDarkBits = ((q.w >> 14) & 0x3Fu) | (((q.z >> 30) & 3u) << 6);
+                    uint cornerDark = (aoDarkBits >> uint(corner * 2)) & 3u;
+                    earth_ao = 1.0 - 0.10 * float(cornerDark);
             #ifdef EARTH_GRADIENT
                     // Coarse voxels: where the corner lies among the column's voxel columns, for blending their colours.
                     if (level >= 3) {
-                        earth_grid = texelFetch(earth_Grids, int((q.x >> 25) | ((q.z >> 20) << 7))).x;
+                        earth_grid = texelFetch(earth_Grids, slotIdx).x;
                         earth_cellAt = local.xz / v;
                     }
             #endif
@@ -403,7 +456,18 @@ final class FarShaders {
                     else if (face < 4u) local.xy += grow;
                     else local.zy += grow;
                 }
+                earth_worldMod = vec3(ivec3(uvec3(column.xyz) & uvec3(4095u))) + local;
+            #ifdef EARTH_PATCH_MASK
+                if (earth_PatchInfo.z > 0) {
+                    int pDx = column.x - earth_PatchInfo.x * 16;
+                    int pDz = column.z - earth_PatchInfo.y * 16;
+                    earth_patchPos = vec3(float(pDx) + local.x, float(column.y) + local.y, float(pDz) + local.z);
+                } else {
+                    earth_patchPos = vec3(0.0);
+                }
+            #endif
                 vec3 position = origin + local;
+                earth_worldY = position.y;
             #ifdef EARTH_CURVATURE
                 // Past the flat ground round the camera, the drop grows with the square of the distance (see EarthView).
                 float curveRadius = max(0.0, length(position.xz) - earth_Flat);
@@ -434,7 +498,7 @@ final class FarShaders {
                 earth_distance = earth_FogShape == 0 ? length(position) : max(length(position.xz), abs(position.y));
                 // Haze thins with height, so a line of sight rising to a far summit crosses less of it
                 // than one over the lowlands: distant ranges stand clear of the haze that hides the plains.
-                float rise = position.y / earth_HazeHeight;
+                float rise = earth_worldY / earth_HazeHeight;
                 if (rise > 0.01) earth_distance *= (1.0 - exp(-rise)) / rise;
                 // Whatever rises clear still fades out before the coarsest level's square ends.
                 earth_edge = smoothstep(0.8 * earth_Edge, earth_Edge, length(position.xz));
@@ -454,8 +518,8 @@ final class FarShaders {
                 earth_tileScale = 1.0;
             #endif
 
-                uint look = q.w & 0xFFFFFu;
-                earth_normal = earth_smooth > 0.5 ? 0u : q.w >> 20;
+                uint look = isSmooth ? (q.w & 0xFFFFFu) : (q.w & 0x3FFFu);
+                earth_normal = isSmooth ? 0u : q.w >> 20;
                 earth_face = face;
                 earth_light = (q.x >> 17) & 255u;
                 earth_look = look;
@@ -489,13 +553,31 @@ final class FarShaders {
             #define EARTH_TILE_IN
             in vec2 earth_tile;
             #endif
-            in float earth_distance;
+            #ifndef EARTH_FACE_IN
+            #define EARTH_FACE_IN
             flat in uint earth_face;
+            #endif
+            #ifndef EARTH_POSITION_IN
+            #define EARTH_POSITION_IN
+            in vec3 earth_position;
+            #endif
+            #ifndef EARTH_REACH_IN
+            #define EARTH_REACH_IN
+            flat in float earth_reach;
+            #endif
+            in float earth_distance;
             flat in uint earth_light;
             flat in uint earth_look;
             flat in float earth_tileScale;
+            in float earth_ao;
+            in vec3 earth_worldMod;
+            in float earth_fromTop;
 
+            #ifdef EARTH_TEX_ARRAY
+            uniform sampler2DArray earth_Textures;
+            #else
             uniform sampler2D earth_Atlas;
+            #endif
             uniform usamplerBuffer earth_Quads;
             uniform usamplerBuffer earth_Looks;
             #ifdef EARTH_ATMOSPHERE
@@ -514,29 +596,86 @@ final class FarShaders {
             }
             #endif
 
-            // The face's look (see FarLooks), read by each pixel shaded rather than by each of the
-            // face's four corners and handed on: the shading pass after the depth pre-pass shades
-            // only the pixels it keeps, but runs the vertex shader for every face.
+            // The face's look (see FarLooks, 3 texels per look), read by each pixel shaded rather than by each
+            // corner: the shading pass after the depth pre-pass shades only kept pixels.
             vec4 earth_sprite;
             vec3 earth_average;
             vec3 earth_tint;
             uint earth_blockId;
             uint earth_flags;
+            uint earth_baseLayer;
+            uint earth_overlayLayer;
+            vec3 earth_overlayTint;
+            vec4 earth_overlayAvg;
+            uint earth_extra;
 
             vec3 earth_lookRgb(uint colour) {
                 return vec3(float((colour >> 16) & 255u), float((colour >> 8) & 255u), float(colour & 255u)) / 255.0;
             }
 
+            float earth_hash2(uvec2 p) {
+                uint h = p.x * 374761393u + p.y * 668265263u;
+                h = (h ^ (h >> 13)) * 1274126177u;
+                return float((h ^ (h >> 16)) & 0xFFFFu) * (1.0 / 65535.0);
+            }
+
+            float earth_vnoise(vec2 p, uint mask) {
+                ivec2 i = ivec2(floor(p));
+                vec2 f = fract(p);
+                f = f * f * (3.0 - 2.0 * f);
+                uint x0 = uint(i.x) & mask, x1 = uint(i.x + 1) & mask;
+                uint y0 = uint(i.y) & mask, y1 = uint(i.y + 1) & mask;
+                float a = earth_hash2(uvec2(x0, y0));
+                float b = earth_hash2(uvec2(x1, y0));
+                float c = earth_hash2(uvec2(x0, y1));
+                float d = earth_hash2(uvec2(x1, y1));
+                return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+            }
+
+            // 2-octave periodic world-space micro/macro terrain detail (8 m + 64 m) that emerges softly as textures mip out.
+            vec3 earth_macroDetail(uint extraFlags) {
+                if ((extraFlags & 16u) != 0u) return vec3(1.0);
+                float dist = length(earth_position);
+                float weight = smoothstep(140.0, 420.0, dist);
+                if (weight <= 0.0) return vec3(1.0);
+                float n1 = earth_vnoise(earth_worldMod.xz * 0.125, 511u);
+                float n2 = earth_vnoise(earth_worldMod.xz * 0.015625, 63u);
+                float m = (n1 * 0.45 + n2 * 0.55) * 2.0 - 1.0;
+                float amp = (extraFlags & 8u) != 0u ? 0.035 : 0.085;
+                float luma = 1.0 + m * amp * weight;
+                vec3 chroma = vec3(1.0 + 0.024 * m * weight, 1.0 + 0.008 * m * weight, 1.0 - 0.024 * m * weight);
+                return chroma * luma;
+            }
+
+            // Subtle sedimentary geological cliff strata on vertical rock faces at mid-to-far distance.
+            vec3 earth_cliffStrata(uint extraFlags) {
+                if (earth_face < 2u || (extraFlags & 4u) == 0u) return vec3(1.0);
+                float weight = smoothstep(24.0, 140.0, length(earth_position));
+                if (weight <= 0.0) return vec3(1.0);
+                float warp = earth_vnoise(earth_worldMod.xz * 0.015625, 63u) * 7.0;
+                float y = earth_worldMod.y + warp;
+                float s = sin(y * 0.42) * 0.5 + sin(y * 1.08) * 0.3 + sin(y * 0.15) * 0.2;
+                vec3 band = mix(vec3(0.92, 0.93, 0.97), vec3(1.08, 1.04, 0.98), s * 0.5 + 0.5);
+                return mix(vec3(1.0), band, weight * 0.85);
+            }
+
             // Reads the face's look; done first by every main that shades.
             void earth_readLook() {
-                uvec4 a = texelFetch(earth_Looks, int(earth_look) * 2);
-                uvec4 b = texelFetch(earth_Looks, int(earth_look) * 2 + 1);
+                int base = int(earth_look) * 3;
+                uvec4 a = texelFetch(earth_Looks, base);
+                uvec4 b = texelFetch(earth_Looks, base + 1);
+                uvec4 c = texelFetch(earth_Looks, base + 2);
                 earth_sprite = uintBitsToFloat(a);
                 earth_average = earth_lookRgb(b.x);
                 // Smooth ground's colours come tinted.
                 earth_tint = earth_smooth > 0.5 ? vec3(1.0) : earth_lookRgb(b.y);
                 earth_blockId = b.z;
                 earth_flags = b.w;
+                earth_baseLayer = c.x & 0xFFFFu;
+                earth_overlayLayer = c.x >> 16;
+                earth_overlayTint = earth_lookRgb(c.y);
+                earth_overlayAvg = vec4(earth_lookRgb(c.z), float((c.z >> 24) & 255u) / 255.0);
+                earth_extra = c.w;
             }
 
             // The texture this pixel shows: the face's own, or on textured smooth ground the block of
@@ -547,6 +686,11 @@ final class FarShaders {
             vec2 earth_hereDx;
             vec2 earth_hereDy;
             vec3 earth_hereAverage;
+            uint earth_hereBaseLayer;
+            uint earth_hereOverlayLayer;
+            vec3 earth_hereOverlayTint;
+            vec4 earth_hereOverlayAvg;
+            uint earth_hereExtra;
 
             // The most pixels one repeat of a coarse voxel's texture may span before it repeats more often.
             const float earth_RepeatPixels = """ + (CLOSE_TEXTURES ? "40.0" : "1.0e9") + """
@@ -558,12 +702,15 @@ final class FarShaders {
                 earth_hereSprite = earth_sprite;
                 earth_hereTile = earth_tile;
                 earth_hereAverage = earth_average;
+                earth_hereBaseLayer = earth_baseLayer;
+                earth_hereOverlayLayer = earth_overlayLayer;
+                earth_hereOverlayTint = earth_overlayTint;
+                earth_hereOverlayAvg = earth_overlayAvg;
+                earth_hereExtra = earth_extra;
                 earth_hereDx = dFdx(earth_tile);
                 earth_hereDy = dFdy(earth_tile);
                 if (earth_smooth < 0.5 && earth_tileScale > 1.0) {
-                    // A coarse voxel's texture spans half the voxel, so far away each voxel reads as a block. Seen
-                    // close, while finer levels are still on their way, that made slabs of giant pixels: there the
-                    // texture repeats twice as often for each doubling of its size on screen, down to one block.
+                    // Legacy fallback when -Dearthplatform.far.blockTextures=false.
                     float pixels = 1.0 / max(max(length(earth_hereDx), length(earth_hereDy)), 1e-6);
                     float finer = min(exp2(ceil(log2(max(pixels / earth_RepeatPixels, 1.0)))), earth_tileScale);
                     earth_hereTile *= finer;
@@ -574,9 +721,16 @@ final class FarShaders {
                 ivec2 cell = clamp(ivec2(floor(earth_cellAt)), ivec2(0), ivec2(15));
                 uint id = texelFetch(earth_Quads, earth_grid + (cell.y + 1) * 18 + cell.x + 1).w;
                 if (id != 0u) {
-                    earth_hereSprite = uintBitsToFloat(texelFetch(earth_Looks, int(id - 1u) * 2));
-                    uint average = texelFetch(earth_Looks, int(id - 1u) * 2 + 1).x;
-                    earth_hereAverage = vec3(float((average >> 16) & 255u), float((average >> 8) & 255u), float(average & 255u)) / 255.0;
+                    int base = int(id - 1u) * 3;
+                    earth_hereSprite = uintBitsToFloat(texelFetch(earth_Looks, base));
+                    uint average = texelFetch(earth_Looks, base + 1).x;
+                    earth_hereAverage = earth_lookRgb(average);
+                    uvec4 c = texelFetch(earth_Looks, base + 2);
+                    earth_hereBaseLayer = c.x & 0xFFFFu;
+                    earth_hereOverlayLayer = c.x >> 16;
+                    earth_hereOverlayTint = earth_lookRgb(c.y);
+                    earth_hereOverlayAvg = vec4(earth_lookRgb(c.z), float((c.z >> 24) & 255u) / 255.0);
+                    earth_hereExtra = c.w;
                 }
                 vec3 n = earth_vnormal;
                 vec3 w = earth_where;
@@ -635,26 +789,26 @@ final class FarShaders {
             // wide, a darker ring round each and dark gaps between, block by block, the same from any distance.
             vec2 earth_crowns() {
                 uint material = (earth_flags >> 4) & 15u;
-                // Water, lava and lights keep their look.
-                if (earth_tileScale < 4.0 || earth_smooth > 0.5 || material == 12u || material == 6u || material == 15u) return vec2(1.0, 0.0);
+                float voxel = earth_reach * 0.0625;
+                // Water, lava and lights keep their look; only coarse voxels (>= 8 blocks) synthesize individual crowns.
+                if (voxel < 8.0 || earth_smooth > 0.5 || material == 12u || material == 6u || material == 15u) return vec2(1.0, 0.0);
                 vec2 at = earth_tile * earth_tileScale;
                 // Seen at a low angle a block is wide but not deep: the two together say whether crowns still show.
                 float pixels = 1.0 / max(sqrt(length(dFdx(at)) * length(dFdy(at))), 1e-6);
                 if (material != 1u) {
-                    // Other ground on a voxel that wide wears a texture many blocks across too. Where blocks can be told
-                    // apart it gives way to the block's colour, a little lighter or darker from block to block.
+                    // Subtle block-to-block variation on coarse non-foliage ground when seen closely.
                     float blocks = smoothstep(1.5, 3.0, pixels);
                     if (blocks <= 0.0) return vec2(1.0, 0.0);
                     vec2 b = floor(at);
                     float roll = fract(sin(dot(b, vec2(127.1, 311.7))) * 43758.5453);
-                    return vec2(mix(1.0, 0.93 + 0.14 * roll, blocks), 0.8 * blocks);
+                    return vec2(mix(1.0, 0.94 + 0.12 * roll, blocks), 0.35 * blocks);
                 }
                 // Too small to tell blocks apart, the sheet keeps the crowns' and gaps' brightness together.
                 float shown = smoothstep(0.7, 1.8, pixels);
-                if (shown <= 0.0) return vec2(0.86, 0.0);
+                if (shown <= 0.0) return vec2(0.88, 0.0);
                 vec2 block = floor(at) + 0.5;
                 vec2 cell = floor(block / 6.0);
-                float shade = 0.45;
+                float shade = 0.48;
                 for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
                     vec2 c = cell + vec2(float(i), float(j));
                     vec3 roll = fract(sin(vec3(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)), dot(c, vec2(419.2, 371.9)))) * 43758.5453);
@@ -666,43 +820,86 @@ final class FarShaders {
                     if (reach <= radius - 1.0) shade = max(shade, 1.0 + 0.24 * (roll.z - 0.5));
                     else if (reach <= radius) shade = max(shade, 0.74);
                 }
-                return vec2(mix(0.86, shade, shown), shown);
+                return vec2(mix(0.88, shade, shown), shown);
             }
             #endif
 
+            vec3 earth_applyOverlayAverage(vec3 baseCol, vec4 ovAvg, vec3 ovTint) {
+                if (ovAvg.a <= 0.005) return baseCol;
+                vec3 ovCol = (ovAvg.rgb * ovTint) / max(earth_tint, vec3(1.0 / 255.0));
+                return mix(baseCol, ovCol, ovAvg.a);
+            }
+
             vec4 earth_sample() {
-                if (earth_smooth > 0.5 && (earth_flags & 1u) == 0u) return vec4(earth_vcolour, 1.0);
-                if ((earth_flags & 1u) == 0u) return vec4(earth_blended(earth_average), 1.0);
+                if (earth_smooth > 0.5 && (earth_flags & 1u) == 0u) {
+                    return vec4(earth_vcolour * earth_macroDetail(earth_extra), 1.0);
+                }
+                if ((earth_flags & 1u) == 0u) {
+                    vec3 col = earth_applyOverlayAverage(earth_average, earth_overlayAvg, earth_overlayTint);
+                    col *= earth_cliffStrata(earth_extra) * earth_macroDetail(earth_extra);
+                    return vec4(earth_blended(col), 1.0);
+                }
                 earth_here();
+                vec4 texel;
+            #ifdef EARTH_TEX_ARRAY
+                if (earth_hereBaseLayer > 0u) {
+                    vec2 tileUv = earth_hereTile;
+                    bool grassCliff = earth_smooth < 0.5 && earth_face >= 2u && (earth_hereExtra & 2u) != 0u && earth_reach > 24.0;
+                    bool onGrassRim = !grassCliff || earth_fromTop < 1.0;
+                    if (grassCliff) {
+                        tileUv.y = onGrassRim ? clamp(earth_fromTop, 0.001, 0.999) : (0.52 + 0.46 * fract(tileUv.y));
+                    }
+                    vec2 gradY = grassCliff && !onGrassRim ? earth_hereDy * 0.46 : earth_hereDy;
+                    texel = textureGrad(earth_Textures, vec3(tileUv, float(earth_hereBaseLayer)), earth_hereDx, gradY);
+                    if ((earth_hereExtra & 32u) != 0u) {
+                        // Cutout holes (leaves) fill with shaded inner-canopy colour rather than black.
+                        texel.rgb = mix(earth_hereAverage * 0.58, texel.rgb, texel.a);
+                    }
+                    if (earth_hereOverlayLayer > 0u && onGrassRim) {
+                        vec4 ov = textureGrad(earth_Textures, vec3(tileUv, float(earth_hereOverlayLayer)), earth_hereDx, earth_hereDy);
+                        vec3 ovCol = (ov.rgb * earth_hereOverlayTint) / max(earth_tint, vec3(1.0 / 255.0));
+                        texel.rgb = mix(texel.rgb, ovCol, ov.a);
+                    }
+                } else {
+                    texel = vec4(earth_applyOverlayAverage(earth_hereAverage, earth_hereOverlayAvg, earth_hereOverlayTint), 1.0);
+                }
+            #ifdef EARTH_ATMOSPHERE
+                float atmoFade = earth_Atmosphere * smoothstep(1024.0, 6144.0, earth_distance);
+                texel.rgb = mix(texel.rgb, earth_applyOverlayAverage(earth_hereAverage, earth_hereOverlayAvg, earth_hereOverlayTint), atmoFade);
+            #endif
+            #else
             #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
                 float detail = 1.0;
             #if defined(EARTH_RELIEF) && !defined(EARTH_BLOCK_TEXTURES)
-                // A texture repeating within a pixel or so shimmers as the camera moves; it fades to its average there.
                 detail = 1.0 - smoothstep(0.35, 1.0, max(length(earth_hereDx), length(earth_hereDy)));
             #endif
             #ifdef EARTH_BLOCK_TEXTURES
-                // A texture repeating within a few pixels fades to its average instead of breaking into stripes.
                 float footprint = max(length(earth_hereDx), length(earth_hereDy));
                 detail = 1.0 - smoothstep(0.125, 0.5, footprint);
             #endif
             #ifdef EARTH_ATMOSPHERE
-                // Seen from high up, textures past half a kilometre fade into their even colour.
                 detail *= 1.0 - earth_Atmosphere * smoothstep(512.0, 4096.0, earth_distance);
             #endif
-                if (detail <= 0.0) return vec4(earth_smooth > 0.5 ? earth_vcolour : earth_blended(earth_hereAverage), 1.0);
+                if (detail <= 0.0) {
+                    vec3 fallbackCol = earth_applyOverlayAverage(earth_hereAverage, earth_hereOverlayAvg, earth_hereOverlayTint)
+                            * earth_cliffStrata(earth_hereExtra) * earth_macroDetail(earth_hereExtra);
+                    return vec4(earth_smooth > 0.5 ? earth_vcolour * earth_macroDetail(earth_hereExtra) : earth_blended(fallbackCol), 1.0);
+                }
             #endif
                 vec2 size = earth_hereSprite.zw - earth_hereSprite.xy;
-                vec4 texel = textureGrad(earth_Atlas, earth_atlasUv(), earth_hereDx * size, earth_hereDy * size);
+                texel = textureGrad(earth_Atlas, earth_atlasUv(), earth_hereDx * size, earth_hereDy * size);
             #if defined(EARTH_BLOCK_TEXTURES) || defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
                 texel.rgb = mix(earth_hereAverage, texel.rgb, detail);
             #endif
-                // A cut-out texture's holes (leaves) are deeper leaves in a far voxel, not black: the shaded average fills them.
                 texel.rgb = mix(earth_hereAverage * 0.6, texel.rgb, texel.a);
-            #ifdef EARTH_CROWNS
-                // The leaf texture a coarse voxel wears is many blocks wide; under the crowns it gives way to the leaves' colour.
-                vec2 crowns = earth_crowns();
-                texel.rgb = mix(texel.rgb, earth_hereAverage, 0.75 * crowns.y) * crowns.x;
+                texel.rgb = earth_applyOverlayAverage(texel.rgb, earth_hereOverlayAvg, earth_hereOverlayTint);
             #endif
+            #ifdef EARTH_CROWNS
+                // Coarse canopy voxels synthesize organic tree crowns on top of the mipmapped leaf texture.
+                vec2 crowns = earth_crowns();
+                texel.rgb = mix(texel.rgb, earth_hereAverage, 0.45 * crowns.y) * crowns.x;
+            #endif
+                texel.rgb *= earth_cliffStrata(earth_hereExtra) * earth_macroDetail(earth_hereExtra);
                 // Smooth ground's colour blends from voxel column to voxel column; the texture keeps its pattern on top.
                 if (earth_smooth > 0.5) return vec4(earth_vcolour * min(texel.rgb / max(earth_hereAverage, vec3(1.0 / 255.0)), vec3(3.0)), 1.0);
                 return vec4(earth_blended(texel.rgb), 1.0);
@@ -813,6 +1010,55 @@ final class FarShaders {
             """;
 
     /**
+     * Under {@code -Dearthplatform.zoom.cubes=true}, in far terrain's own depth only: the tiles of a zoom patch drawing real
+     * cubes in their place (see {@link ZoomPatch}) hide far terrain inside them, between each tile's lowest and highest
+     * cube. A face goes with the voxel behind it, half a block back from its normal, so a far wall standing outside a
+     * tile and facing into it stays. With no tiles it drops nothing.
+     */
+    static final String PATCH_MASK = "#define EARTH_PATCH_MASK\n";
+
+    /** The most tiles the legacy array mask holds (see {@link ZoomMask}). */
+    static final int PATCH_TILES = 64;
+
+    /**
+     * O(1) 2D {@code GL_RG16I} zoom-patch mask shared by plain, Voxy, Distant Horizons, and Tier-3 terrain shaders.
+     * Each texel stores {@code (minCubeY + 16384, maxCubeYExclusive + 16384)}, or {@code (0, 0)} when unmasked.
+     */
+    static final String PATCH_MASK_CODE = """
+            #ifndef EARTH_PATCH_MASK_DECL
+            #define EARTH_PATCH_MASK_DECL
+            #ifndef EARTH_FACE_IN
+            #define EARTH_FACE_IN
+            flat in uint earth_face;
+            #endif
+            in vec3 earth_patchPos;
+            uniform ivec4 earth_PatchInfo;
+            uniform isampler2D earth_PatchMask;
+
+            vec3 earth_patchBehind() {
+                if (earth_face == 0u) return vec3(0.0, 0.5, 0.0);
+                if (earth_face == 2u) return vec3(0.0, 0.0, 0.5);
+                if (earth_face == 3u) return vec3(0.0, 0.0, -0.5);
+                if (earth_face == 4u) return vec3(0.5, 0.0, 0.0);
+                if (earth_face == 5u) return vec3(-0.5, 0.0, 0.0);
+                return vec3(0.0, -0.5, 0.0);
+            }
+
+            void earth_patchMask() {
+                if (earth_PatchInfo.z <= 0) return;
+                vec3 p = earth_patchPos + earth_patchBehind();
+                ivec2 cell = ivec2(floor(p.x * 0.0625), floor(p.z * 0.0625));
+                if (cell.x < 0 || cell.y < 0 || cell.x >= earth_PatchInfo.z || cell.y >= earth_PatchInfo.z) return;
+                ivec2 rg = texelFetch(earth_PatchMask, cell, 0).rg;
+                if (rg.x == 0 && rg.y == 0) return;
+                float minY = float(rg.x - 16384) * 16.0;
+                float maxY = float(rg.y - 16384) * 16.0;
+                if (p.y >= minY && p.y <= maxY) discard;
+            }
+            #endif
+            """;
+
+    /**
      * Defined unless {@code -Dearthplatform.far.relief=false}: without a pack, far ground too small on screen to show its
      * blocks' own faces is lit by the sun (or the moon) across its slope, so hills and ranges show their shape, and
      * air between the camera and the ground hazes it toward the horizon's colour, so ridge stands behind ridge.
@@ -847,19 +1093,109 @@ final class FarShaders {
     private static boolean gradient() { return !"false".equals(System.getProperty("earthplatform.far.gradient")); }
     private static final String GRADIENT = GRADIENT_ON ? "#define EARTH_GRADIENT\n" : "";
 
-    /** Vanilla look: lightmap, side shading and linear fog, as rendertype_solid does; with the high-altitude haze when it is on. */
+    /**
+     * Plain-mode fragment shader: physically-based directional sun/moon lighting, sky/ground hemisphere
+     * bounce, foliage subsurface wrap, baked 4-corner AO, emissive block light, and analytical
+     * Rayleigh/Mie aerial perspective smoothly transitioning from vanilla near-chunk shading.
+     */
     static final String FRAGMENT = ATMOSPHERE + RELIEF + FACE_LIGHT + CROWNS + GRADIENT + SAMPLE + SHADE + """
-            #ifdef EARTH_RELIEF
-            // Towards the sun or the moon (xyz), and how strongly it lights slopes (w); how thick the haze is, per block.
+            // Active directional sun/moon unit vector (xyz, y >= 0) and signed sun elevation cos(sunAngle) in w (-1..+1).
             uniform vec4 earth_Sun;
+            uniform float earth_Edge;
+            uniform float earth_NearReach;
+            uniform ivec3 earth_CameraBlock;
+            uniform vec3 earth_CameraFraction;
+            in float earth_worldY;
+            #ifdef EARTH_RELIEF
             uniform float earth_Haze;
 
-            // The light a slope gets next to flat ground's: more facing the sun, less turned away.
-            float earth_relief() {
+            vec3 earth_faceNormal(uint f) {
+                if (f == 0u) return vec3(0.0, -1.0, 0.0);
+                if (f == 2u) return vec3(0.0, 0.0, -1.0);
+                if (f == 3u) return vec3(0.0, 0.0, 1.0);
+                if (f == 4u) return vec3(-1.0, 0.0, 0.0);
+                if (f == 5u) return vec3(1.0, 0.0, 0.0);
+                return vec3(0.0, 1.0, 0.0);
+            }
+
+            // Physically-based distant shading smoothly blended from vanilla face shading over [nearReach, nearReach + 192].
+            vec3 earth_pbrShade(vec2 levels) {
+                float vanillaShade = earth_shade();
+                vec3 nearShade = vec3(vanillaShade * mix(1.0, earth_ao, 0.85));
+                float pbrMix = smoothstep(earth_NearReach, earth_NearReach + 192.0, length(earth_position.xz));
+                vec3 fNorm = earth_faceNormal(earth_face);
                 vec3 slope = earth_slope();
-                if (slope == vec3(0.0)) return 1.0;
-                float lit = (dot(slope, earth_Sun.xyz) - earth_Sun.y) / max(earth_Sun.y, 0.45);
-                return 1.0 + earth_Sun.w * (1.0 - earth_faceShare()) * clamp(lit, -0.3, 0.25);
+                vec3 N = slope == vec3(0.0) ? fNorm : normalize(mix(fNorm, slope, earth_slopeShare()));
+                float dayFactor = smoothstep(-0.16, 0.16, earth_Sun.w);
+                float tw = (earth_Sun.w - 0.06) * 4.2;
+                float twilight = exp(-tw * tw);
+                float warmWeight = clamp(dayFactor + twilight * 0.75, 0.0, 1.0);
+                vec3 daySun = mix(vec3(1.08, 1.03, 0.95), vec3(1.32, 0.76, 0.42), twilight);
+                vec3 sunCol = mix(vec3(0.56, 0.58, 0.61), daySun, warmWeight);
+                float ndl = dot(N, earth_Sun.xyz);
+                // Soft subsurface wrap lighting on leaves/foliage canopies.
+                float diffuse = (earth_extra & 1u) != 0u ? max(0.0, (ndl + 0.38) / 1.38) : max(0.0, ndl);
+                vec3 daySkyAmb = mix(vec3(0.76, 0.82, 0.92), vec3(0.44, 0.45, 0.60), twilight * 0.70);
+                vec3 skyAmb = mix(vec3(0.48, 0.49, 0.51), daySkyAmb, dayFactor);
+                vec3 dayGround = mix(vec3(0.54, 0.52, 0.48), vec3(0.44, 0.32, 0.24), twilight * 0.60);
+                vec3 groundBounce = mix(vec3(0.36, 0.37, 0.39), dayGround, dayFactor);
+                vec3 hemi = mix(groundBounce, skyAmb, 0.5 + 0.5 * N.y);
+                if ((earth_extra & 8u) != 0u) hemi *= mix(1.0, 1.05, dayFactor);
+                float skyVis = smoothstep(0.15, 0.92, levels.y / 15.0);
+                float directScale = mix(0.20, 0.52 + 0.14 * twilight, dayFactor);
+                float directWeight = directScale * skyVis;
+                vec3 lit = (hemi + sunCol * (diffuse * directWeight)) * mix(1.0, earth_ao, 0.85);
+                // Normalize against flat sunlit ground so distant plains match vanilla brightness seamlessly.
+                float refDirect = max(earth_Sun.y, 0.45) * directScale;
+                vec3 refFlat = skyAmb + sunCol * refDirect;
+                float refLuma = max(dot(refFlat, vec3(0.299, 0.587, 0.114)), 0.25);
+                vec3 pbrGain = lit / refLuma;
+                vec3 blended = mix(nearShade, pbrGain, pbrMix);
+                if ((earth_extra & 16u) != 0u) {
+                    blended = mix(blended, vec3(1.12, 1.06, 0.98), smoothstep(0.2, 0.9, levels.x / 15.0));
+                }
+                return blended;
+            }
+
+            // Analytical Rayleigh + Mie atmospheric scattering using pre-curvature world Y.
+            vec3 earth_scatter(vec3 col, vec3 fogCol, float fogAlpha, float baseFog) {
+                vec3 ray = vec3(earth_position.x, earth_worldY, earth_position.z);
+                float dist = length(ray);
+                if (dist <= 1.0) return col;
+                vec3 viewDir = ray / dist;
+                float startMask = smoothstep(earth_NearReach * 0.85, earth_NearReach + 320.0, dist);
+                float camAlt = float(earth_CameraBlock.y) + earth_CameraFraction.y;
+                float camH = max(camAlt - 62.0, 0.0);
+                float fragH = max(camAlt + earth_worldY - 62.0, 0.0);
+                float avgH = 0.5 * (camH + fragH);
+                float dH = abs(fragH - camH);
+                float rayleighPath = dist * exp(-avgH / 8000.0) * (dH > 80.0 ? (1.0 - exp(-dH / 8000.0)) / (dH / 8000.0) : 1.0);
+                float miePath = dist * exp(-min(camH, fragH) / 1200.0) * (dH > 40.0 ? (1.0 - exp(-dH / 1200.0)) / (dH / 1200.0) : 1.0);
+                float edgeScale = clamp(12000.0 / max(earth_Edge, 1024.0), 0.35, 2.2);
+                vec3 betaR = vec3(0.000038, 0.000080, 0.000168) * edgeScale;
+                float betaM = 0.000052 * edgeScale;
+                vec3 tau = (betaR * rayleighPath + vec3(betaM * miePath)) * startMask;
+                vec3 transmittance = exp(-tau);
+                float cosTheta = dot(viewDir, earth_Sun.xyz);
+                float g = 0.72;
+                float g2 = g * g;
+                float hg = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * cosTheta, 0.08), 1.5);
+                float dayFactor = smoothstep(-0.16, 0.16, earth_Sun.w);
+                float tw = (earth_Sun.w - 0.06) * 4.2;
+                float twilight = exp(-tw * tw);
+                float skyLight = smoothstep(0.03, 0.25, dot(fogCol, vec3(0.299, 0.587, 0.114)));
+                float dayScatter = clamp(dayFactor + twilight * 0.70, 0.0, 1.0) * skyLight;
+                float rayleighPhase = mix(0.95, 0.85 + 0.30 * cosTheta * cosTheta, dayScatter);
+                float miePhase = mix(0.85, 0.55 + min(hg * 0.08, 0.95), dayScatter);
+                vec3 rayleighCol = mix(fogCol * 0.92,
+                        mix(fogCol * 0.75 + vec3(0.06, 0.16, 0.30), vec3(0.40, 0.38, 0.64), twilight * 0.65), dayScatter);
+                vec3 mieCol = mix(fogCol * 0.85,
+                        mix(fogCol * 0.92 + vec3(0.10, 0.08, 0.04), vec3(1.25, 0.72, 0.40), twilight), dayScatter);
+                vec3 scatterTint = (betaR * rayleighPhase * rayleighCol + vec3(betaM * miePhase) * mieCol)
+                        / max(betaR + vec3(betaM), vec3(1e-7));
+                vec3 scattered = col * transmittance + scatterTint * (vec3(1.0) - transmittance);
+                float horizon = max(baseFog, smoothstep(0.82 * earth_Edge, earth_Edge, length(earth_position.xz)));
+                return mix(scattered, fogCol, horizon * fogAlpha);
             }
             #endif
             uniform sampler2D earth_Lightmap;
@@ -868,8 +1204,8 @@ final class FarShaders {
             uniform float earth_FogEnd;
             uniform vec4 earth_FogColor;
             in float earth_edge;
-            #if defined(EARTH_ATMOSPHERE) || defined(EARTH_RELIEF)
-            in vec3 earth_position;
+            #ifdef EARTH_PATCH_MASK
+            """ + PATCH_MASK_CODE + """
             #endif
 
             out vec4 earth_fragColor;
@@ -888,30 +1224,35 @@ final class FarShaders {
             #ifdef EARTH_PRECISE_DEPTH
                 earth_behindBlocks();
             #endif
+            #ifdef EARTH_PATCH_MASK
+                earth_patchMask();
+            #endif
                 earth_readLook();
                 vec4 colour = earth_sample();
-                colour.rgb *= earth_tint * earth_shade();
+                vec2 levels = earth_levels();
             #ifdef EARTH_RELIEF
-                colour.rgb *= earth_relief();
+                colour.rgb *= earth_tint * earth_pbrShade(levels);
+            #else
+                colour.rgb *= earth_tint * earth_shade() * mix(1.0, earth_ao, 0.85);
             #endif
-                vec2 light = clamp(earth_levels() / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0));
+                vec2 light = clamp((levels + 0.5) / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0));
                 colour *= texture(earth_Lightmap, light) * earth_ColorModulator;
                 float fog = earth_distance <= earth_FogStart ? 0.0
                         : earth_distance < earth_FogEnd ? smoothstep(earth_FogStart, earth_FogEnd, earth_distance) : 1.0;
                 fog = max(fog, earth_edge);
-            #ifdef EARTH_RELIEF
-                // Two hazes: the thin air of the first few kilometres, which sets ridge behind ridge, and the long haze to the horizon.
-                // The haze lies in the low air: a line of sight down from high above crosses less of it, as one up to a summit does.
-                float above = max(-earth_position.y, 0.0) / """ + HAZE_HEIGHT + """
-                ;
-                float hazed = earth_distance * (above > 0.01 ? (1.0 - exp(-above)) / above : 1.0);
-                fog = max(fog, 0.3 * (1.0 - exp(-hazed / 5000.0)) + 0.5 * (1.0 - exp(-hazed * earth_Haze)));
-            #endif
             #ifdef EARTH_ATMOSPHERE
                 // From high up, the air between the camera and the ground far below hazes it.
                 fog = max(fog, earth_Atmosphere * (1.0 - exp(-length(earth_position) / 18000.0)) * 0.65);
             #endif
+            #ifdef EARTH_RELIEF
+                if (earth_Haze > 0.0) {
+                    colour.rgb = earth_scatter(colour.rgb, earth_FogColor.rgb, earth_FogColor.a, fog);
+                } else if (fog > 0.0) {
+                    colour.rgb = mix(colour.rgb, earth_FogColor.rgb, fog * earth_FogColor.a);
+                }
+            #else
                 if (fog > 0.0) colour.rgb = mix(colour.rgb, earth_FogColor.rgb, fog * earth_FogColor.a);
+            #endif
                 earth_fragColor = vec4(colour.rgb, 1.0);
             }
             """;
@@ -955,9 +1296,15 @@ final class FarShaders {
      * stairs whose every step shades the next. Needs {@link #SLOPE} first.
      */
     private static final String SLOPE_DEPTH = """
+            #ifndef EARTH_POSITION_IN
+            #define EARTH_POSITION_IN
             in vec3 earth_position;
+            #endif
             flat in vec3 earth_anchor;
+            #ifndef EARTH_REACH_IN
+            #define EARTH_REACH_IN
             flat in float earth_reach;
+            #endif
             uniform mat4 earth_ModelView;
             uniform mat4 earth_Projection;
             uniform float earth_NearReach;
@@ -971,14 +1318,9 @@ final class FarShaders {
                     gl_FragDepth = gl_FragCoord.z;
                     return;
                 }
-                // Voxels many pixels wide keep their faces' depth, as the game's blocks do, so the pack's
-                // screen-space shadows step across them alike and the near edge doesn't show; the slope
-                // takes over as they shrink, wholly where steps a pixel or two wide shadowed in stripes.
-                // Only from the game's blocks' edge out: inside it far terrain only fills in for blocks
-                // not here yet (just after arriving, with Earth data still downloading), and there
-                // whole voxel faces at their own depth drew as huge walls under the pack.
-                float beyond = smoothstep(earth_NearReach - 32.0, earth_NearReach - 8.0, length(earth_position.xz));
-                t = mix(t, 1.0, earth_faceShare() * beyond);
+                // Smooth transition over [nearReach, nearReach + 192] so there is no radial cylinder seam.
+                float beyond = smoothstep(earth_NearReach, earth_NearReach + 192.0, length(earth_position.xz));
+                t = mix(1.0, mix(t, 1.0, earth_faceShare()), beyond);
                 vec4 clip = earth_Projection * earth_ModelView * vec4(earth_position * t, 1.0);
                 gl_FragDepth = clamp((clip.z / clip.w) * 0.5 + 0.5, 0.0, 1.0);
             }
@@ -991,6 +1333,9 @@ final class FarShaders {
      * take their slope's depth.
      */
     static final String PACK_MAIN = SAMPLE + SLOPE_DEPTH + """
+            #ifdef EARTH_PATCH_MASK
+            """ + PATCH_MASK_CODE + """
+            #endif
             #ifdef EARTH_OWN_DEPTH
             uniform sampler2D earth_GameDepth;
             // The face's own depth, before it takes its slope's, for telling what hides far water.
@@ -1004,17 +1349,19 @@ final class FarShaders {
 
             // What far terrain loses to its hills: x the share of its colour (their shadow), y the share
             // of the sky's light that their closeness keeps off it (which the pack takes from sky light).
+            // Depth-disocclusion rejection prevents bright ghost rims when the camera moves across silhouettes.
             vec2 earth_sunShadow() {
-                // Near terrain's nooks between blocks keep some sky off it; far off they're smaller than
-                // a pixel, so far terrain takes that on as it recedes.
                 float detail = earth_Detail * smoothstep(256.0, 1536.0, length(earth_position));
-                vec2 shade = vec2(0.0);
+                float fallbackOcc = clamp((1.0 - earth_ao) * 1.45, 0.0, 0.72);
+                vec2 shade = vec2(0.0, fallbackOcc);
                 vec4 clip = earth_ShadowFrame * vec4(earth_position, 1.0);
                 vec2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
                 if (clip.w > 0.0 && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
-                    shade = texture(earth_SunShadows, uv).rg;
+                    vec4 prev = texture(earth_SunShadows, uv);
+                    float reprojLogZ = log2(max(clip.w, 1.0));
+                    float valid = prev.a * (1.0 - smoothstep(0.08, 0.22, abs(reprojLogZ - prev.b)));
+                    shade = mix(vec2(0.0, fallbackOcc), prev.rg, valid);
                 }
-                // The nooks shade some sunlight too, which only the colour can take.
                 float colour = 1.0 - (1.0 - shade.r * earth_ShadowShade) * (1.0 - 0.2 * detail);
                 return vec2(colour, 1.0 - (1.0 - shade.g * earth_Occlusion) * (1.0 - detail));
             }
@@ -1027,15 +1374,16 @@ final class FarShaders {
             #ifdef EARTH_GROUND
                 earth_ground();
             #endif
+            #ifdef EARTH_PATCH_MASK
+                earth_patchMask();
+            #endif
             #ifdef EARTH_NEAR
                 if (length(earth_position.xz) >= earth_NearReach) discard;
             #endif
             #ifdef EARTH_OWN_DEPTH
                 if (texelFetch(earth_GameDepth, ivec2(gl_FragCoord.xy), 0).r < 1.0) discard;
                 // Inside the game's blocks' reach far terrain only fills in for blocks still loading,
-                // and goes in the game's own depth (EARTH_NEAR): the pack takes its own depth for
-                // distant level-of-detail terrain, and shading far voxels there right round the player
-                // (as after arriving with Earth data still downloading) drew huge walls and slabs.
+                // and goes in the game's own depth (EARTH_NEAR).
                 if (length(earth_position.xz) < earth_NearReach) discard;
                 earth_faceDepth = gl_FragCoord.z;
                 earth_slopeDepth();
@@ -1045,10 +1393,14 @@ final class FarShaders {
                 vec2 levels = earth_levels();
                 vec3 tint = earth_tint;
             #ifdef EARTH_OWN_DEPTH
+                float farRamp = smoothstep(earth_NearReach, earth_NearReach + 192.0, length(earth_position.xz));
                 vec2 lost = earth_sunShadow();
-                tint *= 1.0 - lost.x;
+                tint *= (1.0 - lost.x * farRamp) * mix(1.0, earth_ao, 0.45);
                 // Packs light by the square of sky light, so this keeps off the share of it asked for.
-                levels.y *= sqrt(1.0 - lost.y);
+                levels.y *= sqrt(max(0.0, 1.0 - lost.y * farRamp)) * mix(1.0, earth_ao, 0.55);
+            #else
+                tint *= mix(1.0, earth_ao, 0.45);
+                levels.y *= mix(1.0, earth_ao, 0.45);
             #endif
                 vec2 light = clamp(levels / 15.0 * (15.0 / 16.0) + 0.5 / 16.0, vec2(8.0 / 256.0), vec2(248.0 / 256.0));
                 voxy_emitFragment(VoxyFragmentParameters(colour, floor(earth_tile), earth_atlasUv(), earth_face, earth_look, light,
@@ -1059,6 +1411,9 @@ final class FarShaders {
     /** For packs without Voxy support: the far terrain's lit colour into the pack's first terrain target. */
     static final String PACK_FALLBACK = SAMPLE + SHADE + """
             uniform sampler2D earth_Lightmap;
+            #ifdef EARTH_PATCH_MASK
+            """ + PATCH_MASK_CODE + """
+            #endif
 
             layout(location = 0) out vec4 earth_fragColor;
 
@@ -1069,10 +1424,13 @@ final class FarShaders {
             #ifdef EARTH_GROUND
                 earth_ground();
             #endif
+            #ifdef EARTH_PATCH_MASK
+                earth_patchMask();
+            #endif
                 earth_readLook();
                 vec4 colour = earth_sample();
-                colour.rgb *= earth_tint * earth_shade();
-                colour *= texture(earth_Lightmap, clamp(earth_levels() / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0)));
+                colour.rgb *= earth_tint * earth_shade() * mix(1.0, earth_ao, 0.85);
+                colour *= texture(earth_Lightmap, clamp((earth_levels() + 0.5) / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0)));
                 earth_fragColor = vec4(colour.rgb, 1.0);
             }
             """;
@@ -1121,7 +1479,7 @@ final class FarShaders {
         // on its own lightmap unit. A sampler already declared by the pack keeps its Iris binding.
         String lightmap = LIGHTMAP_SAMPLE.matcher(code).find() && !PACK_LIGHTMAP.matcher(code).find() && !declares(code, "lightmap")
                 ? "uniform sampler2D earth_Lightmap;\n#define lightmap earth_Lightmap\n" : "";
-        return version + extensions + (ownDepth ? "#define EARTH_OWN_DEPTH\n" : "") + (ground ? GROUND : "") + fade(fade)
+        return version + extensions + (ownDepth ? "#define EARTH_OWN_DEPTH\n" : "") + (ground ? GROUND : "") + fade(fade) + CROWNS
                 + VOXY_PARAMETERS + lightmap + patched + (lightmap.isEmpty() ? "" : "#undef lightmap\n")
                 + (ownDepth ? faceDepthAt(PACK_MAIN, faceDepthLocation(patch)) : PACK_MAIN);
     }
@@ -1215,17 +1573,25 @@ final class FarShaders {
             const float earth_GrowPixels = 0.46;
 
             void earth_dhInit() {
-                uvec4 look = texelFetch(earth_Looks, int(earth_look) * 2 + 1);
+                int base = int(earth_look) * 3;
+                uvec4 look = texelFetch(earth_Looks, base + 1);
+                uvec4 extra = texelFetch(earth_Looks, base + 2);
                 vec3 face = earth_dhNormals[min(earth_face, 5u)];
                 earth_dhPosition = earth_position;
                 earth_dhMaterial = int((look.w >> 4) & 15u);
                 earth_dhLight = (vec2(float(earth_light >> 4), float(earth_light & 15u)) + 0.5) / 16.0;
+                vec3 macro = earth_vMacroMod(earth_worldMod, length(earth_position), extra.w);
                 if (earth_smooth > 0.5) {
-                    earth_dhColour = vec4(earth_vcolour, 1.0);
+                    earth_dhColour = vec4(earth_vcolour * macro, 1.0);
                     earth_dhNormal = normalize(earth_vnormal);
                     return;
                 }
-                earth_dhColour = vec4(earth_rgb(look.x) * earth_rgb(look.y), 1.0);
+                vec3 baseRgb = earth_rgb(look.x) * earth_rgb(look.y);
+                float ovAlpha = float((extra.z >> 24) & 255u) / 255.0;
+                if (ovAlpha > 0.005) {
+                    baseRgb = mix(baseRgb, earth_rgb(extra.z) * earth_rgb(extra.y), ovAlpha);
+                }
+                earth_dhColour = vec4(baseRgb * macro * mix(1.0, earth_ao, 0.7), 1.0);
                 earth_dhNormal = face;
                 if (earth_normal == 0u) return;
                 // Pixels a voxel spans: a face grows by earth_Grow blocks per block of distance to reach a set share of a pixel.
@@ -1259,6 +1625,9 @@ final class FarShaders {
             #ifdef EARTH_GROUND
                 earth_ground();
             #endif
+            #ifdef EARTH_PATCH_MASK
+                earth_patchMask();
+            #endif
             #ifdef EARTH_OWN_DEPTH
                 if (texelFetch(earth_GameDepth, ivec2(gl_FragCoord.xy), 0).r < 1.0) discard;
                 if (length(earth_position.xz) < earth_NearReach) discard;
@@ -1288,7 +1657,6 @@ final class FarShaders {
     static String dhNearFragment(String header) {
         String main = PACK_FALLBACK.substring(PACK_FALLBACK.lastIndexOf("void main() {"));
         return header + PACK_FALLBACK.substring(0, PACK_FALLBACK.length() - main.length()) + """
-                in vec3 earth_position;
                 uniform float earth_NearReach;
                 """ + main.replaceFirst("\\{", "{\n    if (length(earth_position.xz) >= earth_NearReach) discard;");
     }
@@ -1445,18 +1813,26 @@ final class FarShaders {
             const float earth_GrowPixels = 0.46;
 
             void earth_terrainInit() {
-                uvec4 spriteBits = texelFetch(earth_Looks, int(earth_look) * 2);
-                uvec4 look = texelFetch(earth_Looks, int(earth_look) * 2 + 1);
+                int base = int(earth_look) * 3;
+                uvec4 spriteBits = texelFetch(earth_Looks, base);
+                uvec4 look = texelFetch(earth_Looks, base + 1);
+                uvec4 extra = texelFetch(earth_Looks, base + 2);
                 vec4 sprite = uintBitsToFloat(spriteBits);
                 vec3 face = earth_terrainNormals[min(earth_face, 5u)];
                 earth_terrainPosition = earth_position;
                 earth_terrainUv = (sprite.xy + sprite.zw) * 0.5;
                 earth_terrainLight = ivec2(int(earth_light >> 4) * 16, int(earth_light & 15u) * 16);
+                vec3 macro = earth_vMacroMod(earth_worldMod, length(earth_position), extra.w);
                 if (earth_smooth > 0.5) {
-                    earth_terrainColour = vec4(earth_vcolour, 1.0);
+                    earth_terrainColour = vec4(earth_vcolour * macro, 1.0);
                     earth_terrainNormal = dot(earth_vnormal, earth_vnormal) > 1e-12 ? normalize(earth_vnormal) : face;
                 } else {
-                    earth_terrainColour = vec4(earth_rgb(look.x) * earth_rgb(look.y), 1.0);
+                    vec3 baseRgb = earth_rgb(look.x) * earth_rgb(look.y);
+                    float ovAlpha = float((extra.z >> 24) & 255u) / 255.0;
+                    if (ovAlpha > 0.005) {
+                        baseRgb = mix(baseRgb, earth_rgb(extra.z) * earth_rgb(extra.y), ovAlpha);
+                    }
+                    earth_terrainColour = vec4(baseRgb * macro * mix(1.0, earth_ao, 0.7), 1.0);
                     earth_terrainNormal = face;
                     if (earth_normal != 0u) {
                         float voxel = earth_reach / 16.0;
@@ -1503,8 +1879,14 @@ final class FarShaders {
             }
             #endif
             #ifdef EARTH_NEAR_ONLY
+            #ifndef EARTH_POSITION_IN
+            #define EARTH_POSITION_IN
             in vec3 earth_position;
+            #endif
             uniform float earth_NearReach;
+            #endif
+            #ifdef EARTH_PATCH_MASK
+            """ + PATCH_MASK_CODE + """
             #endif
             void earth_terrainBefore() {
             #ifdef EARTH_NEAR_ONLY
@@ -1515,6 +1897,9 @@ final class FarShaders {
             #endif
             #ifdef EARTH_GROUND
                 earth_ground();
+            #endif
+            #ifdef EARTH_PATCH_MASK
+                earth_patchMask();
             #endif
             }
             """;
@@ -1550,6 +1935,9 @@ final class FarShaders {
             #ifdef EARTH_FADE
                 earth_fade();
             #endif
+            #ifdef EARTH_PATCH_MASK
+                earth_patchMask();
+            #endif
                 if (texelFetch(earth_GameDepth, ivec2(gl_FragCoord.xy), 0).r < 1.0) discard;
                 if (length(earth_position.xz) < earth_NearReach) discard;
                 earth_faceDepth = gl_FragCoord.z;
@@ -1572,9 +1960,10 @@ final class FarShaders {
                 vec4 colour = earth_sample();
                 vec2 levels = earth_levels();
                 vec3 tint = earth_tint;
+                float farRamp = smoothstep(earth_NearReach, earth_NearReach + 192.0, length(earth_position.xz));
                 vec2 lost = earth_sunShadow();
-                tint *= 1.0 - lost.x;
-                levels.y *= sqrt(1.0 - lost.y);
+                tint *= (1.0 - lost.x * farRamp) * mix(1.0, earth_ao, 0.45);
+                levels.y *= sqrt(max(0.0, 1.0 - lost.y * farRamp)) * mix(1.0, earth_ao, 0.55);
                 vec2 light = clamp(levels / 15.0 * (15.0 / 16.0) + 0.5 / 16.0, vec2(8.0 / 256.0), vec2(248.0 / 256.0));
                 voxy_emitFragment(VoxyFragmentParameters(colour, floor(earth_tile), earth_atlasUv(), earth_face, earth_look, light,
                         vec4(tint, 1.0), earth_blockId));
@@ -1583,7 +1972,10 @@ final class FarShaders {
 
     /** The slope depth's inputs the shading pass still reads, in place of the slope depth itself. */
     private static final String SHADE_INPUTS = """
+            #ifndef EARTH_POSITION_IN
+            #define EARTH_POSITION_IN
             in vec3 earth_position;
+            #endif
             uniform float earth_NearReach;
             """;
 

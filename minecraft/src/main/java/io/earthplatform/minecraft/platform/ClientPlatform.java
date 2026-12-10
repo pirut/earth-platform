@@ -14,6 +14,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -57,4 +58,7 @@ public interface ClientPlatform {
 
     /** The mod's full settings screen (NeoForge's config screen, also on Fabric). */
     Screen configScreen(Screen parent);
+
+    /** Whether the connected server advertised support for an optional C2S payload channel. */
+    boolean canSendToServer(CustomPacketPayload.Type<?> type);
 }

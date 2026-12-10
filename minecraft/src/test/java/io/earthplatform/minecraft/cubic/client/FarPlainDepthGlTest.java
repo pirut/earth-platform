@@ -54,8 +54,10 @@ class FarPlainDepthGlTest {
 
     /** Every vanilla variant, with the horizon's flags off and on: the defines go in front, as the flags put them. */
     @Test void everyFarTerrainVariantBuilds() {
-        String curve = "#define EARTH_CURVATURE\nconst float earth_Flat = 2000.0;\n", air = "#define EARTH_ATMOSPHERE\n";
-        String[] flags = {"", curve, air, curve + air, curve + air + "#define EARTH_BLOCK_TEXTURES\n"};
+        String curve = FarShaders.VERTEX.contains("EARTH_CURVATURE") ? "" : "#define EARTH_CURVATURE\nconst float earth_Flat = 2000.0;\n";
+        String air = FarShaders.VERTEX.contains("EARTH_ATMOSPHERE") ? "" : "#define EARTH_ATMOSPHERE\n";
+        String blocks = FarShaders.VERTEX.contains("EARTH_BLOCK_TEXTURES") ? "" : "#define EARTH_BLOCK_TEXTURES\n";
+        String[] flags = {"", curve, air, curve + air, curve + air + blocks, FarShaders.TEX_ARRAY, curve + air + FarShaders.TEX_ARRAY};
         for (String flag : flags) {
             for (int fade = 0; fade < 3; fade++)
                 for (String mode : new String[] {"", FarShaders.GROUND, FarShaders.PRECISE_DEPTH}) {
@@ -69,10 +71,17 @@ class FarPlainDepthGlTest {
     }
 
     @Test void curvedWaterShaderBuilds() throws Exception {
-        int program = GlShaders.link(Files.readString(CORE.resolve("earthplatform_water.vsh")), Files.readString(CORE.resolve("earthplatform_water.fsh")), "curved water");
-        for (String uniform : new String[] {"EarthCurvature", "EarthFlat", "EarthDepthBias", "ChunkOffset", "ModelViewMat", "Sampler0", "Sampler2"})
+        String vsh = Files.readString(CORE.resolve("earthplatform_water.vsh"));
+        String fsh = Files.readString(CORE.resolve("earthplatform_water.fsh"));
+        int program = GlShaders.link(vsh, fsh, "curved water");
+        for (String uniform : new String[] {"EarthCurvature", "EarthFlat", "EarthDepthBias", "EarthHaze", "ChunkOffset", "ModelViewMat", "Sampler0", "Sampler2"})
             assertNotEquals(-1, GL20C.glGetUniformLocation(program, uniform), uniform);
         GL20C.glDeleteProgram(program);
+        int runtime = GlShaders.link(vsh, FarWaterShader.injectDefine(fsh, FarWaterShader.RUNTIME_FSH_HEADER), "runtime curved water with precise depth");
+        for (String uniform : new String[] {"EarthSun", "EarthTime", "EarthCamera", "EarthEdge", "EarthNearReach", "EarthAtmosphere", "EarthWaterSprite",
+                "EarthPrecise", "EarthBlocks", "EarthGameProjection", "EarthFarInverse", "EarthGameSteps"})
+            assertNotEquals(-1, GL20C.glGetUniformLocation(runtime, uniform), uniform);
+        GL20C.glDeleteProgram(runtime);
         assertEquals(GL11C.GL_NO_ERROR, GL11C.glGetError());
     }
 

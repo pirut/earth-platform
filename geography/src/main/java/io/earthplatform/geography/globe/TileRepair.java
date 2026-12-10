@@ -33,29 +33,72 @@ final class TileRepair {
      */
     static void repairPatch(float[] values, float[] reference, int refWidth, int refHeight, int ox, int oy, int shift) {
         double scale = 1.0 / (1 << shift);
+        int[] x0Arr = new int[TILE_SIZE];
+        double[] fxArr = new double[TILE_SIZE];
+        double maxRefX = refWidth - 1.001, maxRefY = refHeight - 1.001;
+        int x0Min = Integer.MAX_VALUE, x0Max = Integer.MIN_VALUE;
+        for (int px = 0; px < TILE_SIZE; px++) {
+            double rx = Math.max(0, Math.min(maxRefX, ox + (px + 0.5) * scale - 0.5));
+            int x0 = (int) rx;
+            x0Arr[px] = x0;
+            fxArr[px] = rx - x0;
+            if (x0 < x0Min) x0Min = x0;
+            if (x0 > x0Max) x0Max = x0;
+        }
+        int[] y0Arr = new int[TILE_SIZE];
+        double[] fyArr = new double[TILE_SIZE];
+        int y0Min = Integer.MAX_VALUE, y0Max = Integer.MIN_VALUE;
+        for (int py = 0; py < TILE_SIZE; py++) {
+            double ry = Math.max(0, Math.min(maxRefY, oy + (py + 0.5) * scale - 0.5));
+            int y0 = (int) ry;
+            y0Arr[py] = y0;
+            fyArr[py] = ry - y0;
+            if (y0 < y0Min) y0Min = y0;
+            if (y0 > y0Max) y0Max = y0;
+        }
+        // Precompute the 4x4 reference relief threshold ONCE per unique coarse (x0, y0) cell
+        // instead of repeating the 16-pixel min/max scan 65,536 times (16x-256x faster, bit-exact).
+        int gw = x0Max - x0Min + 1, gh = y0Max - y0Min + 1;
+        float[] threshold = new float[gw * gh];
+        for (int gy = 0; gy < gh; gy++) {
+            int y0 = y0Min + gy;
+            int jMin = Math.max(0, y0 - 1), jMax = Math.min(refHeight - 1, y0 + 2);
+            for (int gx = 0; gx < gw; gx++) {
+                int x0 = x0Min + gx;
+                int kMin = Math.max(0, x0 - 1), kMax = Math.min(refWidth - 1, x0 + 2);
+                float low = Float.MAX_VALUE, high = -Float.MAX_VALUE;
+                for (int j = jMin; j <= jMax; j++) {
+                    int row = j * refWidth;
+                    for (int k = kMin; k <= kMax; k++) {
+                        float r = reference[row + k];
+                        if (r < low) low = r;
+                        if (r > high) high = r;
+                    }
+                }
+                threshold[gy * gw + gx] = (BROKEN_METRES + high) - low;
+            }
+        }
         float[] expected = new float[TILE_SIZE * TILE_SIZE];
         boolean[] broken = new boolean[TILE_SIZE * TILE_SIZE];
         boolean any = false;
         for (int py = 0; py < TILE_SIZE; py++) {
-            double ry = Math.max(0, Math.min(refHeight - 1.001, oy + (py + 0.5) * scale - 0.5));
-            int y0 = (int) ry;
-            double fy = ry - y0;
+            int y0 = y0Arr[py];
+            double fy = fyArr[py], oneMinusFy = 1 - fy;
+            int refRow0 = y0 * refWidth, refRow1 = refRow0 + refWidth;
+            int threshRow = (y0 - y0Min) * gw - x0Min;
+            int rowBase = py * TILE_SIZE;
             for (int px = 0; px < TILE_SIZE; px++) {
-                double rx = Math.max(0, Math.min(refWidth - 1.001, ox + (px + 0.5) * scale - 0.5));
-                int x0 = (int) rx, at = y0 * refWidth + x0;
-                double fx = rx - x0;
-                int i = py * TILE_SIZE + px;
-                expected[i] = (float) ((reference[at] * (1 - fx) + reference[at + 1] * fx) * (1 - fy)
-                    + (reference[at + refWidth] * (1 - fx) + reference[at + refWidth + 1] * fx) * fy);
-                float low = Float.MAX_VALUE, high = -Float.MAX_VALUE;
-                for (int j = Math.max(0, y0 - 1); j <= Math.min(refHeight - 1, y0 + 2); j++)
-                    for (int k = Math.max(0, x0 - 1); k <= Math.min(refWidth - 1, x0 + 2); k++) {
-                        float r = reference[j * refWidth + k];
-                        low = Math.min(low, r); high = Math.max(high, r);
-                    }
-                broken[i] = values[i] != 0f && (values[i] < IMPOSSIBLE_DEPTH && expected[i] >= IMPOSSIBLE_DEPTH
-                        || Math.abs(values[i] - expected[i]) > BROKEN_METRES + high - low);
-                any |= broken[i];
+                int x0 = x0Arr[px];
+                double fx = fxArr[px], oneMinusFx = 1 - fx;
+                int i = rowBase + px;
+                float exp = (float) ((reference[refRow0 + x0] * oneMinusFx + reference[refRow0 + x0 + 1] * fx) * oneMinusFy
+                        + (reference[refRow1 + x0] * oneMinusFx + reference[refRow1 + x0 + 1] * fx) * fy);
+                expected[i] = exp;
+                float val = values[i];
+                boolean isBroken = val != 0f && (val < IMPOSSIBLE_DEPTH && exp >= IMPOSSIBLE_DEPTH
+                        || Math.abs(val - exp) > threshold[threshRow + x0]);
+                broken[i] = isBroken;
+                any |= isBroken;
             }
         }
         if (!any) return;

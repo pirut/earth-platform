@@ -44,13 +44,42 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
         return new double[]{blockX(point), blockZ(point)};
     }
 
+    /** Per-thread Z-row cache so horizontal scans along one Z row reuse exp/atan/cosh without recomputing. */
+    private static final class RowCache {
+        double mpbLat = Double.NaN, zLat = Double.NaN, lat;
+        double mpbScale = Double.NaN, zScale = Double.NaN, scale;
+    }
+
+    private static final ThreadLocal<RowCache> ROW_CACHE = ThreadLocal.withInitial(RowCache::new);
+
+    /** Whether continuous block coordinate {@code z} lies within ±{@value #MAX_LATITUDE} coverage. */
+    public boolean inBounds(double z) {
+        return Double.isFinite(z) && Math.abs(z) <= worldWidthBlocks() / 2;
+    }
+
+    /** Latitude in degrees for continuous block coordinate {@code z}, row-cached per thread (NaN outside coverage). */
+    public double latitude(double z) {
+        if (!inBounds(z)) return Double.NaN;
+        RowCache cache = ROW_CACHE.get();
+        if (cache.zLat == z && cache.mpbLat == metresPerBlock) return cache.lat;
+        double lat = Math.toDegrees(2 * Math.atan(Math.exp(-z * metresPerBlock / RADIUS)) - Math.PI / 2);
+        cache.mpbLat = metresPerBlock;
+        cache.zLat = z;
+        cache.lat = lat;
+        return lat;
+    }
+
+    /** Canonical [-180, 180) longitude in degrees for continuous block coordinate {@code x}, with zero allocation. */
+    public double longitude(double x) {
+        return GeoPoint.wrapLongitude(Math.toDegrees(x * metresPerBlock / RADIUS));
+    }
+
     /** Geographic coordinate of a continuous block-space position, or {@code null} beyond ±{@value #MAX_LATITUDE}. */
     @Override public GeoPoint tryGeographic(double x, double z) {
         if (!Double.isFinite(x) || !Double.isFinite(z)) throw new IllegalArgumentException("Non-finite block position");
-        double half = worldWidthBlocks() / 2;
-        if (Math.abs(z) > half) return null;
+        double lat = latitude(z);
+        if (Double.isNaN(lat)) return null;
         double lon = Math.toDegrees(x * metresPerBlock / RADIUS);
-        double lat = Math.toDegrees(2 * Math.atan(Math.exp(-z * metresPerBlock / RADIUS)) - Math.PI / 2);
         return new GeoPoint(lat, lon);
     }
 
@@ -64,8 +93,16 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
     /** Centre of the integer block column, matching how a voxel at (x, z) occupies [x, x+1). */
     @Override public GeoPoint blockCentre(long x, long z) { return geographic(x + 0.5, z + 0.5); }
 
-    /** Mercator scale factor sec(latitude): projected metres per ground metre at this Z. */
-    public double scaleFactor(double z) { return Math.cosh(z * metresPerBlock / RADIUS); }
+    /** Mercator scale factor sec(latitude): projected metres per ground metre at this Z (row-cached per thread). */
+    public double scaleFactor(double z) {
+        RowCache cache = ROW_CACHE.get();
+        if (cache.zScale == z && cache.mpbScale == metresPerBlock) return cache.scale;
+        double scale = Math.cosh(z * metresPerBlock / RADIUS);
+        cache.mpbScale = metresPerBlock;
+        cache.zScale = z;
+        cache.scale = scale;
+        return scale;
+    }
 
     /** Ground metres covered by one block at this Z. */
     public double groundMetresPerBlock(double z) { return metresPerBlock / scaleFactor(z); }

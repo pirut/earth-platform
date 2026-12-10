@@ -1,8 +1,12 @@
 package io.earthplatform.minecraft.cubic.gen;
 
+import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import it.unimi.dsi.fastutil.HashCommon;
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
 import net.minecraft.util.Mth;
@@ -146,8 +150,12 @@ public final class Strata {
     private final Holder<Biome> badlands;
     private final SimplexNoise wiggle;
     private final Built[] built;
-    private final ConcurrentHashMap<Long, Float> highest = new ConcurrentHashMap<>(), lowest = new ConcurrentHashMap<>(), datum = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Zone> zones = new ConcurrentHashMap<>();
+    /** 16-stripe primitive caches registered with MemoryPressure (no boxed Long/Float, no catastrophic clear()). */
+    private final LongCache extremes = new LongCache(1 << 18);
+    private final FloatCache datum = new FloatCache(1 << 16);
+    private final ObjectCache<Zone> zones = new ObjectCache<>(1 << 18);
+    @SuppressWarnings("unused")
+    private final MemoryPressure.Hook pressure;
 
     public Strata(long seed, Globe globe, Holder<Biome> badlands) {
         this.globe = globe;
@@ -155,6 +163,13 @@ public final class Strata {
         wiggle = new SimplexNoise(new LegacyRandomSource(seed ^ 0x5354524154414CL));
         built = new Built[SEQUENCES.size()];
         for (int i = 0; i < built.length; i++) built[i] = new Built(SEQUENCES.get(i), i);
+        pressure = MemoryPressure.keep(this::shed);
+    }
+
+    private void shed() {
+        extremes.shed();
+        datum.shed();
+        zones.shed();
     }
 
     /** A sequence's rock by whole metres under its datum, and where each formation starts. */
@@ -409,7 +424,7 @@ public final class Strata {
 
     /** The country around a datum cell corner. */
     Zone zone(long i, long j) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
+        long key = HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
         Zone known = zones.get(key);
         if (known != null) return known;
         double metresPerBlock = globe.metresPerBlock(i * (double) CELL, j * (double) CELL);
@@ -424,26 +439,46 @@ public final class Strata {
         }
         Zone zone = WET;
         if (dry) {
-            float datum = corner(i, j), floor = Float.MAX_VALUE;
-            for (int dj = -reach; dj < reach; dj++) for (int di = -reach; di < reach; di++)
-                if (distance(di, dj, cellMetres) <= REACH) floor = Math.min(floor, lowest(i + di, j + dj));
+            // Single combined scan over [-reach, reach) computing datum, floor, walls, and collecting valid
+            // cell heights/distances for the tops check — replacing 3 separate ~40x40 scans and 4 map lookups/cell.
+            int side = 2 * reach;
+            int maxCells = side * side;
+            float[] hiBuf = new float[maxCells];
+            double[] distBuf = new double[maxCells];
+            int cells = 0, walls = 0;
+            float datumVal = -Float.MAX_VALUE, floor = Float.MAX_VALUE;
+            for (int dj = -reach; dj < reach; dj++) {
+                double nz = dj >= 0 ? dj : dj + 1;
+                double nz2 = nz * nz;
+                for (int di = -reach; di < reach; di++) {
+                    double nx = di >= 0 ? di : di + 1;
+                    double distance = Math.sqrt(nx * nx + nz2) * cellMetres;
+                    if (distance > REACH) continue;
+                    long hl = extremes(i + di, j + dj);
+                    float hi = Float.intBitsToFloat((int) (hl >>> 32));
+                    float lo = Float.intBitsToFloat((int) hl);
+                    datumVal = (float) Math.max(datumVal, hi - DIP * distance);
+                    if (lo < floor) floor = lo;
+                    if (hi - lo >= WALL) walls++;
+                    hiBuf[cells] = hi;
+                    distBuf[cells] = distance;
+                    cells++;
+                }
+            }
+            datum.put(key, datumVal);
             // Of the cells that rise above halfway down the cut, how many reach the datum: nearly all on a tableland, whose
             // rims stand level, but few among mountains, whose peaks and ridges stand at every height.
-            double half = (datum + floor) / 2;
-            int high = 0, tops = 0, cells = 0, walls = 0;
-            for (int dj = -reach; dj < reach; dj++) for (int di = -reach; di < reach; di++) {
-                double distance = distance(di, dj, cellMetres);
-                if (distance > REACH) continue;
-                cells++;
-                float top = highest(i + di, j + dj);
-                if (top - lowest(i + di, j + dj) >= WALL) walls++;
-                if (top < half) continue;
+            double half = (datumVal + floor) / 2;
+            int high = 0, tops = 0;
+            for (int c = 0; c < cells; c++) {
+                float hi = hiBuf[c];
+                if (hi < half) continue;
                 high++;
-                if (top + DIP * distance >= datum - TOP) tops++;
+                if (hi + DIP * distBuf[c] >= datumVal - TOP) tops++;
             }
-            zone = new Zone(datum, floor, high == 0 ? 0 : tops / (float) high, tops / (float) Math.max(1, cells), true, walls / (float) Math.max(1, cells));
+            zone = new Zone(datumVal, floor, high == 0 ? 0 : tops / (float) high,
+                    tops / (float) Math.max(1, cells), true, walls / (float) Math.max(1, cells));
         }
-        if (zones.size() > 262_144) zones.clear();
         zones.put(key, zone);
         return zone;
     }
@@ -466,48 +501,233 @@ public final class Strata {
 
     /** The datum at a cell corner: the highest of the cells around less the fall over the distance to them. */
     private float corner(long i, long j) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
-        Float known = datum.get(key);
-        if (known != null) return known;
+        long key = HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
+        float known = datum.get(key);
+        if (!Float.isNaN(known)) return known;
         double metresPerBlock = globe.metresPerBlock(i * (double) CELL, j * (double) CELL);
         double cellMetres = CELL * metresPerBlock;
         int reach = (int) Math.ceil(REACH / cellMetres);
         float best = -Float.MAX_VALUE;
-        for (int dj = -reach; dj < reach; dj++) for (int di = -reach; di < reach; di++) {
-            // Distance from the corner to the nearest point of the cell.
-            double nx = di >= 0 ? di : di + 1, nz = dj >= 0 ? dj : dj + 1;
-            double distance = Math.sqrt(nx * nx + nz * nz) * cellMetres;
-            if (distance > REACH) continue;
-            best = (float) Math.max(best, highest(i + di, j + dj) - DIP * distance);
+        for (int dj = -reach; dj < reach; dj++) {
+            double nz = dj >= 0 ? dj : dj + 1;
+            double nz2 = nz * nz;
+            for (int di = -reach; di < reach; di++) {
+                // Distance from the corner to the nearest point of the cell.
+                double nx = di >= 0 ? di : di + 1;
+                double distance = Math.sqrt(nx * nx + nz2) * cellMetres;
+                if (distance > REACH) continue;
+                best = (float) Math.max(best, highest(i + di, j + dj) - DIP * distance);
+            }
         }
-        if (datum.size() > 65_536) datum.clear();
         datum.put(key, best);
         return best;
     }
 
-    /** The highest of a few coarse elevation samples across a cell. */
-    private float highest(long i, long j) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
-        Float known = highest.get(key);
-        if (known != null) return known;
-        double best = -Double.MAX_VALUE;
-        for (int b = 0; b < 4; b++) for (int a = 0; a < 4; a++)
-            best = Math.max(best, globe.metres((i + (a + 0.5) / 4) * CELL, (j + (b + 0.5) / 4) * CELL));
-        if (highest.size() > 262_144) highest.clear();
-        highest.put(key, (float) best);
-        return (float) best;
+    /** Packed (high << 32 | low) of 4x4 coarse elevation samples across a cell, computed once for both highest and lowest. */
+    private long extremes(long i, long j) {
+        long key = HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
+        long known = extremes.get(key);
+        if (known != Long.MIN_VALUE) return known;
+        double hi = -Double.MAX_VALUE, lo = Double.MAX_VALUE;
+        for (int b = 0; b < 4; b++) for (int a = 0; a < 4; a++) {
+            double m = globe.metres((i + (a + 0.5) / 4) * CELL, (j + (b + 0.5) / 4) * CELL);
+            if (m > hi) hi = m;
+            if (m < lo) lo = m;
+        }
+        float fh = (float) hi;
+        float fl = (float) lo;
+        if (fh == 0f) fh = 0f; // normalize -0.0f so packed value can never collide with Long.MIN_VALUE sentinel
+        long packed = ((long) Float.floatToRawIntBits(fh) << 32) | (Float.floatToRawIntBits(fl) & 0xFFFFFFFFL);
+        extremes.put(key, packed);
+        return packed;
     }
 
-    /** The lowest of a few coarse elevation samples across a cell. */
-    private float lowest(long i, long j) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
-        Float known = lowest.get(key);
-        if (known != null) return known;
-        double best = Double.MAX_VALUE;
-        for (int b = 0; b < 4; b++) for (int a = 0; a < 4; a++)
-            best = Math.min(best, globe.metres((i + (a + 0.5) / 4) * CELL, (j + (b + 0.5) / 4) * CELL));
-        if (lowest.size() > 262_144) lowest.clear();
-        lowest.put(key, (float) best);
-        return (float) best;
+    /** The highest of a few coarse elevation samples across a cell. */
+    private float highest(long i, long j) {
+        return Float.intBitsToFloat((int) (extremes(i, j) >>> 32));
+    }
+
+    // 16-stripe bounded two-generation primitive caches -----------------------------------------
+
+    private static final int STRIPES = 16, STRIPE_MASK = STRIPES - 1;
+
+    private static final class LongCache {
+        private static final class Stripe {
+            Long2LongOpenHashMap young = map(64), old = map(16);
+            private static Long2LongOpenHashMap map(int cap) {
+                Long2LongOpenHashMap m = new Long2LongOpenHashMap(cap);
+                m.defaultReturnValue(Long.MIN_VALUE);
+                return m;
+            }
+        }
+        private final int baseSize;
+        private final Stripe[] stripes = new Stripe[STRIPES];
+        LongCache(int baseSize) {
+            this.baseSize = baseSize;
+            for (int i = 0; i < STRIPES; i++) stripes[i] = new Stripe();
+        }
+        private int stripeCap() { return Math.max(16, MemoryPressure.scaled(baseSize) / STRIPES); }
+        long get(long key) {
+            Stripe s = stripes[(int) (key & STRIPE_MASK)];
+            synchronized (s) {
+                long v = s.young.get(key);
+                if (v != Long.MIN_VALUE) return v;
+                v = s.old.get(key);
+                if (v != Long.MIN_VALUE && s.young.size() < stripeCap()) {
+                    s.young.put(key, v);
+                    s.old.remove(key);
+                }
+                return v;
+            }
+        }
+        void put(long key, long value) {
+            Stripe s = stripes[(int) (key & STRIPE_MASK)];
+            int cap = stripeCap();
+            synchronized (s) {
+                if (s.young.size() >= cap && !s.young.containsKey(key)) {
+                    s.old = s.young;
+                    s.young = Stripe.map(Math.min(cap, 256));
+                }
+                s.young.put(key, value);
+                s.old.remove(key);
+            }
+        }
+        void shed() {
+            int cap = stripeCap();
+            for (Stripe s : stripes) {
+                synchronized (s) {
+                    s.old = Stripe.map(16);
+                    if (s.young.size() > cap) {
+                        Long2LongOpenHashMap next = Stripe.map(cap);
+                        var it = s.young.long2LongEntrySet().fastIterator();
+                        int kept = 0;
+                        while (it.hasNext() && kept++ < cap) {
+                            var e = it.next();
+                            next.put(e.getLongKey(), e.getLongValue());
+                        }
+                        s.young = next;
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class FloatCache {
+        private static final class Stripe {
+            Long2FloatOpenHashMap young = map(64), old = map(16);
+            private static Long2FloatOpenHashMap map(int cap) {
+                Long2FloatOpenHashMap m = new Long2FloatOpenHashMap(cap);
+                m.defaultReturnValue(Float.NaN);
+                return m;
+            }
+        }
+        private final int baseSize;
+        private final Stripe[] stripes = new Stripe[STRIPES];
+        FloatCache(int baseSize) {
+            this.baseSize = baseSize;
+            for (int i = 0; i < STRIPES; i++) stripes[i] = new Stripe();
+        }
+        private int stripeCap() { return Math.max(16, MemoryPressure.scaled(baseSize) / STRIPES); }
+        float get(long key) {
+            Stripe s = stripes[(int) (key & STRIPE_MASK)];
+            synchronized (s) {
+                float v = s.young.get(key);
+                if (!Float.isNaN(v)) return v;
+                v = s.old.get(key);
+                if (!Float.isNaN(v) && s.young.size() < stripeCap()) {
+                    s.young.put(key, v);
+                    s.old.remove(key);
+                }
+                return v;
+            }
+        }
+        void put(long key, float value) {
+            Stripe s = stripes[(int) (key & STRIPE_MASK)];
+            int cap = stripeCap();
+            synchronized (s) {
+                if (s.young.size() >= cap && !s.young.containsKey(key)) {
+                    s.old = s.young;
+                    s.young = Stripe.map(Math.min(cap, 256));
+                }
+                s.young.put(key, value);
+                s.old.remove(key);
+            }
+        }
+        void shed() {
+            int cap = stripeCap();
+            for (Stripe s : stripes) {
+                synchronized (s) {
+                    s.old = Stripe.map(16);
+                    if (s.young.size() > cap) {
+                        Long2FloatOpenHashMap next = Stripe.map(cap);
+                        var it = s.young.long2FloatEntrySet().fastIterator();
+                        int kept = 0;
+                        while (it.hasNext() && kept++ < cap) {
+                            var e = it.next();
+                            next.put(e.getLongKey(), e.getFloatValue());
+                        }
+                        s.young = next;
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class ObjectCache<V> {
+        private static final class Stripe<V> {
+            Long2ObjectOpenHashMap<V> young = new Long2ObjectOpenHashMap<>(64);
+            Long2ObjectOpenHashMap<V> old = new Long2ObjectOpenHashMap<>(16);
+        }
+        private final int baseSize;
+        @SuppressWarnings("unchecked")
+        private final Stripe<V>[] stripes = new Stripe[STRIPES];
+        ObjectCache(int baseSize) {
+            this.baseSize = baseSize;
+            for (int i = 0; i < STRIPES; i++) stripes[i] = new Stripe<>();
+        }
+        private int stripeCap() { return Math.max(16, MemoryPressure.scaled(baseSize) / STRIPES); }
+        @Nullable V get(long key) {
+            Stripe<V> s = stripes[(int) (key & STRIPE_MASK)];
+            synchronized (s) {
+                V v = s.young.get(key);
+                if (v != null) return v;
+                v = s.old.get(key);
+                if (v != null && s.young.size() < stripeCap()) {
+                    s.young.put(key, v);
+                    s.old.remove(key);
+                }
+                return v;
+            }
+        }
+        void put(long key, V value) {
+            Stripe<V> s = stripes[(int) (key & STRIPE_MASK)];
+            int cap = stripeCap();
+            synchronized (s) {
+                if (s.young.size() >= cap && !s.young.containsKey(key)) {
+                    s.old = s.young;
+                    s.young = new Long2ObjectOpenHashMap<>(Math.min(cap, 256));
+                }
+                s.young.put(key, value);
+                s.old.remove(key);
+            }
+        }
+        void shed() {
+            int cap = stripeCap();
+            for (Stripe<V> s : stripes) {
+                synchronized (s) {
+                    s.old = new Long2ObjectOpenHashMap<>(16);
+                    if (s.young.size() > cap) {
+                        Long2ObjectOpenHashMap<V> next = new Long2ObjectOpenHashMap<>(cap);
+                        var it = s.young.long2ObjectEntrySet().fastIterator();
+                        int kept = 0;
+                        while (it.hasNext() && kept++ < cap) {
+                            var e = it.next();
+                            next.put(e.getLongKey(), e.getValue());
+                        }
+                        s.young = next;
+                    }
+                }
+            }
+        }
     }
 }

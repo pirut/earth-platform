@@ -29,7 +29,9 @@ import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
+import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -145,91 +147,239 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Bounded two-generation hydrology cache scaled by {@link MemoryPressure#scaled(int)} and trimmed
-     * on memory pressure, replacing unscaled {@link ConcurrentHashMap} caches with catastrophic clear().
-     * Packs {@code (young, old)} in an immutable {@link Gen} snapshot so lookups, bounded promotions,
-     * rotations, replacements and sheds never race across generations.
+     * on memory pressure, using 16-stripe primitive {@code long}-keyed fastutil maps (zero {@link Long}
+     * boxing, minimal lock contention). Small test capacities (&lt; 256) use a single stripe to preserve
+     * exact single-bucket rotation semantics.
      */
     static final class HydroCache<V> {
-        private record Gen<V>(ConcurrentHashMap<Long, V> young, ConcurrentHashMap<Long, V> old) {}
+        private static final int STRIPES = 16;
+
+        private static final class Stripe<V> {
+            Long2ObjectOpenHashMap<V> young = new Long2ObjectOpenHashMap<>(16);
+            Long2ObjectOpenHashMap<V> old = new Long2ObjectOpenHashMap<>(8);
+            volatile int youngCount;
+            volatile int totalCount;
+        }
 
         private final int baseSize;
-        private volatile Gen<V> gen = new Gen<>(new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+        private final int stripeCount;
+        private final int stripeMask;
+        private final Stripe<V>[] stripes;
 
-        HydroCache(int baseSize) { this.baseSize = baseSize; }
+        @SuppressWarnings("unchecked")
+        HydroCache(int baseSize) {
+            this.baseSize = baseSize;
+            this.stripeCount = baseSize >= 256 ? STRIPES : 1;
+            this.stripeMask = this.stripeCount - 1;
+            this.stripes = new Stripe[this.stripeCount];
+            for (int i = 0; i < this.stripeCount; i++) this.stripes[i] = new Stripe<>();
+        }
 
         int capacity() { return MemoryPressure.scaled(baseSize); }
 
+        private int stripeIndex(long key) {
+            return stripeMask == 0 ? 0 : (int) (HashCommon.mix(key) & stripeMask);
+        }
+
+        private int stripeCapacity(int stripe) {
+            int cap = capacity();
+            if (stripeCount == 1) return cap;
+            return Math.max(1, (cap >> 4) + (stripe < (cap & 15) ? 1 : 0));
+        }
+
         int size() {
-            Gen<V> g = this.gen;
-            return g.young.size() + g.old.size();
+            int sum = 0;
+            for (Stripe<V> s : stripes) sum += s.totalCount;
+            return sum;
         }
 
         int youngSize() {
-            return this.gen.young.size();
+            int sum = 0;
+            for (Stripe<V> s : stripes) sum += s.youngCount;
+            return sum;
         }
 
         @Nullable V get(long key) {
-            Gen<V> g = this.gen;
-            V value = g.young.get(key);
-            if (value != null) return value;
-            synchronized (this) {
-                g = this.gen;
-                value = g.young.get(key);
+            int idx = stripeIndex(key);
+            Stripe<V> s = stripes[idx];
+            synchronized (s) {
+                V value = s.young.get(key);
                 if (value != null) return value;
-                value = g.old.get(key);
-                if (value != null && g.young.size() < capacity()) {
-                    g.young.putIfAbsent(key, value);
-                    g.old.remove(key);
+                value = s.old.get(key);
+                if (value != null && s.young.size() < stripeCapacity(idx)) {
+                    s.young.put(key, value);
+                    s.old.remove(key);
+                    s.youngCount = s.young.size();
+                    s.totalCount = s.youngCount + s.old.size();
                 }
                 return value;
             }
         }
 
         void put(long key, V value) {
-            synchronized (this) {
-                Gen<V> g = this.gen;
-                if (g.young.containsKey(key) || g.old.containsKey(key)) return;
-                insertLocked(key, value);
+            int idx = stripeIndex(key);
+            Stripe<V> s = stripes[idx];
+            synchronized (s) {
+                if (s.young.containsKey(key) || s.old.containsKey(key)) return;
+                insertLocked(s, idx, key, value);
             }
         }
 
         void putOrReplace(long key, V value) {
-            synchronized (this) {
-                insertLocked(key, value);
+            int idx = stripeIndex(key);
+            Stripe<V> s = stripes[idx];
+            synchronized (s) {
+                insertLocked(s, idx, key, value);
             }
         }
 
-        private void insertLocked(long key, V value) {
-            Gen<V> g = this.gen;
-            if (g.young.containsKey(key)) {
-                g.young.put(key, value);
-                g.old.remove(key);
+        private void insertLocked(Stripe<V> s, int idx, long key, V value) {
+            if (s.young.containsKey(key)) {
+                s.young.put(key, value);
+                s.old.remove(key);
+                s.youngCount = s.young.size();
+                s.totalCount = s.youngCount + s.old.size();
                 return;
             }
-            if (g.young.size() >= capacity()) {
-                ConcurrentHashMap<Long, V> nextYoung = new ConcurrentHashMap<>();
+            int cap = stripeCapacity(idx);
+            if (s.young.size() >= cap) {
+                Long2ObjectOpenHashMap<V> nextYoung = new Long2ObjectOpenHashMap<>(Math.min(cap, 256));
                 nextYoung.put(key, value);
-                g = new Gen<>(nextYoung, g.young);
-                this.gen = g;
+                s.old = s.young;
+                s.young = nextYoung;
             } else {
-                g.young.put(key, value);
+                s.young.put(key, value);
             }
-            g.old.remove(key);
+            s.old.remove(key);
+            s.youngCount = s.young.size();
+            s.totalCount = s.youngCount + s.old.size();
         }
 
         void shed() {
-            synchronized (this) {
-                Gen<V> g = this.gen;
-                int limit = capacity();
-                ConcurrentHashMap<Long, V> nextYoung = new ConcurrentHashMap<>(Math.min(g.young.size(), limit));
-                int kept = 0;
-                for (var entry : g.young.entrySet()) {
-                    if (kept++ >= limit) break;
-                    nextYoung.put(entry.getKey(), entry.getValue());
+            for (int idx = 0; idx < stripeCount; idx++) {
+                Stripe<V> s = stripes[idx];
+                int limit = stripeCapacity(idx);
+                synchronized (s) {
+                    s.old = new Long2ObjectOpenHashMap<>(8);
+                    if (s.young.size() > limit) {
+                        Long2ObjectOpenHashMap<V> nextYoung = new Long2ObjectOpenHashMap<>(Math.min(limit, 256));
+                        var it = s.young.long2ObjectEntrySet().fastIterator();
+                        int kept = 0;
+                        while (it.hasNext() && kept++ < limit) {
+                            var entry = it.next();
+                            nextYoung.put(entry.getLongKey(), entry.getValue());
+                        }
+                        s.young = nextYoung;
+                    }
+                    s.youngCount = s.young.size();
+                    s.totalCount = s.youngCount;
                 }
-                this.gen = new Gen<>(nextYoung, new ConcurrentHashMap<>());
             }
         }
+    }
+
+    /** 16-stripe primitive {@code long -> int} two-generation cache (zero {@link Long} or {@link Integer} boxing). */
+    private static final class LongIntHydroCache {
+        private static final int STRIPES = 16, MASK = STRIPES - 1;
+        static final int ABSENT = Integer.MIN_VALUE;
+
+        private static final class Stripe {
+            Long2IntOpenHashMap young = map(64), old = map(16);
+            private static Long2IntOpenHashMap map(int cap) {
+                Long2IntOpenHashMap m = new Long2IntOpenHashMap(cap);
+                m.defaultReturnValue(ABSENT);
+                return m;
+            }
+        }
+
+        private final int baseSize;
+        private final Stripe[] stripes = new Stripe[STRIPES];
+
+        LongIntHydroCache(int baseSize) {
+            this.baseSize = baseSize;
+            for (int i = 0; i < STRIPES; i++) stripes[i] = new Stripe();
+        }
+
+        private int stripeCap() { return Math.max(16, MemoryPressure.scaled(baseSize) / STRIPES); }
+
+        int get(long key) {
+            Stripe s = stripes[(int) (HashCommon.mix(key) & MASK)];
+            synchronized (s) {
+                int v = s.young.get(key);
+                if (v != ABSENT) return v;
+                v = s.old.get(key);
+                if (v != ABSENT && s.young.size() < stripeCap()) {
+                    s.young.put(key, v);
+                    s.old.remove(key);
+                }
+                return v;
+            }
+        }
+
+        void put(long key, int value) {
+            Stripe s = stripes[(int) (HashCommon.mix(key) & MASK)];
+            int cap = stripeCap();
+            synchronized (s) {
+                if (s.young.containsKey(key) || s.old.containsKey(key)) return;
+                if (s.young.size() >= cap) {
+                    s.old = s.young;
+                    s.young = Stripe.map(Math.min(cap, 256));
+                }
+                s.young.put(key, value);
+            }
+        }
+
+        void shed() {
+            int cap = stripeCap();
+            for (Stripe s : stripes) {
+                synchronized (s) {
+                    s.old = Stripe.map(16);
+                    if (s.young.size() > cap) {
+                        Long2IntOpenHashMap next = Stripe.map(Math.min(cap, 256));
+                        var it = s.young.long2IntEntrySet().fastIterator();
+                        int kept = 0;
+                        while (it.hasNext() && kept++ < cap) {
+                            var e = it.next();
+                            next.put(e.getLongKey(), e.getIntValue());
+                        }
+                        s.young = next;
+                    }
+                }
+            }
+        }
+    }
+
+    /** Per-thread column memo reusing Strata.Layers across surveyed/columnSurface/layers and deduplicating frayed/ecoregion. */
+    private static final Object NO_STRATA = new Object();
+    private static final int STRATA_MEMO_SIZE = 64, STRATA_MEMO_MASK = STRATA_MEMO_SIZE - 1;
+
+    private static final class ColumnMemo {
+        final long[] strataKeys = new long[STRATA_MEMO_SIZE];
+        final Object[] strataVals = new Object[STRATA_MEMO_SIZE];
+        int frayX = Integer.MIN_VALUE, frayZ = Integer.MIN_VALUE;
+        boolean frayValid;
+        double frayLat, frayLon;
+        int ecoX = Integer.MIN_VALUE, ecoZ = Integer.MIN_VALUE, ecoVal;
+
+        ColumnMemo() {
+            Arrays.fill(strataKeys, Long.MIN_VALUE);
+        }
+    }
+
+    private final ThreadLocal<ColumnMemo> columnMemo = ThreadLocal.withInitial(ColumnMemo::new);
+
+    @Nullable private Strata.Layers cachedStrata(int x, int z) {
+        ColumnMemo memo = columnMemo.get();
+        long key = ((long) x << 32) | (z & 0xFFFFFFFFL);
+        int slot = (int) (HashCommon.mix(key) & STRATA_MEMO_MASK);
+        if (memo.strataKeys[slot] == key) {
+            Object v = memo.strataVals[slot];
+            return v == NO_STRATA ? null : (Strata.Layers) v;
+        }
+        Strata.Layers layers = strata.layers(x, z, SEA + 0.5);
+        memo.strataKeys[slot] = key;
+        memo.strataVals[slot] = layers == null ? NO_STRATA : layers;
+        return layers;
     }
 
     /** Deduplicates concurrent computations for the same key and unwraps {@link MissingTerrainException} cleanly. */
@@ -384,10 +534,19 @@ public final class EarthGenerator extends SurfaceGenerator {
             @Override public double metresPerBlock(double x, double z) { return grid.groundMetresPerBlock(x, z); }
             @Override public boolean arid(double x, double z) {
                 if (climate == null) return false;
-                GeoPoint p = grid.tryGeographic(x, z);
-                if (p == null || !(Math.abs(p.latitude()) <= 90)) return false;
+                double lat, lon;
+                if (mercator != null) {
+                    lat = mercator.latitude(z);
+                    if (Double.isNaN(lat) || !(Math.abs(lat) <= 90)) return false;
+                    lon = mercator.longitude(x);
+                } else {
+                    GeoPoint p = grid.tryGeographic(x, z);
+                    if (p == null || !(Math.abs(p.latitude()) <= 90)) return false;
+                    lat = p.latitude();
+                    lon = p.longitude();
+                }
                 double h = metres(x, z);
-                ClimateSource.Climate c = climate.at(p.latitude(), p.longitude(), Double.isFinite(h) ? Math.max(0, h) : 0);
+                ClimateSource.Climate c = climate.at(lat, lon, Double.isFinite(h) ? Math.max(0, h) : 0);
                 if (c == null) return false;
                 ClimateZone zone = ClimateZone.of(c.koppen(), c.meanTemperature(), c.warmestQuarter());
                 return zone == ClimateZone.HOT_DESERT || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.COLD_STEPPE;
@@ -403,7 +562,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         this.pressure = MemoryPressure.keep(this::shedCaches);
     }
 
-    @Override protected Strata.Layers layers(int x, int z) { return strata.layers(x, z, SEA + 0.5); }
+    @Override protected Strata.Layers layers(int x, int z) { return cachedStrata(x, z); }
 
     @Override public String id() { return ID; }
     @Override public int seaLevel() { return SEA; }
@@ -595,6 +754,8 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override public boolean farPreviews(int level) { return PREVIEWS && cover != null && climate != null && level >= Far.PREVIEW_LEVEL && level <= Far.MAX_LEVEL; }
+    @Override public boolean farBlocks() { return true; }
+    @Override public boolean zoomSnapshotsOffThread() { return true; }
 
     @Override protected void previewing(int level) { previewing.get()[0] = level; }
 
@@ -643,9 +804,9 @@ public final class EarthGenerator extends SurfaceGenerator {
         out[1] = DRY;
     }
 
-    /** The surface for a quick stand-in: every rule of {@link #surface}, read with the coarse climate (see {@link #local}) and no rock layers. */
+    /** The surface for a quick stand-in: every rule of {@link #surface}, read with the coarse climate (see {@link #local}), no imagery, no cones, and no rock layers. */
     @Override protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) {
-        return surface(x, z, ground, water, slope, 1 << level);
+        return surface(x, z, ground, water, slope, 1 << level, null);
     }
 
     /**
@@ -693,19 +854,6 @@ public final class EarthGenerator extends SurfaceGenerator {
                     catch (RuntimeException failure) { missed.accept("land cover", failure); }
                 });
             }
-        }
-        // Volcanic cones are looked for on the coarsest tiles, up to some fifteen kilometres past a column.
-        {
-            int zoom = COARSEST_ZOOM;
-            double far = outer + 16384;
-            collectTiles(zoom, x, z, far, (tx, ty) -> {
-                Tile tile = new Tile(zoom, tx, ty);
-                if (!asked.add(tile)) return;
-                loads.add(() -> {
-                    try { tiles.tile(tile.zoom, tile.x, tile.y); }
-                    catch (RuntimeException failure) { missed.accept("elevation tile " + tile.zoom + "/" + tile.x + "/" + tile.y, failure); }
-                });
-            });
         }
         for (GeoBox box : geoBoxes(x, z, outer)) {
             loads.add(0, () -> {
@@ -818,7 +966,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (voxel <= 8) detail += fbm(relief, x / 27.0, z / 27.0, 3) * amplitude;
         if (voxel <= 2) detail += (0.5 - Math.abs(crags.getValue(x / 9.0, z / 9.0))) * amplitude * 0.6 * Math.min(1, steep);
         // Layered rock steps into ledges and cliffs, with little noise to break its level beds.
-        Strata.Layers rock = strata.layers(x, z, SEA + 0.5);
+        Strata.Layers rock = cachedStrata(x, z);
         if (rock != null) { detail *= rock.calm(metres); metres = rock.terrace(metres); }
         int y = Mth.floor(SEA + 0.5 + metres + detail);
         // Ground beside the sea never dips under its level, so the sea stays where it is;
@@ -2101,8 +2249,18 @@ public final class EarthGenerator extends SurfaceGenerator {
             return riverSurface(x, z) - BANK;
         }
         if (rivers == null) return DRY;
-        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-        if (point == null || rivers.near(point.latitude(), point.longitude()) < RiverMap.EDGE) return DRY;
+        double lat, lon;
+        if (mercator != null) {
+            lat = mercator.latitude(z + 0.5);
+            if (Double.isNaN(lat)) return DRY;
+            lon = mercator.longitude(x + 0.5);
+        } else {
+            GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+            if (point == null) return DRY;
+            lat = point.latitude();
+            lon = point.longitude();
+        }
+        if (rivers.near(lat, lon) < RiverMap.EDGE) return DRY;
         return riverSurface(x, z) - BANK;
     }
 
@@ -2188,10 +2346,18 @@ public final class EarthGenerator extends SurfaceGenerator {
         double metresPerBlock = grid.groundMetresPerBlock(ix, iz);
         double x = warpCoverX(ix, iz, voxel, metresPerBlock), z = warpCoverZ(ix, iz, voxel, metresPerBlock);
         int overview = overview(metresPerBlock, voxel);
-        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-        boolean water = point != null
-                && cover.code(point.latitude(), point.longitude(), overview) == WorldCoverSource.WATER
-                && !iceWater(x, z, overview, metresPerBlock);
+        boolean water;
+        if (mercator != null) {
+            double lat = mercator.latitude(z + 0.5);
+            water = !Double.isNaN(lat)
+                    && cover.code(lat, mercator.longitude(x + 0.5), overview) == WorldCoverSource.WATER
+                    && !iceWater(x, z, overview, metresPerBlock);
+        } else {
+            GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+            water = point != null
+                    && cover.code(point.latitude(), point.longitude(), overview) == WorldCoverSource.WATER
+                    && !iceWater(x, z, overview, metresPerBlock);
+        }
         memo.wcKeys[slot] = key;
         memo.wcWater[slot] = water;
         return water;
@@ -2247,14 +2413,27 @@ public final class EarthGenerator extends SurfaceGenerator {
         x = wx;
         z = wz;
         int overview = overview(metresPerBlock, voxel);
-        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-        if (point == null) return WorldCoverSource.NO_DATA;
-        int code = cover.code(point.latitude(), point.longitude(), overview);
+        double lat, lon;
+        GeoPoint point = null;
+        if (mercator != null) {
+            lat = mercator.latitude(z + 0.5);
+            if (Double.isNaN(lat)) return WorldCoverSource.NO_DATA;
+            lon = mercator.longitude(x + 0.5);
+        } else {
+            point = grid.tryGeographic(x + 0.5, z + 0.5);
+            if (point == null) return WorldCoverSource.NO_DATA;
+            lat = point.latitude();
+            lon = point.longitude();
+        }
+        int code = cover.code(lat, lon, overview);
         boolean mappedWater = code == WorldCoverSource.WATER;
         if (mappedWater) {
             if (iceWater(x, z, overview, metresPerBlock)) return WorldCoverSource.SNOW_AND_ICE;
             // Stray water is told by a survey of the ground round it on fine tiles: a quick stand-in leaves it water.
-            if (voxel <= STRAY_VOXEL && !quick()) code = strayWater(x, z, point);
+            if (voxel <= STRAY_VOXEL && !quick()) {
+                if (point == null) point = new GeoPoint(lat, lon);
+                code = strayWater(x, z, point);
+            }
             if (code == WorldCoverSource.WATER) return code;
         }
         // The river map traces each river down fine tiles and the surface water: a quick stand-in shows only the rivers the land cover kept.
@@ -2268,8 +2447,11 @@ public final class EarthGenerator extends SurfaceGenerator {
         // the year, and the river map traced its sheet flood as a mesh of channels that joined the sea and drowned it.
         if (rivers != null && voxel <= RIVER_VOXEL && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE
                 && code != WorldCoverSource.WETLAND
-                && rivers.strength(point.latitude(), point.longitude()) >= RiverMap.EDGE
-                && (code != WorldCoverSource.BUILT_UP || narrowRiver(point) && !climbingTownRiver(x, z, point))) return RIVER;
+                && rivers.strength(lat, lon) >= RiverMap.EDGE) {
+            if (code != WorldCoverSource.BUILT_UP) return RIVER;
+            if (point == null) point = new GeoPoint(lat, lon);
+            if (narrowRiver(point) && !climbingTownRiver(x, z, point)) return RIVER;
+        }
         return code;
     }
 
@@ -4903,9 +5085,9 @@ public final class EarthGenerator extends SurfaceGenerator {
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> DRY_MEMO_SHIFT);
         if (memo.dryKeys[slot] == key) return memo.dry[slot];
         // Shared between the workers: columns side by side are made on different threads and ask about the same cells.
-        Integer known = dryCells.get(key);
-        int kind = known != null ? known : dryCell(cx, cz, level, quick);
-        if (known == null) dryCells.put(key, kind);
+        int known = dryCells.get(key);
+        int kind = known != LongIntHydroCache.ABSENT ? known : dryCell(cx, cz, level, quick);
+        if (known == LongIntHydroCache.ABSENT) dryCells.put(key, kind);
         memo.dryKeys[slot] = key;
         memo.dry[slot] = kind;
         return kind;
@@ -4913,7 +5095,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     private static final boolean DRY_CELLS = !"false".equals(System.getProperty("earthplatform.earth.dryCells"));
     private static final int DRY_MEMO_SHIFT = 64 - 8;
-    private final HydroCache<Integer> dryCells = new HydroCache<>(1 << 15);
+    private final LongIntHydroCache dryCells = new LongIntHydroCache(1 << 15);
     /** The least a cell is across, as a power of two of blocks: 16 voxels each way, but no smaller than this. */
     private static final int DRY_CELL_SHIFT = 7;
     /** Latitudes and longitudes round Estonia, whose surveyed rivers are drawn from their own records ({@link EstonianRivers}). */
@@ -4930,10 +5112,22 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (!(mNorth > 0) || !(mSouth > 0)) return CELL_WET;
         double pixelBlocks = PIXEL_METRES / Math.min(mNorth, mSouth);
         double margin = Math.max(8, 2.5 * voxel) + 2 + pixelBlocks;
-        GeoPoint a = grid.tryGeographic(x0 - margin, z0 - margin), b = grid.tryGeographic(x0 + size + margin, z0 + size + margin);
-        if (a == null || b == null) return CELL_WET;
-        double south = Math.min(a.latitude(), b.latitude()), north = Math.max(a.latitude(), b.latitude());
-        double west = a.longitude(), east = b.longitude();
+        double south, north, west, east;
+        if (mercator != null) {
+            double latA = mercator.latitude(z0 - margin), latB = mercator.latitude(z0 + size + margin);
+            if (Double.isNaN(latA) || Double.isNaN(latB)) return CELL_WET;
+            south = Math.min(latA, latB);
+            north = Math.max(latA, latB);
+            west = mercator.longitude(x0 - margin);
+            east = mercator.longitude(x0 + size + margin);
+        } else {
+            GeoPoint a = grid.tryGeographic(x0 - margin, z0 - margin), b = grid.tryGeographic(x0 + size + margin, z0 + size + margin);
+            if (a == null || b == null) return CELL_WET;
+            south = Math.min(a.latitude(), b.latitude());
+            north = Math.max(a.latitude(), b.latitude());
+            west = a.longitude();
+            east = b.longitude();
+        }
         if (!(west < east) || east - west > 5 || !(Math.abs(south) < 89) || !(Math.abs(north) < 89)) return CELL_WET;
         boolean streams = rivers != null && voxel <= RIVER_VOXEL && !quick;
         if (streams && surveyedRivers && north > DRY_SURVEYED_SOUTH && south < DRY_SURVEYED_NORTH && east > DRY_SURVEYED_WEST && west < DRY_SURVEYED_EAST) return CELL_WET;
@@ -4941,7 +5135,18 @@ public final class EarthGenerator extends SurfaceGenerator {
         int low = Math.min(overview(mNorth, voxel), overview(mSouth, voxel)), high = Math.max(overview(mNorth, voxel), overview(mSouth, voxel));
         int kind = CELL_UNREAD;
         for (int overview = low; overview <= high; overview++) {
-            // Steps under a pixel of that overview, both ends read: every pixel the box touches is read.
+            // Vectorized raw-block scan directly over WorldCover's 1024x1024 byte tiles (no per-pixel projection/lookup).
+            int scanned = cover.scanBox(south, west, north, east, overview, WorldCoverSource.WATER);
+            if (scanned != Integer.MIN_VALUE) {
+                if (scanned == WorldCoverSource.WATER) return CELL_WET;
+                if (scanned == -1) kind = CELL_LAND;
+                else if (scanned >= 0) {
+                    if (kind == CELL_UNREAD) kind = scanned;
+                    else if (kind != scanned) kind = CELL_LAND;
+                }
+                continue;
+            }
+            // Fallback for antimeridian/edge boxes.
             double step = 0.9 * (1 << overview) / WorldCoverSource.PIXELS_PER_DEGREE;
             int rows = (int) Math.ceil((north - south) / step), columns = (int) Math.ceil((east - west) / step);
             for (int j = 0; j <= rows; j++) {
@@ -4991,7 +5196,10 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     private double latitude(int x, int z) {
         if (mercator != null) {
-            return Math.toDegrees(2 * Math.atan(Math.exp(-(z + 0.5) * settings.metresPerBlock() / MercatorGrid.RADIUS)) - Math.PI / 2);
+            double lat = mercator.latitude(z + 0.5);
+            return Double.isNaN(lat)
+                    ? Math.toDegrees(2 * Math.atan(Math.exp(-(z + 0.5) * settings.metresPerBlock() / MercatorGrid.RADIUS)) - Math.PI / 2)
+                    : lat;
         }
         GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
         return point == null ? 0.0 : point.latitude();
@@ -5010,10 +5218,18 @@ public final class EarthGenerator extends SurfaceGenerator {
      */
     public double airTemperature(int x, int y, int z) {
         if (climate != null) {
-            GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-            if (point != null && Math.abs(point.latitude()) <= 90) {
-                ClimateSource.Climate c = climate.ifLoaded(point.latitude(), point.longitude(), Math.max(-500, y - SEA));
-                if (c != null) return c.meanTemperature();
+            if (mercator != null) {
+                double lat = mercator.latitude(z + 0.5);
+                if (!Double.isNaN(lat) && Math.abs(lat) <= 90) {
+                    ClimateSource.Climate c = climate.ifLoaded(lat, mercator.longitude(x + 0.5), Math.max(-500, y - SEA));
+                    if (c != null) return c.meanTemperature();
+                }
+            } else {
+                GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+                if (point != null && Math.abs(point.latitude()) <= 90) {
+                    ClimateSource.Climate c = climate.ifLoaded(point.latitude(), point.longitude(), Math.max(-500, y - SEA));
+                    if (c != null) return c.meanTemperature();
+                }
             }
         }
         return temperature(x, z, y);
@@ -5034,10 +5250,10 @@ public final class EarthGenerator extends SurfaceGenerator {
      * Barbados' scrub on 1500 to 1800, as monsoon or rainforest climate, all dense jungle, where the islands are dry
      * forest, scrub and grass (#369). Wet ground in a dry ecoregion, as St Lucia's mountains on over 2000 mm, keeps its jungle.
      */
-    private ClimateZone zone(ClimateSource.Climate c, GeoPoint point) {
+    private ClimateZone zone(ClimateSource.Climate c, double latitude, double longitude) {
         ClimateZone zone = ClimateZone.of(c.koppen(), c.meanTemperature(), c.warmestQuarter());
         if (!seasonalTropics || zone != ClimateZone.RAINFOREST || c.precipitation() >= DRY_ECOREGION_RAIN) return zone;
-        return seasonalZone(zone, c.precipitation(), c.precipitation() >= RAINFOREST_RAIN && dryEcoregion(point.latitude(), point.longitude()));
+        return seasonalZone(zone, c.precipitation(), c.precipitation() >= RAINFOREST_RAIN && dryEcoregion(latitude, longitude));
     }
 
     /** A rainforest climate's zone in worlds pinned to seasonal tropics, for whether its ecoregion is dry (#369). */
@@ -5067,20 +5283,42 @@ public final class EarthGenerator extends SurfaceGenerator {
         int metres = Math.max(0, y - SEA);
         if (climate != null && quick()) {
             // A quick stand-in reads every thirty-second row alone, at the column's own longitude and height.
-            GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
-            ClimateSource.Climate c = point != null && Math.abs(point.latitude()) <= 90 ? climate.coarse(point.latitude(), point.longitude(), metres) : null;
-            if (c != null) return new Local(zone(c, point), c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
+            double lat, lon;
+            boolean ok;
+            if (mercator != null) {
+                lat = mercator.latitude(z + 0.5);
+                ok = !Double.isNaN(lat) && Math.abs(lat) <= 90;
+                lon = ok ? mercator.longitude(x + 0.5) : 0;
+            } else {
+                GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+                ok = point != null && Math.abs(point.latitude()) <= 90;
+                lat = ok ? point.latitude() : 0;
+                lon = ok ? point.longitude() : 0;
+            }
+            ClimateSource.Climate c = ok ? climate.coarse(lat, lon, metres) : null;
+            if (c != null) return new Local(zone(c, lat, lon), c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
         } else if (climate != null) {
             // Zone borders follow the 1 km grid; a gentle warp of a few hundred metres bends them, and finer layers down
             // to a few blocks fray them, so forest gives way to taiga in tongues and patches rather than along a curve.
             double perBlock = 1 / grid.groundMetresPerBlock(x, z);
-            GeoPoint point = grid.tryGeographic(
-                    x + 0.5 + (warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
-                            + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C58L) * 3,
-                    z + 0.5 + (warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
-                            + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C5AL) * 3);
-            ClimateSource.Climate c = point == null ? null : climate.at(point.latitude(), point.longitude(), metres);
-            if (c != null) return new Local(zone(c, point), c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
+            double wx = x + 0.5 + (warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                    + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C58L) * 3;
+            double wz = z + 0.5 + (warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                    + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C5AL) * 3;
+            double lat, lon;
+            boolean ok;
+            if (mercator != null) {
+                lat = mercator.latitude(wz);
+                ok = !Double.isNaN(lat);
+                lon = ok ? mercator.longitude(wx) : 0;
+            } else {
+                GeoPoint point = grid.tryGeographic(wx, wz);
+                ok = point != null;
+                lat = ok ? point.latitude() : 0;
+                lon = ok ? point.longitude() : 0;
+            }
+            ClimateSource.Climate c = ok ? climate.at(lat, lon, metres) : null;
+            if (c != null) return new Local(zone(c, lat, lon), c.meanTemperature(), c.warmestQuarter(), c.precipitation(), c.koppen());
         }
         double t = temperature(x, z, y);
         return new Local(ClimateZone.of(ClimateSource.NO_DATA, t, t + 10), t, t + 10, 800, ClimateSource.NO_DATA);
@@ -5292,7 +5530,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
-            Strata.Layers rock = quick() ? null : strata.layers(x, z, SEA + 0.5);
+            Strata.Layers rock = quick() ? null : cachedStrata(x, z);
             return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
         }
         if (t < -8) {
@@ -6201,14 +6439,12 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** The rock map's class under a column, its borders wandering as the ecoregions' do. */
     private int rock(int x, int z) {
-        GeoPoint p = frayed(x, z);
-        return p == null ? 0 : maps.rock(p.latitude(), p.longitude());
+        ColumnMemo memo = frayedMemo(x, z);
+        return !memo.frayValid ? 0 : maps.rock(memo.frayLat, memo.frayLon);
     }
 
     /** Summits of volcanic cones, by 1024-block cell: x, z and the mean height of the ring round them, or none. */
     private final RecentCache<double[]> cones = new RecentCache<>(1 << 16);
-    /** The same as a quick stand-in finds them, on the coarsest tiles, which it has for the whole view: kept apart, as the two may differ at a cone's edge. */
-    private final RecentCache<double[]> quickCones = new RecentCache<>(1 << 16);
     private static final double[] NO_CONE = {};
 
     /**
@@ -6218,13 +6454,14 @@ public final class EarthGenerator extends SurfaceGenerator {
      * the Matterhorn, Everest and Mont Blanc, have high neighbours and ridges that rise again, and fail the test.
      */
     private boolean cone(int x, int z) {
+        // Quick stand-in previews stay lightweight and skip the 41-sample volcanic cone elevation scan.
+        if (quick()) return false;
         // Each cell finds its own summit, so a cone is looked for from the cells round about too: its edge then follows its
         // own ring and height, not the cells' square borders. The ring wanders a little, so it is no perfect circle either.
         double wx = x + warpX.getValue(x / 700.0, z / 700.0) * 600, wz = z + warpZ.getValue(x / 700.0, z / 700.0) * 600;
-        boolean quick = quick();
-        GlobalElevation dem = plain[quick ? COARSEST_ZOOM : FAR_ZOOM];
+        GlobalElevation dem = plain[FAR_ZOOM];
         for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-            double[] c = coneOf((x >> 10) + i, (z >> 10) + j, dem, quick ? quickCones : cones);
+            double[] c = coneOf((x >> 10) + i, (z >> 10) + j, dem, cones);
             if (c.length == 0) continue;
             double dx = wx - c[0], dz = wz - c[1];
             if (dx * dx + dz * dz < 5000.0 * 5000.0 && dem.metres(x, z) > c[2]) return true;
@@ -6257,26 +6494,54 @@ public final class EarthGenerator extends SurfaceGenerator {
         return c;
     }
 
-    /** The ecoregion at a column, or 0 off the real Earth or where the map has none. */
+    /** The ecoregion at a column, or 0 off the real Earth or where the map has none (memoized per column). */
     private int ecoregion(int x, int z) {
         Ecoregions map = cover == null ? null : Ecoregions.get();
         if (map == null) return 0;
-        GeoPoint p = frayed(x, z);
-        return p == null ? 0 : map.ecoregion(p.latitude(), p.longitude());
+        ColumnMemo memo = columnMemo.get();
+        if (memo.ecoX == x && memo.ecoZ == z) return memo.ecoVal;
+        frayedMemo(memo, x, z);
+        int eco = !memo.frayValid ? 0 : map.ecoregion(memo.frayLat, memo.frayLon);
+        memo.ecoX = x;
+        memo.ecoZ = z;
+        memo.ecoVal = eco;
+        return eco;
     }
 
     /**
      * Where a column reads the maps whose cells are 5 km squares: through a warp of a few hundred metres, with finer
      * layers down to a few blocks, so their borders wander and fray like a real change of country rather than
-     * running dead straight.
+     * running dead straight. Deduplicated per thread across {@link #ecoregion}, {@link #typed}, and {@link #rock}.
      */
-    @Nullable private GeoPoint frayed(int x, int z) {
+    private ColumnMemo frayedMemo(int x, int z) {
+        return frayedMemo(columnMemo.get(), x, z);
+    }
+
+    private ColumnMemo frayedMemo(ColumnMemo memo, int x, int z) {
+        if (memo.frayX == x && memo.frayZ == z) return memo;
         double perBlock = 1 / grid.groundMetresPerBlock(x, z);
         double dx = (warpX.getValue(x / 1700.0 + 31.7, z / 1700.0 - 4.1) * 600 + warpX.getValue(x / 310.0 - 8.3, z / 310.0 + 17.2) * 140
                 + warpX.getValue(x / 47.0 + 2.9, z / 47.0 - 6.6) * 24) * perBlock + grain(x, z, 0x45434FL) * 3;
         double dz = (warpZ.getValue(x / 1700.0 + 31.7, z / 1700.0 - 4.1) * 600 + warpZ.getValue(x / 310.0 - 8.3, z / 310.0 + 17.2) * 140
                 + warpZ.getValue(x / 47.0 + 2.9, z / 47.0 - 6.6) * 24) * perBlock + grain(x, z, 0x45435AL) * 3;
-        return grid.tryGeographic(x + dx, z + dz);
+        if (mercator != null) {
+            double lat = mercator.latitude(z + dz);
+            memo.frayValid = !Double.isNaN(lat);
+            if (memo.frayValid) {
+                memo.frayLat = lat;
+                memo.frayLon = mercator.longitude(x + dx);
+            }
+        } else {
+            GeoPoint p = grid.tryGeographic(x + dx, z + dz);
+            memo.frayValid = p != null;
+            if (p != null) {
+                memo.frayLat = p.latitude();
+                memo.frayLon = p.longitude();
+            }
+        }
+        memo.frayX = x;
+        memo.frayZ = z;
+        return memo;
     }
 
     private boolean oldRegion(int x, int z, java.util.function.Predicate<GeoPoint> predicate) {
@@ -6354,6 +6619,10 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** How red a column's bare ground is from orbit, 0 for pale sand and grey rock to 1 for the red of Australia's centre. */
     private double redness(int x, int z) {
+        if (mercator != null) {
+            double lat = mercator.latitude(z);
+            return Double.isNaN(lat) ? 0 : maps.red(lat, mercator.longitude(x));
+        }
         GeoPoint p = grid.tryGeographic(x, z);
         return p == null ? 0 : maps.red(p.latitude(), p.longitude());
     }
@@ -6404,6 +6673,10 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Organic carbon in a column's topsoil, 0 for none to 1 for peat and deep forest litter. */
     private double soilCarbon(int x, int z) {
+        if (mercator != null) {
+            double lat = mercator.latitude(z);
+            return Double.isNaN(lat) ? 0 : maps.carbon(lat, mercator.longitude(x));
+        }
         GeoPoint p = grid.tryGeographic(x, z);
         return p == null ? 0 : maps.carbon(p.latitude(), p.longitude());
     }
@@ -6530,6 +6803,66 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Leaves over trees' bare log ends, in worlds that read the canopy map, unless the player chose vanilla trees. */
     @Override protected boolean cappedCrowns() { return canopy != null && customTrees(); }
+
+    /**
+     * When every interior voxel of an L1 far column has {@code trees == 0}, skips {@code farTrees()} completely over
+     * uniform ocean/open water, uniform snow/ice sheets, and inland hot deserts using the already-cached WorldCover
+     * tile block scan. Returns {@code true} conservatively whenever any tree might overhang from the border.
+     */
+    @Override protected boolean mayHaveTreesNear(int x0, int z0, int width) {
+        if (cover == null || mercator == null) return true;
+        int margin = TREE_REACH + 20;
+        double mNorth = grid.groundMetresPerBlock(x0, z0 - margin);
+        double mSouth = grid.groundMetresPerBlock(x0, z0 + width + margin);
+        if (!(mNorth > 0) || !(mSouth > 0)) return true;
+        double pad = margin + PIXEL_METRES / Math.min(mNorth, mSouth);
+        double latA = mercator.latitude(z0 - pad), latB = mercator.latitude(z0 + width + pad);
+        if (Double.isNaN(latA) || Double.isNaN(latB)) return true;
+        double south = Math.min(latA, latB), north = Math.max(latA, latB);
+        double west = mercator.longitude(x0 - pad), east = mercator.longitude(x0 + width + pad);
+        if (!(west < east) || east - west > 5 || !(Math.abs(south) < 89) || !(Math.abs(north) < 89)) return true;
+        int low = Math.min(overview(mNorth, 1), overview(mSouth, 1));
+        int high = Math.max(overview(mNorth, 1), overview(mSouth, 1));
+        int seen = -2;
+        for (int ov = low; ov <= high; ov++) {
+            int scanned = cover.scanBox(south, west, north, east, ov, -1);
+            if (scanned < 0) return true;
+            if (seen == -2) seen = scanned;
+            else if (seen != scanned) return true;
+        }
+        if (seen == WorldCoverSource.SNOW_AND_ICE) return false;
+        if (seen == WorldCoverSource.WATER) {
+            int[] sample = new int[2];
+            int midX = x0 + (width >> 1), midZ = z0 + (width >> 1);
+            int[][] pts = {
+                    {x0 - TREE_REACH, z0 - TREE_REACH}, {x0 + width + TREE_REACH, z0 - TREE_REACH},
+                    {x0 - TREE_REACH, z0 + width + TREE_REACH}, {x0 + width + TREE_REACH, z0 + width + TREE_REACH},
+                    {midX, midZ}
+            };
+            for (int[] p : pts) {
+                ground(p[0], p[1], sample);
+                if (sample[1] == DRY || sample[1] <= sample[0]) return true;
+            }
+            return false;
+        }
+        if (seen == WorldCoverSource.BARE && climate != null && !ModdedBiomes.isModdedBiome(desert)) {
+            int[] sample = new int[2];
+            int midX = x0 + (width >> 1), midZ = z0 + (width >> 1);
+            int[][] pts = {
+                    {x0 - TREE_REACH, z0 - TREE_REACH}, {x0 + width + TREE_REACH, z0 - TREE_REACH},
+                    {x0 - TREE_REACH, z0 + width + TREE_REACH}, {x0 + width + TREE_REACH, z0 + width + TREE_REACH},
+                    {midX, midZ}
+            };
+            for (int[] p : pts) {
+                ground(p[0], p[1], sample);
+                if (sample[0] <= SEA + BEACH_RISE + 32) return true;
+                Local local = local(p[0], p[1], sample[0]);
+                if (local == null || local.zone() != ClimateZone.HOT_DESERT) return true;
+            }
+            return false;
+        }
+        return true;
+    }
 
     /** Palms other mods add to a biome grow only where the climate allows, by the same rule as the regional ones. */
     @Override protected boolean palmsGrow(int x, int z, int y) {
@@ -6861,10 +7194,11 @@ public final class EarthGenerator extends SurfaceGenerator {
      */
     @Nullable private Surface typed(Local local, double patch, int x, int z, ModdedBiomes modded) {
         if (forestTypes == null) return null;
-        GeoPoint p = frayed(x, z);
-        if (p == null) return null;
+        ColumnMemo memo = frayedMemo(x, z);
+        if (!memo.frayValid) return null;
+        double lat = memo.frayLat, lon = memo.frayLon;
         double[] mix = forestMix.get();
-        if (!forestTypes.at(p.latitude(), p.longitude(), mix)) return null;
+        if (!forestTypes.at(lat, lon, mix)) return null;
         double needle = mix[0], evergreen = mix[1], t = local.temperature();
         boolean conifer = woods(x, z, 0x434F4EL) < needle, evergreenBroadleaf = woods(x, z, 0x455647L) < evergreen;
         // Conifers among the broadleaf in mixed woods, none where the map has broadleaf alone.
@@ -6882,7 +7216,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 // Evergreen forest on a drier climate's wet hills, as on the Western Ghats' slopes and in the Atlantic Forest.
                 // Not in a dry ecoregion on middling rain, where the evergreen woods are dry forest, as round Kingston (#369).
                 if (local.zone() == ClimateZone.TROPICAL_DRY && evergreenBroadleaf && evergreen > 0.6 && local.rain() > 1000 && tropicalForest(x, z)
-                        && !(seasonalTropics && local.rain() < DRY_ECOREGION_RAIN && dryEcoregion(p.latitude(), p.longitude())))
+                        && !(seasonalTropics && local.rain() < DRY_ECOREGION_RAIN && dryEcoregion(lat, lon)))
                     yield new Surface(modded.rainforest, GRASS, DIRT, 80, 0, 0, 160, 170, true, Tree.JUNGLE);
                 yield null;
             }

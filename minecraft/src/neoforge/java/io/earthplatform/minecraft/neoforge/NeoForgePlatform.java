@@ -28,6 +28,10 @@ public final class NeoForgePlatform implements Platform {
 
     @Override public void sendToServer(CustomPacketPayload payload) { PacketDistributor.sendToServer(payload); }
 
+    @Override public boolean canSendToPlayer(ServerPlayer player, CustomPacketPayload.Type<?> type) {
+        return player.connection != null && player.connection.hasChannel(type);
+    }
+
     @Override @Nullable public Channel channel(ServerPlayer player) {
         Connection connection = player.connection == null ? null : player.connection.getConnection();
         return connection == null || connection.isMemoryConnection() ? null : connection.channel();

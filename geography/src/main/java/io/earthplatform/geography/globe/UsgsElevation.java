@@ -109,6 +109,21 @@ public final class UsgsElevation implements ElevationLayer, AutoCloseable {
 
     @Override public String id() { return reading.id; }
 
+    @Override public boolean covers(int zoom, int x, int y) {
+        if (zoom < MIN_ZOOM) return false;
+        int size = TerrariumTileSource.TILE_SIZE;
+        double world = (double) size * (1L << zoom);
+        double north = Mercator.latitude((double) y * size, world), south = Mercator.latitude((double) (y + 1) * size, world);
+        double west = (double) x * size / world * 360 - 180, east = (double) (x + 1) * size / world * 360 - 180;
+        for (int top = (int) Math.ceil(south); top <= (int) Math.ceil(north); top++)
+            for (int left = (int) Math.floor(west); left <= (int) Math.floor(east); left++) {
+                if (RELEASES.containsKey(key(top, Math.floorMod(left + 180, 360) - 180))) return true;
+            }
+        return false;
+    }
+
+    @Override public boolean usesPrefetch() { return false; }
+
     /** What 3DEP holds under a tile's pixels: each one's share of data around it, and its metres where that share is over half. */
     private record Readings(double[] shares, double[] metres, boolean whole) {
         /** A tile 3DEP has nothing for. */

@@ -77,6 +77,10 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
 
     @Override public String id() { return id; }
 
+    @Override public boolean covers(int zoom, int x, int y) { return reads(zoom, x, y); }
+
+    @Override public boolean usesPlan() { return false; }
+
     /** Whether a tile is read from this source at all. */
     boolean reads(int zoom, int x, int y) { return zoom >= minZoom && coverage.covers(zoom, x, y); }
 

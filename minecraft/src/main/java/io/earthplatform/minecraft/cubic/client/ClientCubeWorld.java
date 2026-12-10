@@ -9,7 +9,9 @@ import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.compat.CubicMaps;
 import io.earthplatform.minecraft.cubic.compat.FlywheelCompat;
 import io.earthplatform.minecraft.cubic.net.CubePayloads;
+import io.earthplatform.minecraft.cubic.net.LocalPipe;
 import io.earthplatform.minecraft.platform.Platform;
+import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -22,6 +24,7 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /** Client copy of the cubes the server streamed to this player, plus their meshes. */
 public final class ClientCubeWorld extends CubeWorld {
@@ -29,6 +32,8 @@ public final class ClientCubeWorld extends CubeWorld {
     private final Registry<Biome> biomes;
     final CubeRenderer renderer;
     private final FarRenderer far;
+    private final Object localPipeToken;
+    private boolean drainingLocalPipe;
     @Nullable private Object shaderIds;
 
     public ClientCubeWorld(ClientLevel level) {
@@ -36,6 +41,7 @@ public final class ClientCubeWorld extends CubeWorld {
         super(level, true);
         this.client = level;
         this.biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
+        this.localPipeToken = LocalPipe.attach(level.dimension());
         this.renderer = new CubeRenderer(this);
         this.far = new FarRenderer(this);
     }
@@ -73,15 +79,52 @@ public final class ClientCubeWorld extends CubeWorld {
         renderer.blockChanged(pos, old, state);
     }
 
+    @Override public int loadedCubes() {
+        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
+        return super.loadedCubes();
+    }
+
+    @Override @Nullable public Cube cubeAtBlock(int x, int y, int z) {
+        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
+        return super.cubeAtBlock(x, y, z);
+    }
+
     @Override public int getBrightness(LightLayer layer, BlockPos pos) {
         int light = renderer.light(pos, layer);
         return light >= 0 ? light : super.getBrightness(layer, pos);
     }
 
+    /** Client thread: drains zero-copy singleplayer near-cube events delivered via {@link LocalPipe}. */
+    public void drainLocalPipe() {
+        if (drainingLocalPipe || !isOwnerThread() || renderer.isScheduling()) return;
+        if (!LocalPipe.hasCubes(localPipeToken)) return;
+        drainingLocalPipe = true;
+        try {
+            for (LocalPipe.CubeEvent event; (event = LocalPipe.pollCube(localPipeToken)) != null; ) {
+                if (event instanceof LocalPipe.CubeSection cube) {
+                    receiveSection(cube.x(), cube.y(), cube.z(), cube.section(), cube.blockEntities());
+                } else if (event instanceof LocalPipe.CubeUnloadEvent unload) {
+                    unloadInternal(unload.keys());
+                } else if (event instanceof LocalPipe.BlockChangesEvent changes) {
+                    applyInternal(changes.changes());
+                } else if (event instanceof LocalPipe.ColumnTopsEvent topsEvent) {
+                    topsInternal(topsEvent.tops());
+                }
+            }
+        } finally {
+            drainingLocalPipe = false;
+        }
+    }
+
     public void receive(CubePayloads.CubeData payload) {
-        Cube cube = new Cube(payload.x(), payload.y(), payload.z(), CubeCodec.readSection(payload.section(), biomes));
+        drainLocalPipe();
+        receiveSection(payload.x(), payload.y(), payload.z(), CubeCodec.readSection(payload.section(), biomes), payload.blockEntities());
+    }
+
+    private void receiveSection(int x, int y, int z, LevelChunkSection section, List<CompoundTag> blockEntities) {
+        Cube cube = new Cube(x, y, z, section);
         adopt(cube);
-        for (CompoundTag tag : payload.blockEntities()) {
+        for (CompoundTag tag : blockEntities) {
             BlockEntity entity = getBlockEntity(new BlockPos(tag.getInt("x"), tag.getInt("y"), tag.getInt("z")), true);
             if (entity != null) Platform.INSTANCE.handleUpdateTag(entity, tag, client.registryAccess());
         }
@@ -96,6 +139,7 @@ public final class ClientCubeWorld extends CubeWorld {
      * there, rather than only what the server happened to send after it. Client thread.
      */
     public void snapshot(java.util.function.Consumer<net.minecraft.network.protocol.common.custom.CustomPacketPayload> out) {
+        drainLocalPipe();
         far.snapshot(out);
         for (var entry : tops.long2ObjectEntrySet()) {
             long column = entry.getLongKey();
@@ -119,6 +163,11 @@ public final class ClientCubeWorld extends CubeWorld {
     }
 
     public void unload(long[] keys) {
+        drainLocalPipe();
+        unloadInternal(keys);
+    }
+
+    private void unloadInternal(long[] keys) {
         for (long key : keys) {
             Cube cube = cubes.get(key);
             if (cube != null) forget(cube);
@@ -127,6 +176,11 @@ public final class ClientCubeWorld extends CubeWorld {
     }
 
     public void apply(CubePayloads.BlockChanges payload) {
+        drainLocalPipe();
+        applyInternal(payload);
+    }
+
+    private void applyInternal(CubePayloads.BlockChanges payload) {
         for (CubePayloads.Change change : payload.changes()) {
             BlockPos pos = new BlockPos(change.x(), change.y(), change.z());
             if (Cubic.TRACE) io.earthplatform.minecraft.EarthPlatformMod.LOGGER.info("cubic: client change at {} -> {} (cube present: {})",
@@ -142,6 +196,11 @@ public final class ClientCubeWorld extends CubeWorld {
     }
 
     public void tops(CubePayloads.ColumnTops payload) {
+        drainLocalPipe();
+        topsInternal(payload);
+    }
+
+    private void topsInternal(CubePayloads.ColumnTops payload) {
         long column = CubeKey.column(payload.cubeX(), payload.cubeZ());
         int[] old = putTops(column, payload.tops());
         renderer.topsChanged(payload.cubeX(), payload.cubeZ(), old, payload.tops());
@@ -186,6 +245,7 @@ public final class ClientCubeWorld extends CubeWorld {
 
     /** Drops every cube; the server streams them again, for example after a respawn. */
     public void reset() {
+        LocalPipe.clearCubes(client.dimension());
         for (Cube cube : new java.util.ArrayList<>(cubes.values())) {
             forget(cube);
             renderer.drop(cube.key);
@@ -194,6 +254,7 @@ public final class ClientCubeWorld extends CubeWorld {
     }
 
     public void close() {
+        LocalPipe.detach(client.dimension(), localPipeToken);
         renderer.close();
         far.close();
         for (Cube cube : new java.util.ArrayList<>(cubes.values())) forget(cube);

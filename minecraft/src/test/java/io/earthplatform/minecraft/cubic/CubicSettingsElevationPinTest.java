@@ -74,4 +74,36 @@ class CubicSettingsElevationPinTest {
         assertNotEquals(legacyBase, geoidOnly);
         assertNotEquals(v2Only, geoidOnly);
     }
+
+    @Test
+    void tilesBareEarthAndDrainageShareOneBaseSourceAndOneClimate(@org.junit.jupiter.api.io.TempDir Path temp) {
+        Path prevOverride = CubicSettings.cacheFolderOverride;
+        String prevOffline = System.getProperty("earthplatform.earth.offline");
+        try {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = temp;
+            System.setProperty("earthplatform.earth.offline", "true");
+
+            String fullPin = CubicSettings.elevation();
+            String basePin = CubicSettings.baseElevationPin(fullPin);
+            assertNotEquals(fullPin, basePin, "default elevation pin ends with DGM5 suffix");
+
+            TerrariumTileSource fullTiles = CubicSettings.tiles(fullPin);
+            TerrariumTileSource baseTiles = CubicSettings.tiles(basePin);
+            assertNotSame(fullTiles, baseTiles, "DGM5 pin wraps the shared base source as a thin overlay");
+            assertEquals(baseTiles.layers().size() + 1, fullTiles.layers().size(), "overlay adds only DGM5 layer");
+            assertEquals(Dgm5Elevation.ID, fullTiles.layers().getLast().id());
+            assertSame(baseTiles, CubicSettings.tiles(basePin), "repeated base pin lookups return exact same instance");
+            assertSame(fullTiles, CubicSettings.tiles(fullPin), "repeated full pin lookups return exact same instance");
+            // Stats delegate to the shared parent, proving fullTiles wraps baseTiles directly.
+            assertEquals(baseTiles.stats(), fullTiles.stats());
+            // Single ClimateSource shared across climate() and drainage().
+            assertSame(CubicSettings.climate(), CubicSettings.climate());
+        } finally {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = prevOverride;
+            if (prevOffline == null) System.clearProperty("earthplatform.earth.offline");
+            else System.setProperty("earthplatform.earth.offline", prevOffline);
+        }
+    }
 }

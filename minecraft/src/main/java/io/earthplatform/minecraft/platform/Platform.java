@@ -29,6 +29,9 @@ public interface Platform {
 
     void sendToServer(CustomPacketPayload payload);
 
+    /** Whether {@code player}'s client advertised support for an optional S2C payload channel. */
+    boolean canSendToPlayer(ServerPlayer player, CustomPacketPayload.Type<?> type);
+
     /** The network channel to a player, or null for one in this process or not connected. */
     @Nullable Channel channel(ServerPlayer player);
 

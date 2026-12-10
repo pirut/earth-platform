@@ -38,6 +38,16 @@ final class FabricPayloads implements Payloads {
         return this;
     }
 
+    @Override
+    public <T extends CustomPacketPayload> Payloads optionalToClient(CustomPacketPayload.Type<T> type, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, Consumer<T> handler) {
+        return toClient(type, codec, handler);
+    }
+
+    @Override
+    public <T extends CustomPacketPayload> Payloads optionalToServer(CustomPacketPayload.Type<T> type, StreamCodec<? super RegistryFriendlyByteBuf, T> codec, BiConsumer<T, ServerPlayer> handler) {
+        return toServer(type, codec, handler);
+    }
+
     static void registerClient() {
         for (ToClient<?> receiver : CLIENT) receiver.register();
     }

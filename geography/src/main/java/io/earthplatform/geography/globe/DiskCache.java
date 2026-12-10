@@ -13,6 +13,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -52,18 +53,24 @@ public final class DiskCache {
         return bytes;
     }
 
-    /** How often a cache file's modified time is refreshed during a long session so LRU order stays current. */
-    private static final long TOUCH_INTERVAL_MS = 60_000L;
+    /** How often a cache file's modified time is refreshed during a session (throttled in memory to avoid metadata syscall storms). */
+    private static final long TOUCH_INTERVAL_MS = 3_600_000L;
     /** Grace window keeping files touched in the last minute when trimming an active session back to its limit. */
     private static final long SESSION_GRACE_MS = 60_000L;
+    private static final int MAX_TOUCH_TRACKED = 65_536;
+    private static final ConcurrentHashMap<Path, Long> lastTouched = new ConcurrentHashMap<>();
 
-    /** Marks a cache file used, refreshing its timestamp periodically during long sessions. */
+    /** Marks a cache file used, refreshing its timestamp at most once per hour per path in memory. */
     static void used(Path cached) {
+        long now = System.currentTimeMillis();
+        Long prev = lastTouched.get(cached);
+        if (prev != null && now - prev < TOUCH_INTERVAL_MS) return;
         try {
-            long now = System.currentTimeMillis();
             long modified = Files.getLastModifiedTime(cached).toMillis();
             if (modified < SESSION || now - modified >= TOUCH_INTERVAL_MS)
                 Files.setLastModifiedTime(cached, FileTime.fromMillis(now));
+            if (lastTouched.size() >= MAX_TOUCH_TRACKED) lastTouched.clear();
+            lastTouched.put(cached, now);
         } catch (IOException | RuntimeException ignored) {
             // Read-only or gone: it is then only trimmed sooner.
         }

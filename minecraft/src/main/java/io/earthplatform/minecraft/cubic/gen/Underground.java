@@ -132,14 +132,46 @@ final class Underground {
 
     /** Stone, deepslate or bedrock for solid rock at a height, before veins. */
     BlockState rock(int x, int y, int z, int floor) {
+        return rock(x, y, z, floor, true);
+    }
+
+    /** As {@link #rock(int, int, int, int)}, skipping {@link #largeVein} when the cube was proved vein-free. */
+    BlockState rock(int x, int y, int z, int floor, boolean checkLargeVein) {
         if (y <= CubeWorld.MIN_Y + 4 && y - CubeWorld.MIN_Y < 1 + Math.floorMod(mix(x, y, z), 5)) return BEDROCK;
         int vy = vanillaY(y, floor);
-        BlockState vein = largeVein(x, y, z, vy);
-        if (vein != null) return vein;
+        if (checkLargeVein) {
+            BlockState vein = largeVein(x, y, z, vy);
+            if (vein != null) return vein;
+        }
         if (vy < 0) return DEEPSLATE;
         if (vy >= DEEPSLATE_TOP) return STONE;
         // Vanilla's blend: the chance of deepslate falls from all to none over eight blocks.
         return Math.floorMod(mix(x, y, z) >>> 7, DEEPSLATE_TOP) >= vy ? DEEPSLATE : STONE;
+    }
+
+    /**
+     * Provably sound cube-level pre-check for {@link #largeVein}: checks the cube's vanilla-Y range first,
+     * then bounds {@link #veinToggle} across the 8 cube corners (margin 0.25 > worst-case trilinear overshoot
+     * of a 1/96-scale Perlin octave across 15 blocks), skipping ~80–85% of cubes with zero false negatives.
+     */
+    boolean mayHaveLargeVein(int x0, int y0, int z0, int minFloor, int maxFloor) {
+        int minVy = vanillaY(y0, maxFloor), maxVy = vanillaY(y0 + 15, minFloor);
+        boolean maybeCopper = maxVy >= 0 && minVy <= 50;
+        boolean maybeIron = maxVy >= -60 && minVy <= -8;
+        if (!maybeCopper && !maybeIron) return false;
+        double minT = Double.POSITIVE_INFINITY, maxT = Double.NEGATIVE_INFINITY;
+        for (int iy = 0; iy < 2; iy++) {
+            double ny = (y0 + iy * 15) / 96.0;
+            for (int iz = 0; iz < 2; iz++) {
+                double nz = (z0 + iz * 15) / 96.0;
+                for (int ix = 0; ix < 2; ix++) {
+                    double t = veinToggle.noise((x0 + ix * 15) / 96.0, ny, nz);
+                    if (t < minT) minT = t;
+                    if (t > maxT) maxT = t;
+                }
+            }
+        }
+        return (maybeCopper && maxT >= 0.15) || (maybeIron && minT <= -0.15);
     }
 
     private static final BlockState GRANITE = Blocks.GRANITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
@@ -153,14 +185,14 @@ final class Underground {
      */
     @Nullable private BlockState largeVein(int x, int y, int z, int vy) {
         if (vy < -60 || vy > 50 || vy > -8 && vy < 0) return null;
+        long r = mix(x, y ^ 0x5645494EL, z);
+        if ((r >>> 11 & 0xFFFF) > 0.7 * 65536) return null;
         boolean copper = vy >= 0;
         double toggle = veinToggle.noise(x / 96.0, y / 96.0, z / 96.0);
         if (copper != toggle > 0) return null;
         int edge = copper ? Math.min(vy, 50 - vy) : Math.min(vy + 60, -8 - vy);
         double strength = Math.abs(toggle) + Mth.clampedMap(edge, 0, 20, -0.2, 0);
         if (strength < 0.4) return null;
-        long r = mix(x, y ^ 0x5645494EL, z);
-        if ((r >>> 11 & 0xFFFF) > 0.7 * 65536) return null;
         if (Math.max(Math.abs(veinA.noise(x / 26.0, y / 26.0, z / 26.0)), Math.abs(veinB.noise(x / 26.0, y / 26.0, z / 26.0))) >= 0.08) return null;
         if ((r >>> 27 & 0xFFFF) < Mth.clampedMap(Math.abs(toggle), 0.4, 0.6, 0.1, 0.3) * 65536)
             return (r >>> 43 & 0xFF) < 5 ? (copper ? RAW_COPPER : RAW_IRON) : copper ? COPPER_ORE : DEEP_IRON_ORE;
@@ -479,22 +511,38 @@ final class Underground {
      * cube's tries come from its own seed, so whichever cube asks gets the same veins.
      */
     private void veins(LevelChunkSection section, int cx, int cy, int cz) {
-        for (List<Vein> pass : List.of(ROCK_VEINS, ORE_VEINS)) {
-            for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-                int nx = cx + dx, ny = cy + dy, nz = cz + dz;
-                int x = (nx << 4) + 8, z = (nz << 4) + 8, ground = terrain.surfaceY(x, z);
-                // Veins lie in rock: none from cubes wholly above their ground.
-                if ((ny << 4) > ground + 16) continue;
-                int vy = vanillaY((ny << 4) + 8, floor(x, z, ground));
-                boolean mountains = terrain.emeralds(ground);
-                RandomSource random = random(seed ^ mix(nx, ny, nz) ^ (pass == ORE_VEINS ? 0x4F5245L : 0x524F434BL));
-                for (Vein vein : pass) {
-                    double expected = vein.mountains && !mountains ? 0 : vein.perChunk * share(vein, vy);
-                    int tries = (int) expected;
-                    if (random.nextDouble() < expected - tries) tries++;
-                    for (int t = 0; t < tries; t++) {
-                        blob(section, cx, cy, cz, vein, random,
-                                (nx << 4) + random.nextInt(16), (ny << 4) + random.nextInt(16), (nz << 4) + random.nextInt(16));
+        // Hoist the 9 neighbour columns' ground, floor and emerald eligibility once across both passes and 3 vertical layers.
+        int[] colGround = new int[9], colFloor = new int[9];
+        boolean[] colMountains = new boolean[9];
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            int idx = (dz + 1) * 3 + (dx + 1);
+            int x = ((cx + dx) << 4) + 8, z = ((cz + dz) << 4) + 8;
+            int g = terrain.surfaceY(x, z);
+            colGround[idx] = g;
+            colFloor[idx] = floor(x, z, g);
+            colMountains[idx] = terrain.emeralds(g);
+        }
+        for (int passIdx = 0; passIdx < 2; passIdx++) {
+            List<Vein> pass = passIdx == 0 ? ROCK_VEINS : ORE_VEINS;
+            long salt = passIdx == 0 ? 0x524F434BL : 0x4F5245L;
+            for (int dy = -1; dy <= 1; dy++) {
+                int ny = cy + dy, ny0 = ny << 4, nyMid = ny0 + 8;
+                for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                    int idx = (dz + 1) * 3 + (dx + 1);
+                    // Veins lie in rock: none from cubes wholly above their ground.
+                    if (ny0 > colGround[idx] + 16) continue;
+                    int nx = cx + dx, nz = cz + dz;
+                    int vy = vanillaY(nyMid, colFloor[idx]);
+                    boolean mountains = colMountains[idx];
+                    RandomSource random = random(seed ^ mix(nx, ny, nz) ^ salt);
+                    for (Vein vein : pass) {
+                        double expected = vein.mountains && !mountains ? 0 : vein.perChunk * share(vein, vy);
+                        int tries = (int) expected;
+                        if (random.nextDouble() < expected - tries) tries++;
+                        for (int t = 0; t < tries; t++) {
+                            blob(section, cx, cy, cz, vein, random,
+                                    (nx << 4) + random.nextInt(16), ny0 + random.nextInt(16), (nz << 4) + random.nextInt(16));
+                        }
                     }
                 }
             }

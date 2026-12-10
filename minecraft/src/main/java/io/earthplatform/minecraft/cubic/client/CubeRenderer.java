@@ -12,6 +12,7 @@ import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.cubic.Timings;
 import io.earthplatform.minecraft.cubic.ViewOrder;
 import io.earthplatform.minecraft.cubic.compat.FlywheelCompat;
+import io.earthplatform.minecraft.cubic.mixin.FrustumAccess;
 import io.earthplatform.minecraft.platform.ClientPlatform;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -20,7 +21,6 @@ import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +44,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
 
 /**
@@ -51,16 +52,17 @@ import org.joml.Matrix4f;
  * the vanilla terrain shaders, the way LevelRenderer draws its own sections.
  */
 public final class CubeRenderer {
-    /** Cube mesher threads: up to three, or {@code -Dearthplatform.cubes.meshThreads}. */
-    private static final int THREAD_COUNT = Math.clamp(Integer.getInteger("earthplatform.cubes.meshThreads", Math.min(3, Runtime.getRuntime().availableProcessors() / 2)), 1, 16);
+    /** Cube mesher threads: {@code clamp(cores / 2, 2, 6)}, or {@code -Dearthplatform.cubes.meshThreads}. */
+    private static final int THREAD_COUNT = Math.clamp(Integer.getInteger("earthplatform.cubes.meshThreads",
+            Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 6)), 1, 16);
     private static final ExecutorService POOL = Executors.newFixedThreadPool(THREAD_COUNT,
             NamedThreads.numbered("Earth cube mesher", Thread.NORM_PRIORITY - 1));
-    private static final int NEIGHBOUR_WAIT_TICKS = 20;
+    private static final int NEIGHBOUR_WAIT_TICKS = 4;
     /**
-     * {@code -Dearthplatform.cubes.reuseSnapshots=true}: a cube's blocks are copied once for all the snapshots it is in
-     * ({@link CubeSnapshotCache}) instead of once for each of up to 27.
+     * Enabled by default ({@code -Dearthplatform.cubes.reuseSnapshots=false} to disable): a cube's blocks are copied once
+     * for all the snapshots it is in ({@link CubeSnapshotCache}) instead of once for each of up to 27.
      */
-    private static final boolean REUSE_SNAPSHOTS = Boolean.getBoolean("earthplatform.cubes.reuseSnapshots");
+    private static final boolean REUSE_SNAPSHOTS = !"false".equals(System.getProperty("earthplatform.cubes.reuseSnapshots"));
     /**
      * A finished mesh made from older contents than its cube now has, while the cube has a mesh to go on drawing, is
      * thrown away rather than uploaded: the newer one follows. Not more than this many times running, so a cube that
@@ -99,6 +101,8 @@ public final class CubeRenderer {
     private final Long2IntOpenHashMap retireBy = new Long2IntOpenHashMap();
     private static final int RETIRE_TICKS = 100;
     private final List<Mesh> visible = new ArrayList<>();
+    private long[] visibleKeys = new long[256];
+    private Mesh[] visibleScratch = new Mesh[256];
     private final CubeOcclusion occlusion = new CubeOcclusion();
     /** Where the meshes live on the GPU when cubes share buffers by region ({@link CubeRegions#ON}). */
     private final CubeRegions regions = new CubeRegions();
@@ -347,6 +351,7 @@ public final class CubeRenderer {
     // Scheduling ---------------------------------------------------------------------------------
 
     public void tick() {
+        if (world != null) world.drainLocalPipe();
         ticks++;
         retire();
         if (ticks % 20 == 0) regions.sweep();
@@ -359,31 +364,41 @@ public final class CubeRenderer {
                 && world.cube(CubeKey.pack(x, y, z + 1)) != null && world.cube(CubeKey.pack(x, y, z - 1)) != null;
     }
 
+    private boolean scheduling;
+
+    boolean isScheduling() { return scheduling; }
+
     private void schedule(Vec3 camera, float yaw) {
+        if (world != null) world.drainLocalPipe();
         int limit = CubeWorkBudget.inFlight(paceNanos, THREAD_COUNT);
         // Every worker slot taken: nothing would start, so the dirty cubes need no look.
         if (dirty.isEmpty() || building.size() >= limit) return;
         double lookX = ViewOrder.lookX(yaw), lookZ = ViewOrder.lookZ(yaw);
         int cx = (int) Math.floor(camera.x) >> 4, cy = (int) Math.floor(camera.y) >> 4, cz = (int) Math.floor(camera.z) >> 4;
         LongArrayList ready = new LongArrayList(), order = new LongArrayList();
-        for (LongIterator it = dirty.iterator(); it.hasNext(); ) {
-            long key = it.nextLong();
-            if (building.contains(key)) continue;
-            Cube cube = world.cube(key);
-            if (cube == null) { it.remove(); dirtySince.remove(key); continue; }
-            // Air needs no worker, so it never waits its turn: high in the sky every cube is air,
-            // and a per-frame cap on them all held back the ground cubes behind thousands of them.
-            if (cube.isEmpty()) { it.remove(); dirtySince.remove(key); compileEmpty(key); continue; }
-            if (!meshRetryAt.isEmpty() && meshRetryAt.containsKey(key) && ticks < meshRetryAt.get(key)) continue;
-            if (!neighboursReady(key) && ticks - dirtySince.get(key) < NEIGHBOUR_WAIT_TICKS) continue;
-            long dx = CubeKey.x(key) - cx, dy = CubeKey.y(key) - cy, dz = CubeKey.z(key) - cz, distance = dx * dx + dy * dy * 2 + dz * dz;
-            // Cubes out of view count as further off, so the view fills in first.
-            if (ViewOrder.ON) {
-                double later = ViewOrder.later(dx, dz, lookX, lookZ, 1.5);
-                distance = (long) (distance * later * later);
+        scheduling = true;
+        try {
+            for (LongIterator it = dirty.iterator(); it.hasNext(); ) {
+                long key = it.nextLong();
+                if (building.contains(key)) continue;
+                Cube cube = world.cube(key);
+                if (cube == null) { it.remove(); dirtySince.remove(key); continue; }
+                // Air needs no worker, so it never waits its turn: high in the sky every cube is air,
+                // and a per-frame cap on them all held back the ground cubes behind thousands of them.
+                if (cube.isEmpty()) { it.remove(); dirtySince.remove(key); compileEmpty(key); continue; }
+                if (!meshRetryAt.isEmpty() && meshRetryAt.containsKey(key) && ticks < meshRetryAt.get(key)) continue;
+                if (!neighboursReady(key) && ticks - dirtySince.get(key) < NEIGHBOUR_WAIT_TICKS) continue;
+                long dx = CubeKey.x(key) - cx, dy = CubeKey.y(key) - cy, dz = CubeKey.z(key) - cz, distance = dx * dx + dy * dy * 2 + dz * dz;
+                // Cubes out of view count as further off, so the view fills in first.
+                if (ViewOrder.ON) {
+                    double later = ViewOrder.later(dx, dz, lookX, lookZ, 1.5);
+                    distance = (long) (distance * later * later);
+                }
+                order.add(orderEntry(distance, ready.size()));
+                ready.add(key);
             }
-            order.add(orderEntry(distance, ready.size()));
-            ready.add(key);
+        } finally {
+            scheduling = false;
         }
         int count = Math.min(ready.size(), limit - building.size());
         if (count <= 0) return;
@@ -605,7 +620,30 @@ public final class CubeRenderer {
         for (Mesh mesh : meshes.values()) see(mesh, frustum, position, seen);
         // Retiring meshes stand in for far terrain still coming: always drawn while they last.
         for (Mesh mesh : retiring.values()) see(mesh, frustum, position, null);
-        visible.sort(Comparator.comparingDouble(mesh -> mesh.distance));
+        sortVisible();
+    }
+
+    /** Zero-allocation primitive distance sort for {@link #visible} (ascending distance, stable by original index). */
+    private void sortVisible() {
+        int n = visible.size();
+        if (n <= 1) return;
+        if (visibleKeys.length < n) {
+            int cap = Math.max(n, visibleKeys.length << 1);
+            visibleKeys = new long[cap];
+            visibleScratch = new Mesh[cap];
+        }
+        for (int i = 0; i < n; i++) {
+            Mesh mesh = visible.get(i);
+            visibleScratch[i] = mesh;
+            float dist = (float) Math.min(mesh.distance, Float.MAX_VALUE);
+            int key = dist > 0.0F ? Float.floatToRawIntBits(dist) : 0;
+            visibleKeys[i] = ((long) key << 32) | (i & 0xFFFFFFFFL);
+        }
+        Arrays.sort(visibleKeys, 0, n);
+        for (int i = 0; i < n; i++) {
+            visible.set(i, visibleScratch[(int) visibleKeys[i]]);
+        }
+        Arrays.fill(visibleScratch, 0, n, null);
     }
 
     /**
@@ -715,6 +753,7 @@ public final class CubeRenderer {
 
     /** For a flawless frame: uploads every finished mesh and starts more; returns how many are still being meshed. */
     int settle(Vec3 camera, float yaw) {
+        if (world != null) world.drainLocalPipe();
         upload(true);
         schedule(camera, yaw);
         return building.size();
@@ -729,6 +768,7 @@ public final class CubeRenderer {
     public int regionUsedMegabytes() { return (int) (regions.usedBytes() >> 20); }
 
     public void beginFrame() {
+        if (world != null) world.drainLocalPipe();
         lastDrawCalls = drawCalls;
         drawCalls = 0;
         frame++;
@@ -912,6 +952,14 @@ public final class CubeRenderer {
         boolean any = false;
         LongOpenHashSet caves = caveSeen;
         FlywheelCompat.sync(world.client(), world.cubesWithBlockEntities());
+        FrustumIntersection frustumTest = null;
+        double camX = 0, camY = 0, camZ = 0;
+        if (frustum.getClass() == Frustum.class && frustum instanceof FrustumAccess access) {
+            frustumTest = access.earthplatform$intersection();
+            camX = access.earthplatform$camX();
+            camY = access.earthplatform$camY();
+            camZ = access.earthplatform$camZ();
+        }
         for (Cube cube : world.cubesWithBlockEntities()) {
             if (cube.blockEntities().isEmpty()) continue;
             // In a cube behind rock, as its terrain is, unless the renderer reaches out of it (a beacon's beam).
@@ -919,9 +967,17 @@ public final class CubeRenderer {
             for (BlockEntity entity : cube.blockEntities().values()) {
                 var renderer = dispatcher.getRenderer(entity);
                 if (renderer == null || FlywheelCompat.replacesRenderer(entity)) continue;
-                if (hidden && !renderer.shouldRenderOffScreen(entity)) continue;
+                boolean offScreen = renderer.shouldRenderOffScreen(entity);
+                if (hidden && !offScreen) continue;
                 BlockPos pos = entity.getBlockPos();
-                if (!frustum.isVisible(new AABB(pos).inflate(1.0))) continue;
+                if (!offScreen) {
+                    boolean inView = frustumTest != null
+                            ? frustumTest.testAab(
+                                    (float) (pos.getX() - 1.0 - camX), (float) (pos.getY() - 1.0 - camY), (float) (pos.getZ() - 1.0 - camZ),
+                                    (float) (pos.getX() + 2.0 - camX), (float) (pos.getY() + 2.0 - camY), (float) (pos.getZ() + 2.0 - camZ))
+                            : frustum.isVisible(new AABB(pos).inflate(1.0));
+                    if (!inView) continue;
+                }
                 pose.pushPose();
                 pose.translate(pos.getX() - position.x, pos.getY() - position.y, pos.getZ() - position.z);
                 dispatcher.render(entity, partialTick, pose, buffers);

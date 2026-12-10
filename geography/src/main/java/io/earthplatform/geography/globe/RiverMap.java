@@ -1,7 +1,12 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -95,6 +100,10 @@ public final class RiverMap {
     private final Drainage drainage;
     private final int maxTiles;
     private final boolean globalJoin;
+    private final Path cacheRoot;
+    private final long cacheKeyHash;
+    private static final int RIVER_CACHE_VERSION = 1;
+    private static final double SQRT2 = Math.sqrt(2);
     private final LruMap<Long, Traced> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<Traced>> inFlight = new ConcurrentHashMap<>();
     private final ThreadLocal<Traced> recent = new ThreadLocal<>();
@@ -107,12 +116,12 @@ public final class RiverMap {
     }
 
     public RiverMap(SurfaceWaterSource source, int maxTiles) {
-        this(source, null, maxTiles, false);
+        this(source, null, maxTiles, false, null, null);
     }
 
     /** @param drainage streams too narrow for the occurrence pixels, or null for the occurrence alone */
     public RiverMap(SurfaceWaterSource source, Drainage drainage, int maxTiles) {
-        this(source, drainage, maxTiles, false);
+        this(source, drainage, maxTiles, false, null, null);
     }
 
     /**
@@ -120,11 +129,22 @@ public final class RiverMap {
      * @param globalJoin true for {@value #V2_ID} global-coordinate, order-invariant gap joining
      */
     public RiverMap(SurfaceWaterSource source, Drainage drainage, int maxTiles, boolean globalJoin) {
+        this(source, drainage, maxTiles, globalJoin, null, null);
+    }
+
+    /**
+     * @param cacheRoot optional processed-tile disk cache directory, or null for memory only
+     * @param cacheKey  stable pipeline identity (e.g. join mode + drainage elevation pin)
+     */
+    public RiverMap(SurfaceWaterSource source, Drainage drainage, int maxTiles, boolean globalJoin, Path cacheRoot, String cacheKey) {
         this.source = Objects.requireNonNull(source);
         this.drainage = drainage;
         if (maxTiles < 4) throw new IllegalArgumentException("River map needs room for at least four squares");
         this.maxTiles = maxTiles;
         this.globalJoin = globalJoin;
+        this.cacheRoot = cacheRoot;
+        this.cacheKeyHash = cacheRoot == null ? 0L : ProcessedCache.hash64("river|" + RIVER_CACHE_VERSION
+                + "|v2=" + globalJoin + "|drain=" + (drainage != null) + "|" + (cacheKey == null ? "" : cacheKey));
     }
 
     /** Whether this river map uses {@value #V2_ID} global-coordinate, order-invariant gap joining. */
@@ -211,10 +231,43 @@ public final class RiverMap {
         if (!(x0 <= x1) || !(y0 <= y1) || x1 - x0 > 4096 || y1 - y0 > 4096 || Math.abs(x0) > 1e9 || Math.abs(y0) > 1e9) return false;
         // A whole byte under the level, with one to spare for rounding in the sums.
         int most = (int) Math.floor(level * 255) - 1;
-        for (int row = (int) Math.floor(y0) - 1, last = (int) Math.floor(y1) + 2; row <= last; row++) {
-            for (int column = (int) Math.floor(x0) - 1, end = (int) Math.floor(x1) + 2; column <= end; column++) {
-                if (pixel(column, row) > most) return false;
+        if (most < 0) return false;
+        int rowStart = Math.max(0, (int) Math.floor(y0) - 1);
+        int rowEnd = Math.min(SurfaceWaterSource.DOWN - 1, (int) Math.floor(y1) + 2);
+        if (rowStart > rowEnd) return true;
+        int colStart = (int) Math.floor(x0) - 1, colEnd = (int) Math.floor(x1) + 2;
+        int cellsPerRow = TILE / CELL;
+        for (int row = rowStart; row <= rowEnd; ) {
+            int ly0 = row % TILE;
+            int ly1 = Math.min(TILE - 1, ly0 + (rowEnd - row));
+            int cy0 = ly0 / CELL, cy1 = ly1 / CELL;
+            for (int col = colStart; col <= colEnd; ) {
+                int wrapped = Math.floorMod(col, SurfaceWaterSource.ACROSS);
+                int lx0 = wrapped % TILE;
+                int run = Math.min(colEnd - col + 1, TILE - lx0);
+                int lx1 = lx0 + run - 1;
+                Traced traced = traced(wrapped, row);
+                byte[] cells = traced.cells;
+                byte[] strength = traced.strength;
+                int cx0 = lx0 / CELL, cx1 = lx1 / CELL;
+                for (int cy = cy0; cy <= cy1; cy++) {
+                    int cellRow = cy * cellsPerRow;
+                    int py0 = Math.max(ly0, cy * CELL), py1 = Math.min(ly1, cy * CELL + CELL - 1);
+                    for (int cx = cx0; cx <= cx1; cx++) {
+                        // Fast skip: if the 16x16 cell maximum is <= most, all 256 pixels inside it are <= most.
+                        if ((cells[cellRow + cx] & 0xFF) <= most) continue;
+                        int px0 = Math.max(lx0, cx * CELL), px1 = Math.min(lx1, cx * CELL + CELL - 1);
+                        for (int py = py0; py <= py1; py++) {
+                            int base = py * TILE;
+                            for (int px = px0; px <= px1; px++) {
+                                if ((strength[base + px] & 0xFF) > most) return false;
+                            }
+                        }
+                    }
+                }
+                col += run;
             }
+            row += (ly1 - ly0 + 1);
         }
         return true;
     }
@@ -330,7 +383,12 @@ public final class RiverMap {
             CompletableFuture<Traced> mine = new CompletableFuture<>(), shared = inFlight.putIfAbsent(key, mine);
             if (shared == null) {
                 try {
-                    Traced made = trace(key, (column / TILE) * TILE, (row / TILE) * TILE);
+                    int tx = column / TILE, ty = row / TILE;
+                    Traced made = readTracedCache(key, tx, ty);
+                    if (made == null) {
+                        made = trace(key, tx * TILE, ty * TILE);
+                        writeTracedCache(tx, ty, made);
+                    }
                     synchronized (memory) {
                         memory.putAndTrim(key, made, maxTiles);
                     }
@@ -347,6 +405,53 @@ public final class RiverMap {
         }
         recent.set(traced);
         return traced;
+    }
+
+    private Traced readTracedCache(long key, int tx, int ty) {
+        if (cacheRoot == null) return null;
+        int pixels = TILE * TILE, drainedWords = pixels / 64;
+        Path path = cacheRoot.resolve(ty + "/" + tx + ".river");
+        byte[] payload = ProcessedCache.readVariable(path, ProcessedCache.MAGIC_RIVER, RIVER_CACHE_VERSION,
+                cacheKeyHash, globalJoin ? 2 : 1, tx, ty, 1 + pixels + drainedWords * 8);
+        if (payload == null || payload.length < 1 + pixels) return null;
+        boolean hasDrained = payload[0] != 0;
+        int expected = 1 + pixels + (hasDrained ? drainedWords * 8 : 0);
+        if (payload.length != expected) return null;
+        byte[] strength = new byte[pixels];
+        System.arraycopy(payload, 1, strength, 0, pixels);
+        byte[] cells = new byte[(TILE / CELL) * (TILE / CELL)];
+        int cellsPerRow = TILE / CELL;
+        for (int j = 0; j < TILE; j++) {
+            int rowBase = j * TILE, cellRow = (j / CELL) * cellsPerRow;
+            for (int i = 0; i < TILE; i++) {
+                int v = strength[rowBase + i] & 0xFF;
+                int cell = cellRow + i / CELL;
+                if (v > (cells[cell] & 0xFF)) cells[cell] = (byte) v;
+            }
+        }
+        long[] drainedBits = null;
+        if (hasDrained) {
+            drainedBits = new long[drainedWords];
+            ByteBuffer in = ByteBuffer.wrap(payload, 1 + pixels, drainedWords * 8).order(ByteOrder.BIG_ENDIAN);
+            for (int i = 0; i < drainedWords; i++) drainedBits[i] = in.getLong();
+        }
+        return new Traced(key, strength, cells, drainedBits);
+    }
+
+    private void writeTracedCache(int tx, int ty, Traced traced) {
+        if (cacheRoot == null) return;
+        int pixels = TILE * TILE, drainedWords = pixels / 64;
+        boolean hasDrained = traced.drained != null;
+        byte[] payload = new byte[1 + pixels + (hasDrained ? drainedWords * 8 : 0)];
+        payload[0] = (byte) (hasDrained ? 1 : 0);
+        System.arraycopy(traced.strength, 0, payload, 1, pixels);
+        if (hasDrained) {
+            ByteBuffer out = ByteBuffer.wrap(payload, 1 + pixels, drainedWords * 8).order(ByteOrder.BIG_ENDIAN);
+            for (long w : traced.drained) out.putLong(w);
+        }
+        byte[] encoded = ProcessedCache.encode(ProcessedCache.MAGIC_RIVER, RIVER_CACHE_VERSION,
+                cacheKeyHash, globalJoin ? 2 : 1, tx, ty, payload, payload.length);
+        DiskCache.save(cacheRoot.resolve(ty + "/" + tx + ".river"), encoded, "river");
     }
 
     // Tracing -------------------------------------------------------------------------------------
@@ -519,31 +624,71 @@ public final class RiverMap {
         int w = x1 - x0 + 1, h = y1 - y0 + 1, n = w * h;
         double[] cost = new double[n];
         int[] previous = new int[n];
-        java.util.Arrays.fill(cost, Double.MAX_VALUE);
-        java.util.PriorityQueue<double[]> queue = new java.util.PriorityQueue<>((a, b) -> a[0] != b[0] ? Double.compare(a[0], b[0]) : Double.compare(a[1], b[1]));
+        Arrays.fill(cost, Double.MAX_VALUE);
+        // Primitive binary min-heap replacing boxed PriorityQueue<double[]>, preserving exact (cost, index) order.
+        int heapCap = Math.max(32, n);
+        double[] heapDist = new double[heapCap];
+        int[] heapIdx = new int[heapCap];
+        int heapSize = 0;
         int start = (fy - y0) * w + fx - x0, goal = (ty - y0) * w + tx - x0;
         cost[start] = 0;
         previous[start] = -1;
-        queue.add(new double[]{0, start});
+        heapDist[0] = 0;
+        heapIdx[0] = start;
+        heapSize = 1;
         int visited = 0;
-        while (!queue.isEmpty()) {
+        while (heapSize > 0) {
             if ((visited++ & 1023) == 0 && Thread.currentThread().isInterrupted()) {
                 throw new MissingTerrainException("Interrupted while tracing stream course");
             }
-            double[] top = queue.poll();
-            int at = (int) top[1];
-            if (top[0] > cost[at]) continue;
+            double topDist = heapDist[0];
+            int at = heapIdx[0];
+            // Pop min
+            int lastPos = --heapSize;
+            if (lastPos > 0) {
+                double ld = heapDist[lastPos];
+                int li = heapIdx[lastPos];
+                int pos = 0;
+                while (true) {
+                    int child = (pos << 1) + 1;
+                    if (child >= heapSize) break;
+                    int right = child + 1;
+                    if (right < heapSize && heapLess(heapDist[right], heapIdx[right], heapDist[child], heapIdx[child])) child = right;
+                    if (!heapLess(heapDist[child], heapIdx[child], ld, li)) break;
+                    heapDist[pos] = heapDist[child];
+                    heapIdx[pos] = heapIdx[child];
+                    pos = child;
+                }
+                heapDist[pos] = ld;
+                heapIdx[pos] = li;
+            }
+            if (topDist > cost[at]) continue;
             if (at == goal) break;
             int x = at % w, y = at / w;
             for (int d = 0; d < 8; d++) {
                 int nx = x + NX[d], ny = y + NY[d];
                 if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
                 int next = ny * w + nx, k = (ny + y0) * span + nx + x0;
-                double step = (1 + CLIMB * (height[k] - floor[k])) * (d % 2 == 1 ? Math.sqrt(2) : 1);
-                if (cost[at] + step < cost[next]) {
-                    cost[next] = cost[at] + step;
+                double step = (1 + CLIMB * (height[k] - floor[k])) * ((d & 1) == 1 ? SQRT2 : 1);
+                double nextCost = cost[at] + step;
+                if (nextCost < cost[next]) {
+                    cost[next] = nextCost;
                     previous[next] = at;
-                    queue.add(new double[]{cost[next], next});
+                    if (heapSize == heapDist.length) {
+                        int grown = heapDist.length << 1;
+                        heapDist = Arrays.copyOf(heapDist, grown);
+                        heapIdx = Arrays.copyOf(heapIdx, grown);
+                    }
+                    int pos = heapSize++;
+                    while (pos > 0) {
+                        int parent = (pos - 1) >>> 1;
+                        if (!heapLess(nextCost, next, heapDist[parent], heapIdx[parent])) break;
+                        heapDist[pos] = heapDist[parent];
+                        heapIdx[pos] = heapIdx[parent];
+                        pos = parent;
+                    }
+                    heapDist[pos] = nextCost;
+                    heapIdx[pos] = next;
                 }
             }
         }
@@ -551,6 +696,10 @@ public final class RiverMap {
             int k = (at / w + y0) * span + at % w + x0;
             out[k] = Math.max(out[k], strength);
         }
+    }
+
+    private static boolean heapLess(double d1, int i1, double d2, int i2) {
+        return d1 != d2 ? Double.compare(d1, d2) < 0 : i1 < i2;
     }
 
     /** Pixels raised to most of the weaker of the strongest pixels within a gap on either side of them along a line. */
@@ -625,17 +774,21 @@ public final class RiverMap {
         for (int l : line) size[l]++;
         for (int l = 0; l <= lines; l++) root[l] = l;
         List<End> ends = new ArrayList<>();
+        BitSet seenBits = new BitSet(span * span);
+        int[] seenList = new int[WALK * 8 + 1];
+        int[] cx = new int[8], cy = new int[8];
         for (int y = 4; y < span - 4; y++) for (int x = 4; x < span - 4; x++) {
             if (!skeleton[y * span + x] || size[line[y * span + x]] < LONG || !end(skeleton, span, x, y)) continue;
             // Walk back along the line, over the corners of its stair steps; a short spur off a junction is no end.
-            int px = x, py = y, steps = 0;
-            List<Integer> seen = new ArrayList<>(List.of(y * span + x));
+            int px = x, py = y, steps = 0, seenCount = 0;
+            int startIdx = y * span + x;
+            seenBits.set(startIdx);
+            seenList[seenCount++] = startIdx;
             while (steps < WALK) {
                 int bx = -1, by = -1, count = 0;
-                int[] cx = new int[8], cy = new int[8];
                 for (int d = 0; d < 8; d++) {
                     int qx = px + NX[d], qy = py + NY[d];
-                    if (!at(skeleton, span, qx, qy) || seen.contains(qy * span + qx)) continue;
+                    if (!at(skeleton, span, qx, qy) || seenBits.get(qy * span + qx)) continue;
                     cx[count] = qx; cy[count++] = qy;
                 }
                 boolean together = count > 0;
@@ -644,12 +797,14 @@ public final class RiverMap {
                 if (!together) break;
                 double far = -1;
                 for (int i = 0; i < count; i++) {
-                    seen.add(cy[i] * span + cx[i]);
+                    int idx = cy[i] * span + cx[i];
+                    if (!seenBits.get(idx)) { seenBits.set(idx); seenList[seenCount++] = idx; }
                     double d = Math.hypot(cx[i] - x, cy[i] - y);
                     if (d > far) { far = d; bx = cx[i]; by = cy[i]; }
                 }
                 px = bx; py = by; steps++;
             }
+            for (int i = 0; i < seenCount; i++) seenBits.clear(seenList[i]);
             if (steps < 3) continue;
             double dx = x - px, dy = y - py, length = Math.hypot(dx, dy);
             if (length == 0) continue;
@@ -874,18 +1029,22 @@ public final class RiverMap {
     private static void joinGlobal(float[] f, boolean[] solid, boolean[] skeleton, int span, int originX, int originY, boolean reverseOrder) {
         int[] compScratch = new int[LONG];
         List<End> ends = new ArrayList<>();
+        BitSet seenBits = new BitSet(span * span);
+        int[] seenList = new int[WALK * 8 + 1];
+        int[] cx = new int[8], cy = new int[8];
         int edge = Math.min(V2_EDGE, span / 8);
         for (int y = edge; y < span - edge; y++) for (int x = edge; x < span - edge; x++) {
             if (!skeleton[y * span + x] || !end(skeleton, span, x, y)) continue;
             if (collectComponentUpTo(skeleton, span, x, y, LONG, compScratch) < LONG) continue;
-            int px = x, py = y, steps = 0;
-            List<Integer> seen = new ArrayList<>(List.of(y * span + x));
+            int px = x, py = y, steps = 0, seenCount = 0;
+            int startIdx = y * span + x;
+            seenBits.set(startIdx);
+            seenList[seenCount++] = startIdx;
             while (steps < WALK) {
                 int bx = -1, by = -1, count = 0;
-                int[] cx = new int[8], cy = new int[8];
                 for (int d = 0; d < 8; d++) {
                     int qx = px + NX[d], qy = py + NY[d];
-                    if (!at(skeleton, span, qx, qy) || seen.contains(qy * span + qx)) continue;
+                    if (!at(skeleton, span, qx, qy) || seenBits.get(qy * span + qx)) continue;
                     cx[count] = qx; cy[count++] = qy;
                 }
                 boolean together = count > 0;
@@ -894,12 +1053,14 @@ public final class RiverMap {
                 if (!together) break;
                 double far = -1;
                 for (int i = 0; i < count; i++) {
-                    seen.add(cy[i] * span + cx[i]);
+                    int idx = cy[i] * span + cx[i];
+                    if (!seenBits.get(idx)) { seenBits.set(idx); seenList[seenCount++] = idx; }
                     double d = Math.hypot(cx[i] - x, cy[i] - y);
                     if (d > far) { far = d; bx = cx[i]; by = cy[i]; }
                 }
                 px = bx; py = by; steps++;
             }
+            for (int i = 0; i < seenCount; i++) seenBits.clear(seenList[i]);
             if (steps < 3) continue;
             double dx = x - px, dy = y - py, length = Math.hypot(dx, dy);
             if (length == 0) continue;
