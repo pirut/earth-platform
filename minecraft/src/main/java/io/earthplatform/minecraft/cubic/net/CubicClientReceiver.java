@@ -11,4 +11,7 @@ final class CubicClientReceiver {
     static void far(CubePayloads.FarColumnData payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().receive(payload); }
     static void scale(CubePayloads.EarthScale payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().scale(payload.metresPerBlock(), payload.previews(), payload.projectionId()); }
     static void tops(CubePayloads.ColumnTops payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.tops(payload); }
+    static void zoomCaps(CubePayloads.ZoomCaps payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().zoomCaps(payload); }
+    static void zoomPlan(CubePayloads.ZoomPlan payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().zoomPlan(payload); }
+    static void zoomTile(CubePayloads.ZoomTile payload) { ClientCubeWorld world = ClientCubeWorld.current(); if (world != null) world.far().zoomTile(payload); }
 }

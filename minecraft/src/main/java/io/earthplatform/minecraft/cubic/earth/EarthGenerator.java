@@ -754,6 +754,8 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override public boolean farPreviews(int level) { return PREVIEWS && cover != null && climate != null && level >= Far.PREVIEW_LEVEL && level <= Far.MAX_LEVEL; }
+    @Override public boolean farBlocks() { return true; }
+    @Override public boolean zoomSnapshotsOffThread() { return true; }
 
     @Override protected void previewing(int level) { previewing.get()[0] = level; }
 

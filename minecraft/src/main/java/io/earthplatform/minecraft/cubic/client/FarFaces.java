@@ -37,12 +37,18 @@ import net.minecraft.world.level.material.MapColor;
  */
 final class FarFaces {
     /**
-     * Sprite bounds in the block atlas, the sprite's mean colour (alpha over all pixels), and the tint index (-1 none, -2 fluid).
-     * A plain face has no texture to show (see {@link #plain}): its bounds are the middle of the white sprite and its colour
-     * is the block's map colour, and it is drawn in that colour at every level.
+     * Sprite bounds in the block atlas, the sprite's mean colour (alpha over all pixels), the tint index (-1 none, -2 fluid),
+     * whether the face is plain (no texture to show), its {@link FarTextureArray} slice index (0 = none/white), and an
+     * optional second-pass overlay sprite (such as {@code grass_block_side_overlay}) with its own layer, tint index and mean ARGB.
      */
-    record Face(float u0, float v0, float u1, float v1, int rgb, int tint, boolean plain) {
-        Face(float u0, float v0, float u1, float v1, int rgb, int tint) { this(u0, v0, u1, v1, rgb, tint, false); }
+    record Face(float u0, float v0, float u1, float v1, int rgb, int tint, boolean plain,
+                int layer, int overlayLayer, int overlayTint, int overlayRgb) {
+        Face(float u0, float v0, float u1, float v1, int rgb, int tint) {
+            this(u0, v0, u1, v1, rgb, tint, false, 0, 0, -1, 0);
+        }
+        Face(float u0, float v0, float u1, float v1, int rgb, int tint, boolean plain) {
+            this(u0, v0, u1, v1, rgb, tint, plain, 0, 0, -1, 0);
+        }
     }
 
     /** The plain white sprite far terrain draws untextured faces and water with (see {@link #white}). */
@@ -59,12 +65,44 @@ final class FarFaces {
     private final ConcurrentHashMap<BlockState, Face[]> faces = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<TintKey, Integer> tints = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<TextureAtlasSprite, Integer> averages = new ConcurrentHashMap<>();
+    @Nullable private volatile FarTextureArray textureArray;
+    @Nullable private volatile float[] waterSpriteBounds;
+
+    FarFaces() {}
+
+    FarFaces(@Nullable FarTextureArray textureArray) {
+        this.textureArray = textureArray;
+    }
+
+    void textureArray(@Nullable FarTextureArray textureArray) {
+        this.textureArray = textureArray;
+    }
+
+    @Nullable FarTextureArray textureArray() {
+        return textureArray;
+    }
+
+    /** Atlas UV bounds (u0, v0, u1, v1) of the still water sprite for world-space tiling in {@code earthplatform_water.fsh}. */
+    float[] waterSpriteBounds() {
+        float[] cached = waterSpriteBounds;
+        if (cached != null) return cached;
+        Face water = face(Blocks.WATER.defaultBlockState(), Direction.UP);
+        float du = (water.u1() - water.u0()) / 32.0F, dv = (water.v1() - water.v0()) / 32.0F;
+        float[] bounds = water.plain()
+                ? new float[] {water.u0(), water.v0(), water.u1(), water.v1()}
+                : new float[] {water.u0() + du, water.v0() + dv, water.u1() - du, water.v1() - dv};
+        waterSpriteBounds = bounds;
+        return bounds;
+    }
 
     /** Forgets everything worked out from the block atlas and the colour maps, after a resource reload. */
     void clear() {
         faces.clear();
         tints.clear();
         averages.clear();
+        waterSpriteBounds = null;
+        FarTextureArray array = this.textureArray;
+        if (array != null) array.clear();
     }
 
     Face face(BlockState state, Direction direction) {
@@ -75,8 +113,17 @@ final class FarFaces {
 
     /** The RGB multiplier the block's colour handler gives this face in a biome; white when untinted. */
     int tint(BlockState state, Holder<Biome> biome, Face face) {
-        if (face.tint == -1) return 0xFFFFFF;
-        TintKey lookup = new TintKey(state, biome, face.tint);
+        return tintIndex(state, biome, face.tint);
+    }
+
+    /** The RGB multiplier for a face's optional second-pass overlay sprite (e.g. grass block side overlay). */
+    int overlayTint(BlockState state, Holder<Biome> biome, Face face) {
+        return tintIndex(state, biome, face.overlayTint);
+    }
+
+    private int tintIndex(BlockState state, Holder<Biome> biome, int index) {
+        if (index == -1) return 0xFFFFFF;
+        TintKey lookup = new TintKey(state, biome, index);
         Integer cached = tints.get(lookup);
         if (cached != null) return cached;
         return tints.computeIfAbsent(lookup, key -> {
@@ -108,13 +155,27 @@ final class FarFaces {
             TextureAtlasSprite particle = null;
             for (Direction direction : Direction.values()) {
                 random.setSeed(42L);
-                BakedQuad quad = firstUsable(ClientPlatform.INSTANCE.quads(model, state, direction, random, null, null), null);
-                if (quad == null) {
+                List<BakedQuad> quads = ClientPlatform.INSTANCE.quads(model, state, direction, random, null, null);
+                BakedQuad primary = firstUsable(quads, null);
+                BakedQuad overlay = primary != null ? overlayQuad(quads, null, primary) : null;
+                if (primary == null) {
                     random.setSeed(42L);
-                    quad = firstUsable(ClientPlatform.INSTANCE.quads(model, state, null, random, null, null), direction);
+                    quads = ClientPlatform.INSTANCE.quads(model, state, null, random, null, null);
+                    primary = firstUsable(quads, direction);
+                    if (primary != null) overlay = overlayQuad(quads, direction, primary);
                 }
-                if (quad != null) {
-                    baked[direction.get3DDataValue()] = face(quad.getSprite(), quad.isTinted() ? quad.getTintIndex() : -1);
+                if (primary != null) {
+                    // For two-pass faces (such as grass_block_side + grass_block_side_overlay), keep the untinted base
+                    // sprite as primary and the tinted cutout sprite as overlay so shader compositing tints only the overlay.
+                    if (overlay != null && primary.isTinted() && !overlay.isTinted()) {
+                        BakedQuad swap = primary;
+                        primary = overlay;
+                        overlay = swap;
+                    }
+                    baked[direction.get3DDataValue()] = face(
+                            primary.getSprite(), primary.isTinted() ? primary.getTintIndex() : -1,
+                            overlay == null ? null : overlay.getSprite(),
+                            overlay != null && overlay.isTinted() ? overlay.getTintIndex() : -1);
                     continue;
                 }
                 if (particle == null) particle = ClientPlatform.INSTANCE.particleIcon(model);
@@ -133,6 +194,24 @@ final class FarFaces {
         for (BakedQuad quad : quads)
             if ((direction == null || quad.getDirection() == direction) && usable(quad.getSprite())) return quad;
         return null;
+    }
+
+    /**
+     * A second distinct-sprite quad facing {@code direction} (e.g. {@code grass_block_side_overlay}), preferring a
+     * tinted quad when {@code primary} is untinted (or untinted when {@code primary} is tinted).
+     */
+    @Nullable private static BakedQuad overlayQuad(List<BakedQuad> quads, @Nullable Direction direction, BakedQuad primary) {
+        BakedQuad fallback = null;
+        TextureAtlasSprite baseSprite = primary.getSprite();
+        for (BakedQuad quad : quads) {
+            if (quad == primary) continue;
+            if (direction != null && quad.getDirection() != direction) continue;
+            TextureAtlasSprite sprite = quad.getSprite();
+            if (!usable(sprite) || sprite.equals(baseSprite)) continue;
+            if (quad.isTinted() != primary.isTinted()) return quad;
+            if (fallback == null) fallback = quad;
+        }
+        return fallback;
     }
 
     /** Whether far terrain can draw a sprite: it is on the block atlas, which far terrain samples, and is not the missing texture. */
@@ -181,7 +260,16 @@ final class FarFaces {
     }
 
     private Face face(TextureAtlasSprite sprite, int tint) {
-        return new Face(sprite.getU0(), sprite.getV0(), sprite.getU1(), sprite.getV1(), average(sprite), tint);
+        return face(sprite, tint, null, -1);
+    }
+
+    private Face face(TextureAtlasSprite sprite, int tint, @Nullable TextureAtlasSprite overlay, int overlayTint) {
+        FarTextureArray array = this.textureArray;
+        int layer = array != null ? array.register(sprite) : 0;
+        int overlayLayer = overlay != null && array != null ? array.register(overlay) : 0;
+        int overlayRgb = overlay != null ? average(overlay) : 0;
+        return new Face(sprite.getU0(), sprite.getV0(), sprite.getU1(), sprite.getV1(),
+                average(sprite), tint, false, layer, overlayLayer, overlay != null ? overlayTint : -1, overlayRgb);
     }
 
     static TextureAtlasSprite sprite(ResourceLocation name) {

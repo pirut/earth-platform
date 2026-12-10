@@ -13,6 +13,7 @@
     { "name": "FogShape", "type": "int", "count": 1, "values": [0] },
     { "name": "EarthCurvature", "type": "float", "count": 1, "values": [0] },
     { "name": "EarthFlat", "type": "float", "count": 1, "values": [2000] },
-    { "name": "EarthDepthBias", "type": "float", "count": 1, "values": [0] }
+    { "name": "EarthDepthBias", "type": "float", "count": 1, "values": [0] },
+    { "name": "EarthHaze", "type": "float", "count": 1, "values": [0] }
   ]
 }

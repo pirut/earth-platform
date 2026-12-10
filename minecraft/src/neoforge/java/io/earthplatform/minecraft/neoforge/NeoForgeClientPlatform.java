@@ -17,6 +17,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.BlockAndTintGetter;
@@ -69,5 +70,10 @@ public final class NeoForgeClientPlatform implements ClientPlatform {
 
     @Override public Screen configScreen(Screen parent) {
         return new ConfigurationScreen(ModList.get().getModContainerById(EarthPlatformMod.MOD_ID).orElseThrow(), parent);
+    }
+
+    @Override public boolean canSendToServer(CustomPacketPayload.Type<?> type) {
+        var connection = Minecraft.getInstance().getConnection();
+        return connection != null && connection.hasChannel(type);
     }
 }

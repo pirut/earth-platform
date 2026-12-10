@@ -19,7 +19,10 @@ public final class Timings {
             CUBE_UPLOAD = new Timings("cube upload"), CUBE_DRAW = new Timings("cube draw"), CUBE_CAVES = new Timings("cube caves"),
             CUBE_SNAPSHOT = new Timings("cube snapshot"), CUBE_LIGHT = new Timings("cube light"), FRAME = new Timings("frame"),
             SERVER_TICK = new Timings("server cubes"), CUBE_UNLOAD = new Timings("cube unload"), CUBE_FLUSH = new Timings("cube flush"),
-            CHUNK_TICKETS = new Timings("chunk tickets");
+            CHUNK_TICKETS = new Timings("chunk tickets"),
+            ZOOM_SOURCE = new Timings("zoom source"), ZOOM_HALO = new Timings("zoom halo"),
+            ZOOM_MESH = new Timings("zoom mesh"), ZOOM_UPLOAD = new Timings("zoom upload"),
+            ZOOM_ACTIVATION = new Timings("zoom activation");
 
     private final String name;
     private final LongAdder count = new LongAdder(), nanos = new LongAdder();

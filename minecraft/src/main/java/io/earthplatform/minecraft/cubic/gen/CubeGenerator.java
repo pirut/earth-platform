@@ -151,6 +151,18 @@ public interface CubeGenerator {
      * replaced by the ones {@link #farColumn} makes.
      */
     default boolean farPreviews(int level) { return false; }
+    /**
+     * Whether {@link #farColumn} also makes level {@link io.earthplatform.minecraft.cubic.far.Far#FINEST_LEVEL}, columns of
+     * single blocks for zoomed views: true where the generator's far ground is sharp down to one block.
+     */
+    default boolean farBlocks() { return false; }
+    /**
+     * Whether {@link #generate(int, int, int)} is safe and non-mutating to call on dedicated zoom snapshot worker
+     * threads without touching live level state, for read-only distant zoom patches.
+     */
+    default boolean zoomSnapshotsOffThread() { return false; }
+    /** Highest cube Y this generator produces content in (inclusive). */
+    default int highestGenerated() { return io.earthplatform.minecraft.cubic.CubeWorld.MAX_Y; }
     /** Fills a quick stand-in for a far column; only for levels {@link #farPreviews} answers for. */
     default void farPreview(int level, int columnX, int columnZ, FarColumn out) { farColumn(level, columnX, columnZ, out); }
     /** Loads the little that {@link #farPreview} reads as far as the far levels reach round a point. Blocks; call off-thread. */

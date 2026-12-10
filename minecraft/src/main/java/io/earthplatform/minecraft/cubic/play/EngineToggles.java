@@ -133,7 +133,7 @@ public final class EngineToggles {
     public static final List<Toggle> ALL = List.of(
             // client file, far terrain
             off(CLIENT, Group.FAR_TERRAIN, "far.smooth", RESTART, EXPERIMENTAL, SODIUM),
-            off(CLIENT, Group.FAR_TERRAIN, "far.blockTextures", RESTART, EXPERIMENTAL, SODIUM),
+            on(CLIENT, Group.FAR_TERRAIN, "far.blockTextures", RESTART, SODIUM),
             on(CLIENT, Group.FAR_TERRAIN, "far.relief", RESTART, SODIUM),
             on(CLIENT, Group.FAR_TERRAIN, "far.faceLight", RESTART),
             on(CLIENT, Group.FAR_TERRAIN, "far.crowns", RESTART),

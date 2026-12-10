@@ -82,8 +82,8 @@ public final class FarLod {
     private static final float SHADE = 0.65F;
     /** How much of the sky's light far terrain loses where its own hills close in all round. */
     private static final float OCCLUSION = 0.8F;
-    /** How much sky light far terrain loses for the block-scale nooks it is too far off to show (see FarShaders). */
-    private static final float DETAIL = 0.5F;
+    /** Blanket sky-light darkening disabled: per-corner baked AO and depth-validated occlusion preserve bright sunlit plains. */
+    private static final float DETAIL = 0.0F;
     private static final Matrix4f modelView = new Matrix4f(), shadowFrame = new Matrix4f(), lastView = new Matrix4f();
     private static final Vector3f sunView = new Vector3f(), sunWorld = new Vector3f(), upView = new Vector3f();
     private static double cameraX, cameraY, cameraZ, lastX, lastY, lastZ;
@@ -422,6 +422,7 @@ public final class FarLod {
     }
 
     static void endDraw() {
+        GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, framebuffer);
         GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, 0, 0);
         if (packTargets != null) {
             for (int i = 1; i < packTargets.length; i++) {
@@ -697,7 +698,7 @@ public final class FarLod {
         storage(depth, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT);
         storage(scratch, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT);
         storage(faces, GL30C.GL_R32F, GL30C.GL_RED);
-        storage(shadows, GL30C.GL_RG8, GL30C.GL_RG);
+        storage(shadows, GL30C.GL_RGBA16F, GL11C.GL_RGBA);
         GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_LINEAR);
         shadowsReady = false;

@@ -58,7 +58,8 @@ public final class FarWorkers {
     public FarWorkers(String name, int busy, int most) {
         this.busy = busy;
         this.most = Math.max(busy, most);
-        ThreadFactory named = NamedThreads.numbered(name, Thread.MIN_PRIORITY);
+        // NORM_PRIORITY - 1 stays strictly below render/server threads while avoiding macOS E-core background throttling.
+        ThreadFactory named = NamedThreads.numbered(name, Thread.NORM_PRIORITY - 1);
         threads = Executors.newFixedThreadPool(this.most, job -> named.newThread(() -> {
             DataWaits.watch(this::waiting);
             job.run();

@@ -38,6 +38,10 @@ public final class FabricPlatform implements Platform {
 
     @Override public void sendToServer(CustomPacketPayload payload) { ClientPlayNetworking.send(payload); }
 
+    @Override public boolean canSendToPlayer(ServerPlayer player, CustomPacketPayload.Type<?> type) {
+        return player.connection != null && ServerPlayNetworking.canSend(player, type);
+    }
+
     @Override @Nullable public Channel channel(ServerPlayer player) {
         if (player.connection == null) return null;
         Connection connection = ((PacketListenerAccess) player.connection).earthplatform$connection();

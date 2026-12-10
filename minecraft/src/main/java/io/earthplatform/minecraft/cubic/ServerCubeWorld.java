@@ -18,6 +18,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongPredicate;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -111,6 +112,7 @@ public final class ServerCubeWorld extends CubeWorld {
     /** Set as the world starts closing, before its last save. */
     private volatile boolean closing;
     private final FarServer far;
+    private final ZoomServer zoom;
     private final LongOpenHashSet pending = new LongOpenHashSet();
     /** Per-session bounded LRU retry state with exponential backoff (never persisted to disk). */
     private final FailureRetries failureRetries = new FailureRetries();
@@ -162,6 +164,8 @@ public final class ServerCubeWorld extends CubeWorld {
     private final byte[] standIn;
     /** Lock-free live-cube count per cube column so off-thread readers can skip server-thread hops when empty. */
     private final ConcurrentHashMap<Long, Integer> loadedColumns = new ConcurrentHashMap<>();
+    /** Live edited cube keys grouped by column, so zoom snapshots scan unsaved high builds with saved parity. */
+    private final Long2ObjectOpenHashMap<LongOpenHashSet> liveEditedByColumn = new Long2ObjectOpenHashMap<>();
     /**
      * Cubes at or above this cube Y hold nothing the generator made (see {@link JetStream#CLEAR_SKY}), so only players
      * build there. A glider in the jet stream gets no other cubes, so it gets these: they are few, and without them it
@@ -235,6 +239,7 @@ public final class ServerCubeWorld extends CubeWorld {
             if (columns != null && problem.keptAs() != null) columns.savesLost();
         });
         this.far = new FarServer(generator, storage, codec, level.registryAccess().registryOrThrow(Registries.BIOME));
+        this.zoom = new ZoomServer(this);
         int threads = Math.clamp(Integer.getInteger("earthplatform.cubes.threads",
                 Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 8)), 1, 32);
         this.workers = Executors.newFixedThreadPool(threads, NamedThreads.numbered("Earth cube worker", THREADS, Thread.NORM_PRIORITY - 1));
@@ -266,9 +271,13 @@ public final class ServerCubeWorld extends CubeWorld {
     }
 
     public CubeGenerator generator() { return generator; }
+    CubeStorage storage() { return storage; }
+    CubeCodec codec() { return codec; }
+    ServerLevel serverLevel() { return server; }
     @Override public double earthMetresPerBlock() { return generator instanceof io.earthplatform.minecraft.cubic.earth.EarthGenerator earth ? earth.grid().metresPerBlock() : 0; }
     @Override @Nullable public io.earthplatform.geography.globe.GlobeProjection earthProjection() { return generator instanceof io.earthplatform.minecraft.cubic.earth.EarthGenerator earth ? earth.grid() : null; }
     public FarServer far() { return far; }
+    public ZoomServer zoom() { return zoom; }
 
     /** Times the server thread read the terrain for a column's sky tops; for checks that a path never does. */
     private final java.util.concurrent.atomic.LongAdder syncTerrainReads = new java.util.concurrent.atomic.LongAdder();
@@ -310,16 +319,21 @@ public final class ServerCubeWorld extends CubeWorld {
         for (int cy = low - 1; cy <= high + 1; cy++) {
             for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) staleLight(CubeKey.pack((x >> 4) + dx, cy, (z >> 4) + dz));
         }
+        zoom.noteEdit(x >> 4, z >> 4);
     }
 
     @Override protected void onStateStored(Cube cube, BlockPos pos, BlockState old, BlockState state) {
         if (cube.y >= SKY_CUBE && !state.isAir()) skyBuilds.add(cube.key);
         if (old.getLightEmission() != state.getLightEmission() || CubeLight.opacity(old) != CubeLight.opacity(state)) staleLightAround(cube.x, cube.y, cube.z);
+        trackLiveEdited(cube);
+        zoom.noteEdit(cube.x, cube.z);
     }
 
     /** Light is recomputed and every watcher holding the cube is sent it again whole. */
     @Override protected void onRewritten(Cube cube) {
         staleLightAround(cube.x, cube.y, cube.z);
+        trackLiveEdited(cube);
+        zoom.noteEdit(cube.x, cube.z);
         long column = CubeKey.column(cube.x, cube.z);
         for (Watcher watcher : watchers.values()) {
             if (watcher.sent.remove(cube.key)) watcher.columns.remove(column);
@@ -336,10 +350,31 @@ public final class ServerCubeWorld extends CubeWorld {
     @Override protected void forget(Cube cube) {
         boolean existed = cubes.get(cube.key) == cube;
         super.forget(cube);
-        if (existed) loadedColumns.computeIfPresent(CubeKey.column(cube.x, cube.z), (k, count) -> count <= 1 ? null : count - 1);
+        long col = CubeKey.column(cube.x, cube.z);
+        if (existed) loadedColumns.computeIfPresent(col, (k, count) -> count <= 1 ? null : count - 1);
+        LongOpenHashSet editedSet = liveEditedByColumn.get(col);
+        if (editedSet != null) { editedSet.remove(cube.key); if (editedSet.isEmpty()) liveEditedByColumn.remove(col); }
         light.remove(cube.key);
         lightStamps.remove(cube.key);
         pendingTickDispatcher.remove(cube.key);
+    }
+
+    private void trackLiveEdited(Cube cube) {
+        if (!cube.edited) return;
+        long col = CubeKey.column(cube.x, cube.z);
+        LongOpenHashSet set = liveEditedByColumn.get(col);
+        if (set == null) { set = new LongOpenHashSet(); liveEditedByColumn.put(col, set); }
+        set.add(cube.key);
+    }
+
+    /** Server thread. Every live edited cube key in columns {@code [minX, maxX] x [minZ, maxZ]}. */
+    LongList liveEditedIn(int minX, int maxX, int minZ, int maxZ) {
+        LongArrayList out = new LongArrayList();
+        for (int cz = minZ; cz <= maxZ; cz++) for (int cx = minX; cx <= maxX; cx++) {
+            LongOpenHashSet set = liveEditedByColumn.get(CubeKey.column(cx, cz));
+            if (set != null && !set.isEmpty()) out.addAll(set);
+        }
+        return out;
     }
 
     /** Any thread. Lock-free check whether any live cube is loaded in cube column {@code (cubeX, cubeZ)}. */
@@ -1082,6 +1117,7 @@ public final class ServerCubeWorld extends CubeWorld {
             if (entity != null) cube.blockEntities.put(pos, entity);
         }
         adopt(cube);
+        trackLiveEdited(cube);
         if (!validTicks.isEmpty()) pendingTickDispatcher.put(result.key, validTicks);
         surveys.openBehind(cube.x, cube.y, cube.z, result.open, quietCap());
         // Points of interest at cubic heights live only in memory: rebuild them from the blocks.
@@ -1128,7 +1164,7 @@ public final class ServerCubeWorld extends CubeWorld {
 
     // Ticking ------------------------------------------------------------------------------------
 
-    private int horizontalRadius() {
+    int horizontalRadius() {
         return Math.max(2, Math.min(Cubic.MAX_HORIZONTAL_RADIUS, server.getServer().getPlayerList().getViewDistance()));
     }
 
@@ -1190,6 +1226,7 @@ public final class ServerCubeWorld extends CubeWorld {
         resident.lapse(ticks);
         surveys.drain(ticks);
         far.nearWaiting(!pending.isEmpty());
+        zoom.nearWaiting(!pending.isEmpty());
         int h = horizontalRadius(), v = Cubic.VERTICAL_RADIUS;
         syncWatchers();
         List<Watcher> order = new ArrayList<>(watchers.values());
@@ -1233,6 +1270,7 @@ public final class ServerCubeWorld extends CubeWorld {
         Timings.CHUNK_TICKETS.since(ticketsStart);
         flushChanges();
         far.tick(server.players());
+        zoom.tick(server.players());
         lightCubes();
         dispatchPendingTicks();
         if (ticks % 20 == 0) populate();
@@ -2273,6 +2311,7 @@ public final class ServerCubeWorld extends CubeWorld {
             // Reads still queued, and terrain reads for them, are dropped first: a read waiting on a slow disk held
             // its region's lock against the last save.
             closing = true;
+            zoom.close();
             reads.shutdownNow();
             // A read already reading holds its region until it is done: give it a moment, never longer. The storage's own close
             // waits only on regions that stop making progress, and logs the edits of any region it could not save.

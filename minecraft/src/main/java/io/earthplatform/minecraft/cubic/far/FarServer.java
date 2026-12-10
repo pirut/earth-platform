@@ -58,9 +58,13 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  */
 public final class FarServer {
     /** Most far columns sent to a player in a tick, {@code -Dearthplatform.far.sendPerTick}. */
-    private static final int SEND_PER_TICK = Math.max(1, Integer.getInteger("earthplatform.far.sendPerTick", 1024));
+    @Nullable private static final Integer SEND_PER_TICK_OVERRIDE = Integer.getInteger("earthplatform.far.sendPerTick");
+    private static final int SEND_PER_TICK = Math.max(1, SEND_PER_TICK_OVERRIDE != null ? SEND_PER_TICK_OVERRIDE : 1024);
+    /** Local singleplayer sends are zero-copy pointer enqueues into {@link LocalPipe}; drain the full queue window per tick. */
+    private static final int LOCAL_SEND_PER_TICK = SEND_PER_TICK_OVERRIDE != null ? SEND_PER_TICK : Math.max(SEND_PER_TICK, 4096);
     /** Most quick stand-ins sent to a player in a tick: small, and what fills the view on arriving. */
     private static final int PREVIEWS_PER_TICK = 1024;
+    private static final int LOCAL_PREVIEWS_PER_TICK = Math.max(PREVIEWS_PER_TICK, 4096);
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
 
     private final CubeGenerator generator;
@@ -313,13 +317,15 @@ public final class FarServer {
     private static final int PREVIEW_MOVE = 4 * Far.SIZE << Far.MAX_LEVEL;
     /** Whether this world's generator makes quick stand-ins for the coarsest levels (see {@link CubeGenerator#farPreviews}). */
     private final boolean previews;
+    /** Whether this world's generator makes level 0's block-sized columns for zoomed views (see {@link CubeGenerator#farBlocks}). */
+    private final boolean blocks;
     /**
      * Makes the stand-ins on a few low-priority threads of their own, never behind the real columns'
      * long queue: the ones players asked for first, in the order asked, then the ones made ahead of
      * an arrival.
      */
     private final java.util.concurrent.ThreadPoolExecutor previewWorkers = new java.util.concurrent.ThreadPoolExecutor(PREVIEW_WORKERS, PREVIEW_WORKERS, 30,
-            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins", Thread.MIN_PRIORITY));
+            java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins", Thread.NORM_PRIORITY - 1));
     private final java.util.concurrent.atomic.AtomicLong previewOrder = new java.util.concurrent.atomic.AtomicLong();
     private final ConcurrentHashMap<Long, Entry> previewCache = new ConcurrentHashMap<>();
     /** Stand-ins waiting or being made: true for one a player asked for, false for one only made ahead. */
@@ -572,6 +578,7 @@ public final class FarServer {
         this.biomes = biomes;
         this.biomeIds = biomes.asHolderIdMap();
         this.previews = generator.farPreviews(Far.MAX_LEVEL);
+        this.blocks = generator.farBlocks();
         previewWorkers.allowCoreThreadTimeOut(true);
         this.builds = new FarBuilds(storage.directory().resolveSibling("builds"));
         this.store = openStore(storage.directory().resolveSibling("far"), generator, biomes);
@@ -696,6 +703,7 @@ public final class FarServer {
                 continue;
             }
             if (!mayQueue(session.queued.size())) { if (SCHEDULE) continue; else break; }
+            if (Far.level(key) < Far.MIN_LEVEL && !blocks) continue;
             boolean zoomed = !Far.near(key, bx, bz);
             if (zoomed) {
                 if (session.zoomed.size() >= ZOOMED || !Far.inReach(key, bx, bz)) continue;
@@ -794,7 +802,7 @@ public final class FarServer {
     /** A saved cube changed: its columns at the levels that can show it get remade for everyone holding them. */
     public void edited(int cubeX, int cubeZ) {
         markColumnEdited(cubeX, cubeZ);
-        for (int level = Far.MIN_LEVEL; level <= Far.EDIT_LEVELS; level++) {
+        for (int level = Far.FINEST_LEVEL; level <= Far.EDIT_LEVELS; level++) {
             long key = Far.key(level, cubeX >> level, cubeZ >> level);
             notePreEditPrint(key);
             forget(key);
@@ -1002,10 +1010,15 @@ public final class FarServer {
 
     // Saved cubes --------------------------------------------------------------------------------
 
-    /** Overwrites the voxels each saved cube covers with that cube's own blocks, downsampled. */
+    /**
+     * Overwrites the voxels each saved cube covers with that cube's own blocks, downsampled. At level 0 the voxels
+     * are blocks: each takes the saved block as it is, water and air too, so a pond filled or drained shows, and a
+     * waterlogged block stays one; the voxel columns' drops then follow the ground and water as they now stand.
+     */
     private void foldSavedCubes(int level, int columnX, int columnZ, FarColumn column) throws IOException {
         if (!edited(level, columnX, columnZ)) return;
         int perCube = 16 >> level, cubes = 1 << level;
+        boolean blocks = level == Far.FINEST_LEVEL, folded = false;
         int minX = columnX * cubes, minZ = columnZ * cubes;
         for (long key : storage.savedIn(minX, minX + cubes - 1, minZ, minZ + cubes - 1)) {
             CompoundTag tag = storage.read(key);
@@ -1016,10 +1029,15 @@ public final class FarServer {
             // Edits below the column's ground are out of sight from afar.
             if (sectionIndex < 0 || sectionIndex >= Far.MAX_SECTIONS) continue;
             LevelChunkSection target = section(column, sectionIndex);
+            folded = true;
             int baseX = (CubeKey.x(key) - minX) * perCube, baseY = voxelY & 15, baseZ = (CubeKey.z(key) - minZ) * perCube;
             for (int y = 0; y < perCube; y++) for (int z = 0; z < perCube; z++) for (int x = 0; x < perCube; x++) {
-                BlockState state = downsample(cube, x << level, y << level, z << level, 1 << level);
+                BlockState state = blocks ? blockVoxel(cube.getBlockState(x, y, z)) : downsample(cube, x << level, y << level, z << level, 1 << level);
                 BlockState here = target.getBlockState(baseX + x, baseY + y, baseZ + z);
+                if (blocks) {
+                    if (here != state) target.setBlockState(baseX + x, baseY + y, baseZ + z, state, false);
+                    continue;
+                }
                 // The generated voxels are lowered by their column's drop so the water meets its real
                 // height, and a cube's own rows are not: swapping water and air between the two raised
                 // the water over every saved cube into a lighter patch with a stepped outline. Edits that
@@ -1032,6 +1050,37 @@ public final class FarServer {
             if (section == null) continue;
             section.recalcBlockCounts();
             if (section.hasOnlyAir()) column.sections.set(i, null);
+        }
+        if (blocks && folded) blockDrops(column);
+    }
+
+    /**
+     * A saved block as a level 0 voxel: itself, but water of any level, flowing or falling, is a full water voxel.
+     * A far water voxel's level is the share of it filled (see {@link Far#fill}), not vanilla's flow, which read
+     * falling water (level 8) as half full and left gaps down every waterfall. Waterlogged blocks stay as they are.
+     */
+    static BlockState blockVoxel(BlockState saved) {
+        return saved.getBlock() == net.minecraft.world.level.block.Blocks.WATER ? net.minecraft.world.level.block.Blocks.WATER.defaultBlockState() : saved;
+    }
+
+    /**
+     * A level 0 column's drops from its blocks: none under ground or a block on top, and under water the ninth of a
+     * block that a still water block's surface stands below its top, as the near water is drawn (see {@link Far#WATER_SURFACE}).
+     */
+    static void blockDrops(FarColumn column) {
+        short water = (short) Math.round((1 - Far.WATER_SURFACE) * Far.DROP_UNIT);
+        for (int cell = 0; cell < 256; cell++) {
+            int x = cell & 15, z = cell >> 4;
+            BlockState top = null;
+            for (int si = column.sections.size() - 1; si >= 0 && top == null; si--) {
+                LevelChunkSection section = column.sections.get(si);
+                if (section == null || section.hasOnlyAir()) continue;
+                for (int y = 15; y >= 0; y--) {
+                    BlockState state = section.getBlockState(x, y, z);
+                    if (!state.isAir()) { top = state; break; }
+                }
+            }
+            column.drops[cell] = top != null && top.getBlock() == net.minecraft.world.level.block.Blocks.WATER ? water : 0;
         }
     }
 
@@ -1186,9 +1235,11 @@ public final class FarServer {
             session.bz = player.getBlockZ();
             ResourceKey<Level> dimension = player.serverLevel().dimension();
             boolean local = LocalPipe.isLocal(player, dimension);
+            int previewLimit = local ? LOCAL_PREVIEWS_PER_TICK : PREVIEWS_PER_TICK;
+            int sendLimit = local ? LOCAL_SEND_PER_TICK : SEND_PER_TICK;
             int bytes = Throttle.allowance(player), n = 0;
             // Stand-ins first: they are what fills the view at once. One whose real column went out already is dropped.
-            for (int standIns = 0; standIns < PREVIEWS_PER_TICK && bytes > 0 && !session.previews.isEmpty(); ) {
+            for (int standIns = 0; standIns < previewLimit && bytes > 0 && !session.previews.isEmpty(); ) {
                 Entry standIn = session.previews.poll();
                 session.previewsQueued.remove(standIn.key);
                 if (session.sent.contains(standIn.key)) continue;
@@ -1196,7 +1247,7 @@ public final class FarServer {
                 previewsSent.incrementAndGet();
                 standIns++;
             }
-            for (; n < SEND_PER_TICK && bytes > 0 && !session.outgoing.isEmpty(); n++) {
+            for (; n < sendLimit && bytes > 0 && !session.outgoing.isEmpty(); n++) {
                 Entry column = session.outgoing.poll();
                 session.unqueue(column.key);
                 session.sent.add(column.key);
@@ -1219,7 +1270,7 @@ public final class FarServer {
     }
 
     private int sendEntry(ServerPlayer player, ResourceKey<Level> dimension, boolean local, Entry entry) {
-        if (local && entry.hasDirect() && LocalPipe.sendFar(dimension, entry.toLocal())) return entry.size();
+        if (local && entry.hasDirect() && LocalPipe.sendFar(dimension, entry.toLocal())) return 0;
         CubePayloads.FarColumnData wire = entry.wire(biomeIds);
         Platform.INSTANCE.sendToPlayer(player, wire);
         return wire.size();

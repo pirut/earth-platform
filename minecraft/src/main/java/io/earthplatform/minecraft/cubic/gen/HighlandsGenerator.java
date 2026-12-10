@@ -47,6 +47,8 @@ public final class HighlandsGenerator extends SurfaceGenerator {
 
     @Override public String id() { return ID; }
     @Override public int seaLevel() { return SEA; }
+    @Override public boolean farBlocks() { return true; }
+    @Override public boolean zoomSnapshotsOffThread() { return true; }
     @Override public boolean barren(int x, int z, int y) { return y >= TREELINE; }
     @Override protected int shoreLevel() { return SEA; }
     @Override protected boolean emeralds(int maxGround) { return maxGround > SNOWLINE - 200; }

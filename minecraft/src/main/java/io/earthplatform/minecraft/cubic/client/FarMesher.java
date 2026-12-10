@@ -54,8 +54,12 @@ final class FarMesher {
     static final int[] STORED = {0, 4, 2, 1, 3, 5, 6, 7, 8, 9};
     /** Heights inside the mesher are in 1/256 blocks, as drops are; faces store 1/16 blocks. */
     static final int UNIT = Far.DROP_UNIT;
-    /** A face's fourth int: its look in the low 20 bits, its ground slope's {@link #normalCode} in the high 12. */
+    /** Smooth-ground face fourth int mask: full 20-bit look id below the 12-bit normal/side code. */
     static final int LOOK_MASK = (1 << 20) - 1;
+    /** Voxel face look-id mask (14 bits = 16,384 looks), leaving 6 bits in q3[19:14] + 2 bits in q2[31:30] for 4-corner AO. */
+    static final int VOXEL_LOOK_MASK = (1 << 14) - 1;
+    /** Voxel face column-slot mask (17 bits = 131,072 slots), freeing q2[31:30] for corner 3 AO. */
+    static final int VOXEL_SLOT_MASK = (1 << 17) - 1;
 
     private FarMesher() {}
 

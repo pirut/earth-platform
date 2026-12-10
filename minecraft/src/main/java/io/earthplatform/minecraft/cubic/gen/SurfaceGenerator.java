@@ -346,6 +346,30 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return Math.max(column.max, column.maxWater);
     }
 
+    /**
+     * Batch 16x16 initial sky-blocking block Y for cube column {@code (cx, cz)}, matching the default
+     * {@link #skyTopY(int, int)} ({@link #surfaceY}) while sharing one {@link #column} evaluation.
+     */
+    public int[] skyTopsColumn(int cx, int cz) {
+        Column col = column(cx, cz);
+        int[] tops = new int[256];
+        for (int z = 0; z < 16; z++) System.arraycopy(col.height, (z + 1) * 18 + 1, tops, z << 4, 16);
+        return tops;
+    }
+
+    /**
+     * Whether cube {@code (cx, cy, cz)} is guaranteed all air by this generator (strictly above terrain,
+     * water, local and overhanging trees, and any structure reaching this column).
+     */
+    public final boolean isPureSky(int cx, int cy, int cz) {
+        Column col = column(cx, cz);
+        int y0 = cy << 4;
+        if (y0 <= Math.max(col.max + vegetation.tallest(cx, cz), col.maxWater)) return false;
+        if (vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) return false;
+        VanillaStructures structures = vanilla;
+        return structures == null || (structures.laidOut(cx, cz) && structures.startsAt(cx, cz).isEmpty());
+    }
+
     @Override public final int surfaceY(int x, int z) {
         Column cached = columns.get(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.height[((z & 15) + 1) * 18 + (x & 15) + 1];
@@ -479,7 +503,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** The column as runs, or null where only the dense form can hold it. */
     @Nullable public final FarSurfacePacket surfacePacket(int level, int columnX, int columnZ) {
-        if (level < Far.MIN_LEVEL || level > Far.MAX_LEVEL) throw new IllegalArgumentException("Unsupported far level");
+        if (level < Far.FINEST_LEVEL || level > Far.MAX_LEVEL) throw new IllegalArgumentException("Unsupported far level");
         FarColumn out = new FarColumn();
         farColumn(level, columnX, columnZ, out, true, false, false, false);
         return out.packet;
@@ -1003,6 +1027,35 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities) {
         return generate(cx, cy, cz, blockEntities, entities, new ArrayList<>(), new ArrayList<>());
+    }
+
+    /**
+     * Generates a read-only cube's blocks and biomes identically to {@link #generate(int, int, int, List, List, List, List)}
+     * for zoom snapshots, skipping bee-nest NBT, pending-tick lists, and stray entity/tick pruning that
+     * zoom snapshots discard, and fast-pathing pure-sky cubes to a uniform air section.
+     */
+    public LevelChunkSection generateZoom(int cx, int cy, int cz) {
+        Column col = column(cx, cz);
+        int y0 = cy << 4;
+        VanillaStructures structures = vanilla;
+        if (y0 > Math.max(col.max + vegetation.tallest(cx, cz), col.maxWater)
+                && !vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) {
+            LevelChunkSection air = new LevelChunkSection(
+                    new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
+                    biomes(col, col.surface[8 * 16 + 8].biome()));
+            if (structures == null || (structures.laidOut(cx, cz) && structures.startsAt(cx, cz).isEmpty())) {
+                return air;
+            }
+            if (structures.place(air, cx, cy, cz, new ArrayList<>(), new ArrayList<>(), null, null)) {
+                air.recalcBlockCounts();
+            }
+            return air;
+        }
+        LevelChunkSection section = terrain(cx, cy, cz, new ArrayList<>(), new ArrayList<>());
+        if (structures != null && structures.place(section, cx, cy, cz, new ArrayList<>(), new ArrayList<>(), null, null)) {
+            section.recalcBlockCounts();
+        }
+        return section;
     }
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
