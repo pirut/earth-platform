@@ -12,6 +12,8 @@ import io.earthplatform.minecraft.cubic.net.CubePayloads;
 import io.earthplatform.minecraft.cubic.net.LocalPipe;
 import io.earthplatform.minecraft.cubic.net.Throttle;
 import io.earthplatform.minecraft.platform.Platform;
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.FriendlyByteBuf;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -1486,25 +1488,33 @@ public final class ServerCubeWorld extends CubeWorld {
         return data.size();
     }
 
+    private static final ThreadLocal<FriendlyByteBuf> LOCAL_COPY_BUF =
+            ThreadLocal.withInitial(() -> new FriendlyByteBuf(Unpooled.buffer(4096)));
+
+    /**
+     * Deep-copies a {@link PalettedContainerRO} with its own {@code PaletteResize} bound to the new
+     * container. Vanilla's {@link PalettedContainer#copy()} copies the palette's resize callback by
+     * reference (still pointing at the source container), so mutating the copy past a bit-width boundary
+     * resizes the server container and throws {@code IllegalArgumentException} on the client's storage.
+     */
+    static <T> PalettedContainer<T> deepCopyContainer(PalettedContainerRO<T> source) {
+        PalettedContainer<T> copy = source.recreate();
+        FriendlyByteBuf buf = LOCAL_COPY_BUF.get();
+        buf.clear();
+        source.write(buf);
+        copy.read(buf);
+        return copy;
+    }
+
     private LevelChunkSection copyStandInSection() {
-        LevelChunkSection section = new LevelChunkSection(standInStates.copy(), standInBiomes.copy());
+        LevelChunkSection section = new LevelChunkSection(standInStates.recreate(), standInBiomes.recreate());
         section.recalcBlockCounts();
         return section;
     }
 
     /** Deep-copies a live section's states and biomes so the local client never races with server mutations. */
-    private static LevelChunkSection copySection(LevelChunkSection source) {
-        PalettedContainerRO<Holder<Biome>> biomes = source.getBiomes();
-        PalettedContainer<Holder<Biome>> biomeCopy;
-        if (biomes instanceof PalettedContainer<Holder<Biome>> mutable) {
-            biomeCopy = mutable.copy();
-        } else {
-            biomeCopy = biomes.recreate();
-            for (int y = 0; y < 4; y++) for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) {
-                biomeCopy.getAndSetUnchecked(x, y, z, biomes.get(x, y, z));
-            }
-        }
-        LevelChunkSection copy = new LevelChunkSection(source.getStates().copy(), biomeCopy);
+    static LevelChunkSection copySection(LevelChunkSection source) {
+        LevelChunkSection copy = new LevelChunkSection(deepCopyContainer(source.getStates()), deepCopyContainer(source.getBiomes()));
         copy.recalcBlockCounts();
         return copy;
     }

@@ -107,7 +107,11 @@ public final class CubicClient {
         player.resetFallDistance();
     }
 
-    public static void tickStart() { hold(); }
+    public static void tickStart() {
+        ClientCubeWorld world = ClientCubeWorld.current();
+        if (world != null) world.drainLocalPipe();
+        hold();
+    }
 
     /** When the client last ticked; a paused replay stops ticking, and with it all meshing. */
     private static long tickedAt;
@@ -115,8 +119,9 @@ public final class CubicClient {
     public static void tick() {
         FarTerrainNotices.tick();
         tickedAt = System.nanoTime();
-        hold();
         ClientCubeWorld world = ClientCubeWorld.current();
+        if (world != null) world.drainLocalPipe();
+        hold();
         if (world != null) { world.checkShaders(); world.checkResources(); world.renderer().tick(); world.far().tick(); }
         PhotonCloudsHook.tick();
         if (world != null && Timings.LOG && ++perfTicks % PERF_TICKS == 0) {
@@ -145,7 +150,7 @@ public final class CubicClient {
     private static void startFrame() {
         LevelPasses.beginFrame();
         ClientCubeWorld world = ClientCubeWorld.current();
-        if (world != null) { world.renderer().beginFrame(); world.far().beginFrame(); }
+        if (world != null) { world.drainLocalPipe(); world.renderer().beginFrame(); world.far().beginFrame(); }
         long now = System.nanoTime();
         if (world != null && lastFrame != 0) Timings.FRAME.add(now - lastFrame);
         lastFrame = now;

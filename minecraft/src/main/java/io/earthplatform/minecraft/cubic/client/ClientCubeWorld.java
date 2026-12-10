@@ -79,19 +79,34 @@ public final class ClientCubeWorld extends CubeWorld {
         renderer.blockChanged(pos, old, state);
     }
 
+    @Override public int loadedCubes() {
+        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
+        return super.loadedCubes();
+    }
+
+    @Override @Nullable public Cube cube(long key) {
+        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
+        return super.cube(key);
+    }
+
+    @Override @Nullable public Cube cubeAtBlock(int x, int y, int z) {
+        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
+        return super.cubeAtBlock(x, y, z);
+    }
+
     @Override public int getBrightness(LightLayer layer, BlockPos pos) {
+        if (isOwnerThread() && LocalPipe.hasCubes(localPipeToken)) drainLocalPipe();
         int light = renderer.light(pos, layer);
         return light >= 0 ? light : super.getBrightness(layer, pos);
     }
 
     /** Client thread: drains zero-copy singleplayer near-cube events delivered via {@link LocalPipe}. */
     public void drainLocalPipe() {
-        if (drainingLocalPipe) return;
-        var dimension = client.dimension();
-        if (!LocalPipe.hasCubes(dimension)) return;
+        if (drainingLocalPipe || !isOwnerThread()) return;
+        if (!LocalPipe.hasCubes(localPipeToken)) return;
         drainingLocalPipe = true;
         try {
-            for (LocalPipe.CubeEvent event; (event = LocalPipe.pollCube(dimension)) != null; ) {
+            for (LocalPipe.CubeEvent event; (event = LocalPipe.pollCube(localPipeToken)) != null; ) {
                 if (event instanceof LocalPipe.CubeSection cube) {
                     receiveSection(cube.x(), cube.y(), cube.z(), cube.section(), cube.blockEntities());
                 } else if (event instanceof LocalPipe.CubeUnloadEvent unload) {

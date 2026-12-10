@@ -208,10 +208,20 @@ public final class LocalPipe {
         return channel == null ? null : channel.cubes.poll();
     }
 
+    /** Client thread: O(1) poll using the ownership token returned by {@link #attach}. */
+    @Nullable public static CubeEvent pollCube(@Nullable Object token) {
+        return token instanceof Channel channel ? channel.cubes.poll() : null;
+    }
+
     /** Client thread: whether any near-cube events are waiting. */
     public static boolean hasCubes(ResourceKey<Level> dimension) {
         Channel channel = CHANNELS.get(dimension);
         return channel != null && !channel.cubes.isEmpty();
+    }
+
+    /** Client thread: O(1) non-empty check using the ownership token returned by {@link #attach}. */
+    public static boolean hasCubes(@Nullable Object token) {
+        return token instanceof Channel channel && !channel.cubes.isEmpty();
     }
 
     /** Client thread: polls the next real far column, or null if none wait. */
