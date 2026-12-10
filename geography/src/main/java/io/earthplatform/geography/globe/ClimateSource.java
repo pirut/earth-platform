@@ -87,6 +87,9 @@ public final class ClimateSource implements AutoCloseable {
     private final Map<Layer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
     private final LruMap<Long, Object> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<Object>> inFlight = new ConcurrentHashMap<>();
+    /** Recently decoded whole rows kept briefly so slicing adjacent chunks never re-inflates or re-undiffs a 43,200-short row. */
+    private final LruMap<Long, short[]> recentRows = new LruMap<>(32);
+    private final Map<Long, CompletableFuture<short[]>> rowInFlight = new ConcurrentHashMap<>();
     /** Each thread's last few rows, so neighbouring reads skip the shared cache. */
     private final ThreadLocal<Recent> recent = ThreadLocal.withInitial(Recent::new);
 
@@ -354,6 +357,9 @@ public final class ClimateSource implements AutoCloseable {
                     } catch (IOException failure) {
                         throw new MissingTerrainException("Climate row " + row + " of " + layer.stem() + " failed: " + failure);
                     }
+                    synchronized (recentRows) {
+                        recentRows.putAndTrim(key(layer.ordinal(), row, 0), decoded, Math.min(24, maxRowsInMemory));
+                    }
                     keep(layer, row, decoded, span);
                     continue;
                 }
@@ -393,9 +399,41 @@ public final class ClimateSource implements AutoCloseable {
         return chunk(layer, row, chunk)[column - chunk * DEM_CHUNK];
     }
 
+    /** Decodes a full 43,200-short row once (deduplicated per row) and retains it briefly for sibling chunk slices. */
+    private short[] wholeRow(Layer layer, int row) {
+        long rowKey = key(layer.ordinal(), row, 0);
+        synchronized (recentRows) {
+            short[] hit = recentRows.get(rowKey);
+            if (hit != null) return hit;
+        }
+        short[] decoded = files.singleFlight(rowInFlight, rowKey, () -> readRow(layer, row), "climate row");
+        synchronized (recentRows) {
+            recentRows.putAndTrim(rowKey, decoded, Math.min(24, maxRowsInMemory));
+        }
+        return decoded;
+    }
+
     /** Columns {@code chunk * DEM_CHUNK} on of a row. */
     private short[] chunk(Layer layer, int row, int chunk) {
-        return (short[]) cached(key(layer.ordinal(), row, chunk + 1), () -> rowChunk(readRow(layer, row), chunk), "climate row");
+        long chunkKey = key(layer.ordinal(), row, chunk + 1);
+        Recent mine = recent.get();
+        Object hit = mine.get(chunkKey);
+        if (hit != null) return (short[]) hit;
+        synchronized (memory) { hit = memory.get(chunkKey); }
+        if (hit == null) {
+            short[] slice = rowChunk(wholeRow(layer, row), chunk);
+            synchronized (memory) {
+                Object existing = memory.get(chunkKey);
+                if (existing != null) {
+                    hit = existing;
+                } else {
+                    memory.putAndTrim(chunkKey, slice, maxPiecesInMemory);
+                    hit = slice;
+                }
+            }
+        }
+        mine.put(chunkKey, hit);
+        return (short[]) hit;
     }
 
     private static short[] rowChunk(short[] row, int chunk) {
@@ -410,15 +448,7 @@ public final class ClimateSource implements AutoCloseable {
             for (int chunk : chunks) if (!memory.containsKey(key(layer.ordinal(), row, chunk + 1))) { all = false; break; }
         }
         if (all) return;
-        short[] decoded;
-        try {
-            decoded = readRow(layer, row);
-        } catch (IOException failure) {
-            throw new MissingTerrainException("Climate row " + row + " of " + layer.stem() + " failed: " + failure);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new MissingTerrainException("Interrupted reading climate row " + row + " of " + layer.stem());
-        }
+        short[] decoded = wholeRow(layer, row);
         keep(layer, row, decoded, chunks);
     }
 

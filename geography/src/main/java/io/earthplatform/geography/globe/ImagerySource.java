@@ -151,9 +151,13 @@ public final class ImagerySource implements AutoCloseable {
         if (grid instanceof MercatorGrid mercator) {
             int x0 = (int) Math.floor(mercator.pixelX(minX, zoom) / TILE_SIZE), x1 = (int) Math.floor(mercator.pixelX(maxX, zoom) / TILE_SIZE);
             int y0 = (int) Math.floor(mercator.pixelY(minZ, zoom) / TILE_SIZE), y1 = (int) Math.floor(mercator.pixelY(maxZ, zoom) / TILE_SIZE);
-            java.util.List<int[]> wanted = new java.util.ArrayList<>();
-            for (int ty = Math.max(0, y0); ty <= Math.min(n - 1, y1); ty++) for (int tx = x0; tx <= x1; tx++) wanted.add(new int[]{Math.floorMod(tx, n), ty});
-            wanted.parallelStream().forEach(t -> tile(zoom, t[0], t[1]));
+            java.util.List<Runnable> loads = new java.util.ArrayList<>();
+            for (int ty = Math.max(0, y0); ty <= Math.min(n - 1, y1); ty++)
+                for (int tx = x0; tx <= x1; tx++) {
+                    int fx = Math.floorMod(tx, n), fy = ty;
+                    loads.add(() -> tile(zoom, fx, fy));
+                }
+            RangeFiles.all(loads);
             return;
         }
         double tileBlocks = grid.worldWidthBlocks() / n;
@@ -171,7 +175,12 @@ public final class ImagerySource implements AutoCloseable {
                 keys.add((long) tx << 32 | ty & 0xFFFFFFFFL);
             }
         }
-        keys.parallelStream().forEach(k -> tile(zoom, (int) (k >> 32), (int) (long) k));
+        java.util.List<Runnable> loads = new java.util.ArrayList<>(keys.size());
+        for (long k : keys) {
+            int fx = (int) (k >> 32), fy = (int) k;
+            loads.add(() -> tile(zoom, fx, fy));
+        }
+        RangeFiles.all(loads);
     }
 
     private int[] read(int zoom, int x, int y) throws IOException, InterruptedException {

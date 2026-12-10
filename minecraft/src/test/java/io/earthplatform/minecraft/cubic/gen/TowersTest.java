@@ -63,4 +63,19 @@ class TowersTest {
             assertEquals(m, city.shape(x, 32, m, 1), 1e-9, "at " + x);
         }
     }
+
+    @Test void coarseFarLevelsSkipZoom13ElevationReads() {
+        int[] calls = {0};
+        Towers towers = new Towers(1, new Towers.Globe() {
+            @Override public double metres(double x, double z) { calls[0]++; return hill(x, z, 120, 95); }
+            @Override public double metresPerBlock(double z) { return 1; }
+        });
+        double high = hill(92, 32, 120, 95);
+        assertEquals(high, towers.shape(92, 32, high, 16), 1e-9);
+        assertEquals(high, towers.shape(92, 32, high, 32), 1e-9);
+        assertEquals(high, towers.shape(92, 32, high, 128), 1e-9);
+        assertEquals(0, calls[0], "coarse far voxels >= 16 must not read elevation tiles");
+        assertTrue(towers.shape(92, 32, high, 8) > high, "fine voxel <= 8 still shapes towers");
+        assertTrue(calls[0] > 0);
+    }
 }

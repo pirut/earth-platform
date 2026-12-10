@@ -65,6 +65,11 @@ public final class TerrariumTileSource implements AutoCloseable {
     private final HttpClient http;
     private final Semaphore transfers;
     private final ExecutorService executor;
+    private final TerrariumTileSource parent;
+    private final ElevationLayer overlayLayer;
+    private volatile Path processedCacheRoot;
+    private volatile long processedCacheKey;
+    static final int PROCESSED_VERSION = 1;
     private final LruMap<Long, float[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
     /** Tiles' raw values being read, so a tile and its neighbours' seams wanting the same one fetch it once. */
@@ -98,6 +103,8 @@ public final class TerrariumTileSource implements AutoCloseable {
      */
     public TerrariumTileSource(URI base, Path cacheRoot, boolean allowNetwork, int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout,
                                java.util.List<ElevationLayer> layers, boolean v2) throws IOException {
+        this.parent = null;
+        this.overlayLayer = null;
         this.layers = java.util.List.copyOf(layers);
         this.v2 = v2;
         this.base = Objects.requireNonNull(base);
@@ -118,9 +125,53 @@ public final class TerrariumTileSource implements AutoCloseable {
         this.http = HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).executor(executor).build();
     }
 
+    /** Thin overlay view sharing a base source's memory cache, HTTP client, thread pool, and layers. */
+    private TerrariumTileSource(TerrariumTileSource parent, ElevationLayer overlayLayer) {
+        this.parent = Objects.requireNonNull(parent);
+        this.overlayLayer = Objects.requireNonNull(overlayLayer);
+        var combined = new java.util.ArrayList<ElevationLayer>(parent.layers.size() + 1);
+        combined.addAll(parent.layers);
+        combined.add(overlayLayer);
+        this.layers = java.util.List.copyOf(combined);
+        this.v2 = parent.v2;
+        this.base = parent.base;
+        this.cacheRoot = parent.cacheRoot;
+        this.allowNetwork = parent.allowNetwork;
+        this.maxTilesInMemory = 32;
+        this.maxCleanInMemory = 0;
+        this.timeout = parent.timeout;
+        this.transfers = null;
+        this.executor = null;
+        this.http = null;
+    }
+
+    /**
+     * Wraps a shared base {@link TerrariumTileSource} with a thin regional overlay (e.g. {@link Dgm5Elevation}).
+     * Tiles outside {@code overlay.covers(zoom, x, y)} delegate directly to {@code base.tile(zoom, x, y)}
+     * with zero duplicate heap, network, or layer computation.
+     */
+    public static TerrariumTileSource overlay(TerrariumTileSource base, ElevationLayer overlay) {
+        return new TerrariumTileSource(base, overlay);
+    }
+
+    /** Enables a versioned binary disk cache for final processed tiles keyed by {@code elevationId}. */
+    public TerrariumTileSource withProcessedCache(Path dir, String elevationId) {
+        if (dir != null && elevationId != null && !elevationId.isEmpty()) {
+            this.processedCacheKey = ProcessedCache.hash64("terrarium|" + PROCESSED_VERSION + "|v2=" + v2 + "|" + elevationId);
+            this.processedCacheRoot = dir;
+        }
+        return this;
+    }
+
+    private Path processedPath(int zoom, int x, int y) {
+        Path root = processedCacheRoot;
+        return root == null ? null : root.resolve(zoom + "/" + x + "/" + y + ".ptile");
+    }
+
     /** Decoded metres, row-major north to south, 256×256. The returned array is shared and must not be modified. */
     public float[] tile(int zoom, int x, int y) {
         checkTile(zoom, x, y);
+        if (parent != null && !overlayLayer.covers(zoom, x, y)) return parent.tile(zoom, x, y);
         long key = key(zoom, x, y);
         synchronized (memory) {
             float[] hit = memory.get(key);
@@ -133,11 +184,14 @@ public final class TerrariumTileSource implements AutoCloseable {
             CompletableFuture<float[]> shared = inFlight.putIfAbsent(key, mine);
             if (shared == null) {
                 try {
-                    java.util.List<CompletableFuture<Object>> plans = early(zoom, x, y);
-                    float[] values = read(zoom, x, y);
-                    for (int i = first(plans); i < layers.size(); i++) refine(layers.get(i), zoom, x, y, values, plans.get(i));
-                    TileRepair.repairImpossibleDepths(values);
-                    if (zoom >= TileDespike.SPIKE_ZOOM) TileDespike.despike(values, zoom, y, v2);
+                    float[] values = readProcessed(zoom, x, y);
+                    if (values == null) {
+                        boolean[] clean = {true};
+                        values = parent != null
+                                ? parent.computeTile(zoom, x, y, overlayLayer, clean)
+                                : computeTile(zoom, x, y, null, clean);
+                        if (clean[0]) writeProcessed(zoom, x, y, values);
+                    }
                     synchronized (memory) {
                         memory.putAndTrim(key, values, maxTilesInMemory);
                     }
@@ -164,6 +218,39 @@ public final class TerrariumTileSource implements AutoCloseable {
         } finally { MemoryPressure.exitHeavy(); }
     }
 
+    private float[] readProcessed(int zoom, int x, int y) {
+        Path path = processedPath(zoom, x, y);
+        if (path == null) return null;
+        byte[] raw = ProcessedCache.readExact(path, ProcessedCache.MAGIC_ELEVATION, PROCESSED_VERSION,
+                processedCacheKey, zoom, x, y, TILE_SIZE * TILE_SIZE * 4);
+        if (raw == null) return null;
+        if (parent != null) parent.diskHits.incrementAndGet();
+        else diskHits.incrementAndGet();
+        return ProcessedCache.unshuffleFloats(raw);
+    }
+
+    private void writeProcessed(int zoom, int x, int y, float[] values) {
+        Path path = processedPath(zoom, x, y);
+        if (path == null) return;
+        byte[] shuffled = ProcessedCache.shuffleFloats(values);
+        byte[] encoded = ProcessedCache.encode(ProcessedCache.MAGIC_ELEVATION, PROCESSED_VERSION,
+                processedCacheKey, zoom, x, y, shuffled, shuffled.length);
+        DiskCache.save(path, encoded, "ptile");
+    }
+
+    private float[] computeTile(int zoom, int x, int y, ElevationLayer extraLayer, boolean[] clean) throws IOException, InterruptedException {
+        java.util.List<CompletableFuture<Object>> plans = early(zoom, x, y, extraLayer);
+        float[] values = read(zoom, x, y, clean);
+        int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
+        for (int i = first(plans, extraLayer); i < totalLayers; i++) {
+            ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
+            refine(layer, zoom, x, y, values, plans.get(i), clean);
+        }
+        TileRepair.repairImpossibleDepths(values);
+        if (zoom >= TileDespike.SPIKE_ZOOM) TileDespike.despike(values, zoom, y, v2);
+        return values;
+    }
+
     /**
      * Replaces pixels that stray from the bilinear {@link #REFERENCE_ZOOM} surface by more than
      * {@link TileRepair#BROKEN_METRES} plus the reference's relief over the surrounding 4x4 reference pixels. The
@@ -171,7 +258,7 @@ public final class TerrariumTileSource implements AutoCloseable {
      * in the Bora Bora lagoon) that coarser zooms do not, and they become pits thousands of blocks deep. Exact zeros
      * mark open sea and are left for the bathymetry fill. A missing reference tile leaves the tile as it is.
      */
-    private void repair(float[] values, int zoom, int x, int y) {
+    private void repair(float[] values, int zoom, int x, int y, boolean[] clean) {
         int shift = zoom - REFERENCE_ZOOM;
         int rx = x >> shift, ry = y >> shift;
         if (!v2) {
@@ -179,6 +266,7 @@ public final class TerrariumTileSource implements AutoCloseable {
             try {
                 reference = tile(REFERENCE_ZOOM, rx, ry);
             } catch (MissingTerrainException missing) {
+                if (clean != null) clean[0] = false;
                 return;
             }
             TileRepair.repair(values, reference, shift, x, y);
@@ -245,12 +333,12 @@ public final class TerrariumTileSource implements AutoCloseable {
      * ({@link #repair}). Each leaves cliffs, gorges and peaks as they are. The layers then lay better sources
      * over it, and buildings in flat land go last ({@link TileDespike#despike}).
      */
-    private float[] read(int zoom, int x, int y) throws IOException, InterruptedException {
+    private float[] read(int zoom, int x, int y, boolean[] clean) throws IOException, InterruptedException {
         float[] kept;
         synchronized (cleanMemory) { kept = cleanMemory.get(key(zoom, x, y)); }
         if (kept != null) return kept.clone();
         float[] values = TileMending.mend(TileSeams.seams(StrayZeros.strayZeros(raw(zoom, x, y), zoom, x, y, this::neighbour), zoom, x, y, this::neighbour), zoom, y);
-        if (zoom > REFERENCE_ZOOM + 1) repair(values, zoom, x, y);
+        if (zoom > REFERENCE_ZOOM + 1) repair(values, zoom, x, y, clean);
         return values;
     }
 
@@ -263,6 +351,7 @@ public final class TerrariumTileSource implements AutoCloseable {
     private static final int CLEAN_KEEP = 48;
 
     public float[] cleaned(int zoom, int x, int y) {
+        if (parent != null) return parent.cleaned(zoom, x, y);
         checkTile(zoom, x, y);
         long key = key(zoom, x, y);
         synchronized (cleanMemory) {
@@ -278,7 +367,7 @@ public final class TerrariumTileSource implements AutoCloseable {
                     // Its seams' neighbours start beside it, as early() starts a whole tile's: one after another they kept
                     // a Copernicus check, and every tile of a new place behind it, waiting four downloads longer.
                     earlyNeighbours(zoom, x, y);
-                    float[] values = read(zoom, x, y);
+                    float[] values = read(zoom, x, y, null);
                     synchronized (cleanMemory) {
                         cleanMemory.putAndTrim(key, values, maxCleanInMemory);
                     }
@@ -323,7 +412,7 @@ public final class TerrariumTileSource implements AutoCloseable {
      * layer reads all it can without the tile's pixels ({@link ElevationLayer#plan}); what it read is returned
      * for {@link #refine}, in the layers' order.
      */
-    private java.util.List<CompletableFuture<Object>> early(int zoom, int x, int y) {
+    private java.util.List<CompletableFuture<Object>> early(int zoom, int x, int y, ElevationLayer extraLayer) {
         if (zoom > REFERENCE_ZOOM + 1) {
             int shift = zoom - REFERENCE_ZOOM;
             int rx = x >> shift, ry = y >> shift;
@@ -351,17 +440,30 @@ public final class TerrariumTileSource implements AutoCloseable {
                 });
             }
         }
-        java.util.List<CompletableFuture<Object>> plans = new java.util.ArrayList<>(layers.size());
-        for (ElevationLayer layer : layers) {
-            CompletableFuture<Object> plan = new CompletableFuture<>();
-            plans.add(plan);
-            Thread.ofVirtual().start(() -> {
-                try { layer.prefetch(zoom, x, y); } catch (RuntimeException missing) { /* refine() reports it */ }
-            });
-            Thread.ofVirtual().start(() -> {
-                // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
-                try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
-            });
+        int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
+        java.util.List<CompletableFuture<Object>> plans = new java.util.ArrayList<>(totalLayers);
+        for (int i = 0; i < totalLayers; i++) {
+            ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
+            // Only spawn virtual threads for layers whose coverage actually intersects (zoom, x, y).
+            if (!layer.covers(zoom, x, y)) {
+                plans.add(null);
+                continue;
+            }
+            if (layer.usesPrefetch()) {
+                Thread.ofVirtual().start(() -> {
+                    try { layer.prefetch(zoom, x, y); } catch (RuntimeException missing) { /* refine() reports it */ }
+                });
+            }
+            if (layer.usesPlan()) {
+                CompletableFuture<Object> plan = new CompletableFuture<>();
+                plans.add(plan);
+                Thread.ofVirtual().start(() -> {
+                    // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
+                    try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
+                });
+            } else {
+                plans.add(null);
+            }
         }
         earlyNeighbours(zoom, x, y);
         return plans;
@@ -387,12 +489,15 @@ public final class TerrariumTileSource implements AutoCloseable {
      * first of all. Over most of the United States that is 3DEP, and the Copernicus fill before it, three downloads
      * one after another, was what a tile of a new place waited on longest for values 3DEP then wrote over.
      */
-    private int first(java.util.List<CompletableFuture<Object>> plans) {
+    private int first(java.util.List<CompletableFuture<Object>> plans, ElevationLayer extraLayer) {
         if (EVERY_LAYER) return 0;
-        for (int i = layers.size() - 1; i > 0; i--) {
+        int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
+        for (int i = totalLayers - 1; i > 0; i--) {
             CompletableFuture<Object> plan = plans.get(i);
+            if (plan == null) continue;
+            ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
             try {
-                if (layers.get(i).replaces(() -> ahead(plan))) return i;
+                if (layer.replaces(() -> ahead(plan))) return i;
             } catch (RuntimeException unsure) {
                 // Its refine meets the failure and reports it; the layers before it run as they did.
             }
@@ -592,10 +697,16 @@ public final class TerrariumTileSource implements AutoCloseable {
      * missing tiles do, so it is tried again later; one that breaks any other way is a bug in it, and the
      * tile goes on as the layers before it left it rather than leaving a hole in the world.
      */
-    static void refine(ElevationLayer layer, int zoom, int x, int y, float[] values) { refine(layer, zoom, x, y, values, null); }
+    static void refine(ElevationLayer layer, int zoom, int x, int y, float[] values) { refine(layer, zoom, x, y, values, null, null); }
 
     /** @param plan what the layer read ahead for the tile ({@link ElevationLayer#plan}), still on its way perhaps, or null */
     static void refine(ElevationLayer layer, int zoom, int x, int y, float[] values, CompletableFuture<Object> plan) {
+        refine(layer, zoom, x, y, values, plan, null);
+    }
+
+    private static void refine(ElevationLayer layer, int zoom, int x, int y, float[] values, CompletableFuture<Object> plan, boolean[] clean) {
+        // Check coverage BEFORE cloning the 256 KiB tile array.
+        if (!layer.covers(zoom, x, y)) return;
         float[] before = values.clone();
         try {
             Object read = null;
@@ -612,6 +723,7 @@ public final class TerrariumTileSource implements AutoCloseable {
             throw missing;
         } catch (RuntimeException broken) {
             System.arraycopy(before, 0, values, 0, values.length);
+            if (clean != null) clean[0] = false;
             warnOnce(layer.id(), "Elevation layer " + layer.id() + " failed on tile " + zoom + "/" + x + "/" + y + "; using the tile without it", broken);
         }
     }
@@ -627,6 +739,7 @@ public final class TerrariumTileSource implements AutoCloseable {
     public java.util.List<ElevationLayer> layers() { return layers; }
 
     public Stats stats() {
+        if (parent != null) return parent.stats();
         int resident;
         synchronized (memory) { resident = memory.size(); }
         return new Stats(downloads.get(), diskHits.get(), memoryHits.get(), failures.get(), resident, inFlight.size());
@@ -634,5 +747,5 @@ public final class TerrariumTileSource implements AutoCloseable {
 
     public record Stats(long downloads, long diskHits, long memoryHits, long failures, int residentTiles, int inFlight) {}
 
-    @Override public void close() { executor.shutdownNow(); }
+    @Override public void close() { if (executor != null) executor.shutdownNow(); }
 }

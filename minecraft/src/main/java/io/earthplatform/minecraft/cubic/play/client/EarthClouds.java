@@ -23,6 +23,7 @@ import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import java.util.Arrays;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 
 /**
@@ -173,17 +174,44 @@ public final class EarthClouds {
         BufferBuilder buffer = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
         double step = 2 * radius / GRID;
         float[] clear = clearance(deck, camX, camZ, radius, step);
+        // Transform the (GRID + 1)^2 grid corners by view ONCE (shared across both layers: 1,089 transforms vs 8,192).
+        int corners = GRID + 1;
+        float fy = (float) y;
+        Vector3f tmp = CORNER_TMP;
+        for (int i = 0; i < corners; i++) {
+            float wx = (float) (UNIT_COORD[i] * radius);
+            int row = i * corners;
+            for (int j = 0; j < corners; j++) {
+                tmp.set(wx, fy, (float) (UNIT_COORD[j] * radius));
+                view.transformPosition(tmp);
+                int idx = row + j;
+                CORNER_X[idx] = tmp.x;
+                CORNER_Y[idx] = tmp.y;
+                CORNER_Z[idx] = tmp.z;
+            }
+        }
         for (Layer layer : LAYERS) {
-            double period = 256 * CELL * layer.size, cos = Math.cos(layer.turn), sin = Math.sin(layer.turn);
+            double period = 256 * CELL * layer.size;
+            double cos = layer.cos, sin = layer.sin;
             double worldX = camX + drift, worldZ = camZ;
-            double baseU = frac((cos * worldX - sin * worldZ) / period + layer.shift), baseV = frac((sin * worldX + cos * worldZ) / period);
+            float baseU = (float) frac((cos * worldX - sin * worldZ) / period + layer.shift);
+            float baseV = (float) frac((sin * worldX + cos * worldZ) / period);
+            float uvScale = (float) (radius / period);
+            float opacity = (float) layer.opacity;
+            float[] rotU = layer.rotU, rotV = layer.rotV;
+            for (int k = 0; k < CORNER_COUNT; k++) {
+                CORNER_U[k] = baseU + rotU[k] * uvScale;
+                CORNER_V[k] = baseV + rotV[k] * uvScale;
+                CORNER_A[k] = opacity * UNIT_FADE[k] * clear[k];
+            }
             for (int i = 0; i < GRID; i++) {
+                int row0 = i * corners, row1 = row0 + corners;
                 for (int j = 0; j < GRID; j++) {
-                    double x0 = -radius + i * step, z0 = -radius + j * step;
-                    vertex(buffer, view, layer, x0, y, z0, radius, period, baseU, baseV, r, g, b, clear[i * (GRID + 1) + j]);
-                    vertex(buffer, view, layer, x0, y, z0 + step, radius, period, baseU, baseV, r, g, b, clear[i * (GRID + 1) + j + 1]);
-                    vertex(buffer, view, layer, x0 + step, y, z0 + step, radius, period, baseU, baseV, r, g, b, clear[(i + 1) * (GRID + 1) + j + 1]);
-                    vertex(buffer, view, layer, x0 + step, y, z0, radius, period, baseU, baseV, r, g, b, clear[(i + 1) * (GRID + 1) + j]);
+                    int k00 = row0 + j, k01 = k00 + 1, k11 = row1 + j + 1, k10 = row1 + j;
+                    buffer.addVertex(CORNER_X[k00], CORNER_Y[k00], CORNER_Z[k00]).setUv(CORNER_U[k00], CORNER_V[k00]).setColor(r, g, b, CORNER_A[k00]);
+                    buffer.addVertex(CORNER_X[k01], CORNER_Y[k01], CORNER_Z[k01]).setUv(CORNER_U[k01], CORNER_V[k01]).setColor(r, g, b, CORNER_A[k01]);
+                    buffer.addVertex(CORNER_X[k11], CORNER_Y[k11], CORNER_Z[k11]).setUv(CORNER_U[k11], CORNER_V[k11]).setColor(r, g, b, CORNER_A[k11]);
+                    buffer.addVertex(CORNER_X[k10], CORNER_Y[k10], CORNER_Z[k10]).setUv(CORNER_U[k10], CORNER_V[k10]).setColor(r, g, b, CORNER_A[k10]);
                 }
             }
         }
@@ -213,43 +241,59 @@ public final class EarthClouds {
     }
     private static int lastTops;
     private static long lastAt;
-    private static final long REFRESH_NANOS = 100_000_000L;
+    private static final long REFRESH_NANOS = 250_000_000L;
     private static double lastDeck, lastX, lastZ, lastRadius;
+    private static final int[] HIGH_SCRATCH = new int[GRID * GRID];
+    private static final float[] CLEAR_SCRATCH = new float[(GRID + 1) * (GRID + 1)];
+    private static final float[] ALL_CLEAR = new float[(GRID + 1) * (GRID + 1)];
+    static { Arrays.fill(ALL_CLEAR, 1f); }
 
     /**
      * For each grid corner, how much cloud the ground lets through: 1 where the far terrain in the
      * cells around it stays well below the deck, down to 0 where it reaches the deck. Every held far
-     * column counts toward each cell it overlaps, so no peak slips between samples.
+     * column reaching high enough to thin the clouds counts toward each cell it overlaps.
      */
     private static float[] clearance(double deck, double camX, double camZ, double radius, double step) {
         ClientCubeWorld world = ClientCubeWorld.current();
-        if (world != null && lastClear != null && lastFar == world.far() && lastTops == world.far().topsVersion()
-                && lastDeck == deck && lastX == camX && lastZ == camZ && lastRadius == radius) return lastClear;
-        // Moving, or while far terrain is still coming in, every frame asked for a fresh one, which was a
-        // quarter of the render thread in flight. One a tenth of a second old is out by a few blocks at
-        // flying speed, on cells hundreds of blocks wide.
+        if (world == null) return ALL_CLEAR;
+        var far = world.far();
+        int topsVersion = far.topsVersion();
+        double moveTol = step * 0.25;
+        if (lastClear != null && lastFar == far && lastTops == topsVersion
+                && Math.abs(lastDeck - deck) < 1.0 && Math.abs(lastX - camX) < moveTol
+                && Math.abs(lastZ - camZ) < moveTol && Math.abs(lastRadius - radius) < moveTol) {
+            return lastClear;
+        }
         long now = System.nanoTime();
-        if (world != null && lastClear != null && lastFar == world.far() && now - lastAt < REFRESH_NANOS) return lastClear;
-        float[] clear = new float[(GRID + 1) * (GRID + 1)];
-        Arrays.fill(clear, 1);
-        if (world == null) return clear;
-        int[] high = new int[GRID * GRID];
+        boolean jumped = Math.abs(lastX - camX) >= radius || Math.abs(lastZ - camZ) >= radius || Math.abs(lastDeck - deck) >= CLEAR;
+        if (!jumped && lastClear != null && lastFar == far && now - lastAt < REFRESH_NANOS) return lastClear;
+        float[] clear = CLEAR_SCRATCH;
+        Arrays.fill(clear, 1f);
+        int[] high = HIGH_SCRATCH;
         Arrays.fill(high, Integer.MIN_VALUE);
         double left = camX - radius, near = camZ - radius;
-        world.far().forEachTop((x0, z0, width, top) -> Cells.raise(high, left, near, step, x0, z0, width, top));
-        for (int i = 0; i <= GRID; i++) {
-            for (int j = 0; j <= GRID; j++) {
-                int top = Integer.MIN_VALUE;
-                for (int ci = i - 1; ci <= i; ci++)
-                    for (int cj = j - 1; cj <= j; cj++)
-                        if (ci >= 0 && cj >= 0 && ci < GRID && cj < GRID) top = Math.max(top, high[ci * GRID + cj]);
-                if (top != Integer.MIN_VALUE) clear[i * (GRID + 1) + j] = (float) smooth((deck - top - CLEAR) / CLEAR_FADE);
+        double invStep = 1.0 / step, past = (GRID + 1) * step;
+        // Any column whose top lies below deck - (CLEAR + CLEAR_FADE) evaluates to clear = 1.0 and cannot thin clouds.
+        int minTop = (int) Math.floor(deck - CLEAR - CLEAR_FADE);
+        boolean[] anyHigh = {false};
+        far.forEachTop((x0, z0, width, top) -> {
+            if (top > minTop && Cells.raiseFiltered(high, left, near, invStep, past, x0, z0, width, top)) anyHigh[0] = true;
+        });
+        if (anyHigh[0]) {
+            for (int i = 0; i <= GRID; i++) {
+                for (int j = 0; j <= GRID; j++) {
+                    int top = Integer.MIN_VALUE;
+                    for (int ci = i - 1; ci <= i; ci++)
+                        for (int cj = j - 1; cj <= j; cj++)
+                            if (ci >= 0 && cj >= 0 && ci < GRID && cj < GRID) top = Math.max(top, high[ci * GRID + cj]);
+                    if (top != Integer.MIN_VALUE) clear[i * (GRID + 1) + j] = (float) smooth((deck - top - CLEAR) / CLEAR_FADE);
+                }
             }
         }
         lastClear = clear;
         lastAt = now;
-        lastFar = world.far();
-        lastTops = world.far().topsVersion();
+        lastFar = far;
+        lastTops = topsVersion;
         lastDeck = deck;
         lastX = camX;
         lastZ = camZ;
@@ -276,6 +320,21 @@ public final class EarthClouds {
                 for (int j = j0; j <= j1; j++)
                     if (top > high[i * GRID + j]) high[i * GRID + j] = top;
         }
+
+        /** Fast filtered raise using precomputed reciprocal step; returns true if any grid cell was raised. */
+        static boolean raiseFiltered(int[] high, double left, double near, double invStep, double past, int x0, int z0, int width, int top) {
+            if (x0 + width - left < 0 || x0 - left >= past || z0 + width - near < 0 || z0 - near >= past) return false;
+            int i0 = Math.max(0, (int) Math.floor((x0 - left) * invStep)), i1 = Math.min(GRID - 1, (int) Math.floor((x0 + width - left) * invStep));
+            int j0 = Math.max(0, (int) Math.floor((z0 - near) * invStep)), j1 = Math.min(GRID - 1, (int) Math.floor((z0 + width - near) * invStep));
+            boolean raised = false;
+            for (int i = i0; i <= i1; i++) {
+                int row = i * GRID;
+                for (int j = j0; j <= j1; j++) {
+                    if (top > high[row + j]) { high[row + j] = top; raised = true; }
+                }
+            }
+            return raised;
+        }
     }
 
     /**
@@ -297,21 +356,54 @@ public final class EarthClouds {
         return ground;
     }
 
-    /** One layer of the deck: its cells' size relative to {@link #CELL}, its turn in radians, where its texture starts, its opacity. */
-    private record Layer(double size, double turn, double shift, double opacity) {}
+    /** Precomputed unit-grid geometry and radial fade (zero per-vertex trig or sqrt per frame). */
+    private static final int CORNER_COUNT = (GRID + 1) * (GRID + 1);
+    private static final double[] UNIT_COORD = new double[GRID + 1];
+    private static final float[] UNIT_FADE = new float[CORNER_COUNT];
+    private static final float[] CORNER_X = new float[CORNER_COUNT];
+    private static final float[] CORNER_Y = new float[CORNER_COUNT];
+    private static final float[] CORNER_Z = new float[CORNER_COUNT];
+    private static final float[] CORNER_U = new float[CORNER_COUNT];
+    private static final float[] CORNER_V = new float[CORNER_COUNT];
+    private static final float[] CORNER_A = new float[CORNER_COUNT];
+    private static final Vector3f CORNER_TMP = new Vector3f();
+    static {
+        for (int i = 0; i <= GRID; i++) UNIT_COORD[i] = -1.0 + 2.0 * i / GRID;
+        for (int i = 0; i <= GRID; i++) {
+            double ux = UNIT_COORD[i];
+            for (int j = 0; j <= GRID; j++) {
+                double uz = UNIT_COORD[j];
+                double distance = Math.sqrt(ux * ux + uz * uz);
+                UNIT_FADE[i * (GRID + 1) + j] = (float) (1.0 - smooth((distance - 0.45) / 0.55));
+            }
+        }
+    }
+
+    /** One layer of the deck with hoisted trig and precomputed rotated unit-grid UVs. */
+    private static final class Layer {
+        final double size, shift, opacity, cos, sin;
+        final float[] rotU = new float[CORNER_COUNT];
+        final float[] rotV = new float[CORNER_COUNT];
+
+        Layer(double size, double turn, double shift, double opacity) {
+            this.size = size;
+            this.shift = shift;
+            this.opacity = opacity;
+            this.cos = Math.cos(turn);
+            this.sin = Math.sin(turn);
+            for (int i = 0; i <= GRID; i++) {
+                double ux = UNIT_COORD[i];
+                for (int j = 0; j <= GRID; j++) {
+                    double uz = UNIT_COORD[j];
+                    int k = i * (GRID + 1) + j;
+                    rotU[k] = (float) (cos * ux - sin * uz);
+                    rotV[k] = (float) (sin * ux + cos * uz);
+                }
+            }
+        }
+    }
 
     private static final Layer[] LAYERS = {new Layer(1.0, 0.0, 0.0, 0.55), new Layer(0.7, 1.9, 0.37, 0.5)};
-
-    private static void vertex(BufferBuilder buffer, Matrix4f view, Layer layer, double x, double y, double z, double radius, double period,
-                               double baseU, double baseV, float r, float g, float b, float clear) {
-        double distance = Math.sqrt(x * x + z * z) / radius;
-        // Solid overhead, fading out over the outer half so no edge shows.
-        double fade = 1 - smooth((distance - 0.45) / 0.55);
-        double cos = Math.cos(layer.turn), sin = Math.sin(layer.turn);
-        buffer.addVertex(view, (float) x, (float) y, (float) z)
-                .setUv((float) (baseU + (cos * x - sin * z) / period), (float) (baseV + (sin * x + cos * z) / period))
-                .setColor(r, g, b, (float) (layer.opacity * fade * clear));
-    }
 
     private static double smooth(double t) {
         t = Math.max(0, Math.min(1, t));

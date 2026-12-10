@@ -277,6 +277,10 @@ public final class CopernicusFill implements ElevationLayer {
         return ice == null ? DATASET_ID : ICE_ID;
     }
 
+    @Override public boolean covers(int zoom, int x, int y) { return zoom >= MIN_ZOOM; }
+
+    @Override public boolean usesPlan() { return false; }
+
     @Override public void refine(int zoom, int x, int y, float[] values) { apply(values, zoom, x, y); }
 
     /** The checks {@link #apply} asks first, and the Copernicus blocks under the tile's corners and middle where they weigh anything. */

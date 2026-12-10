@@ -25,63 +25,78 @@ final class TileMending {
      * Open-sea zeros neither count as neighbours nor change.
      */
     static float[] mend(float[] metres, int zoom, int tileY) {
-        float[] out = metres;
-        for (int pass = 0; pass < 2; pass++) out = mendPass(out, zoom, tileY);
-        return out;
+        double[] tolerances = new double[TILE_SIZE];
+        double worldSize = (double) (TILE_SIZE << zoom);
+        double rowBase = (double) tileY * TILE_SIZE;
+        double scaleCoeff = 2 * 40_075_016.7 / worldSize;
+        for (int y = 0; y < TILE_SIZE; y++) {
+            double n = Math.PI * (1 - 2.0 * (rowBase + y + 0.5) / worldSize);
+            tolerances[y] = 20 + scaleCoeff / Math.cosh(n);
+        }
+        float[] pass1 = mendPass(metres, tolerances);
+        // If pass 1 made zero edits, pass 2 sees the identical tile and would make zero edits too.
+        if (pass1 == metres) return metres;
+        return mendPass(pass1, tolerances);
     }
 
-    private static float[] mendPass(float[] metres, int zoom, int tileY) {
+    private static float[] mendPass(float[] metres, double[] tolerances) {
         float[] around = new float[24];
-        int[] at = new int[24];
-        double[] scratch = new double[6 * 7], fit = new double[6];
+        int[] dxAt = new int[24], dyAt = new int[24];
+        boolean[] dropped = new boolean[24];
+        double[] scratch = new double[6 * 7], fit = new double[6], basis = new double[6];
         float[] mended = null;
         for (int y = 0; y < TILE_SIZE; y++) {
-            // Ground width of a pixel on this row: the Mercator scale shrinks it toward the poles.
-            double n = Math.PI * (1 - 2.0 * (tileY * TILE_SIZE + y + 0.5) / (TILE_SIZE << zoom));
-            double tolerance = 20 + 2 * 40_075_016.7 / Math.cosh(n) / (TILE_SIZE << zoom);
+            double tolerance = tolerances[y];
+            int yMin = Math.max(0, y - 2), yMax = Math.min(TILE_SIZE - 1, y + 2);
+            int rowOff = y * TILE_SIZE;
             for (int x = 0; x < TILE_SIZE; x++) {
-                float value = metres[y * TILE_SIZE + x];
+                float value = metres[rowOff + x];
                 if (value == 0f) continue;
                 int count = 0, close = 0;
+                int xMin = Math.max(0, x - 2), xMax = Math.min(TILE_SIZE - 1, x + 2);
                 // Most pixels have three close neighbours, which settles them, so the scan stops there.
                 scan:
-                for (int j = Math.max(0, y - 2); j <= Math.min(TILE_SIZE - 1, y + 2); j++) {
-                    for (int i = Math.max(0, x - 2); i <= Math.min(TILE_SIZE - 1, x + 2); i++) {
-                        float other = metres[j * TILE_SIZE + i];
+                for (int j = yMin; j <= yMax; j++) {
+                    int jRow = j * TILE_SIZE;
+                    int dy = j - y;
+                    for (int i = xMin; i <= xMax; i++) {
+                        float other = metres[jRow + i];
                         if (i == x && j == y || other == 0f) continue;
-                        at[count] = (j - y) * 8 + i - x;
+                        dxAt[count] = i - x;
+                        dyAt[count] = dy;
                         around[count++] = other;
                         if (Math.abs(other - value) <= tolerance && ++close >= 3) break scan;
                     }
                 }
                 if (close >= 3 || count < 8) continue;
-                double expected = surface(around, at, count, 2 * tolerance, scratch, fit);
+                double expected = surface(around, dxAt, dyAt, count, 2 * tolerance, dropped, scratch, fit, basis);
                 if (Math.abs(value - expected) <= 2 * tolerance + Math.hypot(fit[1], fit[2])) continue;
                 if (mended == null) mended = metres.clone();
-                mended[y * TILE_SIZE + x] = (float) expected;
+                mended[rowOff + x] = (float) expected;
             }
         }
         return mended == null ? metres : mended;
     }
 
     /**
-     * Height at the centre of the least-squares surface through neighbours at offsets {@code at}
-     * (dy * 8 + dx), its terms left in {@code fit}: a quadratic where they surround the pixel, which follows a cliff's curving
+     * Height at the centre of the least-squares surface through neighbours at offsets {@code (dxAt, dyAt)},
+     * its terms left in {@code fit}: a quadratic where they surround the pixel, which follows a cliff's curving
      * brink and foot, or a plane where the tile's edge or open sea cuts the window short, so a
      * one-sided window on a slope predicts the slope. Refitted without the one furthest from it
      * while that lies further than {@code outlier}, so a few bad pixels among them cannot bend it.
      */
-    private static double surface(float[] values, int[] at, int count, double outlier, double[] scratch, double[] fit) {
+    private static double surface(float[] values, int[] dxAt, int[] dyAt, int count, double outlier,
+                                  boolean[] dropped, double[] scratch, double[] fit, double[] basis) {
         int terms = count >= 15 ? 6 : 3;
-        boolean[] dropped = new boolean[count];
+        Arrays.fill(dropped, 0, count, false);
         for (int round = 0; ; round++) {
-            fit(values, at, count, dropped, terms, fit, scratch);
+            fit(values, dxAt, dyAt, count, dropped, terms, fit, scratch, basis);
             if (round == 4) return fit[0];
             int worst = -1;
             double furthest = outlier;
             for (int k = 0; k < count; k++) {
                 if (dropped[k]) continue;
-                int dy = Math.floorDiv(at[k] + 2, 8), dx = at[k] - dy * 8;
+                int dx = dxAt[k], dy = dyAt[k];
                 double off = Math.abs(fit[0] + fit[1] * dx + fit[2] * dy + fit[3] * dx * dx + fit[4] * dx * dy + fit[5] * dy * dy - values[k]);
                 if (off > furthest) { furthest = off; worst = k; }
             }
@@ -95,19 +110,29 @@ final class TileMending {
      * neighbours not dropped, into {@code fit}, the rest zero; level at their mean where too few
      * remain to fix them.
      */
-    private static void fit(float[] values, int[] at, int count, boolean[] dropped, int terms, double[] fit, double[] a) {
+    private static void fit(float[] values, int[] dxAt, int[] dyAt, int count, boolean[] dropped, int terms,
+                            double[] fit, double[] a, double[] basis) {
         int width = terms + 1, n = 0;
         double sum = 0;
-        Arrays.fill(a, 0);
+        Arrays.fill(a, 0, terms * width, 0);
         Arrays.fill(fit, 0);
         for (int k = 0; k < count; k++) {
             if (dropped[k]) continue;
-            int dy = Math.floorDiv(at[k] + 2, 8), dx = at[k] - dy * 8;
+            int dx = dxAt[k], dy = dyAt[k];
             double v = values[k];
-            double[] basis = {1, dx, dy, dx * dx, dx * dy, dy * dy};
+            basis[0] = 1;
+            basis[1] = dx;
+            basis[2] = dy;
+            if (terms == 6) {
+                basis[3] = dx * dx;
+                basis[4] = dx * dy;
+                basis[5] = dy * dy;
+            }
             for (int r = 0; r < terms; r++) {
-                for (int c = 0; c < terms; c++) a[r * width + c] += basis[r] * basis[c];
-                a[r * width + terms] += basis[r] * v;
+                double br = basis[r];
+                int row = r * width;
+                for (int c = 0; c < terms; c++) a[row + c] += br * basis[c];
+                a[row + terms] += br * v;
             }
             n++;
             sum += v;

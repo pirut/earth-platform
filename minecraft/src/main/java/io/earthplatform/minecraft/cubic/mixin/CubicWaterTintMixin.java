@@ -3,16 +3,19 @@ package io.earthplatform.minecraft.cubic.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.earthplatform.minecraft.cubic.CubicLevel;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.BiomeColors;
+import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
 /**
@@ -31,12 +34,33 @@ abstract class CubicWaterTintMixin {
             // Lakes fed by glaciers are milky turquoise with rock flour, as Lake Louise and Moraine Lake are.
             ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")), 0x52B8BE);
 
+    /** Immutable per-RegistryAccess lookup table {RegistryAccess, IdentityHashMap<Biome, Integer>} published atomically (lock-free for chunk meshers). */
+    @Unique
+    private static volatile Object[] earthplatform$tintCache;
+
+    @SuppressWarnings("unchecked")
+    @Unique
+    private static IdentityHashMap<Biome, Integer> earthplatform$tints(net.minecraft.core.RegistryAccess access) {
+        Object[] cached = earthplatform$tintCache;
+        if (cached != null && cached[0] == access) {
+            return (IdentityHashMap<Biome, Integer>) cached[1];
+        }
+        Registry<Biome> registry = access.registryOrThrow(Registries.BIOME);
+        IdentityHashMap<Biome, Integer> built = new IdentityHashMap<>(DARK.size() * 2);
+        for (Map.Entry<ResourceKey<Biome>, Integer> entry : DARK.entrySet()) {
+            Biome b = registry.get(entry.getKey());
+            if (b != null) built.put(b, entry.getValue());
+        }
+        earthplatform$tintCache = new Object[] {access, built};
+        return built;
+    }
+
     // The water colour resolver lambda: NeoForge keeps its source name, Fabric's named jar its intermediary one.
     @WrapOperation(method = {"lambda$static$1(Lnet/minecraft/world/level/biome/Biome;DD)I", "method_23790(Lnet/minecraft/world/level/biome/Biome;DD)I"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/biome/Biome;getWaterColor()I"))
     private static int earthplatform$darkSea(Biome biome, Operation<Integer> original) {
         ClientLevel level = Minecraft.getInstance().level;
         if (level == null || CubicLevel.of(level) == null) return original.call(biome);
-        Integer dark = level.registryAccess().registryOrThrow(Registries.BIOME).getResourceKey(biome).map(DARK::get).orElse(null);
+        Integer dark = earthplatform$tints(level.registryAccess()).get(biome);
         return dark != null ? dark : original.call(biome);
     }
 }

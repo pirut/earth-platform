@@ -38,12 +38,40 @@ final class CloudVolume {
     private static final int TEXTURE_SIZE = 256;
     /** The texture unit the 3D noise is bound to while the clouds draw. */
     private static final int NOISE_UNIT = 5;
+    private static final String[] BAND_UNIFORMS = {"Band0", "Band1", "Band2"};
+    private static final String[] PHASE_UNIFORMS = {"Phase0", "Phase1", "Phase2"};
+    private static final Matrix4f INV_PROJECTION = new Matrix4f();
+    private static final Matrix4f INV_VIEW = new Matrix4f();
+    private static final Matrix4f FAR_INV_PROJECTION = new Matrix4f();
     private static final ResourceLocation[] textures = new ResourceLocation[3];
     private static ShaderInstance shader, baseShader;
     private static boolean shaderFailed;
     private static int noiseTexture;
+    /** Cached parsed property values (invalidated automatically if EarthConfig updates the system property). */
+    private static String cachedQualityProp;
+    private static int cachedQualitySteps = 24;
+    private static String cachedOpacityProp;
+    private static float cachedOpacity = .72f;
 
     private CloudVolume() {}
+
+    private static int currentSteps() {
+        String prop = System.getProperty("earthplatform.clouds.quality", "high");
+        if (prop != cachedQualityProp && !prop.equals(cachedQualityProp)) {
+            cachedQualitySteps = steps(prop);
+            cachedQualityProp = prop;
+        }
+        return cachedQualitySteps;
+    }
+
+    private static float currentOpacity() {
+        String prop = System.getProperty("earthplatform.clouds.opacity", "0.72");
+        if (prop != cachedOpacityProp && !prop.equals(cachedOpacityProp)) {
+            cachedOpacity = opacity(prop);
+            cachedOpacityProp = prop;
+        }
+        return cachedOpacity;
+    }
 
     /** Ray samples per bank for {@code earthplatform.clouds.quality}. */
     static int steps(String quality) {
@@ -76,8 +104,7 @@ final class CloudVolume {
         double angle = level.getTimeOfDay(partialTick) * Math.PI * 2;
         configure(cloud, view, projection, camX, camY, camZ, ticks, height, (float) colour.x, (float) colour.y, (float) colour.z,
                 (float) -Math.sin(angle), (float) Math.cos(angle), .2f,
-                steps(System.getProperty("earthplatform.clouds.quality", "high")),
-                opacity(System.getProperty("earthplatform.clouds.opacity", "0.72")), level.getRainLevel(partialTick),
+                currentSteps(), currentOpacity(), level.getRainLevel(partialTick),
                 far == null ? 0 : far.curvature());
         var textureManager = Minecraft.getInstance().getTextureManager();
         RenderSystem.setShaderTexture(0, texture(0));
@@ -87,14 +114,12 @@ final class CloudVolume {
         // Past the game's blocks, far terrain's own finer depth, when there is one.
         cloud.setSampler("FarDepth", farDepth != 0 ? farDepth : depth);
         cloud.safeGetUniform("UseFarDepth").set(farDepth != 0 ? 1F : 0F);
-        cloud.safeGetUniform("FarInvProjection").set(new Matrix4f(CloudDepth.FAR.projection(projection)).invert());
+        cloud.safeGetUniform("FarInvProjection").set(FAR_INV_PROJECTION.set(CloudDepth.FAR.projection(projection)).invert());
 
-        boolean cull = GL11.glIsEnabled(GL11.GL_CULL_FACE), blend = GL11.glIsEnabled(GL11.GL_BLEND), depthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
-        boolean depthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        // Avoid synchronous OpenGL driver readbacks (glIsEnabled / glGetBoolean / glGetInteger / glGetIntegeri)
+        // on the render thread: restore Minecraft's standard cloud-pass state deterministically in finally.
         int active = GlStateManager._getActiveTexture();
         GlStateManager._activeTexture(GL13.GL_TEXTURE0 + NOISE_UNIT);
-        int previousVolume = GL11.glGetInteger(GL12.GL_TEXTURE_BINDING_3D);
-        int previousSampler = GL30.glGetIntegeri(GL33.GL_SAMPLER_BINDING, NOISE_UNIT);
         GL33.glBindSampler(NOISE_UNIT, 0);
         if (noiseTexture == 0) noiseTexture = createNoiseTexture();
         else GL11.glBindTexture(GL12.GL_TEXTURE_3D, noiseTexture);
@@ -116,13 +141,12 @@ final class CloudVolume {
             BufferUploader.drawWithShader(buffer.buildOrThrow());
         } finally {
             GlStateManager._activeTexture(GL13.GL_TEXTURE0 + NOISE_UNIT);
-            GL11.glBindTexture(GL12.GL_TEXTURE_3D, previousVolume);
-            GL33.glBindSampler(NOISE_UNIT, previousSampler);
+            GL11.glBindTexture(GL12.GL_TEXTURE_3D, 0);
             GlStateManager._activeTexture(active);
-            RenderSystem.depthMask(depthMask);
-            if (cull) RenderSystem.enableCull(); else RenderSystem.disableCull();
-            if (blend) RenderSystem.enableBlend(); else RenderSystem.disableBlend();
-            if (depthTest) RenderSystem.enableDepthTest(); else RenderSystem.disableDepthTest();
+            RenderSystem.depthMask(true);
+            RenderSystem.enableDepthTest();
+            RenderSystem.enableCull();
+            RenderSystem.disableBlend();
             RenderSystem.setShader(() -> previousShader);
         }
         return true;
@@ -200,8 +224,8 @@ final class CloudVolume {
     private static void configure(ShaderInstance shader, Matrix4f view, Matrix4f projection, double x, double y, double z, double ticks, double height,
                                   float r, float g, float b, float sunX, float sunY, float sunZ, int steps, float opacity, float rain,
                                   float curvature) {
-        shader.safeGetUniform("SkyInvProjection").set(new Matrix4f(projection).invert());
-        shader.safeGetUniform("SkyInvView").set(new Matrix4f(view).invert());
+        shader.safeGetUniform("SkyInvProjection").set(INV_PROJECTION.set(projection).invert());
+        shader.safeGetUniform("SkyInvView").set(INV_VIEW.set(view).invert());
         shader.safeGetUniform("CameraHeight").set((float) y);
         shader.safeGetUniform("CloudLight").set(r, g, b);
         shader.safeGetUniform("SunDirection").set(sunX, sunY, sunZ);
@@ -215,9 +239,11 @@ final class CloudVolume {
         var bands = CloudField.bands(height);
         for (int i = 0; i < bands.length; i++) {
             var band = bands[i];
-            shader.safeGetUniform("Band" + i).set((float) band.height(), (float) band.thickness(), (float) band.period(), (float) band.opacity());
+            String bandName = i < BAND_UNIFORMS.length ? BAND_UNIFORMS[i] : "Band" + i;
+            String phaseName = i < PHASE_UNIFORMS.length ? PHASE_UNIFORMS[i] : "Phase" + i;
+            shader.safeGetUniform(bandName).set((float) band.height(), (float) band.thickness(), (float) band.period(), (float) band.opacity());
             double c = Math.cos(band.turn()), s = Math.sin(band.turn());
-            shader.safeGetUniform("Phase" + i).set((float) CloudWeather.frac((c * x - s * z + ticks * band.wind()) / band.period()),
+            shader.safeGetUniform(phaseName).set((float) CloudWeather.frac((c * x - s * z + ticks * band.wind()) / band.period()),
                     (float) CloudWeather.frac((s * x + c * z + ticks * band.wind() * .23) / band.period()));
         }
         shader.safeGetUniform("NoisePhase0").set((float) CloudWeather.frac(x / 18000), (float) CloudWeather.frac(y / 18000), (float) CloudWeather.frac(z / 18000));

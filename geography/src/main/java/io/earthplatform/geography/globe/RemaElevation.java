@@ -45,6 +45,16 @@ public final class RemaElevation implements ElevationLayer, AutoCloseable {
 
     @Override public String id() { return DATASET_ID; }
 
+    @Override public boolean covers(int zoom, int x, int y) {
+        if (zoom < MIN_ZOOM) return false;
+        int size = TerrariumTileSource.TILE_SIZE;
+        double world = (double) size * (1L << zoom);
+        return Mercator.latitude((double) (y + 1) * size, world) <= NORTH_LIMIT;
+    }
+
+    @Override public boolean usesPrefetch() { return false; }
+    @Override public boolean usesPlan() { return false; }
+
     @Override public void refine(int zoom, int x, int y, float[] values) {
         if (zoom < MIN_ZOOM) return;
         int size = TerrariumTileSource.TILE_SIZE;
