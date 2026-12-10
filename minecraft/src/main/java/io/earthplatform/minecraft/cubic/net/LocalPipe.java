@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.platform.Platform;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 import net.minecraft.nbt.CompoundTag;
@@ -95,13 +96,29 @@ public final class LocalPipe {
         final BoundedQueue<CubeEvent> cubes = new BoundedQueue<>(MAX_CUBES);
         final BoundedQueue<FarColumn> farReal = new BoundedQueue<>(MAX_FAR_REAL);
         final BoundedQueue<FarColumn> farPreviews = new BoundedQueue<>(MAX_FAR_PREVIEWS);
+        @Nullable final Runnable onCubesQueued;
+        final AtomicBoolean wakePending = new AtomicBoolean();
 
-        void clearCubes() { cubes.clear(); }
+        Channel(@Nullable Runnable onCubesQueued) {
+            this.onCubesQueued = onCubesQueued;
+        }
+
+        void signalCubes() {
+            if (onCubesQueued != null && wakePending.compareAndSet(false, true)) {
+                onCubesQueued.run();
+            }
+        }
+
+        void clearCubes() {
+            cubes.clear();
+            wakePending.set(false);
+        }
 
         void clearAll() {
             cubes.clear();
             farReal.clear();
             farPreviews.clear();
+            wakePending.set(false);
         }
     }
 
@@ -125,10 +142,24 @@ public final class LocalPipe {
      * Returns an ownership token to pass back to {@link #detach}.
      */
     public static Object attach(ResourceKey<Level> dimension) {
-        Channel channel = new Channel();
+        return attach(dimension, null);
+    }
+
+    /**
+     * Client thread: attaches a fresh pipe for {@code dimension} with an optional coalesced wakeup
+     * callback invoked whenever the server enqueues near-cube events (e.g. submitting a drain onto
+     * Minecraft's client event loop so cubes land in FIFO order with vanilla Netty packets).
+     */
+    public static Object attach(ResourceKey<Level> dimension, @Nullable Runnable onCubesQueued) {
+        Channel channel = new Channel(onCubesQueued);
         Channel previous = CHANNELS.put(dimension, channel);
         if (previous != null) previous.clearAll();
         return channel;
+    }
+
+    /** Client thread: clears the coalesced wakeup flag before draining cubes so concurrent offers re-arm it. */
+    public static void clearWake(@Nullable Object token) {
+        if (token instanceof Channel channel) channel.wakePending.set(false);
     }
 
     /**
@@ -174,25 +205,33 @@ public final class LocalPipe {
     public static boolean sendCube(ResourceKey<Level> dimension, int x, int y, int z,
                                    LevelChunkSection section, List<CompoundTag> blockEntities) {
         Channel channel = CHANNELS.get(dimension);
-        return channel != null && channel.cubes.offer(new CubeSection(x, y, z, section, blockEntities));
+        if (channel == null || !channel.cubes.offer(new CubeSection(x, y, z, section, blockEntities))) return false;
+        channel.signalCubes();
+        return true;
     }
 
     /** Server thread: enqueues a near-cube unload in FIFO order with local cubes. */
     public static boolean sendUnload(ResourceKey<Level> dimension, long[] keys) {
         Channel channel = CHANNELS.get(dimension);
-        return channel != null && channel.cubes.offer(new CubeUnloadEvent(keys));
+        if (channel == null || !channel.cubes.offer(new CubeUnloadEvent(keys))) return false;
+        channel.signalCubes();
+        return true;
     }
 
     /** Server thread: enqueues block changes in FIFO order with local cubes. */
     public static boolean sendBlockChanges(ResourceKey<Level> dimension, CubePayloads.BlockChanges changes) {
         Channel channel = CHANNELS.get(dimension);
-        return channel != null && channel.cubes.offer(new BlockChangesEvent(changes));
+        if (channel == null || !channel.cubes.offer(new BlockChangesEvent(changes))) return false;
+        channel.signalCubes();
+        return true;
     }
 
     /** Server thread: enqueues column sky tops in FIFO order with local cubes. */
     public static boolean sendTops(ResourceKey<Level> dimension, CubePayloads.ColumnTops tops) {
         Channel channel = CHANNELS.get(dimension);
-        return channel != null && channel.cubes.offer(new ColumnTopsEvent(tops));
+        if (channel == null || !channel.cubes.offer(new ColumnTopsEvent(tops))) return false;
+        channel.signalCubes();
+        return true;
     }
 
     /** Server thread: hands off an immutable far column (real or stand-in) directly to the local client. */
