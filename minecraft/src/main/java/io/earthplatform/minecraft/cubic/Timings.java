@@ -13,7 +13,8 @@ public final class Timings {
     /** -Dearthplatform.cubic.perf=true logs every timing every few seconds. */
     public static final boolean LOG = Boolean.getBoolean("earthplatform.cubic.perf");
 
-    public static final Timings FAR_MAKE = new Timings("far make"), FAR_MESH = new Timings("far mesh"),
+    public static final Timings FAR_MAKE = new Timings("far make"), FAR_DECODE = new Timings("far decode"), FAR_DECODE_TICK = new Timings("far decode tick"),
+            FAR_MESH = new Timings("far mesh"),
             FAR_UPLOAD = new Timings("far upload"), FAR_DRAW = new Timings("far draw"), FAR_WALK = new Timings("far walk"), FAR_WATER = new Timings("far water"), CUBE_MESH = new Timings("cube mesh"),
             CUBE_UPLOAD = new Timings("cube upload"), CUBE_DRAW = new Timings("cube draw"), CUBE_CAVES = new Timings("cube caves"),
             CUBE_SNAPSHOT = new Timings("cube snapshot"), CUBE_LIGHT = new Timings("cube light"), FRAME = new Timings("frame"),

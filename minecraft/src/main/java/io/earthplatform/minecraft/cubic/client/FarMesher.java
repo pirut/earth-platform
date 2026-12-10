@@ -13,8 +13,10 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -145,7 +147,7 @@ final class FarMesher {
     record RunStats(long attempts,long used,long fallback) {}
     static RunStats runStats(){return new RunStats(RUN_ATTEMPTS.sum(),RUN_USED.sum(),RUN_FALLBACK.sum());}
     static boolean automaticRuns(){return AUTO_RUNS;}
-    static Built buildDenseOracle(Job job){return new FarColumnMesh(job.dense()).build();}
+    static Built buildDenseOracle(Job job){return FarColumnMesh.build(job.dense());}
     static Built buildRunPrototype(Job job) {
         if(job.packet==null&&job.level>=3&&!smooth(job)&&(job.drawn==null||job.drawn.isEmpty())) {
             RUN_ATTEMPTS.increment();
@@ -167,7 +169,7 @@ final class FarMesher {
         // Bounded direct consumer: coverage masks, smooth terrain and edit overlays retain the dense oracle.
         // Smooth ground reads its neighbours' sections too, so it is filled in even when only they came as runs.
         if (smooth(job) || job.packet != null && (job.drawn != null && !job.drawn.isEmpty() || job.packet.editCount() != 0)) job=job.dense();
-        return new FarColumnMesh(job).build();
+        return FarColumnMesh.build(job);
     }
 
     /** Off with {@code -Dearthplatform.far.cacheCoverage=false} to compare the original cube lookup loop. */
@@ -254,19 +256,19 @@ final class FarMesher {
     }
 
     static int[] tops(Job job) {
-        if(job.packet==null)return tops(job.sections);
-        int[] tops=new int[256];
-        for(int cell=0;cell<256;cell++)tops[cell]=job.packet.top(cell,state->!state.isAir());
+        if (job.packet == null) return tops(job.sections);
+        int[] tops = new int[256];
+        for (int cell = 0; cell < 256; cell++) tops[cell] = FarRunCandidates.top(job.packet, cell, false);
         return tops;
     }
-    private static int top(Side side,int x,int z,boolean solid) {
-        return side.packet==null ? top(side.sections,x,z,solid) : side.packet.top(z*16+x,state->!state.isAir() && !(solid && seeThrough(state)));
+    private static int top(Side side, int x, int z, boolean solid) {
+        return side.packet == null ? top(side.sections, x, z, solid) : FarRunCandidates.top(side.packet, (z << 4) | x, solid);
     }
-    static int groundRow(Job job,int x,int z) {
-        return job.packet==null ? groundRow(job.sections,x,z) : job.packet.top(z*16+x,state->!state.isAir() && !seeThrough(state) && !foliage(state));
+    static int groundRow(Job job, int x, int z) {
+        return job.packet == null ? groundRow(job.sections, x, z) : FarRunCandidates.groundRow(job.packet, (z << 4) | x, foliageTable());
     }
-    static int groundRow(Side side,int x,int z) {
-        return side.packet==null ? groundRow(side.sections,x,z) : side.packet.top(z*16+x,state->!state.isAir() && !seeThrough(state) && !foliage(state));
+    static int groundRow(Side side, int x, int z) {
+        return side.packet == null ? groundRow(side.sections, x, z) : FarRunCandidates.groundRow(side.packet, (z << 4) | x, foliageTable());
     }
 
     /**
@@ -378,12 +380,16 @@ final class FarMesher {
      * of as stripes of lit tops and dark risers. Columns next door give the heights past the
      * edges, where they are known.
      */
-    static int[] normals(GroundHeights heights, int voxel) {
-        int[] normals = new int[256];
+    static void fillNormals(int[] height, boolean[] known, int voxel, int[] out) {
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
             int at = (z + 1) * 18 + x + 1;
-            normals[z * 16 + x] = normalCode(slope(heights.height, heights.known, at, 1, voxel), slope(heights.height, heights.known, at, 18, voxel));
+            out[(z << 4) | x] = normalCode(slope(height, known, at, 1, voxel), slope(height, known, at, 18, voxel));
         }
+    }
+
+    static int[] normals(GroundHeights heights, int voxel) {
+        int[] normals = new int[256];
+        fillNormals(heights.height, heights.known, voxel, normals);
         return normals;
     }
 
@@ -417,6 +423,14 @@ final class FarMesher {
      */
     static final int COVER_FROM = Integer.getInteger("earthplatform.far.coverFrom", 1);
 
+    private static final class CoverScratch {
+        final BlockState[] temp = new BlockState[256];
+        final BlockState[] seen = new BlockState[8];
+        final int[] counts = new int[8];
+    }
+
+    private static final ThreadLocal<CoverScratch> COVER_SCRATCH = ThreadLocal.withInitial(CoverScratch::new);
+
     /**
      * Evens out what the ground shows from voxel to voxel. A far voxel takes the block found at
      * its spot, so where thin snow lies on rock, or grass on scree, neighbouring voxels flip
@@ -433,49 +447,189 @@ final class FarMesher {
      * takes part, built or not, as it always has.
      */
     @Nullable static BlockState[] evenCover(Job job, int[] groundRows) {
+        CoverScratch scratch = COVER_SCRATCH.get();
         BlockState[] cover = new BlockState[256];
-        boolean any = false;
+        byte[] foliageTbl = foliageTable();
+        byte[] naturalTbl = job.level() == Far.MIN_LEVEL ? naturalTable() : null;
+        BlockState first = null;
+        boolean mixed = false;
         for (int cell = 0; cell < 256; cell++) {
-            if (groundRows[cell] < 0 || foliage(at(job, cell & 15, groundRows[cell] + 1, cell >> 4))) continue;
-            BlockState state = at(job, cell & 15, groundRows[cell], cell >> 4);
-            if (job.level() == Far.MIN_LEVEL && !natural(state)) continue;
+            int row = groundRows[cell];
+            if (row < 0) continue;
+            int x = cell & 15, z = cell >> 4;
+            if (foliage(foliageTbl, at(job, x, row + 1, z))) continue;
+            BlockState state = at(job, x, row, z);
+            if (naturalTbl != null && !natural(naturalTbl, state)) continue;
             cover[cell] = state;
-            any = true;
+            if (first == null) first = state;
+            else if (state != first) mixed = true;
         }
-        if (!any) return null;
-        for (int pass = 0; pass < 2; pass++) {
-            BlockState[] next = cover.clone();
-            for (int cell = 0; cell < 256; cell++) {
-                BlockState own = cover[cell];
-                if (own == null) continue;
-                int x = cell & 15, z = cell >> 4, same = 0;
-                BlockState best = null;
-                int bestCount = 0;
-                BlockState[] seen = new BlockState[8];
-                int[] counts = new int[8];
-                int kinds = 0;
-                for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-                    if (dx == 0 && dz == 0) continue;
-                    int nx = x + dx, nz = z + dz;
-                    if (nx < 0 || nx > 15 || nz < 0 || nz > 15) continue;
-                    BlockState other = cover[nz * 16 + nx];
+        if (first == null) return null;
+        if (!mixed) return cover;
+        BlockState[] next = scratch.temp;
+        if (!evenCoverPass(cover, next, scratch.seen, scratch.counts)) return cover;
+        evenCoverPass(next, cover, scratch.seen, scratch.counts);
+        return cover;
+    }
+
+    /** Zero-allocation ping-pong {@link #evenCover} from pre-scanned ground states and foliage flags. */
+    @Nullable static BlockState[] evenCoverFromGround(BlockState[] groundStates, boolean[] groundAboveFoliage,
+                                                      int[] groundRows, int level, @Nullable byte[] naturalTbl,
+                                                      BlockState[] coverA, BlockState[] coverB,
+                                                      BlockState[] seen, int[] counts) {
+        BlockState first = null;
+        boolean mixed = false;
+        for (int cell = 0; cell < 256; cell++) {
+            int row = groundRows[cell];
+            if (row < 0 || groundAboveFoliage[cell]) {
+                coverA[cell] = null;
+                continue;
+            }
+            BlockState state = groundStates[cell];
+            if (level == Far.MIN_LEVEL && !natural(naturalTbl, state)) {
+                coverA[cell] = null;
+                continue;
+            }
+            coverA[cell] = state;
+            if (first == null) first = state;
+            else if (state != first) mixed = true;
+        }
+        if (first == null) return null;
+        if (!mixed) return coverA;
+        if (!evenCoverPass(coverA, coverB, seen, counts)) return coverA;
+        evenCoverPass(coverB, coverA, seen, counts);
+        return coverA;
+    }
+
+    private static boolean evenCoverPass(BlockState[] src, BlockState[] dst, BlockState[] seen, int[] counts) {
+        boolean changed = false;
+        for (int cell = 0; cell < 256; cell++) {
+            BlockState own = src[cell];
+            if (own == null) {
+                dst[cell] = null;
+                continue;
+            }
+            int x = cell & 15, z = cell >> 4, same = 0;
+            BlockState best = null;
+            int bestCount = 0;
+            int kinds = 0;
+            int zMin = z > 0 ? z - 1 : 0, zMax = z < 15 ? z + 1 : 15;
+            int xMin = x > 0 ? x - 1 : 0, xMax = x < 15 ? x + 1 : 15;
+            for (int nz = zMin; nz <= zMax; nz++) {
+                int rowBase = nz << 4;
+                for (int nx = xMin; nx <= xMax; nx++) {
+                    if (nx == x && nz == z) continue;
+                    BlockState other = src[rowBase | nx];
                     if (other == null) continue;
                     if (other == own) { same++; continue; }
                     int k = 0;
                     while (k < kinds && seen[k] != other) k++;
-                    if (k == kinds) seen[kinds++] = other;
-                    if (++counts[k] > bestCount) { bestCount = counts[k]; best = other; }
+                    int c;
+                    if (k == kinds) {
+                        seen[kinds] = other;
+                        counts[kinds] = 1;
+                        kinds++;
+                        c = 1;
+                    } else {
+                        c = ++counts[k];
+                    }
+                    if (c > bestCount) { bestCount = c; best = other; }
                 }
-                if (best != null && bestCount >= same + 2) next[cell] = best;
             }
-            cover = next;
+            if (best != null && bestCount >= same + 2) {
+                dst[cell] = best;
+                changed = true;
+            } else {
+                dst[cell] = own;
+            }
         }
-        return cover;
+        return changed;
     }
 
-    /** Ground blocks the generator lays that no vanilla ground tag holds. */
-    private static final List<Block> EXTRA_GROUND = List.of(Blocks.GRAVEL, Blocks.CLAY, Blocks.SANDSTONE, Blocks.RED_SANDSTONE,
-            Blocks.CALCITE, Blocks.SMOOTH_BASALT, Blocks.BLACKSTONE, Blocks.PACKED_MUD);
+    /** Lock-free registry-id tag cache, invalidated automatically whenever tags are rebound. */
+    private static final class TagCache {
+        final int signature;
+        final byte[] flags; // 0 = unknown, 1 = false, 2 = true
+
+        TagCache(int signature, int size) {
+            this.signature = signature;
+            this.flags = new byte[size];
+        }
+    }
+
+    private static volatile TagCache naturalCache;
+    private static volatile TagCache foliageCache;
+
+    private static int blockTagHash(TagKey<Block> tag) {
+        var opt = BuiltInRegistries.BLOCK.getTag(tag);
+        if (opt.isEmpty()) return 0;
+        var set = opt.get();
+        int size = set.size();
+        if (size == 0) return 0;
+        int h = size * 31 + System.identityHashCode(set.get(0));
+        if (size > 1) h = h * 31 + System.identityHashCode(set.get(size - 1));
+        return h;
+    }
+
+    private static int naturalTagSignature() {
+        int h = 1;
+        h = h * 31 + blockTagHash(BlockTags.DIRT);
+        h = h * 31 + blockTagHash(BlockTags.SAND);
+        h = h * 31 + blockTagHash(BlockTags.SNOW);
+        h = h * 31 + blockTagHash(BlockTags.ICE);
+        h = h * 31 + blockTagHash(BlockTags.BASE_STONE_OVERWORLD);
+        h = h * 31 + blockTagHash(BlockTags.TERRACOTTA);
+        return h;
+    }
+
+    private static int foliageTagSignature() {
+        return blockTagHash(BlockTags.LEAVES) * 31 + blockTagHash(BlockTags.LOGS);
+    }
+
+    static byte[] naturalTable() {
+        int sig = naturalTagSignature();
+        int size = Block.BLOCK_STATE_REGISTRY.size();
+        TagCache cache = naturalCache;
+        if (cache != null && cache.signature == sig && cache.flags.length >= size) return cache.flags;
+        TagCache fresh = new TagCache(sig, Math.max(size, 1));
+        naturalCache = fresh;
+        return fresh.flags;
+    }
+
+    static byte[] foliageTable() {
+        int sig = foliageTagSignature();
+        int size = Block.BLOCK_STATE_REGISTRY.size();
+        TagCache cache = foliageCache;
+        if (cache != null && cache.signature == sig && cache.flags.length >= size) return cache.flags;
+        TagCache fresh = new TagCache(sig, Math.max(size, 1));
+        foliageCache = fresh;
+        return fresh.flags;
+    }
+
+    private static boolean extraGround(Block block) {
+        return block == Blocks.GRAVEL || block == Blocks.CLAY || block == Blocks.SANDSTONE
+                || block == Blocks.RED_SANDSTONE || block == Blocks.CALCITE || block == Blocks.SMOOTH_BASALT
+                || block == Blocks.BLACKSTONE || block == Blocks.PACKED_MUD;
+    }
+
+    private static boolean computeNatural(BlockState state) {
+        Block block = state.getBlock();
+        return state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(BlockTags.SNOW) || state.is(BlockTags.ICE)
+                || state.is(BlockTags.BASE_STONE_OVERWORLD) || state.is(BlockTags.TERRACOTTA)
+                || extraGround(block) || block instanceof HugeMushroomBlock;
+    }
+
+    static boolean natural(byte[] table, BlockState state) {
+        int id = Block.getId(state);
+        if (id >= 0 && id < table.length) {
+            byte cached = table[id];
+            if (cached != 0) return cached == 2;
+            boolean result = computeNatural(state);
+            table[id] = result ? (byte) 2 : (byte) 1;
+            return result;
+        }
+        return computeNatural(state);
+    }
 
     /**
      * Whether a ground block is one the generator lays as ground cover, the only kind {@link #evenCover}
@@ -487,27 +641,38 @@ final class FarMesher {
      * ground it lies on.
      */
     static boolean natural(BlockState state) {
-        return state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(BlockTags.SNOW) || state.is(BlockTags.ICE)
-                || state.is(BlockTags.BASE_STONE_OVERWORLD) || state.is(BlockTags.TERRACOTTA)
-                || EXTRA_GROUND.contains(state.getBlock()) || state.getBlock() instanceof HugeMushroomBlock;
+        return natural(naturalTable(), state);
     }
 
     /** The highest voxel row of ground in a voxel column: solid, not water and not foliage. */
     static int groundRow(LevelChunkSection[] sections, int x, int z) {
+        byte[] foliageTbl = foliageTable();
         for (int si = sections.length - 1; si >= 0; si--) {
             LevelChunkSection section = sections[si];
             if (section == null || section.hasOnlyAir()) continue;
             for (int y = 15; y >= 0; y--) {
                 BlockState state = section.getBlockState(x, y, z);
-                if (!state.isAir() && !seeThrough(state) && !foliage(state)) return si * 16 + y;
+                if (!state.isAir() && !seeThrough(state) && !foliage(foliageTbl, state)) return si * 16 + y;
             }
         }
         return -1;
     }
 
+    static boolean foliage(byte[] table, BlockState state) {
+        int id = Block.getId(state);
+        if (id >= 0 && id < table.length) {
+            byte cached = table[id];
+            if (cached != 0) return cached == 2;
+            boolean result = state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS);
+            table[id] = result ? (byte) 2 : (byte) 1;
+            return result;
+        }
+        return state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS);
+    }
+
     /** Trees, which stand on the ground rather than shape it. */
     static boolean foliage(BlockState state) {
-        return state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS);
+        return foliage(foliageTable(), state);
     }
 
     /** Water, which is drawn see-through after the opaque terrain; lava and the rest are opaque. */
@@ -535,21 +700,21 @@ final class FarMesher {
 
     /** The voxel at a position relative to this column; below a column's sections is ground, above is air. */
     static BlockState at(Job job, int x, int vy, int z) {
-        if (x >= 0 && x < 16 && z >= 0 && z < 16) return job.packet==null ? at(job.sections, vy, x, z) : packetAt(job.packet,vy,x,z);
+        if (x >= 0 && x < 16 && z >= 0 && z < 16) return job.packet == null ? at(job.sections, vy, x, z) : packetAt(job.packet, vy, x, z);
         Side side = job.sides == null ? null : job.sides[side(x, z)];
-        if (side == null || (x < 0 || x > 15) && (z < 0 || z > 15)) return AIR;
-        int row=vy+(job.bottom-side.bottom)*16;
-        return side.packet==null ? at(side.sections,row,x&15,z&15) : packetAt(side.packet,row,x&15,z&15);
+        if (side == null || side.sections == null && side.packet == null || (x < 0 || x > 15) && (z < 0 || z > 15)) return AIR;
+        int row = vy + (job.bottom - side.bottom) * 16;
+        return side.packet == null ? at(side.sections, row, x & 15, z & 15) : packetAt(side.packet, row, x & 15, z & 15);
     }
 
-    private static BlockState packetAt(FarSurfacePacket packet,int row,int x,int z) {
-        return row<0?GROUND:row>=packet.height()?AIR:packet.block(x,row,z);
+    static BlockState packetAt(FarSurfacePacket packet, int row, int x, int z) {
+        return FarRunCandidates.stateAt(packet, (z << 4) | x, row);
     }
 
     static BlockState at(LevelChunkSection[] sections, int vy, int x, int z) {
         if (vy < 0) return GROUND;
         int si = vy >> 4;
-        if (si >= sections.length || sections[si] == null) return AIR;
+        if (si >= sections.length || sections[si] == null || sections[si].hasOnlyAir()) return AIR;
         return sections[si].getBlockState(x, vy & 15, z);
     }
 

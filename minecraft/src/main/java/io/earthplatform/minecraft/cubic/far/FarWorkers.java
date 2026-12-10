@@ -7,6 +7,9 @@ import io.earthplatform.geography.globe.TickShare;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Low-priority threads that make far columns, as many at once as keep the processor busy. Columns
@@ -21,16 +24,36 @@ import java.util.concurrent.ThreadFactory;
 public final class FarWorkers {
     /** Longest a column back from a wait on data waits for its turn at the processor: it may hold what those at work need. */
     private static final long TURN_NANOS = 250_000_000L;
+    private static final long MEMORY_POLL_NANOS = 250_000_000L;
+
+    /** Client far-mesher threads currently compiling meshes in this JVM (0 on dedicated servers). */
+    private static final AtomicInteger ACTIVE_MESHERS = new AtomicInteger();
 
     private final int busy, most;
     private final ExecutorService threads;
-    private final Object gate = new Object();
+    private final ReentrantLock lock = new ReentrantLock();
+    /** Returning I/O-wait workers awaiting a CPU turn; signaled one-for-one instead of waking every thread. */
+    private final Condition turnReady = lock.newCondition();
+    /** New jobs awaiting an open execution slot; signaled only for the exact number of newly free slots. */
+    private final Condition startReady = lock.newCondition();
     /** Columns being made; how many of them wait on map data, or with it in for their turn at the processor again. */
-    private int running, waiting, turns;
+    private int running, waiting, turns, startWaiting;
     /** Set while cubes near players are waiting to be made: they come first, so no more than {@code busy} run. */
     private volatile boolean held;
-    /** Processors the quick stand-ins are using now, which come off {@code busy}: they are a few seconds' work and fill the view. */
+    /** Processors yielded to quick stand-ins and active client meshers, which come off {@code busy}. */
     private volatile int taken;
+
+    /** Default CPU-active far workers for a machine with {@code cores} logical processors when not overridden. */
+    public static int defaultBusy(int cores) { return Math.clamp(cores - 2, 2, 12); }
+
+    /** Notes a client far-mesher thread entering mesh compilation so server far workers yield cores in singleplayer. */
+    public static void mesherEnter() { ACTIVE_MESHERS.incrementAndGet(); }
+
+    /** Notes a client far-mesher thread finishing mesh compilation. */
+    public static void mesherExit() { ACTIVE_MESHERS.decrementAndGet(); }
+
+    /** Client far-mesher threads actively compiling right now (0 on dedicated servers). */
+    public static int activeMeshers() { return Math.max(0, ACTIVE_MESHERS.get()); }
 
     public FarWorkers(String name, int busy, int most) {
         this.busy = busy;
@@ -47,13 +70,29 @@ public final class FarWorkers {
      * to {@code most}. Columns whose data came in go back to work before any new one starts.
      */
     public int allowed() {
-        synchronized (gate) {
-            // Half stay at the real columns: the ground right round the player is theirs, and it came seconds later with none.
+        lock.lock();
+        try { return allowedLocked(); }
+        finally { lock.unlock(); }
+    }
+
+    private int allowedLocked() {
+        // Half stay at the real columns: the ground right round the player is theirs, and it came seconds later with none.
         int atWork = Math.max((busy + 1) / 2, busy - taken);
-            // While memory is short, half the usual at work and none more for those waiting on data: each column under way holds
-            // its data and voxels, and on many cores a new place's columns all at once filled a 4 GB game in a big mod pack.
-            if (MemoryPressure.high() || MemoryPressure.tight()) return Math.max(1, atWork / 2);
-            return held ? atWork : Math.min(most, atWork + waiting - turns);
+        // While memory is short, half the usual at work and none more for those waiting on data: each column under way holds
+        // its data and voxels, and on many cores a new place's columns all at once filled a 4 GB game in a big mod pack.
+        if (MemoryPressure.high() || MemoryPressure.tight()) return Math.max(1, atWork / 2);
+        return held ? atWork : Math.min(most, atWork + waiting - turns);
+    }
+
+    /** Lock held: wakes only as many returning I/O workers and waiting starters as there are open slots. */
+    private void wakeLocked() {
+        if (turns > 0) {
+            int freeTurns = Math.min(turns, Math.max(0, busy - (running - waiting)));
+            for (int i = 0; i < freeTurns; i++) turnReady.signal();
+        }
+        if (startWaiting > 0) {
+            int freeStarts = Math.min(startWaiting, Math.max(0, allowedLocked() - running));
+            for (int i = 0; i < freeStarts; i++) startReady.signal();
         }
     }
 
@@ -61,40 +100,53 @@ public final class FarWorkers {
     public void hold(boolean held) {
         if (this.held == held) return;
         this.held = held;
-        if (!held) synchronized (gate) { gate.notifyAll(); }
+        if (!held) {
+            lock.lock();
+            try { wakeLocked(); }
+            finally { lock.unlock(); }
+        }
     }
 
     /**
-     * Leaves {@code taken} processors to the quick stand-ins being made: that many fewer columns are
-     * at work, down to half of them, so a view's worth of stand-ins is not shared with the real columns'
-     * far longer work. Stand-ins waiting on data take none, and columns under way finish.
+     * Leaves {@code taken} processors to the quick stand-ins (and active client meshers) being made: that many
+     * fewer columns are at work, down to half of them. Stand-ins waiting on data take none, and columns under way finish.
      */
     public void giveWay(int taken) {
+        int clamped = Math.max(0, taken);
         int before = this.taken;
-        this.taken = Math.max(0, taken);
-        if (this.taken < before) synchronized (gate) { gate.notifyAll(); }
+        if (clamped == before) return;
+        this.taken = clamped;
+        if (clamped < before) {
+            lock.lock();
+            try { wakeLocked(); }
+            finally { lock.unlock(); }
+        }
     }
 
     private void waiting(boolean now) {
-        synchronized (gate) {
+        lock.lock();
+        try {
             if (now) {
                 waiting++;
-                gate.notifyAll();
+                wakeLocked();
                 return;
             }
             // Back to work only while fewer than busy are, as a new column would start: a burst of columns whose
             // data came in together, or the many waiting while near cubes are made first, never crowds the processor.
             turns++;
             try {
-                long until = System.nanoTime() + TURN_NANOS;
-                for (long left; running - waiting >= busy && (left = until - System.nanoTime()) > 0; )
-                    gate.wait(Math.max(1, left / 1_000_000));
+                long left = TURN_NANOS;
+                while (running - waiting >= busy && left > 0L) {
+                    left = turnReady.awaitNanos(left);
+                }
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             } finally {
                 turns--;
                 waiting--;
             }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -102,21 +154,34 @@ public final class FarWorkers {
         threads.execute(() -> {
             // Before taking a place, so a late server tick is not kept waiting by far terrain.
             TickShare.giveWay();
-            synchronized (gate) {
+            lock.lock();
+            try {
+                startWaiting++;
                 try {
                     // Timed while memory is short, so columns start again once it frees up.
-                    while (running >= allowed()) gate.wait(MemoryPressure.high() ? 250 : 0);
+                    while (running >= allowedLocked()) {
+                        if (MemoryPressure.high() || MemoryPressure.tight()) startReady.awaitNanos(MEMORY_POLL_NANOS);
+                        else startReady.await();
+                    }
                 } catch (InterruptedException stopped) {
                     Thread.currentThread().interrupt();
+                    wakeLocked();
                     return;
+                } finally {
+                    startWaiting--;
                 }
                 running++;
+            } finally {
+                lock.unlock();
             }
             try { MemoryPressure.runHeavy(job); }
             finally {
-                synchronized (gate) {
+                lock.lock();
+                try {
                     running--;
-                    gate.notifyAll();
+                    wakeLocked();
+                } finally {
+                    lock.unlock();
                 }
             }
         });

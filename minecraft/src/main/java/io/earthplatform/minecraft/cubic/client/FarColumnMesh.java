@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import static io.earthplatform.minecraft.cubic.client.FarMesher.AIR;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.COARSE_WATER_ALPHA;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.COVER_FROM;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.DIRECTIONS;
@@ -13,22 +14,13 @@ import static io.earthplatform.minecraft.cubic.client.FarMesher.TEXTURED_WATER_L
 import static io.earthplatform.minecraft.cubic.client.FarMesher.UNIT;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.WALL_DEPTH;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.at;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.evenCover;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.foliage;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.groundRow;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.hides;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.match;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.multiply;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.quad;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.seeThrough;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.shade;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.side;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.sideSurfaces;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.sideTops;
 import static io.earthplatform.minecraft.cubic.client.FarMesher.smooth;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.stack;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.surface;
-import static io.earthplatform.minecraft.cubic.client.FarMesher.tops;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -38,19 +30,17 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import io.earthplatform.minecraft.cubic.client.FarMesher.Built;
 import io.earthplatform.minecraft.cubic.client.FarMesher.Job;
 import io.earthplatform.minecraft.cubic.client.FarMesher.Part;
-import io.earthplatform.minecraft.cubic.client.FarMesher.Piece;
 import io.earthplatform.minecraft.cubic.client.FarMesher.Side;
-import io.earthplatform.minecraft.cubic.client.FarMesher.WaterLook;
 import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
@@ -58,17 +48,24 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /**
- * Meshes one far column for {@link FarMesher#build}: reads the column's voxels, collects their
- * visible faces (merged through {@link FarFaceMerger}, or as smooth ground through {@link FarSmoothGround}), packs
- * the opaque ones into face groups and draws water into its own block-format meshes.
- * {@link FarRenderer}'s far mesher threads make one per {@link FarMesher.Job} and drop it once
- * its {@link FarMesher.Built} is returned.
+ * Meshes one far column for {@link FarMesher#build}: reads the column's voxels (directly via
+ * O(runs) interval sweep for compact {@link FarSurfacePacket}s or via a single-pass unpacked
+ * section buffer for dense columns), collects their visible faces (merged through
+ * {@link FarFaceMerger} and pooled primitive {@link SideScratch}, or as smooth ground through
+ * {@link FarSmoothGround}), packs the opaque ones into face groups and draws water into its own
+ * block-format meshes. Per-mesher-thread scratch buffers are pooled via {@link #SCRATCH} so
+ * steady-state meshing allocates only the returned {@link FarMesher.Built} output arrays.
  */
 final class FarColumnMesh {
+    private static final int[] EMPTY_QUADS = new int[0];
+    private static final ThreadLocal<MeshScratch> SCRATCH = ThreadLocal.withInitial(MeshScratch::new);
+
     final Job job;
-    final int v, voxel;
+    final int v, voxel, height;
+    final boolean smoothMode, hasDrawn, needColours;
     /** Near-cube masks belong to this job only; its drawn snapshot never changes while it meshes. */
     @Nullable final FarCoverage coverage;
+    final MeshScratch scratch;
     final int[] tops;
     final int[][] sideTops;
     /** The height of what stands highest along each side of the next columns (see {@link FarMesher#sideSurfaces}). */
@@ -79,14 +76,14 @@ final class FarColumnMesh {
     /** Ground top heights (this column and cardinal neighbours) shared by slope normals and downhill seam closure. */
     final FarMesher.GroundHeights groundHeights;
     /** Each voxel column's highest ground row (not water or trees), or -1. */
-    final int[] groundRows = new int[256];
+    final int[] groundRows;
     /** Downhill-seam extended ground top heights (18 x 18 matching {@link #groundHeights}), or null if none extended. */
     @Nullable final int[] extendedTops;
     /** What each voxel column's ground shows on top and on its step risers (see {@link FarMesher#evenCover}), or null for its own block. */
     @Nullable final BlockState[] cover;
-    final FarFaceMerger opaqueFlat = new FarFaceMerger(), waterFlat = new FarFaceMerger();
-    /** Side face pieces by direction (north, south, west, east) and voxel column. */
-    @SuppressWarnings("unchecked") final List<Piece>[][] pieces = new List[4][256];
+    final FarFaceMerger opaqueFlat, waterFlat;
+    final SideScratch sidePieces;
+    @Nullable final BlockState[] denseStates;
     @Nullable ByteBufferBuilder waterMemory;
     @Nullable BufferBuilder water;
     /** Water's own walls, north, south, west, east: water faces the next column's water hides, drawn when that column is not. */
@@ -96,8 +93,28 @@ final class FarColumnMesh {
     final boolean texturedWater;
     /** The looks this thread asked for last (see {@link FarLooks.Recent}). */
     private final FarLooks.Recent recent;
+    private final byte[] foliageTable;
+    @Nullable private BlockState lastFoliageState;
+    private boolean lastFoliage;
 
+    /** Pooled entry point used by {@link FarMesher#build} and {@link FarMesher#buildDenseOracle}. */
+    static Built build(Job job) {
+        MeshScratch pooled = SCRATCH.get();
+        if (pooled.inUse) return new FarColumnMesh(job, new MeshScratch()).build();
+        pooled.inUse = true;
+        try {
+            return new FarColumnMesh(job, pooled).build();
+        } finally {
+            pooled.release();
+        }
+    }
+
+    /** Standalone constructor with unshared scratch arrays (safe when tests hold multiple instances concurrently). */
     FarColumnMesh(Job job) {
+        this(job, new MeshScratch());
+    }
+
+    private FarColumnMesh(Job job, MeshScratch scratch) {
         boolean smooth = smooth(job);
         boolean hasDrawn = job.drawn() != null && !job.drawn().isEmpty();
         // Match FarMesher.buildPrepared: smooth ground, near-cube masking and packet edit overlays
@@ -106,22 +123,418 @@ final class FarColumnMesh {
             job = job.dense();
         }
         this.job = job;
-        recent = FarLooks.Recent.of(job.looks(), job.faces());
-        texturedWater = job.textured() && job.level() <= TEXTURED_WATER_LEVELS;
-        v = 1 << job.level();
-        voxel = v * UNIT;
-        coverage = FarMesher.CACHE_COVERAGE && hasDrawn
+        this.scratch = scratch;
+        this.smoothMode = smooth;
+        this.hasDrawn = hasDrawn;
+        this.needColours = !smooth && FarShaders.GRADIENT_ON && job.level() >= FarShaders.GRADIENT_FROM;
+        this.recent = FarLooks.Recent.of(job.looks(), job.faces());
+        this.foliageTable = FarMesher.foliageTable();
+        this.texturedWater = job.textured() && job.level() <= TEXTURED_WATER_LEVELS;
+        this.v = 1 << job.level();
+        this.voxel = v * UNIT;
+        this.height = job.height();
+        this.tops = scratch.tops;
+        this.sideTops = scratch.sideTops;
+        this.sideSurfaces = scratch.sideSurfaces;
+        this.surface = scratch.surface;
+        this.groundRows = scratch.groundRows;
+        this.groundHeights = scratch.groundHeights;
+        this.normals = scratch.normals;
+        this.opaqueFlat = scratch.opaqueFlat;
+        this.waterFlat = scratch.waterFlat;
+        this.sidePieces = scratch.sides;
+        this.opaqueFlat.reset();
+        this.waterFlat.reset();
+        this.sidePieces.reset();
+        this.coverage = FarMesher.CACHE_COVERAGE && hasDrawn
                 ? new FarCoverage(job.level(), job.x0(), job.z0(), job.bottom(),
-                job.height(), job.drops(), job.sides(), job.drawn()) : null;
-        tops = tops(job);
-        sideTops = sideTops(job);
-        sideSurfaces = sideSurfaces(job);
-        surface = surface(job, v);
-        for (int cell = 0; cell < 256; cell++) groundRows[cell] = groundRow(job, cell & 15, cell >> 4);
-        groundHeights = FarMesher.groundHeights(job, voxel, groundRows);
-        normals = FarMesher.normals(groundHeights, voxel);
-        cover = job.level() >= COVER_FROM ? evenCover(job, groundRows) : null;
-        extendedTops = !smooth && hasDrawn ? computeExtendedTops() : null;
+                height, job.drops(), job.sides(), job.drawn()) : null;
+
+        // Single fused pass over this column (and unpack sections once when dense).
+        if (job.packet() != null) {
+            this.denseStates = null;
+            scanOwnPacket(job.packet());
+        } else {
+            this.denseStates = scanOwnDense(job.sections());
+        }
+        // Single fused pass over the 16 facing edge cells of each cardinal neighbour.
+        scanSides();
+        FarMesher.fillNormals(groundHeights.height(), groundHeights.known(), voxel, normals);
+        this.cover = job.level() >= COVER_FROM
+                ? FarMesher.evenCoverFromGround(scratch.groundState, scratch.groundAboveFoliage, groundRows,
+                job.level(), job.level() == Far.MIN_LEVEL ? FarMesher.naturalTable() : null,
+                scratch.coverA, scratch.coverB, scratch.coverSeen, scratch.coverCounts)
+                : null;
+        this.extendedTops = !smooth && hasDrawn ? computeExtendedTops() : null;
+    }
+
+    private boolean isFoliage(BlockState state) {
+        if (state == lastFoliageState) return lastFoliage;
+        lastFoliageState = state;
+        return lastFoliage = FarMesher.foliage(foliageTable, state);
+    }
+
+    /** Single fused pass over a zero-edit {@link FarSurfacePacket}: computes tops, surface, ground, solidTop, cover inputs and solid floors. */
+    private void scanOwnPacket(FarSurfacePacket packet) {
+        char[] drops = job.drops();
+        int[] sTop = scratch.solidTop;
+        BlockState[] sTopState = scratch.solidTopState;
+        BlockState[] gState = scratch.groundState;
+        boolean[] gAboveFoliage = scratch.groundAboveFoliage;
+        int[] sFloorArr = scratch.solidFloor;
+        int[] fFloorArr = scratch.fullFloor;
+        int[] gHeight = groundHeights.height();
+        boolean[] gKnown = groundHeights.known();
+        Arrays.fill(gKnown, false);
+        float invUnit = 1.0F / UNIT;
+        for (int cell = 0; cell < 256; cell++) {
+            int top = -1, solidTop = -1, ground = -1;
+            int sFloor = 0, fFloor = 0;
+            boolean sOpen = true, fOpen = true;
+            float surf = -1.0F;
+            BlockState solidState = GROUND, groundSt = null;
+            boolean aboveFol = false;
+            int drop = drops[cell];
+            float dropBlocks = drop * invUnit;
+            int prevEnd = 0;
+            int after = packet.afterLastRun(cell);
+            for (int r = packet.firstRun(cell); r < after; r++) {
+                int end = packet.runEnd(r);
+                BlockState state = packet.runState(r);
+                if (state.isAir()) {
+                    sOpen = false;
+                    fOpen = false;
+                } else if (seeThrough(state)) {
+                    sOpen = false;
+                    float fill = Far.fill(state);
+                    if (fOpen) {
+                        if (fill >= 1.0F) fFloor = end;
+                        else fOpen = false;
+                    }
+                    top = end - 1;
+                    float wTop = (end - 1 + fill) * v - dropBlocks;
+                    if (wTop > surf) surf = wTop;
+                } else {
+                    if (sOpen) sFloor = end;
+                    if (fOpen) fFloor = end;
+                    top = end - 1;
+                    solidTop = end - 1;
+                    solidState = state;
+                    if (!isFoliage(state)) {
+                        ground = end - 1;
+                        groundSt = state;
+                        aboveFol = false;
+                    } else if (ground >= 0 && prevEnd == ground + 1) {
+                        aboveFol = true;
+                    }
+                }
+                prevEnd = end;
+            }
+            tops[cell] = top;
+            surface[cell] = surf;
+            groundRows[cell] = ground;
+            sTop[cell] = solidTop;
+            sTopState[cell] = solidState;
+            gState[cell] = groundSt;
+            gAboveFoliage[cell] = aboveFol;
+            sFloorArr[cell] = sFloor;
+            fFloorArr[cell] = fFloor;
+            int gIdx = ((cell >> 4) + 1) * 18 + (cell & 15) + 1;
+            gHeight[gIdx] = (ground + 1) * voxel - drop;
+            gKnown[gIdx] = true;
+        }
+    }
+
+    /** Single fused pass over dense sections: unpacks states once into a flat array and computes all per-cell metadata simultaneously. */
+    private BlockState[] scanOwnDense(LevelChunkSection[] sections) {
+        char[] drops = job.drops();
+        int[] sTop = scratch.solidTop;
+        BlockState[] sTopState = scratch.solidTopState;
+        BlockState[] gState = scratch.groundState;
+        boolean[] gAboveFoliage = scratch.groundAboveFoliage;
+        int[] sFloorArr = scratch.solidFloor;
+        int[] fFloorArr = scratch.fullFloor;
+        boolean[] sOpen = scratch.denseSOpen;
+        boolean[] fOpen = scratch.denseFOpen;
+        Arrays.fill(tops, -1);
+        Arrays.fill(surface, -1.0F);
+        Arrays.fill(groundRows, -1);
+        Arrays.fill(sTop, -1);
+        Arrays.fill(sTopState, GROUND);
+        Arrays.fill(gState, null);
+        Arrays.fill(gAboveFoliage, false);
+        Arrays.fill(sFloorArr, 0);
+        Arrays.fill(fFloorArr, 0);
+        Arrays.fill(sOpen, true);
+        Arrays.fill(fOpen, true);
+        int totalStates = height * 256;
+        BlockState[] states = totalStates > 0 ? scratch.denseStates(totalStates) : null;
+        float invUnit = 1.0F / UNIT;
+        for (int si = 0; si < sections.length; si++) {
+            LevelChunkSection section = sections[si];
+            int secBase = si << 12;
+            if (section == null || section.hasOnlyAir()) {
+                Arrays.fill(states, secBase, secBase + 4096, AIR);
+                Arrays.fill(sOpen, false);
+                Arrays.fill(fOpen, false);
+                continue;
+            }
+            int rowBase = si << 4;
+            for (int y = 0; y < 16; y++) {
+                int vy = rowBase | y;
+                int vyBase = vy << 8;
+                for (int z = 0; z < 16; z++) {
+                    int zBase = z << 4;
+                    for (int x = 0; x < 16; x++) {
+                        int cell = zBase | x;
+                        BlockState state = section.getBlockState(x, y, z);
+                        states[vyBase | cell] = state;
+                        if (state.isAir()) {
+                            sOpen[cell] = false;
+                            fOpen[cell] = false;
+                        } else if (seeThrough(state)) {
+                            sOpen[cell] = false;
+                            float fill = Far.fill(state);
+                            if (fOpen[cell]) {
+                                if (fill >= 1.0F) fFloorArr[cell] = vy + 1;
+                                else fOpen[cell] = false;
+                            }
+                            tops[cell] = vy;
+                            float wTop = (vy + fill) * v - drops[cell] * invUnit;
+                            if (wTop > surface[cell]) surface[cell] = wTop;
+                        } else {
+                            if (sOpen[cell]) sFloorArr[cell] = vy + 1;
+                            if (fOpen[cell]) fFloorArr[cell] = vy + 1;
+                            tops[cell] = vy;
+                            sTop[cell] = vy;
+                            sTopState[cell] = state;
+                            if (!isFoliage(state)) {
+                                groundRows[cell] = vy;
+                                gState[cell] = state;
+                                gAboveFoliage[cell] = false;
+                            } else if (groundRows[cell] >= 0 && vy == groundRows[cell] + 1) {
+                                gAboveFoliage[cell] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        int[] gHeight = groundHeights.height();
+        boolean[] gKnown = groundHeights.known();
+        Arrays.fill(gKnown, false);
+        for (int z = 0; z < 16; z++) {
+            int rowBase = z << 4;
+            int gRowBase = (z + 1) * 18 + 1;
+            for (int x = 0; x < 16; x++) {
+                int cell = rowBase | x;
+                gHeight[gRowBase + x] = (groundRows[cell] + 1) * voxel - drops[cell];
+                gKnown[gRowBase + x] = true;
+            }
+        }
+        return states;
+    }
+
+    /** Single fused pass over only the 16 facing edge cells of each cardinal neighbour column. */
+    private void scanSides() {
+        Side[] sides = job.sides();
+        int[] gHeight = groundHeights.height();
+        boolean[] gKnown = groundHeights.known();
+        int[][] sSolidFloor = scratch.sideSolidFloor;
+        int[][] sFullFloor = scratch.sideFullFloor;
+        BlockState[] sideColState = scratch.sideColourState;
+        Holder<Biome>[] sideColBiome = scratch.sideColourBiome;
+        boolean[] sideColKnown = scratch.sideColourKnown;
+
+        for (int wall = 0; wall < 4; wall++) {
+            Side next = sides == null ? null : sides[wall];
+            if (next == null || next.sections() == null && next.packet() == null) {
+                Arrays.fill(sideTops[wall], Integer.MAX_VALUE);
+                Arrays.fill(sideSurfaces[wall], Integer.MIN_VALUE);
+                Arrays.fill(sSolidFloor[wall], Integer.MIN_VALUE);
+                Arrays.fill(sFullFloor[wall], Integer.MIN_VALUE);
+                sideColKnown[wall] = false;
+                continue;
+            }
+            sideColKnown[wall] = true;
+            int rowShift = (next.bottom() - job.bottom()) * 16;
+            char[] nextDrops = next.drops();
+            int colourBase = wall << 4;
+            FarSurfacePacket pkt = next.packet();
+            if (pkt != null && pkt.editCount() == 0) {
+                for (int along = 0; along < 16; along++) {
+                    int sx = wall == 2 ? 15 : wall == 3 ? 0 : along;
+                    int sz = wall == 0 ? 15 : wall == 1 ? 0 : along;
+                    int nCell = (sz << 4) | sx;
+                    int top = -1, solidTop = -1, ground = -1;
+                    int sFloor = 0, fFloor = 0;
+                    boolean sOpen = true, fOpen = true;
+                    BlockState topState = null, solidState = GROUND;
+                    int after = pkt.afterLastRun(nCell);
+                    for (int r = pkt.firstRun(nCell); r < after; r++) {
+                        int end = pkt.runEnd(r);
+                        BlockState state = pkt.runState(r);
+                        if (state.isAir()) {
+                            sOpen = false;
+                            fOpen = false;
+                        } else if (seeThrough(state)) {
+                            sOpen = false;
+                            if (fOpen) {
+                                if (Far.fill(state) >= 1.0F) fFloor = end;
+                                else fOpen = false;
+                            }
+                            top = end - 1;
+                            topState = state;
+                        } else {
+                            if (sOpen) sFloor = end;
+                            if (fOpen) fFloor = end;
+                            top = end - 1;
+                            topState = state;
+                            solidTop = end - 1;
+                            solidState = state;
+                            if (!isFoliage(state)) ground = end - 1;
+                        }
+                    }
+                    sideTops[wall][along] = solidTop + rowShift;
+                    sideSurfaces[wall][along] = top < 0 ? Integer.MIN_VALUE
+                            : (top + rowShift) * voxel + Math.round(voxel * Far.fill(topState)) - nextDrops[nCell];
+                    sSolidFloor[wall][along] = sFloor + rowShift;
+                    sFullFloor[wall][along] = fFloor + rowShift;
+                    int gx = wall == 2 ? 0 : wall == 3 ? 17 : along + 1;
+                    int gz = wall == 0 ? 0 : wall == 1 ? 17 : along + 1;
+                    int gIdx = gz * 18 + gx;
+                    gHeight[gIdx] = (ground + rowShift + 1) * voxel - nextDrops[nCell];
+                    gKnown[gIdx] = true;
+                    if (needColours) {
+                        sideColState[colourBase | along] = solidState;
+                        sideColBiome[colourBase | along] = solidTop < 0 ? null : pkt.biome(sx, sz);
+                    }
+                }
+            } else if (pkt != null) {
+                // Edited neighbour packet (rare): scan the 16 facing edge columns via packet.block.
+                int pHeight = pkt.height();
+                for (int along = 0; along < 16; along++) {
+                    int sx = wall == 2 ? 15 : wall == 3 ? 0 : along;
+                    int sz = wall == 0 ? 15 : wall == 1 ? 0 : along;
+                    int nCell = (sz << 4) | sx;
+                    int top = -1, solidTop = -1, ground = -1;
+                    int sFloor = 0, fFloor = 0;
+                    boolean sOpen = true, fOpen = true;
+                    BlockState topState = null, solidState = GROUND;
+                    for (int row = 0; row < pHeight; row++) {
+                        BlockState state = pkt.block(sx, row, sz);
+                        if (state.isAir()) {
+                            sOpen = false;
+                            fOpen = false;
+                        } else if (seeThrough(state)) {
+                            sOpen = false;
+                            if (fOpen) {
+                                if (Far.fill(state) >= 1.0F) fFloor = row + 1;
+                                else fOpen = false;
+                            }
+                            top = row;
+                            topState = state;
+                        } else {
+                            if (sOpen) sFloor = row + 1;
+                            if (fOpen) fFloor = row + 1;
+                            top = row;
+                            topState = state;
+                            solidTop = row;
+                            solidState = state;
+                            if (!isFoliage(state)) ground = row;
+                        }
+                    }
+                    sideTops[wall][along] = solidTop + rowShift;
+                    sideSurfaces[wall][along] = top < 0 ? Integer.MIN_VALUE
+                            : (top + rowShift) * voxel + Math.round(voxel * Far.fill(topState)) - nextDrops[nCell];
+                    sSolidFloor[wall][along] = sFloor + rowShift;
+                    sFullFloor[wall][along] = fFloor + rowShift;
+                    int gx = wall == 2 ? 0 : wall == 3 ? 17 : along + 1;
+                    int gz = wall == 0 ? 0 : wall == 1 ? 17 : along + 1;
+                    int gIdx = gz * 18 + gx;
+                    gHeight[gIdx] = (ground + rowShift + 1) * voxel - nextDrops[nCell];
+                    gKnown[gIdx] = true;
+                    if (needColours) {
+                        sideColState[colourBase | along] = solidState;
+                        sideColBiome[colourBase | along] = solidTop < 0 ? null : pkt.biome(sx, sz);
+                    }
+                }
+            } else {
+                // Dense neighbour: iterate section -> y -> along so north/south edges read sequentially in palette storage.
+                LevelChunkSection[] secs = next.sections();
+                int[] sTop = scratch.sTop, sSolidTop = scratch.sSolidTop, sGround = scratch.sGround;
+                int[] sSFloor = scratch.sSFloor, sFFloor = scratch.sFFloor;
+                boolean[] sSOpen = scratch.sSOpen, sFOpen = scratch.sFOpen;
+                BlockState[] sTopSt = scratch.sTopState, sSolidSt = scratch.sSolidTopState;
+                Arrays.fill(sTop, -1);
+                Arrays.fill(sSolidTop, -1);
+                Arrays.fill(sGround, -1);
+                Arrays.fill(sSFloor, 0);
+                Arrays.fill(sFFloor, 0);
+                Arrays.fill(sSOpen, true);
+                Arrays.fill(sFOpen, true);
+                Arrays.fill(sTopSt, null);
+                Arrays.fill(sSolidSt, GROUND);
+                for (int si = 0; si < secs.length; si++) {
+                    LevelChunkSection sec = secs[si];
+                    if (sec == null || sec.hasOnlyAir()) {
+                        Arrays.fill(sSOpen, false);
+                        Arrays.fill(sFOpen, false);
+                        continue;
+                    }
+                    int baseRow = si << 4;
+                    for (int y = 0; y < 16; y++) {
+                        int row = baseRow | y;
+                        for (int along = 0; along < 16; along++) {
+                            int sx = wall == 2 ? 15 : wall == 3 ? 0 : along;
+                            int sz = wall == 0 ? 15 : wall == 1 ? 0 : along;
+                            BlockState state = sec.getBlockState(sx, y, sz);
+                            if (state.isAir()) {
+                                sSOpen[along] = false;
+                                sFOpen[along] = false;
+                            } else if (seeThrough(state)) {
+                                sSOpen[along] = false;
+                                if (sFOpen[along]) {
+                                    if (Far.fill(state) >= 1.0F) sFFloor[along] = row + 1;
+                                    else sFOpen[along] = false;
+                                }
+                                sTop[along] = row;
+                                sTopSt[along] = state;
+                            } else {
+                                if (sSOpen[along]) sSFloor[along] = row + 1;
+                                if (sFOpen[along]) sFFloor[along] = row + 1;
+                                sTop[along] = row;
+                                sTopSt[along] = state;
+                                sSolidTop[along] = row;
+                                sSolidSt[along] = state;
+                                if (!isFoliage(state)) sGround[along] = row;
+                            }
+                        }
+                    }
+                }
+                for (int along = 0; along < 16; along++) {
+                    int sx = wall == 2 ? 15 : wall == 3 ? 0 : along;
+                    int sz = wall == 0 ? 15 : wall == 1 ? 0 : along;
+                    int nCell = (sz << 4) | sx;
+                    int top = sTop[along], solidTop = sSolidTop[along], ground = sGround[along];
+                    sideTops[wall][along] = solidTop + rowShift;
+                    sideSurfaces[wall][along] = top < 0 ? Integer.MIN_VALUE
+                            : (top + rowShift) * voxel + Math.round(voxel * Far.fill(sTopSt[along])) - nextDrops[nCell];
+                    sSolidFloor[wall][along] = sSFloor[along] + rowShift;
+                    sFullFloor[wall][along] = sFFloor[along] + rowShift;
+                    int gx = wall == 2 ? 0 : wall == 3 ? 17 : along + 1;
+                    int gz = wall == 0 ? 0 : wall == 1 ? 17 : along + 1;
+                    int gIdx = gz * 18 + gx;
+                    gHeight[gIdx] = (ground + rowShift + 1) * voxel - nextDrops[nCell];
+                    gKnown[gIdx] = true;
+                    if (needColours) {
+                        sideColState[colourBase | along] = sSolidSt[along];
+                        sideColBiome[colourBase | along] = solidTop < 0 ? null
+                                : secs[solidTop >> 4].getBiomes().get(sx >> 2, (solidTop & 15) >> 2, sz >> 2);
+                    }
+                }
+            }
+        }
     }
 
     Built build() {
@@ -138,52 +551,516 @@ final class FarColumnMesh {
     private Built buildParts() {
         // The ground is drawn as one smooth surface rather than voxels, so only water is meshed voxel by voxel.
         // Trees are part of that surface: a leaf voxel this far out is 32 blocks or more, and as a box it floated over the slope.
-        boolean smooth = smooth(job);
         if (job.packet() != null) {
-            // Smooth jobs, near-cube masks and edit overlays were densified in the constructor above.
-            java.util.BitSet candidates = FarRunCandidates.make(job.packet());
-            for (int bit = candidates.nextSetBit(0); bit >= 0; bit = candidates.nextSetBit(bit + 1)) {
-                int cell = bit & 255, row = bit >>> 8, x = cell & 15, z = cell >> 4;
-                BlockState state = job.packet().block(x, row, z);
-                if (state.isAir()) continue;
-                voxel(state, x, row, z);
-            }
-        } else {
-            LevelChunkSection[] sections = job.sections();
-            for (int si = 0; si < sections.length; si++) {
-                LevelChunkSection section = sections[si];
-                if (section == null || section.hasOnlyAir()) continue;
-                for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                    BlockState state = section.getBlockState(x, y, z);
-                    if (state.isAir() || smooth && !seeThrough(state)) continue;
-                    int vy = si * 16 + y;
-                    if (drawn(x, vy, z)) continue;
-                    voxel(state, x, vy, z);
-                }
-            }
+            buildPacketVoxels(job.packet());
+        } else if (height > 0) {
+            buildDenseVoxels();
         }
-        if (!smooth) emitBottomCap();
-        IntArrayList[] groups = new IntArrayList[GROUPS];
-        for (int g = 0; g < GROUPS; g++) groups[g] = new IntArrayList();
+        if (!smoothMode) emitBottomCap();
+        IntArrayList[] groups = scratch.groups;
+        for (int g = 0; g < GROUPS; g++) groups[g].clear();
         int[] grid = null, colours = null;
-        if (smooth) {
+        if (smoothMode) {
             grid = new FarSmoothGround(this).emit(groups);
         } else {
             opaqueFlat.emitQuads(this, groups);
-            emitSides(groups);
-            if (FarShaders.GRADIENT_ON && job.level() >= FarShaders.GRADIENT_FROM) colours = colours();
+            sidePieces.emitSides(this, groups);
+            if (needColours) colours = colours();
         }
         waterFlat.emitWater(this);
         int total = 0;
         int[] counts = new int[GROUPS];
-        for (int g = 0; g < GROUPS; g++) { counts[g] = groups[g].size() / 4; total += groups[g].size(); }
-        int[] quads = new int[total];
-        int at = 0;
-        for (int g : STORED) { groups[g].getElements(0, quads, at, groups[g].size()); at += groups[g].size(); }
+        for (int g = 0; g < GROUPS; g++) {
+            int size = groups[g].size();
+            counts[g] = size / 4;
+            total += size;
+        }
+        int[] quads = total == 0 ? EMPTY_QUADS : new int[total];
+        if (total > 0) {
+            int at = 0;
+            for (int g : STORED) {
+                int size = groups[g].size();
+                if (size > 0) {
+                    groups[g].getElements(0, quads, at, size);
+                    at += size;
+                }
+            }
+        }
         Part waterPart = part(water, waterMemory);
         Part[] wallParts = new Part[4];
         for (int wall = 0; wall < 4; wall++) wallParts[wall] = part(waterWalls[wall], wallMemory[wall]);
         return new Built(job.key(), job.version(), quads, counts, grid, colours, waterPart, wallParts);
+    }
+
+    /**
+     * Direct O(runs) mesher for zero-edit {@link FarSurfacePacket}s (smooth, masked and edited packets
+     * are densified in the constructor). Visits cells in (z, x) order and sweeps vertical runs bottom-up,
+     * skipping completely buried interior/underground spans in O(1) and advancing 4 neighbour run cursors
+     * monotonically without binary searches or {@code edits.get(Integer)} boxing.
+     */
+    private void buildPacketVoxels(FarSurfacePacket packet) {
+        char[] drops = job.drops();
+        Side[] sidesArr = job.sides();
+        int[] ownSFloor = scratch.solidFloor, ownFFloor = scratch.fullFloor;
+        int[][] sSFloor = scratch.sideSolidFloor, sFFloor = scratch.sideFullFloor;
+        int[] nbRun = scratch.nbRun, nbEnd = scratch.nbEnd, nbHeight = scratch.nbHeight;
+        int[] nbShift = scratch.nbShift, nbDrop = scratch.nbDrop, nbCell = scratch.nbCell;
+        int[] nbWall = scratch.nbWall, nbX = scratch.nbX, nbZ = scratch.nbZ;
+        int[] dirSolidBuried = scratch.dirSolidBuried, dirWaterBuried = scratch.dirWaterBuried;
+        byte[] nbKind = scratch.nbKind;
+        BlockState[] nbState = scratch.nbState;
+        FarSurfacePacket[] nbPacket = scratch.nbPacket;
+        LevelChunkSection[][] nbSections = scratch.nbSections;
+        float invUnit = 1.0F / UNIT;
+
+        for (int z = 0; z < 16; z++) {
+            int zBase = z << 4;
+            for (int x = 0; x < 16; x++) {
+                int cell = zBase | x;
+                if (tops[cell] < 0) continue;
+                int drop = drops[cell];
+                int gRow = groundRows[cell];
+                float surf = surface[cell];
+                boolean dryFullSky = surf < 0.0F && drop <= voxel;
+                Holder<Biome> cellBiome = packet.biome(x, z);
+
+                int solidBuriedMax = Integer.MAX_VALUE;
+                int waterBuriedMax = Integer.MAX_VALUE;
+                for (int d = 0; d < 4; d++) {
+                    int nx = d == 2 ? x - 1 : d == 3 ? x + 1 : x;
+                    int nz = d == 0 ? z - 1 : d == 1 ? z + 1 : z;
+                    int wall = side(nx, nz);
+                    nbX[d] = nx;
+                    nbZ[d] = nz;
+                    nbWall[d] = wall;
+                    int nDrop = FarMesher.drop(drops, sidesArr, nx, nz);
+                    nbDrop[d] = nDrop;
+                    int sf, ff;
+                    if (wall < 0) {
+                        int nCell = (nz << 4) | nx;
+                        nbCell[d] = nCell;
+                        nbShift[d] = 0;
+                        nbKind[d] = 1;
+                        nbPacket[d] = packet;
+                        nbHeight[d] = height;
+                        nbRun[d] = packet.firstRun(nCell);
+                        nbEnd[d] = 0;
+                        sf = ownSFloor[nCell];
+                        ff = ownFFloor[nCell];
+                    } else {
+                        int along = wall < 2 ? x : z;
+                        Side next = sidesArr == null ? null : sidesArr[wall];
+                        if (next == null || next.sections() == null && next.packet() == null) {
+                            nbKind[d] = 0;
+                            sf = Integer.MIN_VALUE;
+                            ff = Integer.MIN_VALUE;
+                        } else {
+                            int sx = nx & 15, sz = nz & 15, nCell = (sz << 4) | sx;
+                            nbCell[d] = nCell;
+                            nbShift[d] = (job.bottom() - next.bottom()) * 16;
+                            FarSurfacePacket sPkt = next.packet();
+                            if (sPkt != null) {
+                                nbPacket[d] = sPkt;
+                                nbHeight[d] = sPkt.height();
+                                if (sPkt.editCount() == 0) {
+                                    nbKind[d] = 1;
+                                    nbRun[d] = sPkt.firstRun(nCell);
+                                    nbEnd[d] = 0;
+                                } else {
+                                    nbKind[d] = 2;
+                                }
+                            } else {
+                                nbKind[d] = 3;
+                                nbSections[d] = next.sections();
+                            }
+                            sf = sSFloor[wall][along];
+                            ff = sFFloor[wall][along];
+                        }
+                    }
+                    int dropRowShift = Math.floorDiv(drop - nDrop, voxel);
+                    int sLim;
+                    if (sf == Integer.MIN_VALUE) {
+                        sLim = Integer.MIN_VALUE;
+                    } else {
+                        sLim = sf - 1 + dropRowShift;
+                        if (wall >= 0) sLim = Math.min(sLim, sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH - 1);
+                    }
+                    dirSolidBuried[d] = sLim;
+                    if (sLim < solidBuriedMax) solidBuriedMax = sLim;
+
+                    int wLim;
+                    if (ff == Integer.MIN_VALUE) {
+                        wLim = Integer.MIN_VALUE;
+                    } else {
+                        wLim = ff - 1 + dropRowShift;
+                        if (wall >= 0) wLim = Math.min(wLim, tops[cell] - WALL_DEPTH - 1);
+                    }
+                    dirWaterBuried[d] = wLim;
+                    if (wLim < waterBuriedMax) waterBuriedMax = wLim;
+                }
+
+                BlockState prevState = GROUND;
+                int startRow = 0;
+                int after = packet.afterLastRun(cell);
+                for (int r = packet.firstRun(cell); r < after; r++) {
+                    int endRow = packet.runEnd(r);
+                    BlockState state = packet.runState(r);
+                    if (state.isAir()) {
+                        prevState = state;
+                        startRow = endRow;
+                        continue;
+                    }
+                    boolean liquid = seeThrough(state);
+                    BlockState nextState = r + 1 < after ? packet.runState(r + 1) : AIR;
+                    int fillHeight = Math.round(voxel * Far.fill(state));
+                    int buriedMax = liquid ? waterBuriedMax : solidBuriedMax;
+                    int[] dirBuried = liquid ? dirWaterBuried : dirSolidBuried;
+
+                    if (endRow - 1 <= buriedMax) {
+                        // Entire run is buried on all 4 sides: only DOWN at startRow and UP at endRow - 1 can emit.
+                        if (!hides(state, prevState, Direction.DOWN)) {
+                            int bottom = startRow * voxel - drop;
+                            int sky = liquid || dryFullSky ? 15
+                                    : Mth.clamp(15 - (int) (surf - ((startRow + 1) * voxel - drop) * invUnit), 0, 15);
+                            emitVertical(state, cellBiome, Direction.DOWN, x, startRow, z, cell, liquid, sky, bottom, gRow);
+                        }
+                        if (!hides(state, nextState, Direction.UP)) {
+                            int vy = endRow - 1;
+                            int top = vy * voxel - drop + fillHeight;
+                            int sky = liquid || dryFullSky ? 15
+                                    : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+                            emitVertical(state, cellBiome, Direction.UP, x, vy, z, cell, liquid, sky, top, gRow);
+                        }
+                    } else {
+                        int firstActive = startRow;
+                        if (startRow <= buriedMax) {
+                            if (!hides(state, prevState, Direction.DOWN)) {
+                                int bottom = startRow * voxel - drop;
+                                int sky = liquid || dryFullSky ? 15
+                                        : Mth.clamp(15 - (int) (surf - ((startRow + 1) * voxel - drop) * invUnit), 0, 15);
+                                emitVertical(state, cellBiome, Direction.DOWN, x, startRow, z, cell, liquid, sky, bottom, gRow);
+                            }
+                            firstActive = buriedMax + 1;
+                        }
+                        for (int vy = firstActive; vy < endRow; vy++) {
+                            int bottom = vy * voxel - drop;
+                            int top = bottom + fillHeight;
+                            int sky = liquid || dryFullSky ? 15
+                                    : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+                            if (vy == startRow && !hides(state, prevState, Direction.DOWN)) {
+                                emitVertical(state, cellBiome, Direction.DOWN, x, vy, z, cell, liquid, sky, bottom, gRow);
+                            }
+                            if (vy == endRow - 1 && !hides(state, nextState, Direction.UP)) {
+                                emitVertical(state, cellBiome, Direction.UP, x, vy, z, cell, liquid, sky, top, gRow);
+                            }
+                            if (top <= bottom) continue;
+                            boolean ground = vy == gRow;
+                            for (int d = 0; d < 4; d++) {
+                                if (vy <= dirBuried[d]) continue;
+                                int wall = nbWall[d];
+                                Direction direction = DIRECTIONS[d + 2];
+                                int nDrop = nbDrop[d];
+                                int firstRow = Math.floorDiv(bottom + nDrop, voxel);
+                                int lastRow = Math.floorDiv(top - 1 + nDrop, voxel);
+                                for (int row = firstRow; row <= lastRow; row++) {
+                                    int from = Math.max(bottom, row * voxel - nDrop);
+                                    int to = Math.min(top, (row + 1) * voxel - nDrop);
+                                    if (to <= from) continue;
+                                    BlockState neighbour = neighborBlock(d, row, nbKind, nbPacket, nbSections, nbRun, nbEnd, nbHeight, nbShift, nbCell, nbX, nbZ, nbState);
+                                    int group;
+                                    if (hides(state, neighbour, direction)) {
+                                        if (wall < 0) continue;
+                                        if (liquid) {
+                                            if (vy < tops[cell] - WALL_DEPTH) continue;
+                                            int beside = sideSurfaces[wall][wall < 2 ? x : z], low = from;
+                                            if (beside != Integer.MIN_VALUE) {
+                                                int own = Math.round(surf * UNIT);
+                                                low = Math.max(from, Math.min(own, beside) - Math.abs(own - beside));
+                                            }
+                                            if (to <= low) continue;
+                                            waterFace(waterWall(wall), state, cellBiome, direction, x, z, low, to - low);
+                                            continue;
+                                        }
+                                        if (vy < sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH) continue;
+                                        group = FIRST_WALL + wall;
+                                    } else {
+                                        group = d + 2;
+                                    }
+                                    if (liquid) {
+                                        waterFace(water(), state, cellBiome, direction, x, z, from, to - from);
+                                    } else {
+                                        long packedLook = look(ground ? cover(cell, state) : state, cellBiome,
+                                                ground ? Direction.UP : direction, sky, cell);
+                                        sidePieces.add(d, cell, from, to, packedLook, group);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    prevState = state;
+                    startRow = endRow;
+                }
+            }
+        }
+    }
+
+    /**
+     * Matching cell-by-cell mesher for dense columns (L0/L1/L2, masked, smooth, edited, and dense oracle).
+     * Reads from {@link #denseStates} unpacked once in the constructor and skips buried voxels when unmasked,
+     * preserving 100% bit-for-bit ordering equivalence with {@link #buildPacketVoxels}.
+     */
+    private void buildDenseVoxels() {
+        char[] drops = job.drops();
+        Side[] sidesArr = job.sides();
+        LevelChunkSection[] sections = job.sections();
+        BlockState[] states = this.denseStates;
+        int[] ownSFloor = scratch.solidFloor, ownFFloor = scratch.fullFloor;
+        int[][] sSFloor = scratch.sideSolidFloor, sFFloor = scratch.sideFullFloor;
+        int[] nbRun = scratch.nbRun, nbEnd = scratch.nbEnd, nbHeight = scratch.nbHeight;
+        int[] nbShift = scratch.nbShift, nbDrop = scratch.nbDrop, nbCell = scratch.nbCell;
+        int[] nbWall = scratch.nbWall, nbX = scratch.nbX, nbZ = scratch.nbZ;
+        int[] dirSolidBuried = scratch.dirSolidBuried, dirWaterBuried = scratch.dirWaterBuried;
+        byte[] nbKind = scratch.nbKind;
+        BlockState[] nbState = scratch.nbState;
+        FarSurfacePacket[] nbPacket = scratch.nbPacket;
+        LevelChunkSection[][] nbSections = scratch.nbSections;
+        float invUnit = 1.0F / UNIT;
+        boolean canSkipBuried = !hasDrawn;
+
+        for (int z = 0; z < 16; z++) {
+            int zBase = z << 4;
+            for (int x = 0; x < 16; x++) {
+                int cell = zBase | x;
+                int maxVy = tops[cell];
+                if (maxVy < 0) continue;
+                float surf = surface[cell];
+                if (smoothMode && surf < 0.0F) continue;
+                int drop = drops[cell];
+                int gRow = groundRows[cell];
+                int seamTop = gRow >= 0 ? gRow : maxVy;
+                boolean dryFullSky = surf < 0.0F && drop <= voxel;
+
+                int solidBuriedMax = canSkipBuried ? Integer.MAX_VALUE : Integer.MIN_VALUE;
+                int waterBuriedMax = canSkipBuried ? Integer.MAX_VALUE : Integer.MIN_VALUE;
+                for (int d = 0; d < 4; d++) {
+                    int nx = d == 2 ? x - 1 : d == 3 ? x + 1 : x;
+                    int nz = d == 0 ? z - 1 : d == 1 ? z + 1 : z;
+                    int wall = side(nx, nz);
+                    nbX[d] = nx;
+                    nbZ[d] = nz;
+                    nbWall[d] = wall;
+                    int nDrop = FarMesher.drop(drops, sidesArr, nx, nz);
+                    nbDrop[d] = nDrop;
+                    int sf, ff;
+                    if (wall < 0) {
+                        int nCell = (nz << 4) | nx;
+                        nbCell[d] = nCell;
+                        nbShift[d] = 0;
+                        nbKind[d] = 4;
+                        sf = ownSFloor[nCell];
+                        ff = ownFFloor[nCell];
+                    } else {
+                        int along = wall < 2 ? x : z;
+                        Side next = sidesArr == null ? null : sidesArr[wall];
+                        if (next == null || next.sections() == null && next.packet() == null) {
+                            nbKind[d] = 0;
+                            sf = Integer.MIN_VALUE;
+                            ff = Integer.MIN_VALUE;
+                        } else {
+                            int sx = nx & 15, sz = nz & 15, nCell = (sz << 4) | sx;
+                            nbCell[d] = nCell;
+                            nbShift[d] = (job.bottom() - next.bottom()) * 16;
+                            FarSurfacePacket sPkt = next.packet();
+                            if (sPkt != null) {
+                                nbPacket[d] = sPkt;
+                                nbHeight[d] = sPkt.height();
+                                if (sPkt.editCount() == 0 && extendedTops == null) {
+                                    nbKind[d] = 1;
+                                    nbRun[d] = sPkt.firstRun(nCell);
+                                    nbEnd[d] = 0;
+                                } else {
+                                    nbKind[d] = 2;
+                                }
+                            } else {
+                                nbKind[d] = 3;
+                                nbSections[d] = next.sections();
+                            }
+                            sf = sSFloor[wall][along];
+                            ff = sFFloor[wall][along];
+                        }
+                    }
+                    if (canSkipBuried) {
+                        int dropRowShift = Math.floorDiv(drop - nDrop, voxel);
+                        int sLim;
+                        if (sf == Integer.MIN_VALUE) {
+                            sLim = Integer.MIN_VALUE;
+                        } else {
+                            sLim = sf - 1 + dropRowShift;
+                            if (wall >= 0) sLim = Math.min(sLim, sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH - 1);
+                        }
+                        dirSolidBuried[d] = sLim;
+                        if (sLim < solidBuriedMax) solidBuriedMax = sLim;
+
+                        int wLim;
+                        if (ff == Integer.MIN_VALUE) {
+                            wLim = Integer.MIN_VALUE;
+                        } else {
+                            wLim = ff - 1 + dropRowShift;
+                            if (wall >= 0) wLim = Math.min(wLim, maxVy - WALL_DEPTH - 1);
+                        }
+                        dirWaterBuried[d] = wLim;
+                        if (wLim < waterBuriedMax) waterBuriedMax = wLim;
+                    } else {
+                        dirSolidBuried[d] = Integer.MIN_VALUE;
+                        dirWaterBuried[d] = Integer.MIN_VALUE;
+                    }
+                }
+
+                for (int vy = 0; vy <= maxVy; vy++) {
+                    BlockState state = states[(vy << 8) | cell];
+                    if (state.isAir()) continue;
+                    boolean liquid = seeThrough(state);
+                    if (smoothMode && !liquid) continue;
+                    if (hasDrawn && drawn(x, vy, z)) continue;
+
+                    int buriedMax = liquid ? waterBuriedMax : solidBuriedMax;
+                    BlockState below = vy == 0 ? GROUND : states[((vy - 1) << 8) | cell];
+                    BlockState above = vy + 1 >= height ? AIR : states[((vy + 1) << 8) | cell];
+                    if (vy <= buriedMax) {
+                        // All 4 sides are buried (and !hasDrawn): fast-skip completely enclosed interior voxels.
+                        if (below == state && above == state) continue;
+                        Holder<Biome> biome = null;
+                        int bottom = vy * voxel - drop;
+                        if (!hides(state, below, Direction.DOWN)) {
+                            biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                            int sky = liquid || dryFullSky ? 15
+                                    : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+                            emitVertical(state, biome, Direction.DOWN, x, vy, z, cell, liquid, sky, bottom, gRow);
+                        }
+                        if (!hides(state, above, Direction.UP)) {
+                            if (biome == null) biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                            int top = bottom + Math.round(voxel * Far.fill(state));
+                            int sky = liquid || dryFullSky ? 15
+                                    : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+                            emitVertical(state, biome, Direction.UP, x, vy, z, cell, liquid, sky, top, gRow);
+                        }
+                        continue;
+                    }
+
+                    int sky = liquid || dryFullSky ? 15
+                            : Mth.clamp(15 - (int) (surf - ((vy + 1) * voxel - drop) * invUnit), 0, 15);
+                    int bottom = vy * voxel - drop;
+                    int top = bottom + Math.round(voxel * Far.fill(state));
+                    if (!liquid && vy == gRow && extendedTops != null) {
+                        int ext = extendedTops[(z + 1) * 18 + x + 1];
+                        if (ext > top) top = ext;
+                    }
+                    Holder<Biome> biome = null;
+                    // DOWN (0)
+                    boolean emitDown;
+                    if (hasDrawn && drawn(x, vy - 1, z)) {
+                        emitDown = !(liquid && seeThrough(below) || vy < seamTop - SEAM_DEPTH);
+                    } else {
+                        emitDown = !hides(state, below, Direction.DOWN);
+                    }
+                    if (emitDown) {
+                        biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                        emitVertical(state, biome, Direction.DOWN, x, vy, z, cell, liquid, sky, bottom, gRow);
+                    }
+                    // UP (1)
+                    boolean emitUp;
+                    if (hasDrawn && drawn(x, vy + 1, z)) {
+                        emitUp = !(liquid && seeThrough(above) || vy < seamTop - SEAM_DEPTH);
+                    } else {
+                        emitUp = !hides(state, above, Direction.UP);
+                    }
+                    if (emitUp) {
+                        if (biome == null) biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                        emitVertical(state, biome, Direction.UP, x, vy, z, cell, liquid, sky, top, gRow);
+                    }
+                    if (top <= bottom) continue;
+
+                    int[] dirBuried = liquid ? dirWaterBuried : dirSolidBuried;
+                    for (int d = 0; d < 4; d++) {
+                        if (vy <= dirBuried[d]) continue;
+                        int wall = nbWall[d];
+                        Direction direction = DIRECTIONS[d + 2];
+                        int nx = nbX[d], nz = nbZ[d], nDrop = nbDrop[d];
+                        int nbExtTop = Integer.MIN_VALUE, nbOrigTop = Integer.MIN_VALUE;
+                        if (extendedTops != null) {
+                            int nbAt = (nz + 1) * 18 + nx + 1;
+                            nbExtTop = extendedTops[nbAt];
+                            if (nbExtTop != Integer.MIN_VALUE) nbOrigTop = groundHeights.height()[nbAt];
+                        }
+                        int firstRow = Math.floorDiv(bottom + nDrop, voxel);
+                        int lastRow = Math.floorDiv(top - 1 + nDrop, voxel);
+                        for (int row = firstRow; row <= lastRow; row++) {
+                            int from = Math.max(bottom, row * voxel - nDrop);
+                            int to = Math.min(top, (row + 1) * voxel - nDrop);
+                            if (to <= from) continue;
+                            BlockState neighbour = neighborBlock(d, row, nbKind, nbPacket, nbSections, nbRun, nbEnd, nbHeight, nbShift, nbCell, nbX, nbZ, nbState);
+                            if (nbExtTop > nbOrigTop && from < nbExtTop && to > nbOrigTop && neighbour.isAir()) {
+                                assert from >= nbOrigTop;
+                                int hiddenTo = Math.min(to, nbExtTop);
+                                biome = emitSideSlice(state, biome, direction, x, vy, z, cell, nx, row, nz, wall, liquid, sky, seamTop, from, hiddenTo, neighbour, true);
+                                if (hiddenTo < to) {
+                                    biome = emitSideSlice(state, biome, direction, x, vy, z, cell, nx, row, nz, wall, liquid, sky, seamTop, hiddenTo, to, neighbour, false);
+                                }
+                            } else {
+                                biome = emitSideSlice(state, biome, direction, x, vy, z, cell, nx, row, nz, wall, liquid, sky, seamTop, from, to, neighbour, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private BlockState neighborBlock(int d, int row, byte[] nbKind, FarSurfacePacket[] nbPacket,
+                                     LevelChunkSection[][] nbSections, int[] nbRun, int[] nbEnd, int[] nbHeight,
+                                     int[] nbShift, int[] nbCell, int[] nbX, int[] nbZ, BlockState[] nbState) {
+        int kind = nbKind[d];
+        if (kind == 4) {
+            if (row < 0) return GROUND;
+            if (row >= height) return AIR;
+            return denseStates[(row << 8) | nbCell[d]];
+        }
+        if (kind == 1) {
+            int nbRow = row + nbShift[d];
+            if (nbRow < 0) return GROUND;
+            if (nbRow >= nbHeight[d]) return AIR;
+            if (nbRow >= nbEnd[d]) {
+                FarSurfacePacket pkt = nbPacket[d];
+                int run = nbRun[d];
+                while (pkt.runEnd(run) <= nbRow) run++;
+                nbRun[d] = run;
+                nbEnd[d] = pkt.runEnd(run);
+                nbState[d] = pkt.runState(run);
+            }
+            return nbState[d];
+        }
+        if (kind == 3) {
+            return at(nbSections[d], row + nbShift[d], nbX[d] & 15, nbZ[d] & 15);
+        }
+        if (kind == 2) {
+            int nbRow = row + nbShift[d];
+            if (nbRow < 0) return GROUND;
+            if (nbRow >= nbHeight[d]) return AIR;
+            return nbPacket[d].block(nbX[d] & 15, nbRow, nbZ[d] & 15);
+        }
+        return AIR;
+    }
+
+    private void emitVertical(BlockState state, Holder<Biome> biome, Direction direction,
+                              int x, int vy, int z, int cell, boolean liquid, int sky, int faceHeight, int gRow) {
+        BlockState shown = direction == Direction.UP && vy == gRow ? cover(cell, state) : state;
+        if (!liquid) {
+            opaqueFlat.addOpaque(direction, x, vy, z, faceHeight, look(shown, biome, direction, sky, cell));
+        } else if (!texturedWater) {
+            waterFlat.addWater(direction, x, vy, z, faceHeight, state, colour(state, biome, direction));
+        } else {
+            waterFace(water(), state, biome, direction, x, z, faceHeight, 0);
+        }
     }
 
     /** The ints of {@link #colours}: 18 x 18 voxel columns, two to an int and eight to a texel. */
@@ -198,49 +1075,97 @@ final class FarColumnMesh {
      * bits, five each of red, green and blue under {@link #LEAVES}; null when all are one colour, which blends into nothing.
      */
     @Nullable int[] colours() {
-        int[] grid = new int[18 * 18];
-        boolean[] known = new boolean[18 * 18];
-        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            int cell = z * 16 + x;
-            int row = job.packet() == null ? FarMesher.top(job.sections(), x, z, true)
-                    : job.packet().top(cell, state -> !state.isAir() && !seeThrough(state));
-            BlockState state = at(job, x, row, z);
-            Holder<Biome> biome = row < 0 ? null : FarMesher.biome(job, x, row, z);
-            grid[(z + 1) * 18 + x + 1] = colour(row == groundRows[cell] ? cover(cell, state) : state, biome);
-            known[(z + 1) * 18 + x + 1] = true;
-        }
-        for (int cz = -1; cz <= 16; cz++) for (int cx = -1; cx <= 16; cx++) {
-            boolean insideX = cx >= 0 && cx < 16, insideZ = cz >= 0 && cz < 16;
-            if (insideX && insideZ) continue;
-            Side next = insideX || insideZ ? (job.sides() == null ? null : job.sides()[side(cx, cz)])
-                    : job.diagonals() == null ? null : job.diagonals()[(cz < 0 ? 0 : 2) + (cx < 0 ? 0 : 1)];
-            if (next == null || next.sections() == null && next.packet() == null) continue;
-            int x = cx & 15, z = cz & 15, row;
-            BlockState state;
-            Holder<Biome> biome = null;
-            if (next.packet() != null) {
-                row = next.packet().top(z * 16 + x, each -> !each.isAir() && !seeThrough(each));
-                state = row < 0 ? GROUND : next.packet().block(x, row, z);
-                if (row >= 0) biome = next.packet().biome(x, z);
-            } else {
-                row = FarMesher.top(next.sections(), x, z, true);
-                state = at(next.sections(), row, x, z);
-                if (row >= 0) biome = next.sections()[row >> 4].getBiomes().get(x >> 2, (row & 15) >> 2, z >> 2);
+        int[] grid = scratch.colourGrid;
+        int[] sTop = scratch.solidTop;
+        BlockState[] sTopState = scratch.solidTopState;
+        FarSurfacePacket ownPacket = job.packet();
+        LevelChunkSection[] ownSections = job.sections();
+
+        // Interior 16 x 16 cells from the fused own-column scan (zero redundant top/at scans).
+        for (int z = 0; z < 16; z++) {
+            int rowBase = z << 4;
+            int gRowBase = (z + 1) * 18 + 1;
+            for (int x = 0; x < 16; x++) {
+                int cell = rowBase | x;
+                int row = sTop[cell];
+                BlockState state = sTopState[cell];
+                Holder<Biome> biome = row < 0 ? null
+                        : ownPacket != null ? ownPacket.biome(x, z)
+                        : ownSections[row >> 4].getBiomes().get(x >> 2, (row & 15) >> 2, z >> 2);
+                grid[gRowBase + x] = colour(row == groundRows[cell] ? cover(cell, state) : state, biome);
             }
-            grid[(cz + 1) * 18 + cx + 1] = colour(state, biome);
-            known[(cz + 1) * 18 + cx + 1] = true;
         }
-        for (int cz = -1; cz <= 16; cz++) for (int cx = -1; cx <= 16; cx++) {
-            int at = (cz + 1) * 18 + cx + 1;
-            if (!known[at]) grid[at] = grid[(Mth.clamp(cz, 0, 15) + 1) * 18 + Mth.clamp(cx, 0, 15) + 1];
+
+        // 4 cardinal borders from the fused side scan (zero redundant neighbour scans).
+        BlockState[] sideColState = scratch.sideColourState;
+        Holder<Biome>[] sideColBiome = scratch.sideColourBiome;
+        boolean[] sideColKnown = scratch.sideColourKnown;
+        // North (wall 0): cz = -1, cx = 0..15
+        if (sideColKnown[0]) {
+            for (int along = 0; along < 16; along++) grid[along + 1] = colour(sideColState[along], sideColBiome[along]);
+        } else {
+            System.arraycopy(grid, 19, grid, 1, 16);
         }
-        int[] packed = new int[COLOUR_INTS];
+        // South (wall 1): cz = 16, cx = 0..15
+        if (sideColKnown[1]) {
+            for (int along = 0; along < 16; along++) grid[17 * 18 + along + 1] = colour(sideColState[16 + along], sideColBiome[16 + along]);
+        } else {
+            System.arraycopy(grid, 16 * 18 + 1, grid, 17 * 18 + 1, 16);
+        }
+        // West (wall 2): cx = -1, cz = 0..15
+        if (sideColKnown[2]) {
+            for (int along = 0; along < 16; along++) grid[(along + 1) * 18] = colour(sideColState[32 + along], sideColBiome[32 + along]);
+        } else {
+            for (int along = 0; along < 16; along++) grid[(along + 1) * 18] = grid[(along + 1) * 18 + 1];
+        }
+        // East (wall 3): cx = 16, cz = 0..15
+        if (sideColKnown[3]) {
+            for (int along = 0; along < 16; along++) grid[(along + 1) * 18 + 17] = colour(sideColState[48 + along], sideColBiome[48 + along]);
+        } else {
+            for (int along = 0; along < 16; along++) grid[(along + 1) * 18 + 17] = grid[(along + 1) * 18 + 16];
+        }
+
+        // 4 diagonal corners: (-1,-1), (16,-1), (-1,16), (16,16).
+        Side[] diagonals = job.diagonals();
+        fillDiagonalColour(grid, diagonals, 0, 15, 15, 0, 18 + 1);
+        fillDiagonalColour(grid, diagonals, 1, 0, 15, 17, 18 + 16);
+        fillDiagonalColour(grid, diagonals, 2, 15, 0, 17 * 18, 16 * 18 + 1);
+        fillDiagonalColour(grid, diagonals, 3, 0, 0, 17 * 18 + 17, 16 * 18 + 16);
+
+        int first = grid[0];
         boolean even = true;
-        for (int at = 0; at < grid.length; at++) {
-            even &= grid[at] == grid[0];
-            packed[at >> 1] |= grid[at] << (at & 1) * 16;
+        for (int i = 1; i < 18 * 18; i++) {
+            if (grid[i] != first) { even = false; break; }
         }
-        return even ? null : packed;
+        if (even) return null;
+        int[] packed = new int[COLOUR_INTS];
+        for (int i = 0; i < 18 * 18 / 2; i++) {
+            packed[i] = grid[i << 1] | (grid[(i << 1) | 1] << 16);
+        }
+        return packed;
+    }
+
+    private void fillDiagonalColour(int[] grid, @Nullable Side[] diagonals, int index, int x, int z, int gridAt, int fallbackAt) {
+        Side next = diagonals == null ? null : diagonals[index];
+        if (next == null || next.sections() == null && next.packet() == null) {
+            grid[gridAt] = grid[fallbackAt];
+            return;
+        }
+        int row;
+        BlockState state;
+        Holder<Biome> biome = null;
+        FarSurfacePacket pkt = next.packet();
+        if (pkt != null) {
+            int cell = (z << 4) | x;
+            row = FarRunCandidates.top(pkt, cell, true);
+            state = row < 0 ? GROUND : FarRunCandidates.stateAt(pkt, cell, row);
+            if (row >= 0) biome = pkt.biome(x, z);
+        } else {
+            row = FarMesher.top(next.sections(), x, z, true);
+            state = at(next.sections(), row, x, z);
+            if (row >= 0) biome = next.sections()[row >> 4].getBiomes().get(x >> 2, (row & 15) >> 2, z >> 2);
+        }
+        grid[gridAt] = colour(state, biome);
     }
 
     /** The block and biome {@link #colour} was last asked for: next-door voxel columns mostly share both. */
@@ -252,7 +1177,7 @@ final class FarColumnMesh {
         if (state == colouredState && biome == colouredBiome) return coloured;
         FarFaces.Face face = job.faces().face(state, Direction.UP);
         int rgb = multiply(face.rgb(), job.faces().tint(state, biome, face));
-        coloured = (rgb >> 19 & 31) << 10 | (rgb >> 11 & 31) << 5 | rgb >> 3 & 31 | (state.is(net.minecraft.tags.BlockTags.LEAVES) ? LEAVES : 0);
+        coloured = (rgb >> 19 & 31) << 10 | (rgb >> 11 & 31) << 5 | rgb >> 3 & 31 | (state.is(BlockTags.LEAVES) ? LEAVES : 0);
         colouredState = state;
         colouredBiome = biome;
         return coloured;
@@ -271,68 +1196,31 @@ final class FarColumnMesh {
      * the sky below the column.
      */
     private void emitBottomCap() {
-        if (job.height() == 0) return;
+        if (height == 0) return;
         long look = -1L;
-        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            if (drawn(x, -1, z)) continue;
-            if (!drawn(x, 0, z) && hides(GROUND, at(job, x, 0, z), Direction.UP)) continue;
-            if (look < 0) look = (long) recent.id(GROUND, Direction.UP, null, job.textured()) << 8;
-            opaqueFlat.add(Direction.UP, x, -1, z, -job.drops()[z * 16 + x], look);
-        }
-    }
-
-    private void voxel(BlockState state, int x, int vy, int z) {
-        int cell = z * 16 + x, drop = job.drops()[cell];
-        boolean liquid = seeThrough(state);
-        // Under water, sky light fades a level per block of water above, as it does near by.
-        int sky = liquid ? 15 : Mth.clamp(15 - (int) (surface[cell] - ((vy + 1) * voxel - drop) / (float) UNIT), 0, 15);
-        int bottom = vy * voxel - drop, top = bottom + Math.round(voxel * Far.fill(state));
-        if (!liquid && vy == groundRows[cell] && extendedTops != null) {
-            int ext = extendedTops[(z + 1) * 18 + x + 1];
-            if (ext > top) top = ext;
-        }
-        int seamTop = groundRows[cell] >= 0 ? groundRows[cell] : tops[cell];
-        Holder<Biome> biome = null;
-        for (Direction direction : DIRECTIONS) {
-            if (direction.getAxis() == Direction.Axis.Y) {
-                int ny = vy + direction.getStepY();
-                BlockState neighbour = at(job, x, ny, z);
-                if (drawn(x, ny, z)) {
-                    if (liquid && seeThrough(neighbour) || vy < seamTop - SEAM_DEPTH) continue;
-                } else if (hides(state, neighbour, direction)) continue;
-                if (biome == null) biome = FarMesher.biome(job,x,vy,z);
-                int height = direction == Direction.UP ? top : bottom;
-                BlockState shown = direction == Direction.UP && vy == groundRows[cell] ? cover(cell, state) : state;
-                if (!liquid) opaqueFlat.add(direction, x, vy, z, height, look(shown, biome, direction, sky, cell));
-                else if (!texturedWater) waterFlat.add(direction, x, vy, z, height, waterLook(state, biome, direction));
-                else waterFace(water(), state, biome, direction, x, z, height, 0);
-                continue;
-            }
-            int nx = x + direction.getStepX(), nz = z + direction.getStepZ(), wall = side(nx, nz);
-            int neighbourDrop = FarMesher.drop(job.drops(), job.sides(), nx, nz);
-            if (top <= bottom) continue;
-            int nbAt = (nz + 1) * 18 + nx + 1;
-            int nbExtTop = extendedTops != null ? extendedTops[nbAt] : Integer.MIN_VALUE;
-            int nbOrigTop = nbExtTop != Integer.MIN_VALUE ? groundHeights.height()[nbAt] : Integer.MIN_VALUE;
-            // Our face spans [bottom, top), which meets every neighbour row overlapping that range
-            // (normally 1-2 rows, or more when top was extended up to a near-cube floor seam).
-            int firstRow = Math.floorDiv(bottom + neighbourDrop, voxel);
-            int lastRow = Math.floorDiv(top - 1 + neighbourDrop, voxel);
-            for (int row = firstRow; row <= lastRow; row++) {
-                int from = Math.max(bottom, row * voxel - neighbourDrop);
-                int to = Math.min(top, (row + 1) * voxel - neighbourDrop);
-                if (to <= from) continue;
-                BlockState neighbour = at(job, nx, row, nz);
-                if (nbExtTop > nbOrigTop && from < nbExtTop && to > nbOrigTop && neighbour.isAir()) {
-                    assert from >= nbOrigTop;
-                    int hiddenTo = Math.min(to, nbExtTop);
-                    biome = emitSideSlice(state, biome, direction, x, vy, z, cell, nx, row, nz, wall, liquid, sky, seamTop, from, hiddenTo, neighbour, true);
-                    if (hiddenTo < to) {
-                        biome = emitSideSlice(state, biome, direction, x, vy, z, cell, nx, row, nz, wall, liquid, sky, seamTop, hiddenTo, to, neighbour, false);
-                    }
-                } else {
-                    biome = emitSideSlice(state, biome, direction, x, vy, z, cell, nx, row, nz, wall, liquid, sky, seamTop, from, to, neighbour, false);
+        char[] drops = job.drops();
+        if (!hasDrawn) {
+            int[] sFloor = scratch.solidFloor;
+            for (int z = 0; z < 16; z++) {
+                int zBase = z << 4;
+                for (int x = 0; x < 16; x++) {
+                    int cell = zBase | x;
+                    if (sFloor[cell] > 0) continue;
+                    if (look < 0) look = (long) recent.id(GROUND, Direction.UP, null, job.textured()) << 8;
+                    opaqueFlat.addOpaque(Direction.UP, x, -1, z, -drops[cell], look);
                 }
+            }
+            return;
+        }
+        BlockState[] states = this.denseStates;
+        for (int z = 0; z < 16; z++) {
+            int zBase = z << 4;
+            for (int x = 0; x < 16; x++) {
+                if (drawn(x, -1, z)) continue;
+                int cell = zBase | x;
+                if (!drawn(x, 0, z) && hides(GROUND, states[cell], Direction.UP)) continue;
+                if (look < 0) look = (long) recent.id(GROUND, Direction.UP, null, job.textured()) << 8;
+                opaqueFlat.addOpaque(Direction.UP, x, -1, z, -drops[cell], look);
             }
         }
     }
@@ -341,7 +1229,7 @@ final class FarColumnMesh {
             int x, int vy, int z, int cell, int nx, int row, int nz, int wall, boolean liquid, int sky, int seamTop,
             int from, int to, BlockState neighbour, boolean extendedSolid) {
         int group;
-        if (!extendedSolid && drawn(nx, row, nz)) {
+        if (!extendedSolid && hasDrawn && drawn(nx, row, nz)) {
             // The cubes there are drawn up close; water carries on into theirs without a wall.
             if (liquid && seeThrough(neighbour) || vy < seamTop - SEAM_DEPTH) return biome;
             group = direction.get3DDataValue();
@@ -367,17 +1255,19 @@ final class FarColumnMesh {
             }
             if (vy < sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH) return biome;
             group = FIRST_WALL + wall;
-        } else group = direction.get3DDataValue();
+        } else {
+            group = direction.get3DDataValue();
+        }
         if (biome == null) biome = FarMesher.biome(job, x, vy, z);
-        if (liquid) waterFace(water(), state, biome, direction, x, z, from, to - from);
-        else {
+        if (liquid) {
+            waterFace(water(), state, biome, direction, x, z, from, to - from);
+        } else {
             int index = direction.get3DDataValue() - 2;
             // The ground's own step risers look like the ground's top, so a gentle slope of
             // voxel stairs reads as one surface rather than stripes of top and side texture.
-            List<Piece> list = pieces[index][cell];
-            if (list == null) list = pieces[index][cell] = new ArrayList<>(2);
             boolean ground = vy == groundRows[cell];
-            list.add(new Piece(from, to, look(ground ? cover(cell, state) : state, biome, ground ? Direction.UP : direction, sky, cell), group));
+            sidePieces.add(index, cell, from, to,
+                    look(ground ? cover(cell, state) : state, biome, ground ? Direction.UP : direction, sky, cell), group);
         }
         return biome;
     }
@@ -407,13 +1297,14 @@ final class FarColumnMesh {
         int[] ext = new int[18 * 18];
         Arrays.fill(ext, Integer.MIN_VALUE);
         boolean any = false;
-        long ownCeiling = (long) job.height() * voxel;
+        long ownCeiling = (long) height * voxel;
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            int cell = z * 16 + x, gy = groundRows[cell];
+            int cell = (z << 4) | x, gy = groundRows[cell];
             if (gy < 0 || drawn(x, gy, z)) continue;
-            int at = (z + 1) * 18 + x + 1, origTop = groundHeights.height()[at];
-            int top = downhillSeamTop(x, gy, z, at(job, x, gy, z), job.drops()[cell], origTop, ownCeiling, -1, null);
-            if (top > origTop) { ext[at] = top; any = true; }
+            int atIdx = (z + 1) * 18 + x + 1, origTop = groundHeights.height()[atIdx];
+            BlockState gSt = denseStates != null ? denseStates[(gy << 8) | cell] : at(job, x, gy, z);
+            int top = downhillSeamTop(x, gy, z, gSt, job.drops()[cell], origTop, ownCeiling, -1, null);
+            if (top > origTop) { ext[atIdx] = top; any = true; }
         }
         Side[] sides = job.sides();
         for (int wall = 0; wall < 4 && sides != null; wall++) {
@@ -434,9 +1325,9 @@ final class FarColumnMesh {
                 int sideDrop = next.drops()[sz * 16 + sx];
                 if (FarMesher.drawn(sideDrawn, job.level(), job.x0(), job.z0(), next.bottom(), nx, sideRow, nz, sideDrop)) continue;
                 int gy = sideRow + rowShift;
-                int at = (nz + 1) * 18 + nx + 1, origTop = groundHeights.height()[at];
+                int atIdx = (nz + 1) * 18 + nx + 1, origTop = groundHeights.height()[atIdx];
                 int top = downhillSeamTop(nx, gy, nz, at(job, nx, gy, nz), sideDrop, origTop, sideCeiling, wall, next);
-                if (top > origTop) { ext[at] = top; any = true; }
+                if (top > origTop) { ext[atIdx] = top; any = true; }
             }
         }
         return any ? ext : null;
@@ -512,42 +1403,8 @@ final class FarColumnMesh {
      */
     private long look(BlockState state, Holder<Biome> biome, Direction direction, int sky, int cell) {
         int id = recent.id(state, direction, biome, job.textured());
-        int normal = direction == Direction.DOWN || foliage(state) ? 0 : normals[cell];
+        int normal = direction == Direction.DOWN || isFoliage(state) ? 0 : normals[cell];
         return (long) normal << 40 | (long) id << 8 | sky;
-    }
-
-    private WaterLook waterLook(BlockState state, Holder<Biome> biome, Direction direction) {
-        return new WaterLook(state, colour(state, biome, direction), direction);
-    }
-
-    /** Merges each voxel column's side pieces upward, then matching runs along the row, and packs them. */
-    private void emitSides(IntArrayList[] groups) {
-        for (int index = 0; index < 4; index++) {
-            Direction direction = DIRECTIONS[index + 2];
-            boolean alongX = direction.getAxis() == Direction.Axis.Z;
-            List<Piece>[] cells = pieces[index];
-            for (List<Piece> list : cells) if (list != null && list.size() > 1) stack(list);
-            for (int plane = 0; plane < 16; plane++) {
-                for (int u = 0; u < 16; u++) {
-                    List<Piece> list = cells[alongX ? plane * 16 + u : u * 16 + plane];
-                    if (list == null) continue;
-                    for (Piece piece : list) {
-                        if (piece.used) continue;
-                        int width = 1;
-                        while (u + width < 16) {
-                            Piece next = match(cells[alongX ? plane * 16 + u + width : (u + width) * 16 + plane], piece);
-                            if (next == null) break;
-                            next.used = true;
-                            width++;
-                        }
-                        int x = alongX ? u : plane + (direction == Direction.EAST ? 1 : 0);
-                        int z = alongX ? plane + (direction == Direction.SOUTH ? 1 : 0) : u;
-                        int from = Math.floorDiv(piece.from + 8, 16), to = Math.floorDiv(piece.to + 8, 16);
-                        if (to > from) pack(groups[piece.group], x, z, direction, width, piece.from, to - from, piece.look);
-                    }
-                }
-            }
-        }
     }
 
     /** Packs one face: y in 1/256 blocks, extent in 1/16 blocks for side faces or depth - 1 for up and down faces. */
@@ -628,6 +1485,245 @@ final class FarColumnMesh {
             case SOUTH -> quad(builder, argb, light, nx, ny, nz, u0, v0, u1, v1, x, y1, z1, x, y, z1, x1, y, z1, x1, y1, z1);
             case WEST -> quad(builder, argb, light, nx, ny, nz, u0, v0, u1, v1, x, y1, z, x, y, z, x, y, z1, x, y1, z1);
             case EAST -> quad(builder, argb, light, nx, ny, nz, u0, v0, u1, v1, x1, y1, z1, x1, y, z1, x1, y, z, x1, y1, z);
+        }
+    }
+
+    /**
+     * Pooled primitive storage for side face pieces across all 4 cardinal directions x 256 cells.
+     * Coalesces vertically touching pieces with matching (look, group) on insertion in O(1),
+     * eliminating {@code Piece} objects, per-cell {@code ArrayList}s and {@code stack()} sorting.
+     */
+    static final class SideScratch {
+        private static final int USED_BIT = 1 << 30;
+        private static final int INITIAL_PIECES = 256;
+
+        private final int[] head = new int[1024];
+        private final int[] tail = new int[1024];
+        private final int[] touchedBuckets = new int[1024];
+        private int touchedBucketCount;
+
+        private int[] from = new int[INITIAL_PIECES];
+        private int[] to = new int[INITIAL_PIECES];
+        private long[] look = new long[INITIAL_PIECES];
+        private int[] group = new int[INITIAL_PIECES];
+        private int[] next = new int[INITIAL_PIECES];
+        private int count;
+        private boolean anyOutOfOrder;
+
+        SideScratch() {
+            Arrays.fill(head, -1);
+            Arrays.fill(tail, -1);
+        }
+
+        void add(int index, int cell, int pFrom, int pTo, long pLook, int pGroup) {
+            int bucket = (index << 8) | cell;
+            int t = tail[bucket];
+            if (t >= 0) {
+                if (to[t] == pFrom && look[t] == pLook && group[t] == pGroup) {
+                    to[t] = pTo;
+                    return;
+                }
+                if (pFrom < from[t]) anyOutOfOrder = true;
+            }
+            int p = count++;
+            if (p == from.length) grow();
+            from[p] = pFrom;
+            to[p] = pTo;
+            look[p] = pLook;
+            group[p] = pGroup;
+            next[p] = -1;
+            if (t < 0) {
+                head[bucket] = p;
+                tail[bucket] = p;
+                touchedBuckets[touchedBucketCount++] = bucket;
+            } else {
+                next[t] = p;
+                tail[bucket] = p;
+            }
+        }
+
+        private void grow() {
+            int newCap = from.length * 2;
+            from = Arrays.copyOf(from, newCap);
+            to = Arrays.copyOf(to, newCap);
+            look = Arrays.copyOf(look, newCap);
+            group = Arrays.copyOf(group, newCap);
+            next = Arrays.copyOf(next, newCap);
+        }
+
+        void emitSides(FarColumnMesh builder, IntArrayList[] groups) {
+            if (count == 0) return;
+            if (anyOutOfOrder) sortAndStackOutOfOrder();
+            for (int index = 0; index < 4; index++) {
+                int dirBase = index << 8;
+                Direction direction = DIRECTIONS[index + 2];
+                boolean alongX = direction.getAxis() == Direction.Axis.Z;
+                int eastOff = direction == Direction.EAST ? 1 : 0;
+                int southOff = direction == Direction.SOUTH ? 1 : 0;
+                for (int plane = 0; plane < 16; plane++) {
+                    for (int u = 0; u < 16; u++) {
+                        int bucket = dirBase | (alongX ? (plane << 4) | u : (u << 4) | plane);
+                        for (int p = head[bucket]; p >= 0; p = next[p]) {
+                            int grp = group[p];
+                            if ((grp & USED_BIT) != 0) continue;
+                            int pf = from[p], pt = to[p];
+                            long pl = look[p];
+                            int width = 1;
+                            while (u + width < 16) {
+                                int nbBucket = dirBase | (alongX ? (plane << 4) | (u + width) : ((u + width) << 4) | plane);
+                                int match = -1;
+                                for (int q = head[nbBucket]; q >= 0; q = next[q]) {
+                                    if (group[q] == grp && from[q] == pf && to[q] == pt && look[q] == pl) {
+                                        match = q;
+                                        break;
+                                    }
+                                }
+                                if (match < 0) break;
+                                group[match] = grp | USED_BIT;
+                                width++;
+                            }
+                            int x = alongX ? u : plane + eastOff;
+                            int z = alongX ? plane + southOff : u;
+                            int f16 = Math.floorDiv(pf + 8, 16), t16 = Math.floorDiv(pt + 8, 16);
+                            if (t16 > f16) builder.pack(groups[grp], x, z, direction, width, pf, t16 - f16, pl);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void sortAndStackOutOfOrder() {
+            int[] buf = new int[16];
+            for (int i = 0; i < touchedBucketCount; i++) {
+                int bucket = touchedBuckets[i];
+                int n = 0;
+                for (int p = head[bucket]; p >= 0; p = next[p]) {
+                    if (n == buf.length) buf = Arrays.copyOf(buf, n * 2);
+                    buf[n++] = p;
+                }
+                if (n <= 1) continue;
+                for (int a = 1; a < n; a++) {
+                    int idx = buf[a], pf = from[idx], b = a - 1;
+                    while (b >= 0 && from[buf[b]] > pf) {
+                        buf[b + 1] = buf[b];
+                        b--;
+                    }
+                    buf[b + 1] = idx;
+                }
+                int last = buf[0];
+                head[bucket] = last;
+                next[last] = -1;
+                for (int a = 1; a < n; a++) {
+                    int cur = buf[a];
+                    if (to[last] == from[cur] && look[last] == look[cur] && group[last] == group[cur]) {
+                        to[last] = to[cur];
+                    } else {
+                        next[last] = cur;
+                        next[cur] = -1;
+                        last = cur;
+                    }
+                }
+                tail[bucket] = last;
+            }
+            anyOutOfOrder = false;
+        }
+
+        void reset() {
+            for (int i = 0; i < touchedBucketCount; i++) {
+                int b = touchedBuckets[i];
+                head[b] = -1;
+                tail[b] = -1;
+            }
+            touchedBucketCount = 0;
+            count = 0;
+            anyOutOfOrder = false;
+        }
+
+        void trim() {
+            if (from.length > 16384) {
+                from = new int[INITIAL_PIECES];
+                to = new int[INITIAL_PIECES];
+                look = new long[INITIAL_PIECES];
+                group = new int[INITIAL_PIECES];
+                next = new int[INITIAL_PIECES];
+            }
+        }
+    }
+
+    /** Per-mesher-thread scratch workspace recycled across columns with zero steady-state allocations. */
+    static final class MeshScratch {
+        boolean inUse;
+        final int[] tops = new int[256];
+        final int[] groundRows = new int[256];
+        final int[] normals = new int[256];
+        final float[] surface = new float[256];
+        final int[] solidTop = new int[256];
+        final BlockState[] solidTopState = new BlockState[256];
+        final BlockState[] groundState = new BlockState[256];
+        final boolean[] groundAboveFoliage = new boolean[256];
+        final int[] solidFloor = new int[256];
+        final int[] fullFloor = new int[256];
+        final int[][] sideTops = new int[4][16];
+        final int[][] sideSurfaces = new int[4][16];
+        final int[][] sideSolidFloor = new int[4][16];
+        final int[][] sideFullFloor = new int[4][16];
+        final BlockState[] sideColourState = new BlockState[64];
+        @SuppressWarnings("unchecked") final Holder<Biome>[] sideColourBiome = new Holder[64];
+        final boolean[] sideColourKnown = new boolean[4];
+        final int[] groundHeight = new int[18 * 18];
+        final boolean[] groundKnown = new boolean[18 * 18];
+        final FarMesher.GroundHeights groundHeights = new FarMesher.GroundHeights(groundHeight, groundKnown);
+        final BlockState[] coverA = new BlockState[256];
+        final BlockState[] coverB = new BlockState[256];
+        final BlockState[] coverSeen = new BlockState[8];
+        final int[] coverCounts = new int[8];
+        final int[] colourGrid = new int[18 * 18];
+        final FarFaceMerger opaqueFlat = new FarFaceMerger();
+        final FarFaceMerger waterFlat = new FarFaceMerger();
+        final SideScratch sides = new SideScratch();
+        final IntArrayList[] groups = newGroups();
+        @Nullable BlockState[] denseStates;
+        final boolean[] denseSOpen = new boolean[256];
+        final boolean[] denseFOpen = new boolean[256];
+        final int[] sTop = new int[16], sSolidTop = new int[16], sGround = new int[16], sSFloor = new int[16], sFFloor = new int[16];
+        final boolean[] sSOpen = new boolean[16], sFOpen = new boolean[16];
+        final BlockState[] sTopState = new BlockState[16], sSolidTopState = new BlockState[16];
+        final int[] nbRun = new int[4], nbEnd = new int[4], nbHeight = new int[4];
+        final int[] nbShift = new int[4], nbDrop = new int[4], nbCell = new int[4];
+        final int[] nbWall = new int[4], nbX = new int[4], nbZ = new int[4];
+        final int[] dirSolidBuried = new int[4], dirWaterBuried = new int[4];
+        final byte[] nbKind = new byte[4];
+        final BlockState[] nbState = new BlockState[4];
+        final FarSurfacePacket[] nbPacket = new FarSurfacePacket[4];
+        final LevelChunkSection[][] nbSections = new LevelChunkSection[4][];
+
+        private static IntArrayList[] newGroups() {
+            IntArrayList[] result = new IntArrayList[GROUPS];
+            for (int g = 0; g < GROUPS; g++) result[g] = new IntArrayList(256);
+            return result;
+        }
+
+        BlockState[] denseStates(int size) {
+            if (denseStates == null || denseStates.length < size) {
+                denseStates = new BlockState[Math.max(size, 4096)];
+            }
+            return denseStates;
+        }
+
+        void release() {
+            opaqueFlat.reset();
+            waterFlat.reset();
+            sides.reset();
+            sides.trim();
+            for (int g = 0; g < GROUPS; g++) {
+                groups[g].clear();
+                if (groups[g].elements().length > 65536) groups[g] = new IntArrayList(256);
+            }
+            Arrays.fill(sideColourBiome, null);
+            Arrays.fill(nbPacket, null);
+            Arrays.fill(nbSections, null);
+            if (denseStates != null && denseStates.length > 65536) denseStates = null;
+            inUse = false;
         }
     }
 }

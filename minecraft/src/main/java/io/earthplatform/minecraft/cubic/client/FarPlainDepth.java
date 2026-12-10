@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.Cubic;
 import java.nio.FloatBuffer;
 import javax.annotation.Nullable;
+import net.minecraft.client.Minecraft;
 import org.joml.Matrix4d;
 import org.joml.Matrix4f;
 import org.joml.Vector4d;
@@ -43,9 +44,17 @@ final class FarPlainDepth {
     /** The game's depth: 24 bits, so a step is 2^-24 of the range. */
     static final double STEP = 1.0 / (1 << 24);
     private int texture, framebuffer, vao, merge, width, height, drawnFrom;
+    /** Cached FBO attachment state so we only re-attach and call glCheckFramebufferStatus when target/colour/size changes. */
+    private int attachedFbo, attachedColour, attachedDepth;
+    /** Cached validated state of Minecraft's main render target so steady-state frames skip glGet* driver syncs. */
+    private int cachedMainFbo, cachedMainColour, cachedMainDepth, cachedMainWidth, cachedMainHeight, cachedMainDepthFormat;
     private int gameUnit, farUnit, farInverse, gameMatrix, gameSteps;
+    private boolean unitsSet;
     private boolean failed;
     private final Matrix4f game = new Matrix4f(), far = new Matrix4f(), inverse = new Matrix4f();
+    private final Matrix4d scratchInvert = new Matrix4d();
+    private final boolean[] savedColours = new boolean[4];
+    private final int[] savedTextures = new int[2];
 
     /**
      * The nearest any far terrain on screen can be from the eye, in blocks. Far terrain nearer than the game's
@@ -151,26 +160,51 @@ final class FarPlainDepth {
         if (remade == null) return false;
         drawnFrom = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         if (drawnFrom == 0) return false;
-        int attachment = GL11C.glGetInteger(GL20C.GL_DRAW_BUFFER0);
-        if (attachment < GL30C.GL_COLOR_ATTACHMENT0 || attachment > GL30C.GL_COLOR_ATTACHMENT0 + 15) return false;
-        if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
-                GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) != GL11C.GL_TEXTURE) return false;
-        if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
-                GL30C.GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL) != 0) return false;
-        int colour = GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
-                GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
-        // The framebuffer's own size and sampling, not the game's main target's.
-        int[] size = FarBlockDepth.boundSize();
-        if (size == null) return false;
-        int targetWidth = size[0], targetHeight = size[1];
-        // The game's blocks, which far terrain tests itself against (see FarShaders#BEHIND_BLOCKS) and is merged with at the end.
-        if (!FarBlockDepth.copy(targetWidth, targetHeight)) return false;
+        Minecraft mc = Minecraft.getInstance();
+        var main = mc == null ? null : mc.getMainRenderTarget();
+        int colour, targetWidth, targetHeight;
+        boolean fastMain = main != null && drawnFrom == main.frameBufferId && drawnFrom == cachedMainFbo
+                && main.getColorTextureId() == cachedMainColour && cachedMainColour > 0
+                && main.getDepthTextureId() == cachedMainDepth && cachedMainDepth > 0
+                && main.width == cachedMainWidth && main.height == cachedMainHeight
+                && cachedMainDepthFormat != 0;
+        if (fastMain) {
+            colour = cachedMainColour;
+            targetWidth = cachedMainWidth;
+            targetHeight = cachedMainHeight;
+            if (!FarBlockDepth.copyKnown(drawnFrom, targetWidth, targetHeight, cachedMainDepthFormat)) return false;
+        } else {
+            int attachment = GL11C.glGetInteger(GL20C.GL_DRAW_BUFFER0);
+            if (attachment < GL30C.GL_COLOR_ATTACHMENT0 || attachment > GL30C.GL_COLOR_ATTACHMENT0 + 15) return false;
+            if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
+                    GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) != GL11C.GL_TEXTURE) return false;
+            if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
+                    GL30C.GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL) != 0) return false;
+            colour = GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
+                    GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+            // The framebuffer's own size and sampling, not the game's main target's.
+            int[] size = FarBlockDepth.boundSize();
+            if (size == null) return false;
+            targetWidth = size[0];
+            targetHeight = size[1];
+            // The game's blocks, which far terrain tests itself against (see FarShaders#BEHIND_BLOCKS) and is merged with at the end.
+            if (!FarBlockDepth.copyVerified(drawnFrom, targetWidth, targetHeight)) return false;
+            if (main != null && drawnFrom == main.frameBufferId
+                    && colour == main.getColorTextureId() && colour > 0
+                    && main.getDepthTextureId() > 0
+                    && targetWidth == main.width && targetHeight == main.height) {
+                cachedMainFbo = drawnFrom;
+                cachedMainColour = colour;
+                cachedMainDepth = main.getDepthTextureId();
+                cachedMainWidth = targetWidth;
+                cachedMainHeight = targetHeight;
+                cachedMainDepthFormat = FarBlockDepth.lastSourceFormat();
+            }
+        }
         game.set(projection);
         far.set(remade);
-        invert(far, inverse);
-        int active = GlStateManager._getActiveTexture();
-        GlStateManager._activeTexture(GL13C.GL_TEXTURE0);
-        int bound = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        inverse.set(scratchInvert.set(far).invert());
+        boolean resized = texture == 0 || width != targetWidth || height != targetHeight;
         try {
             if (merge == 0) {
                 merge = GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "far terrain's own depth merge");
@@ -179,25 +213,39 @@ final class FarPlainDepth {
                 farInverse = GL20C.glGetUniformLocation(merge, "earth_FarInverse");
                 gameMatrix = GL20C.glGetUniformLocation(merge, "earth_GameProjection");
                 gameSteps = GL20C.glGetUniformLocation(merge, "earth_GameSteps");
+                unitsSet = false;
             }
-            if (texture == 0) texture = GL11C.glGenTextures();
+            if (resized) {
+                int active = GlStateManager._getActiveTexture();
+                GlStateManager._activeTexture(GL13C.GL_TEXTURE0);
+                int bound = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+                try {
+                    if (texture == 0) texture = GL11C.glGenTextures();
+                    width = targetWidth;
+                    height = targetHeight;
+                    GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture);
+                    GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_DEPTH_COMPONENT32F, width, height, 0,
+                            GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT, (FloatBuffer) null);
+                    GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
+                    GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
+                    GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL14C.GL_TEXTURE_COMPARE_MODE, GL11C.GL_NONE);
+                } finally {
+                    GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, bound);
+                    GlStateManager._activeTexture(active);
+                }
+            }
             if (framebuffer == 0) framebuffer = GL30C.glGenFramebuffers();
-            if (width != targetWidth || height != targetHeight) {
-                width = targetWidth;
-                height = targetHeight;
-                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture);
-                GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_DEPTH_COMPONENT32F, width, height, 0,
-                        GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT, (FloatBuffer) null);
-                GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
-                GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
-                GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL14C.GL_TEXTURE_COMPARE_MODE, GL11C.GL_NONE);
-            }
             GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, framebuffer);
-            GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, colour, 0);
-            GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, texture, 0);
-            GL20C.glDrawBuffers(GL30C.GL_COLOR_ATTACHMENT0);
-            if (GL30C.glCheckFramebufferStatus(GL30C.GL_DRAW_FRAMEBUFFER) != GL30C.GL_FRAMEBUFFER_COMPLETE)
-                throw new IllegalStateException("Far terrain's own depth target is incomplete");
+            if (resized || attachedFbo != drawnFrom || attachedColour != colour || attachedDepth != texture) {
+                GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, colour, 0);
+                GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, texture, 0);
+                GL20C.glDrawBuffers(GL30C.GL_COLOR_ATTACHMENT0);
+                if (GL30C.glCheckFramebufferStatus(GL30C.GL_DRAW_FRAMEBUFFER) != GL30C.GL_FRAMEBUFFER_COMPLETE)
+                    throw new IllegalStateException("Far terrain's own depth target is incomplete");
+                attachedFbo = drawnFrom;
+                attachedColour = colour;
+                attachedDepth = texture;
+            }
             boolean mask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK), scissor = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
             GL11C.glDepthMask(true);
             if (scissor) GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
@@ -207,14 +255,12 @@ final class FarPlainDepth {
             return true;
         } catch (IllegalStateException error) {
             failed = true;
+            attachedFbo = attachedColour = attachedDepth = cachedMainFbo = 0;
             if (GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING) == framebuffer)
                 GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, 0, 0);
             GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, drawnFrom);
             EarthPlatformMod.LOGGER.warn("Far terrain can't draw in its own depth; it stays in the game's", error);
             return false;
-        } finally {
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, bound);
-            GlStateManager._activeTexture(active);
         }
     }
 
@@ -224,13 +270,13 @@ final class FarPlainDepth {
         int heldVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING), depthFunc = GL11C.glGetInteger(GL11C.GL_DEPTH_FUNC);
         boolean depthTest = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST), cull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
         boolean mask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK);
-        boolean[] colours = new boolean[4];
+        boolean[] colours = savedColours;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             var bits = stack.malloc(4);
             GL11C.glGetBooleanv(GL11C.GL_COLOR_WRITEMASK, bits);
             for (int i = 0; i < 4; i++) colours[i] = bits.get(i) != 0;
         }
-        int[] textures = new int[2];
+        int[] textures = savedTextures;
         for (int i = 0; i < 2; i++) {
             GlStateManager._activeTexture(GL13C.GL_TEXTURE0 + i);
             textures[i] = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
@@ -245,8 +291,11 @@ final class FarPlainDepth {
             GL11C.glDepthMask(true);
             GL11C.glDisable(GL11C.GL_CULL_FACE);
             GlStateManager._glUseProgram(merge);
-            GL20C.glUniform1i(gameUnit, 0);
-            GL20C.glUniform1i(farUnit, 1);
+            if (!unitsSet) {
+                GL20C.glUniform1i(gameUnit, 0);
+                GL20C.glUniform1i(farUnit, 1);
+                unitsSet = true;
+            }
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 var matrix = stack.mallocFloat(16);
                 GL20C.glUniformMatrix4fv(farInverse, false, inverse.get(matrix));
@@ -269,10 +318,6 @@ final class FarPlainDepth {
             GL11C.glDepthMask(mask);
             if (depthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             if (cull) GL11C.glEnable(GL11C.GL_CULL_FACE); else GL11C.glDisable(GL11C.GL_CULL_FACE);
-            // The colour is the game's: let go of it before a resize or reload deletes it.
-            GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, framebuffer);
-            GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, 0, 0);
-            GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, drawnFrom);
         }
     }
 
@@ -285,5 +330,8 @@ final class FarPlainDepth {
         if (vao != 0) GL30C.glDeleteVertexArrays(vao);
         if (merge != 0) GL20C.glDeleteProgram(merge);
         texture = framebuffer = vao = merge = width = height = 0;
+        attachedFbo = attachedColour = attachedDepth = 0;
+        cachedMainFbo = cachedMainColour = cachedMainDepth = cachedMainWidth = cachedMainHeight = cachedMainDepthFormat = 0;
+        unitsSet = false;
     }
 }

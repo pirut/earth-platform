@@ -6802,6 +6802,66 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Leaves over trees' bare log ends, in worlds that read the canopy map, unless the player chose vanilla trees. */
     @Override protected boolean cappedCrowns() { return canopy != null && customTrees(); }
 
+    /**
+     * When every interior voxel of an L1 far column has {@code trees == 0}, skips {@code farTrees()} completely over
+     * uniform ocean/open water, uniform snow/ice sheets, and inland hot deserts using the already-cached WorldCover
+     * tile block scan. Returns {@code true} conservatively whenever any tree might overhang from the border.
+     */
+    @Override protected boolean mayHaveTreesNear(int x0, int z0, int width) {
+        if (cover == null || mercator == null) return true;
+        int margin = TREE_REACH + 20;
+        double mNorth = grid.groundMetresPerBlock(x0, z0 - margin);
+        double mSouth = grid.groundMetresPerBlock(x0, z0 + width + margin);
+        if (!(mNorth > 0) || !(mSouth > 0)) return true;
+        double pad = margin + PIXEL_METRES / Math.min(mNorth, mSouth);
+        double latA = mercator.latitude(z0 - pad), latB = mercator.latitude(z0 + width + pad);
+        if (Double.isNaN(latA) || Double.isNaN(latB)) return true;
+        double south = Math.min(latA, latB), north = Math.max(latA, latB);
+        double west = mercator.longitude(x0 - pad), east = mercator.longitude(x0 + width + pad);
+        if (!(west < east) || east - west > 5 || !(Math.abs(south) < 89) || !(Math.abs(north) < 89)) return true;
+        int low = Math.min(overview(mNorth, 1), overview(mSouth, 1));
+        int high = Math.max(overview(mNorth, 1), overview(mSouth, 1));
+        int seen = -2;
+        for (int ov = low; ov <= high; ov++) {
+            int scanned = cover.scanBox(south, west, north, east, ov, -1);
+            if (scanned < 0) return true;
+            if (seen == -2) seen = scanned;
+            else if (seen != scanned) return true;
+        }
+        if (seen == WorldCoverSource.SNOW_AND_ICE) return false;
+        if (seen == WorldCoverSource.WATER) {
+            int[] sample = new int[2];
+            int midX = x0 + (width >> 1), midZ = z0 + (width >> 1);
+            int[][] pts = {
+                    {x0 - TREE_REACH, z0 - TREE_REACH}, {x0 + width + TREE_REACH, z0 - TREE_REACH},
+                    {x0 - TREE_REACH, z0 + width + TREE_REACH}, {x0 + width + TREE_REACH, z0 + width + TREE_REACH},
+                    {midX, midZ}
+            };
+            for (int[] p : pts) {
+                ground(p[0], p[1], sample);
+                if (sample[1] == DRY || sample[1] <= sample[0]) return true;
+            }
+            return false;
+        }
+        if (seen == WorldCoverSource.BARE && climate != null && !ModdedBiomes.isModdedBiome(desert)) {
+            int[] sample = new int[2];
+            int midX = x0 + (width >> 1), midZ = z0 + (width >> 1);
+            int[][] pts = {
+                    {x0 - TREE_REACH, z0 - TREE_REACH}, {x0 + width + TREE_REACH, z0 - TREE_REACH},
+                    {x0 - TREE_REACH, z0 + width + TREE_REACH}, {x0 + width + TREE_REACH, z0 + width + TREE_REACH},
+                    {midX, midZ}
+            };
+            for (int[] p : pts) {
+                ground(p[0], p[1], sample);
+                if (sample[0] <= SEA + BEACH_RISE + 32) return true;
+                Local local = local(p[0], p[1], sample[0]);
+                if (local == null || local.zone() != ClimateZone.HOT_DESERT) return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
     /** Palms other mods add to a biome grow only where the climate allows, by the same rule as the regional ones. */
     @Override protected boolean palmsGrow(int x, int z, int y) {
         Local local = local(x, z, y);

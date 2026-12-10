@@ -154,8 +154,8 @@ public final class EngineToggles {
             off(CLIENT, Group.NEARBY_BLOCKS, "cubes.occlusion", RESTART, EXPERIMENTAL, SODIUM),
             on(CLIENT, Group.NEARBY_BLOCKS, "cubes.shadowCull", RESTART, SODIUM),
             on(CLIENT, Group.NEARBY_BLOCKS, "cubes.shadowCaves", RESTART, SODIUM),
-            off(CLIENT, Group.NEARBY_BLOCKS, "cubes.skipInterior", RESTART, EXPERIMENTAL, SODIUM),
-            off(CLIENT, Group.NEARBY_BLOCKS, "cubes.reuseSnapshots", RESTART, EXPERIMENTAL, SODIUM),
+            on(CLIENT, Group.NEARBY_BLOCKS, "cubes.skipInterior", RESTART, SODIUM),
+            on(CLIENT, Group.NEARBY_BLOCKS, "cubes.reuseSnapshots", RESTART, SODIUM),
             // client file, compatibility
             on(CLIENT, Group.COMPATIBILITY, "far.lodDepth", RESTART, SODIUM),
             on(CLIENT, Group.COMPATIBILITY, "far.dhPacks", RESTART, SODIUM),
@@ -206,6 +206,7 @@ public final class EngineToggles {
             off(CLIENT, Group.DIAGNOSTICS, "cubes.checkMesh", RESTART, DIAGNOSTIC),
             off(CLIENT, Group.DIAGNOSTICS, "far.gpuTimers", RESTART, DIAGNOSTIC),
             off(CLIENT, Group.DIAGNOSTICS, "far.queryCull.debug", RESTART, DIAGNOSTIC),
+            off(CLIENT, Group.DIAGNOSTICS, "gl.checkErrors", RESTART, DIAGNOSTIC),
             off(CLIENT, Group.DIAGNOSTICS, "cubic.perf", RESTART, DIAGNOSTIC),
             on(CLIENT, Group.DIAGNOSTICS, "perfLog", RESTART, DIAGNOSTIC),
             // common file, world data
@@ -238,6 +239,7 @@ public final class EngineToggles {
             on(COMMON, Group.SPEEDUPS, "far.fastDrowned", RESTART),
             on(COMMON, Group.SPEEDUPS, "far.giveWay", RESTART),
             on(COMMON, Group.SPEEDUPS, "far.surfacePackets", RESTART),
+            on(COMMON, Group.SPEEDUPS, "localPipe", RESTART),
             // common file, diagnostics
             off(COMMON, Group.DIAGNOSTICS, "earth.prepareLog", RESTART, DIAGNOSTIC),
             off(COMMON, Group.DIAGNOSTICS, "far.checkPackets", RESTART, DIAGNOSTIC),

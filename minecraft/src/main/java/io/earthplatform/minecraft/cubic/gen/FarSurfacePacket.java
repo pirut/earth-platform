@@ -91,6 +91,16 @@ public final class FarSurfacePacket {
         this.revision = revision; this.edits = Map.copyOf(edits);
     }
 
+    /** Trusted constructor for {@link #decode}, which has already validated every field and owns fresh arrays. */
+    private FarSurfacePacket(int level, int bottom, int height, short[] drops, Holder<Biome> initialBiome,
+                             List<Holder<Biome>> biomes, int[] offsets, long[] runs, int runCount,
+                             long revision, Map<Integer, BlockState> edits) {
+        this.level = level; this.bottom = bottom; this.height = height; this.runCount = runCount;
+        this.offsets = offsets; this.runs = runs; this.drops = drops;
+        this.initialBiome = initialBiome; this.biomes = biomes;
+        this.revision = revision; this.edits = edits;
+    }
+
     public int level() { return level; }
     public int bottom() { return bottom; }
     public int height() { return height; }
@@ -134,6 +144,11 @@ public final class FarSurfacePacket {
     public int afterLastRun(int cell) { return offsets[cell + 1]; }
     public int runEnd(int run) { return (int) (runs[run] >>> 32); }
     public BlockState runState(int run) { return Block.BLOCK_STATE_REGISTRY.byId((int) runs[run]); }
+    public int runStateId(int run) { return (int) runs[run]; }
+    /** Read-only run offset table (length 257); callers must not mutate. */
+    public int[] rawOffsets() { return offsets; }
+    /** Read-only packed runs array (exclusive row end in high 32 bits, state registry id in low 32 bits); callers must not mutate. */
+    public long[] rawRuns() { return runs; }
     /** Exact height of the current immutable snapshot, including raised/removed sparse edits. */
     public int top(int cell, java.util.function.Predicate<BlockState> included) {
         Objects.checkIndex(cell,256);
@@ -164,7 +179,7 @@ public final class FarSurfacePacket {
             throw new IndexOutOfBoundsException("Voxel outside surface packet");
         return row * 256 + z * 16 + x;
     }
-    private BlockState base(int cell, int row) {
+    private static BlockState baseState(int[] offsets, long[] runs, int cell, int row) {
         int low = offsets[cell], high = offsets[cell + 1];
         while (low < high) {
             int mid = (low + high) >>> 1;
@@ -172,9 +187,12 @@ public final class FarSurfacePacket {
         }
         return Block.BLOCK_STATE_REGISTRY.byId((int) runs[low]);
     }
+    private BlockState base(int cell, int row) {
+        return baseState(offsets, runs, cell, row);
+    }
     public BlockState block(int x, int row, int z) {
         int key = index(x, row, z);
-        BlockState edit = edits.get(key);
+        BlockState edit = edits.isEmpty() ? null : edits.get(key);
         return edit == null ? base(z * 16 + x, row) : edit;
     }
 
@@ -194,9 +212,88 @@ public final class FarSurfacePacket {
 
     /** Existing section/palette and traversal order, including biome defaults and all block states. */
     public List<LevelChunkSection> materialize(IdMap<Holder<Biome>> biomeIds) {
-        List<LevelChunkSection> result = new ArrayList<>(height / 16);
+        int sectionCount = height / 16;
+        List<LevelChunkSection> result = new ArrayList<>(sectionCount);
         BlockState air = Blocks.AIR.defaultBlockState();
-        for (int si = 0; si < height / 16; si++) {
+        if (edits.isEmpty()) {
+            int airId = Block.getId(air);
+            boolean uniformBiome = true;
+            for (int i = 0; i < 16; i++) {
+                if (biomes.get(i) != initialBiome) { uniformBiome = false; break; }
+            }
+            int[] cursor = new int[256];
+            System.arraycopy(offsets, 0, cursor, 0, 256);
+            long[] runs = this.runs;
+            int lastId = airId;
+            BlockState lastState = air;
+            for (int si = 0; si < sectionCount; si++) {
+                int baseRow = si * 16, endRow = baseRow + 16;
+                long firstEntry = runs[cursor[0]];
+                int firstId = (int) firstEntry;
+                boolean uniform = (int) (firstEntry >>> 32) >= endRow;
+                if (uniform) {
+                    for (int cell = 1; cell < 256; cell++) {
+                        long entry = runs[cursor[cell]];
+                        if ((int) entry != firstId || (int) (entry >>> 32) < endRow) { uniform = false; break; }
+                    }
+                }
+                if (uniform) {
+                    for (int cell = 0; cell < 256; cell++) {
+                        int run = cursor[cell];
+                        if ((int) (runs[run] >>> 32) == endRow) cursor[cell] = run + 1;
+                    }
+                    if (firstId == airId) {
+                        result.add(null);
+                        continue;
+                    }
+                    BlockState fill = firstId == lastId ? lastState : (lastState = Block.BLOCK_STATE_REGISTRY.byId(lastId = firstId));
+                    var palette = new PalettedContainer<>(biomeIds, initialBiome, PalettedContainer.Strategy.SECTION_BIOMES);
+                    if (!uniformBiome) {
+                        for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) for (int y = 0; y < 4; y++)
+                            palette.set(x, y, z, biomes.get(z * 4 + x));
+                    }
+                    var section = new LevelChunkSection(new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, fill,
+                            PalettedContainer.Strategy.SECTION_STATES), palette);
+                    section.recalcBlockCounts();
+                    result.add(section.hasOnlyAir() ? null : section);
+                    continue;
+                }
+                var palette = new PalettedContainer<>(biomeIds, initialBiome, PalettedContainer.Strategy.SECTION_BIOMES);
+                if (!uniformBiome) {
+                    for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) for (int y = 0; y < 4; y++)
+                        palette.set(x, y, z, biomes.get(z * 4 + x));
+                }
+                var section = new LevelChunkSection(new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, air,
+                        PalettedContainer.Strategy.SECTION_STATES), palette);
+                boolean anyNonAir = false;
+                for (int y = 0; y < 16; y++) {
+                    int row = baseRow + y;
+                    for (int z = 0; z < 16; z++) {
+                        int zOff = z << 4;
+                        for (int x = 0; x < 16; x++) {
+                            int cell = zOff | x;
+                            int run = cursor[cell];
+                            long entry = runs[run];
+                            if ((int) (entry >>> 32) <= row) entry = runs[cursor[cell] = ++run];
+                            int stateId = (int) entry;
+                            if (stateId != airId) {
+                                BlockState state = stateId == lastId ? lastState : (lastState = Block.BLOCK_STATE_REGISTRY.byId(lastId = stateId));
+                                section.setBlockState(x, y, z, state, false);
+                                anyNonAir = true;
+                            }
+                        }
+                    }
+                }
+                if (!anyNonAir) {
+                    result.add(null);
+                } else {
+                    section.recalcBlockCounts();
+                    result.add(section.hasOnlyAir() ? null : section);
+                }
+            }
+            return result;
+        }
+        for (int si = 0; si < sectionCount; si++) {
             var palette = new PalettedContainer<>(biomeIds, initialBiome, PalettedContainer.Strategy.SECTION_BIOMES);
             for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) for (int y = 0; y < 4; y++)
                 palette.set(x, y, z, biomes.get(z * 4 + x));
@@ -211,85 +308,215 @@ public final class FarSurfacePacket {
         return result;
     }
 
+    private static final int HEADER_BYTES = 524;
+    private static final int MAX_POOLED_BUF = 65536;
+    private static final ThreadLocal<byte[]> ENCODE_BUF = ThreadLocal.withInitial(() -> new byte[8192]);
+
+    private static byte[] grow(byte[] buf, int minCapacity) {
+        return Arrays.copyOf(buf, Math.max(buf.length << 1, minCapacity));
+    }
+
+    private static void putInt(byte[] b, int p, int v) {
+        b[p] = (byte) (v >>> 24); b[p + 1] = (byte) (v >>> 16); b[p + 2] = (byte) (v >>> 8); b[p + 3] = (byte) v;
+    }
+
+    private static void putShort(byte[] b, int p, int v) {
+        b[p] = (byte) (v >>> 8); b[p + 1] = (byte) v;
+    }
+
+    private static void putLong(byte[] b, int p, long v) {
+        b[p] = (byte) (v >>> 56); b[p + 1] = (byte) (v >>> 48); b[p + 2] = (byte) (v >>> 40); b[p + 3] = (byte) (v >>> 32);
+        b[p + 4] = (byte) (v >>> 24); b[p + 5] = (byte) (v >>> 16); b[p + 6] = (byte) (v >>> 8); b[p + 7] = (byte) v;
+    }
+
+    private static int readInt(byte[] b, int p) {
+        return ((b[p] & 0xFF) << 24) | ((b[p + 1] & 0xFF) << 16) | ((b[p + 2] & 0xFF) << 8) | (b[p + 3] & 0xFF);
+    }
+
+    private static int readUnsignedShort(byte[] b, int p) {
+        return ((b[p] & 0xFF) << 8) | (b[p + 1] & 0xFF);
+    }
+
+    private static long readLong(byte[] b, int p) {
+        return ((long) (b[p] & 0xFF) << 56) | ((long) (b[p + 1] & 0xFF) << 48)
+                | ((long) (b[p + 2] & 0xFF) << 40) | ((long) (b[p + 3] & 0xFF) << 32)
+                | ((long) (b[p + 4] & 0xFF) << 24) | ((long) (b[p + 5] & 0xFF) << 16)
+                | ((long) (b[p + 6] & 0xFF) << 8) | (b[p + 7] & 0xFFL);
+    }
+
     /** Deterministic bounded experimental encoding; no existing packet id or world data changes. */
     public byte[] encode(IdMap<Holder<Biome>> biomeIds) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(MAGIC); out.writeByte(VERSION); out.writeByte(level); out.writeInt(bottom); out.writeShort(height);
-            for (short drop : drops) out.writeShort(drop);
-            writeVarInt(out, id(biomeIds, initialBiome));
-            for (var b : biomes) writeVarInt(out, id(biomeIds, b));
-            for (int cell = 0; cell < 256; cell++) {
-                writeVarInt(out, offsets[cell + 1] - offsets[cell]);
-                for (int i = offsets[cell]; i < offsets[cell + 1]; i++) {
-                    writeVarInt(out, (int) (runs[i] >>> 32)); writeVarInt(out, (int) runs[i]);
-                }
+        byte[] pooled = ENCODE_BUF.get();
+        byte[] buf = pooled;
+        putInt(buf, 0, MAGIC);
+        buf[4] = VERSION;
+        buf[5] = (byte) level;
+        putInt(buf, 6, bottom);
+        putShort(buf, 10, height);
+        short[] drops = this.drops;
+        for (int i = 0, p = 12; i < 256; i++, p += 2) putShort(buf, p, drops[i]);
+        int pos = HEADER_BYTES;
+        pos = writeVarInt(buf, pos, id(biomeIds, initialBiome));
+        for (int i = 0; i < 16; i++) pos = writeVarInt(buf, pos, id(biomeIds, biomes.get(i)));
+        int[] offsets = this.offsets;
+        long[] runs = this.runs;
+        for (int cell = 0; cell < 256; cell++) {
+            int start = offsets[cell], end = offsets[cell + 1], count = end - start;
+            int need = 5 + count * 10;
+            if (pos + need > buf.length) buf = grow(buf, pos + need);
+            pos = writeVarInt(buf, pos, count);
+            for (int i = start; i < end; i++) {
+                long word = runs[i];
+                pos = writeVarInt(buf, pos, (int) (word >>> 32));
+                pos = writeVarInt(buf, pos, (int) word);
             }
-            out.writeLong(revision); writeVarInt(out, edits.size());
-            for (var e : new TreeMap<>(edits).entrySet()) { writeVarInt(out, e.getKey()); writeVarInt(out, Block.getId(e.getValue())); }
         }
-        if (bytes.size() > MAX_BYTES) throw new IOException("Surface packet byte budget exceeded");
-        return bytes.toByteArray();
+        int editCount = edits.size();
+        int tailNeed = 13 + editCount * 10;
+        if (pos + tailNeed > buf.length) buf = grow(buf, pos + tailNeed);
+        putLong(buf, pos, revision);
+        pos += 8;
+        pos = writeVarInt(buf, pos, editCount);
+        if (editCount > 0) {
+            int[] keys = new int[editCount];
+            int k = 0;
+            for (Integer key : edits.keySet()) keys[k++] = key;
+            if (editCount > 1) Arrays.sort(keys);
+            for (int key : keys) {
+                pos = writeVarInt(buf, pos, key);
+                pos = writeVarInt(buf, pos, Block.getId(edits.get(key)));
+            }
+        }
+        if (buf != pooled && buf.length <= MAX_POOLED_BUF) ENCODE_BUF.set(buf);
+        if (pos > MAX_BYTES) throw new IOException("Surface packet byte budget exceeded");
+        return Arrays.copyOf(buf, pos);
     }
-    private static void writeVarInt(DataOutput out, int value) throws IOException {
+
+    private static int writeVarInt(byte[] buf, int pos, int value) throws IOException {
         if (value < 0) throw new IOException("Negative surface packet integer");
-        while ((value & ~127) != 0) { out.writeByte((value & 127) | 128); value >>>= 7; }
-        out.writeByte(value);
+        if (value < 128) {
+            buf[pos] = (byte) value;
+            return pos + 1;
+        }
+        while ((value & ~127) != 0) {
+            buf[pos++] = (byte) ((value & 127) | 128);
+            value >>>= 7;
+        }
+        buf[pos++] = (byte) value;
+        return pos;
     }
-    private static int readVarInt(DataInput in) throws IOException {
-        int value = 0;
-        for (int shift = 0; shift <= 28; shift += 7) {
-            int next = in.readUnsignedByte();
+
+    /** Reads an unsigned varint from {@code bytes[pos..]}, returning {@code (value << 32) | nextPos}. */
+    private static long readVarInt(byte[] bytes, int pos) throws IOException {
+        if (pos >= bytes.length) throw new IOException("Truncated surface packet");
+        int next = bytes[pos++] & 0xFF;
+        if (next < 128) return ((long) next << 32) | (pos & 0xFFFFFFFFL);
+        int value = next & 127;
+        for (int shift = 7; shift <= 28; shift += 7) {
+            if (pos >= bytes.length) throw new IOException("Truncated surface packet");
+            next = bytes[pos++] & 0xFF;
             if (shift == 28 && (next & 248) != 0) throw new IOException("Surface packet integer overflow");
             value |= (next & 127) << shift;
-            if ((next & 128) == 0) return value;
+            if ((next & 128) == 0) return ((long) value << 32) | (pos & 0xFFFFFFFFL);
         }
         throw new IOException("Unterminated surface packet integer");
     }
+
     private static int id(IdMap<Holder<Biome>> ids, Holder<Biome> biome) throws IOException {
         int id = ids.getId(biome);
         if (id < 0) throw new IOException("Unknown biome");
         return id;
     }
+
     private static BlockState state(int id) throws IOException {
         BlockState state = id < 0 ? null : Block.BLOCK_STATE_REGISTRY.byId(id);
         if (state == null) throw new IOException("Unknown block state");
         return state;
     }
+
     private static Holder<Biome> biome(IdMap<Holder<Biome>> ids, int id) throws IOException {
         Holder<Biome> biome = id < 0 ? null : ids.byId(id);
         if (biome == null) throw new IOException("Unknown biome");
         return biome;
     }
+
     public static FarSurfacePacket decode(byte[] bytes, IdMap<Holder<Biome>> ids) throws IOException {
         if (bytes.length > MAX_BYTES) throw new IOException("Surface packet byte budget exceeded");
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            if (in.readInt() != MAGIC || in.readUnsignedByte() != VERSION) throw new IOException("Unknown surface packet format");
-            int level = in.readUnsignedByte(), bottom = in.readInt(), height = in.readUnsignedShort();
-            if (height < 16 || height % 16 != 0 || height > Far.MAX_SECTIONS * 16) throw new IOException("Invalid height");
-            short[] drops = new short[256]; for (int i = 0; i < 256; i++) drops[i] = in.readShort();
-            Holder<Biome> initial = biome(ids, readVarInt(in));
-            List<Holder<Biome>> biomes = new ArrayList<>(16);
-            for (int i = 0; i < 16; i++) biomes.add(biome(ids, readVarInt(in)));
-            List<List<Run>> columns = new ArrayList<>(256); int total = 0;
-            for (int cell = 0; cell < 256; cell++) {
-                int count = readVarInt(in);
-                if (count < 1 || count > height || (total += count) > MAX_RUNS) throw new IOException("Invalid run count");
-                List<Run> runs = new ArrayList<>(count);
-                for (int i = 0; i < count; i++) runs.add(new Run(readVarInt(in), state(readVarInt(in))));
-                columns.add(runs);
+        if (bytes.length < HEADER_BYTES) throw new IOException("Truncated surface packet");
+        if (readInt(bytes, 0) != MAGIC || (bytes[4] & 0xFF) != VERSION) throw new IOException("Unknown surface packet format");
+        int level = bytes[5] & 0xFF;
+        int bottom = readInt(bytes, 6);
+        int height = readUnsignedShort(bytes, 10);
+        if (level < Far.MIN_LEVEL || level > Far.MAX_LEVEL) throw new IOException("Invalid surface packet level");
+        if (height < 16 || height % 16 != 0 || height > Far.MAX_SECTIONS * 16) throw new IOException("Invalid height");
+        short[] drops = new short[256];
+        for (int i = 0, p = 12; i < 256; i++, p += 2) {
+            drops[i] = (short) ((bytes[p] << 8) | (bytes[p + 1] & 0xFF));
+        }
+        int pos = HEADER_BYTES;
+        long vr = readVarInt(bytes, pos);
+        Holder<Biome> initial = biome(ids, (int) (vr >>> 32));
+        pos = (int) vr;
+        @SuppressWarnings("unchecked") Holder<Biome>[] biomeArr = new Holder[16];
+        for (int i = 0; i < 16; i++) {
+            vr = readVarInt(bytes, pos);
+            biomeArr[i] = biome(ids, (int) (vr >>> 32));
+            pos = (int) vr;
+        }
+        List<Holder<Biome>> biomes = List.of(biomeArr);
+        int[] offsets = new int[257];
+        long[] words = new long[Math.clamp((bytes.length - HEADER_BYTES) >> 1, 256, MAX_RUNS)];
+        int total = 0;
+        for (int cell = 0; cell < 256; cell++) {
+            vr = readVarInt(bytes, pos);
+            int count = (int) (vr >>> 32);
+            pos = (int) vr;
+            if (count < 1 || count > height || total + count > MAX_RUNS) throw new IOException("Invalid run count");
+            if (total + count > words.length) {
+                words = Arrays.copyOf(words, Math.min(MAX_RUNS, Math.max(words.length << 1, total + count)));
             }
-            FarSurfacePacket base = new FarSurfacePacket(level, bottom, height, drops, initial, biomes, columns);
-            long revision = in.readLong(); int count = readVarInt(in);
-            if (revision < 0 || count < 0 || count > MAX_EDITS || revision == 0 && count != 0) throw new IOException("Invalid edit overlay");
-            Map<Integer, BlockState> edits = new HashMap<>();
+            int previous = 0, lastState = -1;
             for (int i = 0; i < count; i++) {
-                int key = readVarInt(in); BlockState state = state(readVarInt(in));
-                if (key < 0 || key >= height * 256 || edits.putIfAbsent(key, state) != null) throw new IOException("Invalid edit index");
-                if (state == base.base(key & 255, key >> 8)) throw new IOException("Redundant edit");
+                vr = readVarInt(bytes, pos);
+                int end = (int) (vr >>> 32);
+                pos = (int) vr;
+                vr = readVarInt(bytes, pos);
+                int stateId = (int) (vr >>> 32);
+                pos = (int) vr;
+                if (Block.BLOCK_STATE_REGISTRY.byId(stateId) == null) throw new IOException("Unknown block state");
+                if (end <= previous || end > height || stateId == lastState) throw new IOException("Invalid or redundant vertical runs");
+                previous = end;
+                lastState = stateId;
+                words[total++] = (long) end << 32 | (stateId & 0xFFFFFFFFL);
             }
-            if (in.read() != -1) throw new IOException("Trailing surface packet data");
-            return revision == 0 ? base : new FarSurfacePacket(base, revision, edits);
-        } catch (IllegalArgumentException failure) { throw new IOException("Invalid surface packet", failure); }
+            if (previous != height) throw new IOException("Incomplete vertical run coverage");
+            offsets[cell + 1] = total;
+        }
+        if (pos + 8 > bytes.length) throw new IOException("Truncated surface packet");
+        long revision = readLong(bytes, pos);
+        pos += 8;
+        vr = readVarInt(bytes, pos);
+        int editCount = (int) (vr >>> 32);
+        pos = (int) vr;
+        if (revision < 0 || editCount < 0 || editCount > MAX_EDITS || (revision == 0 && editCount != 0)) {
+            throw new IOException("Invalid edit overlay");
+        }
+        if (editCount == 0) {
+            if (pos != bytes.length) throw new IOException("Trailing surface packet data");
+            return new FarSurfacePacket(level, bottom, height, drops, initial, biomes, offsets, words, total, revision, Map.of());
+        }
+        Map<Integer, BlockState> edits = new HashMap<>(editCount * 2);
+        for (int i = 0; i < editCount; i++) {
+            vr = readVarInt(bytes, pos);
+            int key = (int) (vr >>> 32);
+            pos = (int) vr;
+            vr = readVarInt(bytes, pos);
+            BlockState state = state((int) (vr >>> 32));
+            pos = (int) vr;
+            if (key < 0 || key >= height * 256 || edits.putIfAbsent(key, state) != null) throw new IOException("Invalid edit index");
+            if (state == baseState(offsets, words, key & 255, key >> 8)) throw new IOException("Redundant edit");
+        }
+        if (pos != bytes.length) throw new IOException("Trailing surface packet data");
+        return new FarSurfacePacket(level, bottom, height, drops, initial, biomes, offsets, words, total, revision, Map.copyOf(edits));
     }
 }

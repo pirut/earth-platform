@@ -82,12 +82,12 @@ final class CubeMesher {
      */
     private static final boolean REUSE_POSE = !"false".equals(System.getProperty("earthplatform.cubes.reusePose"));
     /**
-     * {@code -Dearthplatform.cubes.skipInterior=true}: a cube of solid stone or deepslate sealed in by more of it on all
-     * six faces, under its column's sky ({@link CubeInterior}), is neither lit nor meshed. Every block in it is buried,
-     * so the mesh would be empty, the light dark and no face joined to another; this skips the light, the walk over its
-     * blocks and the cave graph that find that out.
+     * Enabled by default ({@code -Dearthplatform.cubes.skipInterior=false} to disable): a cube of solid stone or deepslate
+     * sealed in by more of it on all six faces, under its column's sky ({@link CubeInterior}), is neither lit nor meshed.
+     * Every block in it is buried, so the mesh would be empty, the light dark and no face joined to another; this skips
+     * the light, the walk over its blocks and the cave graph that find that out.
      */
-    private static final boolean SKIP_INTERIOR = Boolean.getBoolean("earthplatform.cubes.skipInterior");
+    private static final boolean SKIP_INTERIOR = !"false".equals(System.getProperty("earthplatform.cubes.skipInterior"));
     /**
      * Models draw their random numbers from a plain LCG, the same numbers as vanilla's legacy source without its atomic
      * seed, which every draw updated with a compare-and-set: a block's model reseeds it seven times. {@code false} keeps
@@ -416,30 +416,102 @@ final class CubeMesher {
             return container == null ? null : container.get((rx & 15) >> 2, (ry & 15) >> 2, (rz & 15) >> 2);
         }
 
+        private static final int MAX_CACHED_RESOLVERS = 4;
+
+        private static final class TintSlice {
+            /** 12x12 quart-cell RGB cache for this resolver and Y-quart: 0 = uncached, -1 = missing biome, 0x01000000 | rgb = cached. */
+            final int[] cells = new int[144];
+            /** 16x16 center-cube blended block RGB cache for this resolver and Y-quart: 0 = uncached, 0x01000000 | rgb = cached. */
+            final int[] blocks = new int[256];
+        }
+
+        private static final class TintCache {
+            final ColorResolver resolver;
+            final TintSlice[] slices = new TintSlice[12];
+            TintCache(ColorResolver resolver) { this.resolver = resolver; }
+        }
+
+        @Nullable private TintCache[] tintCaches;
+        private int tintCacheCount;
+
+        @Nullable private TintSlice tintSlice(ColorResolver resolver, int qy) {
+            if (qy < 0 || qy >= 12) return null;
+            if (tintCaches == null) tintCaches = new TintCache[MAX_CACHED_RESOLVERS];
+            TintCache cache = null;
+            for (int k = 0; k < tintCacheCount; k++) {
+                if (tintCaches[k].resolver == resolver) { cache = tintCaches[k]; break; }
+            }
+            if (cache == null) {
+                if (tintCacheCount >= MAX_CACHED_RESOLVERS) return null;
+                cache = new TintCache(resolver);
+                tintCaches[tintCacheCount++] = cache;
+            }
+            TintSlice slice = cache.slices[qy];
+            if (slice == null) slice = cache.slices[qy] = new TintSlice();
+            return slice;
+        }
+
         /**
          * Blend over 4-block biome cells weighted by each block's distance to the cells' centres, falling to nothing two
          * cells (8 blocks) away. The tint then changes block by block across a border, as a gradient, instead of in
          * 4-block steps: a box blend gives every block of a cell the same samples, so a deep-sea edge became a staircase.
+         * Lazily caches per-quart cell colors and per-block blended results per resolver so each cube resolves at most
+         * its touched 4x4 biome cells instead of 16 lookups per tinted vertex.
          */
         @Override public int getBlockTint(BlockPos pos, ColorResolver resolver) {
+            int ry = pos.getY() - baseY;
+            int qy = ry >> 2;
+            TintSlice slice = ry >= 0 && ry < SIZE ? tintSlice(resolver, qy) : null;
+            int lx = pos.getX() - baseX - 16, lz = pos.getZ() - baseZ - 16;
+            int blockIdx = slice != null && (lx & ~15) == 0 && (lz & ~15) == 0 ? (lz << 4 | lx) : -1;
+            if (blockIdx >= 0) {
+                int cached = slice.blocks[blockIdx];
+                if (cached != 0) return cached & 0xFFFFFF;
+            }
             // The block's centre in cell units, measured from the centre of cell 0.
             double u = (pos.getX() + 0.5 - 2) / 4.0, v = (pos.getZ() + 0.5 - 2) / 4.0;
             int i0 = Mth.floor(u), j0 = Mth.floor(v);
+            int baseCellX = baseX >> 2, baseCellZ = baseZ >> 2;
             double r = 0, g = 0, b = 0, n = 0;
             for (int j = j0 - 1; j <= j0 + 2; j++) {
                 double wz = Math.max(0, 1 - Math.abs(v - j) / 2);
+                if (wz <= 0) continue;
+                int qj = j - baseCellZ;
                 for (int i = i0 - 1; i <= i0 + 2; i++) {
                     double w = wz * Math.max(0, 1 - Math.abs(u - i) / 2);
                     if (w <= 0) continue;
-                    int x = i * 4 + 2, z = j * 4 + 2;
-                    Holder<Biome> biome = biome(x, pos.getY(), z);
-                    if (biome == null) continue;
-                    int color = resolver.getColor(biome.value(), x, z);
+                    int qi = i - baseCellX;
+                    int color;
+                    if (slice != null && qi >= 0 && qi < 12 && qj >= 0 && qj < 12) {
+                        int cellIdx = qj * 12 + qi;
+                        int entry = slice.cells[cellIdx];
+                        if (entry == 0) {
+                            int x = i * 4 + 2, z = j * 4 + 2;
+                            PalettedContainerRO<Holder<Biome>> container = s.biomes[(qy >> 2) * 9 + (qj >> 2) * 3 + (qi >> 2)];
+                            Holder<Biome> biome = container == null ? null : container.get(qi & 3, qy & 3, qj & 3);
+                            if (biome == null) {
+                                slice.cells[cellIdx] = -1;
+                                continue;
+                            }
+                            color = resolver.getColor(biome.value(), x, z) & 0xFFFFFF;
+                            slice.cells[cellIdx] = 0x01000000 | color;
+                        } else if (entry == -1) {
+                            continue;
+                        } else {
+                            color = entry & 0xFFFFFF;
+                        }
+                    } else {
+                        int x = i * 4 + 2, z = j * 4 + 2;
+                        Holder<Biome> biome = biome(x, pos.getY(), z);
+                        if (biome == null) continue;
+                        color = resolver.getColor(biome.value(), x, z);
+                    }
                     r += (color >> 16 & 255) * w; g += (color >> 8 & 255) * w; b += (color & 255) * w; n += w;
                 }
             }
-            if (n == 0) return 0xFFFFFF;
-            return (int) Math.round(r / n) << 16 | (int) Math.round(g / n) << 8 | (int) Math.round(b / n);
+            int result = n == 0 ? 0xFFFFFF : (int) Math.round(r / n) << 16 | (int) Math.round(g / n) << 8 | (int) Math.round(b / n);
+            if (blockIdx >= 0) slice.blocks[blockIdx] = 0x01000000 | result;
+            return result;
         }
     }
 }

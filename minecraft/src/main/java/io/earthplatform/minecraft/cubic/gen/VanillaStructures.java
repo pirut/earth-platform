@@ -327,16 +327,18 @@ final class VanillaStructures {
         place(section, cx, cy, cz, blockEntities, entities, null, null);
     }
 
-    /** Copies into a cube every structure block, block entity, entity and scheduled tick falling in it. */
-    void place(LevelChunkSection section, int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
-               @Nullable List<CubeCodec.PendingTick<Block>> blockTicks,
-               @Nullable List<CubeCodec.PendingTick<Fluid>> fluidTicks) {
-        if (!generate) return;
+    /** Copies into a cube every structure block, block entity, entity and scheduled tick falling in it; returns true if any block was written. */
+    boolean place(LevelChunkSection section, int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
+                  @Nullable List<CubeCodec.PendingTick<Block>> blockTicks,
+                  @Nullable List<CubeCodec.PendingTick<Fluid>> fluidTicks) {
+        if (!generate) return false;
+        boolean wroteBlocks = false;
         long key = SectionPos.asLong(cx, cy, cz);
         for (Start start : column(cx, cz)) {
             if (!placesInto(start.low, start.reach.maxY(), cy)) continue;
             Patch patch = overlay(start).get(key);
             if (patch == null) continue;
+            if (patch.at.length > 0) wroteBlocks = true;
             for (int i = 0; i < patch.at.length; i++) {
                 int at = patch.at[i];
                 section.setBlockState(at & 15, at >> 8 & 15, at >> 4 & 15, patch.states[i], false);
@@ -362,6 +364,7 @@ final class VanillaStructures {
             if (blockTicks != null && !patch.blockTicks.isEmpty()) blockTicks.addAll(patch.blockTicks);
             if (fluidTicks != null && !patch.fluidTicks.isEmpty()) fluidTicks.addAll(patch.fluidTicks);
         }
+        return wroteBlocks;
     }
 
     /** Lookup-boundary placement check: treats StartFailed and transient MissingTerrainException as absent. */

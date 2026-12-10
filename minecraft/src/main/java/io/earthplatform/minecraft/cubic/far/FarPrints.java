@@ -1,53 +1,140 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
+import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.Nullable;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /**
  * Fingerprints of the far columns last made, so a column remade after a save that came out the
- * same is not sent and remeshed again. The made columns themselves are kept for only a few
- * thousand, while a player holds tens of thousands: every autosave over a build used to push and
- * remesh its columns at all levels again, which looked like the far terrain reloading. A print is
- * 16 bytes, so all of a player's columns fit in a few megabytes.
+ * same is not sent and remeshed again. Sharded across 16 stripes so concurrent far workers never
+ * contend on a single global monitor, and tracks pending edits so unedited exploration skips
+ * full-column hashing completely.
  */
 final class FarPrints {
     /** Most prints kept; past it they are forgotten, and remade columns are sent as before. */
     static final int MOST = 1 << 18;
+    private static final int STRIPES = 16;
+    private static final int STRIPE_MASK = STRIPES - 1;
+    private static final int STRIPE_MOST = MOST / STRIPES;
     private static final VarHandle LONGS = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
 
-    /** The print of each column as last made. */
-    private final Long2LongOpenHashMap made = new Long2LongOpenHashMap();
-    /** The print of each edited column as players held it, until it is remade. */
-    private final Long2LongOpenHashMap before = new Long2LongOpenHashMap();
+    private static final class Stripe {
+        /** The print of each column as last made. */
+        final Long2LongOpenHashMap made = new Long2LongOpenHashMap();
+        /** The print of each edited column as players held it, until it is remade. */
+        final Long2LongOpenHashMap before = new Long2LongOpenHashMap();
+    }
+
+    private final Stripe[] stripes = new Stripe[STRIPES];
+    /** Total entries across all {@code before} maps; lets unedited columns skip stripe locking. */
+    private final AtomicInteger pendingEdits = new AtomicInteger();
+
+    FarPrints() {
+        for (int i = 0; i < STRIPES; i++) stripes[i] = new Stripe();
+    }
+
+    private Stripe stripe(long key) {
+        return stripes[(int) HashCommon.mix(key) & STRIPE_MASK];
+    }
 
     /** A column was made. */
-    synchronized void made(long key, long print) {
-        if (made.size() >= MOST && !made.containsKey(key)) made.clear();
-        made.put(key, print);
+    void made(long key, long print) {
+        Stripe s = stripe(key);
+        synchronized (s) {
+            if (s.made.size() >= STRIPE_MOST && !s.made.containsKey(key)) s.made.clear();
+            s.made.put(key, print);
+        }
     }
 
     /** A column's saved cubes changed: remember how it looked, to tell whether its remake differs. */
-    synchronized void edited(long key) {
-        if (made.containsKey(key) && !before.containsKey(key) && before.size() < MOST) before.put(key, made.get(key));
+    void edited(long key) {
+        Stripe s = stripe(key);
+        synchronized (s) {
+            if (s.made.containsKey(key) && !s.before.containsKey(key) && s.before.size() < STRIPE_MOST) {
+                s.before.put(key, s.made.get(key));
+                pendingEdits.incrementAndGet();
+            }
+        }
+    }
+
+    /** Whether {@code key} has a recorded pre-edit print waiting to be compared against its remake. */
+    boolean isPending(long key) {
+        if (pendingEdits.get() == 0) return false;
+        Stripe s = stripe(key);
+        synchronized (s) {
+            return s.before.containsKey(key);
+        }
     }
 
     /** An edited column was remade, its print just recorded: whether it came out as players already have it. */
-    synchronized boolean remadeSame(long key) {
-        if (!before.containsKey(key)) return false;
-        long was = before.remove(key);
-        return made.containsKey(key) && made.get(key) == was;
+    boolean remadeSame(long key) {
+        if (pendingEdits.get() == 0) return false;
+        Stripe s = stripe(key);
+        synchronized (s) {
+            if (!s.before.containsKey(key)) return false;
+            long was = s.before.remove(key);
+            pendingEdits.decrementAndGet();
+            return s.made.containsKey(key) && s.made.get(key) == was;
+        }
     }
 
     /** An edited column no one holds is not remade. */
-    synchronized void dropped(long key) { before.remove(key); }
+    void dropped(long key) {
+        if (pendingEdits.get() == 0) return;
+        Stripe s = stripe(key);
+        synchronized (s) {
+            if (s.before.containsKey(key)) {
+                s.before.remove(key);
+                pendingEdits.decrementAndGet();
+            }
+        }
+    }
 
     /** A 64-bit fingerprint of a column's contents, in whichever form it is sent. */
     static long of(io.earthplatform.minecraft.cubic.net.CubePayloads.FarColumnData column) {
         return column.compact() ? of(column.bottom(), List.of(column.packet()), column.drops()) ^ 0x52554E53L
                 : of(column.bottom(), column.sections(), column.drops());
+    }
+
+    /** Direct structural fingerprint of an in-memory column without forcing wire byte serialization. */
+    static long ofDirect(int bottom, @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections, short[] drops) {
+        long h = mix(0x9E3779B97F4A7C15L ^ bottom);
+        if (packet != null) {
+            h = mix(h ^ 0x52554E53L ^ packet.height());
+            for (int cell = 0; cell < 256; cell++) {
+                int first = packet.firstRun(cell), after = packet.afterLastRun(cell);
+                h = mix(h ^ (after - first));
+                for (int r = first; r < after; r++) {
+                    h = mix(h ^ ((long) packet.runEnd(r) << 32 | (packet.runStateId(r) & 0xFFFFFFFFL)));
+                }
+            }
+        } else if (sections != null) {
+            h = mix(h ^ sections.length);
+            for (LevelChunkSection section : sections) {
+                if (section == null || section.hasOnlyAir()) {
+                    h = mix(h ^ 0xA1B2C3D4E5F60718L);
+                    continue;
+                }
+                for (int y = 0; y < 16; y++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            h = mix(h ^ Block.getId(section.getBlockState(x, y, z)));
+                        }
+                    }
+                }
+            }
+        }
+        h = mix(h ^ drops.length);
+        for (short drop : drops) h = mix(h ^ drop);
+        return h;
     }
 
     static long of(int bottom, List<byte[]> sections, short[] drops) {

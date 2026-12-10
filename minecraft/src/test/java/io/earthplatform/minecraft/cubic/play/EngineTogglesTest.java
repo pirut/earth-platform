@@ -287,7 +287,7 @@ class EngineTogglesTest {
             if (toggle.experimental()) assertFalse(toggle.defaultValue(), toggle.property() + " is experimental, so off by default");
         }
         assertEquals(Set.of("far.checkWalk", "far.checkMask", "cubes.checkMesh", "far.checkPackets", "far.gpuTimers", "earth.prepareLog",
-                        "far.queryCull.debug", "cubic.trace", "cubic.perf", "perfLog"),
+                        "far.queryCull.debug", "gl.checkErrors", "cubic.trace", "cubic.perf", "perfLog"),
                 EngineToggles.ALL.stream().filter(Toggle::diagnostic).map(Toggle::property).collect(java.util.stream.Collectors.toSet()));
     }
 
