@@ -1,0 +1,16 @@
+Earth Platform build 97 eliminates high-altitude water depth-fighting lines at arbitrary altitudes (20 km, 50 km, 200 km, 1,000 km+) in both plain mode and shader-pack mode, fixes shallow water LODs (such as the Florida Keys and Florida Bay) turning into or looking like dry land, and fixes a zoom-15 coastal elevation bounds crash.
+
+Requires Minecraft 1.21.1 with NeoForge 21.1.256 or newer, or Fabric Loader 0.16.14 or newer with Fabric API. Optional mods may require newer loader versions.
+
+### Zero depth lines at any altitude (plain & shader-pack modes)
+
+- **Scene-bounded altitude depth range in both plain (`FarPlainDepth`) and shader-pack (`FarLod`) renderers:** Dynamically computes tight scene near/far planes from visible far-terrain bounds and camera altitude (`FarRenderer.viewDepthFar` / `FarPlainDepth.sceneDepthBounds` / `FarLod.refreshPassDepthRange`), lifting the far-terrain near plane when flying high above terrain instead of pinning `FarLod` at `NEAR = 8`.
+- **Cancellation-free float32 depth math & GPU subpixel compensation:** Replaced cancellation-prone `(a / (d + b))` and float32 matrix round-trips in `FarPlainDepth`, `FarWaterShader`, `FarLod`, and `FarLodShaders` (`MERGE`, `SURFACE`, `SMOOTH`, `DEEPEN`, `SUN`) with exact scalar depth shifts, clamped quantized `GAME_DEPTH` safely below `1.0` (`1.0 - 2.0 / earth_GameSteps`) so extreme-altitude water never clips against the sky on Apple Metal / float32 `rcp`, scaled shader water-depth discard tolerances to the actual depth step, and enabled `glPolygonOffset(-0.01, -2.0)` during far-water passes in both plain and `FarLod` modes.
+- **Ported upstream from Chunks3 `0.1.0-beta.16`:** Shared cubic-engine depth and shallow-water improvements land upstream in `pirut/mc-mods#205`.
+
+### Shallow water LOD accuracy & Florida Keys fixes
+
+- **Prevented saved-cube LOD downsampling from overwriting shallow water with seabed sand:** `FarServer.downsample()` no longer counts submerged seabed blocks beneath water toward the dry-solid majority threshold, keeping 1–11 block shallow water as `WATER` across L1–L4 while preserving bridges, piers, dry islands, and fully solid submerged cubes.
+- **Clearer shallow-water tinting in plain and shader-pack LODs:** Raised shallow-water LOD alpha and applied a subtle turquoise shallow-water tint in `FarColumnMesh` / `earthplatform_water.fsh`, and added a gentle `2.5`-block optical floor in `FarLodShaders.DEEPEN` so 1–2 block reefs and sandbars read unmistakably as shallow water rather than dry sand.
+- **Preserved Florida Bay bathymetry and prevented dry island craters at coarse LODs (L7/L8):** In `EarthGenerator.surveyed()`, gated the near-shore lagoon override to `dem.zoom() > GlobalElevation.BATHYMETRY_ZOOM` so zoom-10 ETOPO1 bathymetry is preserved across Florida Bay, clamped coarse coastal islands beside sea up to sea level instead of dropping below sea level into dry craters, and matched submerged intertidal `MANGROVES` in `previewGround()` to `SEA`.
+- **Fixed zoom-15 coastal elevation bounds crash:** Clamped `StrayZeros.fill()` reach to the tile size so narrow coastal tiles (e.g. Florida Keys zoom-15 tiles) can no longer throw `ArrayIndexOutOfBoundsException`.

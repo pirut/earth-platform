@@ -567,6 +567,406 @@ class FarPlainDepthGlTest {
         }
     }
 
+    /**
+     * End-to-end GPU test at extreme altitudes (20k, 50k, 200k, 1,000k blocks) in plain mode:
+     * verifies dynamic scene-bounded {@link FarPlainDepth} + water polygon-offset produces zero striped seabed
+     * pixels across shallow 1-block oceans, including with a skyblock forcing a near-camera depth bound.
+     */
+    @Test void highAltitudeShallowOceanHasZeroDepthFightingStripesAtAnyAltitude() throws Exception {
+        int width = 512, height = 288;
+        Target target = Target.make(width, height);
+        FarPlainDepth own = new FarPlainDepth();
+        String waterVsh = Files.readString(CORE.resolve("earthplatform_water.vsh"));
+        int bedProg = GlShaders.link("""
+                #version 330 core
+                in vec3 Position;
+                uniform mat4 ProjMat;
+                uniform mat4 ModelViewMat;
+                uniform vec3 ChunkOffset;
+                void main() { gl_Position = ProjMat * ModelViewMat * vec4(Position + ChunkOffset, 1.0); }
+                """, """
+                #version 330 core
+                out vec4 fragColor;
+                void main() { fragColor = vec4(1.0, 0.0, 0.0, 1.0); }
+                """, "bed");
+        int waterProg = GlShaders.link(waterVsh, """
+                #version 150
+                out vec4 fragColor;
+                void main() { fragColor = vec4(0.0, 0.0, 1.0, 1.0); }
+                """, "water");
+        int vao = GL30C.glGenVertexArrays(), bedVbo = GL15C.glGenBuffers(), waterVbo = GL15C.glGenBuffers();
+        try {
+            float s = 90_000.0F;
+            float[] waterQuad = {-s, 0, -s, s, 0, -s, s, 0, 0, -s, 0, -s, s, 0, 0, -s, 0, 0};
+            // Seabed strictly inset inside waterQuad so its edges never protrude past the water,
+            // while shifting its vertex coordinates via ChunkOffset so GPU depth interpolation differs.
+            float bs = s - 500.0F;
+            float[] bedQuad = {-bs, 0, -bs, bs, 0, -bs, bs, 0, -500.0F,
+                    -bs, 0, -bs, bs, 0, -500.0F, -bs, 0, -500.0F};
+            GL30C.glBindVertexArray(vao);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, bedVbo);
+            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, bedQuad, GL15C.GL_STATIC_DRAW);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
+            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, waterQuad, GL15C.GL_STATIC_DRAW);
+            int bedPos = GL20C.glGetAttribLocation(bedProg, "Position");
+            int waterPos = GL20C.glGetAttribLocation(waterProg, "Position");
+
+            double[][] cases = {
+                    {20_000.0, 22.0, 70.0, 1.0, 0.0},
+                    {20_000.0, 22.0, 90.0, 2.0, 0.0},
+                    {50_000.0, 30.0, 70.0, 1.0, 0.0},
+                    {200_000.0, 45.0, 70.0, 1.0, 0.0},
+                    {1_000_000.0, 60.0, 70.0, 1.0, 0.0},
+                    {20_000.0, 22.0, 70.0, 1.0, 1.0}
+            };
+            double[] bounds = new double[2];
+            int[] shownIdx = {0};
+            StringBuilder failures = new StringBuilder();
+            for (double[] tc : cases) {
+                double camY = tc[0], pitch = tc[1], fov = tc[2], gap = tc[3];
+                boolean skyblock = tc[4] > 0.5;
+                float gameFar = FarRenderer.depthFarForAltitude(camY + 64.0);
+                Matrix4f game = new Matrix4f().perspective((float) Math.toRadians(fov), width / (float) height, 0.05F, gameFar);
+                Matrix4f view = new Matrix4f().rotateX((float) Math.toRadians(pitch));
+                double[] boxes = {-s, -gap - 4.0, -s, s, 4.0, 0.0};
+                if (skyblock) {
+                    bounds[0] = 0.0;
+                    bounds[1] = Math.hypot(s, camY);
+                } else {
+                    FarPlainDepth.sceneDepthBounds(game, view, 0.0, camY, 0.0, boxes, shownIdx, 1, 0.0F, 0.0, bounds);
+                }
+                float sceneFar = Math.max(gameFar, (float) (bounds[1] * 1.15));
+                target.clear();
+                GL11C.glEnable(GL11C.GL_DEPTH_TEST);
+                GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+                GL11C.glDepthMask(true);
+                GL11C.glDisable(GL11C.GL_CULL_FACE);
+                GL11C.glDisable(GL11C.GL_BLEND);
+
+                assertTrue(own.begin(game, 192, bounds[0], sceneFar), "plain depth must activate at Y=" + camY);
+                Matrix4f farProj = own.projection();
+
+                GL20C.glUseProgram(bedProg);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, bedVbo);
+                GL20C.glEnableVertexAttribArray(bedPos);
+                GL20C.glVertexAttribPointer(bedPos, 3, GL11C.GL_FLOAT, false, 12, 0L);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(bedProg, "ProjMat"), false, farProj.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(bedProg, "ModelViewMat"), false, view.get(new float[16]));
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(bedProg, "ChunkOffset"), -137.0F, (float) (-camY - gap), 211.0F);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+
+                GL20C.glUseProgram(waterProg);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
+                GL20C.glEnableVertexAttribArray(waterPos);
+                GL20C.glVertexAttribPointer(waterPos, 3, GL11C.GL_FLOAT, false, 12, 0L);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(waterProg, "ProjMat"), false, farProj.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(waterProg, "ModelViewMat"), false, view.get(new float[16]));
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(waterProg, "ChunkOffset"), 0.0F, (float) (-camY), 0.0F);
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(waterProg, "EarthCurvature"), 0.0F);
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(waterProg, "EarthFlat"), (float) EarthView.FLAT);
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(waterProg, "EarthDepthBias"), (float) (2.0 / (1 << 24)));
+                GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
+                GL11C.glPolygonOffset(-0.01F, -2.0F);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+                GL11C.glPolygonOffset(0.0F, 0.0F);
+                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+
+                own.end();
+
+                float[] pixels = new float[width * height * 4];
+                GL11C.glReadPixels(0, 0, width, height, GL11C.GL_RGBA, GL11C.GL_FLOAT, pixels);
+                int waterPx = 0, stripedBedPx = 0;
+                for (int i = 0; i < width * height; i++) {
+                    float r = pixels[i * 4], b = pixels[i * 4 + 2];
+                    if (r > 0.7F && b < 0.2F) stripedBedPx++;
+                    else if (b > 0.7F && r < 0.2F) waterPx++;
+                }
+                System.out.printf("EARTH_HIGH_ALT_FIXED Y=%.0f fov=%.0f gap=%.0f skyblock=%s: waterPx=%d stripedBedPx=%d%n",
+                        camY, fov, gap, skyblock, waterPx, stripedBedPx);
+                int minWaterPx = camY >= 500_000 ? 500 : 5_000;
+                if (waterPx <= minWaterPx || stripedBedPx > 0) {
+                    failures.append(String.format("Y=%.0f fov=%.0f gap=%.0f skyblock=%s waterPx=%d stripedBedPx=%d; ",
+                            camY, fov, gap, skyblock, waterPx, stripedBedPx));
+                }
+            }
+            assertEquals("", failures.toString(), "high-altitude ocean must have zero stripes and zero far-clipping");
+            GL20C.glDeleteProgram(GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "lod merge"));
+            GL20C.glDeleteProgram(GlShaders.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.SURFACE, "lod surface"));
+            GL20C.glDeleteProgram(GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SMOOTH, "lod smooth"));
+            GL20C.glDeleteProgram(GlShaders.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.DEEPEN, "lod deepen"));
+            GL20C.glDeleteProgram(GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SUN, "lod sun"));
+            assertEquals(GL11C.GL_NO_ERROR, GL11C.glGetError());
+        } finally {
+            own.close();
+            GL11C.glDisable(GL11C.GL_DEPTH_TEST);
+            GL20C.glUseProgram(0);
+            GL30C.glBindVertexArray(0);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            GL15C.glDeleteBuffers(waterVbo);
+            GL15C.glDeleteBuffers(bedVbo);
+            GL30C.glDeleteVertexArrays(vao);
+            GL20C.glDeleteProgram(waterProg);
+            GL20C.glDeleteProgram(bedProg);
+            target.delete();
+        }
+    }
+
+    /** End-to-end GPU test of the shader-pack {@link FarLod} water pipeline from Y = 20,000 to Y = 1,000,000. */
+    @Test void farLodShaderPackWaterHasZeroStripesAtExtremeAltitudes() {
+        int width = 320, height = 240;
+        int lodDepthTex = GL11C.glGenTextures(), facesTex = GL11C.glGenTextures(), gameDepthTex = GL11C.glGenTextures();
+        int scratchTex = GL11C.glGenTextures(), waterColTex = GL11C.glGenTextures(), surfDepthTex = GL11C.glGenTextures();
+        int bedFbo = GL30C.glGenFramebuffers(), deepenFbo = GL30C.glGenFramebuffers();
+        int mergeFbo = GL30C.glGenFramebuffers(), waterFbo = GL30C.glGenFramebuffers(), surfFbo = GL30C.glGenFramebuffers();
+        int bedProg = 0, deepenProg = 0, mergeProg = 0, waterProg = 0, surfProg = 0;
+        int vao = 0, emptyVao = 0, bedVbo = 0, waterVbo = 0;
+        try {
+            texture(lodDepthTex, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+            texture(facesTex, GL30C.GL_R32F, GL11C.GL_RED, width, height);
+            texture(gameDepthTex, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+            texture(scratchTex, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+            texture(waterColTex, GL30C.GL_RGBA32F, GL11C.GL_RGBA, width, height);
+            texture(surfDepthTex, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, bedFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, waterColTex, 0);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT1, GL11C.GL_TEXTURE_2D, facesTex, 0);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, lodDepthTex, 0);
+            GL20C.glDrawBuffers(new int[] {GL30C.GL_COLOR_ATTACHMENT0, GL30C.GL_COLOR_ATTACHMENT1});
+            assertEquals(GL30C.GL_FRAMEBUFFER_COMPLETE, GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER));
+
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, deepenFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, lodDepthTex, 0);
+            GL11C.glDrawBuffer(GL11C.GL_NONE);
+            assertEquals(GL30C.GL_FRAMEBUFFER_COMPLETE, GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER));
+
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, mergeFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, scratchTex, 0);
+            GL11C.glDrawBuffer(GL11C.GL_NONE);
+            assertEquals(GL30C.GL_FRAMEBUFFER_COMPLETE, GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER));
+
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, waterFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, waterColTex, 0);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, scratchTex, 0);
+            GL11C.glDrawBuffer(GL30C.GL_COLOR_ATTACHMENT0);
+            assertEquals(GL30C.GL_FRAMEBUFFER_COMPLETE, GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER));
+
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, surfFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, surfDepthTex, 0);
+            GL11C.glDrawBuffer(GL11C.GL_NONE);
+            assertEquals(GL30C.GL_FRAMEBUFFER_COMPLETE, GL30C.glCheckFramebufferStatus(GL30C.GL_FRAMEBUFFER));
+
+            bedProg = GlShaders.link("""
+                    #version 330 core
+                    layout(location = 0) in vec3 Position;
+                    uniform mat4 ProjMat;
+                    uniform mat4 ModelViewMat;
+                    uniform vec3 ChunkOffset;
+                    void main() { gl_Position = ProjMat * ModelViewMat * vec4(Position + ChunkOffset, 1.0); }
+                    """, """
+                    #version 330 core
+                    layout(location = 0) out vec4 col;
+                    layout(location = 1) out vec4 faceDepth;
+                    void main() {
+                        col = vec4(1.0, 0.0, 0.0, 1.0);
+                        faceDepth = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
+                    }
+                    """, "lod bed");
+            deepenProg = GlShaders.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.DEEPEN, "lod deepen test");
+            mergeProg = GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "lod merge test");
+            waterProg = GlShaders.link("""
+                    #version 330 core
+                    layout(location = 0) in vec3 Position;
+                    uniform mat4 ProjMat;
+                    uniform mat4 ModelViewMat;
+                    uniform vec3 ChunkOffset;
+                    void main() { gl_Position = ProjMat * ModelViewMat * vec4(Position + ChunkOffset, 1.0); }
+                    """, """
+                    #version 330 core
+                    out vec4 fragColor;
+                    void main() { fragColor = vec4(0.0, 0.0, 1.0, 1.0); }
+                    """, "lod water");
+            surfProg = GlShaders.link(FarLodShaders.DEEPEN_VERTEX, FarLodShaders.SURFACE, "lod surface test");
+
+            float s = 40000.0F;
+            float[] quad = {-s, 0, -s, s, 0, -s, s, 0, 0, -s, 0, -s, s, 0, 0, -s, 0, 0};
+            vao = GL30C.glGenVertexArrays();
+            emptyVao = GL30C.glGenVertexArrays();
+            bedVbo = GL15C.glGenBuffers();
+            waterVbo = GL15C.glGenBuffers();
+            GL30C.glBindVertexArray(vao);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, bedVbo);
+            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, quad, GL15C.GL_STATIC_DRAW);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
+            GL15C.glBufferData(GL15C.GL_ARRAY_BUFFER, quad, GL15C.GL_STATIC_DRAW);
+
+            double[] altitudes = {20_000.0, 50_000.0, 200_000.0, 1_000_000.0};
+            StringBuilder failures = new StringBuilder();
+            for (double camY : altitudes) {
+                float gameFar = FarRenderer.depthFarForAltitude(camY + 64.0);
+                Matrix4f game = new Matrix4f().perspective((float) Math.toRadians(70.0), width / (float) height, 0.05F, gameFar);
+                Matrix4f view = new Matrix4f().rotateX((float) Math.toRadians(60.0));
+                float lodNear = FarLod.nearFor(game, camY - 64.0);
+                Matrix4f lodProj = FarLod.project(game, lodNear, gameFar);
+                Matrix4f lodInv = new Matrix4f(FarLod.projectionInverse());
+                double[] gameLin = FarPlainDepth.depthLinear(game);
+                double[] farLin = FarPlainDepth.depthLinear(lodProj);
+                assertNotNull(gameLin);
+                assertNotNull(farLin);
+
+                GL11C.glViewport(0, 0, width, height);
+                GL11C.glDisable(GL11C.GL_CULL_FACE);
+                GL11C.glDisable(GL11C.GL_BLEND);
+                GL11C.glEnable(GL11C.GL_DEPTH_TEST);
+                GL11C.glDepthMask(true);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, surfFbo);
+                GL30C.glClearBufferfv(GL11C.GL_DEPTH, 0, new float[] {1.0F});
+                GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, gameDepthTex, 0);
+                GL30C.glClearBufferfv(GL11C.GL_DEPTH, 0, new float[] {1.0F});
+                GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, surfDepthTex, 0);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, bedFbo);
+                GL30C.glClearBufferfv(GL11C.GL_COLOR, 0, new float[] {0, 0, 0, 1});
+                GL30C.glClearBufferfv(GL11C.GL_COLOR, 1, new float[] {1, 1, 1, 1});
+                GL30C.glClearBufferfv(GL11C.GL_DEPTH, 0, new float[] {1.0F});
+                GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+                GL20C.glUseProgram(bedProg);
+                GL30C.glBindVertexArray(vao);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, bedVbo);
+                GL20C.glEnableVertexAttribArray(0);
+                GL20C.glVertexAttribPointer(0, 3, GL11C.GL_FLOAT, false, 12, 0L);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(bedProg, "ProjMat"), false, lodProj.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(bedProg, "ModelViewMat"), false, view.get(new float[16]));
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(bedProg, "ChunkOffset"), -137.0F, (float) (-camY - 1.0), 211.0F);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, deepenFbo);
+                GL11C.glDepthFunc(GL11C.GL_ALWAYS);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, gameDepthTex);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, facesTex);
+                GL20C.glUseProgram(deepenProg);
+                GL20C.glUniform1i(GL20C.glGetUniformLocation(deepenProg, "earth_Game"), 0);
+                GL20C.glUniform1i(GL20C.glGetUniformLocation(deepenProg, "earth_Far"), 1);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(deepenProg, "earth_ModelView"), false, view.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(deepenProg, "earth_Projection"), false, lodProj.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(deepenProg, "earth_GameProjection"), false, game.get(new float[16]));
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(deepenProg, "earth_GameSteps"), 16777215.0F);
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(deepenProg, "earth_GameNear"), 0.05F);
+                GL20C.glUniform2f(GL20C.glGetUniformLocation(deepenProg, "earth_NearFar"), FarLod.dhNearPlane(), FarLod.dhFarPlane());
+                GL20C.glUniform2f(GL20C.glGetUniformLocation(deepenProg, "earth_GameDepthShift"), (float) (1.0 + gameLin[0]), (float) gameLin[1]);
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(deepenProg, "earth_Offset"), 0.0F, (float) (-camY), 0.0F);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
+                GL20C.glVertexAttribPointer(0, 3, GL11C.GL_FLOAT, false, 12, 0L);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, mergeFbo);
+                GL11C.glDepthFunc(GL11C.GL_ALWAYS);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, gameDepthTex);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lodDepthTex);
+                GL20C.glUseProgram(mergeProg);
+                GL20C.glUniform1i(GL20C.glGetUniformLocation(mergeProg, "earth_Game"), 0);
+                GL20C.glUniform1i(GL20C.glGetUniformLocation(mergeProg, "earth_Far"), 1);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(mergeProg, "earth_FarInverse"), false, lodInv.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(mergeProg, "earth_GameProjection"), false, game.get(new float[16]));
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(mergeProg, "earth_GameSteps"), 16777215.0F);
+                GL20C.glUniform4f(GL20C.glGetUniformLocation(mergeProg, "earth_DepthShift"),
+                        (float) (1.0 + gameLin[0]), (float) gameLin[1], (float) (1.0 + farLin[0]), (float) farLin[1]);
+                GL30C.glBindVertexArray(emptyVao);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, waterFbo);
+                GL11C.glDepthFunc(GL11C.GL_LEQUAL);
+                GL20C.glUseProgram(waterProg);
+                GL30C.glBindVertexArray(vao);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
+                GL20C.glVertexAttribPointer(0, 3, GL11C.GL_FLOAT, false, 12, 0L);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(waterProg, "ProjMat"), false, game.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(waterProg, "ModelViewMat"), false, view.get(new float[16]));
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(waterProg, "ChunkOffset"), 0.0F, (float) (-camY), 0.0F);
+                GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
+                GL11C.glPolygonOffset(-0.01F, -2.0F);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+                GL11C.glPolygonOffset(0.0F, 0.0F);
+                GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, surfFbo);
+                GL11C.glDepthFunc(GL11C.GL_LESS);
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE1);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, lodDepthTex);
+                GL20C.glUseProgram(surfProg);
+                GL20C.glUniform1i(GL20C.glGetUniformLocation(surfProg, "earth_Far"), 1);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(surfProg, "earth_ModelView"), false, view.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(surfProg, "earth_Projection"), false, game.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(surfProg, "earth_GameProjection"), false, game.get(new float[16]));
+                GL20C.glUniform1f(GL20C.glGetUniformLocation(surfProg, "earth_GameSteps"), 16777215.0F);
+                GL20C.glUniform2f(GL20C.glGetUniformLocation(surfProg, "earth_NearFar"), FarLod.dhNearPlane(), FarLod.dhFarPlane());
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(surfProg, "earth_Offset"), 0.0F, (float) (-camY), 0.0F);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, waterFbo);
+                float[] pixels = new float[width * height * 4];
+                GL11C.glReadPixels(0, 0, width, height, GL11C.GL_RGBA, GL11C.GL_FLOAT, pixels);
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, surfFbo);
+                float[] surfDepth = new float[width * height];
+                GL11C.glReadPixels(0, 0, width, height, GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT, surfDepth);
+
+                GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, bedFbo);
+                GL11C.glDisable(GL11C.GL_DEPTH_TEST);
+                GL30C.glClearBufferfv(GL11C.GL_COLOR, 0, new float[] {0, 0, 0, 1});
+                GL20C.glUseProgram(waterProg);
+                GL30C.glBindVertexArray(vao);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, waterVbo);
+                GL20C.glVertexAttribPointer(0, 3, GL11C.GL_FLOAT, false, 12, 0L);
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(waterProg, "ProjMat"), false, game.get(new float[16]));
+                GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(waterProg, "ModelViewMat"), false, view.get(new float[16]));
+                GL20C.glUniform3f(GL20C.glGetUniformLocation(waterProg, "ChunkOffset"), 0.0F, (float) (-camY), 0.0F);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 6);
+                float[] waterMask = new float[width * height * 4];
+                GL11C.glReadPixels(0, 0, width, height, GL11C.GL_RGBA, GL11C.GL_FLOAT, waterMask);
+
+                int waterPx = 0, expectedWaterPx = 0, surfPx = 0, stripedInsideWater = 0;
+                for (int i = 0; i < width * height; i++) {
+                    boolean inWater = waterMask[i * 4 + 2] > 0.7F;
+                    if (inWater) expectedWaterPx++;
+                    if (pixels[i * 4 + 2] > 0.7F && pixels[i * 4] < 0.2F) waterPx++;
+                    if (inWater && pixels[i * 4] > 0.7F && pixels[i * 4 + 2] < 0.2F) stripedInsideWater++;
+                    if (surfDepth[i] < 1.0F) surfPx++;
+                }
+                System.out.printf("EARTH_FARLOD_HIGH_ALT Y=%.0f lodNear=%.1f far=%.0f: expected=%d waterPx=%d surfPx=%d striped=%d%n",
+                        camY, FarLod.dhNearPlane(), FarLod.dhFarPlane(), expectedWaterPx, waterPx, surfPx, stripedInsideWater);
+                if (expectedWaterPx < 100 || waterPx != expectedWaterPx || surfPx != expectedWaterPx || stripedInsideWater > 0) {
+                    failures.append(String.format("Y=%.0f expected=%d waterPx=%d surfPx=%d striped=%d; ",
+                            camY, expectedWaterPx, waterPx, surfPx, stripedInsideWater));
+                }
+            }
+            assertEquals("", failures.toString(), "FarLod shader-pack water must have zero stripes and valid SURFACE depth at every altitude");
+            assertEquals(GL11C.GL_NO_ERROR, GL11C.glGetError());
+        } finally {
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+            GL11C.glDisable(GL11C.GL_DEPTH_TEST);
+            GL20C.glUseProgram(0);
+            GL30C.glBindVertexArray(0);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, 0);
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
+            if (bedProg != 0) GL20C.glDeleteProgram(bedProg);
+            if (deepenProg != 0) GL20C.glDeleteProgram(deepenProg);
+            if (mergeProg != 0) GL20C.glDeleteProgram(mergeProg);
+            if (waterProg != 0) GL20C.glDeleteProgram(waterProg);
+            if (surfProg != 0) GL20C.glDeleteProgram(surfProg);
+            if (bedVbo != 0) GL15C.glDeleteBuffers(bedVbo);
+            if (waterVbo != 0) GL15C.glDeleteBuffers(waterVbo);
+            if (vao != 0) GL30C.glDeleteVertexArrays(vao);
+            if (emptyVao != 0) GL30C.glDeleteVertexArrays(emptyVao);
+            GL30C.glDeleteFramebuffers(new int[] {bedFbo, deepenFbo, mergeFbo, waterFbo, surfFbo});
+            GL11C.glDeleteTextures(new int[] {lodDepthTex, facesTex, gameDepthTex, scratchTex, waterColTex, surfDepthTex});
+        }
+    }
+
     private static void texture(int id, int format, int external, int width, int height) {
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, id);
         GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, format, width, height, 0, external, GL11C.GL_FLOAT, (FloatBuffer) null);

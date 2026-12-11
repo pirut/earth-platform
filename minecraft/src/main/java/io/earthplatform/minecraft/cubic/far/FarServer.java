@@ -1177,32 +1177,42 @@ public final class FarServer {
     }
 
     /**
-     * The block standing for a size^3 box of a cube: the most common of the blocks seen from above
-     * in each of its block columns once a quarter of it is solid, else water up to the highest
-     * water in it, else air.
+     * The block standing for a size^3 box of a cube: the most common of the dry blocks seen from
+     * above once a quarter of the box is unsubmerged solid ground/builds, else water up to the
+     * highest water in it, else air. Solid seabed blocks sitting beneath water in the same box
+     * never count toward the dry solid threshold, so shallow water (1..11 blocks deep) downsamples
+     * to water instead of turning into dry sand/stone land.
      */
-    private static BlockState downsample(LevelChunkSection cube, int x0, int y0, int z0, int size) {
-        int solid = 0, water = -1;
-        Map<BlockState, Integer> seen = new IdentityHashMap<>();
+    static BlockState downsample(LevelChunkSection cube, int x0, int y0, int z0, int size) {
+        int drySolid = 0, water = -1;
+        Map<BlockState, Integer> seenDry = new IdentityHashMap<>();
         for (int z = z0; z < z0 + size; z++) for (int x = x0; x < x0 + size; x++) {
-            boolean top = true;
+            boolean topDry = true, submerged = false;
             for (int y = y0 + size - 1; y >= y0; y--) {
                 BlockState state = cube.getBlockState(x, y, z);
                 if (state.isAir()) continue;
                 // Plants and waterlogged blocks under water read as water from afar.
-                boolean isWater = state.getFluidState().is(FluidTags.WATER);
-                if (isWater) water = Math.max(water, y);
-                else solid++;
-                if (top && !isWater) { seen.merge(state, 1, Integer::sum); top = false; }
+                var fluid = state.getFluidState();
+                boolean isWater = !fluid.isEmpty() && (fluid.is(net.minecraft.world.level.material.Fluids.WATER)
+                        || fluid.is(net.minecraft.world.level.material.Fluids.FLOWING_WATER)
+                        || fluid.is(FluidTags.WATER));
+                if (isWater) {
+                    water = Math.max(water, y);
+                    submerged = true;
+                } else if (!submerged) {
+                    drySolid++;
+                    if (topDry) { seenDry.merge(state, 1, Integer::sum); topDry = false; }
+                }
             }
         }
-        if (solid * 4 < size * size * size) {
-            BlockState filled = water < 0 ? null : Far.water(water - y0 + Far.WATER_SURFACE, size);
-            return filled == null ? AIR : filled;
+        if (drySolid * 4 < size * size * size) {
+            if (water < 0) return AIR;
+            BlockState filled = Far.water(water - y0 + Far.WATER_SURFACE, size);
+            return filled == null ? Far.water(size / 16.0F, size) : filled;
         }
         BlockState best = AIR;
         int most = 0;
-        for (var entry : seen.entrySet()) if (entry.getValue() > most) { most = entry.getValue(); best = entry.getKey(); }
+        for (var entry : seenDry.entrySet()) if (entry.getValue() > most) { most = entry.getValue(); best = entry.getKey(); }
         return best;
     }
 
