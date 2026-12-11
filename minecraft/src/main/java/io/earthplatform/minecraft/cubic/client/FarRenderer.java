@@ -142,7 +142,7 @@ public final class FarRenderer {
      */
     private static final long DECODE_NANOS = Math.max(1L, Long.getLong("earthplatform.far.decodeMs", 8L)) * 1_000_000L;
     /** Ticks between plans while a zoomed view pans (see {@link FarPlanDebounce}), {@code -Dearthplatform.far.zoomPlanTicks}. */
-    static final int ZOOM_PLAN_TICKS = Math.clamp(Integer.getInteger("earthplatform.far.zoomPlanTicks", 4), 1, PLAN_TICKS);
+    static final int ZOOM_PLAN_TICKS = Math.clamp(Integer.getInteger("earthplatform.far.zoomPlanTicks", 3), 1, PLAN_TICKS);
     /**
      * Columns asked of the server and not yet back. Kept short so the server's queue always holds
      * what the player wants most now: with every missing column asked for at once, a walk or a turn
@@ -176,6 +176,8 @@ public final class FarRenderer {
     private final FarWaterBuffers waterBuffers = new FarWaterBuffers();
     /** Reusable packed (bufferId, region, index) sort buffer for depth-only far-water passes (beginDeepen/endWater). */
     private long[] waterDepthOrder = new long[256];
+    /** Reusable 16 km region buckets for batched back-to-front far-water colour draws (zero per-frame heap churn). */
+    private final WaterRegionBuckets waterRegionBuckets = new WaterRegionBuckets();
     private boolean unsupported;
     private final Long2ObjectOpenHashMap<Column> columns = new Long2ObjectOpenHashMap<>();
     /**
@@ -184,7 +186,12 @@ public final class FarRenderer {
      */
     private static final boolean PLAIN_DEPTH = !"false".equals(System.getProperty("earthplatform.far.plainDepth"));
     @Nullable private FarPlainDepth plainDepth;
-    /** Zoom cubes (see {@link ZoomPatch}): enabled by default unless {@code -Dearthplatform.zoom.cubes=false}. */
+    /**
+     * Opt-in real-cube zoom patch ({@code -Dearthplatform.zoom.cubes.patch=true}); defaults false so both plain mode
+     * and shader packs use full-frustum ray-occluded {@link FarZoom} Level-0 blocks without circular cutout masks.
+     */
+    static final boolean ZOOM_PATCH = ZoomCubes.ENABLED && Boolean.getBoolean("earthplatform.zoom.cubes.patch");
+    /** Zoom cubes (see {@link ZoomPatch}): created only when {@link #ZOOM_PATCH} is enabled. */
     @Nullable private final ZoomPatch patch;
     /** Whether the zoom patch drew in the current level pass, and which pass that was. */
     private boolean patchDraws;
@@ -232,7 +239,17 @@ public final class FarRenderer {
     private int zoomVersion, walkZoomVersion;
     @Nullable private ZoomWalkChanges changedZoomRoots;
     private float focal;
-    private double spread, aspect, tanHalfHorizFov;
+    private double spread, aspect, tanHalfHorizFov, tanHalfVertFov;
+    /** EMA-smoothed live camera velocity (blocks/s) and turn rates (deg/s) for zoomed safe-area lead. */
+    private boolean hasMotionSample;
+    private double prevEyeX, prevEyeY, prevEyeZ;
+    private float prevYaw, prevPitch;
+    private double smoothVelX, smoothVelY, smoothVelZ;
+    private float smoothYawRate, smoothPitchRate;
+    /** Exact camera pose of the last launched zoom plan, to trigger responsive replans on move/pan. */
+    private boolean hasZoomPlanPose;
+    private double lastZoomEyeX, lastZoomEyeY, lastZoomEyeZ;
+    private float lastZoomYaw, lastZoomPitch;
     /** The columns the zoomed view wants, and those it would want but for {@link FarZoom#MAX_COLUMNS}, for the debug screen. */
     private int zoomWanted, zoomSeen;
     /** The zoomed view as the player has it, of which the plan counts as much zoom as it can (see {@link #zoom}). */
@@ -353,9 +370,9 @@ public final class FarRenderer {
     private int walkBx, walkBz, walkPx, walkPz;
     /**
      * The finest level whose column under the camera a walk asks for: only a level above the finest
-     * one drawn, level 1 at the least, is ever split (see {@link Far#refined}).
+     * one drawn, level 0 at the least, is ever split (see {@link Far#refined}).
      */
-    private static final int WALK_LEVEL = Far.MIN_LEVEL + 1;
+    private static final int WALK_LEVEL = Far.FINEST_LEVEL + 1;
     private boolean walkBand, walked;
     /** The fade clock when the last walk ran, and how long after that the first fade it saw under way ends, or MAX_VALUE. */
     private int walkNow, walkLeft = Integer.MAX_VALUE;
@@ -416,6 +433,11 @@ public final class FarRenderer {
     /** The level pass (see {@link LevelPasses}) whose water is drawn; a VR mod's second eye needs its own. */
     private int waterPass = -1;
     private int ticks, frame, uploadedFrame = -1, replaced;
+    /**
+     * Whether automatic level-0 (1x1x1 single-block) far columns fill the inner ring right outside near chunks
+     * while close to the ground and moving below 100 blocks/s; {@code -Dearthplatform.far.nearBlocksLod=false} disables it.
+     */
+    private static final boolean NEAR_BLOCKS_LOD = !"false".equals(System.getProperty("earthplatform.far.nearBlocksLod"));
     /** The finest level asked for and drawn; coarser while the player is high up or fast (see {@link #finest}). */
     private int finest = Far.MIN_LEVEL;
     /** Meshes handed to the workers and not yet taken back, so the nearest due columns go first. */
@@ -696,7 +718,7 @@ public final class FarRenderer {
 
     FarRenderer(ClientCubeWorld world) {
         this.world = world;
-        this.patch = ZoomCubes.ENABLED ? new ZoomPatch(world) : null;
+        this.patch = ZOOM_PATCH ? new ZoomPatch(world) : null;
         this.biomes = world.client().registryAccess().registryOrThrow(Registries.BIOME);
         requested.defaultReturnValue(Integer.MIN_VALUE / 2);
         previewsAsked.defaultReturnValue(Integer.MIN_VALUE / 2);
@@ -1132,11 +1154,11 @@ public final class FarRenderer {
             int px = bx + (int) (lookX * ahead), pz = bz + (int) (lookZ * ahead);
             StringBuilder out = new StringBuilder("FARCHAIN tick " + ticks + " ahead " + ahead + " finest " + finest + " window " + inFlight.size()
                     + " asked " + requested.size() + " planned " + planned + "/" + plan.size() + " meshing " + meshing + " standInsAsked " + previewsAsked.size() + " |");
-            for (int level = Far.MAX_LEVEL; level >= Far.MIN_LEVEL; level--) {
+            for (int level = Far.MAX_LEVEL; level >= Far.FINEST_LEVEL; level--) {
                 int x = Far.column(px, level), z = Far.column(pz, level);
                 Column column = held(level, x, z);
                 int kids = 0, kidsReal = 0, kidsAsked = 0;
-                if (level > Far.MIN_LEVEL) for (int d = 0; d < 4; d++) {
+                if (level > Far.FINEST_LEVEL) for (int d = 0; d < 4; d++) {
                     Column kid = held(level - 1, 2 * x + (d & 1), 2 * z + (d >> 1));
                     if (kid != null && kid.meshed) kids++;
                     if (kid != null && !kid.preview) kidsReal++;
@@ -1147,7 +1169,7 @@ public final class FarRenderer {
                         .append(column != null && column.split ? "+split" : "").append(column != null && column.stamp != 0 ? "+fading" : "")
                         .append(column != null && column.throughStamp != 0 ? "+through" : "").append(column != null && column.unmasked ? "+unmasked" : "")
                         .append(Far.refined(level, x, z, bx, bz, finest) ? " mid" : " ring")
-                        .append(level > Far.MIN_LEVEL && ready(level, x, z, bx, bz) ? " ready" : "")
+                        .append(level > Far.FINEST_LEVEL && ready(level, x, z, bx, bz) ? " ready" : "")
                         .append(" kids ").append(kids).append("m/").append(kidsReal).append("r/").append(kidsAsked).append('a');
                 if (level >= 7) for (int d = 0; d < 4; d++) {
                     int kx = 2 * x + (d & 1), kz = 2 * z + (d >> 1);
@@ -1176,7 +1198,7 @@ public final class FarRenderer {
         var motion = player.getRootVehicle().getDeltaMovement();
         double blocksPerSecond = motion.horizontalDistance() * 20.0;
         double height = player.getY() - ground(player.getBlockX(), player.getBlockZ(), player.getY());
-        finest = finest(height, blocksPerSecond, finest);
+        finest = finest(height, blocksPerSecond, finest, NEAR_BLOCKS_LOD && FarZoom.finest == Far.FINEST_LEVEL);
         if (FarAtmosphere.CRUISES) cruise(height);
         fadeLength.tick(blocksPerSecond);
         if (ticks % MASK_TICKS == 0) mask();
@@ -1234,9 +1256,25 @@ public final class FarRenderer {
                 lastPlanOuter = outer;
                 lastPlanHole = currentHole;
                 zoomPlans.planned(ticks);
+                Vec3 eyePos = player.getEyePosition();
+                float playerYaw = player.getYRot(), playerPitch = player.getXRot();
+                if (zoomView != null) {
+                    hasZoomPlanPose = true;
+                    lastZoomEyeX = eyePos.x;
+                    lastZoomEyeY = eyePos.y;
+                    lastZoomEyeZ = eyePos.z;
+                    lastZoomYaw = playerYaw;
+                    lastZoomPitch = playerPitch;
+                } else {
+                    hasZoomPlanPose = false;
+                }
+                FarZoom.Motion zoomMotion = zoomView != null
+                        ? new FarZoom.Motion(smoothVelX, smoothVelY, smoothVelZ, smoothYawRate, smoothPitchRate)
+                        : FarZoom.Motion.STILL;
                 var input = new PlanSnapshot(bx, bz, FarLead.at(bx, bz, motion.x * 20.0, motion.z * 20.0),
-                        finest, currentHole, outer, lookX, lookZ, zoomView, player.getEyePosition(),
-                        player.getYRot(), player.getXRot(), patch == null || zoomView == null ? null : patch.ring(),
+                        finest, currentHole, outer, lookX, lookZ, zoomView, eyePos,
+                        playerYaw, playerPitch, zoomMotion, tanHalfHorizFov, tanHalfVertFov,
+                        patch == null || zoomView == null ? null : patch.ring(),
                         plannerColumns, plannerMeshed, walkSplit, zoomSplit, wantedKeys,
                         previewsOffered && PREVIEWS, previewsAsked.clone(), ticks, new PlanResult());
                 var batch = changedColumns;
@@ -1254,6 +1292,27 @@ public final class FarRenderer {
         }
     }
 
+    /** Wraps an angular delta in degrees into {@code [-180, 180)}. */
+    static float wrapDegrees(float delta) {
+        delta %= 360.0F;
+        if (delta >= 180.0F) delta -= 360.0F;
+        if (delta < -180.0F) delta += 360.0F;
+        return delta;
+    }
+
+    /** True when the exact eye moved past 8 blocks or exact yaw/pitch turned past 12% of half-FOV since the last zoom plan. */
+    static boolean zoomPoseDrifted(double eyeX, double eyeY, double eyeZ, float yaw, float pitch,
+            double lastX, double lastY, double lastZ, float lastYaw, float lastPitch,
+            double tanHalfH, double tanHalfV) {
+        double movedSq = square(eyeX - lastX) + square(eyeY - lastY) + square(eyeZ - lastZ);
+        if (movedSq > 8.0 * 8.0) return true;
+        double halfFovH = tanHalfH > 1e-6 ? Math.atan(tanHalfH) : Math.toRadians(35.0);
+        double halfFovV = tanHalfV > 1e-6 ? Math.atan(tanHalfV) : Math.toRadians(20.0);
+        double dYawRad = Math.abs(Math.toRadians(wrapDegrees(yaw - lastYaw))) * Math.cos(Math.toRadians(pitch));
+        double dPitchRad = Math.abs(Math.toRadians(pitch - lastPitch));
+        return dYawRad > 0.12 * halfFovH || dPitchRad > 0.12 * halfFovV;
+    }
+
     /**
      * Works out the zoomed view's eye (see {@link FarZoom}) from the last frame's projection and where
      * the player looks. Zoom counts against the game's field of view, or the default 70 degrees when
@@ -1262,6 +1321,30 @@ public final class FarRenderer {
     private void zoom(net.minecraft.world.entity.player.Player player) {
         double normal = 1 / Math.tan(Math.toRadians(Math.max(Minecraft.getInstance().options.fov().get(), 70)) / 2);
         var eye = player.getEyePosition();
+        float yaw = player.getYRot(), pitch = player.getXRot();
+        if (!hasMotionSample) {
+            hasMotionSample = true;
+            prevEyeX = eye.x; prevEyeY = eye.y; prevEyeZ = eye.z;
+            prevYaw = yaw; prevPitch = pitch;
+            smoothVelX = smoothVelY = smoothVelZ = 0.0;
+            smoothYawRate = smoothPitchRate = 0.0F;
+        } else {
+            double dx = eye.x - prevEyeX, dy = eye.y - prevEyeY, dz = eye.z - prevEyeZ;
+            float dYaw = wrapDegrees(yaw - prevYaw), dPitch = pitch - prevPitch;
+            prevEyeX = eye.x; prevEyeY = eye.y; prevEyeZ = eye.z;
+            prevYaw = yaw; prevPitch = pitch;
+            if (dx * dx + dy * dy + dz * dz > 100.0 * 100.0) {
+                smoothVelX = smoothVelY = smoothVelZ = 0.0;
+                smoothYawRate = smoothPitchRate = 0.0F;
+            } else {
+                double alpha = 0.45;
+                smoothVelX += alpha * (dx * 20.0 - smoothVelX);
+                smoothVelY += alpha * (dy * 20.0 - smoothVelY);
+                smoothVelZ += alpha * (dz * 20.0 - smoothVelZ);
+                smoothYawRate += (float) (alpha * (dYaw * 20.0F - smoothYawRate));
+                smoothPitchRate += (float) (alpha * (dPitch * 20.0F - smoothPitchRate));
+            }
+        }
         double height = eye.y - ground(player.getBlockX(), player.getBlockZ(), eye.y);
         FarZoom before = zoomView;
         FarZoom.nearBlocks = FarLod.nearReach();
@@ -1270,11 +1353,17 @@ public final class FarRenderer {
         bobHold = FarZoom.bobHold(Minecraft.getInstance().options.bobView().get(), player.bob, player.oBob, bobHold);
         zoomFovFactor = normal > 0 ? (float) Math.clamp(focal / normal, 1.0, 100.0) : 1.0f;
         zoomView = ZOOM ? FarZoom.at(focal / normal, spread * focal / normal, aspect, bobHold > 0, cullCurvature, eye.x, eye.y, eye.z, height,
-                player.getYRot(), player.getXRot(), zoomView) : null;
-        // A view that zooms in is planned for at once; panning/turning while zoomed is debounced (see FarPlanDebounce).
+                yaw, pitch, zoomView) : null;
+        // A view that zooms in is planned for at once; panning/turning or moving > 8 blocks while zoomed is debounced (see FarPlanDebounce).
         if (zoomView != null && zoomView != before) zoomPlans.changed(before == null || zoomView.steps() > before.steps());
+        else if (zoomView != null && hasZoomPlanPose
+                && zoomPoseDrifted(eye.x, eye.y, eye.z, yaw, pitch, lastZoomEyeX, lastZoomEyeY, lastZoomEyeZ, lastZoomYaw, lastZoomPitch,
+                        tanHalfHorizFov, tanHalfVertFov)) {
+            zoomPlans.changed(false);
+        }
         // The plan works out how much of the zoom counts; unzoomed, the walk drops it at once.
         if (zoomView == null) {
+            hasZoomPlanPose = false;
             zoomPlans.cancel();
             zoom = null;
             if (!zoomSplit.isEmpty()) {
@@ -1329,6 +1418,7 @@ public final class FarRenderer {
     /** Owned by one worker until completion. Column geometry is immutable after decode. */
     record PlanSnapshot(int bx, int bz, @Nullable int[] lead, int finest, int hole, int outer,
             double lookX, double lookZ, @Nullable FarZoom view, Vec3 eye, float yaw, float pitch,
+            FarZoom.Motion zoomMotion, double tanHalfH, double tanHalfV,
             @Nullable FarZoom.Ring ring, Long2ObjectOpenHashMap<Column> columns, LongOpenHashSet meshed,
             LongOpenHashSet walkSplit, LongOpenHashSet oldSplit, LongOpenHashSet oldWanted,
             boolean previews, Long2IntOpenHashMap asked, int tick, PlanResult out) {
@@ -1372,7 +1462,8 @@ public final class FarRenderer {
                 FarZoom.Horizon horizon = horizon();
                 LongArrayList seen = view.plan(horizon, eye.x, eye.y, eye.z, yaw, pitch, Far.column(bx, Far.MAX_LEVEL), Far.column(bz, Far.MAX_LEVEL), outer,
                         (level, x, z) -> columns.get(Far.key(level, x, z)),
-                        key -> Far.kept(key, bx, bz, finest, hole, outer), FarZoom.MAX_COLUMNS, split, ring);
+                        key -> Far.kept(key, bx, bz, finest, hole, outer), FarZoom.MAX_COLUMNS, split, ring,
+                        zoomMotion, tanHalfH, tanHalfV, oldSplit);
                 for (int i = 0; i < seen.size(); i++) {
                     long key = seen.getLong(i);
                     zoomed.add(key);
@@ -1770,7 +1861,10 @@ public final class FarRenderer {
         long x0 = (long) Far.x(key) * width, z0 = (long) Far.z(key) * width;
         long dx = Math.max(0, Math.max(x0 - bx, bx - (x0 + width))), dz = Math.max(0, Math.max(z0 - bz, bz - (z0 + width)));
         int x = Far.x(key), z = Far.z(key);
-        int levelHole = level == Far.MAX_LEVEL ? Math.min(hole, outer - 1) : hole;
+        int levelHole = Far.hole(level, hole, outer);
+        // Level-0 columns hidden directly under loaded near chunks wait behind the visible ring right outside them.
+        long hiddenNear = level == Far.FINEST_LEVEL
+                && blocksAway(x0, z0, width, bx, bz) < Math.max(0.0, FarZoom.nearBlocks - 32.0) ? (1L << 24) : 0L;
         if (RING_ORDER) {
             int up = level == STAND_IN_LEVELS && level + 2 <= Far.MAX_LEVEL ? 2 : level < Far.MAX_LEVEL ? 1 : 0;
             int pwidth = width << up;
@@ -1780,14 +1874,14 @@ public final class FarRenderer {
                 together = blocksAway(px0, pz0, pwidth, bx, bz) < ALL_ROUND ? 1.0 : 1.0 + (together - 1.0) * (FAR_BEHIND - 1.0) / (ViewOrder.BEHIND - 1.0);
             }
             long away = (long) (blocksAway(px0, pz0, pwidth, bx, bz) * together) * 32;
-            long drawn = away + 16 + (Far.MAX_LEVEL - level);
+            long drawn = away + 16 + (Far.MAX_LEVEL - level) + hiddenNear;
             if (!Far.refined(level, x, z, bx, bz, finest, hole, outer)) return drawn;
             if (Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level))) >= levelHole - 1) return drawn;
             return level <= STAND_IN_LEVELS && !ready.at(level, x, z, bx, bz) ? away + (Far.MAX_LEVEL - level) : drawn + (1L << 32);
         }
         double behind = ViewOrder.later(x0 + width / 2.0 - bx, z0 + width / 2.0 - bz, lookX, lookZ, width);
         double later = level == 7 ? LEVEL_7_LATER : level == 8 ? LEVEL_8_LATER : 1.0;
-        long order = (long) (Math.max(dx, dz) * 100 * behind * later) / width * 8 + level;
+        long order = (long) (Math.max(dx, dz) * 100 * behind * later) / width * 8 + level + hiddenNear;
         if (!Far.refined(level, x, z, bx, bz, finest, hole, outer)) return order;
         int rings = Math.max(Math.abs(x - Far.column(bx, level)), Math.abs(z - Far.column(bz, level)));
         if (rings >= levelHole - 1) return order;
@@ -1803,7 +1897,22 @@ public final class FarRenderer {
      * half the speed, so the levels do not flicker at the edge.
      */
     static int finest(double height, double blocksPerSecond, int current) {
-        int finest = Far.MIN_LEVEL;
+        return finest(height, blocksPerSecond, current, false);
+    }
+
+    /**
+     * As {@link #finest(double, double, int)}, optionally allowing {@link Far#FINEST_LEVEL} (1x1x1 single-block
+     * columns) right outside near chunks while close to the ground and moving below 100 blocks/s.
+     */
+    static int finest(double height, double blocksPerSecond, int current, boolean blockLevel) {
+        int finest = blockLevel ? Far.FINEST_LEVEL : Far.MIN_LEVEL;
+        if (finest == Far.FINEST_LEVEL) {
+            double blockHeight = Math.max(240.0, (double) Far.hole(Far.MIN_LEVEL) * Far.width(Far.FINEST_LEVEL));
+            double heightLimit = blockHeight * (Far.FINEST_LEVEL < current ? 0.8 : 1.0);
+            double speedLimit = 100.0 * (current > Far.FINEST_LEVEL ? 0.5 : 1.0);
+            if (height < heightLimit && blocksPerSecond < speedLimit) return Far.FINEST_LEVEL;
+            finest = Far.MIN_LEVEL;
+        }
         int hole = Far.hole();
         while (finest < Far.MAX_LEVEL && hole * Far.width(finest) * (finest < current ? 0.8 : 1.0) <= height) finest++;
         double slack = current > finest ? 0.5 : 1.0;
@@ -2483,6 +2592,7 @@ public final class FarRenderer {
         spread = Math.hypot(1 / projection.m00(), 1 / projection.m11());
         aspect = Math.abs(projection.m11() / projection.m00());
         tanHalfHorizFov = projection.m00() != 0.0F ? Math.abs(1.0 / projection.m00()) : 0.0;
+        tanHalfVertFov = projection.m11() != 0.0F ? Math.abs(1.0 / projection.m11()) : 0.0;
         gpu.fadeTicks(fadeLength.table());
         boolean pack = ShaderBlocks.packInUse();
         // A pack's shaders are built with neither the Earth's curve nor the haze (see FarShaders#PACK_VERTEX).
@@ -2912,7 +3022,7 @@ public final class FarRenderer {
         for (int at = Far.MAX_LEVEL; at > level; at--) {
             int ax = x >> (at - level), az = z >> (at - level);
             boolean meshed = places.meshed(at, ax, az);
-            boolean refined = Far.refined(at, ax, az, bx, bz, finest) || zoomed(at, ax, az, held(at, ax, az)) || !meshed && Far.refined(at, ax, az, bx, bz);
+            boolean refined = Far.refined(at, ax, az, bx, bz, finest) || zoomed(at, ax, az, held(at, ax, az)) || !meshed && Far.refined(at, ax, az, bx, bz, Far.FINEST_LEVEL);
             if (!refined || meshed && !childrenReady(at, ax, az, bx, bz)) break;
             path |= 1 << at;
         }
@@ -2959,7 +3069,7 @@ public final class FarRenderer {
         if (!walked || column.meshed || visited(column)) return;
         int level = column.level;
         if (walkPath(column) == (1 << Far.MAX_LEVEL + 1) - (1 << level + 1))
-            column.split = Far.refined(level, Far.x(column.key), Far.z(column.key), walkBx, walkBz) || zoomed(level, Far.x(column.key), Far.z(column.key), column);
+            column.split = Far.refined(level, Far.x(column.key), Far.z(column.key), walkBx, walkBz, Far.FINEST_LEVEL) || zoomed(level, Far.x(column.key), Far.z(column.key), column);
     }
 
     /** The places of the columns come since the last frame (see {@link #noteWalk}), by key: one gone again is not kept. */
@@ -3890,14 +4000,98 @@ public final class FarRenderer {
                 | (shownIndex & 0x1FFFFFL);
     }
 
+    /** Packs the 16 km {@link FarWaterBuffers#REGION} key {@code ((x>>14), (y>>14), (z>>14))} (always non-negative, distinct from {@link #NO_PLACE}). */
+    static long waterRegionKey(int x0, int baseY, int z0) {
+        int shift = Integer.numberOfTrailingZeros(FarWaterBuffers.REGION);
+        return ((long) (FarWaterBuffers.region(x0) >> shift) & 0x1FFFFFL) << 42
+                | ((long) (FarWaterBuffers.region(baseY) >> shift) & 0x1FFFFFL) << 21
+                | ((long) (FarWaterBuffers.region(z0) >> shift) & 0x1FFFFFL);
+    }
+
+    /**
+     * Zero-allocation per-frame grouper that buckets back-to-front water columns by 16 km {@link FarWaterBuffers#REGION}.
+     * Because columns are fed farthest-first, a region's first appearance is its farthest column, so distinct regions
+     * naturally land in exact back-to-front order while preserving exact back-to-front column order within each region.
+     */
+    static final class WaterRegionBuckets {
+        private static final int MAP_THRESHOLD = 16;
+        private long[] regionKeys = new long[32];
+        private int[] head = new int[32];
+        private int[] tail = new int[32];
+        private int[] items = new int[256];
+        private int[] next = new int[256];
+        private final Long2IntOpenHashMap map = new Long2IntOpenHashMap(64);
+        private int regionCount, itemCount;
+        private boolean useMap;
+
+        WaterRegionBuckets() { map.defaultReturnValue(-1); }
+
+        void reset() {
+            if (useMap) {
+                map.clear();
+                useMap = false;
+            }
+            regionCount = 0;
+            itemCount = 0;
+        }
+
+        void add(long regionKey, int item) {
+            int bucket = -1;
+            if (!useMap) {
+                for (int b = 0; b < regionCount; b++) {
+                    if (regionKeys[b] == regionKey) { bucket = b; break; }
+                }
+            } else {
+                bucket = map.get(regionKey);
+            }
+            if (bucket < 0) {
+                bucket = regionCount++;
+                if (bucket == regionKeys.length) {
+                    int size = regionKeys.length * 2;
+                    regionKeys = Arrays.copyOf(regionKeys, size);
+                    head = Arrays.copyOf(head, size);
+                    tail = Arrays.copyOf(tail, size);
+                }
+                regionKeys[bucket] = regionKey;
+                head[bucket] = -1;
+                tail[bucket] = -1;
+                if (useMap) {
+                    map.put(regionKey, bucket);
+                } else if (regionCount >= MAP_THRESHOLD) {
+                    map.clear();
+                    for (int b = 0; b < regionCount; b++) map.put(regionKeys[b], b);
+                    useMap = true;
+                }
+            }
+            int slot = itemCount++;
+            if (slot == items.length) {
+                int size = items.length * 2;
+                items = Arrays.copyOf(items, size);
+                next = Arrays.copyOf(next, size);
+            }
+            items[slot] = item;
+            next[slot] = -1;
+            if (head[bucket] < 0) head[bucket] = tail[bucket] = slot;
+            else {
+                next[tail[bucket]] = slot;
+                tail[bucket] = slot;
+            }
+        }
+
+        int regionCount() { return regionCount; }
+        int itemCount() { return itemCount; }
+        int head(int bucket) { return head[bucket]; }
+        int item(int slot) { return items[slot]; }
+        int next(int slot) { return next[slot]; }
+    }
+
     private long waterPlace(Column column, Vec3 position, long last, WaterOffset offset) {
         if (!FarWaterBuffers.BATCH) {
             offset.set((float) (column.x0 - position.x), (float) (column.baseY() - position.y), (float) (column.z0 - position.z));
             return NO_PLACE;
         }
         int x = FarWaterBuffers.region(column.x0), y = FarWaterBuffers.region(column.baseY()), z = FarWaterBuffers.region(column.z0);
-        int shift = Integer.numberOfTrailingZeros(FarWaterBuffers.REGION);
-        long place = ((long) (x >> shift) & 0x1FFFFF) << 42 | ((long) (y >> shift) & 0x1FFFFF) << 21 | (long) (z >> shift) & 0x1FFFFF;
+        long place = waterRegionKey(column.x0, column.baseY(), column.z0);
         if (place == last) return place;
         waterBuffers.flush();
         offset.set((float) (x - position.x), (float) (y - position.y), (float) (z - position.z));
@@ -3975,7 +4169,41 @@ public final class FarRenderer {
                         // Water walls go last: where the next level's water stands as high, its surface is
                         // already in the depth buffer and hides them, so they only show across a step.
                         IntArrayList water = pass == 0 ? waterSurfaces : waterEdges;
-                        for (int i = (FAST_WATER ? water.size() : shown) - 1; i >= 0; i--) {
+                        int count = FAST_WATER ? water.size() : shown;
+                        if (FarWaterBuffers.BATCH && view == null) {
+                            // Bucket by 16 km region while scanning back-to-front so distinct regions stay
+                            // back-to-front by farthest column and column order within each region is preserved.
+                            waterRegionBuckets.reset();
+                            for (int i = count - 1; i >= 0; i--) {
+                                int at = FAST_WATER ? water.getInt(i) : i;
+                                Column column = shownColumn(at);
+                                if (!FAST_WATER && (column.fade == FarGpu.FADE_IN || (pass == 0 ? column.water == null : !column.hasWaterWalls()))) continue;
+                                waterRegionBuckets.add(waterRegionKey(column.x0, column.baseY(), column.z0), at);
+                            }
+                            for (int b = 0, buckets = waterRegionBuckets.regionCount(); b < buckets; b++) {
+                                for (int slot = waterRegionBuckets.head(b); slot >= 0; slot = waterRegionBuckets.next(slot)) {
+                                    int at = waterRegionBuckets.item(slot);
+                                    Column column = shownColumn(at);
+                                    if (offset != null) {
+                                        place = waterPlace(column, position, place, (x, y, z) -> {
+                                            offset.set(x, y, z);
+                                            offset.upload();
+                                        });
+                                    }
+                                    if (pass == 0) {
+                                        waterBuffers.draw(column.water);
+                                        continue;
+                                    }
+                                    for (int side = 0; side < 4; side++) {
+                                        FarWaterBuffers.Mesh wall = column.waterWalls[side];
+                                        if (FAST_WATER ? (waterSides(at) & 1 << side) == 0 : wall == null || waterDrawn(beside(column, side))) continue;
+                                        waterBuffers.draw(wall);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        for (int i = count - 1; i >= 0; i--) {
                             int at = FAST_WATER ? water.getInt(i) : i;
                             Column column = shownColumn(at);
                             // Water stays with the finer level where two levels fade into each other.
@@ -4119,7 +4347,7 @@ public final class FarRenderer {
             Column child = kid(column, level, x, z, dx, dz);
             int cx = 2 * x + dx, cz = 2 * z + dz;
             boolean meshed = child != null && child.meshed;
-            if (FADE_THROUGH && level - 1 > Far.MIN_LEVEL && (meshed ? !child.split && !child.merging : true)
+            if (FADE_THROUGH && level - 1 > Far.FINEST_LEVEL && (meshed ? !child.split && !child.merging : true)
                     && Far.refined(level - 1, cx, cz, bx, bz, finest) && childrenReady(level - 1, cx, cz, bx, bz)) {
                 if (meshed) {
                     child.split = true;
@@ -4152,7 +4380,7 @@ public final class FarRenderer {
         if (!meshed && level <= finest) walkFine = true;
         // Rising into the jet stream layer makes a coarser level the finest: until its columns
         // arrive, the finer ones already here keep standing in for them.
-        boolean refined = Far.refined(level, x, z, bx, bz, finest) || zoomed(level, x, z, column) || !meshed && Far.refined(level, x, z, bx, bz);
+        boolean refined = Far.refined(level, x, z, bx, bz, finest) || zoomed(level, x, z, column) || !meshed && Far.refined(level, x, z, bx, bz, Far.FINEST_LEVEL);
         if (refined && (!meshed || childrenReady(level, x, z, bx, bz))) {
             // The outer ring of a level's middle: drawn under its children too, fading in as they fade out.
             // The shader puts the ring at the shared hole, so where the coarsest level keeps a narrower
@@ -4410,6 +4638,8 @@ public final class FarRenderer {
 
     void close() {
         FarZoom.finest = Far.MIN_LEVEL;
+        hasMotionSample = false;
+        hasZoomPlanPose = false;
         if (plainDepth != null) plainDepth.close();
         if (patch != null) patch.close();
         FarWaterShader.closeResources();

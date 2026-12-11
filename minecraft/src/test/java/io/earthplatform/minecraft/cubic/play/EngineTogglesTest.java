@@ -345,7 +345,9 @@ class EngineTogglesTest {
             Map.entry("iris.overworld", "command-line escape hatch for packs that need the Earth dimension ID"),
             Map.entry("far.replaySnapshots", "escape hatch for Flashback recordings only: keeps far columns so its snapshots can carry them; on by default only when Flashback is installed"),
             Map.entry("sable.followShips", "escape hatch for comparing Sable ship physics against the old fixed origin; only matters with Sable installed"),
-            Map.entry("zoom.cubes.shaders", "opt-in escape hatch to draw the real-block zoom patch under shader packs; off by default so shader-pack zoom uses full-frustum Level-0 Voxy terrain without a visible circle"));
+            Map.entry("zoom.cubes.shaders", "opt-in escape hatch to draw the real-block zoom patch under shader packs; off by default so shader-pack zoom uses full-frustum Level-0 Voxy terrain without a visible circle"),
+            Map.entry("zoom.cubes.patch", "opt-in escape hatch to enable the bounded real-block ZoomPatch in plain mode; off by default so both plain and shader modes share full-frustum ray-occluded FarZoom Level-0 blocks without circular cutout masks"),
+            Map.entry("far.nearBlocksLod", "escape hatch for comparing automatic Level-0 (1x1x1) single-block inner LOD ring right outside near chunks against starting far terrain at Level 1"));
 
     @Test void everyOnOffFlagInTheCodeHasAToggleOrAReasonItHasNone() throws IOException {
         Set<String> missing = new TreeSet<>(readsInTheSources().keySet());

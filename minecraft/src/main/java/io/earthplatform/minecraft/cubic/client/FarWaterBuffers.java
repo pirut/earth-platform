@@ -31,8 +31,8 @@ final class FarWaterBuffers {
 
     /** The corner of the cube (see {@link #REGION}) a block coordinate lies in. */
     static int region(int block) { return block & -REGION; }
-    /** A shared buffer page's default capacity, in quads. */
-    private static final int FIRST_QUADS = 1 << 14;
+    /** A shared buffer page's default capacity, in quads (~32 MiB for BLOCK format, matching FarGpu's 32 MiB arena). */
+    static final int FIRST_QUADS = 1 << 18;
 
     /** One surface or wall: a run of quads in a buffer. */
     static final class Mesh {
