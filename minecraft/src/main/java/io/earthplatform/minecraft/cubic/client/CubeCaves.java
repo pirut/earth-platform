@@ -53,6 +53,77 @@ final class CubeCaves {
     }
 
     /**
+     * Reusable flat-grid BFS workspace and membership result for {@link #search}, eliminating per-search
+     * {@link LongOpenHashSet} and queue allocations on the render thread.
+     */
+    static final class Reached {
+        private int[] marks = new int[4096];
+        private int mark;
+        private int generation;
+        private long[] keys = new long[4096];
+        private byte[] entered = new byte[4096];
+        private byte[] travelled = new byte[4096];
+        private int minX, minY, minZ, maxX, maxY, maxZ, width, depth, count;
+        private int rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ;
+
+        private void prepare(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, int capacity) {
+            this.minX = minX; this.minY = minY; this.minZ = minZ;
+            this.maxX = maxX; this.maxY = maxY; this.maxZ = maxZ;
+            this.width = maxX - minX + 1;
+            this.depth = maxZ - minZ + 1;
+            if (marks.length < capacity) {
+                marks = new int[Math.min(MAX_SEARCH_CUBES, Math.max(capacity, marks.length * 2))];
+                mark = 0;
+            }
+            if (++mark == Integer.MAX_VALUE) {
+                java.util.Arrays.fill(marks, 0);
+                mark = 1;
+            }
+            this.count = 0;
+            this.rMinX = Integer.MAX_VALUE; this.rMinY = Integer.MAX_VALUE; this.rMinZ = Integer.MAX_VALUE;
+            this.rMaxX = Integer.MIN_VALUE; this.rMaxY = Integer.MIN_VALUE; this.rMaxZ = Integer.MIN_VALUE;
+            this.generation++;
+        }
+
+        private void ensureQueue(int index, int capacity) {
+            if (index < keys.length) return;
+            int grown = Math.min(capacity, Math.max(index + 1, keys.length * 2));
+            keys = java.util.Arrays.copyOf(keys, grown);
+            entered = java.util.Arrays.copyOf(entered, grown);
+            travelled = java.util.Arrays.copyOf(travelled, grown);
+        }
+
+        private int cellIndex(int x, int y, int z) {
+            return ((y - minY) * depth + (z - minZ)) * width + (x - minX);
+        }
+
+        boolean contains(int x, int y, int z) {
+            if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) return false;
+            return marks[((y - minY) * depth + (z - minZ)) * width + (x - minX)] == mark;
+        }
+
+        boolean contains(long key) {
+            return contains(CubeKey.x(key), CubeKey.y(key), CubeKey.z(key));
+        }
+
+        int size() { return count; }
+        int generation() { return generation; }
+        boolean sealed() { return count > 0 && rMinX > minX && rMinY > minY && rMinZ > minZ && rMaxX < maxX && rMaxY < maxY && rMaxZ < maxZ; }
+        int minReachedX() { return rMinX; }
+        int minReachedY() { return rMinY; }
+        int minReachedZ() { return rMinZ; }
+        int maxReachedX() { return rMaxX; }
+        int maxReachedY() { return rMaxY; }
+        int maxReachedZ() { return rMaxZ; }
+
+        LongOpenHashSet toSet() {
+            LongOpenHashSet set = new LongOpenHashSet(count);
+            for (int i = 0; i < count; i++) set.add(keys[i]);
+            return set;
+        }
+    }
+
+    /**
      * The cubes the camera at block ({@code camX}, {@code camY}, {@code camZ}) can see into, searching only inside the
      * cube box {@code [minX..maxX] x [minY..maxY] x [minZ..maxZ]}; null when the camera's cube lies outside it (high
      * above the loaded cubes, say) or the box is empty or too large to search. In both cases nothing is culled.
@@ -60,28 +131,36 @@ final class CubeCaves {
      */
     static LongOpenHashSet reach(double camX, double camY, double camZ, Long2LongOpenHashMap visibility,
                                  int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        Reached scratch = new Reached();
+        return search(scratch, camX, camY, camZ, visibility, minX, minY, minZ, maxX, maxY, maxZ) ? scratch.toSet() : null;
+    }
+
+    /**
+     * Zero-allocation flat-grid cave BFS into {@code out}; returns {@code true} when {@code out} holds the
+     * reached cubes, or {@code false} when nothing should be culled (camera outside box, empty, or too large).
+     */
+    static boolean search(Reached out, double camX, double camY, double camZ, Long2LongOpenHashMap visibility,
+                          int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         int sx = (int) Math.floor(camX) >> 4, sy = (int) Math.floor(camY) >> 4, sz = (int) Math.floor(camZ) >> 4;
-        if (sx < minX || sx > maxX || sy < minY || sy > maxY || sz < minZ || sz > maxZ) return null;
+        if (sx < minX || sx > maxX || sy < minY || sy > maxY || sz < minZ || sz > maxZ) return false;
         int width = maxX - minX + 1, height = maxY - minY + 1, depth = maxZ - minZ + 1;
-        // The set used to be sized from the int product width * height * depth. After a teleport the
-        // meshes at both ends are still loaded for a frame, and that product overflows an int. From the
-        // Serengeti to Everest's summit, on the default world, it is negative, and fastutil throws
-        // "The expected number of elements must be nonnegative".
-        long volume = (long) width * height * depth;
-        if (volume < 1 || volume > MAX_SEARCH_CUBES) return null;
-        int capacity = (int) volume;
-        LongOpenHashSet reached = new LongOpenHashSet(Math.min(capacity, 1 << 16));
-        // Breadth first, so each cube is reached by its shortest path, as vanilla's search does.
-        long[] keys = new long[Math.min(capacity, 1 << 16)];
-        byte[] entered = new byte[keys.length], travelled = new byte[keys.length];
+        if (width < 1 || height < 1 || depth < 1) return false;
+        long area = (long) width * depth;
+        if (area < 1 || area > MAX_SEARCH_CUBES / height) return false;
+        int capacity = (int) (area * height);
+        out.prepare(minX, minY, minZ, maxX, maxY, maxZ, capacity);
+        int[] marks = out.marks;
+        int mark = out.mark;
         int head = 0, tail = 0;
         long start = CubeKey.pack(sx, sy, sz);
-        reached.add(start);
-        keys[tail] = start; entered[tail] = -1; travelled[tail] = 0; tail++;
+        marks[out.cellIndex(sx, sy, sz)] = mark;
+        out.ensureQueue(0, capacity);
+        out.keys[0] = start; out.entered[0] = -1; out.travelled[0] = 0; tail = 1;
+        int rMinX = sx, rMaxX = sx, rMinY = sy, rMaxY = sy, rMinZ = sz, rMaxZ = sz;
         long checkFrom = (long) CHECK_FROM * CHECK_FROM;
         while (head < tail) {
-            long key = keys[head];
-            int from = entered[head], mask = travelled[head];
+            long key = out.keys[head];
+            int from = out.entered[head], mask = out.travelled[head];
             head++;
             int x = CubeKey.x(key), y = CubeKey.y(key), z = CubeKey.z(key);
             long faces = from < 0 ? OPEN : visibility.getOrDefault(key, OPEN);
@@ -92,21 +171,26 @@ final class CubeCaves {
                 if (from >= 0 && !joins(faces, OPPOSITE[from], d)) continue;
                 int nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
                 if (nx < minX || nx > maxX || ny < minY || ny > maxY || nz < minZ || nz > maxZ) continue;
-                long next = CubeKey.pack(nx, ny, nz);
-                if (reached.contains(next)) continue;
+                int idx = ((ny - minY) * depth + (nz - minZ)) * width + (nx - minX);
+                if (marks[idx] == mark) continue;
                 double cx = (nx << 4) + 8 - camX, cy = (ny << 4) + 8 - camY, cz = (nz << 4) + 8 - camZ;
-                if (LINE && cx * cx + cy * cy + cz * cz > checkFrom && !seesBack(nx, ny, nz, sx, sy, sz, camX, camY, camZ, reached)) continue;
-                reached.add(next);
-                if (tail == keys.length) {
-                    int grown = Math.min(capacity, keys.length * 2);
-                    keys = java.util.Arrays.copyOf(keys, grown);
-                    entered = java.util.Arrays.copyOf(entered, grown);
-                    travelled = java.util.Arrays.copyOf(travelled, grown);
-                }
-                keys[tail] = next; entered[tail] = (byte) d; travelled[tail] = (byte) (mask | 1 << d); tail++;
+                if (LINE && cx * cx + cy * cy + cz * cz > checkFrom && !seesBack(nx, ny, nz, sx, sy, sz, camX, camY, camZ, out)) continue;
+                marks[idx] = mark;
+                if (nx < rMinX) rMinX = nx; if (nx > rMaxX) rMaxX = nx;
+                if (ny < rMinY) rMinY = ny; if (ny > rMaxY) rMaxY = ny;
+                if (nz < rMinZ) rMinZ = nz; if (nz > rMaxZ) rMaxZ = nz;
+                out.ensureQueue(tail, capacity);
+                out.keys[tail] = CubeKey.pack(nx, ny, nz);
+                out.entered[tail] = (byte) d;
+                out.travelled[tail] = (byte) (mask | 1 << d);
+                tail++;
             }
         }
-        return reached;
+        out.count = tail;
+        out.rMinX = rMinX; out.rMaxX = rMaxX;
+        out.rMinY = rMinY; out.rMaxY = rMaxY;
+        out.rMinZ = rMinZ; out.rMaxZ = rMaxZ;
+        return true;
     }
 
     /**
@@ -119,7 +203,7 @@ final class CubeCaves {
      * more than {@link #CHECK_FROM} blocks off were left out, with far terrain cut away under them as drawn.
      */
     private static boolean seesBack(int x, int y, int z, int sx0, int sy0, int sz0, double camX, double camY, double camZ,
-                                    LongOpenHashSet reached) {
+                                    Reached reached) {
         double px = (x << 4) + 8, py = (y << 4) + 8, pz = (z << 4) + 8;
         if (seesBack(x, y, z, px, py, pz, sx0, sy0, sz0, camX, camY, camZ, reached)) return true;
         for (int corner = 0; corner < 8; corner++) {
@@ -133,7 +217,7 @@ final class CubeCaves {
     private static final double CORNER = 7.5;
 
     private static boolean seesBack(int x, int y, int z, double px, double py, double pz, int sx0, int sy0, int sz0,
-                                    double camX, double camY, double camZ, LongOpenHashSet reached) {
+                                    double camX, double camY, double camZ, Reached reached) {
         // The search goes out a step at a time, so every cube fewer steps from the camera's than this one has been
         // reached already if it ever will be; those as many steps away or more may not have been yet, and are not asked.
         int steps0 = Math.abs(x - sx0) + Math.abs(y - sy0) + Math.abs(z - sz0);
@@ -145,7 +229,7 @@ final class CubeCaves {
             px += sx; py += sy; pz += sz;
             int qx = (int) Math.floor(px) >> 4, qy = (int) Math.floor(py) >> 4, qz = (int) Math.floor(pz) >> 4;
             if (Math.abs(qx - sx0) + Math.abs(qy - sy0) + Math.abs(qz - sz0) >= steps0) continue;
-            if (!reached.contains(CubeKey.pack(qx, qy, qz))) return false;
+            if (!reached.contains(qx, qy, qz)) return false;
         }
         return true;
     }

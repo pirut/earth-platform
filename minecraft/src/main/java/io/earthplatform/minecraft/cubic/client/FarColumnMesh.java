@@ -1553,15 +1553,44 @@ final class FarColumnMesh {
      * {@code q3}: lookId[13:0], aoDark0[15:14], aoDark1[17:16], aoDark2[19:18], normal[31:20].
      */
     void pack(IntArrayList out, int x, int z, Direction direction, int width, int y256, int extent, long look) {
+        pack16(out, x, z, direction, width, Math.floorDiv(y256 + 8, 16), extent, look);
+    }
+
+    /** Packs one voxel face whose {@code y16} height is already quantized to 1/16 blocks. */
+    void pack16(IntArrayList out, int x, int z, Direction direction, int width, int y16, int extent, long look) {
         int slot = job.slot() & VOXEL_SLOT_MASK;
         int light = (int) (look & 0xFF);
         int lookId = (int) ((look >>> 8) & VOXEL_LOOK_MASK);
         int aoDark = (int) ((look >>> 22) & 0xFF);
         int normal = (int) ((look >>> 40) & 0xFFF);
         out.add(x | z << 5 | direction.get3DDataValue() << 10 | (width - 1) << 13 | light << 17 | (slot & 0x7F) << 25);
-        out.add(Math.floorDiv(y256 + 8, 16));
+        out.add(y16);
         out.add(Math.min(extent, 0xFFFFF) | ((slot >>> 7) & 0x3FF) << 20 | ((aoDark >>> 6) & 3) << 30);
         out.add(lookId | (aoDark & 0x3F) << 14 | normal << 20);
+    }
+
+    /** 1-entry cache for water face tint/shading across consecutive ocean/lake cells sharing (state, biome, dir). */
+    @Nullable private BlockState cachedWaterState;
+    @Nullable private Holder<Biome> cachedWaterBiome;
+    @Nullable private Direction cachedWaterDir;
+    private int cachedWaterShadedRgb, cachedWaterFaceAlpha, cachedWaterColourPacked;
+
+    private void cacheWaterLook(BlockState state, Holder<Biome> biome, Direction direction) {
+        if (state == cachedWaterState && biome == cachedWaterBiome && direction == cachedWaterDir) return;
+        FarFaces.Face face = job.faces().face(state, direction);
+        int tint = job.faces().tint(state, biome, face);
+        int dirIdx = direction.get3DDataValue();
+        float dirShade = job.shade()[dirIdx];
+        int multiplied = multiply(face.rgb(), tint);
+        cachedWaterShadedRgb = shade(multiplied, dirShade);
+        cachedWaterFaceAlpha = Math.max(COARSE_WATER_ALPHA, face.rgb() >>> 24);
+        boolean textured = texturedWater && !face.plain();
+        int rgb = textured ? tint : multiplied;
+        int alpha = textured ? 255 : cachedWaterFaceAlpha;
+        cachedWaterColourPacked = alpha << 24 | (textured ? shade(rgb, dirShade) : cachedWaterShadedRgb);
+        cachedWaterState = state;
+        cachedWaterBiome = biome;
+        cachedWaterDir = direction;
     }
 
     /** Non-linear depth-to-alpha buckets (0..32m water column depth) for Beer-Lambert absorption in {@code earthplatform_water.fsh}. */
@@ -1580,20 +1609,17 @@ final class FarColumnMesh {
 
     /** Vertex ARGB for merged water quads at any level, encoding water-column depth in alpha for plain mode. */
     private int mergedWaterColour(BlockState state, Holder<Biome> biome, Direction direction, int cell, int faceHeight) {
-        FarFaces.Face face = job.faces().face(state, direction);
-        int tint = job.faces().tint(state, biome, face);
-        int rgb = multiply(face.rgb(), tint);
-        int shaded = shade(rgb, job.shade()[direction.get3DDataValue()]);
+        cacheWaterLook(state, biome, direction);
         int alpha;
         if (job.shaderIds() != null) {
-            alpha = Math.max(COARSE_WATER_ALPHA, face.rgb() >>> 24);
+            alpha = cachedWaterFaceAlpha;
         } else {
             int bedRow = scratch.waterBed[cell];
             float depthBlocks = bedRow < 0 ? 32.0F
                     : Math.max(0.0F, (faceHeight - ((bedRow + 1) * voxel - job.drops()[cell])) * (1.0F / UNIT));
             alpha = waterDepthAlpha(depthBlocks);
         }
-        return alpha << 24 | shaded;
+        return alpha << 24 | cachedWaterShadedRgb;
     }
 
     /** One water face drawn on its own, from {@code y} up by {@code height} (both in 1/256 blocks); up and down faces take no height. */
@@ -1624,15 +1650,8 @@ final class FarColumnMesh {
 
     /** A water face's vertex colour: its biome tint, times its average colour when flat, shaded for its side. */
     int colour(BlockState state, Holder<Biome> biome, Direction direction) {
-        FarFaces.Face face = job.faces().face(state, direction);
-        int tint = job.faces().tint(state, biome, face);
-        // A plain face (no texture to show, see FarFaces.Face#plain) lies on the white sprite and carries its colour here.
-        boolean textured = texturedWater && !face.plain();
-        int rgb = textured ? tint : multiply(face.rgb(), tint);
-        // Flat faces have no texture to carry water's see-through alpha, so the vertices do. Merged water
-        // this far out stands for deep water, nearly opaque, so the bed under it does not show through.
-        int alpha = textured ? 255 : Math.max(COARSE_WATER_ALPHA, face.rgb() >>> 24);
-        return alpha << 24 | shade(rgb, job.shade()[direction.get3DDataValue()]);
+        cacheWaterLook(state, biome, direction);
+        return cachedWaterColourPacked;
     }
 
     /** One side of a box of blocks, in blocks from the column's base. */
@@ -1682,6 +1701,10 @@ final class FarColumnMesh {
         private final int[] tail = new int[1024];
         private final int[] touchedBuckets = new int[1024];
         private int touchedBucketCount;
+        /** 64 planes (4 directions x 16 planes): bit {@code u} set when bucket (index, plane, u) received a face. */
+        private final int[] planeUMask = new int[64];
+        /** Bitmask over the 64 planes with at least one touched bucket so {@link #emitSides} skips all empty buckets. */
+        private long activePlanes;
 
         private int[] from = new int[INITIAL_PIECES];
         private int[] to = new int[INITIAL_PIECES];
@@ -1697,19 +1720,23 @@ final class FarColumnMesh {
         }
 
         void add(int index, int cell, int pFrom, int pTo, long pLook, int pGroup) {
+            // Quantize to 1/16 blocks BEFORE merging so cells within 1/16 block coalesce cleanly.
+            int f16 = Math.floorDiv(pFrom + 8, 16);
+            int t16 = Math.floorDiv(pTo + 8, 16);
+            if (t16 <= f16) return;
             int bucket = (index << 8) | cell;
             int t = tail[bucket];
             if (t >= 0) {
-                if (to[t] == pFrom && look[t] == pLook && group[t] == pGroup) {
-                    to[t] = pTo;
+                if (to[t] == f16 && look[t] == pLook && group[t] == pGroup) {
+                    to[t] = t16;
                     return;
                 }
-                if (pFrom < from[t]) anyOutOfOrder = true;
+                if (f16 < from[t]) anyOutOfOrder = true;
             }
             int p = count++;
             if (p == from.length) grow();
-            from[p] = pFrom;
-            to[p] = pTo;
+            from[p] = f16;
+            to[p] = t16;
             look[p] = pLook;
             group[p] = pGroup;
             next[p] = -1;
@@ -1717,6 +1744,12 @@ final class FarColumnMesh {
                 head[bucket] = p;
                 tail[bucket] = p;
                 touchedBuckets[touchedBucketCount++] = bucket;
+                boolean alongX = index < 2;
+                int plane = alongX ? (cell >>> 4) : (cell & 15);
+                int u = alongX ? (cell & 15) : (cell >>> 4);
+                int planeIdx = (index << 4) | plane;
+                planeUMask[planeIdx] |= 1 << u;
+                activePlanes |= 1L << planeIdx;
             } else {
                 next[t] = p;
                 tail[bucket] = p;
@@ -1735,39 +1768,41 @@ final class FarColumnMesh {
         void emitSides(FarColumnMesh builder, IntArrayList[] groups) {
             if (count == 0) return;
             if (anyOutOfOrder) sortAndStackOutOfOrder();
-            for (int index = 0; index < 4; index++) {
+            for (long planes = activePlanes; planes != 0L; planes &= planes - 1L) {
+                int planeIdx = Long.numberOfTrailingZeros(planes);
+                int index = planeIdx >>> 4;
+                int plane = planeIdx & 15;
                 int dirBase = index << 8;
                 Direction direction = DIRECTIONS[index + 2];
-                boolean alongX = direction.getAxis() == Direction.Axis.Z;
-                int eastOff = direction == Direction.EAST ? 1 : 0;
-                int southOff = direction == Direction.SOUTH ? 1 : 0;
-                for (int plane = 0; plane < 16; plane++) {
-                    for (int u = 0; u < 16; u++) {
-                        int bucket = dirBase | (alongX ? (plane << 4) | u : (u << 4) | plane);
-                        for (int p = head[bucket]; p >= 0; p = next[p]) {
-                            int grp = group[p];
-                            if ((grp & USED_BIT) != 0) continue;
-                            int pf = from[p], pt = to[p];
-                            long pl = look[p];
-                            int width = 1;
-                            while (u + width < 16) {
-                                int nbBucket = dirBase | (alongX ? (plane << 4) | (u + width) : ((u + width) << 4) | plane);
-                                int match = -1;
-                                for (int q = head[nbBucket]; q >= 0; q = next[q]) {
-                                    if (group[q] == grp && from[q] == pf && to[q] == pt && look[q] == pl) {
-                                        match = q;
-                                        break;
-                                    }
+                boolean alongX = index < 2;
+                int eastOff = index == 3 ? 1 : 0;
+                int southOff = index == 1 ? 1 : 0;
+                int uBits = planeUMask[planeIdx];
+                for (int rem = uBits; rem != 0; rem &= rem - 1) {
+                    int u = Integer.numberOfTrailingZeros(rem);
+                    int bucket = dirBase | (alongX ? (plane << 4) | u : (u << 4) | plane);
+                    for (int p = head[bucket]; p >= 0; p = next[p]) {
+                        int grp = group[p];
+                        if ((grp & USED_BIT) != 0) continue;
+                        int pf = from[p], pt = to[p];
+                        long pl = look[p];
+                        int width = 1;
+                        while (u + width < 16 && (uBits & (1 << (u + width))) != 0) {
+                            int nbBucket = dirBase | (alongX ? (plane << 4) | (u + width) : ((u + width) << 4) | plane);
+                            int match = -1;
+                            for (int q = head[nbBucket]; q >= 0; q = next[q]) {
+                                if (group[q] == grp && from[q] == pf && to[q] == pt && look[q] == pl) {
+                                    match = q;
+                                    break;
                                 }
-                                if (match < 0) break;
-                                group[match] = grp | USED_BIT;
-                                width++;
                             }
-                            int x = alongX ? u : plane + eastOff;
-                            int z = alongX ? plane + southOff : u;
-                            int f16 = Math.floorDiv(pf + 8, 16), t16 = Math.floorDiv(pt + 8, 16);
-                            if (t16 > f16) builder.pack(groups[grp], x, z, direction, width, pf, t16 - f16, pl);
+                            if (match < 0) break;
+                            group[match] = grp | USED_BIT;
+                            width++;
                         }
+                        int x = alongX ? u : plane + eastOff;
+                        int z = alongX ? plane + southOff : u;
+                        builder.pack16(groups[grp], x, z, direction, width, pf, pt - pf, pl);
                     }
                 }
             }
@@ -1815,6 +1850,10 @@ final class FarColumnMesh {
                 head[b] = -1;
                 tail[b] = -1;
             }
+            for (long planes = activePlanes; planes != 0L; planes &= planes - 1L) {
+                planeUMask[Long.numberOfTrailingZeros(planes)] = 0;
+            }
+            activePlanes = 0L;
             touchedBucketCount = 0;
             count = 0;
             anyOutOfOrder = false;

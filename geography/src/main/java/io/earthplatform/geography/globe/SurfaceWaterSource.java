@@ -48,7 +48,12 @@ public final class SurfaceWaterSource implements AutoCloseable {
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
     private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
 
-    private static final class Last { long key = -1; byte[] block; }
+    private static final class Last {
+        private static final int SLOTS = 8;
+        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
+        final byte[][] blocks = new byte[SLOTS][];
+        int cursor;
+    }
 
     /** Where one file's blocks are; no blocks for a square without a file. */
     private record Index(int width, int height, int compression, long[] offsets, long[] counts) {
@@ -88,11 +93,25 @@ public final class SurfaceWaterSource implements AutoCloseable {
         int across = Math.ceilDiv(SQUARE * PIXELS_PER_DEGREE, TILE), index = (py / TILE) * across + px / TILE;
         long key = (long) square << 32 | index;
         Last cached = recent.get();
-        if (cached.key != key) {
-            cached.block = block(square, index);
-            cached.key = key;
+        byte[] block = null;
+        int c = cached.cursor;
+        if (cached.keys[c] == key) block = cached.blocks[c];
+        else {
+            for (int i = 0; i < Last.SLOTS; i++) {
+                if (cached.keys[i] == key) {
+                    cached.cursor = i;
+                    block = cached.blocks[i];
+                    break;
+                }
+            }
+            if (block == null) {
+                block = block(square, index);
+                int next = (c + 1) & (Last.SLOTS - 1);
+                cached.keys[next] = key;
+                cached.blocks[next] = block;
+                cached.cursor = next;
+            }
         }
-        byte[] block = cached.block;
         if (block.length == 0) return 0;
         int value = block[(py % TILE) * TILE + px % TILE] & 0xFF;
         return value > 100 ? 0 : value;
@@ -110,13 +129,13 @@ public final class SurfaceWaterSource implements AutoCloseable {
     }
 
     private byte[] block(int square, int index) {
-        Index header = index(square);
-        if (index >= header.offsets.length) return new byte[0];
         long key = (long) square << 32 | index;
         synchronized (memory) {
             byte[] hit = memory.get(key);
             if (hit != null) return hit;
         }
+        Index header = index(square);
+        if (index >= header.offsets.length) return new byte[0];
         byte[] decoded = files.singleFlight(inFlight, key, () -> readBlock(square, index, header), "surface water block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
@@ -125,6 +144,8 @@ public final class SurfaceWaterSource implements AutoCloseable {
     }
 
     private Index index(int square) {
+        CompletableFuture<Index> have = indexes.get(square);
+        if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
         CompletableFuture<Index> mine = new CompletableFuture<>(), shared = indexes.putIfAbsent(square, mine);
         if (shared == null) {
             try { mine.complete(readIndex(square)); }

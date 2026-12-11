@@ -71,14 +71,15 @@ final class FarFaceMerger {
 
     void addOpaque(Direction direction, int x, int vy, int z, int height, long look) {
         dirty = true;
+        int y16 = Math.floorDiv(height + 8, 16);
         int slot = acquireSlot(direction.get3DDataValue(), vy);
         int id;
-        if (lastOpaqueId != 0 && look == lastLook && height == lastHeight) {
+        if (lastOpaqueId != 0 && look == lastLook && y16 == lastHeight) {
             id = lastOpaqueId;
         } else {
-            id = internOpaque(look, height);
+            id = internOpaque(look, y16);
             lastLook = look;
-            lastHeight = height;
+            lastHeight = y16;
             lastOpaqueId = id;
         }
         grids[(slot << 8) | (z << 4) | x] = id;
@@ -257,7 +258,7 @@ final class FarFaceMerger {
                             for (int k = 0; k < width; k++) grids[clearBase + k] = 0;
                         }
                         int idx = id - 1;
-                        builder.pack(out, x, z, dir, width, heightById[idx], depth - 1, lookById[idx]);
+                        builder.pack16(out, x, z, dir, width, heightById[idx], depth - 1, lookById[idx]);
                         x += width - 1;
                     }
                 }

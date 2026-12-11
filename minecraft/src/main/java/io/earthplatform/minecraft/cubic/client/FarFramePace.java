@@ -1,0 +1,32 @@
+package io.earthplatform.minecraft.cubic.client;
+
+/**
+ * Smoothed frame time that far terrain's budgets follow, damping single-frame hitches while adapting
+ * cleanly to sustained frame-rate changes. Render thread only.
+ */
+final class FarFramePace {
+    static final long START = 16_000_000L, MOST = 250_000_000L;
+    static final int SMOOTHING = 8;
+    static final int MESH_GROWTH = 128;
+
+    private long last = START, previous = START, smoothed = START;
+
+    void frame(long nanos) {
+        previous = last;
+        last = Math.clamp(nanos, 0, 1_000_000_000L);
+        long paced = Math.min(CubeWorkBudget.pace(last, previous), MOST);
+        smoothed += (paced - smoothed) / SMOOTHING;
+    }
+
+    long smoothed() { return smoothed; }
+
+    static final long FRAME_60 = 16_666_667L;
+
+    static long uploadBytes(long per60, long smoothed) {
+        return Math.max(per60 / 16, (long) (per60 * (double) smoothed / FRAME_60));
+    }
+
+    static int meshCap(int previous, int target) {
+        return target <= previous ? target : Math.min(target, previous + MESH_GROWTH);
+    }
+}

@@ -26,10 +26,12 @@ public final class GlobalElevation {
     private final GlobalElevation bathymetry;
     private final ThreadLocal<Last> last = ThreadLocal.withInitial(Last::new);
 
-    /** A thread's most recent tile, and room for one kernel's pixels. */
+    /** A thread's 8-slot MRU tile cache, and room for one kernel's pixels. */
     private static final class Last {
-        long key = -1;
-        float[] tile;
+        private static final int SLOTS = 8;
+        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
+        final float[][] tiles = new float[SLOTS][];
+        int cursor;
         final float[] kernel = new float[16];
     }
 
@@ -88,13 +90,30 @@ public final class GlobalElevation {
         long ix = (long) Math.floor(px), iy = (long) Math.floor(py);
         double fx = px - ix, fy = py - iy;
         float[] raw = kernel(ix, iy);
+        if (bathymetry != null && allZero(raw)) {
+            double scale = (double) (1L << BATHYMETRY_ZOOM) / tilesAcross;
+            double size = (double) tilesAcross * TerrariumTileSource.TILE_SIZE;
+            double wx = (px + 0.5) % size;
+            if (wx < 0) wx += size;
+            double wy = Math.max(0.0, Math.min(size - 1.0, py + 0.5));
+            return Math.min(0.0, bathymetry.atPixel(wx * scale - 0.5, wy * scale - 0.5));
+        }
+        double wx0 = weight(-1 - fx), wx1 = weight(-fx), wx2 = weight(1 - fx), wx3 = weight(2 - fx);
         double result = 0;
         for (int j = -1; j <= 2; j++) {
-            double row = 0;
-            for (int i = -1; i <= 2; i++) row += pixel(raw[(j + 1) * 4 + i + 1], ix + i, iy + j) * weight(i - fx);
+            int rowBase = (j + 1) * 4;
+            double row = pixel(raw[rowBase], ix - 1, iy + j) * wx0
+                    + pixel(raw[rowBase + 1], ix, iy + j) * wx1
+                    + pixel(raw[rowBase + 2], ix + 1, iy + j) * wx2
+                    + pixel(raw[rowBase + 3], ix + 2, iy + j) * wx3;
             result += row * weight(j - fy);
         }
         return result;
+    }
+
+    private static boolean allZero(float[] kernel) {
+        for (int k = 0; k < 16; k++) if (kernel[k] != 0f) return false;
+        return true;
     }
 
     /** Elevation at the centre of an integer block column. */
@@ -112,22 +131,40 @@ public final class GlobalElevation {
             double px = mercator.pixelX(blockX, zoom) - 0.5, py = mercator.pixelY(blockZ, zoom) - 0.5;
             long ix = (long) Math.floor(px), iy = (long) Math.floor(py);
             double fx = px - ix, fy = py - iy;
-            double value = 0, dx = 0, dy = 0, sea = 0;
             float[] kernel = kernel(ix, iy);
+            if (bathymetry != null && allZero(kernel)) {
+                double value = bathymetry.sample(blockX, blockZ, out);
+                if (value > 0.0) {
+                    value = 0.0;
+                    out[0] = 0.0;
+                    out[1] = 0.0;
+                }
+                out[2] = 1.0;
+                return value;
+            }
+            double wx0 = weight(-1 - fx), wx1 = weight(-fx), wx2 = weight(1 - fx), wx3 = weight(2 - fx);
+            double dwx0 = -slope(-1 - fx), dwx1 = -slope(-fx), dwx2 = -slope(1 - fx), dwx3 = -slope(2 - fx);
+            double value = 0, dx = 0, dy = 0, sea = 0;
             for (int j = -1; j <= 2; j++) {
                 double wy = weight(j - fy), dwy = -slope(j - fy);
-                for (int i = -1; i <= 2; i++) {
-                    double wx = weight(i - fx), dwx = -slope(i - fx);
-                    float raw = kernel[(j + 1) * 4 + i + 1];
+                int rowBase = (j + 1) * 4;
+                double rVal = 0, rDx = 0, rSea = 0;
+                for (int i = 0; i < 4; i++) {
+                    double wx = i == 0 ? wx0 : i == 1 ? wx1 : i == 2 ? wx2 : wx3;
+                    double dwx = i == 0 ? dwx0 : i == 1 ? dwx1 : i == 2 ? dwx2 : dwx3;
+                    float raw = kernel[rowBase + i];
                     double p = raw;
                     if (raw == 0f && bathymetry != null) {
-                        p = fill(ix + i, iy + j);
-                        sea += wx * wy;
+                        p = fill(ix + i - 1, iy + j);
+                        rSea += wx;
                     }
-                    value += p * wx * wy;
-                    dx += p * dwx * wy;
-                    dy += p * wx * dwy;
+                    rVal += p * wx;
+                    rDx += p * dwx;
                 }
+                value += rVal * wy;
+                dx += rDx * wy;
+                dy += rVal * dwy;
+                sea += rSea * wy;
             }
             double pixelsPerBlock = 1.0 / mercator.blocksPerPixel(zoom);
             out[0] = dx * pixelsPerBlock;
@@ -146,22 +183,40 @@ public final class GlobalElevation {
         double px = px0 - 0.5, py = py0 - 0.5;
         long ix = (long) Math.floor(px), iy = (long) Math.floor(py);
         double fx = px - ix, fy = py - iy;
-        double value = 0, dx = 0, dy = 0, sea = 0;
         float[] kernel = kernel(ix, iy);
+        if (bathymetry != null && allZero(kernel)) {
+            double value = bathymetry.sample(blockX, blockZ, out);
+            if (value > 0.0) {
+                value = 0.0;
+                out[0] = 0.0;
+                out[1] = 0.0;
+            }
+            out[2] = 1.0;
+            return value;
+        }
+        double wx0 = weight(-1 - fx), wx1 = weight(-fx), wx2 = weight(1 - fx), wx3 = weight(2 - fx);
+        double dwx0 = -slope(-1 - fx), dwx1 = -slope(-fx), dwx2 = -slope(1 - fx), dwx3 = -slope(2 - fx);
+        double value = 0, dx = 0, dy = 0, sea = 0;
         for (int j = -1; j <= 2; j++) {
             double wy = weight(j - fy), dwy = -slope(j - fy);
-            for (int i = -1; i <= 2; i++) {
-                double wx = weight(i - fx), dwx = -slope(i - fx);
-                float raw = kernel[(j + 1) * 4 + i + 1];
+            int rowBase = (j + 1) * 4;
+            double rVal = 0, rDx = 0, rSea = 0;
+            for (int i = 0; i < 4; i++) {
+                double wx = i == 0 ? wx0 : i == 1 ? wx1 : i == 2 ? wx2 : wx3;
+                double dwx = i == 0 ? dwx0 : i == 1 ? dwx1 : i == 2 ? dwx2 : dwx3;
+                float raw = kernel[rowBase + i];
                 double p = raw;
                 if (raw == 0f && bathymetry != null) {
-                    p = fill(ix + i, iy + j);
-                    sea += wx * wy;
+                    p = fill(ix + i - 1, iy + j);
+                    rSea += wx;
                 }
-                value += p * wx * wy;
-                dx += p * dwx * wy;
-                dy += p * wx * dwy;
+                rVal += p * wx;
+                rDx += p * dwx;
             }
+            value += rVal * wy;
+            dx += rDx * wy;
+            dy += rVal * dwy;
+            sea += rSea * wy;
         }
         // Transform pixel-space derivatives (dH/dpx, dH/dpy) to block-space (dH/dblockX, dH/dblockZ) via local 2x2 Jacobian.
         double totalPixels = MercatorGrid.pixelsAt(zoom);
@@ -221,9 +276,10 @@ public final class GlobalElevation {
         long ix = (long) Math.floor(px), iy = (long) Math.floor(py);
         double fx = px - ix, fy = py - iy, result = 0;
         float[] raw = kernel(ix, iy);
+        double wx0 = weight(-1 - fx), wx1 = weight(-fx), wx2 = weight(1 - fx), wx3 = weight(2 - fx);
         for (int j = -1; j <= 2; j++) {
-            double row = 0;
-            for (int i = -1; i <= 2; i++) row += raw[(j + 1) * 4 + i + 1] * weight(i - fx);
+            int rowBase = (j + 1) * 4;
+            double row = raw[rowBase] * wx0 + raw[rowBase + 1] * wx1 + raw[rowBase + 2] * wx2 + raw[rowBase + 3] * wx3;
             result += row * weight(j - fy);
         }
         return result;
@@ -238,12 +294,22 @@ public final class GlobalElevation {
     }
 
     private float[] tile(Last cached, int tx, int ty) {
-        long key = ((long) tx << 32) | ty;
-        if (cached.key != key) {
-            cached.tile = tiles.tile(zoom, tx, ty);
-            cached.key = key;
+        long key = ((long) tx << 32) | (ty & 0xFFFFFFFFL);
+        long[] keys = cached.keys;
+        int c = cached.cursor;
+        if (keys[c] == key) return cached.tiles[c];
+        for (int i = 0; i < Last.SLOTS; i++) {
+            if (keys[i] == key) {
+                cached.cursor = i;
+                return cached.tiles[i];
+            }
         }
-        return cached.tile;
+        float[] loaded = tiles.tile(zoom, tx, ty);
+        int next = (c + 1) & (Last.SLOTS - 1);
+        keys[next] = key;
+        cached.tiles[next] = loaded;
+        cached.cursor = next;
+        return loaded;
     }
 
     /**

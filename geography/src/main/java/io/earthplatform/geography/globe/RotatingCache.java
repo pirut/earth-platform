@@ -1,0 +1,118 @@
+package io.earthplatform.geography.globe;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+
+/**
+ * Two-generation concurrent cache that rotates {@code current -> previous} on overflow instead of
+ * cliff-edge {@code clear()}, avoiding cold-cache thundering herds across worker pools. Also hosts
+ * lock-free {@link #singleFlight} request coalescing for expensive spatial cache misses.
+ */
+public final class RotatingCache<K, V> {
+    private volatile ConcurrentHashMap<K, V> current = new ConcurrentHashMap<>();
+    private volatile ConcurrentHashMap<K, V> previous = new ConcurrentHashMap<>();
+    private final int generationCap;
+
+    /** {@code totalCap} is split across the two generations so steady-state memory stays bounded. */
+    public RotatingCache(int totalCap) {
+        this.generationCap = Math.max(16, totalCap / 2);
+    }
+
+    public V get(K key) {
+        ConcurrentHashMap<K, V> cur = current;
+        V value = cur.get(key);
+        if (value != null) return value;
+        value = previous.get(key);
+        if (value != null) cur.putIfAbsent(key, value);
+        return value;
+    }
+
+    public boolean containsKey(K key) {
+        return current.containsKey(key) || previous.containsKey(key);
+    }
+
+    public V put(K key, V value) {
+        return target().put(key, value);
+    }
+
+    public V putIfAbsent(K key, V value) {
+        return target().putIfAbsent(key, value);
+    }
+
+    public void remove(K key) {
+        current.remove(key);
+        previous.remove(key);
+    }
+
+    public int size() { return current.size() + previous.size(); }
+
+    public void clear() {
+        synchronized (this) {
+            current = new ConcurrentHashMap<>();
+            previous = new ConcurrentHashMap<>();
+        }
+    }
+
+    /** Drops the older generation under memory pressure, and rotates if current still exceeds the scaled cap. */
+    public void shed() {
+        int cap = Math.max(16, MemoryPressure.scaled(generationCap));
+        if (previous.isEmpty() && current.size() <= cap) return;
+        synchronized (this) {
+            if (!previous.isEmpty()) previous = new ConcurrentHashMap<>();
+            if (current.size() > cap) {
+                previous = current;
+                current = new ConcurrentHashMap<>();
+            }
+        }
+    }
+
+    private ConcurrentHashMap<K, V> target() {
+        int cap = Math.max(16, MemoryPressure.scaled(generationCap));
+        ConcurrentHashMap<K, V> cur = current;
+        if (cur.size() >= cap) {
+            synchronized (this) {
+                if (current.size() >= cap) {
+                    previous = current;
+                    current = new ConcurrentHashMap<>();
+                }
+                cur = current;
+            }
+        }
+        return cur;
+    }
+
+    /**
+     * Coalesces concurrent misses for {@code key}: the first caller computes {@code supplier} outside any
+     * map lock and publishes the result, while concurrent waiters block on its future instead of duplicating work.
+     */
+    public static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier) {
+        CompletableFuture<V> existing = inflight.get(key);
+        if (existing != null) return join(existing);
+        CompletableFuture<V> own = new CompletableFuture<>();
+        existing = inflight.putIfAbsent(key, own);
+        if (existing != null) return join(existing);
+        try {
+            V result = supplier.get();
+            own.complete(result);
+            return result;
+        } catch (Throwable error) {
+            own.completeExceptionally(error);
+            throw error;
+        } finally {
+            inflight.remove(key, own);
+        }
+    }
+
+    private static <V> V join(CompletableFuture<V> future) {
+        try {
+            return future.join();
+        } catch (CompletionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof RuntimeException re) throw re;
+            if (cause instanceof Error e) throw e;
+            throw error;
+        }
+    }
+}

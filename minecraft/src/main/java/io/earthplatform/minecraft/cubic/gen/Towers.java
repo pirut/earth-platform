@@ -1,6 +1,9 @@
 package io.earthplatform.minecraft.cubic.gen;
 
 import io.earthplatform.geography.globe.MemoryPressure;
+import io.earthplatform.geography.globe.RotatingCache;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
@@ -168,20 +171,26 @@ public final class Towers {
         return best;
     }
 
+    private final ConcurrentHashMap<Long, CompletableFuture<double[][]>> blockInflight = new ConcurrentHashMap<>();
+
     /** The towers whose tops lie in a block of hill cells, each as {@link #survey} finds it. */
     private double[][] towers(long bi, long bj) {
         long key = HashCommon.mix(bi << 32 ^ (bj & 0xFFFFFFFFL));
         double[][] known = blocks.get(key);
         if (known != null) return known;
-        double[][] found = new double[0][];
-        for (int dj = 0; dj < BLOCK_CELLS; dj++) for (int di = 0; di < BLOCK_CELLS; di++) {
-            double[] hill = survey(bi * BLOCK_CELLS + di, bj * BLOCK_CELLS + dj);
-            if (hill.length == 0) continue;
-            found = Arrays.copyOf(found, found.length + 1);
-            found[found.length - 1] = hill;
-        }
-        blocks.putIfAbsent(key, found);
-        return found;
+        return RotatingCache.singleFlight(blockInflight, key, () -> {
+            double[][] again = blocks.get(key);
+            if (again != null) return again;
+            double[][] found = new double[0][];
+            for (int dj = 0; dj < BLOCK_CELLS; dj++) for (int di = 0; di < BLOCK_CELLS; di++) {
+                double[] hill = survey(bi * BLOCK_CELLS + di, bj * BLOCK_CELLS + dj);
+                if (hill.length == 0) continue;
+                found = Arrays.copyOf(found, found.length + 1);
+                found[found.length - 1] = hill;
+            }
+            blocks.putIfAbsent(key, found);
+            return found;
+        });
     }
 
     private static final double[] NONE = new double[0];

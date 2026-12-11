@@ -598,6 +598,8 @@ public final class ClimateSource implements AutoCloseable {
     }
 
     private Header header(Layer layer) {
+        CompletableFuture<Header> have = headers.get(layer);
+        if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(layer, mine);
         if (shared == null) {
             try { mine.complete(readHeader(layer)); }

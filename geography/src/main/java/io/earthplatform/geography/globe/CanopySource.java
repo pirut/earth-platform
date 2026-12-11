@@ -53,10 +53,15 @@ public final class CanopySource implements AutoCloseable {
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
     private final LruMap<Long, byte[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
-    /** Each thread's last block, so reads that stay in one block skip the shared cache. */
+    /** Each thread's 8-slot MRU block cache, so seam reads skip the shared synchronized LRU. */
     private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
 
-    private static final class Last { long key = -1; byte[] block; }
+    private static final class Last {
+        private static final int SLOTS = 8;
+        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
+        final byte[][] blocks = new byte[SLOTS][];
+        int cursor;
+    }
 
     /**
      * @param base              URI prefix the files are named under
@@ -86,16 +91,53 @@ public final class CanopySource implements AutoCloseable {
         if (Math.abs(latitude) >= MAX_LATITUDE) return UNKNOWN;
         double world = 1L << WORLD_BITS, fx = (wrap(longitude) + 180) / 360 * world;
         double radians = Math.toRadians(latitude), fy = (1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2 * world;
+        return metresAtPixel(fx, fy, overview);
+    }
+
+    /**
+     * Direct Web Mercator lookup from continuous block coordinates, avoiding latitude/longitude
+     * {@code atan(exp)} and {@code log(tan + sec)} trig round-trips.
+     */
+    public int metres(MercatorGrid grid, double blockX, double blockZ, int overview) {
+        if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
+        if (!Double.isFinite(blockX) || !Double.isFinite(blockZ)) throw new IllegalArgumentException("Invalid block position " + blockX + ", " + blockZ);
+        if (!grid.inBounds(blockZ)) return UNKNOWN;
+        double worldWidth = grid.worldWidthBlocks();
+        double ux = blockX / worldWidth + 0.5;
+        ux -= Math.floor(ux);
+        double uy = blockZ / worldWidth + 0.5;
+        if (uy <= 0.0 || uy >= 1.0) return UNKNOWN;
+        double world = 1L << WORLD_BITS;
+        return metresAtPixel(ux * world, uy * world, overview);
+    }
+
+    private int metresAtPixel(double fx, double fy, int overview) {
+        double world = 1L << WORLD_BITS;
         int gx = (int) Math.min(world - 1, Math.max(0, fx)), gy = (int) Math.min(world - 1, Math.max(0, fy));
         int tile = (gy >> TILE_BITS) << TILE_ZOOM | gx >> TILE_BITS;
         int px = (gx & (1 << TILE_BITS) - 1) >> overview, py = (gy & (1 << TILE_BITS) - 1) >> overview;
-        long key = blockKey(tile, overview, py >> BLOCK_BITS, px >> BLOCK_BITS);
+        int row = py >> BLOCK_BITS, col = px >> BLOCK_BITS;
+        long key = blockKey(tile, overview, row, col);
         Last cached = recent.get();
-        if (cached.key != key) {
-            cached.block = block(tile, overview, py >> BLOCK_BITS, px >> BLOCK_BITS);
-            cached.key = key;
+        byte[] block = null;
+        int c = cached.cursor;
+        if (cached.keys[c] == key) block = cached.blocks[c];
+        else {
+            for (int i = 0; i < Last.SLOTS; i++) {
+                if (cached.keys[i] == key) {
+                    cached.cursor = i;
+                    block = cached.blocks[i];
+                    break;
+                }
+            }
+            if (block == null) {
+                block = block(tile, overview, row, col);
+                int next = (c + 1) & (Last.SLOTS - 1);
+                cached.keys[next] = key;
+                cached.blocks[next] = block;
+                cached.cursor = next;
+            }
         }
-        byte[] block = cached.block;
         if (block.length == 0) return UNKNOWN;
         int metres = block[(py & BLOCK - 1) << BLOCK_BITS | px & BLOCK - 1] & 0xFF;
         return metres == NO_DATA ? UNKNOWN : metres;
@@ -136,17 +178,17 @@ public final class CanopySource implements AutoCloseable {
     }
 
     private byte[] block(int tile, int overview, int row, int column) {
+        long key = blockKey(tile, overview, row, column);
+        synchronized (memory) {
+            byte[] hit = memory.get(key);
+            if (hit != null) return hit;
+        }
         Header header = header(tile);
         if (header.levels.length == 0) return new byte[0];
         Level level = header.levels[overview];
         int across = Math.ceilDiv(level.width, BLOCK);
         int index = row * across + column;
         if (column >= across || index < 0 || index >= level.offsets.length) return new byte[0];
-        long key = blockKey(tile, overview, row, column);
-        synchronized (memory) {
-            byte[] hit = memory.get(key);
-            if (hit != null) return hit;
-        }
         byte[] decoded = files.singleFlight(inFlight, key, () -> readBlock(tile, overview, index, header, level), "canopy height block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
@@ -155,6 +197,8 @@ public final class CanopySource implements AutoCloseable {
     }
 
     private Header header(int tile) {
+        CompletableFuture<Header> have = headers.get(tile);
+        if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(tile, mine);
         if (shared == null) {
             try { mine.complete(readHeader(tile)); }

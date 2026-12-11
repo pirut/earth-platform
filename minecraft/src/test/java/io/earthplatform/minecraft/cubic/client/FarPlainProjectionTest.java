@@ -214,4 +214,53 @@ class FarPlainProjectionTest {
         assertTrue(narrow > wide, "narrow " + narrow + " wide " + wide);
         assertEquals(0.8F * 96 * (float) FarPlainDepth.depthShare(perspective(10, 16.0 / 9)), narrow, 1e-3);
     }
+
+    @Test void linearDepthReconstructsViewDepthAcrossRangeForPlainBobbedAndTiltedProjections() {
+        double[] depths = {50, 200, 1_000, 5_000, 20_000};
+        double[] params = new double[4];
+        for (Matrix4f game : projections()) {
+            float near = FarPlainDepth.near(game, 192);
+            Matrix4f far = FarPlainDepth.projection(game, near);
+            assertNotNull(far);
+            FarPlainDepth.linearDepth(game, params, 0);
+            FarPlainDepth.linearDepth(far, params, 2);
+            assertTrue(params[0] <= -0.99 && params[1] < 0, "game linear params: " + params[0] + ", " + params[1]);
+            assertTrue(params[2] <= -0.99 && params[3] < 0, "far linear params: " + params[2] + ", " + params[3]);
+
+            float gameA = (float) params[0], gameB = (float) params[1];
+            float farA = (float) params[2], farB = (float) params[3];
+            for (double wTarget : depths) {
+                // Place a point on a slanted screen ray at view depth wTarget.
+                Vector3d ray = along(game, 0.4, -0.3, 1000.0);
+                Vector4d cRay = clip(game, ray);
+                Vector3d point = along(game, 0.4, -0.3, 1000.0 * (wTarget / cRay.w));
+                Vector4d cGame = clip(game, point);
+                Vector4d cFar = clip(far, point);
+                assertEquals(wTarget, cGame.w, wTarget * 1e-5);
+                assertEquals(wTarget, cFar.w, wTarget * 1e-5);
+
+                // Double-precision recovery for both projections. Note that game's float32 Matrix4f (near=0.05, far=2048)
+                // accumulates ~2e-7 rounding across 6 chained bobbing+nausea multiplies, which scales with w^2 / 0.1;
+                // far's projection has near >= 8 so its b is > 150x larger and stays tight out to 20 km.
+                double zGameNdc = cGame.z / cGame.w;
+                double zFarNdc = cFar.z / cFar.w;
+                if (wTarget <= 1_000) {
+                    double gameTol = Math.max(0.01, wTarget * wTarget * 1e-6);
+                    assertEquals(wTarget, params[1] / (zGameNdc + params[0]), gameTol, "double game w at " + wTarget);
+                }
+                assertEquals(wTarget, params[3] / (zFarNdc + params[2]), Math.max(1e-3, wTarget * 1e-4), "double far w at " + wTarget);
+
+                // Float32 shader formula from earthplatform_water.fsh: w = B / min(depth * 2.0 - 1.0 + A, -1e-9).
+                float farDepth01 = (float) (zFarNdc * 0.5 + 0.5);
+                float waterW = farB / Math.min(farDepth01 * 2.0F - 1.0F + farA, -1e-9F);
+                assertEquals(wTarget, waterW, Math.max(0.15, wTarget * 2e-3), "float32 far waterW at " + wTarget);
+
+                if (wTarget <= 500) {
+                    float gameDepth01 = (float) (zGameNdc * 0.5 + 0.5);
+                    float blockW = gameB / Math.min(gameDepth01 * 2.0F - 1.0F + gameA, -1e-9F);
+                    assertEquals(wTarget, blockW, Math.max(0.25, wTarget * 5e-3), "float32 near blockW at " + wTarget);
+                }
+            }
+        }
+    }
 }

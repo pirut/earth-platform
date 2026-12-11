@@ -414,7 +414,27 @@ public final class ServerCubeWorld extends CubeWorld {
         if (closed || cubes.containsKey(key) || pending.contains(key)) return false;
         if (failureRetries.isBlocked(key, ticks)) return false;
         int x = CubeKey.x(key), y = CubeKey.y(key), z = CubeKey.z(key);
-        // Drain any pending async untouched store for this key before reading storage, then read on the reader pool.
+        // Drain any pending async untouched store for this key before reading storage; unexplored regions skip the reader pool straight to workers.
+        if (!untouchedStores.tryDrainKeyNow(key)) return false;
+        if (!storage.hasRegion(key)) {
+            pending.add(key);
+            try {
+                workers.execute(() -> {
+                    try {
+                        TickShare.giveWay();
+                        if (closing) { droppedKeys.add(key); return; }
+                        if (always || wanted(x, y, z)) { ready.add(generateCube(key, x, y, z)); generated.increment(); }
+                        else { droppedKeys.add(key); dropped.increment(); }
+                    } catch (Throwable failure) {
+                        ready.add(failed(key, x, y, z, failure));
+                    }
+                });
+                return true;
+            } catch (RejectedExecutionException rejected) {
+                pending.remove(key);
+                return false;
+            }
+        }
         return submitReadRequest(key, pending, untouchedStores, reads, () -> {
             if (closing) { droppedKeys.add(key); return; } // a read queued as the world closes would hold its region's lock against the last save
             if (!always && !wanted(x, y, z)) { droppedKeys.add(key); dropped.increment(); return; }
@@ -611,8 +631,11 @@ public final class ServerCubeWorld extends CubeWorld {
         CubeCodec.PendingTicks validTicks = CubeCodec.filterForCube(cube.key, entry.pendingTicks());
         pendingTickDispatcher.put(cube.key, validTicks);
         surveys.openBehind(cube.x, cube.y, cube.z, openFaces(cube.section), quietCap());
-        server.getPoiManager().checkConsistencyWithBlocks(SectionPos.of(cube.x, cube.y, cube.z), cube.section);
-        CubicPoiClaims.reclaim(server, SectionPos.of(cube.x, cube.y, cube.z));
+        SectionPos poiPos = SectionPos.of(cube.x, cube.y, cube.z);
+        server.getPoiManager().checkConsistencyWithBlocks(poiPos, cube.section);
+        if (cube.section.maybeHas(net.minecraft.world.entity.ai.village.poi.PoiTypes::hasPoi)) {
+            CubicPoiClaims.reclaim(server, poiPos);
+        }
         refreshTops(cube);
         staleLightAround(cube.x, cube.y, cube.z);
     }
@@ -1126,8 +1149,11 @@ public final class ServerCubeWorld extends CubeWorld {
         if (!validTicks.isEmpty()) pendingTickDispatcher.put(result.key, validTicks);
         surveys.openBehind(cube.x, cube.y, cube.z, result.open, quietCap());
         // Points of interest at cubic heights live only in memory: rebuild them from the blocks.
-        server.getPoiManager().checkConsistencyWithBlocks(SectionPos.of(cube.x, cube.y, cube.z), cube.section);
-        CubicPoiClaims.reclaim(server, SectionPos.of(cube.x, cube.y, cube.z));
+        SectionPos poiPos = SectionPos.of(cube.x, cube.y, cube.z);
+        server.getPoiManager().checkConsistencyWithBlocks(poiPos, cube.section);
+        if (cube.section.maybeHas(net.minecraft.world.entity.ai.village.poi.PoiTypes::hasPoi)) {
+            CubicPoiClaims.reclaim(server, poiPos);
+        }
         long column = CubeKey.column(cube.x, cube.z);
         if (result.baseline != null && !tops.containsKey(column)) tops.put(column, result.baseline.clone()); // read off this thread
         refreshTops(cube);
@@ -1501,12 +1527,12 @@ public final class ServerCubeWorld extends CubeWorld {
         }
         if (local) {
             List<CompoundTag> entities = blockEntityTags(cube);
-            LevelChunkSection copy = copySection(cube.section);
+            LevelChunkSection copy = copySection(cube.section, codec.biomeRegistry());
             LocalPipe.CubeSendResult cubeResult = LocalPipe.sendCube(dimension, localEpoch, cube.x, cube.y, cube.z, copy, entities);
             if (cubeResult == LocalPipe.CubeSendResult.SENT) {
                 watcher.sent.add(cube.key);
                 watcher.stood.remove(cube.key);
-                return copy.getSerializedSize() + 12;
+                return 1024;
             }
             if (cubeResult == LocalPipe.CubeSendResult.EPOCH_MISMATCH) return -1;
             CubePayloads.CubeData data = new CubePayloads.CubeData(cube.x, cube.y, cube.z, CubeCodec.sectionBytes(copy), entities);
@@ -1532,6 +1558,15 @@ public final class ServerCubeWorld extends CubeWorld {
      * resizes the server container and throws {@code IllegalArgumentException} on the client's storage.
      */
     static <T> PalettedContainer<T> deepCopyContainer(PalettedContainerRO<T> source) {
+        if (source instanceof PalettedContainerDeepCopy.ContainerHook<?> hook) {
+            try {
+                @SuppressWarnings("unchecked")
+                PalettedContainer<T> fast = ((PalettedContainerDeepCopy.ContainerHook<T>) hook).earthplatform$deepCopy();
+                return fast;
+            } catch (RuntimeException fallback) {
+                // Exotic third-party Palette implementation: fall back to the wire copy path below.
+            }
+        }
         PalettedContainer<T> copy = source.recreate();
         FriendlyByteBuf buf = LOCAL_COPY_BUF.get();
         buf.clear();
@@ -1541,16 +1576,41 @@ public final class ServerCubeWorld extends CubeWorld {
     }
 
     private LevelChunkSection copyStandInSection() {
-        LevelChunkSection section = new LevelChunkSection(standInStates.recreate(), standInBiomes.recreate());
-        section.recalcBlockCounts();
-        return section;
+        LevelChunkSection section = new LevelChunkSection(codec.biomeRegistry());
+        if (section instanceof io.earthplatform.minecraft.cubic.mixin.LevelChunkSectionAccess access) {
+            access.earthplatform$setStates(standInStates.recreate());
+            access.earthplatform$setBiomes(standInBiomes.recreate());
+            access.earthplatform$setNonEmptyBlockCount((short) 4096);
+            access.earthplatform$setTickingBlockCount((short) 0);
+            access.earthplatform$setTickingFluidCount((short) 0);
+            return section;
+        }
+        return new LevelChunkSection(standInStates.recreate(), standInBiomes.recreate());
     }
 
     /** Deep-copies a live section's states and biomes so the local client never races with server mutations. */
     static LevelChunkSection copySection(LevelChunkSection source) {
-        LevelChunkSection copy = new LevelChunkSection(deepCopyContainer(source.getStates()), deepCopyContainer(source.getBiomes()));
-        copy.recalcBlockCounts();
-        return copy;
+        return copySection(source, null);
+    }
+
+    static LevelChunkSection copySection(LevelChunkSection source, @Nullable net.minecraft.core.Registry<net.minecraft.world.level.biome.Biome> biomes) {
+        PalettedContainer<BlockState> states = deepCopyContainer(source.getStates());
+        PalettedContainer<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomeCopy = deepCopyContainer(source.getBiomes());
+        if (biomes != null && source instanceof io.earthplatform.minecraft.cubic.mixin.LevelChunkSectionAccess srcAccess) {
+            try {
+                LevelChunkSection copy = new LevelChunkSection(biomes);
+                io.earthplatform.minecraft.cubic.mixin.LevelChunkSectionAccess dstAccess = (io.earthplatform.minecraft.cubic.mixin.LevelChunkSectionAccess) copy;
+                dstAccess.earthplatform$setStates(states);
+                dstAccess.earthplatform$setBiomes(biomeCopy);
+                dstAccess.earthplatform$setNonEmptyBlockCount(srcAccess.earthplatform$nonEmptyBlockCount());
+                dstAccess.earthplatform$setTickingBlockCount(srcAccess.earthplatform$tickingBlockCount());
+                dstAccess.earthplatform$setTickingFluidCount(srcAccess.earthplatform$tickingFluidCount());
+                return copy;
+            } catch (RuntimeException fallback) {
+                // Fall back to the 2-arg constructor below if the biome registry lacks Biomes.PLAINS.
+            }
+        }
+        return new LevelChunkSection(states, biomeCopy);
     }
 
     private static boolean skyNear(long key, int cx, int cy, int cz, int slack) {
@@ -2315,7 +2375,7 @@ public final class ServerCubeWorld extends CubeWorld {
     private void storeUntouched(Cube cube) {
         long key = cube.key;
         int x = cube.x, y = cube.y, z = cube.z;
-        LevelChunkSection section = new LevelChunkSection(cube.section.getStates().copy(), cube.section.getBiomes());
+        LevelChunkSection section = copySection(cube.section, codec.biomeRegistry());
         List<CompoundTag> blockEntities = new ArrayList<>();
         for (BlockEntity entity : cube.blockEntities.values()) {
             if (!entity.isRemoved()) blockEntities.add(entity.saveWithFullMetadata(server.registryAccess()));

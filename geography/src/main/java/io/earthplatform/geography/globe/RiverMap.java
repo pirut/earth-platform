@@ -106,7 +106,13 @@ public final class RiverMap {
     private static final double SQRT2 = Math.sqrt(2);
     private final LruMap<Long, Traced> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<Traced>> inFlight = new ConcurrentHashMap<>();
-    private final ThreadLocal<Traced> recent = new ThreadLocal<>();
+    private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
+
+    private static final class Last {
+        private static final int SLOTS = 8;
+        final Traced[] tiles = new Traced[SLOTS];
+        int cursor;
+    }
 
     /** One traced square: strength per pixel (0 to 255), cell maxima, and optional drainage-backing bitset. */
     private record Traced(long key, byte[] strength, byte[] cells, long[] drained) {
@@ -375,8 +381,17 @@ public final class RiverMap {
     private Traced traced(int column, int row) {
         column = Math.floorMod(column, SurfaceWaterSource.ACROSS);
         long key = (long) (row / TILE) << 32 | column / TILE;
-        Traced last = recent.get();
-        if (last != null && last.key == key) return last;
+        Last cached = recent.get();
+        int c = cached.cursor;
+        Traced hit = cached.tiles[c];
+        if (hit != null && hit.key == key) return hit;
+        for (int i = 0; i < Last.SLOTS; i++) {
+            Traced t = cached.tiles[i];
+            if (t != null && t.key == key) {
+                cached.cursor = i;
+                return t;
+            }
+        }
         Traced traced;
         synchronized (memory) { traced = memory.get(key); }
         if (traced == null) {
@@ -403,7 +418,9 @@ public final class RiverMap {
             }
             traced = DataWaits.join(shared);
         }
-        recent.set(traced);
+        int next = (c + 1) & (Last.SLOTS - 1);
+        cached.tiles[next] = traced;
+        cached.cursor = next;
         return traced;
     }
 

@@ -57,10 +57,15 @@ public final class CopernicusSource implements AutoCloseable {
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
     private final LruMap<Long, Block> memory = new LruMap<>(32);
     private final Map<Long, CompletableFuture<Block>> inFlight = new ConcurrentHashMap<>();
-    /** Each thread's last block, so reads that stay in one block skip the shared cache. */
+    /** Each thread's 8-slot MRU block cache, so seam reads skip the shared synchronized LRU. */
     private final ThreadLocal<Last> recent = ThreadLocal.withInitial(Last::new);
 
-    private static final class Last { long key = -1; Block block; }
+    private static final class Last {
+        private static final int SLOTS = 8;
+        final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
+        final Block[] blocks = new Block[SLOTS];
+        int cursor;
+    }
 
     /** A decoded block, cut to the part inside the image: {@code width} x {@code height} metres. */
     private record Block(int width, int height, float[] metres) {}
@@ -147,11 +152,25 @@ public final class CopernicusSource implements AutoCloseable {
         int blockRow = row / level.tileHeight, blockColumn = column / level.tileWidth;
         long key = blockKey(square, overview, blockRow, blockColumn);
         Last cached = recent.get();
-        if (cached.key != key) {
-            cached.block = block(square, overview, level, blockRow, blockColumn);
-            cached.key = key;
+        Block block = null;
+        int c = cached.cursor;
+        if (cached.keys[c] == key) block = cached.blocks[c];
+        else {
+            for (int i = 0; i < Last.SLOTS; i++) {
+                if (cached.keys[i] == key) {
+                    cached.cursor = i;
+                    block = cached.blocks[i];
+                    break;
+                }
+            }
+            if (block == null) {
+                block = block(square, overview, level, blockRow, blockColumn);
+                int next = (c + 1) & (Last.SLOTS - 1);
+                cached.keys[next] = key;
+                cached.blocks[next] = block;
+                cached.cursor = next;
+            }
         }
-        Block block = cached.block;
         return block.metres[(row - blockRow * level.tileHeight) * block.width + column - blockColumn * level.tileWidth];
     }
 

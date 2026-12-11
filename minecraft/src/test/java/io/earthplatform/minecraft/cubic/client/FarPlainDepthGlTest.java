@@ -79,7 +79,7 @@ class FarPlainDepthGlTest {
         GL20C.glDeleteProgram(program);
         int runtime = GlShaders.link(vsh, FarWaterShader.injectDefine(fsh, FarWaterShader.RUNTIME_FSH_HEADER), "runtime curved water with precise depth");
         for (String uniform : new String[] {"EarthSun", "EarthTime", "EarthCamera", "EarthEdge", "EarthNearReach", "EarthAtmosphere", "EarthWaterSprite",
-                "EarthPrecise", "EarthBlocks", "EarthGameProjection", "EarthFarInverse", "EarthGameSteps"})
+                "EarthPrecise", "EarthBlocks", "EarthDepthLinear"})
             assertNotEquals(-1, GL20C.glGetUniformLocation(runtime, uniform), uniform);
         GL20C.glDeleteProgram(runtime);
         assertEquals(GL11C.GL_NO_ERROR, GL11C.glGetError());

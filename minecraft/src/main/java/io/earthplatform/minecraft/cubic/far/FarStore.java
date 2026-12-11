@@ -108,7 +108,7 @@ public final class FarStore implements AutoCloseable {
     /** Writer-thread running total of bytes on disk and bytes appended since the last live trim. */
     private long storedBytes, writtenSinceTrim;
 
-    private record PendingOp(long key, int epoch, boolean remove, @Nullable byte[] bytes, @Nullable Supplier<byte[]> supplier) {}
+    private record PendingOp(long key, int epoch, boolean remove, boolean preFramed, @Nullable byte[] bytes, @Nullable Supplier<byte[]> supplier) {}
 
     private record PreparedWrite(long key, boolean remove, @Nullable byte[] recordBytes, int packedLength) {}
 
@@ -363,21 +363,23 @@ public final class FarStore implements AutoCloseable {
     }
 
     /**
-     * Any thread. Keeps a column, unless its key was taken out since {@code epoch} was read: it was then made from
-     * ground that has changed since, and the column made after the change is the one to keep.
+     * Any thread. Compresses and frames {@code column} on the calling worker thread before enqueuing
+     * into the single writer thread, unless its key was taken out since {@code epoch} was read.
      */
     public void put(long key, int epoch, byte[] column) {
-        if (!ready || closed || Far.level(key) < Far.MIN_LEVEL) return;
-        enqueuePut(new PendingOp(key, epoch, false, column, null));
+        if (!ready || closed || Far.level(key) < Far.MIN_LEVEL || epoch(key) != epoch) return;
+        byte[] record = frameRecord(key, column);
+        if (!ready || closed || epoch(key) != epoch) return;
+        enqueuePut(new PendingOp(key, epoch, false, true, record, null));
     }
 
     /**
-     * Any thread. Lazily serializes and keeps a column on the background writer thread, keeping
-     * serialization and compression completely off the far worker threads.
+     * Any thread. Lazily serializes and keeps a column on the background writer thread when the caller
+     * does not pre-encode on a worker thread.
      */
     public void put(long key, int epoch, Supplier<byte[]> columnSupplier) {
         if (!ready || closed || Far.level(key) < Far.MIN_LEVEL) return;
-        enqueuePut(new PendingOp(key, epoch, false, null, columnSupplier));
+        enqueuePut(new PendingOp(key, epoch, false, false, null, columnSupplier));
     }
 
     /** Any thread. Takes a column out, as when the ground under it changed; it reads as absent from now on. */
@@ -387,7 +389,7 @@ public final class FarStore implements AutoCloseable {
         removing.merge(key, 1, Integer::sum);
         synchronized (writeLock) {
             pendingPuts.remove(key);
-            pendingRemoves.addLast(new PendingOp(key, 0, true, null, null));
+            pendingRemoves.addLast(new PendingOp(key, 0, true, false, null, null));
         }
         scheduleDrain();
     }
@@ -460,14 +462,20 @@ public final class FarStore implements AutoCloseable {
                 }
             } else {
                 if (!ready || epoch(op.key) != op.epoch) continue;
-                byte[] raw;
-                try {
-                    raw = op.bytes != null ? op.bytes : (op.supplier != null ? op.supplier.get() : null);
-                } catch (RuntimeException failure) {
-                    continue;
+                byte[] record;
+                if (op.preFramed) {
+                    record = op.bytes;
+                } else {
+                    byte[] raw;
+                    try {
+                        raw = op.bytes != null ? op.bytes : (op.supplier != null ? op.supplier.get() : null);
+                    } catch (RuntimeException failure) {
+                        continue;
+                    }
+                    if (raw == null || !ready || epoch(op.key) != op.epoch) continue;
+                    record = frameRecord(op.key, raw);
                 }
-                if (raw == null || !ready || epoch(op.key) != op.epoch) continue;
-                byte[] record = frameRecord(op.key, raw);
+                if (record == null || record.length < HEADER) continue;
                 preparedBytes += record.length;
                 byRegion.computeIfAbsent(rk, unused -> new ArrayList<>()).add(new PreparedWrite(op.key, false, record, record.length - HEADER));
             }
@@ -554,16 +562,37 @@ public final class FarStore implements AutoCloseable {
         catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
     }
 
-    /** Compresses {@code column} and frames the full log record (header + CRC32 + packed bytes) outside any lock. */
+    /** ByteArrayOutputStream subclass exposing its backing array so frameRecord writes the header and CRC in place. */
+    private static final class FrameBuffer extends ByteArrayOutputStream {
+        FrameBuffer(int initialCapacity) { super(initialCapacity); }
+        byte[] rawBuf() { return buf; }
+        int length() { return count; }
+    }
+
+    /** Compresses {@code column} and frames the full log record (header + CRC32 + packed bytes) in a single buffer. */
     private static byte[] frameRecord(long key, byte[] column) {
-        byte[] packed = deflate(column);
+        Deflater deflater = DEFLATER.get();
+        deflater.reset();
+        deflater.setInput(column);
+        deflater.finish();
+        FrameBuffer out = new FrameBuffer(HEADER + column.length / 4 + 64);
+        // Reserve 20-byte header at offset 0..19.
+        for (int i = 0; i < HEADER; i++) out.write(0);
+        out.write((column.length >>> 24) & 0xFF);
+        out.write((column.length >>> 16) & 0xFF);
+        out.write((column.length >>> 8) & 0xFF);
+        out.write(column.length & 0xFF);
+        byte[] scratch = ZIP_SCRATCH.get();
+        while (!deflater.finished()) out.write(scratch, 0, deflater.deflate(scratch));
+        byte[] buf = out.rawBuf();
+        int total = out.length();
+        int packedLen = total - HEADER;
         CRC32 check = CRC.get();
         check.reset();
-        check.update(packed);
-        byte[] out = new byte[HEADER + packed.length];
-        ByteBuffer buf = ByteBuffer.wrap(out);
-        buf.putInt(MAGIC).putLong(key).putInt(packed.length).putInt((int) check.getValue()).put(packed);
-        return out;
+        check.update(buf, HEADER, packedLen);
+        int crc = (int) check.getValue();
+        ByteBuffer.wrap(buf, 0, HEADER).putInt(MAGIC).putLong(key).putInt(packedLen).putInt(crc);
+        return total == buf.length ? buf : java.util.Arrays.copyOf(buf, total);
     }
 
     private static byte[] frameTombstone(long key) {
@@ -575,29 +604,15 @@ public final class FarStore implements AutoCloseable {
         return out;
     }
 
-    private static byte[] deflate(byte[] bytes) {
-        Deflater deflater = DEFLATER.get();
-        deflater.reset();
-        deflater.setInput(bytes);
-        deflater.finish();
-        ByteArrayOutputStream out = new ByteArrayOutputStream(bytes.length / 4 + 64);
-        out.write((bytes.length >>> 24) & 0xFF);
-        out.write((bytes.length >>> 16) & 0xFF);
-        out.write((bytes.length >>> 8) & 0xFF);
-        out.write(bytes.length & 0xFF);
-        byte[] buffer = ZIP_SCRATCH.get();
-        while (!deflater.finished()) out.write(buffer, 0, deflater.deflate(buffer));
-        return out.toByteArray();
-    }
-
-    private static byte[] inflate(byte[] packed) throws IOException {
-        if (packed.length < 4) throw new IOException("Far column too short");
-        int size = ((packed[0] & 0xFF) << 24) | ((packed[1] & 0xFF) << 16) | ((packed[2] & 0xFF) << 8) | (packed[3] & 0xFF);
+    private static byte[] inflate(byte[] packed, int offset, int length) throws IOException {
+        if (length < 4) throw new IOException("Far column too short");
+        int size = ((packed[offset] & 0xFF) << 24) | ((packed[offset + 1] & 0xFF) << 16)
+                | ((packed[offset + 2] & 0xFF) << 8) | (packed[offset + 3] & 0xFF);
         if (size < 0 || size > 64 << 20) throw new IOException("Far column of " + size + " bytes");
         Inflater inflater = INFLATER.get();
         inflater.reset();
         try {
-            inflater.setInput(packed, 4, packed.length - 4);
+            inflater.setInput(packed, offset + 4, length - 4);
             byte[] bytes = new byte[size];
             int read = 0;
             while (read < size) {
@@ -634,14 +649,28 @@ public final class FarStore implements AutoCloseable {
             FileChannel opened = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
             try {
                 long end = opened.size(), at = 0, kept = 0;
-                ByteBuffer header = ByteBuffer.allocate(HEADER);
+                // Buffered 64 KiB header scanner: turns 1,000+ 20-byte pread syscalls into a handful of sequential reads.
+                ByteBuffer scan = ByteBuffer.allocate(65536);
+                long bufStart = 0, bufEnd = 0;
                 while (at + HEADER <= end) {
-                    header.clear();
-                    if (opened.read(header, at) < HEADER) break;
-                    header.flip();
-                    if (header.getInt() != MAGIC) break;
-                    long key = header.getLong();
-                    int length = header.getInt();
+                    if (at < bufStart || at + HEADER > bufEnd) {
+                        scan.clear();
+                        int want = (int) Math.min(scan.capacity(), end - at);
+                        scan.limit(want);
+                        bufStart = at;
+                        int total = 0;
+                        while (total < HEADER) {
+                            int n = opened.read(scan, bufStart + total);
+                            if (n < 0) break;
+                            total += n;
+                        }
+                        bufEnd = bufStart + total;
+                        if (at + HEADER > bufEnd) break;
+                    }
+                    int off = (int) (at - bufStart);
+                    if (scan.getInt(off) != MAGIC) break;
+                    long key = scan.getLong(off + 4);
+                    int length = scan.getInt(off + 12);
                     if (length < 0 || at + HEADER + length > end) break;
                     long[] old = length == 0 ? found.remove(key) : found.put(key, new long[]{at, length});
                     if (old != null) kept -= old[1] + HEADER;
@@ -691,16 +720,13 @@ public final class FarStore implements AutoCloseable {
                     rwLock.writeLock().unlock();
                 }
             }
-            record.flip();
-            record.position(16);
-            int crc = record.getInt();
-            byte[] packed = new byte[packedLen];
-            record.get(packed);
+            byte[] raw = record.array();
+            int crc = ((raw[16] & 0xFF) << 24) | ((raw[17] & 0xFF) << 16) | ((raw[18] & 0xFF) << 8) | (raw[19] & 0xFF);
             CRC32 check = CRC.get();
             check.reset();
-            check.update(packed);
+            check.update(raw, HEADER, packedLen);
             if ((int) check.getValue() != crc) throw new IOException("Far column fails its checksum");
-            return inflate(packed);
+            return inflate(raw, HEADER, packedLen);
         }
 
         /**
@@ -757,20 +783,45 @@ public final class FarStore implements AutoCloseable {
             }
         }
 
-        /** Write lock held: writes the live records out to a new file that takes this one's place. */
+        /** Write lock held: writes the live records out to a new file using buffered 64 KiB I/O. */
         private void compactLocked() throws IOException {
             Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-            Map<Long, long[]> moved = new HashMap<>();
+            Map<Long, long[]> moved = new HashMap<>(index.size() * 2);
             long at = 0;
+            ByteBuffer copyBuf = ByteBuffer.allocate(65536);
+            ByteBuffer outBuf = ByteBuffer.allocate(65536);
+            long outPos = 0;
             try (FileChannel out = FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
                 for (Map.Entry<Long, long[]> entry : index.entrySet()) {
-                    int length = HEADER + (int) entry.getValue()[1];
-                    ByteBuffer record = ByteBuffer.allocate(length);
-                    while (record.hasRemaining()) if (channel.read(record, entry.getValue()[0] + record.position()) < 0) throw new IOException("Far column past the file's end");
-                    record.flip();
-                    while (record.hasRemaining()) out.write(record, at + record.position());
-                    moved.put(entry.getKey(), new long[]{at, entry.getValue()[1]});
+                    long[] place = entry.getValue();
+                    int length = HEADER + (int) place[1];
+                    if (copyBuf.capacity() < length) copyBuf = ByteBuffer.allocate(length);
+                    copyBuf.clear().limit(length);
+                    while (copyBuf.hasRemaining()) {
+                        if (channel.read(copyBuf, place[0] + copyBuf.position()) < 0) throw new IOException("Far column past the file's end");
+                    }
+                    copyBuf.flip();
+                    if (length > outBuf.capacity()) {
+                        if (outBuf.position() > 0) {
+                            outBuf.flip();
+                            while (outBuf.hasRemaining()) outPos += out.write(outBuf, outPos);
+                            outBuf.clear();
+                        }
+                        while (copyBuf.hasRemaining()) outPos += out.write(copyBuf, outPos);
+                    } else {
+                        if (outBuf.remaining() < length) {
+                            outBuf.flip();
+                            while (outBuf.hasRemaining()) outPos += out.write(outBuf, outPos);
+                            outBuf.clear();
+                        }
+                        outBuf.put(copyBuf);
+                    }
+                    moved.put(entry.getKey(), new long[]{at, place[1]});
                     at += length;
+                }
+                if (outBuf.position() > 0) {
+                    outBuf.flip();
+                    while (outBuf.hasRemaining()) outPos += out.write(outBuf, outPos);
                 }
             }
             channel.close();
