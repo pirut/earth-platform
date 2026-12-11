@@ -766,7 +766,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Blocks past a level's square that its stand-ins' rules survey the elevation, for floodplains and slopes. */
     private static final double PREVIEW_SURVEY = 3072;
     /** Pieces of the stand-ins' data fetched at once, in the order wanted. */
-    private static final int PREVIEW_FETCHES = 12;
+    private static final int PREVIEW_FETCHES = 32;
     /** Blocks of water a quick stand-in gives a lake, and the sea where the tiles carry no depth. */
     private static final int PREVIEW_DEPTH = 4;
 
@@ -804,9 +804,9 @@ public final class EarthGenerator extends SurfaceGenerator {
         out[1] = DRY;
     }
 
-    /** The surface for a quick stand-in: every rule of {@link #surface}, read with the coarse climate (see {@link #local}), no imagery, no cones, and no rock layers. */
+    /** The surface for a quick stand-in: every rule of {@link #surface}, read with the coarse climate (see {@link #local}), no cones, and no rock layers. */
     @Override protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) {
-        return surface(x, z, ground, water, slope, 1 << level, null);
+        return surface(x, z, ground, water, slope, 1 << level);
     }
 
     /**
@@ -861,8 +861,9 @@ public final class EarthGenerator extends SurfaceGenerator {
                 catch (RuntimeException failure) { missed.accept("climate", failure); }
             });
         }
+        boolean inherited = MemoryPressure.inHeavy();
         try (ExecutorService pool = Executors.newFixedThreadPool(PREVIEW_FETCHES, Thread.ofVirtual().factory())) {
-            for (Runnable load : loads) pool.execute(load);
+            for (Runnable load : loads) pool.execute(() -> MemoryPressure.runWithInheritedHeavy(inherited, load));
         }
         if (failed.get() > 0)
             EarthPlatformMod.LOGGER.warn("Could not prefetch {} of {} pieces of Earth data for the far stand-ins; they ask for them again (first: {})", failed.get(), loads.size(), first.get());
@@ -7414,8 +7415,9 @@ public final class EarthGenerator extends SurfaceGenerator {
                 });
             }
         }
+        boolean inherited = MemoryPressure.inHeavy();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (Runnable load : loads) pool.execute(() -> MemoryPressure.runHeavy(load));
+            for (Runnable load : loads) pool.execute(() -> MemoryPressure.runWithInheritedHeavy(inherited, () -> MemoryPressure.runHeavy(load)));
         }
         if (finished != null) {
             List<String> last = new ArrayList<>(finished);

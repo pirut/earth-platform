@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
@@ -281,7 +282,7 @@ public final class FarBuilds {
                 Files.createDirectories(file.getParent());
                 Path temp = file.resolveSibling(file.getFileName() + ".tmp");
                 NbtIo.writeCompressed(root, temp);
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                DiskCache.moveReplacing(temp, file);
                 return true;
             } catch (IOException | RuntimeException failure) {
                 synchronized (this) { dirty = true; }

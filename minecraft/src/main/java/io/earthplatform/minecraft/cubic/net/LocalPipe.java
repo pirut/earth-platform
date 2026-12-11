@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.net;
 import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import io.earthplatform.minecraft.platform.Loader;
 import io.earthplatform.minecraft.platform.Platform;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -95,6 +96,8 @@ public final class LocalPipe {
     private static final class Channel {
         final BoundedQueue<CubeEvent> cubes = new BoundedQueue<>(MAX_CUBES);
         final BoundedQueue<FarColumn> farReal = new BoundedQueue<>(MAX_FAR_REAL);
+        final Object farRealLock = new Object();
+        final LongOpenHashSet farRealKeys = new LongOpenHashSet();
         final BoundedQueue<FarColumn> farPreviews = new BoundedQueue<>(MAX_FAR_PREVIEWS);
         @Nullable final Runnable onCubesQueued;
         final AtomicBoolean wakePending = new AtomicBoolean();
@@ -109,6 +112,32 @@ public final class LocalPipe {
             }
         }
 
+        boolean offerFar(FarColumn column) {
+            if (column.preview()) return farPreviews.offer(column);
+            synchronized (farRealLock) {
+                if (!farRealKeys.add(column.key())) return true;
+                if (!farReal.offer(column)) {
+                    farRealKeys.remove(column.key());
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        @Nullable FarColumn pollFarReal() {
+            synchronized (farRealLock) {
+                FarColumn column = farReal.poll();
+                if (column != null) farRealKeys.remove(column.key());
+                return column;
+            }
+        }
+
+        boolean hasPendingFarReal(long key) {
+            synchronized (farRealLock) {
+                return farRealKeys.contains(key);
+            }
+        }
+
         void clearCubes() {
             cubes.clear();
             wakePending.set(false);
@@ -116,7 +145,10 @@ public final class LocalPipe {
 
         void clearAll() {
             cubes.clear();
-            farReal.clear();
+            synchronized (farRealLock) {
+                farReal.clear();
+                farRealKeys.clear();
+            }
             farPreviews.clear();
             wakePending.set(false);
         }
@@ -237,8 +269,7 @@ public final class LocalPipe {
     /** Server thread: hands off an immutable far column (real or stand-in) directly to the local client. */
     public static boolean sendFar(ResourceKey<Level> dimension, FarColumn column) {
         Channel channel = CHANNELS.get(dimension);
-        if (channel == null) return false;
-        return (column.preview() ? channel.farPreviews : channel.farReal).offer(column);
+        return channel != null && channel.offerFar(column);
     }
 
     /** Client thread: polls the next ordered near-cube event, or null if none wait. */
@@ -266,7 +297,13 @@ public final class LocalPipe {
     /** Client thread: polls the next real far column, or null if none wait. */
     @Nullable public static FarColumn pollFarReal(ResourceKey<Level> dimension) {
         Channel channel = CHANNELS.get(dimension);
-        return channel == null ? null : channel.farReal.poll();
+        return channel == null ? null : channel.pollFarReal();
+    }
+
+    /** Client thread: whether a real far column for {@code key} is already queued in this dimension's local pipe. */
+    public static boolean hasPendingFarReal(ResourceKey<Level> dimension, long key) {
+        Channel channel = CHANNELS.get(dimension);
+        return channel != null && channel.hasPendingFarReal(key);
     }
 
     /** Client thread: polls the next stand-in far column, or null if none wait. */

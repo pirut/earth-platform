@@ -101,7 +101,7 @@ import net.minecraft.world.level.storage.LevelResource;
  * saves edited cubes.
  */
 public final class ServerCubeWorld extends CubeWorld {
-    private static final int MAX_PENDING = 384, MAX_ADOPT_PER_TICK = 768, SEND_CUBES_PER_TICK = 160, LIGHT_PER_TICK = 16;
+    private static final int MAX_PENDING = 768, MAX_ADOPT_PER_TICK = 768, SEND_CUBES_PER_TICK = 384, LOCAL_SEND_CUBES_PER_TICK = 512, LIGHT_PER_TICK = 16;
     private static final AtomicInteger THREADS = new AtomicInteger();
 
     private final ServerLevel server;
@@ -242,10 +242,11 @@ public final class ServerCubeWorld extends CubeWorld {
         });
         this.far = new FarServer(generator, storage, codec, level.registryAccess().registryOrThrow(Registries.BIOME));
         this.zoom = new ZoomServer(this);
-        int threads = Math.clamp(Integer.getInteger("earthplatform.cubes.threads",
-                Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 8)), 1, 32);
+        int cores = Runtime.getRuntime().availableProcessors();
+        int defaultThreads = cores <= 8 ? Math.max(2, cores - 2) : Math.clamp(cores - 4, 2, 16);
+        int threads = Math.clamp(Integer.getInteger("earthplatform.cubes.threads", defaultThreads), 1, 32);
         this.workers = Executors.newFixedThreadPool(threads, NamedThreads.numbered("Earth cube worker", THREADS, Thread.NORM_PRIORITY - 1));
-        this.reads = Executors.newFixedThreadPool(2, NamedThreads.numbered("Earth cube reader", THREADS, Thread.NORM_PRIORITY - 1));
+        this.reads = Executors.newFixedThreadPool(4, NamedThreads.numbered("Earth cube reader", THREADS, Thread.NORM_PRIORITY - 1));
         this.surveys = new ColumnSurveys(SurfaceFlight.ENABLED, ALL_BURIED, workers,
                 (column, x, z) -> ColumnSurvey.of(column, x, z, generator, storage, SurfaceFlight.ENABLED));
         this.untouchedStores = new UntouchedStoreQueue<>(
@@ -1423,10 +1424,11 @@ public final class ServerCubeWorld extends CubeWorld {
     }
 
     private void send(Watcher watcher, int cx, int cz, int cap) {
-        int budget = SEND_CUBES_PER_TICK, standIns = 4 * SEND_CUBES_PER_TICK, bytes = Throttle.allowance(watcher.player);
         SurfaceFlight.Plan plan = watcher.plan;
         ResourceKey<Level> dimension = server.dimension();
         boolean local = LocalPipe.isLocal(watcher.player, dimension);
+        int sendLimit = local ? LOCAL_SEND_CUBES_PER_TICK : SEND_CUBES_PER_TICK;
+        int budget = sendLimit, standIns = 4 * sendLimit, bytes = Throttle.allowance(watcher.player);
         for (int i = 0; i < plan.size() && budget > 0 && bytes > 0; i++) {
             long key = plan.key(i);
             int x = CubeKey.x(key), y = CubeKey.y(key), z = CubeKey.z(key), dx = x - cx, dz = z - cz;

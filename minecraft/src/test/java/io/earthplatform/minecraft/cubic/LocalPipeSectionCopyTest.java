@@ -81,4 +81,28 @@ class LocalPipeSectionCopyTest {
             LocalPipe.detach(Level.OVERWORLD, token);
         }
     }
+
+    @Test
+    void localPipeDeduplicatesPendingFarRealAndReportsPresence() {
+        Object token = LocalPipe.attach(Level.OVERWORLD);
+        try {
+            long key = 42L;
+            assertFalse(LocalPipe.hasPendingFarReal(Level.OVERWORLD, key));
+            LocalPipe.FarColumn first = new LocalPipe.FarColumn(key, 0, null, null, null, false, 0);
+            LocalPipe.FarColumn dup = new LocalPipe.FarColumn(key, 1, null, null, null, false, 0);
+            assertTrue(LocalPipe.sendFar(Level.OVERWORLD, first));
+            assertTrue(LocalPipe.hasPendingFarReal(Level.OVERWORLD, key));
+            // Duplicate send returns true (handled locally without Netty fallback) and does not enqueue a second copy.
+            assertTrue(LocalPipe.sendFar(Level.OVERWORLD, dup));
+            assertTrue(LocalPipe.hasPendingFarReal(Level.OVERWORLD, key));
+
+            LocalPipe.FarColumn polled = LocalPipe.pollFarReal(Level.OVERWORLD);
+            assertNotNull(polled);
+            assertEquals(key, polled.key());
+            assertFalse(LocalPipe.hasPendingFarReal(Level.OVERWORLD, key));
+            assertEquals(null, LocalPipe.pollFarReal(Level.OVERWORLD), "duplicate farReal must not be queued twice");
+        } finally {
+            LocalPipe.detach(Level.OVERWORLD, token);
+        }
+    }
 }

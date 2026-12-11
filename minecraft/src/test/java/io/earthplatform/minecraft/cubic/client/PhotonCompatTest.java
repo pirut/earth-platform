@@ -20,6 +20,15 @@ class PhotonCompatTest {
         assertThrows(IllegalStateException.class, () -> PhotonCompat.replace("#define OTHER\n", "(?m)^#define SHADOW_COLOR$", "", 1));
     }
 
+    @Test void windowsCrlfAnchorsMatchCleanly() {
+        String crlfSettings = "#define SHADOW_COLOR\r\n#define CLOUD_SHADOWS\r\n";
+        String edited = PhotonCompat.replace(crlfSettings, "(?m)^([ \\t]*)#define (SHADOW_COLOR|CLOUD_SHADOWS)[ \\t]*\\r?$", "$1//#define $2", 2);
+        assertTrue(edited.contains("//#define SHADOW_COLOR") && edited.contains("//#define CLOUD_SHADOWS"));
+        String crlfInclude = "#include \"/include/global.glsl\"\r\nvoid main() {\r\n}\r\n";
+        String replaced = PhotonCompat.replace(crlfInclude, "(#include \"/include/global.glsl\"\\r?\\n)", "REPLACED\n", 1);
+        assertTrue(replaced.startsWith("REPLACED\nvoid main() {"));
+    }
+
     /** Photon 1.4 passes harmonics in matrices on every driver; 1.3b only on Intel's (its fallback file). */
     @Test void tellsHarmonicsInMatricesFromArrays() {
         assertTrue(PhotonCompat.harmonicsInMatrices("mat3 sh_coeff_order_2(vec3 direction) {}\nstruct sh3 {\n    mat3 f1;\n};\n"));

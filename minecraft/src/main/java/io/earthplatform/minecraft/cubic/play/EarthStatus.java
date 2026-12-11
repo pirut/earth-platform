@@ -96,14 +96,18 @@ public final class EarthStatus {
     /** Whether the elevation server failed a check, or any data host is down, as when only the climate's is. */
     boolean unreachable() { return unreachable || HostBackoff.anyDown(); }
 
+    /** Shared lazily-initialized probe client so offline 15 s retries never leak SelectorManager threads. */
+    private static final class ProbeHttp {
+        static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
+    }
+
     /** Asks the elevation server for its smallest tile, off the server thread. */
     private static CompletableFuture<Boolean> reach() {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
                 HttpRequest request = HttpRequest.newBuilder(URI.create(TerrariumTileSource.AWS_TERRAIN_TILES + "0/0/0.png"))
                         .timeout(Duration.ofSeconds(10)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
-                return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() < 500;
+                return ProbeHttp.CLIENT.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() < 500;
             } catch (Exception failure) {
                 return false;
             }

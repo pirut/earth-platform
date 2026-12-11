@@ -247,4 +247,27 @@ class FarStoreTest {
         assertEquals("version 1 -> 2", FarStore.changed("1|1|abc|earth-v1|blocks=a/1,biomes=b/2", "1|2|abc|earth-v1|blocks=a/1,biomes=b/2"));
         assertEquals("biomes b/2 -> c/3", FarStore.changed("1|1|abc|earth-v1|blocks=a/1,biomes=b/2", "1|1|abc|earth-v1|blocks=a/1,biomes=c/3"));
     }
+
+    @Test void epochsStayBoundedWhileRejectingStalePuts(@TempDir Path directory) {
+        FarStore store = open(directory, "a", 0);
+        try {
+            long firstKey = Far.key(2, 0, 0);
+            int beforeFirst = store.epoch(firstKey);
+            for (int i = 0; i < FarStore.MAX_EPOCHS + 50; i++) {
+                store.remove(Far.key(2, i, 0));
+            }
+            assertTrue(store.trackedEpochs() <= FarStore.MAX_EPOCHS,
+                    "epoch map must remain bounded, got " + store.trackedEpochs());
+            // Any put captured before the epoch floor advanced is still rejected.
+            store.put(firstKey, beforeFirst, column(1, 300));
+            store.flush();
+            assertNull(store.get(firstKey), "stale put from before epoch prune must be rejected");
+            // A fresh put using the current epoch succeeds.
+            store.put(firstKey, store.epoch(firstKey), column(2, 300));
+            store.flush();
+            assertArrayEquals(column(2, 300), store.get(firstKey));
+        } finally {
+            store.close();
+        }
+    }
 }

@@ -117,11 +117,11 @@ public final class TerrariumTileSource implements AutoCloseable {
         this.maxCleanInMemory = Math.max(CLEAN_KEEP, maxTilesInMemory / 4);
         this.timeout = timeout;
         this.transfers = new Semaphore(maxConcurrentTransfers);
-        this.executor = Executors.newFixedThreadPool(maxConcurrentTransfers, runnable -> {
-            Thread thread = new Thread(runnable, "earth-terrarium-io");
-            thread.setDaemon(true);
-            return thread;
-        });
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                maxConcurrentTransfers, maxConcurrentTransfers, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), NamedThreads.daemon("earth-terrarium-io"));
+        pool.allowCoreThreadTimeOut(true);
+        this.executor = pool;
         this.http = HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).executor(executor).build();
     }
 
@@ -435,9 +435,9 @@ public final class TerrariumTileSource implements AutoCloseable {
             } else {
                 boolean known;
                 synchronized (memory) { known = memory.containsKey(refKey); }
-                if (!known) Thread.ofVirtual().start(() -> {
+                if (!known) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
                     try { tile(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() does without */ }
-                });
+                }));
             }
         }
         int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
@@ -450,17 +450,17 @@ public final class TerrariumTileSource implements AutoCloseable {
                 continue;
             }
             if (layer.usesPrefetch()) {
-                Thread.ofVirtual().start(() -> {
+                Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
                     try { layer.prefetch(zoom, x, y); } catch (RuntimeException missing) { /* refine() reports it */ }
-                });
+                }));
             }
             if (layer.usesPlan()) {
                 CompletableFuture<Object> plan = new CompletableFuture<>();
                 plans.add(plan);
-                Thread.ofVirtual().start(() -> {
+                Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
                     // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
                     try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
-                });
+                }));
             } else {
                 plans.add(null);
             }
@@ -473,9 +473,9 @@ public final class TerrariumTileSource implements AutoCloseable {
         long refKey = key(REFERENCE_ZOOM, rx, ry);
         boolean known;
         synchronized (cleanMemory) { known = cleanMemory.containsKey(refKey); }
-        if (!known && !cleanInFlight.containsKey(refKey)) Thread.ofVirtual().start(() -> {
+        if (!known && !cleanInFlight.containsKey(refKey)) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
             try { cleaned(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() meets it */ }
-        });
+        }));
     }
 
     /**
@@ -526,7 +526,7 @@ public final class TerrariumTileSource implements AutoCloseable {
             if (ny < 0 || ny >= 1 << nz) return;
             int wrapped = Math.floorMod(nx, 1 << nz);
             if (cacheRoot != null && Files.isRegularFile(cacheRoot.resolve(nz + "/" + wrapped + "/" + ny + ".png"), LinkOption.NOFOLLOW_LINKS)) return;
-            Thread.ofVirtual().start(() -> neighbour(nz, wrapped, ny));
+            Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> neighbour(nz, wrapped, ny)));
         });
     }
 
@@ -747,5 +747,10 @@ public final class TerrariumTileSource implements AutoCloseable {
 
     public record Stats(long downloads, long diskHits, long memoryHits, long failures, int residentTiles, int inFlight) {}
 
-    @Override public void close() { if (executor != null) executor.shutdownNow(); }
+    @Override public void close() {
+        if (http != null) {
+            try { http.shutdownNow(); } catch (Throwable ignored) { /* best-effort shutdown */ }
+        }
+        if (executor != null) executor.shutdownNow();
+    }
 }

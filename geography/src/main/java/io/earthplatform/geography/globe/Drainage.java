@@ -98,7 +98,7 @@ public final class Drainage {
             if (cancelled) {
                 task.cancel(true);
             } else {
-                Thread.ofVirtual().start(task);
+                Thread.ofVirtual().start(MemoryPressure.wrapChild(task));
             }
         }
 
@@ -342,7 +342,7 @@ public final class Drainage {
             rainRows.add(() -> wetness(originX, originY, row, wet));
         }
         java.util.concurrent.FutureTask<Void> rained = new java.util.concurrent.FutureTask<>(() -> RangeFiles.all(rainRows), null);
-        Thread.ofVirtual().start(rained);
+        Thread.ofVirtual().start(MemoryPressure.wrapChild(rained));
         int[] down, order;
         try {
             RangeFiles.all(loads);

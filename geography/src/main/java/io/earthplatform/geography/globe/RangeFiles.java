@@ -88,7 +88,11 @@ final class RangeFiles implements AutoCloseable {
         this.timeout = timeout;
         this.maxFallbackBytes = Math.max(1L, maxFallbackBytes);
         this.transfers = new Semaphore(maxConcurrentTransfers);
-        this.executor = Executors.newFixedThreadPool(maxConcurrentTransfers, NamedThreads.daemon(threadName));
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                maxConcurrentTransfers, maxConcurrentTransfers, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), NamedThreads.daemon(threadName));
+        pool.allowCoreThreadTimeOut(true);
+        this.executor = pool;
         this.http = HttpClient.newBuilder().connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).executor(executor).build();
     }
 
@@ -407,9 +411,12 @@ final class RangeFiles implements AutoCloseable {
      */
     static void all(java.util.List<Runnable> loads) {
         RuntimeException first = null;
+        boolean inherited = MemoryPressure.inHeavy();
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             java.util.List<Future<?>> running = new java.util.ArrayList<>(loads.size());
-            for (Runnable load : loads) running.add(threads.submit(() -> MemoryPressure.runHeavy(load)));
+            for (Runnable load : loads) {
+                running.add(threads.submit(() -> MemoryPressure.runWithInheritedHeavy(inherited, () -> MemoryPressure.runHeavy(load))));
+            }
             for (Future<?> load : running) {
                 try { DataWaits.get(load); }
                 catch (ExecutionException failed) {
@@ -453,5 +460,8 @@ final class RangeFiles implements AutoCloseable {
         }
     }
 
-    @Override public void close() { executor.shutdownNow(); }
+    @Override public void close() {
+        try { http.shutdownNow(); } catch (Throwable ignored) { /* best-effort shutdown */ }
+        executor.shutdownNow();
+    }
 }

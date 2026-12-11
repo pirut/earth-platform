@@ -74,24 +74,61 @@ final class FarLooks {
         return 0;
     }
 
+    /** Maximum look ids representable in the 14-bit voxel face field ({@link FarMesher#VOXEL_LOOK_MASK}). */
+    static final int MAX_IDS = FarMesher.VOXEL_LOOK_MASK + 1;
+    /** Once this many looks are allocated, new tints quantize to 5 bits/channel to preserve headroom. */
+    static final int QUANTIZE_THRESHOLD = (MAX_IDS * 3) / 4;
+
     private record Key(BlockState state, int face, int tint, int overlayTint, boolean textured) {}
+    private record FallbackKey(BlockState state, int face, boolean textured) {}
 
     private final Object2IntOpenHashMap<Key> ids = new Object2IntOpenHashMap<>();
+    private final Object2IntOpenHashMap<FallbackKey> fallbacks = new Object2IntOpenHashMap<>();
     private int[] data = new int[INTS * 1024];
     private BlockState[] states = new BlockState[1024];
     private int count, rebinds;
+    private boolean overflowWarned;
     /** Counts {@link #reload}s, so each mesher thread drops the looks it remembered from before one. */
     private volatile int reloads;
     @Nullable private Object2IntMap<BlockState> blockIds;
 
-    /** The id of a block's look on one side, in a biome. */
+    /** Quantizes an RGB tint to 5 bits per channel with top-bit replication so white stays {@code 0xFFFFFF}. */
+    static int quantizeTint(int rgb) {
+        int r = (rgb >> 16) & 0xF8;
+        int g = (rgb >> 8) & 0xF8;
+        int b = rgb & 0xF8;
+        return (r | (r >> 5)) << 16 | (g | (g >> 5)) << 8 | (b | (b >> 5));
+    }
+
+    /** The id of a block's look on one side, in a biome. Never exceeds {@link FarMesher#VOXEL_LOOK_MASK}. */
     synchronized int id(FarFaces faces, BlockState state, Direction direction, Holder<Biome> biome, boolean textured) {
         FarFaces.Face face = faces.face(state, direction);
-        int tint = faces.tint(state, biome, face);
-        int overlayTint = faces.overlayTint(state, biome, face);
-        Key key = new Key(state, direction.get3DDataValue(), tint, overlayTint, textured);
+        int dir = direction.get3DDataValue();
+        int tint = faces.tint(state, biome, face) & 0xFFFFFF;
+        int overlayTint = faces.overlayTint(state, biome, face) & 0xFFFFFF;
+        Key key = new Key(state, dir, tint, overlayTint, textured);
         int id = ids.getOrDefault(key, -1);
         if (id >= 0) return id;
+        if (count >= QUANTIZE_THRESHOLD) {
+            tint = quantizeTint(tint);
+            overlayTint = quantizeTint(overlayTint);
+            key = new Key(state, dir, tint, overlayTint, textured);
+            id = ids.getOrDefault(key, -1);
+            if (id >= 0) return id;
+        }
+        if (count >= MAX_IDS) {
+            if (!overflowWarned) {
+                overflowWarned = true;
+                io.earthplatform.minecraft.EarthPlatformMod.LOGGER.warn(
+                        "Far look table reached {} entries; reusing existing block looks instead of wrapping look ids", MAX_IDS);
+            }
+            int fb = fallbacks.getOrDefault(new FallbackKey(state, dir, textured), -1);
+            if (fb >= 0) return fb;
+            fb = fallbacks.getOrDefault(new FallbackKey(state, dir, !textured), -1);
+            if (fb >= 0) return fb;
+            fb = fallbacks.getOrDefault(new FallbackKey(state, Direction.UP.get3DDataValue(), textured), -1);
+            return fb >= 0 ? fb : 0;
+        }
         id = count++;
         if (count * INTS > data.length) data = Arrays.copyOf(data, data.length * 2);
         if (count > states.length) states = Arrays.copyOf(states, states.length * 2);
@@ -99,6 +136,7 @@ final class FarLooks {
         int at = id * INTS;
         writeLook(at, state, direction, face, tint, overlayTint, textured);
         ids.put(key, id);
+        fallbacks.putIfAbsent(new FallbackKey(state, dir, textured), id);
         return id;
     }
 

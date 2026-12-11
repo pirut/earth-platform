@@ -52,9 +52,9 @@ import org.joml.Matrix4f;
  * the vanilla terrain shaders, the way LevelRenderer draws its own sections.
  */
 public final class CubeRenderer {
-    /** Cube mesher threads: {@code clamp(cores / 2, 2, 6)}, or {@code -Dearthplatform.cubes.meshThreads}. */
+    /** Cube mesher threads: {@code clamp(cores / 2, 2, 10)}, or {@code -Dearthplatform.cubes.meshThreads}. */
     private static final int THREAD_COUNT = Math.clamp(Integer.getInteger("earthplatform.cubes.meshThreads",
-            Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 6)), 1, 16);
+            Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 10)), 1, 16);
     private static final ExecutorService POOL = Executors.newFixedThreadPool(THREAD_COUNT,
             NamedThreads.numbered("Earth cube mesher", Thread.NORM_PRIORITY - 1));
     private static final int NEIGHBOUR_WAIT_TICKS = 4;

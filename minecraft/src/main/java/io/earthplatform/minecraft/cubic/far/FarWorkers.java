@@ -44,7 +44,7 @@ public final class FarWorkers {
     private volatile int taken;
 
     /** Default CPU-active far workers for a machine with {@code cores} logical processors when not overridden. */
-    public static int defaultBusy(int cores) { return Math.clamp(cores - 2, 2, 12); }
+    public static int defaultBusy(int cores) { return cores <= 8 ? Math.max(2, cores - 2) : Math.min(20, cores - 4); }
 
     /** Notes a client far-mesher thread entering mesh compilation so server far workers yield cores in singleplayer. */
     public static void mesherEnter() { ACTIVE_MESHERS.incrementAndGet(); }
@@ -76,19 +76,25 @@ public final class FarWorkers {
         finally { lock.unlock(); }
     }
 
+    private int cpuLimitLocked() {
+        return held ? Math.min(busy, Math.max(2, busy / 2)) : busy;
+    }
+
     private int allowedLocked() {
         // Half stay at the real columns: the ground right round the player is theirs, and it came seconds later with none.
         int atWork = Math.max((busy + 1) / 2, busy - taken);
         // While memory is short, half the usual at work and none more for those waiting on data: each column under way holds
         // its data and voxels, and on many cores a new place's columns all at once filled a 4 GB game in a big mod pack.
         if (MemoryPressure.high() || MemoryPressure.tight()) return Math.max(1, atWork / 2);
-        return held ? atWork : Math.min(most, atWork + waiting - turns);
+        // While near cubes wait, halve CPU-active far workers while still allowing I/O-waiting fetches to overlap.
+        int base = held ? Math.min(atWork, Math.max(2, atWork / 2)) : atWork;
+        return Math.min(most, base + waiting - turns);
     }
 
     /** Lock held: wakes only as many returning I/O workers and waiting starters as there are open slots. */
     private void wakeLocked() {
         if (turns > 0) {
-            int freeTurns = Math.min(turns, Math.max(0, busy - (running - waiting)));
+            int freeTurns = Math.min(turns, Math.max(0, cpuLimitLocked() - (running - waiting)));
             for (int i = 0; i < freeTurns; i++) turnReady.signal();
         }
         if (startWaiting > 0) {
@@ -137,7 +143,7 @@ public final class FarWorkers {
             turns++;
             try {
                 long left = TURN_NANOS;
-                while (running - waiting >= busy && left > 0L) {
+                while (running - waiting >= cpuLimitLocked() && left > 0L) {
                     left = turnReady.awaitNanos(left);
                 }
             } catch (InterruptedException stopped) {

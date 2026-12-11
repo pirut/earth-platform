@@ -410,14 +410,24 @@ final class FarGpu {
      * its depth {@link FarBlockDepth} made this frame, or as before if that program does not build.
      * Returns false when there is nothing usable to draw with.
      */
-    boolean begin(boolean packMode, @Nullable FarShaders.PackPatch patch, Matrix4f modelView, Matrix4f projection, Vec3 camera, float[] shade,
-            int frame, boolean near, boolean ground) {
+    /**
+     * Uploads pending block sprites and invalidates cached shader programs whenever texture-array
+     * readiness transitions, so {@link #prepassReady} and {@link #begin} always compile against the
+     * same {@link #compiledTexArray} state.
+     */
+    void syncTextureArray() {
         if (textureArray != null) textureArray.uploadPending();
         boolean useTexArray = textureArray != null && textureArray.ready();
         if (useTexArray != compiledTexArray) {
             invalidatePrograms();
             compiledTexArray = useTexArray;
         }
+    }
+
+    boolean begin(boolean packMode, @Nullable FarShaders.PackPatch patch, Matrix4f modelView, Matrix4f projection, Vec3 camera, float[] shade,
+            int frame, boolean near, boolean ground) {
+        syncTextureArray();
+        boolean useTexArray = compiledTexArray;
         this.near = near;
         this.ground = ground;
         this.packMode = packMode;
@@ -754,6 +764,7 @@ final class FarGpu {
      * has a program for has both passes' programs too, and nothing blends.
      */
     boolean prepassReady(@Nullable FarShaders.PackPatch patch) {
+        syncTextureArray();
         // A pack's Distant Horizons program is its own vertex shader too, which the pre-pass can't match corner for corner.
         if (!depthPrepass || patch == null || !patch.ownDepth() || patch.dh() || !prepassSafe(patch) || GL11C.glIsEnabled(GL11C.GL_BLEND)) return false;
         boolean wasNear = near, wasGround = ground;
@@ -920,6 +931,7 @@ final class FarGpu {
         boolean holds(int pick, long setting) { return pick != -1 && this.pick == pick && this.setting == setting; }
 
         void close() {
+            for (Kept kept : draws) kept.close();
             draws.clear();
             count = 0;
             pick = -1;
@@ -932,6 +944,41 @@ final class FarGpu {
         int[] firsts = new int[256], counts = new int[256];
         float[] boxes = new float[256 * 6];
         float[] reaches = new float[256];
+        @Nullable private IntBuffer starts, sizes;
+        @Nullable private PointerBuffer offsets;
+        private boolean prepared;
+
+        /** Converts a recording's ranges into native multi-draw arrays once, then replays them directly until re-recorded. */
+        void replay() {
+            if (!prepared) {
+                if (sizes == null || sizes.capacity() < draws) {
+                    close();
+                    starts = MemoryUtil.memAllocInt(draws);
+                    sizes = MemoryUtil.memAllocInt(draws);
+                    if (INDEXED) offsets = MemoryUtil.memCallocPointer(draws);
+                }
+                starts.clear().limit(draws);
+                sizes.clear().limit(draws);
+                if (INDEXED) offsets.clear().limit(draws);
+                for (int i = 0; i < draws; i++) {
+                    starts.put(i, firsts[i] * (INDEXED ? 4 : 6));
+                    sizes.put(i, counts[i] * 6);
+                }
+                prepared = true;
+            }
+            if (INDEXED) GL32C.glMultiDrawElementsBaseVertex(GL11C.GL_TRIANGLES, sizes, GL11C.GL_UNSIGNED_INT, offsets, starts);
+            else GL14C.glMultiDrawArrays(GL11C.GL_TRIANGLES, starts, sizes);
+        }
+
+        void close() {
+            MemoryUtil.memFree(starts);
+            MemoryUtil.memFree(sizes);
+            MemoryUtil.memFree(offsets);
+            starts = null;
+            sizes = null;
+            offsets = null;
+            prepared = false;
+        }
     }
 
     /** Records what is drawn from now until {@link #end}, in place of what the recording held. */
@@ -958,6 +1005,7 @@ final class FarGpu {
         draw.arena = arena;
         draw.fade = drawingFade;
         draw.draws = arena.draws;
+        draw.prepared = false;
     }
 
     /**
@@ -975,18 +1023,9 @@ final class FarGpu {
         for (int i = 0; i < recording.count; i++) {
             Kept draw = recording.draws.get(i);
             if (draw.fade != drawingFade) fade(draw.fade);
-            Arena arena = draw.arena;
-            arena.clearDraws();
-            if (arena.firsts.length < draw.draws) {
-                arena.firsts = new int[draw.draws];
-                arena.counts = new int[draw.draws];
-                arena.boxes = new float[draw.draws * 6];
-                arena.reaches = new float[draw.draws];
-            }
-            System.arraycopy(draw.firsts, 0, arena.firsts, 0, draw.draws);
-            System.arraycopy(draw.counts, 0, arena.counts, 0, draw.draws);
-            arena.draws = draw.draws;
-            flush();
+            faces(draw.arena);
+            draw.replay();
+            ranges += draw.draws;
         }
         end();
         return true;

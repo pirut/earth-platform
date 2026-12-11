@@ -70,11 +70,13 @@ class DataWaitsTest {
     }
 
     @Test
-    void heldWorkersStartNoMoreThanBusyEvenWhileOthersWait() throws Exception {
-        FarWorkers workers = new FarWorkers("test far", 1, 3);
-        CountDownLatch download = new CountDownLatch(1), first = new CountDownLatch(1), second = new CountDownLatch(1);
+    void heldWorkersThrottleCpuWithoutBlockingIoOverlap() throws Exception {
+        FarWorkers workers = new FarWorkers("test far", 4, 8);
+        CountDownLatch download = new CountDownLatch(1), first = new CountDownLatch(1), second = new CountDownLatch(1),
+                cpuHold = new CountDownLatch(1), cpuStarted = new CountDownLatch(2), cpuExtra = new CountDownLatch(1);
         try {
             workers.hold(true);
+            // A worker waiting on I/O still lets another column start so Earth tile fetches keep overlapping.
             workers.execute(() -> {
                 first.countDown();
                 DataWaits.before();
@@ -82,14 +84,28 @@ class DataWaitsTest {
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 finally { DataWaits.after(); }
             });
-            // The second goes in once the first is at work: on another pool thread it could otherwise take the place first.
             assertTrue(first.await(5, TimeUnit.SECONDS));
             workers.execute(second::countDown);
-            assertFalse(second.await(200, TimeUnit.MILLISECONDS), "near cubes come first: no second column starts");
+            assertTrue(second.await(5, TimeUnit.SECONDS), "I/O overlap continues while held");
+
+            // Active CPU-bound work is still throttled to half (max(2, busy / 2) = 2) while held.
+            for (int i = 0; i < 2; i++) {
+                workers.execute(() -> {
+                    cpuStarted.countDown();
+                    try { cpuHold.await(); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                });
+            }
+            assertTrue(cpuStarted.await(5, TimeUnit.SECONDS));
+            workers.execute(cpuExtra::countDown);
+            assertFalse(cpuExtra.await(200, TimeUnit.MILLISECONDS), "near cubes come first: held caps CPU-active workers at half");
             workers.hold(false);
-            assertTrue(second.await(5, TimeUnit.SECONDS), "once they are made, a column waiting on data makes room for another");
+            assertTrue(cpuExtra.await(5, TimeUnit.SECONDS), "unholding restores full CPU concurrency");
+            cpuHold.countDown();
             download.countDown();
         } finally {
+            cpuHold.countDown();
+            download.countDown();
             workers.shutdownNow();
         }
     }

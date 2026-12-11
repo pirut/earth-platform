@@ -75,6 +75,8 @@ public final class MemoryPressure {
     private static final AtomicBoolean untold = new AtomicBoolean();
     private static final AtomicBoolean started = new AtomicBoolean();
     private static volatile long usedMib, mostMib;
+    /** Long-lived heap pools captured when {@link #watch} starts, so {@link #tight()} ignores routine Eden growth. */
+    private static volatile List<MemoryPoolMXBean> longLivedPools;
     /** Test stand-in for the live heap; negative means the real one. Cleared by {@link #reset}. */
     private static volatile long overrideUsed = -1, overrideMax = -1;
     private static volatile boolean testWatching;
@@ -185,9 +187,38 @@ public final class MemoryPressure {
         int depth = DEPTH.get();
         if (depth > 1) { DEPTH.set(depth - 1); return; }
         if (depth == 1) {
-            DEPTH.set(0);
+            DEPTH.remove();
             heavy.decrementAndGet();
         }
+    }
+
+    /** Whether the current thread already holds (or inherited) a {@link #runHeavy} slot. */
+    public static boolean inHeavy() { return DEPTH.get() > 0; }
+
+    /**
+     * Runs {@code work} on a child thread (such as a virtual thread spawned by a worker already
+     * holding a heavy slot). When {@code inherited} is true, the child inherits heavy depth without
+     * taking or releasing a global slot so nested {@link #enterHeavy()} calls never self-stall.
+     */
+    public static void runWithInheritedHeavy(boolean inherited, Runnable work) {
+        if (!inherited) { work.run(); return; }
+        int previous = DEPTH.get();
+        DEPTH.set(previous + 1);
+        try {
+            work.run();
+        } finally {
+            if (previous == 0) DEPTH.remove();
+            else DEPTH.set(previous);
+        }
+    }
+
+    /**
+     * Wraps {@code task} for a child thread, inheriting the caller's heavy slot when one is held
+     * so virtual threads spawned inside {@link #runHeavy} never deadlock waiting for a second slot.
+     */
+    public static Runnable wrapChild(Runnable task) {
+        if (!inHeavy()) return task;
+        return () -> runWithInheritedHeavy(true, task);
     }
 
     /** One extra heavy piece, no more than five a second, once {@link #enterHeavy} has waited out its pause. */
@@ -321,8 +352,37 @@ public final class MemoryPressure {
 
     private static long usedBytes() {
         if (overrideUsed >= 0) return overrideUsed;
+        List<MemoryPoolMXBean> pools = longLivedPools;
+        if (pools != null && !pools.isEmpty()) {
+            long used = 0;
+            for (MemoryPoolMXBean pool : pools) {
+                try {
+                    MemoryUsage usage = pool.getUsage();
+                    if (usage != null) used += usage.getUsed();
+                } catch (RuntimeException ignored) { /* a pool gone mid-look */ }
+            }
+            return Math.max(0, used);
+        }
         Runtime runtime = Runtime.getRuntime();
         return Math.max(0, runtime.totalMemory() - runtime.freeMemory());
+    }
+
+    /**
+     * Whether a GC bean or event name represents an evacuating/reclaiming collection rather than a
+     * concurrent marking cycle (such as Java 21's {@code G1 Concurrent GC}), whose completion does
+     * not evacuate Eden and would otherwise report pre-GC young garbage as a live-set shortage.
+     */
+    static boolean isEvacuatingCollector(String name) {
+        if (name == null || name.isEmpty()) return true;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return !lower.contains("concurrent") && !lower.contains("remark") && !lower.contains("cycles");
+    }
+
+    /** Whether a GC notification action represents an actual memory-reclaiming collection. */
+    static boolean isEvacuatingAction(String action) {
+        if (action == null || action.isEmpty()) return true;
+        String lower = action.toLowerCase(Locale.ROOT);
+        return !lower.contains("no gc") && !lower.contains("concurrent");
     }
 
     /**
@@ -347,11 +407,13 @@ public final class MemoryPressure {
         static void start(Consumer<String> log) {
             List<MemoryPoolMXBean> pools = longLived(ManagementFactory.getMemoryPoolMXBeans());
             if (pools.isEmpty()) return;
+            longLivedPools = List.copyOf(pools);
             List<MemoryPoolMXBean> heap = heap(ManagementFactory.getMemoryPoolMXBeans());
             List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
+            List<GarbageCollectorMXBean> evacuating = evacuating(collectors);
             List<GarbageCollectorMXBean> whole = wholeHeap(collectors);
             long most = Runtime.getRuntime().maxMemory();
-            listen(collectors, heap, most, log);
+            listen(evacuating, heap, most, log);
             Thread watcher = new Thread(() -> {
                 int above = 0;
                 long wholeBefore = collections(whole);
@@ -364,8 +426,8 @@ public final class MemoryPressure {
                     long wholeNow = collections(whole);
                     above = (double) used / most > HIGH ? above + 1 : 0;
                     long now = System.nanoTime();
-                    boolean sustained = span.update(tight(), collections(collectors), now);
-                    // Old-gen occupancy for the 80% mark; the whole heap once that is what ran short.
+                    boolean sustained = span.update(tight(), collections(evacuating), now);
+                    // Old-gen occupancy for the 80% mark; long-lived/simulated heap once tight persists.
                     long reportedUsed = sustained ? usedBytes() : used;
                     long reportedMax = sustained ? maxBytes() : most;
                     looked(reportedUsed, reportedMax, above, wholeNow > wholeBefore, sustained, now, log);
@@ -379,9 +441,10 @@ public final class MemoryPressure {
         }
 
         /**
-         * After each collection, on a HotSpot JVM, looks at the heap it left. A young collection that
+         * After each evacuating collection, on a HotSpot JVM, looks at the heap it left. A young collection that
          * freed the reserve does nothing; one that left the live set inside the reserve counts as short
          * at once, which a poll every half second can miss by landing in the next eden peak.
+         * Concurrent marking cycles (e.g. {@code G1 Concurrent GC}) do not evacuate Eden and are skipped.
          * The com.sun class is loaded by name so a Java release compile, which cannot see it, still builds.
          */
         @SuppressWarnings("unchecked")
@@ -389,15 +452,21 @@ public final class MemoryPressure {
             try {
                 Class<?> type = Class.forName("com.sun.management.GarbageCollectionNotificationInfo");
                 var from = type.getMethod("from", CompositeData.class);
+                var getGcName = type.getMethod("getGcName");
+                var getGcAction = type.getMethod("getGcAction");
                 var getGcInfo = type.getMethod("getGcInfo");
                 var getAfter = Class.forName("com.sun.management.GcInfo").getMethod("getMemoryUsageAfterGc");
                 String note = (String) type.getField("GARBAGE_COLLECTION_NOTIFICATION").get(null);
                 for (GarbageCollectorMXBean collector : collectors) {
+                    if (!isEvacuatingCollector(collector.getName())) continue;
                     if (!(collector instanceof NotificationEmitter emitter)) continue;
                     emitter.addNotificationListener((notification, handback) -> {
                         if (!note.equals(notification.getType())) return;
                         try {
                             Object info = from.invoke(null, notification.getUserData());
+                            String gcName = (String) getGcName.invoke(info);
+                            String gcAction = (String) getGcAction.invoke(info);
+                            if (!isEvacuatingCollector(gcName) || !isEvacuatingAction(gcAction)) return;
                             Object gcInfo = getGcInfo.invoke(info);
                             @SuppressWarnings("unchecked")
                             Map<String, MemoryUsage> after = (Map<String, MemoryUsage>) getAfter.invoke(gcInfo);
@@ -413,6 +482,15 @@ public final class MemoryPressure {
             } catch (Throwable missing) {
                 // No HotSpot notification: the poll's two-second backstop is the whole of this signal.
             }
+        }
+
+        /** Collectors that evacuate/reclaim heap memory (excluding concurrent marking cycles like {@code G1 Concurrent GC}). */
+        static List<GarbageCollectorMXBean> evacuating(List<GarbageCollectorMXBean> all) {
+            List<GarbageCollectorMXBean> out = new ArrayList<>();
+            for (GarbageCollectorMXBean collector : all) {
+                if (isEvacuatingCollector(collector.getName())) out.add(collector);
+            }
+            return out.isEmpty() ? all : out;
         }
 
         private static List<MemoryPoolMXBean> heap(List<MemoryPoolMXBean> all) {

@@ -1,6 +1,8 @@
 package io.earthplatform.minecraft.cubic.far;
 
+import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.geography.globe.NamedThreads;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -11,19 +13,19 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -68,6 +70,10 @@ public final class FarStore implements AutoCloseable {
     private static final int WRITE_BATCH_OPS = 64;
     /** Maximum prepared bytes combined into one batched commit before flushing to disk. */
     private static final int WRITE_BATCH_BYTES = 512 << 10;
+    /** Maximum coalesced pending puts kept in memory; oldest puts are dropped first under sustained 20-worker bursts. */
+    static final int MAX_PENDING_PUTS = 4096;
+    /** Maximum per-key epoch entries kept before advancing the monotonic epoch floor and clearing the map. */
+    static final int MAX_EPOCHS = 65_536;
 
     private static final ThreadLocal<Deflater> DEFLATER = ThreadLocal.withInitial(() -> new Deflater(Deflater.BEST_SPEED));
     private static final ThreadLocal<Inflater> INFLATER = ThreadLocal.withInitial(Inflater::new);
@@ -78,15 +84,20 @@ public final class FarStore implements AutoCloseable {
     private final long limit;
     private final String stamp;
     private final Consumer<String> log;
-    private final ExecutorService writer = Executors.newSingleThreadExecutor(NamedThreads.daemon("Earth far store", Thread.MIN_PRIORITY));
+    private final ExecutorService writer = Executors.newSingleThreadExecutor(NamedThreads.daemon("Earth far store", Thread.NORM_PRIORITY - 2));
     private final Map<Long, Region> regions = new ConcurrentHashMap<>();
     /** Lock-free set of region keys whose {@code .far} file currently exists on disk (zero-syscall cold misses). */
     private final Set<Long> existingRegions = ConcurrentHashMap.newKeySet();
-    /** Pending async put/remove operations drained in batches on the writer thread. */
-    private final ConcurrentLinkedQueue<PendingOp> writeQueue = new ConcurrentLinkedQueue<>();
+    /** Guard for coalesced/bounded pending puts and never-dropped pending removes. */
+    private final Object writeLock = new Object();
+    private final LinkedHashMap<Long, PendingOp> pendingPuts = new LinkedHashMap<>();
+    private final ArrayDeque<PendingOp> pendingRemoves = new ArrayDeque<>();
     private final AtomicBoolean drainScheduled = new AtomicBoolean();
-    /** How often each key was taken out this session: a column made from the ground as it was before is not kept. */
-    private final Map<Long, Integer> epochs = new ConcurrentHashMap<>();
+    /** Bounded per-key removal epochs with monotonic floor so long sessions cannot leak unbounded epoch entries. */
+    private final Object epochLock = new Object();
+    private final Long2IntOpenHashMap epochs = new Long2IntOpenHashMap();
+    private int epochFloor = 0;
+    private int maxEpoch = 0;
     /** Keys taken out whose empty record is not written yet, which read as absent meanwhile. */
     private final Map<Long, Integer> removing = new ConcurrentHashMap<>();
     private final AtomicLong hits = new AtomicLong(), misses = new AtomicLong(), puts = new AtomicLong();
@@ -111,6 +122,7 @@ public final class FarStore implements AutoCloseable {
         this.limit = limit;
         this.stamp = stamp;
         this.log = log;
+        this.epochs.defaultReturnValue(-1);
         writer.execute(this::open);
     }
 
@@ -122,8 +134,14 @@ public final class FarStore implements AutoCloseable {
         if (closed) return;
         ready = false;
         writer.execute(() -> {
-            for (PendingOp op; (op = writeQueue.poll()) != null; ) {
-                if (op.remove) removing.computeIfPresent(op.key, (k, count) -> count <= 1 ? null : count - 1);
+            List<PendingOp> droppedRemoves;
+            synchronized (writeLock) {
+                pendingPuts.clear();
+                droppedRemoves = new ArrayList<>(pendingRemoves);
+                pendingRemoves.clear();
+            }
+            for (PendingOp op : droppedRemoves) {
+                removing.computeIfPresent(op.key, (k, count) -> count <= 1 ? null : count - 1);
             }
             for (Region region : regions.values()) region.close();
             regions.clear();
@@ -289,7 +307,34 @@ public final class FarStore implements AutoCloseable {
     /** How often a key has been taken out so far; given to {@link #put} with a column made from the ground as it is now. */
     public int epoch(long key) {
         if (Far.level(key) < Far.MIN_LEVEL) return 0;
-        return epochs.getOrDefault(key, 0);
+        synchronized (epochLock) {
+            int value = epochs.get(key);
+            return value < 0 ? epochFloor : Math.max(epochFloor, value);
+        }
+    }
+
+    private void bumpEpoch(long key) {
+        synchronized (epochLock) {
+            int current = epochs.get(key);
+            int next = (current < 0 ? epochFloor : Math.max(epochFloor, current)) + 1;
+            if (next < 0) next = 1;
+            if (next > maxEpoch) maxEpoch = next;
+            if (epochs.size() >= MAX_EPOCHS && !epochs.containsKey(key)) {
+                int advanced = maxEpoch + 1;
+                if (advanced < 0) advanced = 1;
+                epochFloor = advanced;
+                maxEpoch = advanced;
+                epochs.clear();
+                epochs.trim();
+                next = advanced;
+            }
+            epochs.put(key, next);
+        }
+    }
+
+    /** For tests: current tracked entries in the bounded epoch map. */
+    int trackedEpochs() {
+        synchronized (epochLock) { return epochs.size(); }
     }
 
     /** Any thread. The column kept for a key, as it was given to {@link #put}, or null. */
@@ -323,7 +368,7 @@ public final class FarStore implements AutoCloseable {
      */
     public void put(long key, int epoch, byte[] column) {
         if (!ready || closed || Far.level(key) < Far.MIN_LEVEL) return;
-        enqueueWrite(new PendingOp(key, epoch, false, column, null));
+        enqueuePut(new PendingOp(key, epoch, false, column, null));
     }
 
     /**
@@ -332,19 +377,34 @@ public final class FarStore implements AutoCloseable {
      */
     public void put(long key, int epoch, Supplier<byte[]> columnSupplier) {
         if (!ready || closed || Far.level(key) < Far.MIN_LEVEL) return;
-        enqueueWrite(new PendingOp(key, epoch, false, null, columnSupplier));
+        enqueuePut(new PendingOp(key, epoch, false, null, columnSupplier));
     }
 
     /** Any thread. Takes a column out, as when the ground under it changed; it reads as absent from now on. */
     public void remove(long key) {
         if (closed || Far.level(key) < Far.MIN_LEVEL) return;
-        epochs.merge(key, 1, Integer::sum);
+        bumpEpoch(key);
         removing.merge(key, 1, Integer::sum);
-        enqueueWrite(new PendingOp(key, 0, true, null, null));
+        synchronized (writeLock) {
+            pendingPuts.remove(key);
+            pendingRemoves.addLast(new PendingOp(key, 0, true, null, null));
+        }
+        scheduleDrain();
     }
 
-    private void enqueueWrite(PendingOp op) {
-        writeQueue.add(op);
+    private void enqueuePut(PendingOp op) {
+        synchronized (writeLock) {
+            pendingPuts.remove(op.key);
+            pendingPuts.put(op.key, op);
+            if (pendingPuts.size() > MAX_PENDING_PUTS) {
+                Iterator<Long> eldest = pendingPuts.keySet().iterator();
+                if (eldest.hasNext()) { eldest.next(); eldest.remove(); }
+            }
+        }
+        scheduleDrain();
+    }
+
+    private void scheduleDrain() {
         if (drainScheduled.compareAndSet(false, true)) {
             try {
                 writer.execute(this::drainWrites);
@@ -354,12 +414,30 @@ public final class FarStore implements AutoCloseable {
         }
     }
 
+    private boolean hasPendingWrites() {
+        synchronized (writeLock) {
+            return !pendingRemoves.isEmpty() || !pendingPuts.isEmpty();
+        }
+    }
+
+    @Nullable private PendingOp pollWrite() {
+        synchronized (writeLock) {
+            PendingOp op = pendingRemoves.pollFirst();
+            if (op != null) return op;
+            Iterator<Map.Entry<Long, PendingOp>> it = pendingPuts.entrySet().iterator();
+            if (!it.hasNext()) return null;
+            PendingOp next = it.next().getValue();
+            it.remove();
+            return next;
+        }
+    }
+
     /** Writer thread: prepares records (serialization + Deflater + CRC32) outside locks and batches appends per region. */
     private void drainWrites() {
         while (true) {
             drainScheduled.set(false);
             while (processOneBatch()) { /* continue until queue empties */ }
-            if (writeQueue.isEmpty() || !drainScheduled.compareAndSet(false, true)) return;
+            if (!hasPendingWrites() || !drainScheduled.compareAndSet(false, true)) return;
         }
     }
 
@@ -368,7 +446,7 @@ public final class FarStore implements AutoCloseable {
         int preparedBytes = 0;
         Map<Long, List<PreparedWrite>> byRegion = null;
         while (true) {
-            PendingOp op = writeQueue.poll();
+            PendingOp op = pollWrite();
             if (op == null) break;
             if (ops == null) {
                 ops = new ArrayList<>();
@@ -428,7 +506,7 @@ public final class FarStore implements AutoCloseable {
                 if (op.remove) removing.computeIfPresent(op.key, (k, count) -> count <= 1 ? null : count - 1);
             }
         }
-        return !writeQueue.isEmpty();
+        return hasPendingWrites();
     }
 
     /** A file that can't be read or written is deleted: all it held can be made again. */
@@ -697,7 +775,7 @@ public final class FarStore implements AutoCloseable {
             }
             channel.close();
             channel = null;
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            DiskCache.moveReplacing(temp, file);
             channel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE);
             index = moved;
             size = live = at;

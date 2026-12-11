@@ -161,7 +161,7 @@ final class FarTextureArray {
                 if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
                     float maxAniso = GL11C.glGetFloat(EXTTextureFilterAnisotropic.GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT);
                     GL11C.glTexParameterf(GL30C.GL_TEXTURE_2D_ARRAY, EXTTextureFilterAnisotropic.GL_TEXTURE_MAX_ANISOTROPY_EXT,
-                            Math.min(16.0F, Math.max(1.0F, maxAniso)));
+                            Math.min(8.0F, Math.max(1.0F, maxAniso)));
                 }
                 capacity = newCap;
                 uploaded = 0;

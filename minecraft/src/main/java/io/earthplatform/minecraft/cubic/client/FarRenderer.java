@@ -128,14 +128,14 @@ public final class FarRenderer {
     static final double FAST_BLOCKS_PER_SECOND = 200, JET_BLOCKS_PER_SECOND = 800;
     /** The finest level at jet stream speed: 64-block voxels, as before the far levels reached farther. */
     private static final int JET_LEVEL = 6;
-    private static final long UPLOAD_NANOS = 3_000_000L;
+    private static final long UPLOAD_NANOS = 6_000_000L;
     /** Bytes of far meshes uploaded per frame after the first, {@code -Dearthplatform.far.uploadKb} (default 8192 KiB). */
     static final long UPLOAD_BYTES = Math.max(64, Integer.getInteger("earthplatform.far.uploadKb", 8192)) * 1024L;
     /**
      * Milliseconds of a client tick spent reading far columns and stand-ins received (see {@link FarDecodeQueue}),
      * {@code -Dearthplatform.far.decodeMs}; the first always goes.
      */
-    private static final long DECODE_NANOS = Math.max(1L, Long.getLong("earthplatform.far.decodeMs", 4L)) * 1_000_000L;
+    private static final long DECODE_NANOS = Math.max(1L, Long.getLong("earthplatform.far.decodeMs", 8L)) * 1_000_000L;
     /**
      * Columns asked of the server and not yet back. Kept short so the server's queue always holds
      * what the player wants most now: with every missing column asked for at once, a walk or a turn
@@ -149,9 +149,9 @@ public final class FarRenderer {
     private static final int MOST_IN_FLIGHT = System.getProperty("earthplatform.far.inFlight") != null ? IN_FLIGHT
             : Math.clamp(Integer.getInteger("earthplatform.far.mostInFlight", 4096), IN_FLIGHT, 16384);
     private final FarRequestWindow inFlight = new FarRequestWindow(IN_FLIGHT, MOST_IN_FLIGHT);
-    /** Far mesher threads: {@code clamp(cores / 2, 2, 8)}, or {@code -Dearthplatform.far.meshThreads}. */
+    /** Far mesher threads: {@code clamp(cores / 2, 2, 12)}, or {@code -Dearthplatform.far.meshThreads}. */
     private static final int MESH_THREADS = Math.clamp(Integer.getInteger("earthplatform.far.meshThreads",
-            Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 8)), 1, 16);
+            Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 12)), 1, 16);
     private static final ExecutorService MESHER = Executors.newFixedThreadPool(MESH_THREADS,
             NamedThreads.numbered("Earth far mesher", Thread.NORM_PRIORITY - 1));
 
@@ -220,7 +220,7 @@ public final class FarRenderer {
     private LongOpenHashSet zoomSplit = new LongOpenHashSet(), walkSplit = zoomSplit;
     private int zoomVersion, walkZoomVersion;
     private float focal;
-    private double spread, aspect;
+    private double spread, aspect, tanHalfHorizFov;
     /** The columns the zoomed view wants, and those it would want but for {@link FarZoom#MAX_COLUMNS}, for the debug screen. */
     private int zoomWanted, zoomSeen;
     /** The zoomed view as the player has it, of which the plan counts as much zoom as it can (see {@link #zoom}). */
@@ -1032,17 +1032,18 @@ public final class FarRenderer {
     }
 
     /**
-     * Schedules a neighbour remesh after {@code arrived} lands: stand-ins never thrash already-meshed real
-     * neighbours, and already-meshed neighbours coalesce arrivals across {@link #NEIGHBOUR_SETTLE_TICKS} ticks
-     * into one remesh instead of up to four.
+     * Schedules a neighbour remesh after {@code arrived} lands so boundary walls, slope normals, and
+     * colour gradients match cleanly whether a stand-in or real column arrived (coalescing stand-ins
+     * over {@link #NEIGHBOUR_SETTLE_TICKS} and resolving real arrivals promptly in {@link #SETTLE_TICKS}).
      */
     private void scheduleNeighbour(Column arrived, Column neighbour) {
-        if (arrived.preview && !neighbour.preview && neighbour.meshed) return;
         if (!neighbour.meshed) {
             if (neighbour.due < 0) due(neighbour, ticks + FIRST_SETTLE_TICKS);
-        } else if (neighbour.due < 0) {
-            due(neighbour, ticks + NEIGHBOUR_SETTLE_TICKS);
+            return;
         }
+        int delay = arrived.preview ? NEIGHBOUR_SETTLE_TICKS : SETTLE_TICKS;
+        int target = ticks + delay;
+        if (neighbour.due < 0 || neighbour.due > target) due(neighbour, target);
     }
 
     /** Lets go of the bookkeeping kept for a column on top of the map, as it leaves the map. */
@@ -1167,6 +1168,7 @@ public final class FarRenderer {
         zoom(player);
         if (patch != null) {
             patch.setShaderPackActive(ShaderBlocks.packInUse());
+            patch.setViewportTanHalfWidth(tanHalfHorizFov);
             patch.tick(zoomView != null, Minecraft.getInstance().gameRenderer.getMainCamera(), zoomFovFactor, curvature, FarLod.nearReach());
         }
         submitDue(bx, bz);
@@ -1332,8 +1334,8 @@ public final class FarRenderer {
         settledInView = counts[3];
         // A request the server dropped (its player had moved on) or one for a place left behind
         // frees its place for the columns wanted now; one still wanted is asked for again later.
-        // One whose real column came and waits to be read stays, so the asked window still counts it (see FarDecodeQueue).
-        requested.long2IntEntrySet().removeIf(entry -> !decodes.waitingReal(entry.getLongKey())
+        // One whose real column came and waits to be read (in FarDecodeQueue or LocalPipe) stays counted.
+        requested.long2IntEntrySet().removeIf(entry -> !waitingReal(entry.getLongKey())
                 && (!Far.kept(entry.getLongKey(), bx, bz, finest, hole, outer)
                 && (lead == null || !Far.kept(entry.getLongKey(), lead[0], lead[1], finest, hole, outer)) && !zoomed.contains(entry.getLongKey())
                 || ticks - entry.getIntValue() > RETRY_TICKS));
@@ -1458,6 +1460,10 @@ public final class FarRenderer {
      * is room for a second window over the usual one, or after a turn the old view's columns, all still asked for,
      * would leave none for the new view until they came.
      */
+    private boolean waitingReal(long key) {
+        return decodes.waitingReal(key) || LocalPipe.hasPendingFarReal(world.client().dimension(), key);
+    }
+
     private void refresh() {
         if (requested.isEmpty()) return;
         LongArrayList keys = new LongArrayList();
@@ -1466,8 +1472,8 @@ public final class FarRenderer {
         boolean full = room <= 0;
         for (int i = 0; i < plan.size() && keys.size() < REFRESH; i++) {
             long key = plan.getLong(i);
-            if (requested.containsKey(key) && !decodes.waitingReal(key)) { if (batch.add(key)) keys.add(key); }
-            else if (!full && !decodes.waitingReal(key)) {
+            if (requested.containsKey(key) && !waitingReal(key)) { if (batch.add(key)) keys.add(key); }
+            else if (!full && !waitingReal(key)) {
                 Column have = held(key);
                 if ((have == null || have.preview) && batch.add(key)) {
                     keys.add(key);
@@ -1500,7 +1506,7 @@ public final class FarRenderer {
             while (planned < plan.size() && requested.size() < window && keys.size() < CubePayloads.FarRequest.MAX_KEYS) {
                 long key = plan.getLong(planned++);
                 Column have = held(key);
-                if (have != null && !have.preview || requested.containsKey(key) || decodes.waitingReal(key)) continue;
+                if (have != null && !have.preview || requested.containsKey(key) || waitingReal(key)) continue;
                 requested.put(key, ticks);
                 keys.add(key);
             }
@@ -2214,6 +2220,7 @@ public final class FarRenderer {
         focal = Math.abs(projection.m11());
         spread = Math.hypot(1 / projection.m00(), 1 / projection.m11());
         aspect = Math.abs(projection.m11() / projection.m00());
+        tanHalfHorizFov = projection.m00() != 0.0F ? Math.abs(1.0 / projection.m00()) : 0.0;
         gpu.fadeTicks(fadeLength.table());
         boolean pack = ShaderBlocks.packInUse();
         // A pack's shaders are built with neither the Earth's curve nor the haze (see FarShaders#PACK_VERTEX).
@@ -2278,6 +2285,9 @@ public final class FarRenderer {
         // Applying the terrain shader binds a shader pack's terrain buffers, which the far terrain draws into too.
         shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, projection, Minecraft.getInstance().getWindow());
         shader.apply();
+        // Upload pending texture-array sprites and update compiledTexArray BEFORE preciseReady()/voxyDrawBuffers()/prepassReady()
+        // so cached shader programs are never compiled against a stale texture-array state and thrown away inside begin().
+        gpu.syncTextureArray();
         // Far terrain without a pack draws in its own finer depth, so two faces a block or ten apart
         // kilometres out keep their order, zoomed or not (see FarPlainDepth); it begins after the
         // columns inside the reach, which stay in the game's depth.
@@ -4092,6 +4102,7 @@ public final class FarRenderer {
     }
 
     void close() {
+        FarZoom.finest = Far.MIN_LEVEL;
         if (plainDepth != null) plainDepth.close();
         if (patch != null) patch.close();
         FarWaterShader.closeResources();
