@@ -71,6 +71,9 @@ public final class TerrariumTileSource implements AutoCloseable {
     private volatile long processedCacheKey;
     static final int PROCESSED_VERSION = 1;
     private final LruMap<Long, float[]> memory = new LruMap<>(64);
+    /** Bounded raw-tile LRU so neighbour seam/stray-zero reads avoid decoding the same PNGs repeatedly from disk. */
+    private final LruMap<Long, float[]> rawMemory = new LruMap<>(64);
+    private static final int RAW_MEMORY_CAP = 64;
     private final Map<Long, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
     /** Tiles' raw values being read, so a tile and its neighbours' seams wanting the same one fetch it once. */
     private final Map<Long, CompletableFuture<float[]>> rawInFlight = new ConcurrentHashMap<>();
@@ -533,10 +536,17 @@ public final class TerrariumTileSource implements AutoCloseable {
     /** A tile's values as the composite holds them, from the disk cache or else the network; the caller's own copy. */
     private float[] raw(int zoom, int x, int y) throws IOException, InterruptedException {
         long key = key(zoom, x, y);
+        synchronized (rawMemory) {
+            float[] hit = rawMemory.get(key);
+            if (hit != null) return hit.clone();
+        }
         CompletableFuture<float[]> mine = new CompletableFuture<>(), shared = rawInFlight.putIfAbsent(key, mine);
         if (shared == null) {
             try {
                 float[] values = load(zoom, x, y);
+                synchronized (rawMemory) {
+                    rawMemory.putAndTrim(key, values, RAW_MEMORY_CAP);
+                }
                 mine.complete(values);
                 return values.clone();
             } catch (Throwable failure) {

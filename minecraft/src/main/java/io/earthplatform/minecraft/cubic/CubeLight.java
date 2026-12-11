@@ -14,7 +14,9 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  * gameplay and rendering agree. Safe on worker threads; it only reads copied containers.
  */
 public final class CubeLight {
-    public static final int SIZE = 48, AREA = SIZE * SIZE, VOLUME = AREA * SIZE;
+    public static final int SIZE = 48;
+    private static final int STRIDE = 64, STRIDE_SHIFT = 6, STRIDE_MASK = STRIDE - 1, AREA_SHIFT = 12;
+    public static final int AREA = STRIDE * STRIDE, VOLUME = AREA * SIZE;
     private static final BlockState AIR = Blocks.AIR.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState();
     private static final ThreadLocal<Field> FIELDS = ThreadLocal.withInitial(Field::new);
     /**
@@ -34,10 +36,10 @@ public final class CubeLight {
         private final byte[] reducedOpacity = new byte[VOLUME];
         private int[] queue = new int[VOLUME];
         /** Each column's lowest sky block, or {@link #SIZE} with none. */
-        private final int[] lowest = new int[AREA];
+        private final int[] lowest = new int[SIZE * SIZE];
     }
 
-    public static int index(int x, int y, int z) { return (y * SIZE + z) * SIZE + x; }
+    public static int index(int x, int y, int z) { return (y << AREA_SHIFT) | (z << STRIDE_SHIFT) | x; }
 
     /**
      * Lights the neighbourhood of a cube at cube Y {@code cy}. {@code states} holds the 27 cubes
@@ -135,14 +137,28 @@ public final class CubeLight {
             for (int y = SIZE - 1; y >= 0 && baseY + y > top; y--) sky[index(x, y, z)] = 15;
         }
         int tail = 0;
-        for (int i = 0; i < VOLUME; i++) {
-            if (sky[i] == 15 && hasDarkNeighbour(sky, i)) field.queue[tail++] = i;
+        for (int y = 0; y < SIZE; y++) {
+            int yBase = y << AREA_SHIFT;
+            for (int z = 0; z < SIZE; z++) {
+                int base = yBase | (z << STRIDE_SHIFT);
+                for (int x = 0; x < SIZE; x++) {
+                    int i = base | x;
+                    if (sky[i] == 15 && hasDarkNeighbour(sky, i)) field.queue[tail++] = i;
+                }
+            }
         }
         spread(field, sky, tail);
         tail = 0;
-        for (int i = 0; i < VOLUME; i++) {
-            int emission = field.states[i].getLightEmission();
-            if (emission > 0) { block[i] = (byte) emission; field.queue[tail++] = i; }
+        for (int y = 0; y < SIZE; y++) {
+            int yBase = y << AREA_SHIFT;
+            for (int z = 0; z < SIZE; z++) {
+                int base = yBase | (z << STRIDE_SHIFT);
+                for (int x = 0; x < SIZE; x++) {
+                    int i = base | x;
+                    int emission = field.states[i].getLightEmission();
+                    if (emission > 0) { block[i] = (byte) emission; field.queue[tail++] = i; }
+                }
+            }
         }
         spread(field, block, tail);
     }
@@ -196,30 +212,33 @@ public final class CubeLight {
     }
 
     private static boolean hasDarkNeighbour(byte[] light, int i) {
-        int x = i % SIZE, z = i / SIZE % SIZE, y = i / AREA;
+        int x = i & STRIDE_MASK, z = (i >>> STRIDE_SHIFT) & STRIDE_MASK, y = i >>> AREA_SHIFT;
         return (y > 0 && light[i - AREA] < 15) || (x > 0 && light[i - 1] < 15) || (x < SIZE - 1 && light[i + 1] < 15)
-                || (z > 0 && light[i - SIZE] < 15) || (z < SIZE - 1 && light[i + SIZE] < 15) || (y < SIZE - 1 && light[i + AREA] < 15);
+                || (z > 0 && light[i - STRIDE] < 15) || (z < SIZE - 1 && light[i + STRIDE] < 15) || (y < SIZE - 1 && light[i + AREA] < 15);
     }
 
     /** Breadth-first spread; every step costs at least one level, more through translucent blocks. */
     private static void spread(Field field, byte[] light, int tail) {
+        BlockState[] states = field.states;
         int head = 0;
         while (head < tail) {
             int i = field.queue[head++];
             int level = light[i];
             if (level <= 1) continue;
-            int x = i % SIZE, z = i / SIZE % SIZE, y = i / AREA;
+            int nextMax = level - 1;
+            int x = i & STRIDE_MASK, z = (i >>> STRIDE_SHIFT) & STRIDE_MASK, y = i >>> AREA_SHIFT;
             for (int d = 0; d < 6; d++) {
                 int n;
                 switch (d) {
                     case 0 -> { if (x == 0) continue; n = i - 1; }
                     case 1 -> { if (x == SIZE - 1) continue; n = i + 1; }
-                    case 2 -> { if (z == 0) continue; n = i - SIZE; }
-                    case 3 -> { if (z == SIZE - 1) continue; n = i + SIZE; }
+                    case 2 -> { if (z == 0) continue; n = i - STRIDE; }
+                    case 3 -> { if (z == SIZE - 1) continue; n = i + STRIDE; }
                     case 4 -> { if (y == 0) continue; n = i - AREA; }
                     default -> { if (y == SIZE - 1) continue; n = i + AREA; }
                 }
-                int next = level - Math.max(1, opacity(field.states[n]));
+                if (light[n] >= nextMax) continue;
+                int next = level - Math.max(1, opacity(states[n]));
                 if (next > light[n]) {
                     light[n] = (byte) next;
                     if (tail == field.queue.length) field.queue = Arrays.copyOf(field.queue, field.queue.length * 2);
@@ -312,10 +331,17 @@ public final class CubeLight {
             for (int y = SIZE - 1; y >= 0 && baseY + y > top; y--) sky[index(x, y, z)] = 15;
         }
         int skyTail = 0;
-        for (int i = 0; i < VOLUME; i++) {
-            if (sky[i] == 15 && hasDarkNeighbour(sky, i)) {
-                if (skyTail == field.queue.length) field.queue = Arrays.copyOf(field.queue, field.queue.length * 2);
-                field.queue[skyTail++] = i;
+        for (int y = 0; y < SIZE; y++) {
+            int yBase = y << AREA_SHIFT;
+            for (int z = 0; z < SIZE; z++) {
+                int base = yBase | (z << STRIDE_SHIFT);
+                for (int x = 0; x < SIZE; x++) {
+                    int i = base | x;
+                    if (sky[i] == 15 && hasDarkNeighbour(sky, i)) {
+                        if (skyTail == field.queue.length) field.queue = Arrays.copyOf(field.queue, field.queue.length * 2);
+                        field.queue[skyTail++] = i;
+                    }
+                }
             }
         }
         spreadReduced(field, sky, skyTail);
@@ -328,17 +354,19 @@ public final class CubeLight {
             int i = field.queue[head++];
             int level = light[i];
             if (level <= 1) continue;
-            int x = i % SIZE, z = i / SIZE % SIZE, y = i / AREA;
+            int nextMax = level - 1;
+            int x = i & STRIDE_MASK, z = (i >>> STRIDE_SHIFT) & STRIDE_MASK, y = i >>> AREA_SHIFT;
             for (int d = 0; d < 6; d++) {
                 int n;
                 switch (d) {
                     case 0 -> { if (x == 0) continue; n = i - 1; }
                     case 1 -> { if (x == SIZE - 1) continue; n = i + 1; }
-                    case 2 -> { if (z == 0) continue; n = i - SIZE; }
-                    case 3 -> { if (z == SIZE - 1) continue; n = i + SIZE; }
+                    case 2 -> { if (z == 0) continue; n = i - STRIDE; }
+                    case 3 -> { if (z == SIZE - 1) continue; n = i + STRIDE; }
                     case 4 -> { if (y == 0) continue; n = i - AREA; }
                     default -> { if (y == SIZE - 1) continue; n = i + AREA; }
                 }
+                if (light[n] >= nextMax) continue;
                 int next = level - Math.max(1, opacities[n] & 0xFF);
                 if (next > light[n]) {
                     light[n] = (byte) next;

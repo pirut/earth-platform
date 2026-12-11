@@ -20,6 +20,7 @@ import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RiverMap;
+import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.EarthPlatformMod;
@@ -422,6 +423,8 @@ public final class EarthGenerator extends SurfaceGenerator {
         crests.shed();
         mayDrown.shed();
         openSea.shed();
+        cliffTiles.shed();
+        seaAround.shed();
     }
     /** How tall the trees stand, or null in worlds made before trees followed the canopy height map. */
     @Nullable private CanopySource canopy;
@@ -880,7 +883,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             // the detail reads its surface, a little over sea level or a little under: read either way, half of Lake
             // Worth Lagoon was eight blocks deep and half over twenty, parted by a hard edge.
             boolean lagoon = sample[2] <= 0.5 && cover(x, z, voxel) == WorldCoverSource.WATER;
-            out[0] = lagoon ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel);
+            out[0] = lagoon ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel, sample[2] == 1.0);
             out[1] = SEA;
             return;
         }
@@ -1495,7 +1498,8 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     private record CliffTile(int x, int z, int voxel) {}
-    private final java.util.concurrent.ConcurrentHashMap<CliffTile, float[]> cliffTiles = new java.util.concurrent.ConcurrentHashMap<>();
+    private final RotatingCache<CliffTile, float[]> cliffTiles = new RotatingCache<>(4096);
+    private final ConcurrentHashMap<CliffTile, CompletableFuture<float[]>> cliffTileInFlight = new ConcurrentHashMap<>();
 
     /**
      * A column's cliff, blended from a tile of points a voxel or {@value #CLIFF_SPACING} blocks
@@ -1533,9 +1537,15 @@ public final class EarthGenerator extends SurfaceGenerator {
      */
     private float[] cliffTile(GlobalElevation dem, int tx, int tz, int voxel) {
         CliffTile key = new CliffTile(tx, tz, voxel);
-        int spacing = Math.max(CLIFF_SPACING, voxel);
         float[] known = cliffTiles.get(key);
         if (known != null) return known;
+        return RotatingCache.singleFlight(cliffTileInFlight, key, () -> computeCliffTile(dem, key, tx, tz, voxel));
+    }
+
+    private float[] computeCliffTile(GlobalElevation dem, CliffTile key, int tx, int tz, int voxel) {
+        float[] again = cliffTiles.get(key);
+        if (again != null) return again;
+        int spacing = Math.max(CLIFF_SPACING, voxel);
         int margin = (CLIFF_LOOK + spacing - 1) / spacing, n = CLIFF_TILE + 1 + 2 * margin;
         int ox = tx * CLIFF_TILE - margin, oz = tz * CLIFF_TILE - margin;
         double[] sample = new double[3];
@@ -1544,7 +1554,6 @@ public final class EarthGenerator extends SurfaceGenerator {
         for (int j = 0; j < n && !coast; j += 4) for (int i = 0; i < n && !coast; i += 4)
             coast = sea(dem, (ox + i + 0.5) * spacing, (oz + j + 0.5) * spacing, voxel, sample);
         if (!coast) {
-            if (cliffTiles.size() > 4096) cliffTiles.clear();
             cliffTiles.putIfAbsent(key, NO_CLIFF);
             return NO_CLIFF;
         }
@@ -1604,7 +1613,6 @@ public final class EarthGenerator extends SurfaceGenerator {
             tile[CLIFF_SHARP * w * w + k] = (float) sharp;
             tile[CLIFF_TOP * w * w + k] = (float) t;
         }
-        if (cliffTiles.size() > 4096) cliffTiles.clear();
         cliffTiles.putIfAbsent(key, tile);
         return tile;
     }
@@ -1967,7 +1975,12 @@ public final class EarthGenerator extends SurfaceGenerator {
      * {@value #LAGOON_DEPTH} blocks.
      */
     private int seabed(int x, int z, double metres, int voxel) {
-        int bed = Math.min(SEA - 1, Mth.floor(SEA + 0.5 + Math.min(metres, Math.min(0, bathymetry.metres(x + 0.5, z + 0.5)))));
+        return seabed(x, z, metres, voxel, false);
+    }
+
+    private int seabed(int x, int z, double metres, int voxel, boolean pureBathymetry) {
+        double depth = pureBathymetry ? Math.min(0, metres) : Math.min(metres, Math.min(0, bathymetry.metres(x + 0.5, z + 0.5)));
+        int bed = Math.min(SEA - 1, Mth.floor(SEA + 0.5 + depth));
         // It shelves no deeper than a lagoon: shelving on toward a lake's forty blocks, lagoon water the detail marks
         // as open sea lay three times as deep as the rest of the lagoon, behind a hard edge.
         if (bed > SEA - LAGOON_DEPTH && cover != null) bed = Math.min(bed, SEA - Math.min(LAGOON_DEPTH, lakeDepth(x, z, voxel)));
@@ -3524,29 +3537,34 @@ public final class EarthGenerator extends SurfaceGenerator {
         WaterCell(double level, int samples, double relief, long[] sea) { this(level, samples, relief, sea, NO_SEA); }
     }
     final HydroCache<WaterCell> waterCells = new HydroCache<>(1 << 14);
+    private final ConcurrentHashMap<Long, CompletableFuture<WaterCell>> waterCellInFlight = new ConcurrentHashMap<>();
 
     private WaterCell waterCell(int cx, int cz) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         WaterCell known = waterCells.get(key);
         if (known != null) return known;
-        Survey survey = survey(cx, cz);
-        long[] slope = hydrologyV2 ? slopeOf(cx, cz, survey) : NO_SEA;
-        long[] sea = seaSamples(cx, cz, survey, slope);
-        double[] water = new double[survey.metres.length];
-        int count = 0;
-        for (int k = 0; k < water.length; k++) {
-            boolean raisedSea = (sea[k >> 6] >>> (k & 63) & 1) != 0 && survey.metres[k] > SEA_METRES;
-            if ((slope[k >> 6] >>> (k & 63) & 1) != 0) continue;
-            if ((survey.kind[k] == WET || survey.kind[k] == FLAT) && !raisedSea) water[count++] = survey.metres[k];
-        }
-        WaterCell cell;
-        if (count < 4) cell = new WaterCell(0, 0, survey.relief, sea, slope);
-        else {
-            java.util.Arrays.sort(water, 0, count);
-            cell = new WaterCell(water[count / 4], count, survey.relief, sea, slope);
-        }
-        waterCells.put(key, cell);
-        return cell;
+        return RotatingCache.singleFlight(waterCellInFlight, key, () -> {
+            WaterCell again = waterCells.get(key);
+            if (again != null) return again;
+            Survey survey = survey(cx, cz);
+            long[] slope = hydrologyV2 ? slopeOf(cx, cz, survey) : NO_SEA;
+            long[] sea = seaSamples(cx, cz, survey, slope);
+            double[] water = new double[survey.metres.length];
+            int count = 0;
+            for (int k = 0; k < water.length; k++) {
+                boolean raisedSea = (sea[k >> 6] >>> (k & 63) & 1) != 0 && survey.metres[k] > SEA_METRES;
+                if ((slope[k >> 6] >>> (k & 63) & 1) != 0) continue;
+                if ((survey.kind[k] == WET || survey.kind[k] == FLAT) && !raisedSea) water[count++] = survey.metres[k];
+            }
+            WaterCell cell;
+            if (count < 4) cell = new WaterCell(0, 0, survey.relief, sea, slope);
+            else {
+                java.util.Arrays.sort(water, 0, count);
+                cell = new WaterCell(water[count / 4], count, survey.relief, sea, slope);
+            }
+            waterCells.put(key, cell);
+            return cell;
+        });
     }
 
     /** Cells each way whose water a reach's level is taken over, and the most two neighbouring water samples of one reach differ by. */
@@ -4600,6 +4618,7 @@ public final class EarthGenerator extends SurfaceGenerator {
      * again and again from elevation tiles reloaded for it. Each is about 1.5 kB.
      */
     private final RecentCache<Survey> surveys = new RecentCache<>(1 << 14);
+    private final ConcurrentHashMap<Long, CompletableFuture<Survey>> surveyInFlight = new ConcurrentHashMap<>();
     /** Heights a water sample may read and still lie at sea level. */
     private static final double SEA_METRES = 0.5;
 
@@ -4607,34 +4626,38 @@ public final class EarthGenerator extends SurfaceGenerator {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         Survey known = surveys.get(key);
         if (known != null) return known;
-        // The tiles as they are: cubes and every far level share a survey, and far water reaches kilometres of
-        // them, where working out the ground under towns cost more than the rest of the far terrain. Wide water
-        // reads the same either way; each column's own ground still caps the level.
-        GlobalElevation dem = plain[WATER_ZOOM];
-        float[] metres = new float[WATER_SAMPLES * WATER_SAMPLES];
-        double[] ground = new double[metres.length];
-        byte[] kind = new byte[metres.length];
-        long[] ice = NO_SEA;
-        double spacing = (double) WATER_CELL / WATER_SAMPLES;
-        for (int j = 0; j < WATER_SAMPLES; j++) for (int i = 0; i < WATER_SAMPLES; i++) {
-            double x = cx * (double) WATER_CELL + (i + 0.5) * spacing, z = cz * (double) WATER_CELL + (j + 0.5) * spacing;
-            double m = dem.metres(x, z);
-            int k = j * WATER_SAMPLES + i;
-            metres[k] = (float) m;
-            ground[k] = m;
-            GeoPoint point = grid.tryGeographic(x, z);
-            int code = point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW);
-            kind[k] = code == WorldCoverSource.NO_DATA ? OPEN : code != WorldCoverSource.WATER ? DRY_LAND
-                    : m <= SEA_METRES || coarse(dem, x, z, m, 48) ? FLAT : WET;
-            if (code == WorldCoverSource.SNOW_AND_ICE) {
-                if (ice == NO_SEA) ice = new long[NO_SEA.length];
-                ice[k >> 6] |= 1L << (k & 63);
+        return RotatingCache.singleFlight(surveyInFlight, key, () -> {
+            Survey again = surveys.get(key);
+            if (again != null) return again;
+            // The tiles as they are: cubes and every far level share a survey, and far water reaches kilometres of
+            // them, where working out the ground under towns cost more than the rest of the far terrain. Wide water
+            // reads the same either way; each column's own ground still caps the level.
+            GlobalElevation dem = plain[WATER_ZOOM];
+            float[] metres = new float[WATER_SAMPLES * WATER_SAMPLES];
+            double[] ground = new double[metres.length];
+            byte[] kind = new byte[metres.length];
+            long[] ice = NO_SEA;
+            double spacing = (double) WATER_CELL / WATER_SAMPLES;
+            for (int j = 0; j < WATER_SAMPLES; j++) for (int i = 0; i < WATER_SAMPLES; i++) {
+                double x = cx * (double) WATER_CELL + (i + 0.5) * spacing, z = cz * (double) WATER_CELL + (j + 0.5) * spacing;
+                double m = dem.metres(x, z);
+                int k = j * WATER_SAMPLES + i;
+                metres[k] = (float) m;
+                ground[k] = m;
+                GeoPoint point = grid.tryGeographic(x, z);
+                int code = point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW);
+                kind[k] = code == WorldCoverSource.NO_DATA ? OPEN : code != WorldCoverSource.WATER ? DRY_LAND
+                        : m <= SEA_METRES || coarse(dem, x, z, m, 48) ? FLAT : WET;
+                if (code == WorldCoverSource.SNOW_AND_ICE) {
+                    if (ice == NO_SEA) ice = new long[NO_SEA.length];
+                    ice[k >> 6] |= 1L << (k & 63);
+                }
             }
-        }
-        java.util.Arrays.sort(ground);
-        Survey survey = new Survey(metres, kind, ground[ground.length * 9 / 10] - ground[ground.length / 10], ice);
-        surveys.put(key, survey);
-        return survey;
+            java.util.Arrays.sort(ground);
+            Survey survey = new Survey(metres, kind, ground[ground.length * 9 / 10] - ground[ground.length / 10], ice);
+            surveys.put(key, survey);
+            return survey;
+        });
     }
 
     /** Most blocks a pond or creek beside the sea may stand above or below it and still be the sea's own; and how far, in blocks, it may lie from the sea. */
@@ -5691,7 +5714,8 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Cells of {@link #seaAround}'s answers, by the level read and the cell; the rings are kilometres wide, so a cell's centre stands for it. */
-    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> seaAround = new java.util.concurrent.ConcurrentHashMap<>();
+    private final RotatingCache<Long, Boolean> seaAround = new RotatingCache<>(1 << 16);
+    private final ConcurrentHashMap<Long, CompletableFuture<Boolean>> seaAroundInFlight = new ConcurrentHashMap<>();
     /** Cells of 64 blocks; far levels from 7 up, whose voxels are wider still, read their own level per voxel. */
     private static final int SEA_AROUND_CELL = 6, SEA_COARSE_LEVEL = 7;
 
@@ -5704,17 +5728,20 @@ public final class EarthGenerator extends SurfaceGenerator {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) read << 56 | ((long) cx & 0xFFFFFFFL) << 28 | (long) cz & 0xFFFFFFFL);
         Boolean known = seaAround.get(key);
         if (known != null) return known;
-        int mx = (cx << shift) + (1 << shift - 1), mz = (cz << shift) + (1 << shift - 1), sea = 0;
-        boolean near = false;
-        int[] at = new int[2];
-        for (int radius = 1500; radius <= 3000 && !near; radius += 1500)
-            for (int k = 0; k < 8 && !near; k++) {
-                farGround(read, mx + (int) (RING_X[k] * radius), mz + (int) (RING_Z[k] * radius), at);
-                near = at[1] == SEA && ++sea >= 2;
-            }
-        if (seaAround.size() > 1 << 16) seaAround.clear();
-        seaAround.put(key, near);
-        return near;
+        return RotatingCache.singleFlight(seaAroundInFlight, key, () -> {
+            Boolean again = seaAround.get(key);
+            if (again != null) return again;
+            int mx = (cx << shift) + (1 << shift - 1), mz = (cz << shift) + (1 << shift - 1), sea = 0;
+            boolean near = false;
+            int[] at = new int[2];
+            for (int radius = 1500; radius <= 3000 && !near; radius += 1500)
+                for (int k = 0; k < 8 && !near; k++) {
+                    farGround(read, mx + (int) (RING_X[k] * radius), mz + (int) (RING_Z[k] * radius), at);
+                    near = at[1] == SEA && ++sea >= 2;
+                }
+            seaAround.put(key, near);
+            return near;
+        });
     }
 
     /** A column's land cover class, climate zone and ecoregion biome, for tuning reports; null without land cover. */
@@ -5753,8 +5780,8 @@ public final class EarthGenerator extends SurfaceGenerator {
         ClimateZone zone = local.zone();
         boolean cliff = steep > 1.25;
         // Rock breaks out of steep slopes in outcrops and ledges a few metres across, more of it the steeper they are,
-        // rather than in single blocks speckled through the cover.
-        double crag = patches.getValue(x / 11.0 + 3.3, z / 11.0 - 9.1);
+        // rather than in single blocks speckled through the cover. Evaluated lazily only when steep > 0.8.
+        double crag = steep > 0.8 ? patches.getValue(x / 11.0 + 3.3, z / 11.0 - 9.1) : 0.0;
         BlockState rocky = steep > 0.8 && crag < (steep - 0.8) * 1.6 - 0.2 ? STONE : null;
         // Patches tens of metres across: clearings, rock and scree that the 10 m map averages away.
         // Warped, with a finer layer and a grain-by-grain jitter, so the patches are ragged and their edges break up,
@@ -6762,8 +6789,13 @@ public final class EarthGenerator extends SurfaceGenerator {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         Byte known = canopyColumns.get(key);
         if (known == null) {
-            GeoPoint p = grid.tryGeographic((cx << 4) + 8, (cz << 4) + 8);
-            int metres = p == null ? -1 : canopy.metres(p.latitude(), p.longitude(), CANOPY_OVERVIEW);
+            int metres;
+            if (mercator != null) {
+                metres = canopy.metres(mercator, (cx << 4) + 8, (cz << 4) + 8, CANOPY_OVERVIEW);
+            } else {
+                GeoPoint p = grid.tryGeographic((cx << 4) + 8, (cz << 4) + 8);
+                metres = p == null ? -1 : canopy.metres(p.latitude(), p.longitude(), CANOPY_OVERVIEW);
+            }
             known = (byte) (metres < 0 ? 0 : Math.min(126, metres) + 1);
             canopyColumns.put(key, known);
         }
@@ -6800,6 +6832,32 @@ public final class EarthGenerator extends SurfaceGenerator {
             weight += w;
         }
         return weight < 0.25 ? -1 : sum / weight;
+    }
+
+    /**
+     * Fast, conservative upper bound on {@code surface.trees() * Trees.full(kind) * 256 / 100} at {@code (x, z)}
+     * without evaluating 4-neighbour slope or {@link #surface}: skips water immediately and bounds sparse land
+     * cover classes tightly while guaranteeing zero real trees are ever rejected.
+     */
+    @Override protected int maxTreeRoll(int x, int z, int ground, int water) {
+        if (water != DRY) return 0;
+        if (cover == null) return -1;
+        int code = groundCover(x, z, 1);
+        if (code == WorldCoverSource.BUILT_UP || (code == WorldCoverSource.BARE && inTown(x, z, 1))) {
+            code = townWild(x, z, 1);
+        }
+        return switch (code) {
+            case WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE ->
+                    ground >= SEA + 300 ? 0 : ground > SEA + 4 ? 308 : 1383;
+            case WorldCoverSource.MOSS_AND_LICHEN -> 162;
+            case WorldCoverSource.CROPLAND -> 308;
+            case WorldCoverSource.GRASSLAND -> ground > SEA + 4 ? 308 : 1383;
+            case WorldCoverSource.WETLAND -> ground > SEA + 4 ? 70 : 1383;
+            case WorldCoverSource.SHRUBLAND -> ground > SEA + 4 ? 922 : 1383;
+            case WorldCoverSource.MANGROVES -> 1383;
+            case PARKLAND -> 738;
+            default -> -1;
+        };
     }
 
     /** Leaves over trees' bare log ends, in worlds that read the canopy map, unless the player chose vanilla trees. */

@@ -62,15 +62,14 @@ void main() {
     }
 #endif
 #ifdef EARTH_WATER_RUNTIME
-    if (EarthPrecise != 0) {
+    float nearReach = EarthNearReach > 0.0 ? EarthNearReach : 128.0;
+    if (EarthPrecise != 0 && EarthDepthLinear.y < 0.0 && EarthDepthLinear.w < 0.0) {
         float blocks = texelFetch(EarthBlocks, ivec2(gl_FragCoord.xy), 0).r;
         if (blocks < 1.0) {
-            vec2 size = vec2(textureSize(EarthBlocks, 0));
-            vec4 view = EarthFarInverse * vec4(vec3(gl_FragCoord.xy / size, gl_FragCoord.z) * 2.0 - 1.0, 1.0);
-            vec4 clip = EarthGameProjection * vec4(view.xyz / view.w, 1.0);
-            float gameDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
-            float stepMargin = EarthGameSteps > 0.0 ? 1.5 / EarthGameSteps : 0.0;
-            if (gameDepth >= blocks + stepMargin) discard;
+            float nearCap = max(nearReach + 96.0, 384.0);
+            float blockW = EarthDepthLinear.y / min(blocks * 2.0 - 1.0 + EarthDepthLinear.x, -1e-9);
+            float waterW = EarthDepthLinear.w / min(gl_FragCoord.z * 2.0 - 1.0 + EarthDepthLinear.z, -1e-9);
+            if (blockW < nearCap && blockW + 0.5 < waterW) discard;
         }
     }
     vec4 sun = EarthSun;
@@ -78,7 +77,6 @@ void main() {
     vec2 worldXZ = EarthCamera.xz + earthFrom.xz;
     float camAlt = EarthCamera.y;
     float farEdge = EarthEdge;
-    float nearReach = EarthNearReach > 0.0 ? EarthNearReach : 128.0;
     float atmo = EarthAtmosphere;
     vec4 spriteBounds = EarthWaterSprite;
 #else

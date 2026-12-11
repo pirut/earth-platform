@@ -60,6 +60,21 @@ class FarWaterShaderTest {
         assertEquals(json, onJson, "json untouched");
     }
 
+    /** Runtime water fragment shader uses scalar EarthDepthLinear instead of 24-bit matrix round-trip. */
+    @Test void runtimeHeaderAndFragmentShaderUseScalarLinearDepth() throws IOException {
+        String fsh = read("earthplatform_water.fsh");
+        assertTrue(FarWaterShader.RUNTIME_FSH_HEADER.contains("uniform vec4 EarthDepthLinear;"));
+        assertFalse(FarWaterShader.RUNTIME_FSH_HEADER.contains("EarthGameProjection"));
+        assertFalse(FarWaterShader.RUNTIME_FSH_HEADER.contains("EarthFarInverse"));
+        assertFalse(FarWaterShader.RUNTIME_FSH_HEADER.contains("EarthGameSteps"));
+        assertTrue(fsh.contains("EarthDepthLinear.y"));
+        assertTrue(fsh.contains("EarthDepthLinear.w"));
+        assertFalse(fsh.contains("EarthGameProjection"));
+        assertFalse(fsh.contains("EarthFarInverse"));
+        assertFalse(fsh.contains("EarthGameSteps"));
+        assertTrue(fsh.indexOf("float nearReach =") < fsh.indexOf("if (EarthPrecise != 0"), "nearReach declared before EarthPrecise block");
+    }
+
     private static String stripPatchMask(String source) { return PATCH_MASK_BLOCK.matcher(source).replaceAll(""); }
 
     private static String readProvided(ResourceProvider provider, ResourceLocation location) throws IOException {

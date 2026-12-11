@@ -198,4 +198,49 @@ class FarSharpnessTest {
             Far.sharpness(1.0);
         }
     }
+
+    @Test void level0HoleCapsAtMaxBlockHoleAndTilesCleanly() {
+        int bx = 12_345, bz = -6_789;
+        try {
+            for (double scale : new double[] {0.7, 1.0, 1.6, 2.0, 3.0, 4.0}) {
+                Far.sharpness(scale);
+                int expectedL1Hole = Math.min(Far.hole(), Far.MAX_BLOCK_HOLE);
+                assertEquals(expectedL1Hole, Far.hole(Far.MIN_LEVEL), "scale " + scale);
+                assertTrue(Far.hole(Far.MIN_LEVEL) <= Far.MAX_BLOCK_HOLE);
+                int hole = Far.hole(), outer = Far.outer();
+                LongOpenHashSet planned = new LongOpenHashSet();
+                int[] count = new int[Far.MAX_LEVEL + 1];
+                Far.around(bx, bz, Far.FINEST_LEVEL, hole, outer, key -> {
+                    planned.add(key);
+                    count[Far.level(key)]++;
+                });
+                int expectedL0Side = 4 * expectedL1Hole + 2;
+                assertEquals(expectedL0Side * expectedL0Side, count[Far.FINEST_LEVEL], "L0 count at scale " + scale);
+                long area = 0;
+                for (long key : planned) {
+                    assertTrue(Far.kept(key, bx, bz, Far.FINEST_LEVEL, hole, outer));
+                    int level = Far.level(key), x = Far.x(key), z = Far.z(key);
+                    if (Far.refined(level, x, z, bx, bz, Far.FINEST_LEVEL, hole, outer)) {
+                        for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
+                            assertTrue(planned.contains(Far.key(level - 1, 2 * x + dx, 2 * z + dz)), "scale " + scale);
+                        }
+                    } else {
+                        area += (long) Far.width(level) * Far.width(level);
+                    }
+                }
+                // Margin outside L0 square is not kept.
+                int minL0X = Integer.MAX_VALUE, maxL0X = Integer.MIN_VALUE;
+                for (long key : planned) if (Far.level(key) == Far.FINEST_LEVEL) {
+                    minL0X = Math.min(minL0X, Far.x(key));
+                    maxL0X = Math.max(maxL0X, Far.x(key));
+                }
+                assertTrue(!Far.kept(Far.key(Far.FINEST_LEVEL, minL0X - 1, Far.column(bz, Far.FINEST_LEVEL)), bx, bz, Far.FINEST_LEVEL, hole, outer));
+                assertTrue(!Far.kept(Far.key(Far.FINEST_LEVEL, maxL0X + 1, Far.column(bz, Far.FINEST_LEVEL)), bx, bz, Far.FINEST_LEVEL, hole, outer));
+                long side = (2L * outer + 1) * Far.width(Far.MAX_LEVEL);
+                assertEquals(side * side, area, "full coarsest square tiled with L0 at scale " + scale);
+            }
+        } finally {
+            Far.sharpness(1.0);
+        }
+    }
 }

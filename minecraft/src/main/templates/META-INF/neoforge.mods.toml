@@ -17,7 +17,7 @@ license="${mod_license}"
 # chunks are 16 blocks tall and empty (blocks live in cubes), so players and mobs fell through the
 # ground, and rays, explosions, redstone, hoppers and block patterns would miss blocks. Lithium reads
 # this from every installed mod and turns these features off; everything else in Lithium stays on.
-"lithium:options" = { "mixin.entity.collisions.movement" = false, "mixin.entity.collisions.intersection" = false, "mixin.world.raycast" = false, "mixin.world.explosions.block_raycast" = false, "mixin.world.inline_block_access" = false, "mixin.block.redstone_wire" = false, "mixin.block_pattern_matching" = false, "mixin.ai.non_poi_block_search" = false, "mixin.ai.poi.fast_portals" = false, "mixin.entity.inactive_navigations" = false, "mixin.util.block_entity_retrieval" = false }
+"lithium:options" = { "mixin.entity.collisions.movement" = false, "mixin.entity.collisions.intersection" = false, "mixin.world.raycast" = false, "mixin.world.explosions.block_raycast" = false, "mixin.world.inline_block_access" = false, "mixin.block.redstone_wire" = false, "mixin.block_pattern_matching" = false, "mixin.ai.non_poi_block_search" = false, "mixin.ai.poi" = false, "mixin.ai.poi.fast_portals" = false, "mixin.entity.inactive_navigations" = false, "mixin.util.block_entity_retrieval" = false }
 
 # A URL to refer people to when problems occur with this mod
 issueTrackerURL="https://github.com/pirut/earth-platform/issues" #optional

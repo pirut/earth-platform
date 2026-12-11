@@ -85,6 +85,8 @@ public final class CubeStorage {
     private final Map<Long, Region> regions = new ConcurrentHashMap<>();
     /** Region keys with saved cubes, from the directory listing plus regions written since. */
     private final Set<Long> known = ConcurrentHashMap.newKeySet();
+    /** Region keys indexed by horizontal (rx, rz) column for O(box) savedIn() and hasAnySavedIn() queries. */
+    private final Map<Long, Set<Long>> regionsByColumn = new ConcurrentHashMap<>();
     private volatile boolean listed;
     /** Compressing and writing a region takes tens of milliseconds, so it happens here, not on the server thread. */
     private final ExecutorService writer = Executors.newSingleThreadExecutor(NamedThreads.daemon("Earth cube writer"));
@@ -168,6 +170,41 @@ public final class CubeStorage {
         return regions.computeIfAbsent(regionKey(cubeKey), key -> new Region(fileOf(key)));
     }
 
+    private void registerKnown(long regionKey) {
+        if (known.add(regionKey)) {
+            long col = CubeKey.column(CubeKey.x(regionKey), CubeKey.z(regionKey));
+            regionsByColumn.computeIfAbsent(col, k -> ConcurrentHashMap.newKeySet()).add(regionKey);
+        }
+    }
+
+    /** Lock-free fast check: false when regions are listed and no saved region exists for {@code cubeKey}. */
+    public boolean hasRegion(long cubeKey) {
+        return !listed || known.contains(regionKey(cubeKey));
+    }
+
+    /** Any thread: true if any saved region file overlaps cube columns {@code [minX..maxX] x [minZ..maxZ]}. */
+    public boolean hasAnySavedIn(int minX, int maxX, int minZ, int maxZ) throws IOException {
+        listRegions();
+        if (regionsByColumn.isEmpty()) return false;
+        int minRx = minX >> REGION_SHIFT, maxRx = maxX >> REGION_SHIFT;
+        int minRz = minZ >> REGION_SHIFT, maxRz = maxZ >> REGION_SHIFT;
+        long boxCells = (long) (maxRx - minRx + 1) * (maxRz - minRz + 1);
+        if (boxCells <= regionsByColumn.size()) {
+            for (int rz = minRz; rz <= maxRz; rz++) {
+                for (int rx = minRx; rx <= maxRx; rx++) {
+                    Set<Long> col = regionsByColumn.get(CubeKey.column(rx, rz));
+                    if (col != null && !col.isEmpty()) return true;
+                }
+            }
+            return false;
+        }
+        for (long region : known) {
+            int rx = CubeKey.x(region), rz = CubeKey.z(region);
+            if (rx >= minRx && rx <= maxRx && rz >= minRz && rz <= maxRz) return true;
+        }
+        return false;
+    }
+
     /** Any thread. */
     @Nullable public CompoundTag read(long cubeKey) throws IOException {
         listRegions();
@@ -179,23 +216,41 @@ public final class CubeStorage {
     public void put(long cubeKey, CompoundTag tag) throws IOException {
         if (closing.get()) throw new IOException("Cube storage is closed");
         region(cubeKey).put(cubeKey, tag);
-        known.add(regionKey(cubeKey));
+        registerKnown(regionKey(cubeKey));
     }
 
     /** Any thread: keys of saved cubes in the cube columns minX..maxX, minZ..maxZ, at any height. */
     public LongList savedIn(int minX, int maxX, int minZ, int maxZ) throws IOException {
         listRegions();
         LongArrayList found = new LongArrayList();
-        for (long region : known) {
-            int rx = CubeKey.x(region), rz = CubeKey.z(region);
-            if (rx < minX >> REGION_SHIFT || rx > maxX >> REGION_SHIFT || rz < minZ >> REGION_SHIFT || rz > maxZ >> REGION_SHIFT) continue;
-            int ry = CubeKey.y(region);
-            for (long key : region(CubeKey.pack(rx << REGION_SHIFT, ry << REGION_SHIFT, rz << REGION_SHIFT)).keys()) {
-                int x = CubeKey.x(key), z = CubeKey.z(key);
-                if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) found.add(key);
+        if (regionsByColumn.isEmpty()) return found;
+        int minRx = minX >> REGION_SHIFT, maxRx = maxX >> REGION_SHIFT;
+        int minRz = minZ >> REGION_SHIFT, maxRz = maxZ >> REGION_SHIFT;
+        long boxCells = (long) (maxRx - minRx + 1) * (maxRz - minRz + 1);
+        if (boxCells <= known.size()) {
+            for (int rz = minRz; rz <= maxRz; rz++) {
+                for (int rx = minRx; rx <= maxRx; rx++) {
+                    Set<Long> col = regionsByColumn.get(CubeKey.column(rx, rz));
+                    if (col == null) continue;
+                    for (long region : col) collectSavedIn(region, minX, maxX, minZ, maxZ, found);
+                }
+            }
+        } else {
+            for (long region : known) {
+                int rx = CubeKey.x(region), rz = CubeKey.z(region);
+                if (rx < minRx || rx > maxRx || rz < minRz || rz > maxRz) continue;
+                collectSavedIn(region, minX, maxX, minZ, maxZ, found);
             }
         }
         return found;
+    }
+
+    private void collectSavedIn(long region, int minX, int maxX, int minZ, int maxZ, LongArrayList found) throws IOException {
+        int rx = CubeKey.x(region), ry = CubeKey.y(region), rz = CubeKey.z(region);
+        for (long key : region(CubeKey.pack(rx << REGION_SHIFT, ry << REGION_SHIFT, rz << REGION_SHIFT)).keys()) {
+            int x = CubeKey.x(key), z = CubeKey.z(key);
+            if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) found.add(key);
+        }
     }
 
     /** Any thread: keys of saved cubes at cube Y {@code minY} or above, anywhere; reads only the regions that reach that high. */
@@ -221,7 +276,7 @@ public final class CubeStorage {
                     files.forEach(file -> {
                         String[] parts = file.getFileName().toString().split("\\.");
                         if (parts.length != 5 || !parts[0].equals("r") || !parts[4].equals("nbt")) return;
-                        try { known.add(CubeKey.pack(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]))); }
+                        try { registerKnown(CubeKey.pack(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]))); }
                         catch (NumberFormatException ignored) {}
                     });
                 }
@@ -675,10 +730,14 @@ public final class CubeStorage {
                 CompoundTag root = new CompoundTag();
                 root.putInt("v", CubeCodec.VERSION);
                 root.put("cubes", all);
-                // Through a plain stream: NbtIo's own path variant opens the file for synchronous writes, so every
-                // buffer of a region was its own wait on the disk, on top of the one sync below that matters.
-                try (java.io.OutputStream out = new java.io.BufferedOutputStream(Files.newOutputStream(temp), 1 << 16)) {
-                    NbtIo.writeCompressed(root, out);
+                // Through a plain stream with BEST_SPEED GZIP: NbtIo's path variant opens synchronously,
+                // and BEST_SPEED cuts region compression time ~3x with minimal size increase.
+                try (java.io.OutputStream raw = new java.io.BufferedOutputStream(Files.newOutputStream(temp), 1 << 16);
+                     java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(raw, 1 << 16) {
+                         { def.setLevel(java.util.zip.Deflater.BEST_SPEED); }
+                     };
+                     java.io.DataOutputStream dataOut = new java.io.DataOutputStream(gz)) {
+                    NbtIo.write(root, dataOut);
                 }
                 if (closed) return;
                 // On disk before it takes the old file's place: renamed while still in the system's buffers, a power

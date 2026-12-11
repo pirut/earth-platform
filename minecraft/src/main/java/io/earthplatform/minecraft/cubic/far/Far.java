@@ -42,6 +42,11 @@ public final class Far {
     /** Widest middle any sharpness gives a level, in its own columns. */
     public static final int MAX_HOLE = 48;
     /**
+     * Widest middle level 1 gives level 0 ({@link #FINEST_LEVEL}) around the player, in level-1 columns:
+     * 12 caps the 1x1x1 block ring at ~400 m (25 chunks) even on extreme sharpness, {@code -Dearthplatform.far.blockHole}.
+     */
+    public static final int MAX_BLOCK_HOLE = Math.clamp(Integer.getInteger("earthplatform.far.blockHole", 12), 6, 16);
+    /**
      * The detail: how far the coarsest level reaches. It starts from
      * {@code -Dearthplatform.far.detail} (4 to 48, default 11; past 24 is the extreme range) and
      * changes while playing (see {@link #detail(int)}).
@@ -226,9 +231,14 @@ public final class Far {
     /**
      * The coarsest level always keeps its outer ring: with an extreme sharpness the finer levels
      * would otherwise cover it all, and while their many columns came in, the horizon and the
-     * square's corners stood empty.
+     * square's corners stood empty. Level 1 caps its middle at {@link #MAX_BLOCK_HOLE} so automatic
+     * single-block ({@link #FINEST_LEVEL}) columns right outside near chunks stay bounded at every sharpness.
      */
-    private static int hole(int level, int hole, int outer) { return level == MAX_LEVEL ? Math.min(hole, outer - 1) : hole; }
+    public static int hole(int level, int hole, int outer) {
+        if (level == MAX_LEVEL) return Math.min(hole, outer - 1);
+        if (level == MIN_LEVEL) return Math.min(hole, MAX_BLOCK_HOLE);
+        return hole;
+    }
 
     /** True for the middle columns of a level around a position, which the next finer level draws instead. */
     public static boolean refined(int level, int x, int z, int bx, int bz) { return refined(level, x, z, bx, bz, MIN_LEVEL); }

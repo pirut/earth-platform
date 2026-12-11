@@ -56,7 +56,7 @@ public final class FarLod {
     /** Whether the pack in use was compiled with {@code VOXY} defined by us. */
     private static volatile boolean defined;
 
-    private static int width, height;
+    private static int width, height, shadowWidth, shadowHeight;
     private static int depth, framebuffer, clearFramebuffer, depthFramebuffer;
     private static int faces, scratch, waterFramebuffer, restoreFramebuffer, vao;
     private static int shadows, shadowFramebuffer;
@@ -454,7 +454,14 @@ public final class FarLod {
         if (!programs()) { shadowsReady = false; return; }
         saved.save();
         boolean[] mask = colourMask();
+        int vp0, vp1, vp2, vp3;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var vp = stack.mallocInt(4);
+            GL11C.glGetIntegerv(GL11C.GL_VIEWPORT, vp);
+            vp0 = vp.get(0); vp1 = vp.get(1); vp2 = vp.get(2); vp3 = vp.get(3);
+        }
         GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, shadowFramebuffer);
+        GL11C.glViewport(0, 0, shadowWidth, shadowHeight);
         GL11C.glDisable(GL11C.GL_DEPTH_TEST);
         GL11C.glDepthMask(false);
         GL11C.glColorMask(true, true, true, true);
@@ -467,12 +474,16 @@ public final class FarLod {
             if (sun.projection >= 0) GL20C.glUniformMatrix4fv(sun.projection, false, projection.get(matrix));
             if (sun.inverse >= 0) GL20C.glUniformMatrix4fv(sun.inverse, false, inverse.get(matrix));
         }
+        if (sun.nearFar >= 0) GL20C.glUniform2f(sun.nearFar, NEAR, FarRenderer.depthFar());
         if (sun.sun >= 0) GL20C.glUniform3f(sun.sun, sunView.x, sunView.y, sunView.z);
         if (sun.sunUp >= 0) GL20C.glUniform1i(sun.sunUp, sunUp ? 1 : 0);
         if (sun.up >= 0) GL20C.glUniform3f(sun.up, upView.x, upView.y, upView.z);
         if (sun.focal >= 0) GL20C.glUniform2f(sun.focal, projection.m00() * 0.5F * width, projection.m11() * 0.5F * height);
         long timer = FarGpuTimers.begin("sun+occlusion");
-        try { fullScreen(); } finally { FarGpuTimers.end(timer); }
+        try { fullScreen(); } finally {
+            FarGpuTimers.end(timer);
+            GL11C.glViewport(vp0, vp1, vp2, vp3);
+        }
         unbind(VANILLA_UNIT);
         if (blend) GL11C.glEnable(GL11C.GL_BLEND);
         GL11C.glColorMask(mask[0], mask[1], mask[2], mask[3]);
@@ -681,6 +692,8 @@ public final class FarLod {
         RenderSystem.assertOnRenderThread();
         width = newWidth;
         height = newHeight;
+        shadowWidth = Math.max(1, newWidth / 2);
+        shadowHeight = Math.max(1, newHeight / 2);
         int active = GlStateManager._getActiveTexture();
         GlStateManager._activeTexture(GL13C.GL_TEXTURE0);
         int bound2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
@@ -688,10 +701,10 @@ public final class FarLod {
         if (scratch == 0) scratch = GL11C.glGenTextures();
         if (faces == 0) faces = GL11C.glGenTextures();
         if (shadows == 0) shadows = GL11C.glGenTextures();
-        storage(depth, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT);
-        storage(scratch, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT);
-        storage(faces, GL30C.GL_R32F, GL30C.GL_RED);
-        storage(shadows, GL11C.GL_RGBA8, GL11C.GL_RGBA);
+        storage(depth, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+        storage(scratch, GL30C.GL_DEPTH_COMPONENT32F, GL11C.GL_DEPTH_COMPONENT, width, height);
+        storage(faces, GL30C.GL_R32F, GL30C.GL_RED, width, height);
+        storage(shadows, GL11C.GL_RGBA8, GL11C.GL_RGBA, shadowWidth, shadowHeight);
         GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
         GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_LINEAR);
         shadowsReady = false;
@@ -755,19 +768,19 @@ public final class FarLod {
         if (sun != null) { sun.close(); sun = null; }
         if (faceDepth != null) { faceDepth.close(); faceDepth = null; }
         drawing = null;
-        width = height = 0;
+        width = height = shadowWidth = shadowHeight = 0;
         shadowsReady = false;
         stepsOf = -1;
         failed = false;
         faceDepthFailed = false;
     }
 
-    private static void storage(int texture, int format, int pixelFormat) {
+    private static void storage(int texture, int format, int pixelFormat, int w, int h) {
         GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture);
         if (format == GL11C.GL_RGBA8) {
-            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, format, width, height, 0, pixelFormat, GL11C.GL_UNSIGNED_BYTE, (java.nio.ByteBuffer) null);
+            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, format, w, h, 0, pixelFormat, GL11C.GL_UNSIGNED_BYTE, (java.nio.ByteBuffer) null);
         } else {
-            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, format, width, height, 0, pixelFormat, GL11C.GL_FLOAT, (FloatBuffer) null);
+            GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, format, w, h, 0, pixelFormat, GL11C.GL_FLOAT, (FloatBuffer) null);
         }
         GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
         GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);

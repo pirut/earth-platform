@@ -563,35 +563,59 @@ final class FarMesher {
 
     private static volatile TagCache naturalCache;
     private static volatile TagCache foliageCache;
+    private static volatile net.minecraft.core.HolderSet.Named<Block>[] naturalTagSets;
+    private static volatile net.minecraft.core.HolderSet.Named<Block>[] foliageTagSets;
 
-    private static int blockTagHash(TagKey<Block> tag) {
-        var opt = BuiltInRegistries.BLOCK.getTag(tag);
-        if (opt.isEmpty()) return 0;
-        var set = opt.get();
-        int size = set.size();
-        if (size == 0) return 0;
-        int h = size * 31 + System.identityHashCode(set.get(0));
-        if (size > 1) h = h * 31 + System.identityHashCode(set.get(size - 1));
-        return h;
+    /** Clears cached block-tag lookup tables on resource/datapack reload. */
+    static void invalidateTagCaches() {
+        naturalCache = null;
+        foliageCache = null;
     }
 
-    private static int naturalTagSignature() {
+    @SuppressWarnings("unchecked")
+    private static net.minecraft.core.HolderSet.Named<Block>[] naturalSets() {
+        var sets = naturalTagSets;
+        if (sets != null) return sets;
+        sets = new net.minecraft.core.HolderSet.Named[] {
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.DIRT),
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.SAND),
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.SNOW),
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.ICE),
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.BASE_STONE_OVERWORLD),
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.TERRACOTTA)
+        };
+        naturalTagSets = sets;
+        return sets;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static net.minecraft.core.HolderSet.Named<Block>[] foliageSets() {
+        var sets = foliageTagSets;
+        if (sets != null) return sets;
+        sets = new net.minecraft.core.HolderSet.Named[] {
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.LEAVES),
+                BuiltInRegistries.BLOCK.getOrCreateTag(BlockTags.LOGS)
+        };
+        foliageTagSets = sets;
+        return sets;
+    }
+
+    private static int tagSetsHash(net.minecraft.core.HolderSet.Named<Block>[] sets) {
         int h = 1;
-        h = h * 31 + blockTagHash(BlockTags.DIRT);
-        h = h * 31 + blockTagHash(BlockTags.SAND);
-        h = h * 31 + blockTagHash(BlockTags.SNOW);
-        h = h * 31 + blockTagHash(BlockTags.ICE);
-        h = h * 31 + blockTagHash(BlockTags.BASE_STONE_OVERWORLD);
-        h = h * 31 + blockTagHash(BlockTags.TERRACOTTA);
+        for (var set : sets) {
+            int size = set.size();
+            int th = 0;
+            if (size > 0) {
+                th = size * 31 + System.identityHashCode(set.get(0));
+                if (size > 1) th = th * 31 + System.identityHashCode(set.get(size - 1));
+            }
+            h = h * 31 + th;
+        }
         return h;
-    }
-
-    private static int foliageTagSignature() {
-        return blockTagHash(BlockTags.LEAVES) * 31 + blockTagHash(BlockTags.LOGS);
     }
 
     static byte[] naturalTable() {
-        int sig = naturalTagSignature();
+        int sig = tagSetsHash(naturalSets());
         int size = Block.BLOCK_STATE_REGISTRY.size();
         TagCache cache = naturalCache;
         if (cache != null && cache.signature == sig && cache.flags.length >= size) return cache.flags;
@@ -601,7 +625,7 @@ final class FarMesher {
     }
 
     static byte[] foliageTable() {
-        int sig = foliageTagSignature();
+        int sig = tagSetsHash(foliageSets());
         int size = Block.BLOCK_STATE_REGISTRY.size();
         TagCache cache = foliageCache;
         if (cache != null && cache.signature == sig && cache.flags.length >= size) return cache.flags;

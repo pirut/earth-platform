@@ -43,18 +43,21 @@ final class FarPlainDepth {
     static final float SAFETY = 0.8F;
     /** The game's depth: 24 bits, so a step is 2^-24 of the range. */
     static final double STEP = 1.0 / (1 << 24);
-    private int texture, framebuffer, vao, merge, width, height, drawnFrom;
+    private int texture, framebuffer, vao, seed, merge, width, height, drawnFrom;
     /** Cached FBO attachment state so we only re-attach and call glCheckFramebufferStatus when target/colour/size changes. */
     private int attachedFbo, attachedColour, attachedDepth;
     /** Cached validated state of Minecraft's main render target so steady-state frames skip glGet* driver syncs. */
     private int cachedMainFbo, cachedMainColour, cachedMainDepth, cachedMainWidth, cachedMainHeight, cachedMainDepthFormat;
-    private int gameUnit, farUnit, farInverse, gameMatrix, gameSteps;
-    private boolean unitsSet;
+    private int seedGameUnit, seedDepthShift, seedGameSteps;
+    private int gameUnit, farUnit, mergeDepthShift, gameSteps;
+    private boolean seedUnitsSet, unitsSet;
     private boolean failed;
     private final Matrix4f game = new Matrix4f(), far = new Matrix4f(), inverse = new Matrix4f();
+    private final double[] linearParams = new double[4];
     private final Matrix4d scratchInvert = new Matrix4d();
     private final boolean[] savedColours = new boolean[4];
     private final int[] savedTextures = new int[2];
+    private final int[] savedViewport = new int[4];
 
     /**
      * The nearest any far terrain on screen can be from the eye, in blocks. Far terrain nearer than the game's
@@ -132,8 +135,34 @@ final class FarPlainDepth {
                 .m32((float) (-a * game.m33() + b));
     }
 
+    /**
+     * Exact double-precision linear view-depth parameters {@code (a, b)} for a remappable perspective projection:
+     * {@code z_ndc = -a + b / w}, so {@code w = b / (z_ndc + a)} with {@code a <= -0.99} and {@code b < 0}.
+     * Exact for any rotated, bobbed, or sheared perspective projection whose depth row is a linear combination
+     * of its {@code w} row. Writes {@code (a, b)} into {@code out[offset..offset+1]}.
+     */
+    static void linearDepth(Matrix4f projection, double[] out, int offset) {
+        double wx = projection.m03(), wy = projection.m13(), wz = projection.m23();
+        double ww = wx * wx + wy * wy + wz * wz;
+        if (!(ww > 0)) {
+            out[offset] = 0.0;
+            out[offset + 1] = 0.0;
+            return;
+        }
+        double a = -(projection.m02() * wx + projection.m12() * wy + projection.m22() * wz) / ww;
+        double b = projection.m32() + a * projection.m33();
+        out[offset] = a;
+        out[offset + 1] = b;
+    }
+
     /** The game's projection this frame's far terrain was drawn against. */
     Matrix4f gameProjection() { return game; }
+
+    /** Exact double-precision linear view-depth parameters for the game and far projections: {@code w = B / (z_ndc + A)}. */
+    double gameA() { return linearParams[0]; }
+    double gameB() { return linearParams[1]; }
+    double farA() { return linearParams[2]; }
+    double farB() { return linearParams[3]; }
 
     /** The inverse of {@link #projection}, which takes a pixel's own depth back to where it lies (the merge, and a far fragment's test against the blocks). */
     Matrix4f inverse() { return inverse; }
@@ -203,15 +232,23 @@ final class FarPlainDepth {
         }
         game.set(projection);
         far.set(remade);
+        linearDepth(game, linearParams, 0);
+        linearDepth(far, linearParams, 2);
         inverse.set(scratchInvert.set(far).invert());
         boolean resized = texture == 0 || width != targetWidth || height != targetHeight;
         try {
+            if (seed == 0) {
+                seed = GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.SEED_DEPTH, "far terrain's own depth pre-seed");
+                seedGameUnit = GL20C.glGetUniformLocation(seed, "earth_Game");
+                seedDepthShift = GL20C.glGetUniformLocation(seed, "earth_DepthShift");
+                seedGameSteps = GL20C.glGetUniformLocation(seed, "earth_GameSteps");
+                seedUnitsSet = false;
+            }
             if (merge == 0) {
-                merge = GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.MERGE, "far terrain's own depth merge");
+                merge = GlShaders.link(FarLodShaders.FULL_SCREEN, FarLodShaders.PLAIN_MERGE, "far terrain's own depth merge");
                 gameUnit = GL20C.glGetUniformLocation(merge, "earth_Game");
                 farUnit = GL20C.glGetUniformLocation(merge, "earth_Far");
-                farInverse = GL20C.glGetUniformLocation(merge, "earth_FarInverse");
-                gameMatrix = GL20C.glGetUniformLocation(merge, "earth_GameProjection");
+                mergeDepthShift = GL20C.glGetUniformLocation(merge, "earth_DepthShift");
                 gameSteps = GL20C.glGetUniformLocation(merge, "earth_GameSteps");
                 unitsSet = false;
             }
@@ -246,12 +283,61 @@ final class FarPlainDepth {
                 attachedColour = colour;
                 attachedDepth = texture;
             }
-            boolean mask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK), scissor = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
-            GL11C.glDepthMask(true);
-            if (scissor) GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
-            try (MemoryStack stack = MemoryStack.stackPush()) { GL30C.glClearBufferfv(GL11C.GL_DEPTH, 0, stack.floats(1)); }
-            if (scissor) GL11C.glEnable(GL11C.GL_SCISSOR_TEST);
-            GL11C.glDepthMask(mask);
+            // Pre-seed the 32-bit float depth texture from FarBlockDepth in one fullscreen pass so plain-mode
+            // far terrain keeps 100% hardware Early-Z / Apple HSR with zero per-fragment block depth discards.
+            int prevProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
+            int prevActive = GlStateManager._getActiveTexture();
+            int prevVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+            int prevDepthFunc = GL11C.glGetInteger(GL11C.GL_DEPTH_FUNC);
+            boolean prevDepthTest = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
+            boolean prevDepthMask = GL11C.glGetBoolean(GL11C.GL_DEPTH_WRITEMASK);
+            boolean prevCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
+            boolean prevScissor = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
+            boolean[] colours = savedColours;
+            int[] vp = savedViewport;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                var bits = stack.malloc(4);
+                GL11C.glGetBooleanv(GL11C.GL_COLOR_WRITEMASK, bits);
+                for (int i = 0; i < 4; i++) colours[i] = bits.get(i) != 0;
+                var vpBuf = stack.mallocInt(4);
+                GL11C.glGetIntegerv(GL11C.GL_VIEWPORT, vpBuf);
+                for (int i = 0; i < 4; i++) vp[i] = vpBuf.get(i);
+            }
+            GlStateManager._activeTexture(GL13C.GL_TEXTURE0);
+            int prevTex0 = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+            try {
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, FarBlockDepth.texture());
+                GL11C.glViewport(0, 0, width, height);
+                GL11C.glColorMask(false, false, false, false);
+                if (prevScissor) GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+                GL11C.glDisable(GL11C.GL_CULL_FACE);
+                GL11C.glEnable(GL11C.GL_DEPTH_TEST);
+                GL11C.glDepthFunc(GL11C.GL_ALWAYS);
+                GL11C.glDepthMask(true);
+                GlStateManager._glUseProgram(seed);
+                if (!seedUnitsSet) {
+                    GL20C.glUniform1i(seedGameUnit, 0);
+                    seedUnitsSet = true;
+                }
+                GL20C.glUniform4f(seedDepthShift, (float) (1.0 + linearParams[0]), (float) linearParams[1],
+                        (float) (1.0 + linearParams[2]), (float) linearParams[3]);
+                GL20C.glUniform1f(seedGameSteps, FarBlockDepth.steps());
+                if (vao == 0) vao = GL30C.glGenVertexArrays();
+                GL30C.glBindVertexArray(vao);
+                GL11C.glDrawArrays(GL11C.GL_TRIANGLES, 0, 3);
+            } finally {
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, prevTex0);
+                GlStateManager._activeTexture(prevActive);
+                GL30C.glBindVertexArray(prevVao);
+                GlStateManager._glUseProgram(prevProgram);
+                GL11C.glViewport(vp[0], vp[1], vp[2], vp[3]);
+                GL11C.glColorMask(colours[0], colours[1], colours[2], colours[3]);
+                GL11C.glDepthFunc(prevDepthFunc);
+                GL11C.glDepthMask(prevDepthMask);
+                if (prevDepthTest) GL11C.glEnable(GL11C.GL_DEPTH_TEST); else GL11C.glDisable(GL11C.GL_DEPTH_TEST);
+                if (prevCull) GL11C.glEnable(GL11C.GL_CULL_FACE); else GL11C.glDisable(GL11C.GL_CULL_FACE);
+                if (prevScissor) GL11C.glEnable(GL11C.GL_SCISSOR_TEST);
+            }
             return true;
         } catch (IllegalStateException error) {
             failed = true;
@@ -296,11 +382,8 @@ final class FarPlainDepth {
                 GL20C.glUniform1i(farUnit, 1);
                 unitsSet = true;
             }
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                var matrix = stack.mallocFloat(16);
-                GL20C.glUniformMatrix4fv(farInverse, false, inverse.get(matrix));
-                GL20C.glUniformMatrix4fv(gameMatrix, false, game.get(matrix));
-            }
+            GL20C.glUniform4f(mergeDepthShift, (float) (1.0 + linearParams[0]), (float) linearParams[1],
+                    (float) (1.0 + linearParams[2]), (float) linearParams[3]);
             GL20C.glUniform1f(gameSteps, FarBlockDepth.steps());
             if (vao == 0) vao = GL30C.glGenVertexArrays();
             GL30C.glBindVertexArray(vao);
@@ -328,10 +411,11 @@ final class FarPlainDepth {
         if (texture != 0) GL11C.glDeleteTextures(texture);
         if (framebuffer != 0) GL30C.glDeleteFramebuffers(framebuffer);
         if (vao != 0) GL30C.glDeleteVertexArrays(vao);
+        if (seed != 0) GL20C.glDeleteProgram(seed);
         if (merge != 0) GL20C.glDeleteProgram(merge);
-        texture = framebuffer = vao = merge = width = height = 0;
+        texture = framebuffer = vao = seed = merge = width = height = 0;
         attachedFbo = attachedColour = attachedDepth = 0;
         cachedMainFbo = cachedMainColour = cachedMainDepth = cachedMainWidth = cachedMainHeight = cachedMainDepthFormat = 0;
-        unitsSet = false;
+        seedUnitsSet = unitsSet = false;
     }
 }

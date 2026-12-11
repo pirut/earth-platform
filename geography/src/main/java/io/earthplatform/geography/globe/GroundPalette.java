@@ -101,15 +101,18 @@ public final class GroundPalette {
      */
     public static Ground match(Reading reading, Ground[] candidates, double roll) {
         Ground best = null, second = null;
-        double bestDistance = Double.MAX_VALUE, secondDistance = Double.MAX_VALUE;
+        double bestD2 = Double.MAX_VALUE, secondD2 = Double.MAX_VALUE;
+        double rl = reading.lightness(), ra = reading.a(), rb = reading.b();
         for (Ground ground : candidates) {
-            double d = distance(reading, ground);
-            if (d < bestDistance) { second = best; secondDistance = bestDistance; best = ground; bestDistance = d; }
-            else if (d < secondDistance) { second = ground; secondDistance = d; }
+            double dl = (rl - ground.l) * LIGHTNESS_WEIGHT, da = ra - ground.a, db = rb - ground.b;
+            double d2 = dl * dl + da * da + db * db;
+            if (d2 < bestD2) { second = best; secondD2 = bestD2; best = ground; bestD2 = d2; }
+            else if (d2 < secondD2) { second = ground; secondD2 = d2; }
         }
-        if (second == null || bestDistance <= 0) return best;
+        if (second == null || bestD2 <= 0) return best;
         // Share of the second: a half when both are as near, none once it is a third as far again.
-        double share = Math.clamp((MIX_RATIO - secondDistance / bestDistance) / (MIX_RATIO - 1) * 0.5, 0, 0.5);
+        double ratio = Math.sqrt(secondD2 / bestD2);
+        double share = Math.clamp((MIX_RATIO - ratio) / (MIX_RATIO - 1) * 0.5, 0, 0.5);
         return roll < 1 - share ? best : second;
     }
 

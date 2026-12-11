@@ -44,10 +44,14 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
         return new double[]{blockX(point), blockZ(point)};
     }
 
-    /** Per-thread Z-row cache so horizontal scans along one Z row reuse exp/atan/cosh without recomputing. */
+    /**
+     * Per-thread Z-row cache with 2nd-order Taylor expansion around {@code zLat}: within 2,000 projected metres
+     * of the cached base (outside the polar band {@code |lat| > 80°}) the latitude error is {@code < 3e-10°},
+     * eliminating {@code atan(exp)} calls across warped coordinates.
+     */
     private static final class RowCache {
-        double mpbLat = Double.NaN, zLat = Double.NaN, lat;
-        double mpbScale = Double.NaN, zScale = Double.NaN, scale;
+        double mpbLat = Double.NaN, zLat = Double.NaN, lat, dLatDz, halfD2LatDz2;
+        double mpbScale = Double.NaN, zScale = Double.NaN, scale, dScaleDz, halfD2ScaleDz2;
     }
 
     private static final ThreadLocal<RowCache> ROW_CACHE = ThreadLocal.withInitial(RowCache::new);
@@ -61,11 +65,23 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
     public double latitude(double z) {
         if (!inBounds(z)) return Double.NaN;
         RowCache cache = ROW_CACHE.get();
-        if (cache.zLat == z && cache.mpbLat == metresPerBlock) return cache.lat;
-        double lat = Math.toDegrees(2 * Math.atan(Math.exp(-z * metresPerBlock / RADIUS)) - Math.PI / 2);
+        if (cache.mpbLat == metresPerBlock) {
+            double dz = z - cache.zLat;
+            if (dz == 0.0) return cache.lat;
+            if (Math.abs(dz * metresPerBlock) < 2000.0 && Math.abs(cache.lat) <= 80.0) {
+                return cache.lat + dz * (cache.dLatDz + dz * cache.halfD2LatDz2);
+            }
+        }
+        double invR = metresPerBlock / RADIUS;
+        double phi = 2 * Math.atan(Math.exp(-z * invR)) - Math.PI / 2;
+        double lat = Math.toDegrees(phi);
+        double cosPhi = Math.cos(phi);
+        double sinPhi = Math.sin(phi);
         cache.mpbLat = metresPerBlock;
         cache.zLat = z;
         cache.lat = lat;
+        cache.dLatDz = -Math.toDegrees(invR * cosPhi);
+        cache.halfD2LatDz2 = -0.5 * Math.toDegrees(invR * invR * sinPhi * cosPhi);
         return lat;
     }
 
@@ -96,11 +112,21 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
     /** Mercator scale factor sec(latitude): projected metres per ground metre at this Z (row-cached per thread). */
     public double scaleFactor(double z) {
         RowCache cache = ROW_CACHE.get();
-        if (cache.zScale == z && cache.mpbScale == metresPerBlock) return cache.scale;
-        double scale = Math.cosh(z * metresPerBlock / RADIUS);
+        if (cache.mpbScale == metresPerBlock) {
+            double dz = z - cache.zScale;
+            if (dz == 0.0) return cache.scale;
+            if (Math.abs(dz * metresPerBlock) < 2000.0 && cache.scale <= 6.0) {
+                return cache.scale + dz * (cache.dScaleDz + dz * cache.halfD2ScaleDz2);
+            }
+        }
+        double invR = metresPerBlock / RADIUS;
+        double u = z * invR;
+        double scale = Math.cosh(u);
         cache.mpbScale = metresPerBlock;
         cache.zScale = z;
         cache.scale = scale;
+        cache.dScaleDz = Math.sinh(u) * invR;
+        cache.halfD2ScaleDz2 = 0.5 * scale * invR * invR;
         return scale;
     }
 

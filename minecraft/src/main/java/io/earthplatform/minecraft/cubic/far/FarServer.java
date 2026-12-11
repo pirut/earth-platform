@@ -4,6 +4,7 @@ import java.util.function.LongConsumer;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.NamedThreads;
+import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.CubeKey;
@@ -77,6 +78,7 @@ public final class FarServer {
     /** In-memory index of cube columns known to have edited (non-untouched) saved cubes, and columns verified clean. */
     private final ReentrantReadWriteLock editIndexLock = new ReentrantReadWriteLock();
     private final LongOpenHashSet editedCubeColumns = new LongOpenHashSet();
+    private volatile boolean anyEditedColumns;
     private final LongOpenHashSet cleanCubeColumns = new LongOpenHashSet();
     private static final int CLEAN_CACHE_MAX = 262_144;
     private static final byte[] EMPTY_BYTES = new byte[0];
@@ -123,7 +125,7 @@ public final class FarServer {
     private void shed() {
         cache.shed();
         // Null while this is being built: the hook is kept before the field below is set.
-        if (MemoryPressure.high() && previewCache != null) previewCache.clear();
+        if (MemoryPressure.high() && previewCache != null) previewCache.shed();
     }
     /** The columns kept on disk with the world (see {@link FarStore}), or null when they are not kept. */
     @Nullable private final FarStore store;
@@ -327,7 +329,7 @@ public final class FarServer {
     private final java.util.concurrent.ThreadPoolExecutor previewWorkers = new java.util.concurrent.ThreadPoolExecutor(PREVIEW_WORKERS, PREVIEW_WORKERS, 30,
             java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.PriorityBlockingQueue<>(), NamedThreads.numbered("Earth far stand-ins", Thread.NORM_PRIORITY - 1));
     private final java.util.concurrent.atomic.AtomicLong previewOrder = new java.util.concurrent.atomic.AtomicLong();
-    private final ConcurrentHashMap<Long, Entry> previewCache = new ConcurrentHashMap<>();
+    private final RotatingCache<Long, Entry> previewCache = new RotatingCache<>(PREVIEW_CACHE);
     /** Stand-ins waiting or being made: true for one a player asked for, false for one only made ahead. */
     private final ConcurrentHashMap<Long, Boolean> previewMaking = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Entry> previewsMade = new ConcurrentLinkedQueue<>();
@@ -353,7 +355,6 @@ public final class FarServer {
                 Entry data = column.sections.isEmpty() && column.packet != null
                         ? Entry.ofPacket(key, column.bottom, column.drops, column.packet, true)
                         : Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), true);
-                if (previewCache.size() > PREVIEW_CACHE) previewCache.clear();
                 previewCache.put(key, data);
                 previewsMade.add(data);
             } catch (RuntimeException failure) {
@@ -817,6 +818,7 @@ public final class FarServer {
         editIndexLock.writeLock().lock();
         try {
             editedCubeColumns.add(col);
+            anyEditedColumns = true;
             cleanCubeColumns.remove(col);
         } finally {
             editIndexLock.writeLock().unlock();
@@ -833,6 +835,7 @@ public final class FarServer {
         editIndexLock.writeLock().lock();
         try {
             editedCubeColumns.clear();
+            anyEditedColumns = false;
             cleanCubeColumns.clear();
         } finally {
             editIndexLock.writeLock().unlock();
@@ -874,8 +877,7 @@ public final class FarServer {
         cache.put(key, data);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         if (disk) {
-            final Entry entry = data;
-            store.put(key, epoch, () -> stored(entry.wire(biomeIds)));
+            store.put(key, epoch, stored(data.wire(biomeIds)));
         }
         return data;
     }
@@ -899,6 +901,7 @@ public final class FarServer {
                     editedCubeColumns.add(col);
                     cleanCubeColumns.remove(col);
                 }
+                anyEditedColumns = true;
             }
             for (int cz = minZ; cz <= maxZ; cz++) {
                 for (int cx = minX; cx <= maxX; cx++) {
@@ -928,6 +931,20 @@ public final class FarServer {
     private boolean edited(int level, int columnX, int columnZ) throws IOException {
         int cubes = 1 << level, minX = columnX * cubes, minZ = columnZ * cubes;
         int maxX = minX + cubes - 1, maxZ = minZ + cubes - 1;
+        if (!storage.hasAnySavedIn(minX, maxX, minZ, maxZ)) {
+            if (!anyEditedColumns) return false;
+            editIndexLock.readLock().lock();
+            try {
+                for (int cz = minZ; cz <= maxZ; cz++) {
+                    for (int cx = minX; cx <= maxX; cx++) {
+                        if (editedCubeColumns.contains(CubeKey.column(cx, cz))) return true;
+                    }
+                }
+            } finally {
+                editIndexLock.readLock().unlock();
+            }
+            return false;
+        }
         boolean allKnown = true;
         editIndexLock.readLock().lock();
         try {

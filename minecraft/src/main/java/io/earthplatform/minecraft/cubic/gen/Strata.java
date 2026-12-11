@@ -1,6 +1,9 @@
 package io.earthplatform.minecraft.cubic.gen;
 
 import io.earthplatform.geography.globe.MemoryPressure;
+import io.earthplatform.geography.globe.RotatingCache;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
@@ -422,65 +425,71 @@ public final class Strata {
      */
     public static double dryReach(double metresPerBlock) { return Math.ceil(REACH / (CELL * metresPerBlock)) * CELL + 2 * CELL; }
 
+    private final ConcurrentHashMap<Long, CompletableFuture<Zone>> zoneInflight = new ConcurrentHashMap<>();
+
     /** The country around a datum cell corner. */
     Zone zone(long i, long j) {
         long key = HashCommon.mix(i << 32 ^ (j & 0xFFFFFFFFL));
         Zone known = zones.get(key);
         if (known != null) return known;
-        double metresPerBlock = globe.metresPerBlock(i * (double) CELL, j * (double) CELL);
-        double cellMetres = CELL * metresPerBlock;
-        int reach = (int) Math.ceil(REACH / cellMetres);
-        // Dry country first, anywhere around the corner within its reach: most of the world is not, and needs no more.
-        double out = reach * CELL / 2.0, cx = i * (double) CELL, cz = j * (double) CELL;
-        boolean dry = globe.arid(cx, cz);
-        for (int k = 0; k < 12 && !dry; k++) {
-            double angle = k * Math.PI / 6, r = k % 2 == 0 ? out : 2 * out;
-            dry = globe.arid(cx + r * Math.cos(angle), cz + r * Math.sin(angle));
-        }
-        Zone zone = WET;
-        if (dry) {
-            // Single combined scan over [-reach, reach) computing datum, floor, walls, and collecting valid
-            // cell heights/distances for the tops check — replacing 3 separate ~40x40 scans and 4 map lookups/cell.
-            int side = 2 * reach;
-            int maxCells = side * side;
-            float[] hiBuf = new float[maxCells];
-            double[] distBuf = new double[maxCells];
-            int cells = 0, walls = 0;
-            float datumVal = -Float.MAX_VALUE, floor = Float.MAX_VALUE;
-            for (int dj = -reach; dj < reach; dj++) {
-                double nz = dj >= 0 ? dj : dj + 1;
-                double nz2 = nz * nz;
-                for (int di = -reach; di < reach; di++) {
-                    double nx = di >= 0 ? di : di + 1;
-                    double distance = Math.sqrt(nx * nx + nz2) * cellMetres;
-                    if (distance > REACH) continue;
-                    long hl = extremes(i + di, j + dj);
-                    float hi = Float.intBitsToFloat((int) (hl >>> 32));
-                    float lo = Float.intBitsToFloat((int) hl);
-                    datumVal = (float) Math.max(datumVal, hi - DIP * distance);
-                    if (lo < floor) floor = lo;
-                    if (hi - lo >= WALL) walls++;
-                    hiBuf[cells] = hi;
-                    distBuf[cells] = distance;
-                    cells++;
+        return RotatingCache.singleFlight(zoneInflight, key, () -> {
+            Zone again = zones.get(key);
+            if (again != null) return again;
+            double metresPerBlock = globe.metresPerBlock(i * (double) CELL, j * (double) CELL);
+            double cellMetres = CELL * metresPerBlock;
+            int reach = (int) Math.ceil(REACH / cellMetres);
+            // Dry country first, anywhere around the corner within its reach: most of the world is not, and needs no more.
+            double out = reach * CELL / 2.0, cx = i * (double) CELL, cz = j * (double) CELL;
+            boolean dry = globe.arid(cx, cz);
+            for (int k = 0; k < 12 && !dry; k++) {
+                double angle = k * Math.PI / 6, r = k % 2 == 0 ? out : 2 * out;
+                dry = globe.arid(cx + r * Math.cos(angle), cz + r * Math.sin(angle));
+            }
+            Zone zone = WET;
+            if (dry) {
+                // Single combined scan over [-reach, reach) computing datum, floor, walls, and collecting valid
+                // cell heights/distances for the tops check — replacing 3 separate ~40x40 scans and 4 map lookups/cell.
+                int side = 2 * reach;
+                int maxCells = side * side;
+                float[] hiBuf = new float[maxCells];
+                double[] distBuf = new double[maxCells];
+                int cells = 0, walls = 0;
+                float datumVal = -Float.MAX_VALUE, floor = Float.MAX_VALUE;
+                for (int dj = -reach; dj < reach; dj++) {
+                    double nz = dj >= 0 ? dj : dj + 1;
+                    double nz2 = nz * nz;
+                    for (int di = -reach; di < reach; di++) {
+                        double nx = di >= 0 ? di : di + 1;
+                        double distance = Math.sqrt(nx * nx + nz2) * cellMetres;
+                        if (distance > REACH) continue;
+                        long hl = extremes(i + di, j + dj);
+                        float hi = Float.intBitsToFloat((int) (hl >>> 32));
+                        float lo = Float.intBitsToFloat((int) hl);
+                        datumVal = (float) Math.max(datumVal, hi - DIP * distance);
+                        if (lo < floor) floor = lo;
+                        if (hi - lo >= WALL) walls++;
+                        hiBuf[cells] = hi;
+                        distBuf[cells] = distance;
+                        cells++;
+                    }
                 }
+                datum.put(key, datumVal);
+                // Of the cells that rise above halfway down the cut, how many reach the datum: nearly all on a tableland, whose
+                // rims stand level, but few among mountains, whose peaks and ridges stand at every height.
+                double half = (datumVal + floor) / 2;
+                int high = 0, tops = 0;
+                for (int c = 0; c < cells; c++) {
+                    float hi = hiBuf[c];
+                    if (hi < half) continue;
+                    high++;
+                    if (hi + DIP * distBuf[c] >= datumVal - TOP) tops++;
+                }
+                zone = new Zone(datumVal, floor, high == 0 ? 0 : tops / (float) high,
+                        tops / (float) Math.max(1, cells), true, walls / (float) Math.max(1, cells));
             }
-            datum.put(key, datumVal);
-            // Of the cells that rise above halfway down the cut, how many reach the datum: nearly all on a tableland, whose
-            // rims stand level, but few among mountains, whose peaks and ridges stand at every height.
-            double half = (datumVal + floor) / 2;
-            int high = 0, tops = 0;
-            for (int c = 0; c < cells; c++) {
-                float hi = hiBuf[c];
-                if (hi < half) continue;
-                high++;
-                if (hi + DIP * distBuf[c] >= datumVal - TOP) tops++;
-            }
-            zone = new Zone(datumVal, floor, high == 0 ? 0 : tops / (float) high,
-                    tops / (float) Math.max(1, cells), true, walls / (float) Math.max(1, cells));
-        }
-        zones.put(key, zone);
-        return zone;
+            zones.put(key, zone);
+            return zone;
+        });
     }
 
     /** The highest ground, in metres, of the datum cell holding a block position and the eight around it. */

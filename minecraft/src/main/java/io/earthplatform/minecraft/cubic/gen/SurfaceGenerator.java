@@ -5,6 +5,8 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import java.util.ArrayList;
 import java.util.List;
 import io.earthplatform.geography.globe.MemoryPressure;
+import io.earthplatform.geography.globe.RotatingCache;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
@@ -83,7 +85,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     @Nullable private volatile VanillaStructures vanilla;
     /** Base cubes (before vanilla structures) that structure layout reads, by section key. */
     private final ConcurrentHashMap<Long, LevelChunkSection> bases = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Column> columns = new ConcurrentHashMap<>();
+    private final RotatingCache<Long, Column> columns = new RotatingCache<>(8192);
+    private final ConcurrentHashMap<Long, CompletableFuture<Column>> columnInflight = new ConcurrentHashMap<>();
     private final Vegetation vegetation = new Vegetation(this);
     @Nullable private volatile TerrainSlabs terrainSlabs;
     /** Whether coarse dirt may generate; worlds keep it unless they pinned it off. */
@@ -298,34 +301,36 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         long key = columnKey(cx, cz);
         Column cached = columns.get(key);
         if (cached != null) return cached;
-        int[] h = new int[18 * 18], w = new int[18 * 18], sample = new int[2];
-        int x0 = cx << 4, z0 = cz << 4;
-        for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
-            ground(x0 + dx, z0 + dz, sample);
-            h[(dz + 1) * 18 + dx + 1] = sample[0];
-            w[(dz + 1) * 18 + dx + 1] = sample[1];
-        }
-        Surface[] surface = new Surface[256];
-        Strata.Layers[] layers = new Strata.Layers[256];
-        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, maxWater = DRY;
-        for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
-            int i = (dz + 1) * 18 + dx + 1, y = h[i];
-            min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
-            int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
-            surface[dz * 16 + dx] = surface(x0 + dx, z0 + dz, y, w[i], slope);
-            layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
-        }
-        // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
-        // (excluding the four diagonal corners, which falls() never inspects).
-        for (int d = 1; d <= 16; d++) {
-            maxWater = Math.max(maxWater, Math.max(Math.max(w[d], w[17 * 18 + d]), Math.max(w[d * 18], w[d * 18 + 17])));
-        }
-        Column made = new Column(h, w, surface, layers, min, max, maxWater);
-        if (columns.size() > MemoryPressure.scaled(8192)) columns.clear();
-        columns.putIfAbsent(key, made);
-        if (maxGrounds.size() > MemoryPressure.scaled(32768)) maxGrounds.clear();
-        maxGrounds.putIfAbsent(key, max);
-        return made;
+        return RotatingCache.singleFlight(columnInflight, key, () -> {
+            Column again = columns.get(key);
+            if (again != null) return again;
+            int[] h = new int[18 * 18], w = new int[18 * 18], sample = new int[2];
+            int x0 = cx << 4, z0 = cz << 4;
+            for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
+                ground(x0 + dx, z0 + dz, sample);
+                h[(dz + 1) * 18 + dx + 1] = sample[0];
+                w[(dz + 1) * 18 + dx + 1] = sample[1];
+            }
+            Surface[] surface = new Surface[256];
+            Strata.Layers[] layers = new Strata.Layers[256];
+            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, maxWater = DRY;
+            for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+                int i = (dz + 1) * 18 + dx + 1, y = h[i];
+                min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
+                int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
+                surface[dz * 16 + dx] = surface(x0 + dx, z0 + dz, y, w[i], slope);
+                layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
+            }
+            // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
+            // (excluding the four diagonal corners, which falls() never inspects).
+            for (int d = 1; d <= 16; d++) {
+                maxWater = Math.max(maxWater, Math.max(Math.max(w[d], w[17 * 18 + d]), Math.max(w[d * 18], w[d * 18 + 17])));
+            }
+            Column made = new Column(h, w, surface, layers, min, max, maxWater);
+            columns.putIfAbsent(key, made);
+            maxGrounds.putIfAbsent(key, max);
+            return made;
+        });
     }
 
     /** The cube column's own lowest ground, from the column its cubes are made from. */
@@ -388,9 +393,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     /** Ground and water of columns asked about before their cube column is made, packed as ground << 32 | water. */
-    private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicLongArray> grounds = new ConcurrentHashMap<>();
+    private final RotatingCache<Long, java.util.concurrent.atomic.AtomicLongArray> grounds = new RotatingCache<>(8192);
     /** Exact maximum ground height per chunk, used as a cheap neighbour bound for sky cubes. */
-    private final ConcurrentHashMap<Long, Integer> maxGrounds = new ConcurrentHashMap<>();
+    private final RotatingCache<Long, Integer> maxGrounds = new RotatingCache<>(32768);
 
     /** Exact maximum ground height in chunk (cx, cz), scanning all 256 columns without generating surface cover. */
     final int maxGround(int cx, int cz) {
@@ -399,7 +404,6 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         if (col != null) return col.max;
         Integer known = maxGrounds.get(key);
         if (known != null) return known;
-        if (maxGrounds.size() > MemoryPressure.scaled(32768)) maxGrounds.clear();
         // Worked out outside the map: inside computeIfAbsent the map's bin stayed locked across the terrain reads
         // (a download, at worst), holding up other workers and the thread that sheds caches when memory is short.
         int x0 = cx << 4, z0 = cz << 4, max = Integer.MIN_VALUE;
@@ -415,9 +419,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Drops column caches that are over the short cap. Called when memory runs short, from the watcher thread. */
     private void shedCaches() {
         if (!MemoryPressure.high()) return;
-        if (columns.size() > MemoryPressure.scaled(8192)) columns.clear();
-        if (grounds.size() > MemoryPressure.scaled(8192)) grounds.clear();
-        if (maxGrounds.size() > MemoryPressure.scaled(32768)) maxGrounds.clear();
+        columns.shed();
+        grounds.shed();
+        maxGrounds.shed();
         if (bases.size() > MemoryPressure.scaled(4096)) bases.clear();
         vegetation.shedCaches();
     }
@@ -436,7 +440,6 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         if (known == null) {
             java.util.concurrent.atomic.AtomicLongArray fresh = new java.util.concurrent.atomic.AtomicLongArray(256);
             for (int i = 0; i < 256; i++) fresh.set(i, UNKNOWN);
-            if (grounds.size() > MemoryPressure.scaled(8192)) grounds.clear();
             known = grounds.putIfAbsent(key, fresh);
             if (known == null) known = fresh;
         }
@@ -543,14 +546,27 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     private void farColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets, boolean materialize, boolean dense, boolean preview) {
         out.packet = null;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
-        int[] ground = new int[18 * 18], water = new int[18 * 18], sample = new int[2];
-        for (int j = 0; j < 18; j++) for (int i = 0; i < 18; i++) {
-            if (preview) previewGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
-            else farGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
-            // Far below a water surface nothing shows, so deep seabeds are raised to save sections.
-            int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - width;
-            ground[j * 18 + i] = Math.max(sample[0], floor);
-            water[j * 18 + i] = sample[1];
+        // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
+        Column cachedL0 = !preview && level == 0 ? column(columnX, columnZ) : null;
+        int[] ground = new int[18 * 18], water;
+        if (cachedL0 != null) {
+            water = cachedL0.water;
+            for (int i = 0; i < 18 * 18; i++) {
+                int w = water[i];
+                int floor = w == DRY ? Integer.MIN_VALUE : w - width;
+                ground[i] = Math.max(cachedL0.height[i], floor);
+            }
+        } else {
+            water = new int[18 * 18];
+            int[] sample = new int[2];
+            for (int j = 0; j < 18; j++) for (int i = 0; i < 18; i++) {
+                if (preview) previewGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
+                else farGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
+                // Far below a water surface nothing shows, so deep seabeds are raised to save sections.
+                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - width;
+                ground[j * 18 + i] = Math.max(sample[0], floor);
+                water[j * 18 + i] = sample[1];
+            }
         }
         // Room for giant sequoias out to 16-block voxels (when farGiants allows).
         boolean giants = !preview && v <= 16 && farGiants(x0 + width / 2, z0 + width / 2, v);
@@ -567,8 +583,16 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
             int g = (cz + 1) * 18 + cx + 1, h = ground[g], cell = cz * 16 + cx;
             int wx = x0 + cx * v + half, wz = z0 + cz * v + half;
-            int slope = (Math.abs(ground[g + 1] - ground[g - 1]) + Math.abs(ground[g + 18] - ground[g - 18])) / v;
-            Surface surface = preview ? previewSurface(level, wx, wz, h, water[g], slope) : farSurface(level, wx, wz, h, water[g], slope);
+            Surface surface;
+            Strata.Layers cellRock;
+            if (cachedL0 != null) {
+                surface = cachedL0.surface[cell];
+                cellRock = cachedL0.layers[cell];
+            } else {
+                int slope = (Math.abs(ground[g + 1] - ground[g - 1]) + Math.abs(ground[g + 18] - ground[g - 18])) / v;
+                surface = preview ? previewSurface(level, wx, wz, h, water[g], slope) : farSurface(level, wx, wz, h, water[g], slope);
+                cellRock = preview ? null : layers(wx, wz);
+            }
             biome[cell] = surface.biome();
             top[cell] = surface.top();
             ice[cell] = water[g] > h && iced(surface, wx, wz);
@@ -579,7 +603,6 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             isBedrock[cell] = cellBedrock;
             if (cellBedrock) anyBedrockUnder = true;
             under[cell] = v > 2 && !cellBedrock ? STONE : surface.under();
-            Strata.Layers cellRock = preview ? null : layers(wx, wz);
             rock[cell] = cellRock;
             if (cellRock != null) anyRock = true;
             if (checkTrees && !anyTrees && (surface.trees() > 0 || ModdedBiomes.isModdedBiome(surface.biome()))) {

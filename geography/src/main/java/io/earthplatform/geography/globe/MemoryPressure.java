@@ -375,14 +375,18 @@ public final class MemoryPressure {
     static boolean isEvacuatingCollector(String name) {
         if (name == null || name.isEmpty()) return true;
         String lower = name.toLowerCase(Locale.ROOT);
-        return !lower.contains("concurrent") && !lower.contains("remark") && !lower.contains("cycles");
+        if (lower.contains("zgc")) return lower.contains("cycles");
+        return !lower.contains("concurrent") && !lower.contains("pauses")
+                && !lower.contains("remark") && !lower.contains("marking")
+                && !lower.contains("cycles");
     }
 
     /** Whether a GC notification action represents an actual memory-reclaiming collection. */
     static boolean isEvacuatingAction(String action) {
         if (action == null || action.isEmpty()) return true;
         String lower = action.toLowerCase(Locale.ROOT);
-        return !lower.contains("no gc") && !lower.contains("concurrent");
+        return !lower.contains("no gc") && !lower.contains("concurrent")
+                && !lower.contains("pause") && !lower.contains("remark") && !lower.contains("marking");
     }
 
     /**
@@ -408,12 +412,11 @@ public final class MemoryPressure {
             List<MemoryPoolMXBean> pools = longLived(ManagementFactory.getMemoryPoolMXBeans());
             if (pools.isEmpty()) return;
             longLivedPools = List.copyOf(pools);
-            List<MemoryPoolMXBean> heap = heap(ManagementFactory.getMemoryPoolMXBeans());
             List<GarbageCollectorMXBean> collectors = ManagementFactory.getGarbageCollectorMXBeans();
             List<GarbageCollectorMXBean> evacuating = evacuating(collectors);
             List<GarbageCollectorMXBean> whole = wholeHeap(collectors);
             long most = Runtime.getRuntime().maxMemory();
-            listen(evacuating, heap, most, log);
+            listen(evacuating, pools, most, log);
             Thread watcher = new Thread(() -> {
                 int above = 0;
                 long wholeBefore = collections(whole);
@@ -448,7 +451,7 @@ public final class MemoryPressure {
          * The com.sun class is loaded by name so a Java release compile, which cannot see it, still builds.
          */
         @SuppressWarnings("unchecked")
-        private static void listen(List<GarbageCollectorMXBean> collectors, List<MemoryPoolMXBean> heap, long most, Consumer<String> log) {
+        private static void listen(List<GarbageCollectorMXBean> collectors, List<MemoryPoolMXBean> longLived, long most, Consumer<String> log) {
             try {
                 Class<?> type = Class.forName("com.sun.management.GarbageCollectionNotificationInfo");
                 var from = type.getMethod("from", CompositeData.class);
@@ -471,7 +474,7 @@ public final class MemoryPressure {
                             @SuppressWarnings("unchecked")
                             Map<String, MemoryUsage> after = (Map<String, MemoryUsage>) getAfter.invoke(gcInfo);
                             long used = 0;
-                            for (MemoryPoolMXBean pool : heap) {
+                            for (MemoryPoolMXBean pool : longLived) {
                                 MemoryUsage usage = after.get(pool.getName());
                                 if (usage != null) used += usage.getUsed();
                             }

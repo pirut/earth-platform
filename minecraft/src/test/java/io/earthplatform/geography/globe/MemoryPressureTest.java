@@ -187,14 +187,29 @@ class MemoryPressureTest {
     @Test
     void concurrentG1MarkingCyclesAreNotTreatedAsEvacuatingCollections() {
         assertFalse(MemoryPressure.isEvacuatingCollector("G1 Concurrent GC"));
-        assertFalse(MemoryPressure.isEvacuatingCollector("ZGC Cycles"));
         assertFalse(MemoryPressure.isEvacuatingCollector("Shenandoah Cycles"));
+        assertFalse(MemoryPressure.isEvacuatingCollector("Shenandoah Pauses"));
         assertTrue(MemoryPressure.isEvacuatingCollector("G1 Young Generation"));
         assertTrue(MemoryPressure.isEvacuatingCollector("G1 Old Generation"));
         assertTrue(MemoryPressure.isEvacuatingCollector("PS Scavenge"));
         assertFalse(MemoryPressure.isEvacuatingAction("no GC"));
         assertFalse(MemoryPressure.isEvacuatingAction("end of concurrent cycle"));
+        assertFalse(MemoryPressure.isEvacuatingAction("end of GC pause"));
         assertTrue(MemoryPressure.isEvacuatingAction("end of minor GC"));
+        assertTrue(MemoryPressure.isEvacuatingAction("end of major GC"));
+    }
+
+    @Test
+    void generationalZgcCyclesCountAsEvacuatingWhileZgcPausesDoNot() {
+        assertTrue(MemoryPressure.isEvacuatingCollector("ZGC Cycles"));
+        assertTrue(MemoryPressure.isEvacuatingCollector("ZGC Minor Cycles"));
+        assertTrue(MemoryPressure.isEvacuatingCollector("ZGC Major Cycles"));
+        assertFalse(MemoryPressure.isEvacuatingCollector("ZGC Pauses"));
+        assertFalse(MemoryPressure.isEvacuatingCollector("ZGC Minor Pauses"));
+        assertFalse(MemoryPressure.isEvacuatingCollector("ZGC Major Pauses"));
+        assertTrue(MemoryPressure.isEvacuatingAction("end of major GC"));
+        assertTrue(MemoryPressure.isEvacuatingAction("end of minor GC"));
+        assertFalse(MemoryPressure.isEvacuatingAction("end of GC pause"));
     }
 
     @Test

@@ -23,9 +23,7 @@ class FarUploadFences {
             fence = 0;
         }
         if (signaled) {
-            while (recovered < fenced.size() && System.nanoTime() - deadline < 0) {
-                fenced.get(recovered++).run();
-            }
+            recovered = FarUploadBudget.release(fenced, recovered, deadline, System::nanoTime);
             if (recovered != fenced.size()) return;
             fenced.clear();
             recovered = 0;

@@ -63,6 +63,7 @@
       "mixin.block.redstone_wire": false,
       "mixin.block_pattern_matching": false,
       "mixin.ai.non_poi_block_search": false,
+      "mixin.ai.poi": false,
       "mixin.ai.poi.fast_portals": false,
       "mixin.entity.inactive_navigations": false,
       "mixin.util.block_entity_retrieval": false

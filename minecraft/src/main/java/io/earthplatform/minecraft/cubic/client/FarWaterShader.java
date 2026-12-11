@@ -50,17 +50,22 @@ final class FarWaterShader {
             uniform vec4 EarthWaterSprite;
             uniform int EarthPrecise;
             uniform sampler2D EarthBlocks;
-            uniform mat4 EarthGameProjection;
-            uniform mat4 EarthFarInverse;
-            uniform float EarthGameSteps;
+            uniform vec4 EarthDepthLinear;
             """;
 
     private static ShaderInstance base, shader;
     private static boolean failed;
 
+    // Cached uniform locations per GL program ID (eliminating ~15 glGetUniformLocation calls per frame).
+    private static int cachedProgram;
+    private static int uSun, uTime, uCam, uEdge, uNear, uAtmo, uSprite, uPrecise, uBlocks, uDepthLinear;
+    private static int uPatchInfo, uPatchMask, uPatchOrigin;
+
     // Plain-depth helper FBO state (shares main color target + FarPlainDepth's 32-bit float depth without clearing).
     private static int waterFbo;
     private static int attachedColour, attachedDepth;
+    /** Cached validated state of Minecraft's main render target so steady-state frames skip glGet* driver syncs. */
+    private static int cachedMainFbo, cachedMainColour, cachedMainDepth, cachedMainWidth, cachedMainHeight, cachedMainDepthFormat;
     private static boolean plainDepthFailed;
     private static int savedFbo, savedActive, savedBlocks2d, savedPatch2d;
     private static boolean plainDepthActive, patchMaskBound;
@@ -77,6 +82,7 @@ final class FarWaterShader {
             shader = null;
             base = current;
             failed = false;
+            cachedProgram = 0;
         }
         if (shader == null && !failed) {
             try { shader = load(Minecraft.getInstance().getResourceManager()); }
@@ -88,14 +94,31 @@ final class FarWaterShader {
         return shader;
     }
 
+    private static void cacheUniforms(int program) {
+        if (program == cachedProgram) return;
+        cachedProgram = program;
+        uSun = GL20C.glGetUniformLocation(program, "EarthSun");
+        uTime = GL20C.glGetUniformLocation(program, "EarthTime");
+        uCam = GL20C.glGetUniformLocation(program, "EarthCamera");
+        uEdge = GL20C.glGetUniformLocation(program, "EarthEdge");
+        uNear = GL20C.glGetUniformLocation(program, "EarthNearReach");
+        uAtmo = GL20C.glGetUniformLocation(program, "EarthAtmosphere");
+        uSprite = GL20C.glGetUniformLocation(program, "EarthWaterSprite");
+        uPrecise = GL20C.glGetUniformLocation(program, "EarthPrecise");
+        uBlocks = GL20C.glGetUniformLocation(program, "EarthBlocks");
+        uDepthLinear = GL20C.glGetUniformLocation(program, "EarthDepthLinear");
+        uPatchInfo = GL20C.glGetUniformLocation(program, "EarthPatchInfo");
+        uPatchMask = GL20C.glGetUniformLocation(program, "EarthPatchMask");
+        uPatchOrigin = GL20C.glGetUniformLocation(program, "EarthPatchOrigin");
+    }
+
     /**
      * Uploads live sun/moon, wave clock, camera, aerial perspective, water sprite bounds, and optional
      * 32-bit float depth uniforms onto the bound {@code earthplatform_water} program.
      */
     static void environment(ShaderInstance shader, Vec3 camera, float edge, float atmosphere,
                             @Nullable float[] waterSprite, @Nullable FarPlainDepth plainDepth) {
-        int program = shader.getId();
-        int uSun = GL20C.glGetUniformLocation(program, "EarthSun");
+        cacheUniforms(shader.getId());
         if (uSun >= 0) {
             ClientLevel level = Minecraft.getInstance().level;
             float partial = Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false);
@@ -105,27 +128,21 @@ final class FarWaterShader {
             float len = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
             GL20C.glUniform4f(uSun, lx / len, ly / len, lz / len, sy);
         }
-        int uTime = GL20C.glGetUniformLocation(program, "EarthTime");
         if (uTime >= 0) {
             ClientLevel level = Minecraft.getInstance().level;
             float partial = Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false);
             float seconds = level == null ? 0.0F : (((level.getGameTime() & 0xFFFFFL) + partial) * 0.05F);
             GL20C.glUniform1f(uTime, seconds);
         }
-        int uCam = GL20C.glGetUniformLocation(program, "EarthCamera");
         if (uCam >= 0) {
             int bx = CameraSpace.block(camera.x), bz = CameraSpace.block(camera.z);
             float modX = (bx & 4095) + CameraSpace.fraction(camera.x, bx);
             float modZ = (bz & 4095) + CameraSpace.fraction(camera.z, bz);
             GL20C.glUniform4f(uCam, modX, (float) camera.y, modZ, 0.0F);
         }
-        int uEdge = GL20C.glGetUniformLocation(program, "EarthEdge");
         if (uEdge >= 0) GL20C.glUniform1f(uEdge, edge);
-        int uNear = GL20C.glGetUniformLocation(program, "EarthNearReach");
         if (uNear >= 0) GL20C.glUniform1f(uNear, FarLod.nearReach());
-        int uAtmo = GL20C.glGetUniformLocation(program, "EarthAtmosphere");
         if (uAtmo >= 0) GL20C.glUniform1f(uAtmo, atmosphere);
-        int uSprite = GL20C.glGetUniformLocation(program, "EarthWaterSprite");
         if (uSprite >= 0) {
             if (waterSprite != null && waterSprite.length >= 4) {
                 GL20C.glUniform4f(uSprite, waterSprite[0], waterSprite[1], waterSprite[2], waterSprite[3]);
@@ -133,22 +150,13 @@ final class FarWaterShader {
                 GL20C.glUniform4f(uSprite, 0.0F, 0.0F, 0.0F, 0.0F);
             }
         }
-        int uPrecise = GL20C.glGetUniformLocation(program, "EarthPrecise");
         if (uPrecise >= 0) {
             boolean precise = plainDepth != null && plainDepthActive;
             GL20C.glUniform1i(uPrecise, precise ? 1 : 0);
-            int uBlocks = GL20C.glGetUniformLocation(program, "EarthBlocks");
             if (uBlocks >= 0) GL20C.glUniform1i(uBlocks, BLOCKS_UNIT);
-            if (precise) {
-                try (MemoryStack stack = MemoryStack.stackPush()) {
-                    FloatBuffer mat = stack.mallocFloat(16);
-                    int uGame = GL20C.glGetUniformLocation(program, "EarthGameProjection");
-                    if (uGame >= 0) GL20C.glUniformMatrix4fv(uGame, false, plainDepth.gameProjection().get(mat));
-                    int uInv = GL20C.glGetUniformLocation(program, "EarthFarInverse");
-                    if (uInv >= 0) GL20C.glUniformMatrix4fv(uInv, false, plainDepth.inverse().get(mat));
-                }
-                int uSteps = GL20C.glGetUniformLocation(program, "EarthGameSteps");
-                if (uSteps >= 0) GL20C.glUniform1f(uSteps, FarBlockDepth.steps());
+            if (precise && uDepthLinear >= 0) {
+                GL20C.glUniform4f(uDepthLinear, (float) plainDepth.gameA(), (float) plainDepth.gameB(),
+                        (float) plainDepth.farA(), (float) plainDepth.farB());
             }
         }
     }
@@ -163,16 +171,42 @@ final class FarWaterShader {
         RenderSystem.assertOnRenderThread();
         int drawn = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         if (drawn == 0) return false;
-        int attachment = GL11C.glGetInteger(GL20C.GL_DRAW_BUFFER0);
-        if (attachment < GL30C.GL_COLOR_ATTACHMENT0 || attachment > GL30C.GL_COLOR_ATTACHMENT0 + 15) return false;
-        if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
-                GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) != GL11C.GL_TEXTURE) return false;
-        if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
-                GL30C.GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL) != 0) return false;
-        int colour = GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
-                GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
-        if (colour <= 0) return false;
-        if (!FarBlockDepth.copy()) return false;
+        Minecraft mc = Minecraft.getInstance();
+        var main = mc == null ? null : mc.getMainRenderTarget();
+        int colour;
+        boolean fastMain = main != null && drawn == main.frameBufferId && drawn == cachedMainFbo
+                && main.getColorTextureId() == cachedMainColour && cachedMainColour > 0
+                && main.getDepthTextureId() == cachedMainDepth && cachedMainDepth > 0
+                && main.width == cachedMainWidth && main.height == cachedMainHeight
+                && cachedMainDepthFormat != 0;
+        if (fastMain) {
+            colour = cachedMainColour;
+            if (!FarBlockDepth.copyKnown(drawn, cachedMainWidth, cachedMainHeight, cachedMainDepthFormat)) return false;
+        } else {
+            int attachment = GL11C.glGetInteger(GL20C.GL_DRAW_BUFFER0);
+            if (attachment < GL30C.GL_COLOR_ATTACHMENT0 || attachment > GL30C.GL_COLOR_ATTACHMENT0 + 15) return false;
+            if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
+                    GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) != GL11C.GL_TEXTURE) return false;
+            if (GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
+                    GL30C.GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL) != 0) return false;
+            colour = GL30C.glGetFramebufferAttachmentParameteri(GL30C.GL_DRAW_FRAMEBUFFER, attachment,
+                    GL30C.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+            if (colour <= 0) return false;
+            int[] size = FarBlockDepth.boundSize();
+            if (size == null) return false;
+            if (!FarBlockDepth.copyVerified(drawn, size[0], size[1])) return false;
+            if (main != null && drawn == main.frameBufferId
+                    && colour == main.getColorTextureId()
+                    && main.getDepthTextureId() > 0
+                    && size[0] == main.width && size[1] == main.height) {
+                cachedMainFbo = drawn;
+                cachedMainColour = colour;
+                cachedMainDepth = main.getDepthTextureId();
+                cachedMainWidth = size[0];
+                cachedMainHeight = size[1];
+                cachedMainDepthFormat = FarBlockDepth.lastSourceFormat();
+            }
+        }
 
         savedFbo = drawn;
         savedActive = GlStateManager._getActiveTexture();
@@ -220,6 +254,8 @@ final class FarWaterShader {
             waterFbo = 0;
         }
         attachedColour = attachedDepth = 0;
+        cachedMainFbo = cachedMainColour = cachedMainDepth = cachedMainWidth = cachedMainHeight = cachedMainDepthFormat = 0;
+        cachedProgram = 0;
         plainDepthActive = false;
         if (emptyMaskTexture != 0) {
             GL11C.glDeleteTextures(emptyMaskTexture);
@@ -233,11 +269,11 @@ final class FarWaterShader {
      * integer texture for strict Apple GL 4.1 validation) and restores the previous unit binding.
      */
     static void mask(ShaderInstance shader, @Nullable ZoomMask mask, Vec3 camera) {
-        int program = shader.getId();
-        int infoLocation = GL20C.glGetUniformLocation(program, "EarthPatchInfo");
+        cacheUniforms(shader.getId());
+        int infoLocation = uPatchInfo;
         if (infoLocation < 0) return;
-        int maskLocation = GL20C.glGetUniformLocation(program, "EarthPatchMask");
-        int originLocation = GL20C.glGetUniformLocation(program, "EarthPatchOrigin");
+        int maskLocation = uPatchMask;
+        int originLocation = uPatchOrigin;
         if (mask == null) {
             GL20C.glUniform4i(infoLocation, 0, 0, 0, 0);
             if (originLocation >= 0) GL20C.glUniform3f(originLocation, 0.0F, 0.0F, 0.0F);
@@ -279,11 +315,11 @@ final class FarWaterShader {
 
     /** Ensures {@code EarthPatchMask} holds a valid {@code GL_RG16I} texture even on frames with no active zoom mask. */
     static void bindEmptyMaskIfNeeded(ShaderInstance shader) {
-        int program = shader.getId();
-        int infoLocation = GL20C.glGetUniformLocation(program, "EarthPatchInfo");
+        cacheUniforms(shader.getId());
+        int infoLocation = uPatchInfo;
         if (infoLocation < 0) return;
-        int maskLocation = GL20C.glGetUniformLocation(program, "EarthPatchMask");
-        int originLocation = GL20C.glGetUniformLocation(program, "EarthPatchOrigin");
+        int maskLocation = uPatchMask;
+        int originLocation = uPatchOrigin;
         GL20C.glUniform4i(infoLocation, 0, 0, 0, 0);
         if (originLocation >= 0) GL20C.glUniform3f(originLocation, 0.0F, 0.0F, 0.0F);
         int active = GlStateManager._getActiveTexture();

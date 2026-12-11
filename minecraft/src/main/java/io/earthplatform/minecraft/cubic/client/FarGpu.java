@@ -96,15 +96,19 @@ final class FarGpu {
     private final it.unimi.dsi.fastutil.ints.IntArrayList freeSlots = new it.unimi.dsi.fastutil.ints.IntArrayList();
     private int nextSlot, looksUploaded, looksRebinds;
     private final String version;
+    /**
+     * Plain-mode programs indexed by {@code patchMasked ? 1 : 0} and fade ({@link #NO_FADE},
+     * {@link #FADE_OUT}, {@link #FADE_IN}). With {@link FarPlainDepth}'s pre-seeded depth buffer, the common
+     * unmasked, non-fading variant contains zero {@code discard} instructions, keeping 100% hardware Early-Z / HSR.
+     */
+    private final Program[][] vanilla = new Program[2][3];
+    private final boolean[][] vanillaFailed = new boolean[2][3];
     /** Programs by fade ({@link #NO_FADE}, {@link #FADE_OUT}, {@link #FADE_IN}); a fade's program is built when first asked for. */
-    private final Program[] vanilla = new Program[3], pack = new Program[3], packNear = new Program[3];
-    private final boolean[] vanillaFailed = new boolean[3], packFailed = new boolean[3], packNearFailed = new boolean[3];
+    private final Program[] pack = new Program[3], packNear = new Program[3];
+    private final boolean[] packFailed = new boolean[3], packNearFailed = new boolean[3];
     /** The same three, drawing only where the game drew none of its blocks (see {@link FarShaders#GROUND}). */
     private final Program[] vanillaGround = new Program[3], packGround = new Program[3], packNearGround = new Program[3];
     private final boolean[] vanillaGroundFailed = new boolean[3], packGroundFailed = new boolean[3], packNearGroundFailed = new boolean[3];
-    /** The vanilla three in far terrain's own finer depth, testing the game's blocks by hand (see {@link FarShaders#PRECISE_DEPTH}). */
-    @Nullable private Program[] precise;
-    @Nullable private boolean[] preciseFailed;
     /**
      * The game's projection while far terrain draws in its own finer depth (see {@link FarPlainDepth}); null otherwise. With
      * the inverse of the projection it draws in and the game's depth buffer's fixed-point range, which its test against the
@@ -186,7 +190,7 @@ final class FarGpu {
         }
         int max = GL11C.glGetInteger(GL31C.GL_MAX_TEXTURE_BUFFER_SIZE);
         maxArenaQuads = Math.max(1 << 16, max);
-        int page = mapRanges ? Math.clamp(Integer.getInteger("earthplatform.far.appleArenaKb", 4096), 64, 65536) * 64 : ARENA_QUADS;
+        int page = mapRanges ? Math.clamp(Integer.getInteger("earthplatform.far.appleArenaKb", 32768), 64, 65536) * 64 : ARENA_QUADS;
         arenaQuads = Math.min(page, maxArenaQuads);
         version = glslVersion() + (INDEXED ? "#define EARTH_INDEXED\n" : "");
         if (version.startsWith("#version 150"))
@@ -267,6 +271,7 @@ final class FarGpu {
     }
 
     long quadBytes() { return quadBytes; }
+    int pageBytes() { return arenaQuads * 16; }
 
     // Columns ------------------------------------------------------------------------------------
 
@@ -353,7 +358,7 @@ final class FarGpu {
     /** Whether the shader pack's far program is jittered for its TAA, so a dither changes every frame. */
     boolean jittered() { return packJittered; }
 
-    @Nullable Allocation upload(int[] quads, int[] counts, @Nullable int[] grid) {
+    @Nullable Allocation reserve(int[] quads, int[] counts, @Nullable int[] grid) {
         int faces = quads.length / 4, size = faces + (grid == null ? 0 : grid.length / 4);
         if (faces == 0) return null;
         Arena arena = null;
@@ -368,23 +373,22 @@ final class FarGpu {
             if (range == null) return null;
         }
         int start = range.start();
-        if (grid != null && grid.length == FarColumnMesh.COLOUR_INTS) {
-            // A blocky column's top colours go up in the same write as its faces: a second write a column cost as much time again.
-            int[] both = Arrays.copyOf(quads, quads.length + grid.length);
-            System.arraycopy(grid, 0, both, quads.length, grid.length);
-            arena.buffer.write(start, both, 0, both.length, mapRanges);
-        } else {
-            if (grid != null) {
-                for (int i = 0; i < quads.length; i += 4) if ((quads[i] >> 10 & 7) >= FarMesher.SMOOTH_TOP) quads[i + 1] = start + faces;
-                arena.buffer.write(start + faces, grid, 0, grid.length, mapRanges);
-            }
-            arena.buffer.write(start, quads, 0, quads.length, mapRanges);
-        }
         int[] firsts = new int[counts.length];
         for (int i = 0, at = start; i < counts.length; at += counts[FarMesher.STORED[i]], i++) firsts[FarMesher.STORED[i]] = at;
         quadBytes += size * 16L;
         boolean smooth = grid != null && grid.length != FarColumnMesh.COLOUR_INTS;
         return new Allocation(arena, range, start, size, counts.clone(), firsts, smooth, grid != null && !smooth ? start + faces : 0);
+    }
+
+    /** Writes an exclusively reserved slice. The range is first drawn after the final slice. */
+    void write(Allocation allocation, int[] data, int texel, int count, int base, boolean relocate) {
+        if (relocate) {
+            for (int i = texel * 4; i < (texel + count) * 4; i += 4) {
+                if ((data[i] >> 10 & 7) >= FarMesher.SMOOTH_TOP) data[i + 1] = allocation.start + data.length / 4;
+            }
+        }
+        int first = allocation.start + base + texel;
+        allocation.arena.buffer.write(first, data, texel * 4, count * 4, mapRanges);
     }
 
     void free(@Nullable Allocation allocation) {
@@ -445,7 +449,7 @@ final class FarGpu {
         if (program == null) return false;
         uploadLooks();
         if (patchMask != null) patchMask.syncMaskTexture();
-        blocksBound = this.ground || precise();
+        blocksBound = this.ground;
         previousProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         use(program);
 
@@ -655,6 +659,9 @@ final class FarGpu {
      */
     void add(Allocation allocation, int groups) { add(allocation, groups, 0, 0, 0, 0, 0, 0); }
 
+    /** Largest back-facing cardinal group gap bridged between two wanted groups to avoid splitting one column's multi-draw range. */
+    private static final int COALESCE_BACKFACE_GAP = 64;
+
     /** The same with the column's box, from the camera, which {@link FarHiddenCull} tests its ranges by. */
     void add(Allocation allocation, int groups, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
         Arena arena = allocation.arena;
@@ -666,19 +673,27 @@ final class FarGpu {
             }
             return;
         }
-        // Each group starts where the ones stored before it end (see #upload): worked out here rather
+        // Each group starts where the ones stored before it end (see #reserve): worked out here rather
         // than read from the allocation's firsts, an object of its own for every column.
-        int first = -1, count = 0, at = allocation.start;
+        int first = -1, count = 0, gap = 0, at = allocation.start;
         int[] counts = allocation.counts;
         for (int group : FarMesher.STORED) {
             int size = counts[group];
-            if ((groups & 1 << group) != 0 || size == 0 && first >= 0) {
-                if (first < 0) first = at;
-                count += size;
-            } else if (first >= 0) {
-                if (count > 0) arena.queue(first, count);
-                first = -1;
-                count = 0;
+            if ((groups & 1 << group) != 0) {
+                if (size > 0) {
+                    if (first < 0) first = at;
+                    else if (gap > 0) { count += gap; gap = 0; }
+                    count += size;
+                }
+            } else if (size > 0 && first >= 0) {
+                if (group < FarMesher.FIRST_WALL && gap + size <= COALESCE_BACKFACE_GAP) {
+                    gap += size;
+                } else {
+                    if (count > 0) arena.queue(first, count);
+                    first = -1;
+                    count = 0;
+                    gap = 0;
+                }
             }
             at += size;
         }
@@ -703,16 +718,25 @@ final class FarGpu {
             }
             return;
         }
-        int first = -1, count = 0, from = start;
+        int first = -1, count = 0, gap = 0, from = start;
         for (int k = 0; k < FarMesher.GROUPS; k++) {
+            int group = FarMesher.STORED[k];
             int size = stored[at + k];
-            if ((groups & 1 << FarMesher.STORED[k]) != 0 || size == 0 && first >= 0) {
-                if (first < 0) first = from;
-                count += size;
-            } else if (first >= 0) {
-                if (count > 0) arena.queue(first, count);
-                first = -1;
-                count = 0;
+            if ((groups & 1 << group) != 0) {
+                if (size > 0) {
+                    if (first < 0) first = from;
+                    else if (gap > 0) { count += gap; gap = 0; }
+                    count += size;
+                }
+            } else if (size > 0 && first >= 0) {
+                if (group < FarMesher.FIRST_WALL && gap + size <= COALESCE_BACKFACE_GAP) {
+                    gap += size;
+                } else {
+                    if (count > 0) arena.queue(first, count);
+                    first = -1;
+                    count = 0;
+                    gap = 0;
+                }
             }
             from += size;
         }
@@ -1254,15 +1278,19 @@ final class FarGpu {
     void textureArray(@Nullable FarTextureArray array) { textureArray = array; }
 
     private void invalidatePrograms() {
-        for (Program[] programs : new Program[][] {vanilla, precise, pack, packNear, vanillaGround, packGround, packNearGround}) {
+        for (Program[] programs : vanilla) {
+            for (int i = 0; i < programs.length; i++) {
+                if (programs[i] != null) { programs[i].close(); programs[i] = null; }
+            }
+        }
+        for (boolean[] failed : vanillaFailed) Arrays.fill(failed, false);
+        for (Program[] programs : new Program[][] {pack, packNear, vanillaGround, packGround, packNearGround}) {
             if (programs == null) continue;
             for (int i = 0; i < programs.length; i++) {
                 if (programs[i] != null) { programs[i].close(); programs[i] = null; }
             }
         }
-        Arrays.fill(vanillaFailed, false);
         Arrays.fill(vanillaGroundFailed, false);
-        if (preciseFailed != null) Arrays.fill(preciseFailed, false);
         Arrays.fill(packFailed, false);
         Arrays.fill(packNearFailed, false);
         Arrays.fill(packGroundFailed, false);
@@ -1280,43 +1308,40 @@ final class FarGpu {
 
     @Nullable private Program vanillaProgram(int fade) {
         if (ground) return vanillaGroundProgram(fade);
-        if (gameProjection != null) return preciseProgram(fade);
-        if (vanilla[fade] == null && !vanillaFailed[fade]) {
+        boolean masked = ZoomCubes.ENABLED && patchMask != null && gameProjection != null;
+        return plainProgram(fade, masked);
+    }
+
+    /**
+     * Links (on first demand) the plain-mode program for the active zoom-patch mask and LOD cross-fade state.
+     * With {@link FarPlainDepth}'s pre-seeded 32-bit depth buffer, the unmasked non-fading variant has zero
+     * {@code discard} statements, preserving 100% hardware Early-Z and Apple TBDR HSR.
+     */
+    @Nullable private Program plainProgram(int fade, boolean masked) {
+        int variant = masked ? 1 : 0;
+        if (vanilla[variant][fade] == null && !vanillaFailed[variant][fade]) {
             String texDefine = compiledTexArray ? FarShaders.TEX_ARRAY : "";
-            String header = version + texDefine + FarShaders.fade(fade);
-            try { vanilla[fade] = Program.link(header + FarShaders.VERTEX, header + FarShaders.FRAGMENT, "far terrain"); }
+            String maskDefine = masked ? FarShaders.PATCH_MASK : "";
+            String header = version + texDefine + maskDefine + FarShaders.fade(fade);
+            String label = masked ? "far terrain (patch masked)" : "far terrain";
+            try { vanilla[variant][fade] = Program.link(header + FarShaders.VERTEX, header + FarShaders.FRAGMENT, label); }
             catch (IllegalStateException failure) {
-                vanillaFailed[fade] = true;
-                if (fade == NO_FADE) {
+                vanillaFailed[variant][fade] = true;
+                if (fade == NO_FADE && !masked) {
                     EarthPlatformMod.LOGGER.error("Far terrain shader failed to build; far terrain is off", failure);
                     FarTerrainNotices.request(FarTerrainNotice.Reason.SHADER_BUILD);
+                } else if (fade == NO_FADE) {
+                    EarthPlatformMod.LOGGER.warn("Far terrain variant ({}) failed to build", label, failure);
+                } else {
+                    EarthPlatformMod.LOGGER.warn("Far terrain's fade between levels failed to build; levels meet without it", failure);
                 }
-                else EarthPlatformMod.LOGGER.warn("Far terrain's fade between levels failed to build; levels meet without it", failure);
             }
         }
-        return vanilla[fade];
+        return vanilla[variant][fade];
     }
 
-    /** The vanilla program in far terrain's own finer depth (see {@link FarShaders#PRECISE_DEPTH}). */
-    @Nullable private Program preciseProgram(int fade) {
-        if (precise == null) {
-            precise = new Program[3];
-            preciseFailed = new boolean[3];
-        }
-        if (precise[fade] == null && !preciseFailed[fade]) {
-            String texDefine = compiledTexArray ? FarShaders.TEX_ARRAY : "";
-            String header = version + texDefine + FarShaders.PRECISE_DEPTH + (ZoomCubes.ENABLED ? FarShaders.PATCH_MASK : "") + FarShaders.fade(fade);
-            try { precise[fade] = Program.link(header + FarShaders.VERTEX, header + FarShaders.FRAGMENT, "far terrain in its own depth"); }
-            catch (IllegalStateException failure) {
-                preciseFailed[fade] = true;
-                if (fade == NO_FADE) EarthPlatformMod.LOGGER.warn("Far terrain in its own depth failed to build; it stays in the game's", failure);
-            }
-        }
-        return precise[fade];
-    }
-
-    /** Whether the precise program builds, which far terrain needs before it draws in its own depth. */
-    boolean preciseReady() { return preciseProgram(NO_FADE) != null; }
+    /** Whether the plain-mode program builds, which far terrain needs before drawing in {@link FarPlainDepth}. */
+    boolean preciseReady() { return plainProgram(NO_FADE, ZoomCubes.ENABLED && patchMask != null) != null; }
 
     /** Has the draws that follow use far terrain's own finer depth, against this game projection; {@code null} puts them back in the game's. */
     void plainDepth(@Nullable FarPlainDepth own) {
@@ -1632,7 +1657,9 @@ final class FarGpu {
         columns.close();
         grids.close();
         looks.close();
-        for (Program[] programs : new Program[][] {vanilla, precise, pack, packNear, vanillaGround, packGround, packNearGround})
+        for (Program[] programs : vanilla)
+            for (Program program : programs) if (program != null) program.close();
+        for (Program[] programs : new Program[][] {pack, packNear, vanillaGround, packGround, packNearGround})
             if (programs != null) for (Program program : programs) if (program != null) program.close();
         for (Program program : prepass) if (program != null) program.close();
         for (Program program : shading) if (program != null) program.close();
@@ -1851,11 +1878,10 @@ final class FarGpu {
                     target.asIntBuffer().put(data, offset, length);
                     if (GL15C.glUnmapBuffer(GL31C.GL_COPY_WRITE_BUFFER)) return;
                 }
-                IntBuffer copy = MemoryUtil.memAllocInt(length);
-                try {
-                    copy.put(data, offset, length).flip();
-                    GL15C.glBufferSubData(GL31C.GL_COPY_WRITE_BUFFER, first * 16L, copy);
-                } finally { MemoryUtil.memFree(copy); }
+                IntBuffer copy = ensureUploadScratch(length);
+                copy.clear().limit(length);
+                copy.put(data, offset, length).flip();
+                GL15C.glBufferSubData(GL31C.GL_COPY_WRITE_BUFFER, first * 16L, copy);
             } finally { GL15C.glBindBuffer(GL31C.GL_COPY_WRITE_BUFFER, 0); }
         }
 
