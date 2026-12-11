@@ -2303,4 +2303,141 @@ class EarthHydrologyAuditTest {
             assertTrue(lifted, "must verify at least one dry hollow column within shore()'s 4 m band is lifted by v2 shore();" + diag);
         }
     }
+
+    @Test
+    void bareVolcanicFalseRiverRejectedUnlessDrainedOrWorldCoverWater() throws Exception {
+        EarthShorelineTest.bootRegistries();
+        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        waterServer.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        waterServer.start();
+        // Kilauea caldera (19.4069, -155.2834): EarthMaps.volcanic == true, flat caldera floor (1030 m)
+        // with WorldCover BARE, plus a genuine WorldCover WATER crater lake pocket at dx >= 300.
+        try (EarthShorelineTest.SyntheticWorld world = new EarthShorelineTest.SyntheticWorld(
+                EarthShorelineTest.biomes, 19.4069, -155.2834,
+                (dx, dz) -> 1030.0,
+                (dx, dz) -> dx >= 300 ? WorldCoverSource.WATER : WorldCoverSource.BARE);
+             SurfaceWaterSource sws = new SurfaceWaterSource(
+                     URI.create("http://127.0.0.1:" + waterServer.getAddress().getPort() + "/water/"),
+                     null, true, 4, 1, Duration.ofSeconds(5))) {
+            Drainage spyDrainage = new Drainage((zoom, tx, ty) -> {
+                throw new AssertionError("injected river tiles must not trigger Drainage");
+            }, (lat, lon) -> 1000.0, 4);
+            MercatorGrid grid = new MercatorGrid(world.generator.settings().metresPerBlock());
+            GeoPoint center = grid.tryGeographic(world.homeX + 0.5, world.homeZ + 0.5);
+            assertNotNull(center);
+
+            // 1. Unbacked RiverMap JRC-GSW hit (drained == false) on BARE volcanic basalt -> DRY volcanic rock in v2.
+            RiverMap unbackedRivers = new RiverMap(sws, spyDrainage, 16, true);
+            injectUniformRiverTiles(unbackedRivers, center, false);
+            EarthGenerator v2Unbacked = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
+                    world.tiles, world.cover, null, null, unbackedRivers);
+            v2Unbacked.data(null, true, true);
+            v2Unbacked.enableHydrologyV2();
+
+            int[] bareOut = new int[2];
+            v2Unbacked.ground(world.homeX, world.homeZ, bareOut);
+            assertEquals(SurfaceGenerator.DRY, bareOut[1],
+                    "unbacked JRC-GSW river on BARE volcanic basalt must be DRY in hydrologyV2");
+            SurfaceGenerator.Surface bareSurf = v2Unbacked.surface(world.homeX, world.homeZ, bareOut[0], bareOut[1], 0);
+            assertEquals(0, bareSurf.trees(), "BARE volcanic caldera floor must have zero trees");
+            assertNotEquals(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, bareSurf.top().getBlock(),
+                    "BARE volcanic caldera floor must remain volcanic rock, not grass");
+
+            // 2. Real crater lake mapped by WorldCover as WATER stays WET even on volcanic rock with drained == false.
+            int[] lakeOut = new int[2];
+            v2Unbacked.ground(world.homeX + 400, world.homeZ, lakeOut);
+            assertNotEquals(SurfaceGenerator.DRY, lakeOut[1],
+                    "genuine WorldCover WATER crater lake on volcanic rock must stay WET");
+
+            // 3. Genuine Drainage-backed volcanic valley stream (drained == true) stays WET even on BARE volcanic rock.
+            RiverMap drainedRivers = new RiverMap(sws, spyDrainage, 16, true);
+            injectUniformRiverTiles(drainedRivers, center, true);
+            EarthGenerator v2Drained = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
+                    world.tiles, world.cover, null, null, drainedRivers);
+            v2Drained.data(null, true, true);
+            v2Drained.enableHydrologyV2();
+            int[] streamOut = new int[2];
+            v2Drained.ground(world.homeX, world.homeZ, streamOut);
+            assertNotEquals(SurfaceGenerator.DRY, streamOut[1],
+                    "Drainage-backed volcanic valley stream (drained == true) must stay WET");
+
+            // 4. Legacy (!hydrologyV2) world keeps pre-fix behavior unchanged.
+            EarthGenerator legacy = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
+                    world.tiles, world.cover, null, null, unbackedRivers);
+            legacy.data(null, true, true);
+            int[] legacyOut = new int[2];
+            legacy.ground(world.homeX, world.homeZ, legacyOut);
+            assertNotEquals(SurfaceGenerator.DRY, legacyOut[1],
+                    "legacy (!hydrologyV2) world must preserve pre-fix river output");
+        } finally {
+            waterServer.stop(0);
+        }
+    }
+
+    @Test
+    void strippedRiverKeepsUnderlyingWorldCoverInsteadOfTypicalForest() throws Exception {
+        EarthShorelineTest.bootRegistries();
+        HttpServer waterServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        waterServer.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        waterServer.start();
+        // Steep non-volcanic mountainside (dz < 0 rises north at 0.45 m/block from 350 m valley to > 750 m,
+        // so relief > MOUNTAINS, hillside == true, physicalSlope = 0.45 > SHADOW_FLAT_GRAD, steep = 0.45 <= 1.25 cliff).
+        // WorldCover is BARE everywhere; an unbacked RiverMap hit is promoted to RIVER and then stripped to DRY
+        // by hillsideRiver. Under hydrologyV2, surface() must read underlying BARE (0 trees, bare rock/gravel)
+        // rather than falling back via WATER -> typical(zone) = TREE_COVER (dense forest + grass_block).
+        try (EarthShorelineTest.SyntheticWorld world = new EarthShorelineTest.SyntheticWorld(
+                (dx, dz) -> dz < 0 ? 350.0 + (-dz) * 0.45 : 350.0,
+                (dx, dz) -> WorldCoverSource.BARE);
+             SurfaceWaterSource sws = new SurfaceWaterSource(
+                     URI.create("http://127.0.0.1:" + waterServer.getAddress().getPort() + "/water/"),
+                     null, true, 4, 1, Duration.ofSeconds(5))) {
+            Drainage spyDrainage = new Drainage((zoom, tx, ty) -> {
+                throw new AssertionError("injected river tiles must not trigger Drainage");
+            }, (lat, lon) -> 1000.0, 4);
+            MercatorGrid grid = new MercatorGrid(world.generator.settings().metresPerBlock());
+            int testX = world.homeX, testZ = world.homeZ - 300;
+            GeoPoint point = grid.tryGeographic(testX + 0.5, testZ + 0.5);
+            assertNotNull(point);
+
+            RiverMap unbackedRivers = new RiverMap(sws, spyDrainage, 16, true);
+            injectUniformRiverTiles(unbackedRivers, point, false);
+
+            EarthGenerator v2 = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
+                    world.tiles, world.cover, null, null, unbackedRivers);
+            v2.enableHydrologyV2();
+            int[] out = new int[2];
+            v2.ground(testX, testZ, out);
+            assertEquals(SurfaceGenerator.DRY, out[1],
+                    "precondition: unbacked hillside RIVER on steep slope must be stripped to DRY in v2");
+
+            EarthGenerator v2Control = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
+                    world.tiles, world.cover, null, null, null);
+            v2Control.enableHydrologyV2();
+            SurfaceGenerator.Surface controlSurf = v2Control.surface(testX, testZ, out[0], out[1], 1);
+
+            // Contrast with legacy (!hydrologyV2) surface(DRY): without landCover(), RIVER -> WATER -> typical()
+            // turns BARE into dense forest (trees >= 40, grass_block).
+            EarthGenerator legacy = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
+                    world.tiles, world.cover, null, null, unbackedRivers);
+            SurfaceGenerator.Surface legacyDrySurf = legacy.surface(testX, testZ, out[0], SurfaceGenerator.DRY, 1);
+            assertTrue(legacyDrySurf.trees() >= 40,
+                    "precondition: legacy fallback on stripped RIVER must demonstrate typical() forest regression, got trees=" + legacyDrySurf.trees());
+
+            SurfaceGenerator.Surface surf = v2.surface(testX, testZ, out[0], out[1], 1);
+            assertEquals(controlSurf, surf,
+                    "stripped hillside RIVER over WorldCover BARE must match underlying BARE surface identically");
+            assertEquals(0, surf.trees(),
+                    "stripped hillside RIVER over WorldCover BARE must keep 0 trees, not typical() forest");
+            assertNotEquals(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, surf.top().getBlock(),
+                    "stripped hillside RIVER over WorldCover BARE must not turn into grass_block");
+        } finally {
+            waterServer.stop(0);
+        }
+    }
 }

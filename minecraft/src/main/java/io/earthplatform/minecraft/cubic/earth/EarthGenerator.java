@@ -2462,6 +2462,13 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (rivers != null && voxel <= RIVER_VOXEL && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE
                 && code != WorldCoverSource.WETLAND
                 && rivers.strength(lat, lon) >= RiverMap.EDGE) {
+            // Landsat optical water masks (JRC GSW) falsely classify pitch-black bare volcanic basalt and crater-wall
+            // shadows as intermittent water even where 10 m ESA WorldCover sees bare rock and elevation drainage sees
+            // no valley stream (e.g. Kilauea caldera). Keep real lakes/rivers mapped as WATER by WorldCover and
+            // genuine drainage-backed volcanic valley streams.
+            if (hydrologyV2 && code == WorldCoverSource.BARE && !rivers.drained(lat, lon) && volcanic(Mth.floor(x), Mth.floor(z))) {
+                return code;
+            }
             if (code != WorldCoverSource.BUILT_UP) return RIVER;
             if (point == null) point = new GeoPoint(lat, lon);
             if (narrowRiver(point) && !climbingTownRiver(x, z, point)) return RIVER;
@@ -2948,10 +2955,35 @@ public final class EarthGenerator extends SurfaceGenerator {
      * own reading, so no lone ground column turns into a pond.
      */
     private int groundCover(int x, int z, int voxel) {
-        int code = cover(x, z, voxel);
+        int code = landCover(x, z, voxel);
         if (voxel > 1) return code;
-        int near = cover(x + grain(x, z, 0x47524EL), z + grain(x, z, 0x47525AL), voxel);
+        int near = landCover(x + grain(x, z, 0x47524EL), z + grain(x, z, 0x47525AL), voxel);
         return near == WorldCoverSource.WATER || near == WorldCoverSource.NO_DATA ? code : near;
+    }
+
+    /**
+     * Dry-ground land cover class: matches {@link #cover} except that when a column was only promoted to
+     * {@link #RIVER} by the river map and then stripped back to dry land, returns the underlying dry WorldCover
+     * class rather than {@link WorldCoverSource#WATER} so bare rock or volcanic slopes never fall back to
+     * {@link #typical} climate forest.
+     */
+    private int landCover(int x, int z, int voxel) {
+        int raw = rawCover(x, z, voxel);
+        if (raw != RIVER) return raw;
+        if (!hydrologyV2) return WorldCoverSource.WATER;
+        return worldCoverAt(x, z, voxel);
+    }
+
+    private int worldCoverAt(double x, double z, int voxel) {
+        double metresPerBlock = grid.groundMetresPerBlock(x, z);
+        double wx = warpCoverX(x, z, voxel, metresPerBlock), wz = warpCoverZ(x, z, voxel, metresPerBlock);
+        int overview = overview(metresPerBlock, voxel);
+        if (mercator != null) {
+            double lat = mercator.latitude(wz + 0.5);
+            return Double.isNaN(lat) ? WorldCoverSource.NO_DATA : cover.code(lat, mercator.longitude(wx + 0.5), overview);
+        }
+        GeoPoint point = grid.tryGeographic(wx + 0.5, wz + 0.5);
+        return point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), overview);
     }
 
     /** Whether bare ground lies among buildings, where it is a lot or yard rather than wild rock or sand. */
