@@ -67,8 +67,8 @@ void main() {
         float blocks = texelFetch(EarthBlocks, ivec2(gl_FragCoord.xy), 0).r;
         if (blocks < 1.0) {
             float nearCap = max(nearReach + 96.0, 384.0);
-            float blockW = EarthDepthLinear.y / min(blocks * 2.0 - 1.0 + EarthDepthLinear.x, -1e-9);
-            float waterW = EarthDepthLinear.w / min(gl_FragCoord.z * 2.0 - 1.0 + EarthDepthLinear.z, -1e-9);
+            float blockW = EarthDepthLinear.y / min((blocks - 1.0) * 2.0 + EarthDepthLinear.x, -1e-9);
+            float waterW = EarthDepthLinear.w / min((gl_FragCoord.z - 1.0) * 2.0 + EarthDepthLinear.z, -1e-9);
             if (blockW < nearCap && blockW + 0.5 < waterW) discard;
         }
     }
@@ -117,15 +117,16 @@ void main() {
     float farWater = smoothstep(max(96.0, nearReach * 0.75), max(260.0, nearReach + 128.0), dist);
 
     // Beer-Lambert depth absorption decoded from the quantized vertex alpha (0..32 m water column depth).
-    float depthNorm = clamp((vertexColor.a - 0.58) / 0.41, 0.0, 1.0);
+    // Shallow warm sandbars keep crisp turquoise contrast and >=0.72 opacity so 1-2 block shallows read as water, not dry sand.
+    float depthNorm = clamp((vertexColor.a - 0.69) / 0.30, 0.0, 1.0);
     float waterDepth = depthNorm * depthNorm * 32.0;
     vec3 transmittance = exp(-waterDepth * vec3(0.28, 0.10, 0.052));
-    vec3 shallowTint = baseWater * vec3(1.12, 1.24, 1.18);
+    vec3 shallowTint = baseWater * vec3(0.98, 1.24, 1.24);
     vec3 deepTint = baseWater * vec3(0.40, 0.62, 0.90);
     vec3 depthBody = mix(deepTint, shallowTint, clamp(transmittance.g * 0.82 + 0.18, 0.0, 1.0));
     vec3 waterBody = mix(baseWater, depthBody, farWater);
-    float vanillaAlpha = clamp(vertexColor.a * 0.86, 0.68, 0.90) * ColorModulator.a;
-    float depthAlpha = clamp(1.0 - transmittance.r * 0.44, 0.56, 0.985) * ColorModulator.a;
+    float vanillaAlpha = clamp(vertexColor.a * 0.86, 0.72, 0.90) * ColorModulator.a;
+    float depthAlpha = clamp(1.0 - transmittance.r * 0.28, 0.72, 0.985) * ColorModulator.a;
     float baseAlpha = mix(vanillaAlpha, depthAlpha, farWater);
 
     // Distance-attenuated 2-octave procedural wave normals on horizontal water surfaces.

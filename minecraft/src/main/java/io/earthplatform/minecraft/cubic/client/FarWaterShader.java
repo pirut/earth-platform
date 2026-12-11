@@ -155,8 +155,9 @@ final class FarWaterShader {
             GL20C.glUniform1i(uPrecise, precise ? 1 : 0);
             if (uBlocks >= 0) GL20C.glUniform1i(uBlocks, BLOCKS_UNIT);
             if (precise && uDepthLinear >= 0) {
-                GL20C.glUniform4f(uDepthLinear, (float) plainDepth.gameA(), (float) plainDepth.gameB(),
-                        (float) plainDepth.farA(), (float) plainDepth.farB());
+                // Upload (1 + gameA, gameB, 1 + farA, farB) computed in double so float32 avoids cancellation near 1.0.
+                GL20C.glUniform4f(uDepthLinear, (float) (1.0 + plainDepth.gameA()), (float) plainDepth.gameB(),
+                        (float) (1.0 + plainDepth.farA()), (float) plainDepth.farB());
             }
         }
     }

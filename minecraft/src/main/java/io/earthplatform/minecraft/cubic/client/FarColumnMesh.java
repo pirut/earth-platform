@@ -1594,7 +1594,7 @@ final class FarColumnMesh {
     }
 
     /** Non-linear depth-to-alpha buckets (0..32m water column depth) for Beer-Lambert absorption in {@code earthplatform_water.fsh}. */
-    private static final int[] WATER_DEPTH_ALPHA = {152, 172, 192, 208, 222, 234, 244, 252};
+    private static final int[] WATER_DEPTH_ALPHA = {178, 192, 206, 218, 228, 238, 246, 252};
 
     private static int waterDepthAlpha(float depthBlocks) {
         if (depthBlocks < 1.0F) return WATER_DEPTH_ALPHA[0];

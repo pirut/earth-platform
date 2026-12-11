@@ -226,6 +226,57 @@ class EarthShorelineTest {
     }
 
     /**
+     * Florida Keys / shallow archipelago LOD regressions:
+     * 1. Coarse LODs (L7/L8, zoom <= BATHYMETRY_ZOOM where sample[2] is always 0) must keep true bay depth
+     *    instead of forcing lagoonBed() (2 blocks deep) across open coastal bays.
+     * 2. A small coastal island beside deep bathymetry at L7/L8 must clamp to SEA rather than dropping into
+     *    a below-sea dry crater.
+     * 3. previewGround() treats submerged intertidal mangroves (metres < -1) as sea and clamps shallow
+     *    mangrove flats (-1..0 m) to SEA without affecting inland polders.
+     */
+    @Test
+    void coarseCoastalLodsPreserveBayDepthAndPreventDryCraters() throws Exception {
+        try (SyntheticWorld keys = new SyntheticWorld(
+                (dx, dz) -> {
+                    if (dx >= 1500) return -25.0; // open ocean
+                    if (dx >= 200) return -6.0;   // Florida Bay-like 6 m shelf
+                    if (dx >= -200 && Math.abs(dz) <= 200) return -18.0; // narrow island blurred with deep strait at coarse zoom
+                    if (dx >= -600) return -2.5;  // submerged mangrove flat
+                    return -0.5;                  // intertidal mangrove rim
+                },
+                (dx, dz) -> {
+                    if (dx >= 1500) return WorldCoverSource.NO_DATA;
+                    if (dx >= 200) return WorldCoverSource.WATER;
+                    if (dx >= -200 && Math.abs(dz) <= 200) return WorldCoverSource.GRASSLAND;
+                    return WorldCoverSource.MANGROVES;
+                })) {
+            int[] out = new int[2];
+            // 1. L7 coastal bay (-6 m, WATER) must preserve ~6 m depth rather than collapsing to 2 blocks (SEA - 2).
+            keys.generator.farGround(7, keys.homeX + 800, keys.homeZ, out);
+            assertEquals(EarthGenerator.SEA, out[1], "L7 coastal bay must stay at sea level");
+            assertTrue(out[0] <= EarthGenerator.SEA - 5,
+                    "L7 coastal bay (-6 m) must keep true bathymetry depth, not 2-block lagoon clamp; got bed=" + out[0]);
+
+            // 2. L7 narrow coastal island blurred to -18 m beside sea must clamp to SEA instead of a dry crater.
+            keys.generator.farGround(7, keys.homeX, keys.homeZ, out);
+            assertEquals(EarthGenerator.DRY, out[1], "coastal island stays dry land");
+            assertEquals(EarthGenerator.SEA, out[0], "coastal island blurred below sea at L7 must clamp to SEA");
+
+            // 3. previewGround: submerged mangroves (-2.5 m) become sea; intertidal mangroves (-0.5 m) clamp to SEA.
+            keys.generator.previewing(7);
+            try {
+                keys.generator.previewGround(7, keys.homeX - 400, keys.homeZ, out);
+                assertEquals(EarthGenerator.SEA, out[1], "submerged mangroves (-2.5 m) in previewGround must be sea");
+                keys.generator.previewGround(7, keys.homeX - 800, keys.homeZ, out);
+                assertEquals(EarthGenerator.DRY, out[1], "intertidal mangroves (-0.5 m) stay dry shore");
+                assertEquals(EarthGenerator.SEA, out[0], "intertidal mangroves (-0.5 m) clamp flush to SEA in previewGround");
+            } finally {
+                keys.generator.previewing(0);
+            }
+        }
+    }
+
+    /**
      * Local HTTP fixture serving synthetic Terrarium PNGs and a multi-overview WorldCover TIFF
      * defined directly in relative block coordinates {@code (dx, dz)} around {@link #HOME_LAT}, {@link #HOME_LON}.
      */

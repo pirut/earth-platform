@@ -57,6 +57,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11C;
 
 /**
  * Draws the voxel pyramid beyond the streamed cubes, the way Voxy does: columns of voxel
@@ -103,6 +104,62 @@ public final class FarRenderer {
 
     /** The far plane of far terrain's depth range, which covers the coarsest square's corners. */
     public static float depthFar() { return 2.0F * reach; }
+
+    /** Most recent vertical span of loaded far columns, used by {@link #viewDepthFar} so extreme altitudes never far-clip. */
+    private static volatile double groundMinY = -64.0, groundMaxY = 320.0;
+
+    /**
+     * Far clip plane covering the far terrain square's corners at vertical separation {@code verticalSpan}.
+     * Equals {@link #depthFar()} at ordinary altitudes and expands smoothly once the camera flies so high
+     * (or deep) that terrain corners would otherwise lie past {@code 2 * reach}.
+     */
+    public static float depthFarForAltitude(double verticalSpan) {
+        float base = depthFar();
+        if (!Double.isFinite(verticalSpan) || verticalSpan <= 0.0) return base;
+        double corner = Math.hypot(1.42 * reach, verticalSpan) * 1.15;
+        return (float) Math.max(base, corner);
+    }
+
+    /** Far clip plane for the camera at {@code camY}, ensuring terrain stays inside the frustum at arbitrary altitudes. */
+    public static float viewDepthFar(double camY) {
+        if (!Double.isFinite(camY)) return depthFar();
+        double span = Math.max(Math.abs(camY - groundMinY), Math.abs(camY - groundMaxY));
+        return depthFarForAltitude(span);
+    }
+
+    /**
+     * Conservative omnidirectional depth bounds {@code out[0] = clearance, out[1] = farPlane} across all
+     * walked columns for {@link FarLod#beginPass} before shader-pack per-frame uniforms are evaluated.
+     */
+    void altitudeDepthRange(double camX, double camY, double camZ, double[] out) {
+        double minDist = Double.POSITIVE_INFINITY, maxDist = 0.0;
+        double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
+        for (int w = 0; w < walkCount; w++) {
+            int i = walkOrder[w];
+            if (!drawnAny[i]) continue;
+            int box = i * 6;
+            double x0 = drawnBoxes[box], y0 = drawnBoxes[box + 1], z0 = drawnBoxes[box + 2];
+            double x1 = drawnBoxes[box + 3], y1 = drawnBoxes[box + 4], z1 = drawnBoxes[box + 5];
+            if (y0 < minY) minY = y0;
+            if (y1 > maxY) maxY = y1;
+            double dx = camX < x0 ? x0 - camX : (camX > x1 ? camX - x1 : 0.0);
+            double dy = camY < y0 ? y0 - camY : (camY > y1 ? camY - y1 : 0.0);
+            double dz = camZ < z0 ? z0 - camZ : (camZ > z1 ? camZ - z1 : 0.0);
+            double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < minDist) minDist = d;
+            double fx = Math.max(Math.abs(camX - x0), Math.abs(camX - x1));
+            double fy = Math.max(Math.abs(camY - y0), Math.abs(camY - y1));
+            double fz = Math.max(Math.abs(camZ - z0), Math.abs(camZ - z1));
+            double f = Math.sqrt(fx * fx + fy * fy + fz * fz);
+            if (f > maxDist) maxDist = f;
+        }
+        if (Double.isFinite(minY) && Double.isFinite(maxY)) {
+            groundMinY = minY;
+            groundMaxY = maxY;
+        }
+        out[0] = Double.isFinite(minDist) ? Math.max(0.0, minDist - 256.0) : 0.0;
+        out[1] = Math.max(viewDepthFar(camY), maxDist * 1.15);
+    }
 
     /**
      * The coarsest level's half-width in its columns, as this renderer plans and walks with it: read
@@ -186,6 +243,7 @@ public final class FarRenderer {
      */
     private static final boolean PLAIN_DEPTH = !"false".equals(System.getProperty("earthplatform.far.plainDepth"));
     @Nullable private FarPlainDepth plainDepth;
+    private final double[] sceneDepthBounds = new double[2];
     /**
      * Opt-in real-cube zoom patch ({@code -Dearthplatform.zoom.cubes.patch=true}); defaults false so both plain mode
      * and shader packs use full-frustum ray-occluded {@link FarZoom} Level-0 blocks without circular cutout masks.
@@ -2749,7 +2807,15 @@ public final class FarRenderer {
                 }
             }
             // The game's depth copied from here on holds the stand-ins too, which far terrain then tests itself against and is merged with.
-            precise = preciseDepth(precise, standIns, apart) && plainDepth().begin(projection, reach);
+            double sceneMinW = 0.0;
+            float sceneMaxFar = viewDepthFar(position.y);
+            if (precise && preciseDepth(true, standIns, apart)) {
+                FarPlainDepth.sceneDepthBounds(projection, modelView, position.x, position.y, position.z,
+                        drawnBoxes, shownDrawn, shown, cullCurvature, viewHeld ? VIEW_MOVE : 0.0, sceneDepthBounds);
+                sceneMinW = sceneDepthBounds[0];
+                if (sceneDepthBounds[1] > 0.0) sceneMaxFar = Math.max(sceneMaxFar, (float) (sceneDepthBounds[1] * 1.15));
+            }
+            precise = preciseDepth(precise, standIns, apart) && plainDepth().begin(projection, reach, sceneMinW, sceneMaxFar);
             if (precise) {
                 farProjection = plainDepth.projection();
                 gpu.plainDepth(plainDepth);
@@ -4134,7 +4200,7 @@ public final class FarRenderer {
                     shader = farWater;
                     shader.safeGetUniform("EarthCurvature").set(curvature);
                     shader.safeGetUniform("EarthFlat").set((float) EarthView.FLAT);
-                    shader.safeGetUniform("EarthDepthBias").set(plainWaterDepth ? 0.0F : (float) WATER_LIFT);
+                    shader.safeGetUniform("EarthDepthBias").set((float) WATER_LIFT);
                     shader.safeGetUniform("EarthHaze").set(hazed ? 2.5F / Math.max(1.0F, edge()) : 0.0F);
                 }
                 shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, waterProjection, Minecraft.getInstance().getWindow());
@@ -4164,7 +4230,15 @@ public final class FarRenderer {
                     double lift = WATER_LIFT / nearPlane(projection);
                     float lastX = Float.NaN, lastY = Float.NaN, lastZ = Float.NaN, lastScale = Float.NaN;
                     long place = NO_PLACE;
+                    boolean waterPolygonOffset = plainWaterDepth || own;
+                    if (waterPolygonOffset) {
+                        // Compensate for 8-bit hardware subpixel vertex snapping across large merged water quads at extreme altitudes
+                        // (Y = 200k-1,000k+): -0.01 pixel of depth slope is 1/100th of a pixel yet >2x worst-case subpixel snap.
+                        GL11C.glEnable(GL11C.GL_POLYGON_OFFSET_FILL);
+                        GL11C.glPolygonOffset(-0.01F, -2.0F);
+                    }
                     waterBuffers.begin();
+                    try {
                     for (int pass = 0; pass < 2; pass++) {
                         // Water walls go last: where the next level's water stands as high, its surface is
                         // already in the depth buffer and hides them, so they only show across a step.
@@ -4251,6 +4325,12 @@ public final class FarRenderer {
                         }
                     }
                     waterBuffers.flush();
+                    } finally {
+                        if (waterPolygonOffset) {
+                            GL11C.glPolygonOffset(0.0F, 0.0F);
+                            GL11C.glDisable(GL11C.GL_POLYGON_OFFSET_FILL);
+                        }
+                    }
                     FarGpuTimers.end(colourTimer);
                     if (offset != null) offset.set(0.0F, 0.0F, 0.0F);
                     if (view != null) view.set(modelView);

@@ -111,7 +111,9 @@ final class StrayZeros {
      * can't be had.
      */
     private static boolean wideBeyond(float[] metres, boolean[] sea, int[] piece, int count, int least, int zoom, int tileX, int tileY, Neighbours neighbours) {
-        int size = TILE_SIZE, reach = least, span = size + 2 * reach;
+        // Bound the flood to the 3x3 tile neighbourhood around this tile; at zoom 15 least = 1024 > 256,
+        // and any zero piece that spans an entire neighbour tile beyond this one is open sea, not a stray line.
+        int size = TILE_SIZE, reach = Math.min(least, size), span = size + 2 * reach;
         float[][] around = new float[9][];
         boolean[] asked = new boolean[9];
         java.util.Set<Integer> seen = new java.util.HashSet<>();
@@ -126,7 +128,10 @@ final class StrayZeros {
             int at = queue.poll(), x = at % span - reach, y = at / span - reach;
             for (int d = 0; d < 4; d++) {
                 int qx = x + STEP_X[d], qy = y + STEP_Y[d];
-                if (qx < -reach || qy < -reach || qx >= size + reach || qy >= size + reach) continue;
+                if (qx < -reach || qy < -reach || qx >= size + reach || qy >= size + reach) {
+                    if (reach == size) return true;
+                    continue;
+                }
                 int q = (qy + reach) * span + qx + reach;
                 if (seen.contains(q)) continue;
                 if (qx >= 0 && qy >= 0 && qx < size && qy < size) {

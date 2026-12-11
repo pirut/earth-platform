@@ -792,7 +792,10 @@ public final class EarthGenerator extends SurfaceGenerator {
         double metres = plain[zoom(level)].sample(x + 0.5, z + 0.5, sample);
         int code = cover(x, z, voxel);
         boolean water = code == WorldCoverSource.WATER;
-        if (sample[2] > 0.5 || (code == WorldCoverSource.NO_DATA || water) && metres < PREVIEW_SEA) {
+        // Intertidal mangroves sit only on saltwater coasts; submerged mangrove pixels (metres < -1) are shallow sea
+        // just as surveyed()/offshore() classifies them, while inland polders and dry basins never carry MANGROVES.
+        if (sample[2] > 0.5 || (code == WorldCoverSource.NO_DATA || water) && metres < PREVIEW_SEA
+                || code == WorldCoverSource.MANGROVES && metres < -1.0) {
             out[0] = Math.min(SEA - PREVIEW_DEPTH, Mth.floor(SEA + 0.5 + Math.min(metres, 0)));
             out[1] = SEA;
             return;
@@ -803,6 +806,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             out[1] = y;
             return;
         }
+        if (y < SEA && (sample[2] > 0.02 || code == WorldCoverSource.MANGROVES)) y = SEA;
         out[0] = y;
         out[1] = DRY;
     }
@@ -881,8 +885,11 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (sample[2] > 0.5 || offshore(x, z, metres, voxel)) {
             // Water the land cover maps behind the coast, and the detail tiles as land, is a lagoon or bay however
             // the detail reads its surface, a little over sea level or a little under: read either way, half of Lake
-            // Worth Lagoon was eight blocks deep and half over twenty, parted by a hard edge.
-            boolean lagoon = sample[2] <= 0.5 && cover(x, z, voxel) == WorldCoverSource.WATER;
+            // Worth Lagoon was eight blocks deep and half over twenty, parted by a hard edge. Coarse zooms at or
+            // below BATHYMETRY_ZOOM never populate sample[2] (it is always 0) and already carry ocean bathymetry,
+            // so treating them as lagoons collapsed entire shallow bays (e.g. Florida Bay) to 2-block shallows.
+            boolean lagoon = dem.zoom() > GlobalElevation.BATHYMETRY_ZOOM
+                    && sample[2] <= 0.5 && cover(x, z, voxel) == WorldCoverSource.WATER;
             out[0] = lagoon ? lagoonBed(x, z, metres, voxel) : seabed(x, z, metres, voxel, sample[2] == 1.0);
             out[1] = SEA;
             return;
@@ -974,9 +981,12 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (rock != null) { detail *= rock.calm(metres); metres = rock.terrace(metres); }
         int y = Mth.floor(SEA + 0.5 + metres + detail);
         // Ground beside the sea never dips under its level, so the sea stays where it is;
-        // shallow datum dips right behind a coast rise to it too, while deep polders and inland basins stay below.
+        // shallow datum dips right behind a coast rise to it too, and at coarse zooms <= BATHYMETRY_ZOOM
+        // (where sample[2] is 0 and coarse bathymetry blurs deep straits over small islands like the Florida Keys)
+        // coastal islands beside the sea clamp to SEA instead of becoming dry craters, while deep polders and
+        // inland basins stay below.
         if (sample[2] > 0.02 && y < SEA) y = SEA;
-        else if (cover != null && y < SEA && y >= SEA - 2 && besideSea(x, z)) y = SEA;
+        else if (cover != null && y < SEA && (y >= SEA - 2 || dem.zoom() <= GlobalElevation.BATHYMETRY_ZOOM) && besideSea(x, z)) y = SEA;
         // Land under a reservoir newer than the survey, which its water closes round, is the reservoir's bed; and
         // its shore, a few metres under the water's level in the old valley's slopes, rises to it. Below its dam
         // the valley keeps its drop.

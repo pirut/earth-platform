@@ -148,4 +148,66 @@ class FarDepthPrecisionTest {
     @Test void theFloatFormatAloneWouldNotHaveHelped() {
         assertEquals(1.0 / (1 << 24), Math.ulp(0.99f), 0, "a 32-bit float above one half steps as a 24-bit integer does");
     }
+
+    @Test void dynamicAltitudeDepthEliminatesCollisionsFromTwentyKmToOneMillionBlocks() {
+        double[] bounds = new double[2];
+        int[] shown = {0};
+        for (double altitude : new double[] {20_000, 50_000, 200_000, 1_000_000}) {
+            float farPlane = FarRenderer.depthFarForAltitude(altitude + 64.0);
+            Matrix4f game = new Matrix4f().perspective((float) Math.toRadians(70), 16f / 9, GAME_NEAR, farPlane);
+            Matrix4f view = new Matrix4f().rotateX((float) Math.toRadians(35));
+            double[] boxes = {-90_000, -64, -90_000, 90_000, 4096, 90_000};
+            FarPlainDepth.sceneDepthBounds(game, view, 0.0, altitude, 0.0, boxes, shown, 1, 0.0F, 0.0, bounds);
+            float dynNear = FarPlainDepth.near(game, VIEW_REACH, bounds[0]);
+            float dynFar = Math.max(farPlane, (float) (bounds[1] * 1.15));
+            Matrix4f own = FarPlainDepth.projection(game, dynNear, dynFar);
+            assertNotNull(own, "projection valid at Y=" + altitude);
+            assertTrue(dynNear > altitude * 0.25, "near plane scales with altitude at Y=" + altitude + ": " + dynNear);
+            assertTrue(dynFar > altitude * 1.1, "far plane covers terrain at Y=" + altitude + ": " + dynFar);
+            double dNear = altitude, dHorizon = Math.hypot(altitude, 90_000);
+            assertEquals(0.0, ownCollides(own, dNear, 1.0), "0% 1-block collision straight down at Y=" + altitude);
+            assertEquals(0.0, ownCollides(own, dHorizon, 1.0), "0% 1-block collision at horizon from Y=" + altitude);
+            float lodNear = FarLod.nearFor(game, altitude - 4096.0);
+            Matrix4f lodProj = FarLod.project(game, lodNear, dynFar);
+            assertEquals(0.0, ownCollides(lodProj, dNear, 1.0), "0% 1-block FarLod collision straight down at Y=" + altitude);
+            assertEquals(0.0, ownCollides(lodProj, dHorizon, 1.0), "0% 1-block FarLod collision at horizon from Y=" + altitude);
+        }
+        assertEquals(FarRenderer.depthFar(), FarRenderer.depthFarForAltitude(1_000.0));
+    }
+
+    @Test void sceneDepthBoundsNeverClipAnyVisibleColumnCorner() {
+        double[] bounds = new double[2];
+        int[] shown = {0, 1};
+        double[] boxes = {
+                -4096, -64, -4096, 4096, 4096, 4096,
+                -60_000, -64, -90_000, 60_000, 8850, -10_000
+        };
+        for (double fov : new double[] {30, 70, 110}) for (double aspect : new double[] {16.0 / 9, 32.0 / 9}) {
+            for (double pitch : new double[] {0, 25, 60, 89}) for (double camY : new double[] {10_000, 25_000, 200_000}) {
+                float farPlane = FarRenderer.depthFarForAltitude(camY + 64.0);
+                Matrix4f game = new Matrix4f().perspective((float) Math.toRadians(fov), (float) aspect, GAME_NEAR, farPlane);
+                Matrix4f view = new Matrix4f().rotateX((float) Math.toRadians(pitch)).rotateY((float) Math.toRadians(33));
+                FarPlainDepth.sceneDepthBounds(game, view, 0.0, camY, 0.0, boxes, shown, 2, 0.0F, 0.0, bounds);
+                float near = FarPlainDepth.near(game, VIEW_REACH, bounds[0]);
+                float dynFar = Math.max(farPlane, (float) (bounds[1] * 1.15));
+                Matrix4f own = FarPlainDepth.projection(game, near, dynFar);
+                assertNotNull(own);
+                Matrix4f vp = new Matrix4f(own).mul(view);
+                for (int b = 0; b < 2; b++) {
+                    double[] xs = {boxes[b * 6], boxes[b * 6 + 3]};
+                    double[] ys = {boxes[b * 6 + 1] - camY, boxes[b * 6 + 4] - camY};
+                    double[] zs = {boxes[b * 6 + 2], boxes[b * 6 + 5]};
+                    for (double x : xs) for (double y : ys) for (double z : zs) {
+                        org.joml.Vector4f c = vp.transform(new org.joml.Vector4f((float) x, (float) y, (float) z, 1.0F));
+                        if (c.w <= 0.0F) continue;
+                        if (Math.abs(c.x / c.w) <= 1.0F && Math.abs(c.y / c.w) <= 1.0F) {
+                            float ndcZ = c.z / c.w;
+                            assertTrue(ndcZ >= -1.0F && ndcZ <= 1.0F,
+                                    "visible corner clipped: ndcZ=" + ndcZ + " fov=" + fov + " aspect=" + aspect + " pitch=" + pitch + " camY=" + camY);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

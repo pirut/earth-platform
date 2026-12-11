@@ -79,7 +79,9 @@ final class FarPlainDepth {
         double least = Double.POSITIVE_INFINITY;
         for (int corner = 0; corner < 4; corner++) {
             double x = (corner & 1) == 0 ? -1 : 1, y = (corner & 2) == 0 ? -1 : 1;
-            Vector4d from = unproject.transform(new Vector4d(x, y, -1, 1)), to = unproject.transform(new Vector4d(x, y, 1, 1));
+            // Use z = 0 (mid-NDC, w = 2*near) instead of z = +1 so an extreme far plane whose float32
+            // m22 rounds to -1.0 never hits a w = 0 singularity while still defining the exact corner ray.
+            Vector4d from = unproject.transform(new Vector4d(x, y, -1, 1)), to = unproject.transform(new Vector4d(x, y, 0, 1));
             double dx = to.x / to.w - from.x / from.w, dy = to.y / to.w - from.y / from.w, dz = to.z / to.w - from.z / from.w;
             double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
             double share = (projection.m03() * dx + projection.m13() * dy + projection.m23() * dz) / length;
@@ -97,8 +99,66 @@ final class FarPlainDepth {
      * sees a point 199 blocks off at 40 blocks of depth. 0 where there is no safe plane.
      */
     static float near(Matrix4f projection, float blocksReach) {
+        return near(projection, blocksReach, 0.0);
+    }
+
+    /**
+     * As {@link #near(Matrix4f, float)}, raising the near plane cleanly when every visible far column lies
+     * strictly farther than {@link #nearest} (e.g. high-altitude flight at Y = 20,000+ or 1,000,000+).
+     * {@code sceneMinW} is a conservative lower bound on clip {@code w} across all visible far geometry.
+     */
+    static float near(Matrix4f projection, float blocksReach, double sceneMinW) {
         double share = depthShare(projection);
-        return share > 0 ? (float) (SAFETY * nearest(blocksReach) * share) : 0;
+        if (!(share > 0)) return 0;
+        double base = nearest(blocksReach) * share;
+        double effective = Double.isFinite(sceneMinW) && sceneMinW > base ? sceneMinW : base;
+        return (float) (SAFETY * effective);
+    }
+
+    /**
+     * Computes conservative view-depth bounds {@code out[0] = minW, out[1] = maxW} across {@code shown}
+     * visible far column AABBs for the given camera and matrices. Every visible point inside each column's
+     * expanded AABB satisfies both {@code w >= minDist * depthShare} and {@code w >= wMinBox}, so
+     * {@code max(minDist * depthShare, wMinBox)} is guaranteed never to exceed any rasterized fragment's clip {@code w}.
+     */
+    static void sceneDepthBounds(Matrix4f projection, Matrix4f modelView, double camX, double camY, double camZ,
+            double[] drawnBoxes, int[] shownDrawn, int shown, float cullCurvature, double moveMargin, double[] out) {
+        out[0] = 0.0;
+        out[1] = 0.0;
+        if (shown <= 0) return;
+        double share = depthShare(projection);
+        if (!(share > 0.0)) return;
+        Matrix4d viewProj = new Matrix4d(projection).mul(new Matrix4d(modelView));
+        double wx = viewProj.m03(), wy = viewProj.m13(), wz = viewProj.m23(), w0 = viewProj.m33();
+        // Pad each box slightly so water surfaces, voxel drops and float rounding never cross the near/far planes.
+        final double pad = 4.0;
+        double minW = Double.POSITIVE_INFINITY, maxW = 0.0;
+        for (int i = 0; i < shown; i++) {
+            int box = shownDrawn[i] * 6;
+            double minX = drawnBoxes[box], minY = drawnBoxes[box + 1], minZ = drawnBoxes[box + 2];
+            double maxX = drawnBoxes[box + 3], maxY = drawnBoxes[box + 4], maxZ = drawnBoxes[box + 5];
+            if (cullCurvature > 0.0F) {
+                minY -= EarthView.drop(minX, maxX, minZ, maxZ, camX, camZ, moveMargin, cullCurvature);
+            }
+            double x0 = minX - camX - pad, x1 = maxX - camX + pad;
+            double y0 = minY - camY - pad, y1 = maxY - camY + pad;
+            double z0 = minZ - camZ - pad, z1 = maxZ - camZ + pad;
+            double dx = x0 > 0.0 ? x0 : (x1 < 0.0 ? -x1 : 0.0);
+            double dy = y0 > 0.0 ? y0 : (y1 < 0.0 ? -y1 : 0.0);
+            double dz = z0 > 0.0 ? z0 : (z1 < 0.0 ? -z1 : 0.0);
+            double minDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double wMinBox = (wx >= 0.0 ? wx * x0 : wx * x1)
+                    + (wy >= 0.0 ? wy * y0 : wy * y1)
+                    + (wz >= 0.0 ? wz * z0 : wz * z1) + w0;
+            double wMaxBox = (wx >= 0.0 ? wx * x1 : wx * x0)
+                    + (wy >= 0.0 ? wy * y1 : wy * y0)
+                    + (wz >= 0.0 ? wz * z1 : wz * z0) + w0;
+            double boxMinW = Math.max(minDist * share, wMinBox);
+            if (boxMinW < minW) minW = boxMinW;
+            if (wMaxBox > maxW) maxW = wMaxBox;
+        }
+        if (Double.isFinite(minW) && minW > 0.0) out[0] = minW;
+        if (Double.isFinite(maxW) && maxW > 0.0) out[1] = maxW;
     }
 
     /**
@@ -128,11 +188,23 @@ final class FarPlainDepth {
      * where {@link #remappable} says no, or the near plane is not under the far.
      */
     @Nullable static Matrix4f projection(Matrix4f game, float near) {
-        float farPlane = FarRenderer.depthFar();
-        if (!remappable(game) || !(near > 0) || !(near < farPlane)) return null;
+        return projection(game, near, FarRenderer.depthFar());
+    }
+
+    /** As {@link #projection(Matrix4f, float)} with an explicit far clip plane {@code farPlane}. */
+    @Nullable static Matrix4f projection(Matrix4f game, float near, float farPlane) {
+        if (!remappable(game) || !(near > 0) || !(farPlane > near)) return null;
         double a = ((double) farPlane + near) / ((double) near - farPlane), b = 2.0 * farPlane * near / ((double) near - farPlane);
         return new Matrix4f(game).m02((float) (-a * game.m03())).m12((float) (-a * game.m13())).m22((float) (-a * game.m23()))
                 .m32((float) (-a * game.m33() + b));
+    }
+
+    /** Returns {@code (A, B)} for {@code w = B / (z_ndc + A)}, or null if {@code projection} is not remappable. */
+    @Nullable static double[] depthLinear(Matrix4f projection) {
+        if (!remappable(projection)) return null;
+        double[] out = new double[2];
+        linearDepth(projection, out, 0);
+        return out;
     }
 
     /**
@@ -182,10 +254,21 @@ final class FarPlainDepth {
      * copy). Only a driver that rejects its own target stops it for good.
      */
     boolean begin(Matrix4f projection, float blocksReach) {
+        return begin(projection, blocksReach, 0.0, FarRenderer.depthFar());
+    }
+
+    /**
+     * As {@link #begin(Matrix4f, float)}, dynamically fitting the near and far clip planes to the
+     * visible far scene bounds {@code (sceneMinW, sceneMaxFar)} so 32-bit float depth keeps sub-block
+     * precision at arbitrary altitudes (20 km, 100 km, 1,000+ km) without far-clipping the terrain.
+     */
+    boolean begin(Matrix4f projection, float blocksReach, double sceneMinW, float sceneMaxFar) {
         if (failed) return false;
         RenderSystem.assertOnRenderThread();
-        float near = near(projection, blocksReach);
-        Matrix4f remade = near >= NEAR ? projection(projection, near) : null;
+        float near = near(projection, blocksReach, sceneMinW);
+        float farPlane = Math.max(FarRenderer.depthFar(), sceneMaxFar);
+        if (near >= farPlane * 0.9F) farPlane = near * 2.0F;
+        Matrix4f remade = near >= NEAR ? projection(projection, near, farPlane) : null;
         if (remade == null) return false;
         drawnFrom = GL11C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
         if (drawnFrom == 0) return false;
