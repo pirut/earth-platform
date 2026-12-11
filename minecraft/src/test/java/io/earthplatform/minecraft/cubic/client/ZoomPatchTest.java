@@ -555,7 +555,7 @@ class ZoomPatchTest {
         Vec3 eye = new Vec3(0, 80, 0), look = new Vec3(1, -0.05, 0).normalize();
 
         patch.receiveCaps(new CubePayloads.ZoomCaps(true, true, 64, 12, 1));
-        patch.tick(true, eye, look, 10.0F, 0.0F, 64.0);
+        patch.tick(true, eye, look, 20.0F, 0.0F, 64.0);
         long col = CubeKey.column(12, 34);
         patch.receivePlan(new CubePayloads.ZoomPlan(1, 1, true, 200, 64, 550, 48, new long[] {col}));
 
@@ -571,7 +571,7 @@ class ZoomPatchTest {
 
         // The caps change purged and fenced every earlier aim: a fresh aim goes out, and only its plan is taken.
         assertEquals(aims.get(aims.size() - 1).sequence(), patch.lastClearSequence(), "the purge's clear is the fence");
-        patch.tick(true, eye, look, 10.0F, 0.0F, 64.0);
+        patch.tick(true, eye, look, 20.0F, 0.0F, 64.0);
         int planSequence = aims.get(aims.size() - 1).sequence();
         assertTrue(aims.get(aims.size() - 1).active());
         assertTrue(planSequence > patch.lastClearSequence());
@@ -579,7 +579,7 @@ class ZoomPatchTest {
         // STATUS_FAILED on wire schedules rate-limited client retry for the active plan column.
         patch.receiveTile(CubePayloads.ZoomTile.statusOnly(12, 34, 1L, CubePayloads.ZoomTile.STATUS_FAILED));
         for (int t = 0; t < 35; t++) {
-            patch.tick(true, eye, look, 10.0F, 0.0F, 64.0);
+            patch.tick(true, eye, look, 20.0F, 0.0F, 64.0);
         }
         assertFalse(retries.isEmpty(), "client self-heals dropped/failed active-plan tile via rate-limited ZoomRetry");
         assertEquals(planSequence, retries.get(0).planSequence());
@@ -595,10 +595,10 @@ class ZoomPatchTest {
 
     private static final Vec3 EYE = new Vec3(0, 80, 0), LOOK = new Vec3(1, -0.05, 0).normalize();
 
-    /** A patch with zoom on, aimed, and holding a plan for {@code col}; returns the plan's sequence. */
+    /** A patch with zoom on, aimed deeply enough to fill the screen, and holding a plan for {@code col}; returns the plan's sequence. */
     private static int planned(ZoomPatch patch, List<CubePayloads.ZoomAim> aims, long col) {
         patch.receiveCaps(new CubePayloads.ZoomCaps(true, true, 64, 12, 1));
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         int seq = aims.get(aims.size() - 1).sequence();
         patch.receivePlan(new CubePayloads.ZoomPlan(seq, 1, true, 200, 64, 550, 48, new long[] {col}));
         assertEquals(1, patch.store().wanted().size());
@@ -670,7 +670,7 @@ class ZoomPatchTest {
         assertEquals(1, store.active().size(), "rev 1 keeps drawing");
         assertEquals(2L, patch.retryTarget(col));
         assertTrue(patch.retryScheduled(col));
-        for (int t = 0; t < 35; t++) patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        for (int t = 0; t < 35; t++) patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertFalse(retries.isEmpty(), "an older live revision on screen is not success");
         assertEquals(seq, retries.get(0).planSequence());
         assertArrayEquals(new long[] {col}, retries.get(0).columns());
@@ -690,7 +690,7 @@ class ZoomPatchTest {
         // The server's own retry lands rev 1 before the client's backoff is due.
         long again = store.acceptServerTile(col, 1L, ZoomTileData.Status.READY, 4, 4, false, 1);
         assertTrue(store.meshed(col, again, 4, emptyMesh(), 100, 1));
-        for (int t = 0; t < 35; t++) patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        for (int t = 0; t < 35; t++) patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertTrue(retries.isEmpty(), "held at the target revision: no retry");
         assertFalse(patch.retryScheduled(col));
         patch.close();
@@ -710,7 +710,7 @@ class ZoomPatchTest {
         assertEquals(0, patch.assembler().pendingCount());
         assertTrue(patch.retryScheduled(col), "a lost frame no longer waits for a whole new aim");
         assertEquals(6L, patch.retryTarget(col));
-        for (int t = 0; t < 160; t++) patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        for (int t = 0; t < 160; t++) patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertTrue(retries.size() >= 2, "an ignored early retry does not strand the tile");
         patch.close();
     }
@@ -723,13 +723,13 @@ class ZoomPatchTest {
         planned(patch, aims, col);
         patch.receiveTile(CubePayloads.ZoomTile.statusOnly(6, 9, 3L,
                 CubePayloads.ZoomTile.STATUS_FAILED));
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertTrue(patch.retryScheduled(col));
         // The server re-makes rev 3 and sends READY at the same revision: taken, not refused as already retired.
         long local = patch.store().acceptServerTile(col, 3L, ZoomTileData.Status.READY, 4, 4, false, 2);
         assertTrue(local > 0);
         assertTrue(patch.store().meshed(col, local, 4, emptyMesh(), 100, 2));
-        for (int t = 0; t < 60; t++) patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        for (int t = 0; t < 60; t++) patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertTrue(retries.isEmpty(), "no ZoomRetry loop once rev 3 is held");
         assertFalse(patch.retryScheduled(col));
         patch.close();
@@ -740,7 +740,7 @@ class ZoomPatchTest {
         ZoomPatch patch = new ZoomPatch(null, new ZoomMemory(4L << 20), aims::add, r -> {});
         long col = CubeKey.column(7, 9);
         patch.receiveCaps(new CubePayloads.ZoomCaps(true, true, 64, 12, 1));
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         int stale = aims.get(0).sequence();
         patch.drawsThisFrame("blink");
         patch.drawsThisFrame(null);
@@ -748,7 +748,7 @@ class ZoomPatchTest {
         // The server's late answer to the withdrawn aim arrives: it must not repopulate the wanted set.
         patch.receivePlan(new CubePayloads.ZoomPlan(stale, 1, true, 200, 64, 550, 48, new long[] {col}));
         assertTrue(patch.store().wanted().isEmpty(), "stale plan refused");
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         int fresh = aims.get(aims.size() - 1).sequence();
         assertTrue(aims.get(aims.size() - 1).active());
         assertTrue(fresh > patch.lastClearSequence());
@@ -779,7 +779,7 @@ class ZoomPatchTest {
         patch.decodeAsync(col, 1L, ready, patch.generation(), System.nanoTime(), () -> failed);
         awaitQueued(patch, 1);
         assertEquals(1, patch.pendingDecodes(), "the worker is done, but the result is not yet consumed");
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertEquals(0, patch.pendingDecodes(), "consumed by the tick");
         assertEquals(0, patch.queuedSourced());
 
@@ -816,11 +816,11 @@ class ZoomPatchTest {
         patch.decodeAsync(last, 1L, CubePayloads.ZoomTile.STATUS_READY,
                 patch.generation(), System.nanoTime(), () -> ZoomTileData.empty(columns.length - 1, 0, 4, 4, ZoomTileData.Status.READY, 0L));
         awaitQueued(patch, 1);
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertEquals(1, patch.pendingDecodes());
         assertFalse(patch.retryScheduled(last));
         assertTrue(patch.store().meshed(columns[0], first, 4, emptyMesh(), 100, 1));
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertEquals(0, patch.pendingDecodes());
         assertEquals(1L, patch.store().heldServerRevision(last));
         patch.close();
@@ -835,10 +835,53 @@ class ZoomPatchTest {
                 System.nanoTime(), () -> { throw new IllegalStateException("corrupt"); });
         awaitQueued(patch, 1);
         assertEquals(1, patch.pendingDecodes());
-        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
         assertEquals(0, patch.pendingDecodes());
         assertTrue(patch.retryScheduled(col));
         assertEquals(4L, patch.retryTarget(col));
+        patch.close();
+    }
+
+    @Test void fullViewportCoverageGatePreventsVisibleCircleAndShaderPackDefaultsOff() {
+        assertEquals(96, ZoomPatch.RADIUS, "default plain-mode patch radius raised to 96");
+        assertTrue(ZoomPatch.coversFullViewport(500.0, 0.08, 96), "halfViewportWidth=40 <= 96*0.9=86.4");
+        assertFalse(ZoomPatch.coversFullViewport(500.0, 0.20, 96), "halfViewportWidth=100 > 96*0.9=86.4");
+
+        List<CubePayloads.ZoomAim> aims = new ArrayList<>();
+        ZoomPatch patch = new ZoomPatch(null, new ZoomMemory(4L << 20), aims::add, r -> {});
+        assertFalse(patch.supportsShaderPack(), "shader-pack ZoomPatch defaults off for seamless Voxy Level-0 zoom");
+        long col = CubeKey.column(12, 34);
+        patch.receiveCaps(new CubePayloads.ZoomCaps(true, true, 64, 12, 1));
+
+        // Moderate zoom (10x) at dist ~585 with radius 48: halfViewportWidth ~72.9 > 48*0.9=43.2 -> suppressed cleanly.
+        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        int seq1 = aims.get(aims.size() - 1).sequence();
+        patch.receivePlan(new CubePayloads.ZoomPlan(seq1, 1, true, 200, 64, 550, 48, new long[] {col}));
+        assertTrue(patch.store().wanted().isEmpty(), "partial-screen circle plan must be rejected under fullScreenOnly");
+        assertTrue(patch.info().contains("viewport wider than patch"), "got: " + patch.info());
+
+        // Further ticks at the same zoom level must NOT loop re-sending ZoomAim.
+        int aimsAfterSuppress = aims.size();
+        for (int t = 0; t < 10; t++) patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        assertEquals(aimsAfterSuppress, aims.size(), "must not re-aim in a loop while waiting for deeper zoom");
+
+        // Zooming deeper (20x: halfViewportWidth ~36.4 <= 43.2) re-engages and accepts the plan.
+        patch.tick(true, EYE, LOOK, 20.0F, 0.0F, 64.0);
+        int seq2 = aims.get(aims.size() - 1).sequence();
+        assertTrue(aims.get(aims.size() - 1).active());
+        patch.receivePlan(new CubePayloads.ZoomPlan(seq2, 1, true, 200, 64, 550, 48, new long[] {col}));
+        assertEquals(1, patch.store().wanted().size(), "full-screen zoom engages cleanly");
+
+        // Zooming back out to 10x drops the active patch immediately so no circle ever appears.
+        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        assertTrue(patch.store().wanted().isEmpty(), "zooming back out drops patch before circle becomes visible");
+
+        // Explicit fullScreenOnly=false override allows the partial plan for debugging/tests.
+        patch.setFullScreenOnly(false);
+        patch.tick(true, EYE, LOOK, 10.0F, 0.0F, 64.0);
+        int seq3 = aims.get(aims.size() - 1).sequence();
+        patch.receivePlan(new CubePayloads.ZoomPlan(seq3, 1, true, 200, 64, 550, 48, new long[] {col}));
+        assertEquals(1, patch.store().wanted().size());
         patch.close();
     }
 }

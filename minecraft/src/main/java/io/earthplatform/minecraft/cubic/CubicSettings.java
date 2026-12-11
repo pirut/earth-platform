@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic;
 
 import io.earthplatform.geography.globe.BareEarth;
+import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.CopernicusFill;
@@ -279,7 +280,7 @@ public final class CubicSettings {
         try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
             properties.store(writer, "Cubic world generator, fixed when the world was made");
         }
-        Files.move(temp, folder.resolve(FILE), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        DiskCache.moveReplacing(temp, folder.resolve(FILE));
     }
 
     private static double number(Properties properties, String key) {
@@ -430,7 +431,7 @@ public final class CubicSettings {
             Path cache = cacheFolder().resolve(CopernicusSource.DATASET_ID);
             try {
                 copernicus = new CopernicusSource(CopernicusSource.AWS_COPERNICUS, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        12, transfers(8, 16), Duration.ofSeconds(30));
+                        copernicusKept(), transfers(8, 16), Duration.ofSeconds(30));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the Copernicus elevation cache at " + cache, failure);
             }
@@ -470,8 +471,12 @@ public final class CubicSettings {
      * far range, and with only 48 kept a block was decoded two or three times over. Blocks are up
      * to 1 MiB: a thirty-second of the heap, from 48 to 256 of them.
      */
+    private static long maxHeapMb() { return Runtime.getRuntime().maxMemory() >>> 20; }
     static int tilesKept() { return (int) Math.clamp(Runtime.getRuntime().maxMemory() / 16 / (256 << 10), 256, 1024); }
     static int blocksKept() { return (int) Math.clamp(Runtime.getRuntime().maxMemory() / 32 / (1 << 20), 48, 256); }
+    static int coverKept() { return (int) Math.clamp(maxHeapMb() / 32L, 48L, 256L); }
+    static int copernicusKept() { return (int) Math.clamp(maxHeapMb() / 128L, 12L, 64L); }
+    static int drainageKept() { return (int) Math.clamp(maxHeapMb() / 64L, 24L, 128L); }
 
     /** Antarctica from REMA, cached on disk beside the elevation tiles. */
     public static synchronized RemaElevation rema() {
@@ -613,7 +618,7 @@ public final class CubicSettings {
             try {
                 // Each block is 256 KiB and covers 10 km of trees at the detail they are read at.
                 canopy = new CanopySource(CanopySource.AWS_CANOPY, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        24, 4, Duration.ofSeconds(30));
+                        24, 16, Duration.ofSeconds(30));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the canopy height cache at " + cache, failure);
             }
@@ -627,7 +632,7 @@ public final class CubicSettings {
             Path cache = cacheFolder().resolve(WorldCoverSource.DATASET_ID);
             try {
                 cover = new WorldCoverSource(WorldCoverSource.AWS_WORLDCOVER, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        48, transfers(8, 24), Duration.ofSeconds(30));
+                        coverKept(), transfers(8, 24), Duration.ofSeconds(30));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the land cover cache at " + cache, failure);
             }
@@ -714,7 +719,7 @@ public final class CubicSettings {
         return drainages.computeIfAbsent(basePin, id -> {
             // Share ONE base TerrariumTileSource and ONE ClimateSource across tiles(), bareEarth(), and drainage().
             String cacheKey = id + "|" + ClimateSource.DATASET_ID;
-            return new Drainage(tiles(id), climate()::precipitation, 24, processedCache("drainage", cacheKey), cacheKey);
+            return new Drainage(tiles(id), climate()::precipitation, drainageKept(), processedCache("drainage", cacheKey), cacheKey);
         });
     }
 
@@ -725,7 +730,7 @@ public final class CubicSettings {
             try {
                 // Blocks are 64 KiB decoded and cover 7 km.
                 surfaceWater = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        96, 4, Duration.ofSeconds(30));
+                        96, 16, Duration.ofSeconds(30));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the surface water cache at " + cache, failure);
             }
@@ -741,7 +746,7 @@ public final class CubicSettings {
                 // Rows are about 86 KiB; a 48 km square needs about 210 of them. Its elevation comes in
                 // about 50 small reads, so more of them run at once.
                 climate = new ClimateSource(ClimateSource.CHELSA, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        320, 8, Duration.ofSeconds(30));
+                        320, 24, Duration.ofSeconds(30));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the climate cache at " + cache, failure);
             }

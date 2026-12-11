@@ -90,10 +90,10 @@ public final class FarServer {
     /** Cubes summarized since the world opened, which the reading of old saves leaves alone. */
     private final Set<Long> summarized = ConcurrentHashMap.newKeySet();
     /**
-     * Far workers kept busy at once: {@code clamp(cores - 2, 2, 12)} by default (cooperatively yielding to
-     * quick stand-ins and active client meshers via {@link FarWorkers#giveWay}). Set with {@code -Dearthplatform.far.threads}.
+     * Far workers kept busy at once: {@code defaultBusy(cores)} (up to 20 on many-core CPUs, cooperatively yielding
+     * to quick stand-ins via {@link FarWorkers#giveWay}). Set with {@code -Dearthplatform.far.threads}.
      */
-    static final int WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.threads", FarWorkers.defaultBusy(Runtime.getRuntime().availableProcessors())), 2, 12);
+    static final int WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.threads", FarWorkers.defaultBusy(Runtime.getRuntime().availableProcessors())), 2, 20);
     /**
      * Most far columns made at once while most of them wait on downloads, as over a new place; see
      * {@link FarWorkers}. Only {@link #WORKERS} of them use the processor, so the rest need no cores:
@@ -107,7 +107,7 @@ public final class FarServer {
     public static int workersFor(int cores) { return Math.clamp((cores - 2) / 2, 2, 12); }
 
     /** Far columns made at once with {@code workers} of them at work, when nothing sets it. */
-    public static int mostWorkersFor(int workers) { return workers + 24; }
+    public static int mostWorkersFor(int workers) { return workers + 36; }
 
     private final FarWorkers workers = new FarWorkers("Earth far terrain", WORKERS, MOST_WORKERS);
     /**
@@ -300,7 +300,7 @@ public final class FarServer {
      * is a few seconds of work in all and the real columns make way for it (see {@link FarWorkers#giveWay}).
      * Two cores are left to the game.
      */
-    private static final int PREVIEW_WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.previewThreads", previewWorkersFor(Runtime.getRuntime().availableProcessors(), WORKERS)), 1, 16);
+    private static final int PREVIEW_WORKERS = Math.clamp(Integer.getInteger("earthplatform.far.previewThreads", previewWorkersFor(Runtime.getRuntime().availableProcessors(), WORKERS)), 1, 20);
 
     /**
      * Stand-in threads on a machine with {@code cores} processors and {@code workers} far workers, when
@@ -513,10 +513,11 @@ public final class FarServer {
     /** What columns looked like, so an edited one remade the same is not sent again. */
     private final FarPrints prints = new FarPrints();
     private final ConcurrentLinkedQueue<Made> made = new ConcurrentLinkedQueue<>();
-    /** Columns that could not be made, or were skipped as their player had moved away; players may ask for them again. */
-    private final ConcurrentLinkedQueue<Long> failed = new ConcurrentLinkedQueue<>();
+    private record Failed(@Nullable Session session, long key) {}
+    /** Columns that could not be made, or were skipped as their player had moved away; only the owning session (or all if global) unqueues them. */
+    private final ConcurrentLinkedQueue<Failed> failed = new ConcurrentLinkedQueue<>();
     /** Columns whose data could not be had, given back to be asked for again every few seconds. */
-    private final ConcurrentLinkedQueue<Long> missing = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Failed> missing = new ConcurrentLinkedQueue<>();
     private final AtomicInteger failures = new AtomicInteger(), skipped = new AtomicInteger(), unchanged = new AtomicInteger();
     private final AtomicInteger madeRuns = new AtomicInteger(), madeDense = new AtomicInteger(), wrongRuns = new AtomicInteger();
     private volatile long lastFailureLog;
@@ -769,7 +770,7 @@ public final class FarServer {
             // After a teleport the old place's columns can be thousands deep in the queue: skip them.
             if (session != null && !(zoomed ? Far.inReach(key, session.bx, session.bz) : Far.near(key, session.bx, session.bz))) {
                 skipped.incrementAndGet();
-                failed.add(key);
+                failed.add(new Failed(session, key));
                 return;
             }
             long start = System.nanoTime();
@@ -786,8 +787,8 @@ public final class FarServer {
                 // Closing the world interrupts columns still being made: nothing failed, so nothing to retry or report.
                 if (closed) return;
                 // Missing data is asked for again a few seconds on, not at once: with a data server down it fails at once again.
-                if (failure instanceof MissingTerrainException) missing.add(key);
-                else failed.add(key);
+                if (failure instanceof MissingTerrainException) missing.add(new Failed(session, key));
+                else failed.add(new Failed(session, key));
                 failures.incrementAndGet();
                 PerfFailures.record(PerfFailures.Stage.FAR_GENERATION,failure);
                 long now = System.currentTimeMillis();
@@ -1193,8 +1194,16 @@ public final class FarServer {
     /** Sends finished columns, a few per player per tick, remakes edited ones and forgets players who left. */
     public void tick(Iterable<ServerPlayer> players) {
         ticks++;
-        for (Long key; (key = failed.poll()) != null; ) for (Session session : sessions.values()) session.unqueue(key);
-        if (ticks % 100 == 0) for (Long key; (key = missing.poll()) != null; ) for (Session session : sessions.values()) session.unqueue(key);
+        for (Failed item; (item = failed.poll()) != null; ) {
+            if (item.session != null) item.session.unqueue(item.key);
+            else for (Session session : sessions.values()) session.unqueue(item.key);
+        }
+        if (ticks % 100 == 0) {
+            for (Failed item; (item = missing.poll()) != null; ) {
+                if (item.session != null) item.session.unqueue(item.key);
+                else for (Session session : sessions.values()) session.unqueue(item.key);
+            }
+        }
         for (Long cube; (cube = rebuilt.poll()) != null; ) {
             int cubeX = CubeKey.x(cube), cubeZ = CubeKey.z(cube);
             for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) {
@@ -1205,7 +1214,7 @@ public final class FarServer {
                 stale.add(key);
             }
         }
-        workers.giveWay((GIVE_WAY ? previewsAtWork.get() : 0) + FarWorkers.activeMeshers());
+        workers.giveWay(GIVE_WAY ? previewsAtWork.get() : 0);
         for (Entry standIn; (standIn = previewsMade.poll()) != null; )
             for (Session session : sessions.values()) if (session.previewsWanted.remove(standIn.key)) session.queue(standIn);
         for (Made done; (done = made.poll()) != null; ) {

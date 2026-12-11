@@ -280,7 +280,7 @@ public final class ZoomServer {
     private static final class Session {
         final UUID id;
         PlayerHandle player;
-        boolean closed;
+        volatile boolean closed;
         int capsSentRevision = -1;
         int lastSequence = Integer.MIN_VALUE;
         /** Latest raw aim/clear from the packet handler, coalesced and processed at most once per tick in {@link #tickHandles}. */

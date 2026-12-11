@@ -182,4 +182,32 @@ class DiskCacheTest {
             throw new NoSuchFileException(from.toString());
         }));
     }
+
+    @Test
+    void moveReplacingOverwritesExistingMutableFileEvenAfterLockRetries() throws Exception {
+        Path target = cache.resolve("save/region.dat");
+        Files.createDirectories(target.getParent());
+        Files.write(target, "old-save".getBytes());
+        Path temp = Files.createTempFile(target.getParent(), "save", ".tmp");
+        byte[] fresh = "new-save-payload".getBytes();
+        Files.write(temp, fresh);
+        int[] atomic = {0}, plain = {0};
+        long saved = DiskCache.retryWaitMs;
+        DiskCache.retryWaitMs = 0;
+        try {
+            DiskCache.moveReplacing(temp, target, (from, to, atom) -> {
+                if (atom) {
+                    atomic[0]++;
+                    throw new AccessDeniedException(from.toString(), to.toString(), "Access is denied");
+                }
+                plain[0]++;
+                throw new FileSystemException(from.toString(), to.toString(),
+                        "The process cannot access the file because it is being used by another process");
+            });
+        } finally { DiskCache.retryWaitMs = saved; }
+        assertEquals(5, atomic[0]);
+        assertEquals(5, plain[0]);
+        assertArrayEquals(fresh, Files.readAllBytes(target), "mutable move must overwrite target with new bytes, never keeping stale data");
+        assertFalse(Files.exists(temp), "source temp cleaned up after copy fallback");
+    }
 }

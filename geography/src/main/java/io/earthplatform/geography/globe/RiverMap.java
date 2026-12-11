@@ -469,7 +469,7 @@ public final class RiverMap {
         int originX = x0 - margin, originY = y0 - margin;
         // The streams are worked out while the occurrence pixels are read, which may wait on downloads.
         java.util.concurrent.FutureTask<float[]> streams = drainage == null ? null : new java.util.concurrent.FutureTask<>(() -> streams(originX, originY, span));
-        if (streams != null) Thread.ofVirtual().start(streams);
+        if (streams != null) Thread.ofVirtual().start(MemoryPressure.wrapChild(streams));
         int[] occurrence = new int[span * span];
         float[] streamValues;
         try {

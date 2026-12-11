@@ -563,7 +563,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         java.util.Arrays.fill(pours, Integer.MIN_VALUE);
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         boolean anyRock = false, anyBedrockUnder = false, anyTrees = false;
-        boolean checkTrees = v <= 2 && !preview && !giants;
+        boolean checkTrees = v <= 4 && !preview && !giants;
         for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
             int g = (cz + 1) * 18 + cx + 1, h = ground[g], cell = cz * 16 + cx;
             int wx = x0 + cx * v + half, wz = z0 + cz * v + half;
@@ -603,14 +603,6 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                     tall[cell] = crownHeight(crown[cell], sx, sz);
                     max = Math.max(max, h + Math.max(v, tall[cell]));
                 }
-            } else if (v == 4 && !giants && water[g] <= h) {
-                // 4-block far voxels place standing crowns directly from the column's surface grid, avoiding
-                // scanning 36 full-resolution tree chunks (1,300+ level-0 height and cover probes) per column.
-                crown[cell] = canopy(surface, wx, wz, 4);
-                if (crown[cell] != null) {
-                    tall[cell] = crownHeight(crown[cell], wx, wz);
-                    max = Math.max(max, h + Math.max(v, tall[cell]));
-                }
             }
             min = Math.min(min, h);
             max = Math.max(max, Math.max(h, water[g]));
@@ -628,10 +620,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             max = Math.max(max, ground[g]);
         }
         int surfaceMax = max;
-        // Room for trees: rasterised out to 2-block voxels (4-block uses standing crowns above), sequoias out to 16.
+        // Room for trees: drawn as they are out to 4-block voxels, sequoias out to 16 (when farGiants allows).
         if (giants) max += Sequoia.TALLEST + 2;
-        else if (v <= 2) max += preview ? 2 * CROWN : Trees.TALLEST + 2;
-        else if (v == 4 && preview) max += 2 * CROWN;
+        else if (v <= 4) max += preview ? 2 * CROWN : Trees.TALLEST + 2;
         else if (v == 8) max += v;
         int depth = level <= Far.EDIT_LEVELS ? Math.max(v, CAVE_DEPTH) : v;
         int bottom = (min - depth) >> (level + 4), highest = max >> (level + 4);
@@ -792,8 +783,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 nonEmpty[si] = true;
             }
         }
-        boolean ranTrees = !preview && (giants || (v <= 2 && (anyTrees || mayHaveTreesNear(x0, z0, width))));
-        if (ranTrees) farTrees(level, x0, z0, bottom, stack, nonEmpty, biome, uniformBiome, v > 2);
+        boolean ranTrees = !preview && (giants || (v <= 4 && (anyTrees || mayHaveTreesNear(x0, z0, width))));
+        if (ranTrees) farTrees(level, x0, z0, bottom, stack, nonEmpty, biome, uniformBiome, v > 4);
         for (int si = 0; si < sections; si++) {
             if (!nonEmpty[si]) {
                 out.sections.add(null);
@@ -899,7 +890,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             ThreadLocal.withInitial(() -> new FarTreeScratch(16 * 16 * 16));
 
     /**
-     * Rasterises the real trees into voxels of 1 or 2 blocks, or only the sequoias into wider
+     * Rasterises the real trees into voxels of 1, 2 or 4 blocks, or only the sequoias into wider
      * ones: a voxel turns to crown or log once a quarter of it is tree (an eighth for sequoias, whose
      * crowns are looser than a voxel that wide), and to log only where the trunk has next to no leaves by it.
      */

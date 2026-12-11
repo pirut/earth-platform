@@ -101,7 +101,7 @@ import net.minecraft.world.level.storage.LevelResource;
  * saves edited cubes.
  */
 public final class ServerCubeWorld extends CubeWorld {
-    private static final int MAX_PENDING = 384, MAX_ADOPT_PER_TICK = 768, SEND_CUBES_PER_TICK = 160, LIGHT_PER_TICK = 16;
+    private static final int MAX_PENDING = 768, MAX_ADOPT_PER_TICK = 768, SEND_CUBES_PER_TICK = 384, LOCAL_SEND_CUBES_PER_TICK = 512, LIGHT_PER_TICK = 16;
     private static final AtomicInteger THREADS = new AtomicInteger();
 
     private final ServerLevel server;
@@ -217,6 +217,8 @@ public final class ServerCubeWorld extends CubeWorld {
         @Nullable CubeOffsets planOffsets;
         final LongOpenHashSet columns = new LongOpenHashSet();
         final List<CubePayloads.Change> changes = new ArrayList<>();
+        /** Last {@link LocalPipe#cubeEpoch} synced with this watcher so client respawn resets re-stream cubes. */
+        long localPipeEpoch;
         Watcher(ServerPlayer player) { this.player = player; }
     }
 
@@ -242,10 +244,11 @@ public final class ServerCubeWorld extends CubeWorld {
         });
         this.far = new FarServer(generator, storage, codec, level.registryAccess().registryOrThrow(Registries.BIOME));
         this.zoom = new ZoomServer(this);
-        int threads = Math.clamp(Integer.getInteger("earthplatform.cubes.threads",
-                Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 8)), 1, 32);
+        int cores = Runtime.getRuntime().availableProcessors();
+        int defaultThreads = cores <= 8 ? Math.max(2, cores - 2) : Math.clamp(cores - 4, 2, 16);
+        int threads = Math.clamp(Integer.getInteger("earthplatform.cubes.threads", defaultThreads), 1, 32);
         this.workers = Executors.newFixedThreadPool(threads, NamedThreads.numbered("Earth cube worker", THREADS, Thread.NORM_PRIORITY - 1));
-        this.reads = Executors.newFixedThreadPool(2, NamedThreads.numbered("Earth cube reader", THREADS, Thread.NORM_PRIORITY - 1));
+        this.reads = Executors.newFixedThreadPool(4, NamedThreads.numbered("Earth cube reader", THREADS, Thread.NORM_PRIORITY - 1));
         this.surveys = new ColumnSurveys(SurfaceFlight.ENABLED, ALL_BURIED, workers,
                 (column, x, z) -> ColumnSurvey.of(column, x, z, generator, storage, SurfaceFlight.ENABLED));
         this.untouchedStores = new UntouchedStoreQueue<>(
@@ -1232,9 +1235,11 @@ public final class ServerCubeWorld extends CubeWorld {
         int h = horizontalRadius(), v = Cubic.VERTICAL_RADIUS;
         syncWatchers();
         List<Watcher> order = new ArrayList<>(watchers.values());
+        ResourceKey<Level> dim = server.dimension();
         boolean flying = false;
         for (int i = 0; i < order.size(); i++) {
             Watcher watcher = order.get(i);
+            if (LocalPipe.isLocal(watcher.player, dim)) syncLocalPipeEpoch(watcher, dim);
             if (JetStream.outrunsTerrain(watcher.player)) { land(watcher); continue; }
             watcher.deep = deep(watcher);
             plan(watcher, h, v);
@@ -1422,11 +1427,24 @@ public final class ServerCubeWorld extends CubeWorld {
         return watcher.player.getBlockY() < ground - (watcher.deep ? COVER / 2 : COVER);
     }
 
+    private long syncLocalPipeEpoch(Watcher watcher, ResourceKey<Level> dimension) {
+        long epoch = LocalPipe.cubeEpoch(dimension);
+        if (epoch != 0L && watcher.localPipeEpoch != epoch) {
+            watcher.sent.clear();
+            watcher.stood.clear();
+            watcher.columns.clear();
+            watcher.localPipeEpoch = epoch;
+        }
+        return epoch;
+    }
+
     private void send(Watcher watcher, int cx, int cz, int cap) {
-        int budget = SEND_CUBES_PER_TICK, standIns = 4 * SEND_CUBES_PER_TICK, bytes = Throttle.allowance(watcher.player);
         SurfaceFlight.Plan plan = watcher.plan;
         ResourceKey<Level> dimension = server.dimension();
         boolean local = LocalPipe.isLocal(watcher.player, dimension);
+        long localEpoch = local ? syncLocalPipeEpoch(watcher, dimension) : 0L;
+        int sendLimit = local ? LOCAL_SEND_CUBES_PER_TICK : SEND_CUBES_PER_TICK;
+        int budget = sendLimit, standIns = 4 * sendLimit, bytes = Throttle.allowance(watcher.player);
         for (int i = 0; i < plan.size() && budget > 0 && bytes > 0; i++) {
             long key = plan.key(i);
             int x = CubeKey.x(key), y = CubeKey.y(key), z = CubeKey.z(key), dx = x - cx, dz = z - cz;
@@ -1436,11 +1454,15 @@ public final class ServerCubeWorld extends CubeWorld {
             if (cube == null) {
                 // Buried rock not made yet goes as a stand-in, replaced by the real cube once it is made.
                 if (standIns <= 0 || watcher.stood.contains(key) || near(dx, dz, NEAR) || buried(x, y, z, cap) != 1) continue;
-                if (local && LocalPipe.sendCube(dimension, x, y, z, copyStandInSection(), List.of())) {
-                    watcher.stood.add(key);
-                    bytes -= standIn.length + 12;
-                    standIns--;
-                    continue;
+                if (local) {
+                    LocalPipe.CubeSendResult result = LocalPipe.sendCube(dimension, localEpoch, x, y, z, copyStandInSection(), List.of());
+                    if (result == LocalPipe.CubeSendResult.SENT) {
+                        watcher.stood.add(key);
+                        bytes -= standIn.length + 12;
+                        standIns--;
+                        continue;
+                    }
+                    if (result == LocalPipe.CubeSendResult.EPOCH_MISMATCH) break;
                 }
                 CubePayloads.CubeData data = new CubePayloads.CubeData(x, y, z, standIn, List.of());
                 Platform.INSTANCE.sendToPlayer(watcher.player, data);
@@ -1449,7 +1471,9 @@ public final class ServerCubeWorld extends CubeWorld {
                 standIns--;
                 continue;
             }
-            bytes -= sendCube(watcher, cube, dimension, local);
+            int sentBytes = sendCube(watcher, cube, dimension, local, localEpoch);
+            if (sentBytes < 0) break;
+            bytes -= sentBytes;
             budget--;
         }
     }
@@ -1457,24 +1481,34 @@ public final class ServerCubeWorld extends CubeWorld {
     /** Sends a loaded cube, and its column's tops if the player has not had them; the bytes sent. */
     private int sendCube(Watcher watcher, Cube cube) {
         ResourceKey<Level> dimension = server.dimension();
-        return sendCube(watcher, cube, dimension, LocalPipe.isLocal(watcher.player, dimension));
+        boolean local = LocalPipe.isLocal(watcher.player, dimension);
+        long localEpoch = local ? syncLocalPipeEpoch(watcher, dimension) : 0L;
+        return Math.max(0, sendCube(watcher, cube, dimension, local, localEpoch));
     }
 
-    private int sendCube(Watcher watcher, Cube cube, ResourceKey<Level> dimension, boolean local) {
-        if (watcher.columns.add(CubeKey.column(cube.x, cube.z))) {
+    private int sendCube(Watcher watcher, Cube cube, ResourceKey<Level> dimension, boolean local, long localEpoch) {
+        long column = CubeKey.column(cube.x, cube.z);
+        if (!watcher.columns.contains(column)) {
             CubePayloads.ColumnTops topsPayload = new CubePayloads.ColumnTops(cube.x, cube.z, topsFor(cube.x, cube.z).clone());
-            if (!local || !LocalPipe.sendTops(dimension, topsPayload)) {
+            if (local) {
+                LocalPipe.CubeSendResult topsResult = LocalPipe.sendTops(dimension, localEpoch, topsPayload);
+                if (topsResult == LocalPipe.CubeSendResult.EPOCH_MISMATCH) return -1;
+                if (topsResult == LocalPipe.CubeSendResult.FULL) Platform.INSTANCE.sendToPlayer(watcher.player, topsPayload);
+            } else {
                 Platform.INSTANCE.sendToPlayer(watcher.player, topsPayload);
             }
+            watcher.columns.add(column);
         }
         if (local) {
             List<CompoundTag> entities = blockEntityTags(cube);
             LevelChunkSection copy = copySection(cube.section);
-            if (LocalPipe.sendCube(dimension, cube.x, cube.y, cube.z, copy, entities)) {
+            LocalPipe.CubeSendResult cubeResult = LocalPipe.sendCube(dimension, localEpoch, cube.x, cube.y, cube.z, copy, entities);
+            if (cubeResult == LocalPipe.CubeSendResult.SENT) {
                 watcher.sent.add(cube.key);
                 watcher.stood.remove(cube.key);
                 return copy.getSerializedSize() + 12;
             }
+            if (cubeResult == LocalPipe.CubeSendResult.EPOCH_MISMATCH) return -1;
             CubePayloads.CubeData data = new CubePayloads.CubeData(cube.x, cube.y, cube.z, CubeCodec.sectionBytes(copy), entities);
             Platform.INSTANCE.sendToPlayer(watcher.player, data);
             watcher.sent.add(cube.key);
@@ -1588,7 +1622,10 @@ public final class ServerCubeWorld extends CubeWorld {
         if (!dropped.isEmpty()) {
             long[] keys = dropped.toLongArray();
             ResourceKey<Level> dimension = server.dimension();
-            if (!LocalPipe.isLocal(watcher.player, dimension) || !LocalPipe.sendUnload(dimension, keys)) {
+            if (LocalPipe.isLocal(watcher.player, dimension)) {
+                LocalPipe.CubeSendResult result = LocalPipe.sendUnload(dimension, watcher.localPipeEpoch, keys);
+                if (result == LocalPipe.CubeSendResult.FULL) Platform.INSTANCE.sendToPlayer(watcher.player, new CubePayloads.CubeUnload(keys));
+            } else {
                 Platform.INSTANCE.sendToPlayer(watcher.player, new CubePayloads.CubeUnload(keys));
             }
         }
@@ -1611,7 +1648,10 @@ public final class ServerCubeWorld extends CubeWorld {
                 if (watcher.changes.isEmpty()) continue;
                 if (Cubic.TRACE) EarthPlatformMod.LOGGER.info("cubic: sending {} block changes to {}", watcher.changes.size(), watcher.player.getScoreboardName());
                 CubePayloads.BlockChanges packet = new CubePayloads.BlockChanges(List.copyOf(watcher.changes));
-                if (!LocalPipe.isLocal(watcher.player, dimension) || !LocalPipe.sendBlockChanges(dimension, packet)) {
+                if (LocalPipe.isLocal(watcher.player, dimension)) {
+                    LocalPipe.CubeSendResult result = LocalPipe.sendBlockChanges(dimension, watcher.localPipeEpoch, packet);
+                    if (result == LocalPipe.CubeSendResult.FULL) Platform.INSTANCE.sendToPlayer(watcher.player, packet);
+                } else {
                     Platform.INSTANCE.sendToPlayer(watcher.player, packet);
                 }
                 watcher.changes.clear();
@@ -1625,7 +1665,10 @@ public final class ServerCubeWorld extends CubeWorld {
                 CubePayloads.ColumnTops payload = new CubePayloads.ColumnTops(CubeKey.columnX(column), CubeKey.columnZ(column), values.clone());
                 for (Watcher watcher : watchers.values()) {
                     if (!watcher.columns.contains(column)) continue;
-                    if (!LocalPipe.isLocal(watcher.player, dimension) || !LocalPipe.sendTops(dimension, payload)) {
+                    if (LocalPipe.isLocal(watcher.player, dimension)) {
+                        LocalPipe.CubeSendResult result = LocalPipe.sendTops(dimension, watcher.localPipeEpoch, payload);
+                        if (result == LocalPipe.CubeSendResult.FULL) Platform.INSTANCE.sendToPlayer(watcher.player, payload);
+                    } else {
                         Platform.INSTANCE.sendToPlayer(watcher.player, payload);
                     }
                 }

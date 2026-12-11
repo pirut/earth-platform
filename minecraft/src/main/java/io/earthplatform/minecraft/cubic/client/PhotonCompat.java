@@ -133,23 +133,23 @@ public final class PhotonCompat {
             Files.copy(file, target);
         }
         // Colored shadows and cloud shadows each add samplers to passes that are already at the limit.
-        edit(staging, "settings.glsl", text -> replace(text, "(?m)^([ \\t]*)#define (SHADOW_COLOR|CLOUD_SHADOWS)[ \\t]*$", "$1//#define $2", 2));
+        edit(staging, "settings.glsl", text -> replace(text, "(?m)^([ \\t]*)#define (SHADOW_COLOR|CLOUD_SHADOWS)[ \\t]*\\r?$", "$1//#define $2", 2));
         // Reflections in deferred4 read last frame's fog (colortex7); without it the pass fits 14 units.
         edit(staging, "include/lighting/specular_lighting.glsl", text -> replace(text,
-                "(?m)^([ \\t]*)(vec3 fog_scattering_previous = texture\\(colortex7, hit_uv_prev\\)\\.rgb;)[ \\t]*$",
+                "(?m)^([ \\t]*)(vec3 fog_scattering_previous = texture\\(colortex7, hit_uv_prev\\)\\.rgb;)[ \\t]*\\r?$",
                 "#ifdef EARTH_NO_FOG_HISTORY\n$1const vec3 fog_scattering_previous = vec3(0.0);\n#else\n$1$2\n#endif", 1));
         // Without screen-space reflections (see deferredShading) the hit branch is dead; some compilers still count its texture.
         edit(staging, "include/lighting/specular_lighting.glsl", text -> replace(text,
-                "(?m)^([ \\t]*)(vec3 reflection = textureLod\\(colortex5, hit_uv_prev, mip_level\\)\\.rgb;)[ \\t]*$",
+                "(?m)^([ \\t]*)(vec3 reflection = textureLod\\(colortex5, hit_uv_prev, mip_level\\)\\.rgb;)[ \\t]*\\r?$",
                 "#ifdef EARTH_DEPTH_FROM_COMBINED\n$1vec3 reflection = vec3(0.0);\n#else\n$1$2\n#endif", 1));
         edit(staging, "program/d4_deferred_shading.fsh", PhotonCompat::deferredShading);
         // Voxy's own far water buffer (colortex16) doesn't exist under Iris; Photon only reads it for far water we don't draw.
         // Photon before 1.3 has no Voxy code and no such line.
         edit(staging, "program/c1_blend_layers.fsh", text -> !text.contains("colortex16") ? text : replace(text,
-                "(?m)^([ \\t]*)vec4 gbuffer_data = texelFetch\\(colortex16, texel, 0\\);[ \\t]*$",
+                "(?m)^([ \\t]*)vec4 gbuffer_data = texelFetch\\(colortex16, texel, 0\\);[ \\t]*\\r?$",
                 "$1vec4 gbuffer_data = vec4(0.0);", 1));
         // The cloud shadow map's pass refuses to compile without Cloud Shadows; it is switched off then instead.
-        edit(staging, "program/p0_clouds_prep.vsh", text -> replace(text, "(?m)^#error .*Cloud Shadows.*$", "// (disabled without Cloud Shadows)", 1));
+        edit(staging, "program/p0_clouds_prep.vsh", text -> replace(text, "(?m)^#error .*Cloud Shadows.*\\r?$", "// (disabled without Cloud Shadows)", 1));
         edit(staging, "shaders.properties", PhotonCompat::properties);
         // Photon's deferred4 moves to deferred5 so a fragment pass can compute the sky light before it.
         Path world = staging.resolve("world0");
@@ -179,10 +179,10 @@ public final class PhotonCompat {
      * combined and far depths instead of also reading the game's depth.
      */
     private static String deferredShading(String text) {
-        String out = replace(text, "(#include \"/include/global.glsl\"\\n)", Matcher.quoteReplacement(DEFERRED_DEFINES), 1);
-        out = replace(out, "(?m)^([ \\t]*)(float depth_mc = texelFetch\\(depthtex1, texel, 0\\)\\.x;)[ \\t]*$",
+        String out = replace(text, "(#include \"/include/global.glsl\"\\r?\\n)", Matcher.quoteReplacement(DEFERRED_DEFINES), 1);
+        out = replace(out, "(?m)^([ \\t]*)(float depth_mc = texelFetch\\(depthtex1, texel, 0\\)\\.x;)[ \\t]*\\r?$",
                 "#ifdef EARTH_DEPTH_FROM_COMBINED\n$1float depth_mc = earth_gameDepth(texel, depth);\n#else\n$1$2\n#endif", 1);
-        return replace(out, "(?m)^void main\\(\\) \\{$", Matcher.quoteReplacement(GAME_DEPTH + "void main() {"), 1);
+        return replace(out, "(?m)^void main\\(\\) \\{\\r?$", Matcher.quoteReplacement(GAME_DEPTH + "void main() {"), 1);
     }
 
     private static final String DEFERRED_DEFINES = """
@@ -217,10 +217,10 @@ public final class PhotonCompat {
 
     private static String properties(String text) {
         // Profiles mustn't turn the features back on.
-        String profiles = replaceEach(text, "(?m)^profile\\.\\w+\\s*=.*$",
-                line -> line.replaceAll("(?<=\\s)(SHADOW_COLOR|COLORED_LIGHTS)(?=\\s|$)", "!$1"));
-        String out = replace(profiles, "(?m)^(program\\.world-?\\d+/(?:setup|shadowcomp)\\.enabled\\s*=).*$", "$1 false", 6);
-        out = replace(out, "(?m)^(program\\.world0/deferred4_a\\.enabled\\s*=).*$",
+        String profiles = replaceEach(text, "(?m)^profile\\.\\w+\\s*=.*\\r?$",
+                line -> line.replaceAll("(?<=\\s)(SHADOW_COLOR|COLORED_LIGHTS)(?=\\s|\\r?$)", "!$1"));
+        String out = replace(profiles, "(?m)^(program\\.world-?\\d+/(?:setup|shadowcomp)\\.enabled\\s*=).*\\r?$", "$1 false", 6);
+        out = replace(out, "(?m)^(program\\.world0/deferred4_a\\.enabled\\s*=).*\\r?$",
                 "$1 false\nprogram.world0/deferred4.enabled = SH_SKYLIGHT\nprogram.world0/prepare.enabled = CLOUD_SHADOWS", 1);
         // Colored Lights needs compute shaders, so the menu doesn't offer it.
         return replace(out, "(?m)^(screen\\.lighting\\s*=.*?)COLORED_LIGHTS \\[colored_lights\\]", "$1<empty> <empty>", 1);

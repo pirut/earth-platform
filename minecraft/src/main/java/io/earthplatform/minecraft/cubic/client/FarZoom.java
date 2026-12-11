@@ -80,7 +80,7 @@ final class FarZoom {
      * only where it is drawn as one: through a spyglass (10 times), single blocks out to 7 km. {@code -Dearthplatform.far.zoomSharpness} sets it (1 to 8); the column budget
      * ({@link #MAX_COLUMNS}) still caps what a view asks for, counting less of the zoom where it would pass it.
      */
-    static final double SHARPER = Math.clamp(Double.parseDouble(System.getProperty("earthplatform.far.zoomSharpness", "2")), 1, 8);
+    static final double SHARPER = Math.clamp(Double.parseDouble(System.getProperty("earthplatform.far.zoomSharpness", "2.5")), 1, 8);
     /**
      * The finest level a zoomed view splits columns into: {@link Far#FINEST_LEVEL}, single blocks, where the
      * server makes them, else {@link Far#MIN_LEVEL}. Render thread.
@@ -417,7 +417,7 @@ final class FarZoom {
      * from two thirds to one and a half times as far as where the look meets the ground. Its columns count
      * {@link #FOCUS_WEIGHT} times as big, so they come down to their sharpest before the rest of the view.
      */
-    private static final double FOCUS = Double.parseDouble(System.getProperty("earthplatform.far.zoomFocus", "0.12")), FOCUS_WEIGHT = 64, FOCUS_DEPTH = 1.5;
+    private static final double FOCUS = Double.parseDouble(System.getProperty("earthplatform.far.zoomFocus", "0.55")), FOCUS_WEIGHT = 3.0, FOCUS_DEPTH = 1.5;
 
     /**
      * The columns this view asks for past those the player's own levels keep, at most {@code budget} of them,

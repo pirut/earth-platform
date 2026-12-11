@@ -81,7 +81,12 @@ import org.lwjgl.system.MemoryStack;
  */
 final class ZoomPatch {
     /** Blocks round the aim the patch reaches (16 to 128). */
-    static final int RADIUS = parseInt(System.getProperty("earthplatform.zoom.cubes.radius"), 80, 16, 128);
+    static final int RADIUS = parseInt(System.getProperty("earthplatform.zoom.cubes.radius"), 96, 16, 128);
+    /** Opt-in shader-pack rendering for {@link ZoomPatch}; default false so shader packs use full-frustum Level-0 Voxy terrain. */
+    static final boolean SHADER_PACK_ENABLED = Boolean.getBoolean("earthplatform.zoom.cubes.shaders");
+    /** Plain-mode full-viewport coverage gate: engage only when real blocks fill the viewport edge-to-edge (no visible circle). */
+    static final boolean FULL_SCREEN_ONLY = !"false".equalsIgnoreCase(System.getProperty("earthplatform.zoom.cubes.fullScreenOnly"));
+    static final double FULL_SCREEN_MARGIN = 0.90;
     /** Default client tile-height reservation ceiling (server controls actual tile height via ZoomCaps). */
     static final int CAP = 12;
     /** MiB the patch's meshes, decoded cubes and meshes to come may hold (8 to 2048). */
@@ -235,6 +240,12 @@ final class ZoomPatch {
     private int lastRequestedRadius = -1;
     private int effectiveRadius = RADIUS;
     private long lastAimSentAt;
+    private boolean fullScreenOnly = FULL_SCREEN_ONLY;
+    private double viewportTanHalfWidth;
+    private double currentTanHalfWidth = defaultTanHalfHorizFov(1.0F);
+    private boolean hasPlanHit;
+    private double planHitX, planHitY, planHitZ;
+    private boolean suppressedForViewport;
 
     /** The tiles wanted, as last set by {@link CubePayloads.ZoomPlan}, and when the aim last changed them. */
     private LongArrayList wantedNow = new LongArrayList();
@@ -275,8 +286,27 @@ final class ZoomPatch {
     /** Whether a zoom patch drew tiles on the latest frame. */
     static boolean isDrawing() { return drawing; }
 
-    /** Whether this zoom patch supports rendering with Iris/Photon shader packs enabled. */
-    boolean supportsShaderPack() { return true; }
+    /** Default horizontal half-FOV tangent for a 70-degree 16:9 viewport divided by {@code fovFactor}. */
+    static double defaultTanHalfHorizFov(float fovFactor) {
+        return Math.tan(Math.toRadians(35.0)) * (16.0 / 9.0) / Math.max(1.0, fovFactor);
+    }
+
+    /** Whether a patch of {@code effectiveRadius} at {@code distance} fills the zoomed viewport edge-to-edge. */
+    static boolean coversFullViewport(double distance, double tanHalfHorizFov, int effectiveRadius) {
+        if (!(distance > 0.0) || !(tanHalfHorizFov > 0.0) || effectiveRadius <= 0) return false;
+        return distance * tanHalfHorizFov <= effectiveRadius * FULL_SCREEN_MARGIN;
+    }
+
+    /** Supplies the live camera projection's horizontal half-FOV tangent ({@code 1 / |projection.m00()|}). */
+    void setViewportTanHalfWidth(double tanHalfWidth) {
+        viewportTanHalfWidth = tanHalfWidth > 0.0 && Double.isFinite(tanHalfWidth) ? tanHalfWidth : 0.0;
+    }
+
+    /** Package-private override for unit tests. */
+    void setFullScreenOnly(boolean enabled) { fullScreenOnly = enabled; }
+
+    /** Whether this zoom patch supports rendering with Iris/Photon shader packs enabled (opt-in via {@code -Dearthplatform.zoom.cubes.shaders=true}). */
+    boolean supportsShaderPack() { return SHADER_PACK_ENABLED; }
 
     /**
      * Updates shader-pack state (called by {@link FarRenderer} when a pack loads, changes, or unloads). Remeshes
@@ -311,6 +341,8 @@ final class ZoomPatch {
         }
         clearServerAimIfSent();
         lastClearSequence = aimSequence;
+        hasPlanHit = false;
+        suppressedForViewport = false;
         store.clear();
         discardSourced();
         if (world != null) ZoomLocalPipe.clear(world.client().dimension());
@@ -369,6 +401,8 @@ final class ZoomPatch {
         if (payload.sequence() <= lastClearSequence || payload.sequence() < lastPlanSequence) return;
         lastPlanSequence = payload.sequence();
         if (!payload.active() || payload.columns().length == 0) {
+            hasPlanHit = false;
+            suppressedForViewport = false;
             setWanted(new LongArrayList());
             store.wantServerDriven(wantedNow, ticks);
             assembler.clear();
@@ -377,6 +411,20 @@ final class ZoomPatch {
             return;
         }
         effectiveRadius = Math.clamp(payload.effectiveRadius(), 16, 128);
+        hasPlanHit = true;
+        planHitX = payload.hitX();
+        planHitY = payload.hitY();
+        planHitZ = payload.hitZ();
+        if (fullScreenOnly && lastEye != null) {
+            double dx = planHitX - lastEye.x, dy = planHitY - lastEye.y, dz = planHitZ - lastEye.z;
+            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (!coversFullViewport(distance, currentTanHalfWidth, effectiveRadius)) {
+                suppressedForViewport = true;
+                clearViewportSuppressed();
+                return;
+            }
+        }
+        suppressedForViewport = false;
         LongArrayList wanted = new LongArrayList(payload.columns());
         setWanted(wanted);
         store.wantServerDriven(wanted, ticks);
@@ -481,8 +529,13 @@ final class ZoomPatch {
         ticks++;
         currentCurvature = curvature;
         lastEye = eye;
+        currentTanHalfWidth = viewportTanHalfWidth > 0.0 ? viewportTanHalfWidth : defaultTanHalfHorizFov(fovFactor);
         if (world != null) {
             syncShaderPack(ShaderBlocks.packInUse());
+        }
+        if (shaderPackActive && !supportsShaderPack()) {
+            drawsThisFrame("shader pack");
+            return;
         }
         if (!shaderPackActive && shader.failed()) {
             drawsThisFrame("its shader failed to build");
@@ -495,6 +548,8 @@ final class ZoomPatch {
         CubePayloads.ZoomCaps current = this.caps;
         if (current == null || !current.enabled() || !current.offThreadSupported()) {
             // Never send ZoomAim before S2C ZoomCaps enables zoom (old server compatibility).
+            hasPlanHit = false;
+            suppressedForViewport = false;
             discardSourced();
             if (world != null) ZoomLocalPipe.clear(world.client().dimension());
             if (!wantedNow.isEmpty()) {
@@ -505,6 +560,8 @@ final class ZoomPatch {
             return;
         }
         if (!zoomed) {
+            hasPlanHit = false;
+            suppressedForViewport = false;
             discardSourced();
             if (world != null) ZoomLocalPipe.clear(world.client().dimension());
             assembler.clear();
@@ -527,6 +584,24 @@ final class ZoomPatch {
         double lenSq = look.lengthSqr();
         Vec3 unitLook = lenSq > 1e-12 && Math.abs(lenSq - 1.0) > 1e-6 ? look.normalize() : look;
         int requestedRadius = Math.clamp(Math.min(RADIUS, current.maxPatchRadius()), 16, 128);
+        if (fullScreenOnly && hasPlanHit) {
+            double dx = planHitX - eye.x, dy = planHitY - eye.y, dz = planHitZ - eye.z;
+            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            boolean covered = coversFullViewport(distance, currentTanHalfWidth, effectiveRadius);
+            if (!suppressedForViewport && !covered) {
+                suppressedForViewport = true;
+                clearViewportSuppressed();
+                return;
+            }
+            if (suppressedForViewport) {
+                if (!covered && !aimChanged(eye, unitLook, fovFactor, requestedRadius, curvature, nearReach)) {
+                    flushRetries();
+                    return;
+                }
+                suppressedForViewport = false;
+                hasPlanHit = false;
+            }
+        }
         if (!sentActiveAim || aimChanged(eye, unitLook, fovFactor, requestedRadius, curvature, nearReach)) {
             int seq = ++aimSequence;
             lastAimEyeX = eye.x; lastAimEyeY = eye.y; lastAimEyeZ = eye.z;
@@ -1424,6 +1499,7 @@ final class ZoomPatch {
         if (current == null) return "Zoom patch: off (server has no zoom support)";
         if (!current.offThreadSupported()) return "Zoom patch: off (unsupported generator)";
         if (!current.enabled()) return "Zoom patch: off (disabled by server)";
+        if (suppressedForViewport && store.wanted().isEmpty()) return "Zoom patch: off (viewport wider than patch)";
         if (store.wanted().isEmpty()) return "Zoom patch: off (not zoomed)";
         StringBuilder line = new StringBuilder("Zoom patch: ").append(counts).append(", real");
         if (waiting > 0) line.append(", ").append(waiting).append(" tiles to come");
@@ -1463,6 +1539,34 @@ final class ZoomPatch {
         };
     }
 
+    /** Clears active tiles and server aim when the zoomed viewport is wider than the real-block patch. */
+    private void clearViewportSuppressed() {
+        List<Meshed> leftover = new ArrayList<>();
+        synchronized (queueLock) {
+            generation.incrementAndGet();
+            for (Meshed result; (result = meshed.poll()) != null; ) leftover.add(result);
+        }
+        for (Meshed result : leftover) {
+            if (result.built != null) result.built.free();
+            if (result.queuedBytes > 0) memory.releaseQueued(result.queuedBytes);
+        }
+        clearServerAimIfSent();
+        lastClearSequence = aimSequence;
+        drawing = false;
+        drewLastFrame = false;
+        store.clear();
+        discardSourced();
+        if (world != null) ZoomLocalPipe.clear(world.client().dimension());
+        assembler.clear();
+        water.clear();
+        tileReceivedAt.clear();
+        clearRetries();
+        frameTiles = List.of();
+        opaqueMask.clearData();
+        waterMask.clearData();
+        setWanted(new LongArrayList());
+    }
+
     /** Frees every tile, queued source, partial assembly and finished mesh without closing the shader (for when gated off). */
     private void purge(boolean gateOff) {
         List<Meshed> leftover = new ArrayList<>();
@@ -1478,6 +1582,8 @@ final class ZoomPatch {
         clearServerAimIfSent();
         // Fence: plans answering any aim sent before this purge are refused (the clear above took ++aimSequence).
         lastClearSequence = aimSequence;
+        hasPlanHit = false;
+        suppressedForViewport = false;
         store.clear();
         discardSourced();
         if (world != null) ZoomLocalPipe.clear(world.client().dimension());
@@ -1525,6 +1631,7 @@ final class ZoomPatch {
     ZoomTileStore<CubeMeshes> store() { return store; }
     ZoomMemory memory() { return memory; }
     boolean isGated() { return gated; }
+    boolean isSuppressedForViewport() { return suppressedForViewport; }
     int queuedMeshes() { return meshed.size(); }
     int queuedSourced() { return sourced.size(); }
     int pendingDecodes() { return pendingDecodes.get(); }

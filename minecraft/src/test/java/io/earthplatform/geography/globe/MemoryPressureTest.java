@@ -183,4 +183,50 @@ class MemoryPressureTest {
             assertNotNull(hook);
         }
     }
+
+    @Test
+    void concurrentG1MarkingCyclesAreNotTreatedAsEvacuatingCollections() {
+        assertFalse(MemoryPressure.isEvacuatingCollector("G1 Concurrent GC"));
+        assertFalse(MemoryPressure.isEvacuatingCollector("ZGC Cycles"));
+        assertFalse(MemoryPressure.isEvacuatingCollector("Shenandoah Cycles"));
+        assertTrue(MemoryPressure.isEvacuatingCollector("G1 Young Generation"));
+        assertTrue(MemoryPressure.isEvacuatingCollector("G1 Old Generation"));
+        assertTrue(MemoryPressure.isEvacuatingCollector("PS Scavenge"));
+        assertFalse(MemoryPressure.isEvacuatingAction("no GC"));
+        assertFalse(MemoryPressure.isEvacuatingAction("end of concurrent cycle"));
+        assertTrue(MemoryPressure.isEvacuatingAction("end of minor GC"));
+    }
+
+    @Test
+    void childVirtualThreadsInheritParentHeavySlotWithoutSelfStallingWhenTight() throws Exception {
+        MemoryPressure.simulate(4 * GB - (1 << 20), 4 * GB);
+        assertTrue(MemoryPressure.tight());
+        CountDownLatch allParentsHeld = new CountDownLatch(MemoryPressure.HEAVY_WHEN_TIGHT);
+        CountDownLatch childrenDone = new CountDownLatch(MemoryPressure.HEAVY_WHEN_TIGHT);
+        List<Thread> parents = new ArrayList<>();
+        try {
+            long startNanos = System.nanoTime();
+            for (int i = 0; i < MemoryPressure.HEAVY_WHEN_TIGHT; i++) {
+                parents.add(Thread.ofPlatform().start(() -> MemoryPressure.runHeavy(() -> {
+                    allParentsHeld.countDown();
+                    try {
+                        allParentsHeld.await(2, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    // Spawn a child virtual thread that itself calls runHeavy() while all 4 global slots are held.
+                    Runnable child = MemoryPressure.wrapChild(() -> MemoryPressure.runHeavy(childrenDone::countDown));
+                    Thread vt = Thread.ofVirtual().start(child);
+                    try { vt.join(2_000); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                })));
+            }
+            assertTrue(childrenDone.await(2, TimeUnit.SECONDS), "wrapped child virtual threads must inherit parent heavy slot without 5 s self-stall");
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            assertTrue(elapsedMs < 2_000, "expected immediate completion without 5 s drip wait, took " + elapsedMs + " ms");
+        } finally {
+            MemoryPressure.simulate(GB, 4 * GB);
+            for (Thread parent : parents) parent.join(2_000);
+        }
+    }
 }

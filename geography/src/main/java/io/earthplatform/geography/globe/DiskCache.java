@@ -94,7 +94,8 @@ public final class DiskCache {
             Files.write(temp, bytes);
             moveIntoPlace(temp, path);
         } finally {
-            Files.deleteIfExists(temp);
+            try { Files.deleteIfExists(temp); }
+            catch (IOException ignored) { /* best-effort temp cleanup: AV may still hold temp briefly after move/copy */ }
         }
     }
 
@@ -193,6 +194,76 @@ public final class DiskCache {
         if (!Files.isRegularFile(path)) return false;
         if (Files.size(path) > 0) return true;
         return Files.isRegularFile(temp) && Files.size(temp) == 0;
+    }
+
+    /**
+     * Moves {@code source} over {@code target} for mutable files (saves, settings, compacted regions)
+     * where {@code target} MUST receive {@code source}'s new contents rather than keeping an older file.
+     * Retries atomic and plain {@code REPLACE_EXISTING} moves on transient Windows AV/sharing locks,
+     * falling back to copying bytes over {@code target} and deleting {@code source} best-effort.
+     */
+    public static void moveReplacing(Path source, Path target) throws IOException {
+        moveReplacing(source, target, DiskCache::placeFile);
+    }
+
+    static void moveReplacing(Path source, Path target, Placer placer) throws IOException {
+        FileSystemException locked = null;
+        for (int tried = 1; tried <= MOVE_TRIES; tried++) {
+            try {
+                placer.place(source, target, true);
+                return;
+            } catch (FileSystemException refused) {
+                if (refused instanceof AtomicMoveNotSupportedException) { locked = refused; break; }
+                if (!locked(refused)) throw refused;
+                locked = refused;
+                if (tried == MOVE_TRIES) break;
+                sleepRetry(tried, refused);
+            }
+        }
+        for (int tried = 1; tried <= MOVE_TRIES; tried++) {
+            try {
+                placer.place(source, target, false);
+                return;
+            } catch (FileSystemException refused) {
+                if (!locked(refused) && !(refused instanceof AtomicMoveNotSupportedException)) throw refused;
+                locked = refused;
+                if (tried == MOVE_TRIES) break;
+                sleepRetry(tried, refused);
+            }
+        }
+        try {
+            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+            try { Files.deleteIfExists(source); } catch (IOException ignored) { /* best-effort cleanup */ }
+        } catch (FileSystemException refused) {
+            if (locked(refused) || refused instanceof AtomicMoveNotSupportedException) throw refused;
+            throw locked != null ? locked : refused;
+        }
+    }
+
+    /**
+     * Moves {@code source} to a fresh {@code target} path, retrying on transient Windows AV/sharing locks.
+     */
+    public static void moveNew(Path source, Path target) throws IOException {
+        for (int tried = 1; tried <= MOVE_TRIES; tried++) {
+            try {
+                Files.move(source, target);
+                return;
+            } catch (FileSystemException refused) {
+                if (!locked(refused)) throw refused;
+                if (tried == MOVE_TRIES) break;
+                sleepRetry(tried, refused);
+            }
+        }
+        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void sleepRetry(int tried, FileSystemException failure) throws IOException {
+        try {
+            Thread.sleep(Math.max(0, retryWaitMs) << (tried - 1));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw failure;
+        }
     }
 
     /** A Windows lock or access refusal, as opposed to a missing disk or a full one. */

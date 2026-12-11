@@ -154,8 +154,9 @@ final class FarLodShaders {
                 // Close to the game's blocks, where the finest far voxels (two blocks) span plenty of
                 // pixels, the steps keep their depth so the pack shadows them step by step as it does
                 // the blocks in front (see FarShaders' earth_faceShare); smaller, they're smoothed.
-                // Only from the blocks' edge out, as in FarShaders' earth_slopeDepth.
-                float steps = smoothstep(2.0, 10.0, earth_Focal * 2.0 / z) * smoothstep(earth_NearReach - 32.0, earth_NearReach - 8.0, z);
+                // Aligned with FarShaders' earth_slopeDepth [nearReach, nearReach + 192] transition.
+                float beyond = smoothstep(earth_NearReach, earth_NearReach + 192.0, z);
+                float steps = mix(1.0, smoothstep(2.0, 10.0, earth_Focal * 2.0 / z), beyond);
                 float n = earth_NearFar.x, f = earth_NearFar.y, smoothed = mix(sum / weights, z, steps);
                 gl_FragDepth = clamp(((f + n - 2.0 * n * f / smoothed) / (f - n)) * 0.5 + 0.5, 0.0, 1.0);
             }
@@ -224,7 +225,8 @@ final class FarLodShaders {
     /**
      * One step of {@link FarLod#shadows}: red is 1 where a far hill stands between the pixel and the sun,
      * green how far the ground around closes in above the pixel (walls and floors of valleys),
-     * blue is {@code log2(max(-view.z, 1.0))} for frame-reprojection disocclusion rejection, and alpha is 1 on terrain.
+     * blue is {@code clamp(log2(max(-view.z, 1.0)) / 16.0, 0.0, 1.0)} (normalized for {@code GL_RGBA8})
+     * for frame-reprojection disocclusion rejection, and alpha is 1 on terrain.
      */
     static final String SUN = """
             #version 330 core
@@ -290,7 +292,7 @@ final class FarLodShaders {
                 // Interleaved noise spreads the steps between neighbouring pixels.
                 float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
                 earth_shadow = vec4(earth_sun(start, distance, noise), earth_occlusion(start, distance, noise),
-                        log2(max(-start.z, 1.0)), 1.0);
+                        clamp(log2(max(-start.z, 1.0)) * (1.0 / 16.0), 0.0, 1.0), 1.0);
             }
             """;
 }

@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.geography.globe.NamedThreads;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongList;
@@ -532,7 +533,7 @@ public final class CubeStorage {
                 if (closed) return;
                 try {
                     inCommit.accept(file);
-                    Files.move(file, kept);
+                    DiskCache.moveNew(file, kept);
                 }
                 catch (IOException moveFailure) {
                     failure.addSuppressed(moveFailure);
@@ -717,7 +718,7 @@ public final class CubeStorage {
                     return false;
                 }
                 inCommit.accept(file);
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                DiskCache.moveReplacing(temp, file);
                 return true;
             } finally {
                 gate.readLock().unlock();
