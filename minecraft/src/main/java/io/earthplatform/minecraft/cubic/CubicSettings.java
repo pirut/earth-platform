@@ -186,7 +186,7 @@ public final class CubicSettings {
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
-                // Independent opt-in world detail pins; absent pins preserve Build 98 behavior.
+                // Saved detail pins are authoritative; absent pins preserve Build 98 behavior.
                 String relief = reliefVersion(properties.getProperty("earth.relief", ""), file);
                 if (EarthGenerator.RELIEF_V1.equals(relief)) earth.enableReliefV1();
                 else if (EarthGenerator.RELIEF_V2.equals(relief)) earth.enableReliefV2();
@@ -246,7 +246,7 @@ public final class CubicSettings {
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
         properties.setProperty("earth.farmland", FARMLAND_GREEN);
         properties.setProperty("earth.tropics", TROPICS_SEASONAL);
-        // Independent opt-in v1 detail pins for new worlds only; absent by default until visual tests pass.
+        // New worlds pin current detail versions; existing worlds keep their saved choices.
         pinRelief(properties, reliefSetting());
         pinShore(properties, shoreSetting());
         pinForest(properties, forestSetting());
@@ -293,18 +293,24 @@ public final class CubicSettings {
         catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
     }
 
-    /** Opt-in {@code earth.relief} pin for new worlds: v1 or v2; absent by default. */
-    static String reliefSetting() { return reliefVersion(System.getProperty("earthplatform.earth.relief")); }
-    /** Opt-in {@code earth.shore} pin for new worlds via {@code -Dearthplatform.earth.shore=v1}; absent by default. */
-    static String shoreSetting() { return optInV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
-    /** Opt-in {@code earth.forest} pin for new worlds via {@code -Dearthplatform.earth.forest=v1}; absent by default. */
-    static String forestSetting() { return optInV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
+    /** New worlds use relief v2 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
+    static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V2)); }
+    /** New worlds use shore v1 unless explicitly off. */
+    static String shoreSetting() { return detailV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
+    /** New worlds use forest v1 unless explicitly off. */
+    static String forestSetting() { return detailV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
 
-    private static String optInV1Property(String systemProperty, String pinKey, String expected) {
-        String raw = System.getProperty(systemProperty);
-        if (raw == null || raw.isEmpty()) return "";
-        if (expected.equals(raw)) return expected;
-        throw new IllegalStateException("Unsupported " + pinKey + " '" + raw + "' in -D" + systemProperty);
+    private static String detailV1Property(String systemProperty, String pinKey, String expected) {
+        String value = newWorldDetailSetting(systemProperty, expected);
+        if (value.isEmpty() || expected.equals(value)) return value;
+        throw new IllegalStateException("Unsupported " + pinKey + " '" + value + "' in -D" + systemProperty);
+    }
+
+    /** Only absent JVM properties choose defaults; explicit empty values retain their historical off behavior. */
+    private static String newWorldDetailSetting(String systemProperty, String defaultVersion) {
+        String value = System.getProperty(systemProperty);
+        if (value == null) return defaultVersion;
+        return "false".equals(value) ? "" : value;
     }
 
     static void pinRelief(Properties properties, String value) {

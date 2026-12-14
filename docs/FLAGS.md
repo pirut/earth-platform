@@ -52,19 +52,19 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 
 A world saves its elevation sources at creation. Bare-earth corrections follow that selection for current worlds. Worlds from before DGM5 keep the legacy correction baseline. Changing a flag does not upgrade existing terrain.
 
-### Opt-in world detail
+### World detail
 
-Three JVM flags turn on extra ground and forest detail. All are off by default and independent of each other. They have no toggle in the settings files or on the config screen. Relief accepts `v1` or `v2`; the other flags accept only `v1`. Any other non-empty value stops world creation with an error.
+New worlds enable all three ground and forest detail modes without JVM arguments: relief `v2`, shore `v1` and forest `v1`. The flags are independent and have no toggle in the settings files or on the config screen. Use `false` to leave one mode out of a new world. Relief also accepts `v1` or `v2`; shore and forest accept `v1`. An explicit empty value keeps the previous off behavior. Any other value stops world creation with an error.
 
-| Flag | Default | What `v1` does in a new world | Read in |
+| Flag | Default | What the mode does in a new world | Read in |
 | --- | --- | --- | --- |
-| `earthplatform.earth.relief` | off | On dry, natural ground (trees, shrubs, grass, bare, moss and lichen) more than 4 blocks above sea level, shows cliffs, rock outcrops, scree and, in drier country, coarse dirt in hollows, chosen from the surveyed slope and shape, with rock types from the lithology map where the world has it. Changes materials only, not heights. Skips towns, ground next to water and layered-rock country | `CubicSettings`, `ReliefRock` |
-| `earthplatform.earth.shore` | off | Makes lakes and rivers shallow by the bank and deeper gradually, and picks lake, river and sea beds (sand, gravel, clay, mud, rock; coral in warm, shallow, gently sloping sea) from depth, temperature and slope. Freezing water and glacial and warm-lagoon lakes keep their usual beds | `CubicSettings`, `ShoreRules` |
-| `earthplatform.earth.forest` | off | Varies forests with climate, season type, slope and nearby open land: tree density, some ground cover, the mix of tree kinds, regional tree shapes, and canopy height where the canopy map has one. Forest margins next to open land are thinner and lower | `CubicSettings`, `EarthForestRules` |
+| `earthplatform.earth.relief` | `v2` | On dry, natural ground (trees, shrubs, grass, bare, moss and lichen) more than 4 blocks above sea level, shows cliffs, rock outcrops, scree and, in drier country, coarse dirt in hollows, chosen from the surveyed slope and shape, with rock types from the lithology map where the world has it. Changes materials only, not heights. Skips towns, ground next to water and layered-rock country | `CubicSettings`, `ReliefRock` |
+| `earthplatform.earth.shore` | `v1` | Makes lakes and rivers shallow by the bank and deeper gradually, and picks lake, river and sea beds (sand, gravel, clay, mud, rock; coral in warm, shallow, gently sloping sea) from depth, temperature and slope. Freezing water and glacial and warm-lagoon lakes keep their usual beds | `CubicSettings`, `ShoreRules` |
+| `earthplatform.earth.forest` | `v1` | Varies forests with climate, season type, slope and nearby open land: tree density, some ground cover, the mix of tree kinds, regional tree shapes, and canopy height where the canopy map has one. Forest margins next to open land are thinner and lower | `CubicSettings`, `EarthForestRules` |
 
 `-Dearthplatform.earth.relief=v2` uses the same material rules as v1, but requires sustained steep rise on both uphill intervals before placing scree below a face. It also reads a column's slope no steeper than the sustained flanks around it, and weakens ribs and hollows by as much as the inner gradient differs from those flanks. This reduces false scree, outcrops and soil patches at survey joins, without extra elevation samples or height changes. It does not detect every join. On curved ground, especially features running diagonally to the grid, v2 can read gentler than v1 and show fewer materials. V1 keeps its original behavior.
 
-For example, `-Dearthplatform.earth.shore=v1`. The flag is read when a world is made and saved in that world (`earth.relief`, `earth.shore`, `earth.forest`), so it applies to new worlds only. Existing worlds are not changed, and a world made with it keeps it without the flag.
+For example, `-Dearthplatform.earth.shore=false` disables shore detail for new worlds while keeping the relief and forest defaults. Each choice is saved when a world is made (`earth.relief`, `earth.shore`, `earth.forest`); disabled modes have no pin. Reopening a world uses its saved pins regardless of the current JVM flags. Existing worlds with missing or empty pins keep those modes off, saved relief `v1` and `v2` keep their respective behavior, and unknown saved values still stop loading with an error. A saved value of `false` is not supported; the opt-out applies only to the JVM flag when creating a world.
 
 ## Far terrain
 

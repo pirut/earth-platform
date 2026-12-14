@@ -10,12 +10,14 @@ import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthSettings;
+import io.earthplatform.minecraft.cubic.gen.HighlandsGenerator;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 import net.minecraft.SharedConstants;
@@ -30,16 +32,13 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.biome.Biome;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/**
- * Verifies independent opt-in world detail pins ({@code earth.relief}, {@code earth.shore},
- * {@code earth.forest}): absent pins preserve Build 98 behavior,
- * new worlds opt in via {@code -Dearthplatform.earth.<pin>=v1}, existing worlds are unaffected,
- * and unknown values fail fast.
- */
+/** New worlds pin current detail versions; saved worlds keep every historical pin choice. */
 class CubicSettingsWorldDetailPinTest {
     private static final String[] SYS_KEYS = {
             "earthplatform.earth.relief",
@@ -92,7 +91,7 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinRelief(props, "");
         CubicSettings.pinShore(props, null);
         CubicSettings.pinForest(props, "");
-        assertTrue(props.isEmpty(), "default/absent pins must not write lines");
+        assertTrue(props.isEmpty(), "absent saved pins must not write lines");
 
         CubicSettings.pinRelief(props, EarthGenerator.RELIEF_V1);
         CubicSettings.pinShore(props, EarthGenerator.SHORE_V1);
@@ -108,103 +107,222 @@ class CubicSettingsWorldDetailPinTest {
         assertThrows(IllegalStateException.class, () -> CubicSettings.pinForest(new Properties(), "v0"));
     }
 
-    @Test
-    void newWorldOptInRoundTripsIndependentlyAndExistingWorldsStayAt98(@TempDir Path tempDir) throws Exception {
-        String prevOffline = System.getProperty("earthplatform.earth.offline");
-        String[] prevPins = saveAndClearPinProperties();
-        System.setProperty("earthplatform.earth.offline", "true");
-        CubicSettings.cacheFolderOverride = tempDir.resolve("cache");
+    @TempDir Path tempDir;
+    private String prevOffline;
+    private String[] prevPins;
+    private Path prevCacheFolder;
+
+    @BeforeEach
+    void isolateWorldSettings() {
+        prevOffline = System.getProperty("earthplatform.earth.offline");
+        prevPins = saveAndClearPinProperties();
+        prevCacheFolder = CubicSettings.cacheFolderOverride;
         CubicSettings.resetForTests();
-        try {
-            // 1. Default new world writes no v1 detail pins and opens with all three disabled.
-            Path defaultWorld = tempDir.resolve("default-98");
-            CubicSettings.pinEarth(defaultWorld, EarthSettings.defaults(), "Default");
-            Properties defaultProps = loadProps(defaultWorld);
-            assertNull(defaultProps.getProperty("earth.relief"));
-            assertNull(defaultProps.getProperty("earth.shore"));
-            assertNull(defaultProps.getProperty("earth.forest"));
+        CubicSettings.cacheFolderOverride = tempDir.resolve("cache");
+        System.setProperty("earthplatform.earth.offline", "true");
+    }
 
-            EarthGenerator openedDefault = assertInstanceOf(EarthGenerator.class, CubicSettings.open(defaultWorld, 1234L, biomes));
-            assertFalse(openedDefault.reliefV1());
-            assertFalse(openedDefault.reliefV2());
-            assertFalse(openedDefault.shoreV1());
-            assertFalse(openedDefault.forestV1());
+    @AfterEach
+    void restoreWorldSettings() {
+        CubicSettings.resetForTests();
+        CubicSettings.cacheFolderOverride = prevCacheFolder;
+        restorePinProperties(prevPins);
+        if (prevOffline == null) System.clearProperty("earthplatform.earth.offline");
+        else System.setProperty("earthplatform.earth.offline", prevOffline);
+    }
 
-            // 2. Each opt-in system property activates only its own pin on a new world.
-            System.setProperty("earthplatform.earth.relief", "v1");
-            Path reliefWorld = tempDir.resolve("relief-only");
-            CubicSettings.pinEarth(reliefWorld, EarthSettings.defaults(), "Relief");
-            System.clearProperty("earthplatform.earth.relief");
-            Properties reliefProps = loadProps(reliefWorld);
-            assertEquals("v1", reliefProps.getProperty("earth.relief"));
-            assertNull(reliefProps.getProperty("earth.shore"));
-            assertNull(reliefProps.getProperty("earth.forest"));
-            EarthGenerator openedRelief = assertInstanceOf(EarthGenerator.class, CubicSettings.open(reliefWorld, 1234L, biomes));
-            assertTrue(openedRelief.reliefV1());
-            assertFalse(openedRelief.shoreV1());
-            assertFalse(openedRelief.forestV1());
+    @Test
+    void bothCreationPathsPinCurrentDefaultsAndReopenWithoutArguments() throws Exception {
+        for (boolean pinFirst : new boolean[]{true, false}) {
+            Path world = tempDir.resolve("default-" + pinFirst);
+            if (pinFirst) CubicSettings.pinEarth(world, EarthSettings.defaults(), "Default");
+            assertDetail(open(world), "v2", "v1", "v1");
+            assertPins(loadProps(world), "v2", "v1", "v1");
+            assertDetail(open(world), "v2", "v1", "v1");
+            byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
 
-            // V2 is independently pinned, survives reopening without the JVM flag, and has its own far cache stamp.
-            System.setProperty("earthplatform.earth.relief", "v2");
-            Path reliefV2World = tempDir.resolve("relief-v2-only");
-            CubicSettings.pinEarth(reliefV2World, EarthSettings.defaults(), "Relief v2");
-            System.clearProperty("earthplatform.earth.relief");
-            assertEquals("v2", loadProps(reliefV2World).getProperty("earth.relief"));
-            EarthGenerator openedV2 = assertInstanceOf(EarthGenerator.class, CubicSettings.open(reliefV2World, 1234L, biomes));
-            assertTrue(openedV2.reliefV2());
-            assertFalse(openedV2.reliefV1());
-            assertFalse(openedV2.shoreV1());
-            assertFalse(openedV2.forestV1());
-            openedV2.customTrees(true);
-            assertEquals("relief=v2", openedV2.farFingerprint());
-            openedV2.enableReliefV1();
-            assertFalse(openedV2.reliefV2());
-            assertEquals("relief=v1", openedV2.farFingerprint());
-            openedV2.enableReliefV2();
-            assertFalse(openedV2.reliefV1());
-            assertEquals("relief=v2", openedV2.farFingerprint());
-
-            System.setProperty("earthplatform.earth.shore", "v1");
-            System.setProperty("earthplatform.earth.forest", "v1");
-            Path multiWorld = tempDir.resolve("shore-forest");
-            EarthGenerator openedMulti = assertInstanceOf(EarthGenerator.class, CubicSettings.open(multiWorld, 1234L, biomes));
-            assertFalse(openedMulti.reliefV1());
-            assertTrue(openedMulti.shoreV1());
-            assertTrue(openedMulti.forestV1());
-
-            // 3. Opt-in JVM properties do not alter an already-pinned Build 98 world.
-            System.setProperty("earthplatform.earth.relief", "v2");
-            EarthGenerator reopenedDefault = assertInstanceOf(EarthGenerator.class, CubicSettings.open(defaultWorld, 1234L, biomes));
-            assertFalse(reopenedDefault.reliefV1());
-            assertFalse(reopenedDefault.reliefV2());
-            assertFalse(reopenedDefault.shoreV1());
-            assertFalse(reopenedDefault.forestV1());
-            assertNull(loadProps(defaultWorld).getProperty("earth.relief"));
-            EarthGenerator reopenedV1 = assertInstanceOf(EarthGenerator.class, CubicSettings.open(reliefWorld, 1234L, biomes));
-            assertTrue(reopenedV1.reliefV1());
-            assertFalse(reopenedV1.reliefV2());
-
-            // 4. Unknown opt-in JVM property fails fast when pinning a new world.
+            // Neither a later opt-out nor the home picker changes an already saved world.
+            setPinProperties("false", "false", "false");
+            CubicSettings.pinEarth(world, EarthSettings.at(40, -105), "Changed");
+            assertDetail(open(world), "v2", "v1", "v1");
+            assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
             clearPinProperties();
-            System.setProperty("earthplatform.earth.forest", "v99");
-            assertThrows(IllegalStateException.class,
-                    () -> CubicSettings.pinEarth(tempDir.resolve("bad-sysprop"), EarthSettings.defaults(), "Bad"));
-            clearPinProperties();
-
-            // 5. Unknown values in saved generator.properties fail fast on open for each pin.
-            for (String key : new String[]{"earth.relief", "earth.shore", "earth.forest"}) {
-                Path badWorld = tempDir.resolve("bad-" + key);
-                writeEarthProperties(badWorld, Map.of(key, "v99"));
-                assertThrows(IllegalStateException.class, () -> CubicSettings.open(badWorld, 1234L, biomes),
-                        "unknown value for " + key + " must fail fast");
-            }
-        } finally {
-            CubicSettings.resetForTests();
-            CubicSettings.cacheFolderOverride = null;
-            restorePinProperties(prevPins);
-            if (prevOffline == null) System.clearProperty("earthplatform.earth.offline");
-            else System.setProperty("earthplatform.earth.offline", prevOffline);
         }
+    }
+
+    @Test
+    void everyOptOutCombinationIsIndependentAndPersists() throws Exception {
+        Path baseline = tempDir.resolve("baseline");
+        CubicSettings.pinEarth(baseline, EarthSettings.defaults(), "");
+        Properties baselineOtherPins = withoutDetailPins(loadProps(baseline));
+        for (int mask = 0; mask < 8; mask++) {
+            clearPinProperties();
+            String[] expected = {"v2", "v1", "v1"};
+            for (int i = 0; i < SYS_KEYS.length; i++) {
+                if ((mask & (1 << i)) != 0) {
+                    System.setProperty(SYS_KEYS[i], "false");
+                    expected[i] = "";
+                }
+            }
+            Path world = tempDir.resolve("opt-outs-" + mask);
+            if ((mask & 1) == 0) CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+            assertDetail(open(world), expected[0], expected[1], expected[2]);
+            Properties saved = loadProps(world);
+            assertPins(saved, expected[0], expected[1], expected[2]);
+            assertEquals(baselineOtherPins, withoutDetailPins(saved), "other new-world choices must not change");
+            clearPinProperties();
+            assertDetail(open(world), expected[0], expected[1], expected[2]);
+            assertEquals(saved, loadProps(world), "reopening must not add defaults to omitted pins");
+        }
+    }
+
+    @Test
+    void explicitVersionsAndEmptyJvmValuesKeepTheirMeaning() throws Exception {
+        setPinProperties("v1", "v1", "v1");
+        Path v1 = tempDir.resolve("explicit-v1");
+        CubicSettings.pinEarth(v1, EarthSettings.defaults(), "V1");
+        setPinProperties("v2", "false", "false");
+        Path v2 = tempDir.resolve("explicit-v2");
+        CubicSettings.pinEarth(v2, EarthSettings.defaults(), "V2");
+        setPinProperties("", "", "");
+        Path empty = tempDir.resolve("explicit-empty");
+        assertDetail(open(empty), "", "", "");
+        assertPins(loadProps(empty), "", "", "");
+        clearPinProperties();
+        assertDetail(open(v1), "v1", "v1", "v1");
+        assertPins(loadProps(v1), "v1", "v1", "v1");
+        EarthGenerator openedV2 = open(v2);
+        assertDetail(openedV2, "v2", "", "");
+        assertPins(loadProps(v2), "v2", "", "");
+        assertDetail(open(empty), "", "", "");
+
+        // Switching the generator version still clears its other relief bit and changes the cache stamp.
+        openedV2.enableReliefV1();
+        assertDetail(openedV2, "v1", "", "");
+        openedV2.enableReliefV2();
+        assertDetail(openedV2, "v2", "", "");
+    }
+
+    @Test
+    void historicalSavedWorldsKeepMissingEmptyAndMixedPins() throws Exception {
+        int index = 0;
+        for (String relief : new String[]{"", "v1", "v2"}) {
+            for (String shore : new String[]{"", "v1"}) {
+                for (String forest : new String[]{"", "v1"}) {
+                    Path world = tempDir.resolve("historical-" + index++);
+                    // Write a historical generator file directly: current creation defaults must not build this fixture.
+                    Map<String, String> detail = new HashMap<>();
+                    if (!relief.isEmpty()) detail.put("earth.relief", relief);
+                    if (!shore.isEmpty()) detail.put("earth.shore", shore);
+                    if (!forest.isEmpty()) detail.put("earth.forest", forest);
+                    writeEarthProperties(world, detail);
+                    byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
+                    clearPinProperties();
+                    assertDetail(open(world), relief, shore, forest);
+                    setPinProperties("v99", "v99", "v99");
+                    CubicSettings.pinEarth(world, EarthSettings.at(40, -105), "Ignored");
+                    assertDetail(open(world), relief, shore, forest);
+                    setPinProperties("false", "false", "false");
+                    assertDetail(open(world), relief, shore, forest);
+                    assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
+                }
+            }
+        }
+        Path empty = tempDir.resolve("historical-empty");
+        writeEarthProperties(empty, Map.of("earth.relief", "", "earth.shore", "", "earth.forest", ""));
+        byte[] saved = Files.readAllBytes(empty.resolve("generator.properties"));
+        clearPinProperties();
+        assertDetail(open(empty), "", "", "");
+        setPinProperties("v2", "v1", "v1");
+        assertDetail(open(empty), "", "", "");
+        assertArrayEquals(saved, Files.readAllBytes(empty.resolve("generator.properties")));
+    }
+
+    @Test
+    void savedCubesWithoutAGeneratorFileStillSelectHighlands() throws Exception {
+        Path world = tempDir.resolve("pre-generator-file");
+        Files.createDirectories(world.resolve("cubes"));
+        Files.write(world.resolve("cubes/existing-cube"), new byte[]{1});
+        assertInstanceOf(HighlandsGenerator.class, CubicSettings.open(world, 1234L, biomes));
+        assertEquals(HighlandsGenerator.ID, loadProps(world).getProperty("generator"));
+        assertPins(loadProps(world), "", "", "");
+        assertInstanceOf(HighlandsGenerator.class, CubicSettings.open(world, 1234L, biomes));
+    }
+
+    @Test
+    void unknownJvmValuesFailBeforeEitherCreationPathSavesAWorld() throws Exception {
+        for (String key : SYS_KEYS) {
+            for (String invalid : new String[]{"v99", "true", " ", "FALSE", "v0", "v2"}) {
+                if (key.endsWith(".relief") && invalid.equals("v2")) continue;
+                clearPinProperties();
+                System.setProperty(key, invalid);
+                for (boolean pinFirst : new boolean[]{true, false}) {
+                    Path world = tempDir.resolve("bad-jvm-" + key + "-" + invalid + "-" + pinFirst);
+                    assertThrows(IllegalStateException.class, () -> {
+                        if (pinFirst) CubicSettings.pinEarth(world, EarthSettings.defaults(), "Bad");
+                        else CubicSettings.open(world, 1234L, biomes);
+                    }, key + "=" + invalid);
+                    assertFalse(Files.exists(world.resolve("generator.properties")), "invalid choices must not be saved");
+                }
+            }
+        }
+    }
+
+    @Test
+    void unknownSavedPinsRemainStrictIncludingFalse() throws Exception {
+        setPinProperties("false", "false", "false");
+        for (String key : new String[]{"earth.relief", "earth.shore", "earth.forest"}) {
+            for (String invalid : new String[]{"v99", "true", "false", " ", "v0", "v2"}) {
+                if (key.equals("earth.relief") && invalid.equals("v2")) continue;
+                Path world = tempDir.resolve("bad-saved-" + key + "-" + invalid);
+                writeEarthProperties(world, Map.of(key, invalid));
+                byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
+                IllegalStateException failure = assertThrows(IllegalStateException.class, () -> open(world));
+                assertTrue(failure.getMessage().contains(key), failure.getMessage());
+                assertTrue(failure.getMessage().contains(world.resolve("generator.properties").toString()), failure.getMessage());
+                assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
+            }
+        }
+    }
+
+    private static EarthGenerator open(Path world) {
+        return assertInstanceOf(EarthGenerator.class, CubicSettings.open(world, 1234L, biomes));
+    }
+
+    private static void assertDetail(EarthGenerator earth, String relief, String shore, String forest) {
+        assertEquals("v1".equals(relief), earth.reliefV1());
+        assertEquals("v2".equals(relief), earth.reliefV2());
+        assertEquals("v1".equals(shore), earth.shoreV1());
+        assertEquals("v1".equals(forest), earth.forestV1());
+        String stamp = "";
+        if (!relief.isEmpty()) stamp = "relief=" + relief;
+        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + shore;
+        if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
+        earth.customTrees(true);
+        assertEquals(stamp, earth.farFingerprint());
+        earth.customTrees(false);
+        assertEquals("vanillaTrees" + (stamp.isEmpty() ? "" : "," + stamp), earth.farFingerprint());
+    }
+
+    private static void assertPins(Properties properties, String relief, String shore, String forest) {
+        assertEquals(relief.isEmpty() ? null : relief, properties.getProperty("earth.relief"));
+        assertEquals(shore.isEmpty() ? null : shore, properties.getProperty("earth.shore"));
+        assertEquals(forest.isEmpty() ? null : forest, properties.getProperty("earth.forest"));
+    }
+
+    private static Properties withoutDetailPins(Properties properties) {
+        Properties other = new Properties();
+        other.putAll(properties);
+        other.remove("earth.relief");
+        other.remove("earth.shore");
+        other.remove("earth.forest");
+        return other;
+    }
+
+    private static void setPinProperties(String relief, String shore, String forest) {
+        System.setProperty(SYS_KEYS[0], relief);
+        System.setProperty(SYS_KEYS[1], shore);
+        System.setProperty(SYS_KEYS[2], forest);
     }
 
     private static String[] saveAndClearPinProperties() {
