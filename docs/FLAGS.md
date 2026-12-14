@@ -52,6 +52,18 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 
 A world saves its elevation sources at creation. Bare-earth corrections follow that selection for current worlds. Worlds from before DGM5 keep the legacy correction baseline. Changing a flag does not upgrade existing terrain.
 
+### Opt-in world detail (v1)
+
+Three JVM flags turn on extra ground and forest detail. All are off by default and independent of each other. They have no toggle in the settings files or on the config screen. The only accepted value is `v1`; any other non-empty value stops world creation with an error.
+
+| Flag | Default | What `v1` does in a new world | Read in |
+| --- | --- | --- | --- |
+| `earthplatform.earth.relief` | off | On dry, natural ground (trees, shrubs, grass, bare, moss and lichen) more than 4 blocks above sea level, shows cliffs, rock outcrops, scree and, in drier country, coarse dirt in hollows, chosen from the surveyed slope and shape, with rock types from the lithology map where the world has it. Changes materials only, not heights. Skips towns, ground next to water and layered-rock country | `CubicSettings`, `ReliefRock` |
+| `earthplatform.earth.shore` | off | Makes lakes and rivers shallow by the bank and deeper gradually, and picks lake, river and sea beds (sand, gravel, clay, mud, rock; coral in warm, shallow, gently sloping sea) from depth, temperature and slope. Freezing water and glacial and warm-lagoon lakes keep their usual beds | `CubicSettings`, `ShoreRules` |
+| `earthplatform.earth.forest` | off | Varies forests with climate, season type, slope and nearby open land: tree density, some ground cover, the mix of tree kinds, regional tree shapes, and canopy height where the canopy map has one. Forest margins next to open land are thinner and lower | `CubicSettings`, `EarthForestRules` |
+
+For example, `-Dearthplatform.earth.shore=v1`. The flag is read when a world is made and saved in that world (`earth.relief`, `earth.shore`, `earth.forest`), so it applies to new worlds only. Existing worlds are not changed, and a world made with it keeps it without the flag.
+
 ## Far terrain
 
 | Flag | Default | What it does | Read in |
