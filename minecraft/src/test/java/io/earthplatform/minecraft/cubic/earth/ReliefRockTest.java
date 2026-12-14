@@ -1,0 +1,139 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mojang.serialization.Lifecycle;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class ReliefRockTest {
+    private static Holder<Biome> plains;
+
+    @BeforeAll
+    static void setup() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        plains = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+    }
+
+    private static Surface of(Block top) {
+        return new Surface(plains, top.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 200, 210, false);
+    }
+
+    private static Surface open(Surface s, ReliefRock.Shape shape, double broad) {
+        return ReliefRock.apply(s, WorldCoverSource.GRASSLAND, shape, EarthMaps.NO_ROCK, 700, 10, broad, 0, 100);
+    }
+
+    private static ReliefRock.Shape plane(double slope) { return ReliefRock.shape((east, south) -> 1000 + east * slope); }
+
+    @Test void gentleGroundIsLeftAlone() {
+        assertNull(plane(0.3));
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        assertSame(grass, open(grass, plane(0.3), 1));
+        assertSame(grass, open(grass, plane(0.4), 1), "no scree without a face above, no outcrop on a gentle slope");
+    }
+
+    @Test void realSlopeDecidesCliffsAndOutcrops() {
+        assertEquals(1.2, plane(1.2).slope(), 1e-9);
+        assertTrue(open(of(Blocks.GRASS_BLOCK), plane(1.2), 0).top().is(Blocks.STONE));
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        assertSame(grass, open(grass, plane(0.6), 0), "an ordinary hill keeps most of its grass");
+        assertTrue(open(grass, plane(0.7), 0.8).top().is(Blocks.STONE), "with outcrops in patches");
+    }
+
+    @Test void shortStepsSuchAsRoadCutsAreNotCliffs() {
+        assertNull(ReliefRock.shape((east, south) -> Math.max(-6, Math.min(6, east))));
+    }
+
+    @Test void screeLiesBelowAFaceAndGulliesInHollows() {
+        ReliefRock.Shape foot = ReliefRock.shape((east, south) -> east < 18 ? east * 0.5 : 9 + (east - 18) * 1.6);
+        assertTrue(foot.above() > 0.95);
+        assertTrue(open(of(Blocks.GRASS_BLOCK), foot, 0).top().is(Blocks.GRAVEL));
+        ReliefRock.Shape gully = ReliefRock.shape((east, south) -> east * 0.65 + south * south / 100);
+        assertTrue(open(of(Blocks.GRASS_BLOCK), gully, -0.5).top().is(Blocks.COARSE_DIRT));
+    }
+
+    @Test void guardsSnowIceTownsFieldsAndForest() {
+        ReliefRock.Shape steep = plane(1.2);
+        for (Block block : new Block[] {Blocks.SNOW_BLOCK, Blocks.PACKED_ICE, Blocks.BLUE_ICE, Blocks.POWDER_SNOW, Blocks.CLAY, Blocks.TERRACOTTA}) {
+            Surface s = of(block);
+            assertSame(s, open(s, steep, 1));
+        }
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        for (int cover : new int[] {WorldCoverSource.BUILT_UP, WorldCoverSource.CROPLAND, WorldCoverSource.SNOW_AND_ICE,
+                WorldCoverSource.WATER, WorldCoverSource.WETLAND, WorldCoverSource.MANGROVES, WorldCoverSource.NO_DATA})
+            assertSame(grass, ReliefRock.apply(grass, cover, steep, EarthMaps.NO_ROCK, 700, 10, 1, 0, 100));
+        assertSame(grass, ReliefRock.apply(grass, WorldCoverSource.TREE_COVER, steep, EarthMaps.NO_ROCK, 700, 10, 0, 0, 100));
+    }
+
+    @Test void rockFollowsLithologyAndDryBeds() {
+        assertTrue(ReliefRock.rock(EarthMaps.ACID_PLUTONIC, false, 0.5, 0).is(Blocks.DIORITE));
+        assertTrue(ReliefRock.rock(EarthMaps.BASIC_VOLCANIC, false, 0.5, 0).is(Blocks.SMOOTH_BASALT));
+        boolean banded = false;
+        for (int y = 0; y < 200; y += 4) {
+            var bed = ReliefRock.rock(EarthMaps.SILICICLASTIC, true, 0, y);
+            assertEquals(bed, ReliefRock.rock(EarthMaps.SILICICLASTIC, true, 0.9, y + 3), "a bed is level");
+            banded |= bed.is(Blocks.SANDSTONE);
+            assertTrue(!ReliefRock.rock(EarthMaps.SILICICLASTIC, false, 0, y).is(Blocks.SANDSTONE));
+        }
+        assertTrue(banded);
+    }
+
+    /** A whole generator on a synthetic flank: heights match off and on, and only materials differ. */
+    @Test void reliefChangesMaterialsButNoHeight() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(registry(), 40, -105,
+                (dx, dz) -> 500 + 1.2 * Math.max(-300, Math.min(600, dx)), (dx, dz) -> WorldCoverSource.GRASSLAND)) {
+            EarthGenerator earth = world.generator;
+            int[] ground = new int[2];
+            int painted = 0;
+            for (int voxel : new int[] {1, 8})
+                for (int dx = -96; dx <= 96; dx += 32) for (int dz = -96; dz <= 96; dz += 32) {
+                    int x = world.homeX + dx, z = world.homeZ + dz;
+                    earth.reliefV1 = false;
+                    world.ground(dx, dz, ground);
+                    int y = ground[0], water = ground[1];
+                    Surface off = earth.surface(x, z, y, water, 3, voxel, null);
+                    earth.reliefV1 = true;
+                    world.ground(dx, dz, ground);
+                    assertEquals(y, ground[0]);
+                    assertEquals(water, ground[1]);
+                    Surface on = earth.surface(x, z, y, water, 3, voxel, null);
+                    assertEquals(off.biome(), on.biome());
+                    if (!off.top().equals(on.top())) painted++;
+                }
+            assertTrue(painted > 0, "a steep flank shows rock");
+        }
+    }
+
+    private static Registry<Biome> registry() throws Exception {
+        MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
+        var registries = VanillaRegistries.createLookup();
+        registries.lookupOrThrow(Registries.BIOME).listElements().forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+        try (var in = ReliefRockTest.class.getResourceAsStream("/data/earthplatform/worldgen/biome/glacial_lake.json")) {
+            var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
+            Biome glacial = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, registries), json).getOrThrow();
+            r.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")),
+                    glacial, RegistrationInfo.BUILT_IN);
+        }
+        return r.freeze();
+    }
+}

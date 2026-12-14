@@ -5670,7 +5670,31 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         Surface made = columnSurface(x, z, y, water, slope, voxel, imageryGround);
+        if (reliefV1) made = relieved(made, x, z, y, water, voxel);
         return withoutCoarseDirt(made);
+    }
+
+    /** {@link ReliefRock}'s cliff, outcrop and scree materials over a column's surface; heights are untouched. */
+    private Surface relieved(Surface made, int x, int z, int y, int water, int voxel) {
+        if (cover == null || water != DRY || y <= SEA + 4) return made;
+        // Far voxels read their own level's coarser tiles rather than fetching fine ones over their whole square.
+        int level = Integer.numberOfTrailingZeros(voxel);
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(level)) : WATER_ZOOM);
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (!(mpb > 0)) return made;
+        ReliefRock.Shape shape = ReliefRock.shape((east, south) -> dem.metres(x + 0.5 + east / mpb, z + 0.5 + south / mpb));
+        if (shape == null) return made;
+        int code = groundCover(x, z, voxel);
+        if (!ReliefRock.natural(code) || inTown(x, z, voxel)) return made;
+        for (int k = 0; k < 8; k += 2)
+            if (cover(x + (int) RING_X[k] * 12, z + (int) RING_Z[k] * 12, voxel) == WorldCoverSource.WATER) return made;
+        // Layered country already shows its own beds.
+        if (!quick() && cachedStrata(x, z) != null) return made;
+        Local local = local(x, z, y);
+        double broad = 0.7 * patches.getValue(x / 67.0 + 151.7, z / 67.0 - 88.3) + 0.3 * patches.getValue(x / 19.0 - 37.2, z / 19.0 + 64.9);
+        double kind = 0.75 * patches.getValue(x / 143.0 - 211.4, z / 143.0 + 17.6) + 0.25 * patches.getValue(x / 37.0 + 5.5, z / 37.0 - 119.1);
+        int bedY = y + Mth.floor(5 * patches.getValue(x / 311.0 + 44.0, z / 311.0 + 201.0));
+        return ReliefRock.apply(made, code, shape, maps == null ? EarthMaps.NO_ROCK : rock(x, z), local.rain(), local.temperature(), broad, kind, bedY);
     }
 
     private Surface columnSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
