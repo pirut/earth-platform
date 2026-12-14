@@ -139,10 +139,12 @@ public final class EarthGenerator extends SurfaceGenerator {
     @Nullable private final ImageryGround imageryGround;
     /** Pin value for {@code earth.hydrology} enabling v2 cliff-shadow, reservoir isolation, shore and river-bank rules. */
     public static final String HYDROLOGY_V2 = "v2";
+    /** New worlds keep a confirmed lake surface over small depressions in the survey. */
+    public static final String HYDROLOGY_V3 = "v3";
     /** Narrow rivers the land cover misses, or null in worlds made before them. */
     @Nullable private final RiverMap rivers;
     private boolean surveyedRivers;
-    private boolean hydrologyV2;
+    private boolean hydrologyV2, levelLakeInteriors;
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
     private final MemoryPressure.Hook pressure;
@@ -609,6 +611,13 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Enable v2 hydrology rules (cliff-shadow filter, reservoir isolation, shore floor, surveyed river bank) in pinned worlds. */
     public void enableHydrologyV2() { hydrologyV2 = true; }
+
+    public void enableHydrologyV3() {
+        enableHydrologyV2();
+        levelLakeInteriors = true;
+    }
+
+    public boolean levelLakeInteriors() { return levelLakeInteriors; }
 
     /** Whether v2 terrain-affecting hydrology rules are enabled for this world. */
     public boolean hydrologyV2() { return hydrologyV2; }
@@ -3316,6 +3325,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         int bx = Mth.floor(sx), bz = Mth.floor(sz), found = 0;
         double nearest = NEAR * NEAR, near = Double.NaN;
         double nearestShadow = NEAR * NEAR;
+        int lakeCorners = 0;
         double[] heights = new double[16], distances = new double[16];
         boolean[] drownedFlags = new boolean[16];
         boolean drownedNear = false, fallingNear = false, glacialNear = false;
@@ -3337,6 +3347,10 @@ public final class EarthGenerator extends SurfaceGenerator {
             // In hydrology v2, a lower drowned reservoir outside this column's DROP elevation band cannot win
             // nearest over a sub-grid upland pond sitting between sample centres.
             if (hydrologyV2 && drownedAt && isLowerDrownedOutsideBand(height, level, drownedRef)) continue;
+            // The four survey points enclosing this column always lie inside NEAR.
+            if (levelLakeInteriors && di >= 0 && di <= 1 && dj >= 0 && dj <= 1
+                    && ((reaches.falling[k >> 6] | reaches.glacial[k >> 6]) >>> (k & 63) & 1) == 0)
+                lakeCorners++;
             heights[found] = height;
             drownedFlags[found] = drownedAt;
             distances[found++] = d2;
@@ -3393,8 +3407,13 @@ public final class EarthGenerator extends SurfaceGenerator {
         // the channel. The bank on this column's own ground brings it down; a reservoir's shore, up at the
         // level, does not. A falls' face then keeps whichever of the two reaches that leaves it.
         int column = Mth.floor(SEA + 0.5 + here);
-        if ((drowned || fallingNear) && surface > column + BANK)
-            surface = WaterLevels.capToBanks(surface, column, bankEdge(dem, x, z, voxel, column), BANK);
+        if ((drowned || fallingNear) && surface > column + BANK) {
+            int capped = WaterLevels.capToBanks(surface, column, bankEdge(dem, x, z, voxel, column), BANK);
+            // One low reading at a distant shore can otherwise cut a hole in a broad lake.
+            if (capped < surface && drowned && !fallingNear && lakeCorners == 4 && surface > SEA + TIDAL
+                    && levelLakeInterior(x, z, voxel, surface, heights, drownedFlags, found, true)) return surface;
+            surface = capped;
+        }
         if (fallingNear) return surface;
         if (relief > MOUNTAINS && !drowned && !glacialNear) {
             if (found == 0 && surface < local - DIP && flagsOut != null && flagsOut.length > 3) flagsOut[3] = true;
@@ -3419,7 +3438,24 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (!drowned && surface < SEA) surface = Math.max(surface, Math.min(SEA, local));
         // Drowned ground lies far under its water, which stands at its shores' level, unless the bank
         // beside the column brought that level down to the channel.
-        return drowned ? surface : Math.min(surface, local + BANK);
+        if (drowned || surface <= local + BANK) return surface;
+        // A survey can measure the bed instead of the surface in the middle of a lake.
+        // Only relax the bank cap within one reach, surrounded by level water. Keep it
+        // at narrow channels, dry edges, falls and separate bodies at different heights.
+        if (lakeCorners == 4 && !glacialNear && surface > SEA + TIDAL && surface - local <= DROP
+                && levelLakeInterior(x, z, voxel, surface, heights, drownedFlags, found, false)) return surface;
+        return local + BANK;
+    }
+
+    private boolean levelLakeInterior(double x, double z, int voxel, int surface, double[] heights, boolean[] drownedFlags, int found, boolean drowned) {
+        for (int i = 0; i < found; i++)
+            if (drownedFlags[i] != drowned || Mth.floor(SEA + 0.5 + heights[i]) != surface) return false;
+        CoverMemo memo = coverMemo.get();
+        for (int d = 0; d < 8; d++) {
+            if (!isWorldCoverWater(memo, Mth.floor(x + RING_X[d] * HELD_REACH),
+                    Mth.floor(z + RING_Z[d] * HELD_REACH), voxel)) return false;
+        }
+        return true;
     }
 
     /**

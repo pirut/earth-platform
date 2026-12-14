@@ -67,7 +67,7 @@ class CubicSettingsRiverPinTest {
         assertFalse(CubicSettings.isGlobalRiverJoin(""), "pre-river pin stays non-v2");
         assertThrows(IllegalStateException.class, () -> CubicSettings.isGlobalRiverJoin("unknown-rivers-v99"));
 
-        assertEquals(EarthGenerator.HYDROLOGY_V2, CubicSettings.hydrologyPin());
+        assertEquals(EarthGenerator.HYDROLOGY_V3, CubicSettings.hydrologyPin());
         assertTrue(CubicSettings.isHydrologyV2(EarthGenerator.HYDROLOGY_V2), "v2 pin enables hydrology v2");
         assertFalse(CubicSettings.isHydrologyV2(""), "absent hydrology pin preserves legacy rules");
         assertFalse(CubicSettings.isHydrologyV2("v1"), "explicit v1 hydrology pin preserves legacy rules");
@@ -81,7 +81,7 @@ class CubicSettingsRiverPinTest {
         CubicSettings.cacheFolderOverride = tempDir.resolve("cache");
         CubicSettings.resetForTests();
         try {
-            // 1. New world pinned via pinEarth persists both v2 pins and reopens with hydrologyV2 + RiverMap v2.
+            // 1. New world pinned via pinEarth persists the current pins and reopens with hydrologyV2 + RiverMap v2.
             Path newWorld = tempDir.resolve("new-world");
             CubicSettings.pinEarth(newWorld, EarthSettings.defaults(), "Test Home");
             Properties props = new Properties();
@@ -89,10 +89,17 @@ class CubicSettingsRiverPinTest {
                 props.load(reader);
             }
             assertEquals(RiverMap.V2_ID, props.getProperty("earth.rivers"), "newly pinned worlds must use RiverMap.V2_ID");
-            assertEquals(EarthGenerator.HYDROLOGY_V2, props.getProperty("earth.hydrology"), "newly pinned worlds must pin earth.hydrology=v2");
+            assertEquals(EarthGenerator.HYDROLOGY_V3, props.getProperty("earth.hydrology"));
 
             EarthGenerator openedNew = assertInstanceOf(EarthGenerator.class, CubicSettings.open(newWorld, 42L, biomes));
             assertTrue(openedNew.hydrologyV2(), "new world reopened via CubicSettings.open must enable hydrologyV2");
+            assertTrue(openedNew.levelLakeInteriors());
+            Path oldWorld = tempDir.resolve("legacy-v2");
+            writeEarthProperties(oldWorld, CubicSettings.legacyBaseline(), RiverMap.V2_ID, EarthGenerator.HYDROLOGY_V2);
+            EarthGenerator old = assertInstanceOf(EarthGenerator.class, CubicSettings.open(oldWorld, 42L, biomes));
+            assertTrue(old.hydrologyV2());
+            assertFalse(old.levelLakeInteriors());
+
             assertNotNull(openedNew.rivers(), "new world must load RiverMap");
             assertTrue(openedNew.rivers().isGlobalJoin(), "new world reopened via CubicSettings.open must use RiverMap v2");
 
