@@ -70,6 +70,13 @@ final class RangeFiles implements AutoCloseable {
     }
 
     private final String what, agent;
+    private final String expectedETag;
+
+    /** An optional mosaic was replaced in place. Never decode its new bytes with old offsets. */
+    static final class EditionChanged extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        EditionChanged(String message) { super(message); }
+    }
     private final Duration timeout;
     private final long maxFallbackBytes;
     private final HttpClient http;
@@ -83,6 +90,12 @@ final class RangeFiles implements AutoCloseable {
     }
 
     RangeFiles(String what, String agent, String threadName, int maxConcurrentTransfers, Duration timeout, long maxFallbackBytes) {
+        this(what, agent, threadName, maxConcurrentTransfers, timeout, maxFallbackBytes, null);
+    }
+
+    RangeFiles(String what, String agent, String threadName, int maxConcurrentTransfers, Duration timeout,
+               long maxFallbackBytes, String expectedETag) {
+        this.expectedETag = expectedETag;
         this.what = what;
         this.agent = agent;
         this.timeout = timeout;
@@ -184,6 +197,10 @@ final class RangeFiles implements AutoCloseable {
                 try (rawStream; InputStream bodyStream = bodyDeadline.stream()) {
                     int status = response.statusCode();
                     if (status == 206 || status == 200) {
+                        // A mutable mosaic can get a completely different block directory on update.
+                        // Never combine its new ranges with an earlier edition's cached offsets.
+                        if (expectedETag != null && !expectedETag.equals(response.headers().firstValue("ETag").orElse("")))
+                            throw new EditionChanged(what + " edition changed at " + uri);
                         byte[] body = readBoundedBody(
                                 uri,
                                 status,
@@ -455,6 +472,7 @@ final class RangeFiles implements AutoCloseable {
         } catch (TimeoutException late) {
             throw new MissingTerrainException("Timed out waiting for " + piece);
         } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof EditionChanged changed) throw changed;
             if (failed.getCause() instanceof MissingTerrainException missing) throw missing;
             throw new MissingTerrainException(piece + " failed: " + failed.getCause());
         }

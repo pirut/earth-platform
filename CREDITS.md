@@ -72,7 +72,7 @@ Geoid: EGM96 (NGA, public domain), shipped as a half-degree grid south of 50 S i
 **Attribution and license:**
 
 Canada: High Resolution Digital Elevation Model (HRDEM), Natural Resources Canada. Contains information licensed under the Open Government Licence - Canada.
-License: [Open Government Licence - Canada 2.0](https://open.canada.ca/en/open-government-licence-canada). Changes: blocks of the 2 m mosaic's digital terrain model are read from NRCan's bucket on AWS (canelevation-dem) only where you play, at 8 m and coarser, cached on disk and blended into the elevation above. Turn it off with `-Dearthplatform.earth.hrdem=false`. Natural Resources Canada does not endorse Earth Platform.
+License: [Open Government Licence - Canada 2.0](https://open.canada.ca/en/open-government-licence-canada). Changes: blocks of the 2 m mosaic's digital terrain model are read from NRCan's bucket on AWS (canelevation-dem) only where you play, at 4 m and coarser for new worlds, cached on disk and blended into the elevation above. Turn it off with `-Dearthplatform.earth.hrdem=false`. Natural Resources Canada does not endorse Earth Platform.
 
 ## France: RGE ALTI (downloaded while you play)
 
@@ -132,6 +132,19 @@ License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 JRC Global Surface Water v1.4 (Source: EC JRC/Google; Pekel et al. 2016, Nature 540, 418-422), Copernicus Programme.
 Pekel, J.-F., Cottam, A., Gorelick, N. & Belward, A.S. (2016). High-resolution mapping of global surface water and its long-term changes. *Nature* 540, 418-422. https://doi.org/10.1038/nature20584
 Terms: produced under the Copernicus Programme and provided free of charge, without restriction of use ([data access page](https://global-surface-water.appspot.com/download)). The European Union and the organisations in charge of the Copernicus programme do not incur any liability for any use of these data. Changes: the water occurrence layer is read where you play and turned into river channels in the terrain.
+
+## Switzerland and Liechtenstein elevation
+
+[swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) © swisstopo. Earth Platform reads the production 2 m LV95/LN02 terrain model, resamples it to Web Mercator and blends the survey edges into global terrain. The [index generator](geography/tools/swiss-tiles.py) records a published edition for each square so worlds retain their data choices. See [swisstopo’s open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices).
+
+[swissALTIRegio](https://www.swisstopo.admin.ch/en/height-model-swissaltiregio), 2026 edition, supplies the wider views inside the same mask. Earth Platform resamples and blends these data. Source references for the regional product follow.
+
+- Bundesamt für Landestopografie swisstopo.
+- Tarquini S., I. Isola, M. Favalli, A. Battistini and G. Dotta (2023). [TINITALY, a digital elevation model of Italy with a 10 meters cell size, version 1.1](https://doi.org/10.13127/tinitaly/1.1). Istituto Nazionale di Geofisica e Vulcanologia (INGV).
+- Austria, DGM Österreich from [geoland.at](https://www.geoland.at/).
+- DGM1 for Bavaria from [Bayerische Vermessungsverwaltung](https://www.geodaten.bayern.de/).
+- DGM1 for Baden-Württemberg from [LGL](https://www.lgl-bw.de/), dl-de/by-2-0.
+- [RGEAlti](https://geoservices.ign.fr/rgealti#telechargement5m), Institut National de l’information géographique et forestière, original data updated July 2023.
 
 ## Helgoland elevation: Schleswig-Holstein DGM5 (bundled)
 

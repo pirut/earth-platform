@@ -9,6 +9,7 @@ import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.Dgm5Elevation;
+import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.EstonianRivers;
 import io.earthplatform.geography.globe.GsiElevation;
 import io.earthplatform.geography.globe.HrdemElevation;
@@ -145,6 +146,9 @@ public final class EarthGenerator extends SurfaceGenerator {
     @Nullable private final RiverMap rivers;
     private boolean surveyedRivers;
     private boolean hydrologyV2, levelLakeInteriors;
+    public static final String ALPINE_FACES = "v1";
+    private boolean alpineFaces;
+
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
     private final MemoryPressure.Hook pressure;
@@ -622,6 +626,8 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Whether v2 terrain-affecting hydrology rules are enabled for this world. */
     public boolean hydrologyV2() { return hydrologyV2; }
 
+    public void enableAlpineFaces() { alpineFaces = true; }
+
     /** Narrow river map used by this world, or null when disabled. */
     @Nullable public RiverMap rivers() { return rivers; }
 
@@ -710,6 +716,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof HrdemElevation) ? ". " + HrdemElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof IgnElevation) ? ". " + IgnElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof GsiElevation) ? ". " + GsiElevation.ATTRIBUTION : "")
+                + (tiles.layers().stream().anyMatch(layer -> layer instanceof SwissAlti3dElevation) ? ". " + SwissAlti3dElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof Dgm5Elevation) ? ". " + Dgm5Elevation.ATTRIBUTION : "")
                 + (cover == null ? "" : ". Land cover: " + WorldCoverSource.ATTRIBUTION)
                 + (climate == null ? "" : ". Climate: " + ClimateSource.ATTRIBUTION)
@@ -6098,7 +6105,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 double kind = rockKind(x, z);
                 BlockState top = cliff || steep > 0.7 ? STONE : patch > 0.3 ? GRAVEL : patch < -0.3 ? ANDESITE
                         : kind < (scree ? 0 : 0.3) ? STONE : kind < 0.6 ? GRAVEL : COARSE_DIRT;
-                if (top == STONE && paleRock(x, z)) top = kind < -0.1 ? DIORITE : ANDESITE;
+                if (top == STONE) top = faceRock(x, z, y, voxel, kind, -0.1);
                 return new Surface(stonyPeaks, top, STONE, 0, 0, 0, 0, 0, false);
             }
             case WorldCoverSource.SNOW_AND_ICE -> {
@@ -6106,10 +6113,12 @@ public final class EarthGenerator extends SurfaceGenerator {
                 // Drifts of powder snow lie on the gentler slopes.
                 // Judged on the survey's slope over a few blocks, not the block steps, which detail roughens.
                 double face = surveySlope(x, z);
-                if (face > 1.6 || face > 1.3 && patch > 0.3) {
+                double drift = alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch;
+                if (exposedFace(alpineFaces, y, face, drift)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
                     if (y < SEA + 600) return new Surface(frozenPeaks, BLUE_ICE, PACKED_ICE, 0, 0, 0, 0, 0, false);
-                    return rock(x, z, roll);
+                    BlockState exposed = faceRock(x, z, y, voxel, rockKind(x, z), 0.1);
+                    return new Surface(stonyPeaks, exposed, STONE, 0, 0, 0, 0, 0, false);
                 }
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
                 // following the map's 10 m pixels.
@@ -6118,7 +6127,8 @@ public final class EarthGenerator extends SurfaceGenerator {
                 // deep blue where it is cleanest and patches of old snow, as Perito Moreno's and Greenland's
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
                 // following the climate's contour.
-                if (local.warmest() + 2 * patch > ICE_MELT) {
+                double melt = ICE_MELT + (alpineFaces ? 1.5 * Mth.clamp((y - SEA - 600) / 900.0, 0, 1) : 0);
+                if (local.warmest() + 2 * patch > melt) {
                     BlockState ice = patch > 0.55 ? BLUE_ICE : patch > ICE_SNOW ? PACKED_ICE : SNOW_BLOCK;
                     return new Surface(frozenPeaks, ice, PACKED_ICE, 0, 0, 0, 0, 0, false);
                 }
@@ -6199,9 +6209,28 @@ public final class EarthGenerator extends SurfaceGenerator {
         return Math.sqrt(dx * dx + dz * dz) / (16 * grid.groundMetresPerBlock(x, z));
     }
 
-    /** Bare rock, pale granite where the mountains are granite. */
-    private Surface rock(int x, int z, int roll) {
-        return paleRock(x, z) ? new Surface(stonyPeaks, rockKind(x, z) < 0.1 ? DIORITE : ANDESITE, STONE, 0, 0, 0, 0, 0, false) : rock();
+    // A rise of one metre per metre is 45 degrees. Expose steep rock in broken bands
+    // without turning low icefalls or level glacial shelves into bare ground.
+    static boolean exposedFace(boolean alpine, int y, double face, double patch) {
+        if (alpine && y > SEA + 600) {
+            double high = Math.min(1, (y - SEA - 600) / 900.0);
+            double old = patch > 0.3 ? 1.3 : 1.6;
+            return face > old + high * (1.15 - 0.32 * patch - old);
+        }
+        return face > 1.6 || face > 1.3 && patch > 0.3;
+    }
+
+    /** Keep coherent outcrops on distant and poorly surveyed slopes. Only the material
+     * varies. The finer grain fades out before it becomes isolated pixels at distance. */
+    private BlockState faceRock(int x, int z, int y, int voxel, double grain, double paleThreshold) {
+        if (!alpineFaces) return paleRock(x, z) ? (grain < paleThreshold ? DIORITE : ANDESITE) : STONE;
+        double large = patches.getValue(x / 112.0 + 8.6, z / 112.0 - 11.8);
+        double kind = 0.65 * large + 0.35 * patches.getValue(x / 41.0, z / 41.0);
+        kind += Math.max(0, 1 - voxel / 8.0) * 0.28 * grain;
+        boolean granite = maps != null && EarthMaps.granitic(rock(x, z));
+        if (granite || y < SEA + 1500 + 400 * large && glacierFed(x, z))
+            return kind < paleThreshold ? DIORITE : ANDESITE;
+        return kind < -0.42 ? TUFF : kind < -0.1 ? ANDESITE : STONE;
     }
 
     /**

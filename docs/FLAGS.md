@@ -36,6 +36,7 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 | `earthplatform.earth.home` | Yosemite Valley | Default home of new worlds, as `LAT,LON` | `EarthSettings` |
 | `earthplatform.earth.copernicus` | on | `false` leaves the Copernicus 30 m fill out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.3dep` | on | `false` leaves the USGS 3DEP layer (United States) out of new worlds | `CubicSettings.elevation()` |
+| `earthplatform.earth.swiss` | on | `false` leaves swissALTI3D (Switzerland and Liechtenstein) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.hrdem` | on | `false` leaves NRCan HRDEM (Canada) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.rema` | on | `false` leaves REMA (Antarctica) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.ign` | on | `false` leaves IGN RGE ALTI (France) out of new worlds | `CubicSettings.elevation()` |

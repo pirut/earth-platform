@@ -1,0 +1,188 @@
+package io.earthplatform.geography.globe;
+
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class SwissAlti3dElevationTest {
+    @TempDir Path cache;
+
+    @Test void projectionMatchesIndependentLv95Coordinates() {
+        double[] out = new double[2];
+        SwissAlti3dElevation.project(45.9764131, 7.6586139, out);
+        assertEquals(2617049, out[0], 1);
+        assertEquals(1091673, out[1], 1);
+        SwissAlti3dElevation.project(46.951082877, 7.438632495, out);
+        assertEquals(2600000, out[0], .1);
+        assertEquals(1200000, out[1], .1);
+    }
+
+    @Test void projectedMeshStaysWithinOneCentimetreAtBothSupportedLods() {
+        double[] e = new double[65536], n = new double[e.length], exact = new double[2];
+        for (int z : new int[]{14, 15}) {
+            double world = 256.0 * (1 << z);
+            int tx = (int) ((7.6586139 + 180) / 360 * (1 << z));
+            int ty = (int) ((1 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(45.9764131) / 2)) / Math.PI) / 2 * (1 << z));
+            SwissAlti3dElevation.positions(world, tx, ty, e, n);
+            for (int j = 0; j < 256; j += 7) for (int i = 0; i < 256; i += 7) {
+                SwissAlti3dElevation.project(MercatorTileLayer.latitude(world, ty * 256.0 + j + .5),
+                        (tx * 256.0 + i + .5) / world * 360 - 180, exact);
+                assertEquals(exact[0], e[j * 256 + i], .01);
+                assertEquals(exact[1], n[j * 256 + i], .01);
+            }
+        }
+    }
+
+    @Test void manifestUsesPublishedEditionAndDoesNotFadeInternalSeams() {
+        assertTrue(SwissAlti3dElevation.name(SwissAlti3dElevation.file(2617, 1091))
+                .endsWith("_2617-1091_2_2056_5728.tif"));
+        assertEquals(1, SwissAlti3dElevation.coverageWeight(2617000, 1091500), 0);
+        assertEquals(0, SwissAlti3dElevation.coverageWeight(0, 0), 0);
+        boolean foundEdge = false;
+        for (int n = 1070; n < 1310 && !foundEdge; n++) for (int e = 2480; e < 2840; e++) {
+            if (SwissTiles.year(e, n) == 0 || SwissTiles.year(e - 1, n) != 0) continue;
+            double near = SwissAlti3dElevation.coverageWeight(e * 1000 + 1, n * 1000 + 500);
+            double halfway = SwissAlti3dElevation.coverageWeight(e * 1000 + 120, n * 1000 + 500);
+            double inside = SwissAlti3dElevation.coverageWeight(e * 1000 + 300, n * 1000 + 500);
+            assertTrue(near < halfway && halfway < inside);
+            assertEquals(.5, halfway, 1e-10);
+            foundEdge = true;
+            break;
+        }
+        assertTrue(foundEdge);
+    }
+
+    @Test void rangesCrossSourceSeamsAndReplayExactlyOffline() throws Exception {
+        verifyRanges(15);
+        verifyRanges(14);
+    }
+
+    private void verifyRanges(int z) throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", ex -> {
+            requests.incrementAndGet();
+            String path = ex.getRequestURI().getPath();
+            String[] parts = path.substring(path.lastIndexOf('/') + 1).split("_");
+            String[] km = parts[2].split("-");
+            byte[] bytes = cog(Integer.parseInt(km[0]), Integer.parseInt(km[1]));
+            String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
+            int start = Integer.parseInt(span[0]), end = Math.min(bytes.length - 1, Integer.parseInt(span[1]));
+            ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + bytes.length);
+            ex.sendResponseHeaders(206, end - start + 1);
+            ex.getResponseBody().write(bytes, start, end - start + 1);
+            ex.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        int tx = (int) ((7.6586139 + 180) / 360 * (1 << z));
+        int ty = (int) ((1 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(45.9764131) / 2)) / Math.PI) / 2 * (1 << z));
+        Path zoomCache = cache.resolve(Integer.toString(z));
+        float[] online = new float[65536]; Arrays.fill(online, 1200);
+        try (var layer = new SwissAlti3dElevation(base, zoomCache, true, 4, 2, Duration.ofSeconds(5))) {
+            Object plan = layer.plan(z, tx, ty);
+            layer.refine(z, tx, ty, online, plan);
+            float[] sea = new float[65536]; layer.refine(z, tx, ty, sea, plan);
+            assertArrayEquals(new float[65536], sea);
+            double world = 256.0 * (1 << z);
+            double[] xy = new double[2];
+            for (int j = 0; j < 256; j += 7) for (int i = 0; i < 256; i += 7) {
+                SwissAlti3dElevation.project(MercatorTileLayer.latitude(world, ty * 256.0 + j + .5),
+                        (tx * 256.0 + i + .5) / world * 360 - 180, xy);
+                if (xy[0] > 2617205 && xy[0] < 2617295) {
+                    assertEquals(1200, online[j * 256 + i], 0, "no-data stays composite");
+                } else if (xy[0] < 2617195 || xy[0] > 2617305) {
+                    assertEquals(2000 + (xy[0] - 2617000) * .02 + (xy[1] - 1091000) * .03,
+                            online[j * 256 + i], .002, "pixel " + i + "," + j);
+                }
+            }
+            assertTrue(requests.get() < 100, "bounded range requests: " + requests);
+            int before = requests.get();
+            layer.refine(9, 0, 0, sea);
+            assertEquals(before, requests.get());
+        } finally { server.stop(0); }
+        float[] offline = new float[65536]; Arrays.fill(offline, 1200);
+        try (var layer = new SwissAlti3dElevation(base, zoomCache, false, 1, 1, Duration.ofSeconds(1))) {
+            layer.refine(z, tx, ty, offline);
+            assertArrayEquals(online, offline);
+        }
+    }
+
+    @Test void regionalOverviewPreservesRidgeAndRejectsChangedFileOffsets() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var edition = new java.util.concurrent.atomic.AtomicReference<>(SwissAlti3dElevation.REGIONAL_ETAG);
+        byte[] data = cog(2617, 1091);
+        var bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        // Scale the test raster to 10 m and centre it over the ridge.
+        bytes.position(512);
+        bytes.putDouble(10).putDouble(10);
+        bytes.position(560);
+        bytes.putDouble(2614500).putDouble(1094000);
+        for (int i = 1024; i < data.length; i += 4) bytes.putFloat(i, 4450);
+        server.createContext("/ch.swisstopo.swissaltiregio/", ex -> {
+            String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
+            int start = Integer.parseInt(span[0]), end = Math.min(data.length - 1, Integer.parseInt(span[1]));
+            ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + data.length);
+            ex.getResponseHeaders().set("ETag", edition.get());
+            ex.sendResponseHeaders(206, end - start + 1);
+            ex.getResponseBody().write(data, start, end - start + 1);
+            ex.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try {
+            int x = (int) ((7.6586139 + 180) / 360 * 8192);
+            int y = (int) ((1 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(45.9764131) / 2)) / Math.PI) * 4096);
+            float[] tile = new float[65536];
+            Arrays.fill(tile, 4300);
+            try (var layer = new SwissAlti3dElevation(base, cache, true, 4, 2, Duration.ofSeconds(5))) {
+                layer.refine(13, x, y, tile);
+                assertEquals(4450, tile[128 * 256 + 128], .01);
+            }
+            edition.set("changed");
+            try (var layer = new SwissAlti3dElevation(base, cache.resolve("fresh"), true, 4, 2, Duration.ofSeconds(5))) {
+                Arrays.fill(tile, 4300);
+                layer.refine(13, x, y, tile);
+                assertEquals(4300, tile[128 * 256 + 128], 0, "a replaced mosaic must leave the composite intact");
+            }
+        } finally { server.stop(0); }
+    }
+
+    /** Small uncompressed float COG with real projected pixel centres and a 4 m overview. */
+    private static byte[] cog(int east, int north) {
+        int ifdSize = 2 + 13 * 12 + 4, extras = 512, data = 1024;
+        int fullBytes = 512 * 512 * 4, smallBytes = 256 * 256 * 4;
+        ByteBuffer b = ByteBuffer.allocate(data + fullBytes + smallBytes).order(ByteOrder.LITTLE_ENDIAN);
+        b.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(8);
+        for (int l = 0; l < 2; l++) {
+            int block = l == 0 ? 512 : 256, width = l == 0 ? 500 : 250;
+            int[][] tags = {{256,4,1,width},{257,4,1,width},{258,3,1,32},{259,3,1,1},
+                    {277,3,1,1},{322,4,1,block},{323,4,1,block},
+                    {324,4,1,l == 0 ? data : data + fullBytes},
+                    {325,4,1,l == 0 ? fullBytes : smallBytes},{339,3,1,3},
+                    {33550,12,3,extras},{33922,12,6,extras + 24},{317,3,1,1}};
+            b.position(8 + l * ifdSize); b.putShort((short) tags.length);
+            for (int[] t : tags) b.putShort((short) t[0]).putShort((short) t[1]).putInt(t[2]).putInt(t[3]);
+            b.putInt(l == 0 ? 8 + ifdSize : 0);
+            b.position(l == 0 ? data : data + fullBytes);
+            for (int r = 0; r < block; r++) for (int c = 0; c < block; c++) {
+                double x = east * 1000.0 + (c + .5) * 1000 / width;
+                double y = (north + 1) * 1000.0 - (r + .5) * 1000 / width;
+                b.putFloat(x >= 2617200 && x < 2617300 ? -9999f
+                        : (float) (2000 + (x - 2617000) * .02 + (y - 1091000) * .03));
+            }
+        }
+        b.position(extras); b.putDouble(2).putDouble(2).putDouble(0);
+        b.putDouble(0).putDouble(0).putDouble(0).putDouble(east * 1000.0).putDouble((north + 1) * 1000.0).putDouble(0);
+        return b.array();
+    }
+}

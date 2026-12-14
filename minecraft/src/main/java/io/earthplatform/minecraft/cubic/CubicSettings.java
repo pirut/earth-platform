@@ -21,6 +21,7 @@ import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.geography.globe.Drainage;
 import io.earthplatform.geography.globe.EstonianRivers;
 import io.earthplatform.geography.globe.Dgm5Elevation;
+import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
@@ -62,7 +63,8 @@ public final class CubicSettings {
     private static final Map<String, TerrariumTileSource> tiles = new HashMap<>();
     private static CopernicusSource copernicus;
     private static RemaElevation rema;
-    private static HrdemElevation hrdem;
+    private static HrdemElevation hrdem, detailedHrdem;
+    private static SwissAlti3dElevation swiss;
     private static IgnElevation ign;
     private static GsiElevation gsi;
     /** 3DEP by each way of reading it a world may pin. */
@@ -143,6 +145,11 @@ public final class CubicSettings {
                         coverId.isEmpty() || imageryId.isEmpty() ? null : imagery(), coverId.isEmpty() || riversId.isEmpty() ? null : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId),
                         coverId.isEmpty() || groundId.isEmpty() ? null : bareEarth(elevationId));
                 if (cavesId.isEmpty()) earth.legacyCaves();
+                String faces = properties.getProperty("earth.alpineFaces", "");
+                if (!faces.isEmpty()) {
+                    if (!EarthGenerator.ALPINE_FACES.equals(faces)) throw new IllegalStateException("Unsupported alpine faces '" + faces + "' in " + file);
+                    earth.enableAlpineFaces();
+                }
                 if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
                 else if (hydrologyV2) earth.enableHydrologyV2();
                 String surveysId = properties.getProperty("earth.riverSurveys", "");
@@ -214,6 +221,7 @@ public final class CubicSettings {
         properties.setProperty("earth.metresPerBlock", Double.toString(earth.metresPerBlock()));
         properties.setProperty("earth.projection", earth.projection());
         properties.setProperty("earth.elevation", elevation());
+        properties.setProperty("earth.alpineFaces", EarthGenerator.ALPINE_FACES);
         properties.setProperty("earth.cover", WorldCoverSource.DATASET_ID);
         properties.setProperty("earth.climate", ClimateSource.DATASET_ID);
         properties.setProperty("earth.rivers", riversPin());
@@ -301,10 +309,11 @@ public final class CubicSettings {
     /**
      * The elevation pin for new worlds: the Terrarium composite, then the layers laid over it, joined
      * by '+'. The Copernicus fill, Canada from HRDEM, the United States from 3DEP, Antarctica from REMA,
-     * France from IGN and Japan from GSI are on unless the game runs with
+     * France from IGN, Japan from GSI and Switzerland from swisstopo are on unless the game runs with
      * {@code -Dearthplatform.earth.copernicus=false}, {@code -Dearthplatform.earth.hrdem=false},
      * {@code -Dearthplatform.earth.3dep=false}, {@code -Dearthplatform.earth.rema=false},
-     * {@code -Dearthplatform.earth.ign=false} or {@code -Dearthplatform.earth.gsi=false}. Each national
+     * {@code -Dearthplatform.earth.ign=false}, {@code -Dearthplatform.earth.gsi=false}
+     * or {@code -Dearthplatform.earth.swiss=false}. Each national
      * source covers only its own country, so their order matters only at a border: 3DEP follows HRDEM,
      * and the United States keeps 3DEP.
      */
@@ -328,11 +337,12 @@ public final class CubicSettings {
     private static String baselineElevation() {
         String pin = TerrariumTileSource.V2_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.GEOID_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DATASET_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.GRADED_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DETAILED_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.rema"))) pin += "+" + RemaElevation.DATASET_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.ign"))) pin += "+" + IgnElevation.DATASET_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.gsi"))) pin += "+" + GsiElevation.DATASET_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.swiss"))) pin += "+" + SwissAlti3dElevation.ID;
         return pin;
     }
 
@@ -399,8 +409,10 @@ public final class CubicSettings {
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());
             else if (HrdemElevation.DATASET_ID.equals(ids[i])) layers.add(hrdem());
+            else if (HrdemElevation.DETAILED_ID.equals(ids[i])) layers.add(hrdem(true));
             else if (IgnElevation.DATASET_ID.equals(ids[i])) layers.add(ign());
             else if (GsiElevation.DATASET_ID.equals(ids[i])) layers.add(gsi());
+            else if (SwissAlti3dElevation.ID.equals(ids[i])) layers.add(swiss());
             else if (Dgm5Elevation.ID.equals(ids[i])) layers.add(new Dgm5Elevation());
             else throw new IllegalStateException("Unsupported elevation layer '" + ids[i] + "' in '" + pin + "'");
         }
@@ -494,17 +506,34 @@ public final class CubicSettings {
     }
 
     /** Canada from HRDEM lidar, cached on disk beside the elevation tiles. */
-    public static synchronized HrdemElevation hrdem() {
-        if (hrdem == null) {
-            Path cache = cacheFolder().resolve(HrdemElevation.DATASET_ID);
+    public static HrdemElevation hrdem() { return hrdem(false); }
+
+    private static synchronized HrdemElevation hrdem(boolean detailed) {
+        HrdemElevation known = detailed ? detailedHrdem : hrdem;
+        if (known != null) return known;
+        Path cache = cacheFolder().resolve(HrdemElevation.DATASET_ID);
+        try {
+            known = new HrdemElevation(HrdemElevation.AWS_HRDEM, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                    blocksKept(), transfers(6, 24), Duration.ofSeconds(30), detailed);
+            if (detailed) detailedHrdem = known;
+            else hrdem = known;
+            return known;
+        } catch (IOException failure) {
+            throw new UncheckedIOException("Could not open the HRDEM elevation cache at " + cache, failure);
+        }
+    }
+
+    private static synchronized SwissAlti3dElevation swiss() {
+        if (swiss == null) {
+            Path cache = cacheFolder().resolve(SwissAlti3dElevation.ID);
             try {
-                hrdem = new HrdemElevation(HrdemElevation.AWS_HRDEM, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        blocksKept(), transfers(6, 24), Duration.ofSeconds(30));
+                swiss = new SwissAlti3dElevation(SwissAlti3dElevation.BASE, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                        blocksKept(), transfers(4, 12), Duration.ofSeconds(30));
             } catch (IOException failure) {
-                throw new UncheckedIOException("Could not open the HRDEM elevation cache at " + cache, failure);
+                throw new UncheckedIOException("Could not open the swissALTI3D elevation cache at " + cache, failure);
             }
         }
-        return hrdem;
+        return swiss;
     }
 
     /**
@@ -556,6 +585,8 @@ public final class CubicSettings {
         if (copernicus != null) { copernicus.close(); copernicus = null; }
         if (rema != null) { rema.close(); rema = null; }
         if (hrdem != null) { hrdem.close(); hrdem = null; }
+        if (detailedHrdem != null) { detailedHrdem.close(); detailedHrdem = null; }
+        if (swiss != null) { swiss.close(); swiss = null; }
         if (ign != null) { ign.close(); ign = null; }
         if (gsi != null) { gsi.close(); gsi = null; }
         for (int i = 0; i < usgs.length; i++) {
@@ -604,6 +635,8 @@ public final class CubicSettings {
         Path base = cacheRoot.resolve(BareEarth.ID);
         boolean hasV2 = false, hasGeoid = false;
         for (String token : elevationPin.split("\\+")) {
+            if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
+                    || UsgsElevation.DETAILED_ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }

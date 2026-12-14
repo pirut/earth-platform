@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.Dgm5Elevation;
+import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,9 @@ class CubicSettingsElevationPinTest {
                 "v1+glo30-fill-v1 keeps existing bare-earth-v1 folder");
 
         Path v2Cache = CubicSettings.bareEarthCache(root, CubicSettings.elevation());
+        String suisse = "+" + SwissAlti3dElevation.ID;
+        assertTrue(CubicSettings.elevation().contains(suisse));
+        assertNotEquals(v2Cache, CubicSettings.bareEarthCache(root, CubicSettings.elevation().replace(suisse, "")));
         assertNotEquals(legacyBase, v2Cache, "v2 pin must use a namespaced subfolder");
         assertTrue(v2Cache.startsWith(legacyBase), "v2 cache should live inside bare-earth-v1/");
 
