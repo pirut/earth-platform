@@ -2061,6 +2061,10 @@ public final class EarthGenerator extends SurfaceGenerator {
      * deeper than {@value #LAGOON_DEPTH} blocks or the bathymetry.
      */
     private int lagoonBed(int x, int z, double metres, int voxel) {
+        // seabed is already at or below SEA - min(LAGOON_DEPTH, lakeDepth) with cover.
+        // Keep the old fallback for missing cover, real depths and NaN elevations.
+        if (cover != null && metres >= -LAGOON_DEPTH)
+            return SEA - Math.min(Math.min(LAGOON_DEPTH, lowland(x, z)), lakeDepth(x, z, voxel));
         int bed = seabed(x, z, metres, voxel);
         // Where the detail holds real depths deeper than a lagoon lies, as in the North Sea, they stand.
         return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - Math.min(Math.min(LAGOON_DEPTH, lowland(x, z)), lakeDepth(x, z, voxel)));
@@ -5148,6 +5152,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     private int lakeDepth(int x, int z, int voxel, double cap, boolean shallowProfile) {
         double scale = Math.max(1, voxel / 6.0), inner = 0, distance = -1;
+        int knownRings = 0, firstLandMask = 0;
         for (int radius : RINGS) {
             double r = radius * scale;
             int landMask = 0;
@@ -5155,6 +5160,8 @@ public final class EarthGenerator extends SurfaceGenerator {
                 int code = cover(x + RING_X[k] * r, z + RING_Z[k] * r, voxel);
                 if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA) landMask |= 1 << k;
             }
+            knownRings++;
+            firstLandMask = landMask;
             if (landMask != 0) {
                 int land = Integer.bitCount(landMask);
                 distance = inner + (r - inner) * (1 - land / 8.0);
@@ -5191,7 +5198,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             double radius = bodyRadius((px, pz) -> {
                 int code = cover(px, pz, voxel);
                 return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA;
-            }, x, z, scale);
+            }, x, z, scale, knownRings, firstLandMask);
             cap = Math.min(cap, bodyDepthCap(radius));
         }
         double noise = patches.getValue(x / 23.0, z / 23.0);
@@ -5217,6 +5224,25 @@ public final class EarthGenerator extends SurfaceGenerator {
             double length = BODY_RAYS[BODY_RAYS.length - 1] * scale, inner = 0;
             for (double ray : BODY_RAYS) {
                 double r = ray * scale;
+                if (!water.water(x + RING_X[k] * r, z + RING_Z[k] * r)) { length = (inner + r) / 2; break; }
+                inner = r;
+            }
+            sum += length;
+        }
+        return sum / 8;
+    }
+
+    /** Reuse lakeDepth's wet rings and its final ring's land mask; RINGS is BODY_RAYS' prefix. */
+    static double bodyRadius(WaterProbe water, double x, double z, double scale, int knownRings, int landMask) {
+        double sum = 0;
+        for (int k = 0; k < 8; k++) {
+            double inner = BODY_RAYS[knownRings - 1] * scale;
+            double length = BODY_RAYS[BODY_RAYS.length - 1] * scale;
+            if ((landMask & (1 << k)) != 0) {
+                double previous = knownRings == 1 ? 0 : BODY_RAYS[knownRings - 2] * scale;
+                length = (previous + inner) / 2;
+            } else for (int i = knownRings; i < BODY_RAYS.length; i++) {
+                double r = BODY_RAYS[i] * scale;
                 if (!water.water(x + RING_X[k] * r, z + RING_Z[k] * r)) { length = (inner + r) / 2; break; }
                 inner = r;
             }
