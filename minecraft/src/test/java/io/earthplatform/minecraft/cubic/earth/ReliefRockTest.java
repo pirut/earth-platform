@@ -159,6 +159,44 @@ class ReliefRockTest {
         assertTrue(open(grass, gully, -0.5).top().is(Blocks.COARSE_DIRT));
     }
 
+    @Test void v2ShowsTheSameTopsAcrossSmallStepsAsOnTheUninterruptedPlane() {
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        for (double angle : new double[] {0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4, Math.PI}) {
+            double ux = Math.cos(angle), uz = Math.sin(angle);
+            for (double slope : new double[] {0.4, 0.6, 0.7}) {
+                ReliefRock.Shape plane = ReliefRock.shape((east, south) -> 500 + slope * (east * ux + south * uz), true);
+                for (int height = 1; height <= 10; height++)
+                    for (int rise : new int[] {-height, height})
+                        for (int edge : new int[] {-6, 6}) {
+                            ReliefRock.Shape joined = ReliefRock.shape((east, south) -> {
+                                double along = east * ux + south * uz;
+                                return 500 + slope * along + (along >= edge ? rise : 0);
+                            }, true);
+                            for (double broad : new double[] {-1, -0.4, -0.35, 0, 0.25})
+                                assertEquals(open(grass, plane, broad).top(), open(grass, joined, broad).top(),
+                                        "angle " + angle + " slope " + slope + " rise " + rise + " edge " + edge + " broad " + broad);
+                        }
+            }
+        }
+    }
+
+    @Test void v2KeepsSustainedRibsAndGulliesAlongTheSampleAxes() {
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        for (double angle : new double[] {0, Math.PI / 2, Math.PI, 3 * Math.PI / 2}) {
+            double ux = Math.cos(angle), uz = Math.sin(angle);
+            for (int bend : new int[] {-1, 1}) {
+                ReliefRock.Shape shape = ReliefRock.shape((east, south) -> {
+                    double along = east * ux + south * uz, across = south * ux - east * uz;
+                    return 500 + 0.65 * along + bend * across * across / 100;
+                }, true);
+                assertEquals(0.65, shape.slope(), 1e-9);
+                assertEquals(bend * 0.06, shape.hollow(), 1e-9);
+                Block top = bend < 0 ? Blocks.STONE : Blocks.COARSE_DIRT;
+                assertTrue(open(grass, shape, bend < 0 ? 0.3 : -0.5).top().is(top));
+            }
+        }
+    }
+
     @Test void v2KeepsRealCliffsOutcropsAndTalusWithTheSameSampleBudget() {
         for (double angle : new double[] {0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4, Math.PI}) {
             double ux = Math.cos(angle), uz = Math.sin(angle);
