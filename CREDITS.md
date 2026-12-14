@@ -52,6 +52,8 @@ Changes: tiles are fetched from the USGS National Map staged products (prd-tnm o
 
 ## United States: USGS 3DEP 1 m (experimental offline pilot)
 
+**Thank you** to the U.S. Geological Survey and its partners for the public-domain 1 m bare-earth DEM used in this experimental offline pilot.
+
 USGS 3DEP 1 m bare-earth DEM, WA_PierceCounty_2020_A20 (public domain), courtesy of the U.S. Geological Survey. Experimental offline pilot only; no runtime use. Changes: native UTM crop and computed comparison hillshade. The USGS does not endorse Earth Platform.
 
 Project: [USGS 1 Meter 10 x56y522 WA_PierceCounty_2020_A20](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/WA_PierceCounty_2020_A20/metadata/USGS_1M_10_x56y522_WA_PierceCounty_2020_A20.xml). Source metadata identifies bare ground, NAD83 UTM zone 10N, NAVD88 metres and public-domain status. This pilot preserves a 1 m grid; it has no game-data binding.
