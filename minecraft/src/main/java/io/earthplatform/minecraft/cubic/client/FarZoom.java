@@ -609,6 +609,14 @@ final class FarZoom {
             // The viewport fan uses quantised pitch. At grazing angles that can move the hit
             // by kilometres. Trace one true-pitch sightline, retaining the stable yaw bin.
             double angle = Math.toRadians(pitch);
+            // Keep the split set stable within a yaw bin. At 50 km even 0.025°
+            // can move a hit by 22 blocks, so rank only the already wanted columns
+            // using the real heading at the distance traced by the stable ray.
+            if (aim != null) {
+                double heading = Math.toRadians(yaw);
+                hits.aimX = -Math.sin(heading) * Math.cos(angle);
+                hits.aimZ = Math.cos(heading) * Math.cos(angle);
+            }
             focus(rayColumns, eyeX, eyeY, eyeZ, -sinY * Math.cos(angle), -Math.sin(angle),
                     cosY * Math.cos(angle), startT, reach, hits);
         }
@@ -797,6 +805,7 @@ final class FarZoom {
     private static final class Visibility {
         @Nullable LongArrayList aim;
         int centers;
+        double aimX, aimZ;
         private final Long2ObjectOpenHashMap<float[]> pages = new Long2ObjectOpenHashMap<>();
         private final float[][] hot = new float[Far.MAX_LEVEL + 1][];
         private final long[] tags = new long[Far.MAX_LEVEL + 1];
@@ -1002,11 +1011,12 @@ final class FarZoom {
         // sibling group. Include both sides at boundaries, for the top and base hits.
         if (hits.aim != null) {
             // Suppress sub-centimetre drift from float pitch or sin(pi) at a boundary.
-            int cx = Far.column((int) Math.floor(ex + dx * distance + 0.01), finest);
-            int cz = Far.column((int) Math.floor(ez + dz * distance + 0.01), finest);
+            int ax0 = (int) Math.floor(ex + hits.aimX * distance + 0.01);
+            int az0 = (int) Math.floor(ez + hits.aimZ * distance + 0.01);
+            int cx = Far.column(ax0, finest), cz = Far.column(az0, finest);
             hits.aim.add(hits.centers++, Far.key(finest, cx, cz));
-            for (int ax = Far.column(x - 1, finest); ax <= Far.column(x + 1, finest); ax++)
-                for (int az = Far.column(z - 1, finest); az <= Far.column(z + 1, finest); az++)
+            for (int ax = Far.column(ax0 - 1, finest); ax <= Far.column(ax0 + 1, finest); ax++)
+                for (int az = Far.column(az0 - 1, finest); az <= Far.column(az0 + 1, finest); az++)
                     if (ax != cx || az != cz) hits.aim.add(Far.key(finest, ax, az));
         }
         for (int level = Far.MAX_LEVEL; level > finest; level--) {

@@ -171,9 +171,8 @@ class FarZoomPlanTest {
 
     @Test void coldViewRequestsBothSightlinePathsInTheFirst64Slots() {
         var window = new Far.Window(0, 0, Far.MIN_LEVEL, Far.hole(), Far.outer());
-        for (int distance : new int[] {8000, -8000, 50000, -50000}) {
+        for (int distance : new int[] {8000, 50000}) for (float yaw : new float[] {0, 180, 12.321F}) {
             float pitch = (float) Math.toDegrees(Math.atan(EYE / Math.abs(distance)));
-            float yaw = distance < 0 ? 180 : 0;
             FarZoom view = FarZoom.at(80, SPREAD, WIDE, false, 0, 0, 100, 0, EYE, yaw, pitch, null);
             var aim = new LongArrayList();
             var seen = view.plan(null, 0, 100, 0, yaw, pitch, 0, 0, Far.outer(),
@@ -187,9 +186,11 @@ class FarZoomPlanTest {
             assertEquals(before, new LongOpenHashSet(pending));
             // At a grazing angle, rounding a height by a single block shifts the
             // hit hundreds of metres. Include both the top and bottom of that block.
-            for (int z : new int[] {distance, (int) Math.floor(distance * (EYE - 1) / EYE)}) {
+            for (double d : new double[] {distance, distance * (EYE - 1) / EYE}) {
+                int x = (int) Math.floor(-d * Math.sin(Math.toRadians(yaw)) + 1e-8);
+                int z = (int) Math.floor(d * Math.cos(Math.toRadians(yaw)) + 1e-8);
                 for (int l = 0; l < Far.MAX_LEVEL; l++) for (int q = 0; q < 4; q++) {
-                    long key = Far.key(l, q & 1, (Far.column(z, l) & ~1) + (q >> 1));
+                    long key = Far.key(l, (Far.column(x, l) & ~1) + (q & 1), (Far.column(z, l) & ~1) + (q >> 1));
                     int i = pending.indexOf(key);
                     assertTrue(i >= 0 && i < 64, "distance " + distance + ", level " + l + ", position " + i);
                 }
