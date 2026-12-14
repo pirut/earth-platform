@@ -15,6 +15,7 @@ import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
+import io.earthplatform.minecraft.cubic.earth.EarthGenerator.Preparation;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -45,16 +46,60 @@ import org.junit.jupiter.api.Test;
  */
 class EarthHydrologyAuditTest {
 
-    private static void awaitWaiters(ConcurrentHashMap<Long, CompletableFuture<String>> flights, long key, int expectedWaiters) {
+    private static <K, V> void awaitWaiters(ConcurrentHashMap<K, CompletableFuture<V>> flights, K key, int expectedWaiters) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
-            CompletableFuture<String> inFlight = flights.get(key);
+            CompletableFuture<V> inFlight = flights.get(key);
             if (inFlight != null && inFlight.getNumberOfDependents() >= expectedWaiters) return;
             LockSupport.parkNanos(200_000L);
         }
-        CompletableFuture<String> inFlight = flights.get(key);
+        CompletableFuture<V> inFlight = flights.get(key);
         fail("Expected " + expectedWaiters + " waiters attached to singleFlight future, got "
                 + (inFlight == null ? "null" : inFlight.getNumberOfDependents()));
+    }
+
+    @Test
+    void glacierCellsKeepTheirResolutionInBothHemispheres() {
+        var cells = new java.util.HashSet<Long>();
+        for (int x : new int[]{Integer.MIN_VALUE >> 7, -4, -1, 0, 1, Integer.MAX_VALUE >> 7})
+            for (int z : new int[]{-8, 0, 11})
+                for (int size : new int[]{128, 1024})
+                    assertTrue(cells.add(EarthGenerator.glacierKey(x, z, size)));
+    }
+
+    @Test
+    void arrivalSharesOnlyConcurrentMatchingRequestsAndCanRetry() throws Exception {
+        var flights = new ConcurrentHashMap<Preparation, CompletableFuture<Void>>();
+        var home = new Preparation(-8, 13, 3500, false);
+        var running = new CompletableFuture<Void>();
+        flights.put(home, running);
+        AtomicInteger calls = new AtomicInteger();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> waiter = pool.submit(() -> EarthGenerator.prepareOnce(flights,
+                    new Preparation(-8, 13, 3500, false), calls::incrementAndGet));
+            try {
+                awaitWaiters(flights, home, 1);
+                assertEquals(0, calls.get());
+                for (var other : List.of(new Preparation(8, 13, 3500, false),
+                        new Preparation(-8, 13, Double.MAX_VALUE, false), new Preparation(-8, 13, 3500, true))) {
+                    EarthGenerator.prepareOnce(flights, other, calls::incrementAndGet);
+                }
+                assertEquals(3, calls.get());
+                MemoryPressure.runHeavy(() -> EarthGenerator.prepareOnce(flights, home, calls::incrementAndGet));
+                assertEquals(4, calls.get(), "a worker holding a heavy slot cannot wait on the owner");
+            } finally {
+                running.complete(null);
+                flights.remove(home, running);
+            }
+            waiter.get(5, TimeUnit.SECONDS);
+        }
+        assertThrows(MissingTerrainException.class, () -> EarthGenerator.prepareOnce(flights, home, () -> {
+            throw new MissingTerrainException("offline");
+        }));
+        assertTrue(flights.isEmpty());
+        EarthGenerator.prepareOnce(flights, home, calls::incrementAndGet);
+        assertEquals(5, calls.get());
+        assertTrue(flights.isEmpty());
     }
 
     @Test
@@ -349,6 +394,13 @@ class EarthHydrologyAuditTest {
         }
     }
 
+    // Populate only inert synthetic caches. No values are read back by the generator.
+    @SuppressWarnings("unchecked")
+    private static void fillForPressure(HydroCache<?> target) {
+        HydroCache<Object> cache = (HydroCache<Object>) target;
+        for (long k = 0; k < cache.capacity() / 3; k++) cache.put(k, Boolean.TRUE);
+    }
+
     @Test
     void hydroCacheStaysBoundedAndRespondsToMemoryPressureHookAutomatically() throws Exception {
         MemoryPressureTestBridge.reset();
@@ -376,6 +428,18 @@ class EarthHydrologyAuditTest {
                 assertTrue(gen.reaches.size() > 1024, "precondition: reaches must exceed 25% budget before pressure");
                 assertTrue(gen.crests.size() > 8192, "precondition: crests must exceed 25% budget before pressure");
 
+                // Exercise every primitive cache, including the large surveys and the vegetation lookups.
+                var tracked = new ArrayList<HydroCache<?>>();
+                for (Field field : EarthGenerator.class.getDeclaredFields()) {
+                    if (field.getType() != HydroCache.class) continue;
+                    field.setAccessible(true);
+                    HydroCache<?> target = (HydroCache<?>) field.get(gen);
+                    if (target == gen.reaches || target == gen.crests) continue;
+                    fillForPressure(target);
+                    assertTrue(target.size() > target.capacity() / 4, field.getName());
+                    tracked.add(target);
+                }
+
                 // Simulate memory pressure high (85% of 4 GiB) -> capacity drops to 25% and hook trims automatically!
                 MemoryPressureTestBridge.triggerHigh();
                 MemoryPressureTestBridge.awaitShrinks();
@@ -389,6 +453,8 @@ class EarthHydrologyAuditTest {
                         "automatic MemoryPressure.Hook must trim gen.reaches to <= 1024, got " + gen.reaches.size());
                 assertTrue(gen.crests.size() <= 8192,
                         "automatic MemoryPressure.Hook must trim gen.crests to <= 8192, got " + gen.crests.size());
+
+                for (HydroCache<?> target : tracked) assertTrue(target.size() <= target.capacity());
 
                 // Standalone cache (not hooked) trims on explicit shed().
                 cache.shed();

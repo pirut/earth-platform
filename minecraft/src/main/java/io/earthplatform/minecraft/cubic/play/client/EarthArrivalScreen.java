@@ -31,7 +31,7 @@ public final class EarthArrivalScreen extends Screen {
 
     @Override public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         super.render(gui, mouseX, mouseY, partialTick);
-        int y = height / 2 - 50;
+        int y = Math.max(8, height / 2 - 62);
         gui.drawCenteredString(font, title, width / 2, y, 0xFFFFFF);
         if (!status.place().isEmpty()) gui.drawCenteredString(font, Component.literal(status.place()), width / 2, y + 16, 0x9FD7FF);
         Component line, detail;
@@ -48,15 +48,22 @@ public final class EarthArrivalScreen extends Screen {
                 colour = 0xFFCC55;
             }
             default -> {
-                line = Component.translatable("earthplatform.arrival.downloading", ".".repeat((int) (Util.getMillis() / 400 % 4)));
+                boolean transfer = status.downloading() > 0 || status.recent() > 0;
+                line = Component.translatable(transfer ? "earthplatform.arrival.downloading" : "earthplatform.arrival.survey",
+                        ".".repeat((int) (Util.getMillis() / 400 % 4)));
                 detail = status.waitedSeconds() >= 20 ? Component.translatable("earthplatform.arrival.slow")
                         : Component.translatable("earthplatform.arrival.firstVisit");
             }
         }
         gui.drawCenteredString(font, line, width / 2, y + 40, colour);
         int lineY = y + 56;
-        for (var text : font.split(detail, 300)) { gui.drawCenteredString(font, text, width / 2, lineY, 0xAAAAAA); lineY += 11; }
-        if (status.waitedSeconds() > 0)
+        if (status.problem() == EarthStatus.OK && (status.downloading() > 0 || status.recent() > 0)) {
+            Component activity = Component.translatable("earthplatform.arrival.activity", status.downloading(), status.recent());
+            gui.drawCenteredString(font, activity, width / 2, lineY, 0x79DABB);
+            lineY += 16;
+        }
+        for (var text : font.split(detail, Math.min(width - 16, 300))) { gui.drawCenteredString(font, text, width / 2, lineY, 0xAAAAAA); lineY += 11; }
+        if (status.waitedSeconds() > 0 && lineY + 18 < height - 40)
             gui.drawCenteredString(font, Component.translatable("earthplatform.arrival.waited", status.waitedSeconds()), width / 2, lineY + 8, 0x777777);
     }
 

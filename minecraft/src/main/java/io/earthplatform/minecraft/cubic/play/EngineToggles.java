@@ -146,6 +146,7 @@ public final class EngineToggles {
             off(CLIENT, Group.FLYING, "far.curvature", RESTART, EXPERIMENTAL, SODIUM),
             off(CLIENT, Group.FLYING, "far.atmosphere", RESTART, EXPERIMENTAL, SODIUM),
             on(CLIENT, Group.FLYING, "far.cruiseSmooth", RESTART),
+            on(CLIENT, Group.FLYING, "map.gpu", RESTART),
             // client file, sky
             on(CLIENT, Group.SKY, "far.plainDepth", RESTART, SODIUM),
             // client file, nearby blocks
@@ -226,6 +227,7 @@ public final class EngineToggles {
             on(COMMON, Group.NEARBY_BLOCKS, "view.order", RESTART),
             off(COMMON, Group.NEARBY_BLOCKS, "cubic.buried", RESTART),
             // common file, speedups
+            on(COMMON, Group.SPEEDUPS, "earth.parallelArrival", RESTART),
             on(COMMON, Group.SPEEDUPS, "rivers.fastSample", RESTART),
             on(COMMON, Group.SPEEDUPS, "cogs.fastRead", RESTART),
             on(COMMON, Group.SPEEDUPS, "climate.rowChunks", RESTART),

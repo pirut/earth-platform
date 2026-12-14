@@ -30,6 +30,8 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 | `earthplatform.earth.caveLavaDepth` | `118` | Blocks under sea level (under the floor where that is lower, as out at sea) below which new worlds' caves fill with lava, 16 to 4096; pinned in a world as `earth.caveLavaDepth` only when not 118. Same as the `caveLavaDepth` setting | `CubicSettings`, `EarthConfig`, `Underground` |
 | `earthplatform.earth.transfers` | many | Downloads at once from the Amazon open data buckets (elevation tiles 48, 3DEP, HRDEM, REMA and land cover 24, Copernicus 16); `few` keeps the 16, 6 and 8 of before, for comparing. Climate and surface water keep theirs | `CubicSettings.transfers` |
 | `earthplatform.earth.everyLayer` | `false` | `true` lays every elevation layer over every tile, as before: also the Copernicus fill and HRDEM under a tile that 3DEP then replaces whole. The tiles come out the same; for comparing a travel's waits | `TerrariumTileSource.first` |
+| `earthplatform.map.gpu` | `true` | Render the globe through OpenGL with automatic CPU fallback | `EarthGlobeScreen` |
+| `earthplatform.earth.parallelArrival` | `true` | Survey the shared landing while nearby terrain loads when memory permits | `EarthWorlds` |
 | `earthplatform.earth.prepareLog` | `false` | Logs, after each fetch of a place's data, which pieces came in last and how long each took: what a travel waited on | `EarthGenerator.prepare` |
 | `earthplatform.earth.home` | Yosemite Valley | Default home of new worlds, as `LAT,LON` | `EarthSettings` |
 | `earthplatform.earth.copernicus` | on | `false` leaves the Copernicus 30 m fill out of new worlds | `CubicSettings.elevation()` |

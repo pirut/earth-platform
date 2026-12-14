@@ -166,13 +166,19 @@ public final class Drainage {
         long y0 = Math.max(0, (long) Math.floor(pixelY(north, ZOOM))), y1 = Math.min(size - 1, (long) Math.floor(pixelY(south, ZOOM)));
         for (long y = y0; y <= y1; y++) {
             if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while reading drainage links");
-            for (long x = x0; x <= x1; x++) {
-            long gx = Math.floorMod(x, size);
-            Region region = region((int) (gx / TILE), (int) (y / TILE));
-            int at = (int) ((y % TILE) * TILE + gx % TILE), step = region.step[at];
-            if (step < 0) continue;
-            sink.accept(latitude(y + 0.5, ZOOM), longitude(x + 0.5, ZOOM),
-                    latitude(y + NY[step] + 0.5, ZOOM), longitude(x + NX[step] + 0.5, ZOOM), region.area[at]);
+            // Look up the region once per contiguous row segment, preserving the unwrapped
+            // longitude and the original row-major callback order across the date line.
+            for (long x = x0; x <= x1; ) {
+                long gx = Math.floorMod(x, size);
+                Region region = region((int) (gx / TILE), (int) (y / TILE));
+                int first = (int) (gx % TILE), at = (int) (y % TILE) * TILE + first;
+                long end = Math.min(x1, x + TILE - first - 1);
+                for (; x <= end; x++, at++) {
+                    int step = region.step[at];
+                    if (step < 0) continue;
+                    sink.accept(latitude(y + 0.5, ZOOM), longitude(x + 0.5, ZOOM),
+                            latitude(y + NY[step] + 0.5, ZOOM), longitude(x + NX[step] + 0.5, ZOOM), region.area[at]);
+                }
             }
         }
     }
@@ -196,6 +202,11 @@ public final class Drainage {
      * i-th longitude, each tile read once.
      */
     public void metres(double[] latitudes, double[] longitudes, float[] out) {
+        metres(latitudes, longitudes, out, null);
+    }
+
+    /** Samples only requested row-major pixels, leaving the others untouched. Null requests the full grid. */
+    void metres(double[] latitudes, double[] longitudes, float[] out, java.util.BitSet wanted) {
         int across = longitudes.length;
         long size = (long) TILE << FINE_ZOOM;
         long[] ix = new long[across];
@@ -214,11 +225,14 @@ public final class Drainage {
             long iy = (long) Math.floor(fy);
             double ty = fy - iy;
             long y0 = Math.max(0, Math.min(size - 1, iy)), y1 = Math.max(0, Math.min(size - 1, iy + 1));
-            for (int i = 0; i < across; i++) {
+            int base = j * across;
+            for (int k = wanted == null ? base : wanted.nextSetBit(base); k >= 0 && k < base + across;
+                    k = wanted == null ? k + 1 : wanted.nextSetBit(k + 1)) {
+                int i = k - base;
                 long x0 = Math.floorMod(ix[i], size), x1 = Math.floorMod(ix[i] + 1, size);
                 float a = fine(read, key, last, x0, y0), b = fine(read, key, last, x1, y0);
                 float c = fine(read, key, last, x0, y1), d = fine(read, key, last, x1, y1);
-                out[j * across + i] = (float) ((a * (1 - tx[i]) + b * tx[i]) * (1 - ty) + (c * (1 - tx[i]) + d * tx[i]) * ty);
+                out[k] = (float) ((a * (1 - tx[i]) + b * tx[i]) * (1 - ty) + (c * (1 - tx[i]) + d * tx[i]) * ty);
             }
         }
     }

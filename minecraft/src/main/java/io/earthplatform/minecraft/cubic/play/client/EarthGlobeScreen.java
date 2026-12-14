@@ -45,13 +45,17 @@ public final class EarthGlobeScreen extends Screen {
     private final Screen parent;
     private final BiConsumer<Double, Double> picked;
     private GlobeImagery imagery;
+    private OrbitRenderer orbit;
+    private TerrainProfile profile;
+    private double profileLat, profileLon, profilePinLat, profilePinLon;
+    private boolean gpu = !"false".equals(System.getProperty("earthplatform.map.gpu"));
     private DynamicTexture texture;
     private int textureWidth, textureHeight;
     /** The view: the point at the centre, and the zoom as powers of two over the whole globe fitting the screen. */
     private double centreLat, centreLon, zoom;
     private double pinLat, pinLon;
     private boolean pinned;
-    private boolean dirty = true, dragging, moved;
+    private boolean dirty = true, dragging, moved, refine;
     private long lastChange, lastDraw;
     private double pressX, pressY;
     private Component warning;
@@ -183,7 +187,10 @@ public final class EarthGlobeScreen extends Screen {
     @Override protected void init() {
         if (imagery == null) imagery = new GlobeImagery();
         dirty = true;
-        if (flight != null) return;
+        if (flight != null) {
+            ahead = List.of();
+            return;
+        }
         int y = height - 28;
         addRenderableWidget(Button.builder(Component.literal("-"), b -> zoomBy(-1, width / 2.0, centreY())).bounds(width / 2 - 155, y, 20, 20).build());
         addRenderableWidget(Button.builder(Component.literal("+"), b -> zoomBy(1, width / 2.0, centreY())).bounds(width / 2 - 133, y, 20, 20).build());
@@ -230,6 +237,7 @@ public final class EarthGlobeScreen extends Screen {
             gui.pose().popPose();
             return;
         }
+        if (inspect() && overGlobe(mouseY)) return;
         if (hover != null) gui.renderTooltip(font, Component.literal(hover.place.label()), hover.x, hover.y);
         else if (overTarget) gui.renderTooltip(font, Component.translatable(LOOK + ".target"), mouseX, mouseY);
     }
@@ -241,16 +249,17 @@ public final class EarthGlobeScreen extends Screen {
             return;
         }
         gui.fill(0, 0, width, height, 0xFF05070D);
-        if (imagery.takeChanged()) dirty = true;
+        if (imagery.takeChanged()) { dirty = true; profile = null; }
         long now = Util.getMillis();
         boolean settled = !dragging && now - lastChange > 150;
-        // Full resolution once the view rests; a coarser image keeps dragging smooth.
-        if (dirty && (settled || now - lastDraw > 30)) redraw(settled);
+        // Refine tile demand once after motion, then only draw on changes.
+        if ((dirty || (refine && settled)) && (gpu || settled || now - lastDraw > 30)) redraw(settled);
         if (texture != null) gui.blit(TEXTURE, 0, top, width, globeHeight(), 0, 0, textureWidth, textureHeight, textureWidth, textureHeight);
 
         double cx = width / 2.0, cy = centreY(), r = radius();
         hover = null;
         gui.enableScissor(0, top, width, top + globeHeight());
+        if (keys == null && pinned && Double.isFinite(hereLat) && !inspect()) drawRoute(gui, hereLat, hereLon, cx, cy, r);
         for (EarthPlaces.Place place : EarthPlaces.all()) {
             double[] at = project(place.latitude(), place.longitude(), cx, cy, r);
             if (at == null) continue;
@@ -287,6 +296,7 @@ public final class EarthGlobeScreen extends Screen {
             if (at != null) drawPin(gui, (int) Math.round(at[0]), (int) Math.round(at[1]));
         }
         drawCorners(gui, now);
+        if (inspect() && overGlobe(mouseY)) drawProfile(gui, mouseX, mouseY, cx, cy, r);
         gui.disableScissor();
 
         gui.fill(0, 0, width, top, 0xC0000000);
@@ -298,9 +308,8 @@ public final class EarthGlobeScreen extends Screen {
         flight.tick();
         if (flight == null || minecraft.screen != this) return;
         if (ahead.isEmpty()) {
-            List<Long> keys = new ArrayList<>(around(flight.fromLatitude(), flight.fromLongitude(), EarthFlight.NEAR_ZOOM));
-            keys.addAll(around(flight.toLatitude(), flight.toLongitude(), EarthFlight.NEAR_ZOOM));
-            ahead = keys;
+            ahead = flightRequests(around(flight.fromLatitude(), flight.fromLongitude(), EarthFlight.NEAR_ZOOM),
+                    around(flight.toLatitude(), flight.toLongitude(), EarthFlight.NEAR_ZOOM));
         }
         float alpha = flight.globeAlpha();
         if (alpha <= 0) {
@@ -314,14 +323,16 @@ public final class EarthGlobeScreen extends Screen {
             zoom = view[2];
             changed();
         }
-        if (imagery.takeChanged()) dirty = true;
+        if (imagery.takeChanged()) { dirty = true; profile = null; }
         long now = Util.getMillis();
         // Coarse while moving, as when dragging; full detail once it rests on the destination.
-        if (dirty) redraw(now - lastChange > 150);
+        boolean settled = now - lastChange > 150;
+        if (dirty || (refine && settled)) redraw(settled);
         if (texture == null) return;
         RenderSystem.enableBlend();
         gui.setColor(1, 1, 1, alpha);
         gui.blit(TEXTURE, 0, 0, width, height, 0, 0, textureWidth, textureHeight, textureWidth, textureHeight);
+        drawRoute(gui, flight.fromLatitude(), flight.fromLongitude(), width / 2.0, centreY(), radius());
         double[] at = project(pinLat, pinLon, width / 2.0, centreY(), radius());
         if (at != null) drawPin(gui, (int) Math.round(at[0]), (int) Math.round(at[1]));
         Component caption = EarthPlaces.near(pinLat, pinLon).map(place -> Component.translatable("earthplatform.map.flying", place.label()))
@@ -411,8 +422,68 @@ public final class EarthGlobeScreen extends Screen {
         Component note = null;
         if (imagery.unreachable()) note = Component.translatable("earthplatform.globe.offline");
         else if (imagery.pending() > 0) note = Component.translatable("earthplatform.globe.loading", ".".repeat((int) (now / 400 % 3) + 1));
-        if (note != null) gui.drawString(font, note, 4, bottom - 10, 0xC0FFFFFF);
-        else gui.drawString(font, Component.translatable("earthplatform.globe.controls"), 4, bottom - 10, 0x80FFFFFF);
+        if (note == null) note = Component.translatable("earthplatform.globe.controls");
+        gui.drawString(font, note, 4, bottom - 10, 0xC0FFFFFF);
+        if (canInspect()) {
+            Component hint = Component.translatable("earthplatform.globe.profile");
+            int x = width - font.width(hint) - 5;
+            int y = bottom - (x > font.width(note) + 8 ? 10 : 22);
+            gui.fill(x-3,y-2,width-2,y+9,0xB006101B);
+            gui.drawString(font, hint, x, y, 0xFF99E6DD);
+        }
+    }
+
+    private boolean canInspect() {
+        return pinned && !searching() && (keys == null || !keys.endsWith("guess")) && globeHeight() >= 105;
+    }
+
+    private boolean inspect() { return canInspect() && hasShiftDown() && !dragging; }
+
+    private void drawProfile(GuiGraphics gui, int mouseX, int mouseY, double cx, double cy, double r) {
+        double[] target = unproject(mouseX, mouseY);
+        if (target == null) return;
+        if (profile == null || profileLat != target[0] || profileLon != target[1]
+                || profilePinLat != pinLat || profilePinLon != pinLon) {
+            profileLat = target[0];
+            profileLon = target[1];
+            profilePinLat = pinLat;
+            profilePinLon = pinLon;
+            profile = imagery.profile(pinLat, pinLon, target[0], target[1]);
+        }
+        int[] heights = profile.elevation();
+        for (int i=2; i<heights.length-1; i+=2) {
+            double[] point = profile.points()[i];
+            double[] at = project(point[0], point[1], cx, cy, r);
+            if (at == null) continue;
+            int px = (int) Math.round(at[0]), py = (int) Math.round(at[1]);
+            int color = heights[i] == TerrainProfile.UNKNOWN ? 0x90B7C1C8 : 0xFF94FFEC;
+            gui.fill(px-1,py-1,px+1,py+1,color);
+        }
+        int x = mouseX > cx ? 11 : width-132, y = top + 21;
+        gui.fill(x-6,y-6,x+127,y+55,0xEB07131F);
+        gui.fill(x-6,y-6,x+127,y-5,0xFF68D9CD);
+        String distance = profile.kilometres() < 1 ? Math.round(profile.kilometres()*1000) + " m"
+                : String.format(Locale.ROOT,"%.1f km",profile.kilometres());
+        gui.drawString(font, distance, x, y, 0xFFFFFFFF);
+        int end = heights[heights.length-1];
+        String altitude = end == TerrainProfile.UNKNOWN ? "—" : "~" + end + " m";
+        gui.drawString(font, altitude, x+121-font.width(altitude), y, 0xFF94FFEC);
+        if (profile.high() < profile.low()) {
+            gui.drawCenteredString(font, Component.translatable("earthplatform.globe.noProfile"),x+60,y+25,0xFFB9CADA);
+            return;
+        }
+        int span = Math.max(10, profile.high()-profile.low());
+        for (int i=0; i<heights.length; i++) {
+            if (heights[i] == TerrainProfile.UNKNOWN) {
+                if (i%3 == 0) gui.fill(x+i,y+37,x+i+1,y+38,0xFF768394);
+                continue;
+            }
+            int h = (heights[i]-profile.low())*25/span;
+            gui.fill(x+i,y+37-h,x+i+1,y+39,heights[i] < 0 ? 0xFF215C97 : 0xFF227367);
+            gui.fill(x+i,y+36-h,x+i+1,y+37-h,0xFF92EBDD);
+        }
+        String range = profile.low() + " … " + profile.high() + " m";
+        gui.drawCenteredString(font, Component.literal(range), x+60,y+42,0xFFB9CADA);
     }
 
     /** A blue dot ringed in white where the player is. */
@@ -430,6 +501,21 @@ public final class EarthGlobeScreen extends Screen {
         gui.fill(x - 1, y - 1, x + 1, y + 1, 0xFFFFFFFF);
     }
 
+    /** Great-circle markers share the camera path. Hide the far side, including across the date line. */
+    private void drawRoute(GuiGraphics gui, double lat, double lon, double cx, double cy, double r) {
+        double length = FlightPath.angle(lat, lon, pinLat, pinLon) * r;
+        if (length < 14 || length > 2000) return;
+        int count = (int) Math.min(200, Math.ceil(length / 5));
+        for (int i = 1; i < count; i++) {
+            double[] point = FlightPath.along(lat, lon, pinLat, pinLon, i / (double) count);
+            double[] at = project(point[0], point[1], cx, cy, r);
+            if (at == null || at[0] < 0 || at[0] >= width || at[1] < top || at[1] >= top + globeHeight()) continue;
+            int x = (int) Math.round(at[0]), y = (int) Math.round(at[1]);
+            gui.fill(x - 1, y - 1, x + 2, y + 2, 0x800A1628);
+            gui.fill(x, y, x + 1, y + 1, 0xFFFFDF89);
+        }
+    }
+
     private void drawPin(GuiGraphics gui, int x, int y) {
         gui.fill(x - 1, y - 9, x + 2, y, 0xFF000000);
         gui.fill(x, y - 8, x + 1, y, 0xFFFFFFFF);
@@ -442,8 +528,10 @@ public final class EarthGlobeScreen extends Screen {
     private void redraw(boolean full) {
         lastDraw = Util.getMillis();
         dirty = !full;
+        refine = false;
         double guiScale = minecraft.getWindow().getGuiScale();
-        double perGui = Math.min(guiScale, 1280.0 / width) * (full ? 1 : 0.5);
+        double perGui = gpu ? Math.min(guiScale, 1600.0 / width)
+                : Math.min(guiScale, 1280.0 / width) * (full ? 1 : 0.5);
         int w = Math.max(1, (int) Math.round(width * perGui)), h = Math.max(1, (int) Math.round(globeHeight() * perGui));
         if (texture == null || textureWidth != w || textureHeight != h) {
             if (texture != null) texture.close();
@@ -452,12 +540,37 @@ public final class EarthGlobeScreen extends Screen {
             textureHeight = h;
             minecraft.getTextureManager().register(TEXTURE, texture);
         }
-        NativeImage image = texture.getPixels();
+
         double r = radius() * perGui;
         double sinC = Math.sin(Math.toRadians(centreLat)), cosC = Math.cos(Math.toRadians(centreLat));
         // Detail zoom: the tile level whose pixels are about one texel at the centre.
-        int detail = (int) Math.ceil(Math.log(2 * Math.PI * Math.max(0.05, cosC) * r / 256) / Math.log(2));
-        detail = Math.min(GlobeImagery.MAX_DETAIL, detail);
+        int requestedLevel = (int) Math.ceil(Math.log(2 * Math.PI * Math.max(0.05, cosC) * r / 256) / Math.log(2));
+        int detail = Math.min(GlobeImagery.MAX_DETAIL, requestedLevel);
+        if (gpu) {
+            try {
+                if (orbit == null) {
+                    var world = imagery.world();
+                    orbit = new OrbitRenderer(world.argb(), world.width(), world.height());
+                }
+                // Keep native pixel density during motion. Fetch coarser pages until settled.
+                int level = Math.min(GlobeImagery.MAX_DETAIL, full ? requestedLevel : requestedLevel - 1);
+                List<Long> visible = level < GlobeImagery.MIN_DETAIL ? List.of()
+                        : nearestFirst(OrbitCoverage.visible(w, h, r, centreLat, centreLon, level), level);
+                request(visible);
+                boolean more = orbit.draw(texture.getId(), w, h, centreLat, centreLon, r, level, visible, imagery::tile);
+                dirty = more;
+                refine = !full;
+                return;
+            } catch (RuntimeException failure) {
+                if (orbit != null) orbit.close();
+                orbit = null;
+                gpu = false;
+                io.earthplatform.minecraft.EarthPlatformMod.LOGGER.warn("Using CPU globe for this map", failure);
+                redraw(full);
+                return;
+            }
+        }
+        NativeImage image = texture.getPixels();
         boolean useDetail = detail >= GlobeImagery.MIN_DETAIL;
         int tiles = useDetail ? 1 << detail : 0;
         LinkedHashSet<Long> wanted = new LinkedHashSet<>();
@@ -496,7 +609,7 @@ public final class EarthGlobeScreen extends Screen {
                     }
                     if (lastTile != null) {
                         int shift = detail - lastLevel;
-                        colour = lastTile[((py >> shift) & 255) * 256 + ((px >> shift) & 255)];
+                        colour = lastTile[((py >> shift) & 255) * 256 + ((px >> shift) & 255)] & 0xFFFFFF;
                     }
                 }
                 if (colour == -1) colour = imagery.base(lat, lon);
@@ -507,9 +620,32 @@ public final class EarthGlobeScreen extends Screen {
             }
         }
         texture.upload();
-        List<Long> keys = new ArrayList<>(ahead);
-        if (useDetail) keys.addAll(nearestFirst(wanted, detail));
-        if (!keys.isEmpty()) imagery.want(keys);
+        request(useDetail ? nearestFirst(wanted, detail) : List.of());
+    }
+
+    private void request(List<Long> visible) {
+        if (ahead.isEmpty()) {
+            imagery.want(visible);
+            return;
+        }
+        // Reserve the first few transfers for the current view, then warm the
+        // centre of both endpoints before working out towards the edges.
+        int centre = Math.min(4, visible.size());
+        var keys = new ArrayList<>(visible.subList(0, centre));
+        keys.addAll(ahead);
+        keys.addAll(visible.subList(centre, visible.size()));
+        imagery.want(keys);
+    }
+
+    // The visible set takes at most 96 slots. Keep the rest of the 192-tile
+    // cache for the two endpoints, including their fallback mip levels.
+    static List<Long> flightRequests(List<Long> from, List<Long> to) {
+        var keys = new LinkedHashSet<Long>();
+        for (int i=0; i<Math.max(from.size(), to.size()) && keys.size()<96; i++) {
+            if (i<to.size()) keys.add(to.get(i));
+            if (i<from.size() && keys.size()<96) keys.add(from.get(i));
+        }
+        return List.copyOf(keys);
     }
 
     /**
@@ -523,7 +659,7 @@ public final class EarthGlobeScreen extends Screen {
         List<Long> keys = new ArrayList<>();
         // Coarse first: it fills the screen sooner. Each level nearest the destination first.
         for (double share : new double[]{0.5, 1}) {
-            double perGui = Math.min(guiScale, 1280.0 / width) * share;
+            double perGui = Math.min(guiScale, (gpu ? 1600.0 : 1280.0) / width) * share;
             double r = Math.min(width, globeHeight()) * 0.46 * Math.pow(2, atZoom) * perGui;
             int detail = Math.min(GlobeImagery.MAX_DETAIL, (int) Math.ceil(Math.log(2 * Math.PI * cosLat * r / 256) / Math.log(2)));
             if (detail < GlobeImagery.MIN_DETAIL) continue;
@@ -534,7 +670,9 @@ public final class EarthGlobeScreen extends Screen {
             List<int[]> steps = new ArrayList<>();
             for (int dy = -halfY; dy <= halfY; dy++) for (int dx = -halfX; dx <= halfX; dx++) steps.add(new int[]{dx, dy});
             steps.sort((a, b) -> Integer.compare(a[0] * a[0] + a[1] * a[1], b[0] * b[0] + b[1] * b[1]));
+            int limit = keys.size() + (share < 1 ? 16 : 32);
             for (int[] step : steps) {
+                if (keys.size() >= limit) break;
                 int y = cy + step[1];
                 long key = GlobeImagery.key(detail, Math.floorMod(cx + step[0], n), y);
                 if (y >= 0 && y < n && !keys.contains(key)) keys.add(key);
@@ -743,9 +881,12 @@ public final class EarthGlobeScreen extends Screen {
 
     @Override public void removed() {
         if (flight != null) flight.closed();
+        if (orbit != null) orbit.close();
+        orbit = null;
         if (texture != null) minecraft.getTextureManager().release(TEXTURE);
         texture = null;
         if (imagery != null) imagery.close();
         imagery = null;
+        profile = null;
     }
 }

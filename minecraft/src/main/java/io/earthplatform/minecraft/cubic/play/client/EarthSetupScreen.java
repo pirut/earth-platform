@@ -40,6 +40,7 @@ public final class EarthSetupScreen extends Screen {
     }
 
     @Override protected void init() {
+        GlobeImagery.warmBase();
         int listTop = 26 + 10 * font.split(Component.translatable("earthplatform.setup.hint"), width - 40).size() + 4, listBottom = height - 132;
         list = new PlaceList(minecraft, Math.min(340, width - 20), Math.max(40, listBottom - listTop), listTop);
         list.setX(width / 2 - list.getWidth() / 2);

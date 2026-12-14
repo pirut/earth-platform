@@ -24,14 +24,23 @@ final class FlightPath {
 
     /** The point a fraction {@code t} of the way along the great circle between two points. */
     static double[] along(double lat1, double lon1, double lat2, double lon2, double t) {
+        if (t <= 0) return new double[]{lat1, lon1};
+        if (t >= 1) return new double[]{lat2, lon2};
         double[] a = unit(lat1, lon1), b = unit(lat2, lon2);
-        double angle = Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1));
-        // Exactly opposite points have no one great circle between them; any will do.
-        if (Math.PI - angle < 1e-6) return along(lat1, lon1, lat2 > 0 ? lat2 - 0.01 : lat2 + 0.01, lon2 + 0.01, t);
-        double wa, wb;
-        if (angle < 1e-9) { wa = 1 - t; wb = t; }
-        else { wa = Math.sin((1 - t) * angle) / Math.sin(angle); wb = Math.sin(t * angle) / Math.sin(angle); }
-        double x = wa * a[0] + wb * b[0], y = wa * a[1] + wb * b[1], z = wa * a[2] + wb * b[2];
+        double dot = clamp(a[0]*b[0] + a[1]*b[1] + a[2]*b[2], -1, 1);
+        // Resolve the destination in the tangent plane. Opposite points have
+        // infinitely many paths. Choose local east without moving either pin.
+        double dx = b[0]-dot*a[0], dy = b[1]-dot*a[1], dz = b[2]-dot*a[2];
+        double norm = Math.sqrt(dx*dx + dy*dy + dz*dz);
+        double angle = Math.atan2(norm, dot);
+        if (norm < 1e-12) {
+            dx = -Math.sin(Math.toRadians(lon1));
+            dy = Math.cos(Math.toRadians(lon1));
+            dz = 0;
+            norm = 1;
+        }
+        double wa = Math.cos(t*angle), wb = Math.sin(t*angle)/norm;
+        double x = wa*a[0] + wb*dx, y = wa*a[1] + wb*dy, z = wa*a[2] + wb*dz;
         return new double[]{Math.toDegrees(Math.atan2(z, Math.sqrt(x * x + y * y))), Math.toDegrees(Math.atan2(y, x))};
     }
 

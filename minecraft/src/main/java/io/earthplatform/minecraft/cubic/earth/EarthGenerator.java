@@ -384,7 +384,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Deduplicates concurrent computations for the same key and unwraps {@link MissingTerrainException} cleanly. */
-    static <V> V singleFlight(ConcurrentHashMap<Long, CompletableFuture<V>> flights, long key, Supplier<V> compute) {
+    static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> flights, K key, Supplier<V> compute) {
         CompletableFuture<V> mine = new CompletableFuture<>(), shared = flights.putIfAbsent(key, mine);
         if (shared == null) {
             try {
@@ -402,7 +402,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             return shared.get();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new MissingTerrainException("Interrupted while waiting on hydrology calculation");
+            throw new MissingTerrainException("Interrupted while waiting for Earth data");
         } catch (ExecutionException failed) {
             if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
             if (failed.getCause() instanceof Error error) throw error;
@@ -425,6 +425,18 @@ public final class EarthGenerator extends SurfaceGenerator {
         openSea.shed();
         cliffTiles.shed();
         seaAround.shed();
+        slopeTiles.shed();
+        slopes.shed();
+        icyCells.shed();
+        glacierFed.shed();
+        levelCells.shed();
+        saltPans.shed();
+        surveys.shed();
+        cones.shed();
+        canopyColumns.shed();
+        giantCells.shed();
+        groveColumns.shed();
+        standColumns.shed();
     }
     /** How tall the trees stand, or null in worlds made before trees followed the canopy height map. */
     @Nullable private CanopySource canopy;
@@ -2863,7 +2875,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Least ratio of snow to water on those rings for water among ice to be more of the ice. */
     private static final int ICE_SHARE = 2;
     /** Water cells, keyed as {@link #waterCell}'s, as far as {@link #icyCell} has found whether they hold snow or ice. */
-    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> icyCells = new java.util.concurrent.ConcurrentHashMap<>();
+    private final HydroCache<Boolean> icyCells = new HydroCache<>(1 << 15);
 
     /**
      * Whether water mapped on a glacier or snowfield is more of the ice. The map reads melt streaks,
@@ -2896,7 +2908,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Whether a water cell holds any snow or ice, read on a coarse grid at the water survey's overview. */
     private boolean icyCell(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
         Boolean known = icyCells.get(key);
         if (known != null) return known;
         boolean icy = false;
@@ -2905,8 +2917,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             GeoPoint point = grid.tryGeographic(cx * (double) WATER_CELL + (k % 8 + 0.5) * spacing, cz * (double) WATER_CELL + (k / 8 + 0.5) * spacing);
             icy = point != null && cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE;
         }
-        if (icyCells.size() > 1 << 16) icyCells.clear();
-        icyCells.putIfAbsent(key, icy);
+        icyCells.put(key, icy);
         return icy;
     }
 
@@ -4659,7 +4670,7 @@ public final class EarthGenerator extends SurfaceGenerator {
      * reach some 35,000 cells round a player, and with only a few thousand kept each was surveyed
      * again and again from elevation tiles reloaded for it. Each is about 1.5 kB.
      */
-    private final RecentCache<Survey> surveys = new RecentCache<>(1 << 14);
+    private final HydroCache<Survey> surveys = new HydroCache<>(1 << 14);
     private final ConcurrentHashMap<Long, CompletableFuture<Survey>> surveyInFlight = new ConcurrentHashMap<>();
     /** Heights a water sample may read and still lie at sea level. */
     private static final double SEA_METRES = 0.5;
@@ -5692,7 +5703,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         return new Surface(glacial(x, z, water, t) ? glacialLake : river, floor, floor, 0, 0, 0, 0, 0, false);
     }
 
-    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> glacierFed = new java.util.concurrent.ConcurrentHashMap<>();
+    private final HydroCache<Boolean> glacierFed = new HydroCache<>(1 << 15);
 
     /**
      * Whether a lake is milky with glacial rock flour: one with glaciers or snowfields within about
@@ -5720,9 +5731,16 @@ public final class EarthGenerator extends SurfaceGenerator {
         return share > 0.5;
     }
 
+    // At either resolution gx fits in 31 signed bits even at the limits of block
+    // coordinates. Toggle the spare bit AFTER packing, including when gx is negative.
+    static long glacierKey(int gx, int gz, int size) {
+        long cell = (long) gx << 32 | gz & 0xFFFFFFFFL;
+        return cell ^ (size == 128 ? 0 : 1L << 62);
+    }
+
     /** Whether glaciers or snowfields lie within about eight kilometres of a cell's middle, for cells of 128 or 1024 blocks. */
     private boolean glacierCell(int gx, int gz, int size) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) gx << 32 | gz & 0xFFFFFFFFL ^ (size == 128 ? 0 : 1L << 62));
+        long key = glacierKey(gx, gz, size);
         Boolean known = glacierFed.get(key);
         if (known != null) return known;
         int cx = gx * size + size / 2, cz = gz * size + size / 2;
@@ -5733,8 +5751,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             for (int k = 0; k < 8 && !fed; k++)
                 fed = cover(cx + RING_X[k] * radius, cz + RING_Z[k] * radius, voxel) == WorldCoverSource.SNOW_AND_ICE;
         if (quick != 0) return fed;
-        if (glacierFed.size() > 1 << 16) glacierFed.clear();
-        glacierFed.putIfAbsent(key, fed);
+        glacierFed.put(key, fed);
         return fed;
     }
 
@@ -6314,7 +6331,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Peatland cells, in blocks, and whether each lies on broad, level ground. */
     private static final int PEAT_CELL = 256;
-    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> levelCells = new java.util.concurrent.ConcurrentHashMap<>();
+    private final HydroCache<Boolean> levelCells = new HydroCache<>(1 << 17);
 
     /**
      * Whether open boreal ground is peatland: the subarctic's broad, level plains, where water cannot drain away and moss
@@ -6343,15 +6360,14 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Whether the ground two kilometres round a cell's middle lies within a few metres of it on every side. */
     private boolean levelCell(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
         Boolean known = levelCells.get(key);
         if (known != null) return known;
         GlobalElevation dem = elevation[FAR_ZOOM];
         double px = (cx + 0.5) * PEAT_CELL, pz = (cz + 0.5) * PEAT_CELL, here = dem.metres(px, pz);
         boolean level = true;
         for (int k = 0; k < 8 && level; k++) level = Math.abs(dem.metres(px + RING_X[k] * 2000, pz + RING_Z[k] * 2000) - here) <= 10;
-        if (levelCells.size() > 1 << 18) levelCells.clear();
-        levelCells.putIfAbsent(key, level);
+        levelCells.put(key, level);
         return level;
     }
 
@@ -6441,7 +6457,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Salt pan cells, in blocks, and whether each is a salt pan. */
     private static final int SALT_CELL = 64;
-    private final java.util.concurrent.ConcurrentHashMap<Long, Boolean> saltPans = new java.util.concurrent.ConcurrentHashMap<>();
+    private final HydroCache<Boolean> saltPans = new HydroCache<>(1 << 17);
 
     /**
      * Whether a column lies on a salt pan: dead flat for a few hundred metres and the lowest ground
@@ -6463,7 +6479,7 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Whether a salt pan cell is pan: flat, and the bottom of its basin. */
     private boolean panCell(int cx, int cz) {
-        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
         Boolean known = saltPans.get(key);
         if (known != null) return known;
         // The far terrain's own survey, whose tiles are loaded anyway: a finer one would fetch tiles kilometres around
@@ -6482,8 +6498,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         boolean pan = spread < 1.8;
         // Nothing round about lies lower: the pan is the bottom of its basin, where no water drains away.
         for (int k = 0; k < 8 && pan; k++) if (dem.metres(px + RING_X[k] * 3000, pz + RING_Z[k] * 3000) < mean - 3) pan = false;
-        if (saltPans.size() > 1 << 18) saltPans.clear();
-        saltPans.putIfAbsent(key, pan);
+        saltPans.put(key, pan);
         return pan;
     }
 
@@ -6514,7 +6529,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Summits of volcanic cones, by 1024-block cell: x, z and the mean height of the ring round them, or none. */
-    private final RecentCache<double[]> cones = new RecentCache<>(1 << 16);
+    private final HydroCache<double[]> cones = new HydroCache<>(1 << 16);
     private static final double[] NO_CONE = {};
 
     /**
@@ -6540,7 +6555,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     /** The volcanic cone a 1024-block cell's search finds: its summit's x and z and the mean height of the ring round it, or none. */
-    private double[] coneOf(int gx, int gz, GlobalElevation dem, RecentCache<double[]> cones) {
+    private double[] coneOf(int gx, int gz, GlobalElevation dem, HydroCache<double[]> cones) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) gx << 32 | gz & 0xFFFFFFFFL);
         double[] c = cones.get(key);
         if (c == null) {
@@ -6821,9 +6836,9 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** The stand height from which conifer country's forest is old growth, in metres. */
     private static final int OLD_GROWTH = 33;
     /** Canopy heights by 16-block column, a byte each with 0 for unknown, and whether each giant country cell holds giants. */
-    private final RecentCache<Byte> canopyColumns = new RecentCache<>(1 << 16);
-    private final RecentCache<Boolean> giantCells = new RecentCache<>(1 << 14);
-    private final RecentCache<Byte> groveColumns = new RecentCache<>(1 << 16), standColumns = new RecentCache<>(1 << 16);
+    private final HydroCache<Byte> canopyColumns = new HydroCache<>(1 << 16);
+    private final HydroCache<Boolean> giantCells = new HydroCache<>(1 << 14);
+    private final HydroCache<Byte> groveColumns = new HydroCache<>(1 << 16), standColumns = new HydroCache<>(1 << 16);
 
     /** The canopy map's height in metres at the middle of a 16-block column, or -1 where it has no reading. */
     private int canopyColumn(int cx, int cz) {
@@ -7401,7 +7416,27 @@ public final class EarthGenerator extends SurfaceGenerator {
      */
     private static final boolean PREPARE_LOG = Boolean.getBoolean("earthplatform.earth.prepareLog");
 
+    record Preparation(int x, int z, double reach, boolean far) {}
+    private final ConcurrentHashMap<Preparation, CompletableFuture<Void>> preparations = new ConcurrentHashMap<>();
+
     private void prepare(int x, int z, double most, boolean far) {
+        prepareOnce(preparations, new Preparation(x, z, most, far), () -> fetchArea(x, z, most, far));
+    }
+
+    static void prepareOnce(ConcurrentHashMap<Preparation, CompletableFuture<Void>> flights, Preparation request, Runnable fetch) {
+        // Startup and arrivals can request the same place simultaneously. Never wait
+        // while holding a slot that the owner's child loads might themselves need.
+        if (MemoryPressure.inHeavy()) {
+            fetch.run();
+            return;
+        }
+        singleFlight(flights, request, () -> {
+            fetch.run();
+            return null;
+        });
+    }
+
+    private void fetchArea(int x, int z, double most, boolean far) {
         record Tile(int zoom, int x, int y) {}
         List<Runnable> loads = new ArrayList<>();
         long began = System.nanoTime();

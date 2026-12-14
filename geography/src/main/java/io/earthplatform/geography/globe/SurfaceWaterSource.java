@@ -38,6 +38,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
     public static final int NORTH = 80, SOUTH = -60;
     private static final int TILE = 256, MAX_BLOCK_BYTES = 1 << 20, DIRECTORY_BYTES = 4096;
 
+    private static final byte[] EMPTY = new byte[0];
     private final URI base;
     private final Path cacheRoot;
     private final boolean allowNetwork;
@@ -117,6 +118,41 @@ public final class SurfaceWaterSource implements AutoCloseable {
         return value > 100 ? 0 : value;
     }
 
+    /**
+     * A river tracing window, omitting values at or below the dry threshold. A null window
+     * means every pixel is dry. Visit each intersecting TIFF block once, even at the short
+     * final block of a 10-degree square. The next square starts a fresh block grid.
+     */
+    int[] riverWindow(int column, int row, int span, int threshold) {
+        int side = SQUARE * PIXELS_PER_DEGREE, across = Math.ceilDiv(side, TILE);
+        int[] out = null;
+        for (int y = Math.max(0, -row); y < span && row + y < DOWN; ) {
+            int py = (row + y) % side;
+            int height = Math.min(span - y, Math.min(side - py, TILE - py % TILE));
+            for (int x = 0; x < span; ) {
+                if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while reading surface water");
+                int gx = Math.floorMod(column + x, ACROSS), px = gx % side;
+                int width = Math.min(span - x, Math.min(side - px, TILE - px % TILE));
+                int square = (row + y) / side * 64 + gx / side;
+                byte[] data = block(square, py / TILE * across + px / TILE);
+                if (data.length != 0) {
+                    for (int j = 0; j < height; j++) {
+                        int src = (py % TILE + j) * TILE + px % TILE, dst = (y + j) * span + x;
+                        for (int i = 0; i < width; i++) {
+                            int value = data[src + i] & 255;
+                            if (value <= threshold || value > 100) continue;
+                            if (out == null) out = new int[span * span];
+                            out[dst + i] = value;
+                        }
+                    }
+                }
+                x += width;
+            }
+            y += height;
+        }
+        return out;
+    }
+
     /** Occurrence at a latitude and longitude. */
     public int occurrence(double latitude, double longitude) {
         return occurrence((int) Math.floor((longitude + 180) * PIXELS_PER_DEGREE), (int) Math.floor((NORTH - latitude) * PIXELS_PER_DEGREE));
@@ -135,8 +171,14 @@ public final class SurfaceWaterSource implements AutoCloseable {
             if (hit != null) return hit;
         }
         Index header = index(square);
-        if (index >= header.offsets.length) return new byte[0];
-        byte[] decoded = files.singleFlight(inFlight, key, () -> readBlock(square, index, header), "surface water block");
+        if (index >= header.offsets.length) return EMPTY;
+        byte[] decoded = files.singleFlight(inFlight, key, () -> {
+            byte[] data = readBlock(square, index, header);
+            // Blocks covering dry ground or only no-data pixels need no resident 64 KiB array.
+            // Keep even 1% occurrences: the public sampler exposes those below the river threshold.
+            for (byte sample : data) if (sample > 0 && sample <= 100) return data;
+            return EMPTY;
+        }, "surface water block");
         synchronized (memory) {
             memory.putAndTrim(key, decoded, maxBlocksInMemory);
         }
@@ -274,7 +316,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         }
         long offset = header.offsets[index], count = header.counts[index];
         // An empty block never saw water.
-        if (offset == 0 || count == 0) return new byte[0];
+        if (offset == 0 || count == 0) return EMPTY;
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized surface water block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Surface water block of " + name + " not cached and network access is disabled");
         byte[] raw = files.fetch(base.resolve(name), offset, (int) count);

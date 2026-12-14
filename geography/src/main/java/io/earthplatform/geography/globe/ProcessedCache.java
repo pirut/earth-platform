@@ -52,6 +52,25 @@ final class ProcessedCache {
         return String.format("%016x", hash64(key));
     }
 
+    /**
+     * A constant all-zero payload shared by many cache entries. Only the key and
+     * coordinates differ. The CRC covers the payload alone, so reuse its zlib bytes too.
+     */
+    static final class ZeroTemplate {
+        private final byte[] encoded;
+
+        ZeroTemplate(int magic, int version, int length) {
+            encoded = encode(magic, version, 0, 0, 0, 0, new byte[length], length);
+        }
+
+        byte[] entry(long keyHash, int a, int b, int c) {
+            byte[] copy = encoded.clone();
+            ByteBuffer.wrap(copy).order(ByteOrder.BIG_ENDIAN).position(2 * Integer.BYTES)
+                    .putLong(keyHash).putInt(a).putInt(b).putInt(c);
+            return copy;
+        }
+    }
+
     /** Encodes header + BEST_SPEED deflated payload. */
     static byte[] encode(int magic, int version, long keyHash, int a, int b, int c, byte[] payload, int payloadLen) {
         CRC32 crc = new CRC32();
