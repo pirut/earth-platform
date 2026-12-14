@@ -18,6 +18,7 @@ import io.earthplatform.minecraft.cubic.earth.EarthSettings;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -54,7 +55,12 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * (a place name prefix), {@code EARTH_BENCH_AT} ({@code name,latitude,longitude} for a place of one's own) and
  * {@code EARTH_BENCH_BARE=1} (towns on bare-earth ground) and {@code EARTH_BENCH_STREAMS=0} (no streams from the elevation). The cache dir has the game's {@code earthplatform/cache} layout; the first
  * run downloads what it needs. {@code EARTH_BENCH_DETAIL=defaults} applies the current relief, shore
- * and forest settings to both generators; unset keeps legacy generation. Results go to standard output.
+ * and forest switches to both synthetic generators; this is not a production world preset. Unset
+ * keeps legacy synthetic generation. Alternatively, {@code EARTH_BENCH_WORLD=/absolute/path/to/generator.properties}
+ * loads all saved Earth pins via {@link CubicSettings#open} from a temporary copy, offline, using
+ * {@code EARTH_BENCH} as an isolated cache copy. It benchmarks the pinned home and cannot be combined
+ * with synthetic world options (DETAIL, AT, PLACE, BARE, BARE_CACHE, STREAMS, 3DEP) or NEAR's background
+ * prefetch. Both modes print near-cube p95. Results go to standard output.
  */
 class CubicBench {
     private record Place(String name, double latitude, double longitude) {}
@@ -67,9 +73,45 @@ class CubicBench {
             new Place("Tokyo", 35.6812, 139.7671),
             new Place("Mato Grosso", -11.8243, -55.5029));
 
+    @org.junit.jupiter.api.io.TempDir Path temporary;
+
     @Test
     @EnabledIfEnvironmentVariable(named = "EARTH_BENCH", matches = ".+")
     void bench() throws Exception {
+        String world = System.getenv("EARTH_BENCH_WORLD");
+        if (System.getenv("EARTH_BENCH_AT") != null && System.getenv("EARTH_BENCH_PLACE") != null)
+            throw new IllegalArgumentException("Choose EARTH_BENCH_AT or EARTH_BENCH_PLACE, not both");
+        if (world == null) {
+            run(null);
+            return;
+        }
+        for (String option : List.of("DETAIL", "AT", "PLACE", "BARE", "BARE_CACHE", "STREAMS", "3DEP", "NEAR"))
+            if (System.getenv("EARTH_BENCH_" + option) != null)
+                throw new IllegalArgumentException("EARTH_BENCH_WORLD cannot be combined with EARTH_BENCH_" + option);
+        Path pin = Path.of(world);
+        Path cache = Path.of(System.getenv("EARTH_BENCH"));
+        if (!pin.isAbsolute() || !Files.isRegularFile(pin) || !cache.isAbsolute() || !Files.isDirectory(cache))
+            throw new IllegalArgumentException("WORLD must be an absolute properties file; BENCH must be an absolute isolated cache directory");
+        Path copy = temporary.resolve("world");
+        Files.createDirectory(copy);
+        Files.copy(pin, copy.resolve("generator.properties"));
+        Path previousCache = CubicSettings.cacheFolderOverride;
+        String previousOffline = System.getProperty("earthplatform.earth.offline");
+        CubicSettings.resetForTests();
+        CubicSettings.cacheFolderOverride = cache;
+        System.setProperty("earthplatform.earth.offline", "true");
+        try {
+            System.out.printf(Locale.ROOT, "full pinned Earth world: %s (offline, seed 1234, pinned home; temporary properties copy)%n", pin);
+            run(copy);
+        } finally {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = previousCache;
+            if (previousOffline == null) System.clearProperty("earthplatform.earth.offline");
+            else System.setProperty("earthplatform.earth.offline", previousOffline);
+        }
+    }
+
+    private void run(Path world) throws Exception {
         String detail = System.getenv("EARTH_BENCH_DETAIL");
         if (detail != null && !"defaults".equals(detail)) {
             throw new IllegalArgumentException("Unsupported EARTH_BENCH_DETAIL '" + detail + "'; expected defaults or unset");
@@ -78,7 +120,7 @@ class CubicBench {
         String shore = detail == null ? "" : CubicSettings.shoreSetting();
         String forest = detail == null ? "" : CubicSettings.forestSetting();
         if (detail != null) System.out.printf(Locale.ROOT,
-                "detail defaults (bootstrap + near/far): relief=%s, shore=%s, forest=%s%n",
+                "synthetic detail defaults (three switches only, bootstrap + near/far): relief=%s, shore=%s, forest=%s%n",
                 relief.isEmpty() ? "off" : relief, shore.isEmpty() ? "off" : shore, forest.isEmpty() ? "off" : forest);
         Path cache = Path.of(System.getenv("EARTH_BENCH"));
         int threads = Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_THREADS", "2"));
@@ -110,36 +152,49 @@ class CubicBench {
             }
         }
         if (bindTagsAfter != null) bindTagsAfter.run();
-        // The same sources as a new world in the game: the Copernicus fill, 3DEP, REMA and traced rivers too.
-        CopernicusSource copernicus = new CopernicusSource(CopernicusSource.AWS_COPERNICUS, cache.resolve(CopernicusSource.DATASET_ID), true, 12, 8, Duration.ofSeconds(30));
-        TerrariumTileSource[] source = new TerrariumTileSource[1];
-        TerrariumTileSource tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache.resolve(TerrariumTileSource.DATASET_ID),
-                true, CubicSettings.tilesKept(), 16, Duration.ofSeconds(20), List.of(new CopernicusFill(copernicus, (z, x, y) -> source[0].cleaned(z, x, y), 512),
-                        new UsgsElevation(UsgsElevation.AWS_3DEP, cache.resolve(UsgsElevation.DATASET_ID), true, CubicSettings.blocksKept(), 6, Duration.ofSeconds(30), UsgsElevation.Reading.valueOf(System.getenv().getOrDefault("EARTH_BENCH_3DEP", "GRADED"))),
-                        new RemaElevation(new RemaSource(RemaSource.AWS_REMA, cache.resolve(RemaSource.DATASET_ID), true, CubicSettings.blocksKept(), 6, Duration.ofSeconds(30)))));
-        source[0] = tiles;
-        WorldCoverSource cover = new WorldCoverSource(WorldCoverSource.AWS_WORLDCOVER, cache.resolve(WorldCoverSource.DATASET_ID), true, 48, 8, Duration.ofSeconds(30));
-        ClimateSource climate = new ClimateSource(ClimateSource.CHELSA, cache.resolve(ClimateSource.DATASET_ID), true, 320, 8, Duration.ofSeconds(30));
-        SurfaceWaterSource water = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache.resolve(SurfaceWaterSource.DATASET_ID), true,
-                96, 4, Duration.ofSeconds(30));
-        // EARTH_BENCH_STREAMS=0 leaves out the streams traced from the elevation's valleys, as worlds made before them.
-        RiverMap rivers = "0".equals(System.getenv("EARTH_BENCH_STREAMS")) ? new RiverMap(water, 256)
-                : new RiverMap(water, new Drainage(new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache.resolve(TerrariumTileSource.DATASET_ID), true, 64, 16, Duration.ofSeconds(20)),
-                        new ClimateSource(ClimateSource.CHELSA, cache.resolve(ClimateSource.DATASET_ID), true, 32, 8, Duration.ofSeconds(30))::precipitation, 24), 256);
-        BareEarth bareEarth = bare ? new BareEarth(tiles, cover, bareCache ? cache.resolve(BareEarth.ID) : null) : null;
+        TerrariumTileSource tiles = null;
+        WorldCoverSource cover = null;
+        ClimateSource climate = null;
+        BareEarth bareEarth = null;
+        RiverMap rivers = null;
+        if (world == null) {
+            // Synthetic legacy source stack: the Copernicus fill, 3DEP, REMA and traced rivers too.
+            CopernicusSource copernicus = new CopernicusSource(CopernicusSource.AWS_COPERNICUS, cache.resolve(CopernicusSource.DATASET_ID), true, 12, 8, Duration.ofSeconds(30));
+            TerrariumTileSource[] source = new TerrariumTileSource[1];
+            tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache.resolve(TerrariumTileSource.DATASET_ID),
+                    true, CubicSettings.tilesKept(), 16, Duration.ofSeconds(20), List.of(new CopernicusFill(copernicus, (z, x, y) -> source[0].cleaned(z, x, y), 512),
+                            new UsgsElevation(UsgsElevation.AWS_3DEP, cache.resolve(UsgsElevation.DATASET_ID), true, CubicSettings.blocksKept(), 6, Duration.ofSeconds(30), UsgsElevation.Reading.valueOf(System.getenv().getOrDefault("EARTH_BENCH_3DEP", "GRADED"))),
+                            new RemaElevation(new RemaSource(RemaSource.AWS_REMA, cache.resolve(RemaSource.DATASET_ID), true, CubicSettings.blocksKept(), 6, Duration.ofSeconds(30)))));
+            source[0] = tiles;
+            cover = new WorldCoverSource(WorldCoverSource.AWS_WORLDCOVER, cache.resolve(WorldCoverSource.DATASET_ID), true, 48, 8, Duration.ofSeconds(30));
+            climate = new ClimateSource(ClimateSource.CHELSA, cache.resolve(ClimateSource.DATASET_ID), true, 320, 8, Duration.ofSeconds(30));
+            SurfaceWaterSource water = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache.resolve(SurfaceWaterSource.DATASET_ID), true,
+                    96, 4, Duration.ofSeconds(30));
+            // EARTH_BENCH_STREAMS=0 leaves out the streams traced from the elevation's valleys, as worlds made before them.
+            rivers = "0".equals(System.getenv("EARTH_BENCH_STREAMS")) ? new RiverMap(water, 256)
+                    : new RiverMap(water, new Drainage(new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, cache.resolve(TerrariumTileSource.DATASET_ID), true, 64, 16, Duration.ofSeconds(20)),
+                            new ClimateSource(ClimateSource.CHELSA, cache.resolve(ClimateSource.DATASET_ID), true, 32, 8, Duration.ofSeconds(30))::precipitation, 24), 256);
+            bareEarth = bare ? new BareEarth(tiles, cover, bareCache ? cache.resolve(BareEarth.ID) : null) : null;
+        }
         MessageDigest all = MessageDigest.getInstance("SHA-256");
-        List<Place> places = PLACES;
+        List<Place> places = world == null ? PLACES : List.of(new Place("pinned home", 0, 0));
         String at = System.getenv("EARTH_BENCH_AT");
         if (at != null) {
-            String[] parts = at.split(",");
-            places = List.of(new Place(parts[0], Double.parseDouble(parts[1]), Double.parseDouble(parts[2])));
+            String[] parts = at.split(",", -1);
+            if (parts.length != 3 || parts[0].isBlank())
+                throw new IllegalArgumentException("EARTH_BENCH_AT must be name,latitude,longitude");
+            double latitude = Double.parseDouble(parts[1]), longitude = Double.parseDouble(parts[2]);
+            if (!Double.isFinite(latitude) || Math.abs(latitude) > 90 || !Double.isFinite(longitude) || Math.abs(longitude) > 180)
+                throw new IllegalArgumentException("EARTH_BENCH_AT coordinates out of range");
+            places = List.of(new Place(parts[0], latitude, longitude));
         }
         for (Place place : places) {
             if (!only.isEmpty() && !place.name.toLowerCase(Locale.ROOT).startsWith(only)) continue;
             EarthSettings settings = EarthSettings.at(place.latitude, place.longitude);
-            EarthGenerator warm = new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth);
+            EarthGenerator warm = world == null ? new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth)
+                    : openWorld(world, biomes);
             if (detail != null) applyDetail(warm, relief, shore, forest);
-            int[] home = warm.arrival();
+            int[] home = world == null ? warm.arrival() : warm.block(warm.settings().latitude(), warm.settings().longitude());
             var fetched = io.earthplatform.geography.globe.Downloads.totals();
             long t0 = System.nanoTime();
             // As /cubes goto does: the data about the landing, then the rest while the cubes are made.
@@ -164,7 +219,8 @@ class CubicBench {
             }
 
             // Cubes around a player standing on the ground, as the server loads them.
-            EarthGenerator gen = new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth);
+            EarthGenerator gen = world == null ? new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth)
+                    : openWorld(world, biomes);
             if (detail != null) applyDetail(gen, relief, shore, forest);
             int ground = gen.surfaceY(home[0], home[1]);
             int cx = home[0] >> 4, cy = (ground + 2) >> 4, cz = home[1] >> 4;
@@ -192,7 +248,7 @@ class CubicBench {
             if (System.getenv("EARTH_BENCH_DEPTH") != null) depths(gen, offsets, cx, cy, cz, cubes, took);
             System.out.printf(Locale.ROOT, "cubes: %d in %.0f ms on %d threads = %.0f cubes/s (%.3f ms per cube per thread, cpu %.3f ms), gc %d ms%n",
                     cubes.size(), wall, threads, cubes.size() / wall * 1000, wall * threads / cubes.size(), cubeCpu.get() / 1e6 / cubes.size(), gcMillis() - gc0);
-            if (detail != null && took.length > 0) {
+            if (took.length > 0) {
                 long[] sorted = took.clone();
                 java.util.Arrays.sort(sorted);
                 int p95 = (int) Math.ceil(sorted.length * 0.95) - 1;
@@ -297,9 +353,70 @@ class CubicBench {
                     farTotal / 1000, farCount, HexFormat.of().formatHex(farHash, 0, 8));
             pool.shutdown();
             if (farWorkers != null) farWorkers.shutdownNow();
+            warm.detach();
+            gen.detach();
         }
-        System.out.printf(Locale.ROOT, "%nelevation %s%nland cover %s%nclimate %s%nfingerprint of everything: %s%n",
-                tiles.stats(), cover.stats(), climate.stats(), HexFormat.of().formatHex(all.digest(), 0, 8));
+        if (world == null) System.out.printf(Locale.ROOT, "%nelevation %s%nland cover %s%nclimate %s%n",
+                tiles.stats(), cover.stats(), climate.stats());
+        else reportWorldSources();
+        System.out.printf(Locale.ROOT, "fingerprint of everything: %s%n", HexFormat.of().formatHex(all.digest(), 0, 8));
+    }
+
+    private static EarthGenerator openWorld(Path world, net.minecraft.core.Registry<Biome> biomes) {
+        var generator = CubicSettings.open(world, 1234L, biomes);
+        if (!(generator instanceof EarthGenerator earth))
+            throw new IllegalArgumentException("EARTH_BENCH_WORLD must pin an Earth generator");
+        return earth;
+    }
+
+    /** Report nested sources too: offline failures can otherwise be swallowed by fallback generation. */
+    private static void reportWorldSources() throws Exception {
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+        List<String> failures = new ArrayList<>();
+        for (var field : CubicSettings.class.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            field.setAccessible(true);
+            reportSource(field.get(null), field.getName(), seen, failures);
+        }
+        var warned = TerrariumTileSource.class.getDeclaredField("WARNED");
+        warned.setAccessible(true);
+        if (!((java.util.Set<?>) warned.get(null)).isEmpty()) failures.add("elevation warnings: " + warned.get(null));
+        if (!failures.isEmpty()) throw new IllegalStateException("Offline source failures: " + failures);
+    }
+
+    private static void reportSource(Object source, String name, java.util.Set<Object> seen, List<String> failures) throws Exception {
+        if (source == null || !seen.add(source)) return;
+        if (source instanceof java.util.Map<?, ?> map) {
+            for (var entry : map.entrySet()) reportSource(entry.getValue(), name + "/" + entry.getKey(), seen, failures);
+            return;
+        }
+        if (source instanceof Iterable<?> items) {
+            int i = 0;
+            for (Object item : items) reportSource(item, name + "/" + i++, seen, failures);
+            return;
+        }
+        if (source instanceof Object[] array) {
+            for (int i = 0; i < array.length; i++) reportSource(array[i], name + "/" + i, seen, failures);
+            return;
+        }
+        for (Class<?> type = source.getClass(); type != null
+                && type.getPackageName().equals("io.earthplatform.geography.globe"); type = type.getSuperclass()) {
+            for (var field : type.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                field.setAccessible(true);
+                Object value = field.get(source);
+                String key = name + "/" + field.getName();
+                if (value instanceof java.util.concurrent.atomic.AtomicLong counter) {
+                    long count = counter.get();
+                    System.out.printf(Locale.ROOT, "offline source %s=%d%n", key, count);
+                    if (count != 0 && (field.getName().equals("failures") || field.getName().equals("downloads"))) failures.add(key + "=" + count);
+                }
+                if (field.getName().equals("allowNetwork") && Boolean.TRUE.equals(value)) failures.add(key + "=true");
+                // Do not recurse into memory tiles, futures or JDK internals.
+                if (value != null && !(value instanceof java.util.Map<?, ?>) && (field.getName().equals("layers") || value.getClass().getPackageName().equals("io.earthplatform.geography.globe")))
+                    reportSource(value, key, seen, failures);
+            }
+        }
     }
 
     /** Blocks by registry id and biomes by name, so the print is the same in every run. */
