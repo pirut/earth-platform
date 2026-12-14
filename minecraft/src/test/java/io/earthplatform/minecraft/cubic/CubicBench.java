@@ -390,7 +390,8 @@ class CubicBench {
             for (var entry : map.entrySet()) reportSource(entry.getValue(), name + "/" + entry.getKey(), seen, failures);
             return;
         }
-        if (source instanceof Iterable<?> items) {
+        // Path is Iterable too; only recurse into actual collections to avoid infinite recursion.
+        if (source instanceof java.util.Collection<?> items) {
             int i = 0;
             for (Object item : items) reportSource(item, name + "/" + i++, seen, failures);
             return;
