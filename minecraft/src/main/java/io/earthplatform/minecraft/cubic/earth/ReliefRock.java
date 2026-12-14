@@ -6,7 +6,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Cliff, outcrop, scree and gully materials for worlds with {@code reliefV1}. Materials only: no column's
+ * Cliff, outcrop, scree and gully materials for worlds with a relief pin. Materials only: no column's
  * height changes, so every peak stays as surveyed. Where they lie follows the survey's own slope and hollows.
  */
 final class ReliefRock {
@@ -16,7 +16,7 @@ final class ReliefRock {
      * The survey's shape at a column, in metres of rise per metre of ground.
      *
      * @param slope  slope over a few tens of metres
-     * @param above  steepest slope up the fall line above, within about 60 m
+     * @param above  uphill slope within about 60 m: the steepest interval in v1, the gentler in v2
      * @param hollow how much the column lies below its neighbours, per metre of their distance; negative on ribs
      * @param range  height range within about 200 m, in metres
      */
@@ -29,7 +29,10 @@ final class ReliefRock {
     @FunctionalInterface interface Heights { double at(double east, double south); }
 
     /** The shape of the ground round a column, or null where it is too gentle for any of these materials. */
-    static Shape shape(Heights h) {
+    static Shape shape(Heights h) { return shape(h, false); }
+
+    /** V2 requires both uphill intervals to rise steeply, so a single survey join cannot imply a face. */
+    static Shape shape(Heights h, boolean v2) {
         double here = h.at(0, 0), e = h.at(12, 0), w = h.at(-12, 0), s = h.at(0, 12), n = h.at(0, -12);
         double gx = (e - w) / 24, gz = (s - n) / 24, slope = Math.hypot(gx, gz);
         if (!(slope >= FOOT)) return null;
@@ -40,14 +43,19 @@ final class ReliefRock {
         double flankZ = sustained((n - h.at(0, -32)) / 20, (h.at(0, 32) - s) / 20);
         double flank = Math.hypot(flankX, flankZ);
         if (!(flank >= FOOT)) return null;
+        // A join can also masquerade as a rib or hollow. Compare vectors so a downward step
+        // that reverses the inner gradient is caught too; real curvature on a sustained flank stays.
+        boolean joined = v2 && Math.hypot(gx - flankX, gz - flankZ) > 0.35 * flank;
         slope = Math.min(slope, 1.35 * flank);
         if (!(slope >= FOOT)) return null;
         double up = h.at(ux * 24, uz * 24), far = h.at(ux * 56, uz * 56);
-        double above = Math.max((up - here) / 24, (far - up) / 32);
+        double nearRise = (up - here) / 24, farRise = (far - up) / 32;
+        double above = v2 ? Math.min(nearRise, farRise) : Math.max(nearRise, farRise);
         double a = h.at(200, 0), b = h.at(-200, 0), c = h.at(0, 200), d = h.at(0, -200);
         double range = Math.max(here, Math.max(Math.max(a, b), Math.max(c, d)))
                 - Math.min(here, Math.min(Math.min(a, b), Math.min(c, d)));
-        return new Shape(slope, above, (e + w + s + n - 4 * here) / 4 / 12, range);
+        double hollow = joined ? 0 : (e + w + s + n - 4 * here) / 4 / 12;
+        return new Shape(slope, above, hollow, range);
     }
 
     /** Slope supported on both sides; opposite signs describe a crest or hollow, not a continuous flank. */
