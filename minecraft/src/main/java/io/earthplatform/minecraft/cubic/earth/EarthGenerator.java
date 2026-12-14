@@ -1013,7 +1013,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             }
             if (!shadow) {
                 // Over drowned ground, as a reservoir newer than the survey, the bed is the survey's, far below.
-                int depth = inlandLakeDepth(x, z, surface, voxel);
+                int depth = inlandLakeDepth(x, z, surface, voxel, !isFalling && !isGlacial);
                 int bed = surface - depth, surveyedBed = Mth.floor(SEA + 0.5 + metres);
                 out[0] = surface > surveyedBed + BANK ? Math.min(bed, surveyedBed) : bed;
                 out[1] = surface;
@@ -2121,9 +2121,13 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** Depth of an inland lake or river column, capped smoothly by local surrounding terrain relief. */
     private int inlandLakeDepth(int x, int z, int surface, int voxel) {
+        return inlandLakeDepth(x, z, surface, voxel, true);
+    }
+
+    private int inlandLakeDepth(int x, int z, int surface, int voxel, boolean shallowProfile) {
         double cap = inlandDepthCap(x, z);
         if (surface <= SEA + LOWLAND) cap = Math.min(cap, reliefCap(relief(x, z)));
-        return lakeDepth(x, z, voxel, cap);
+        return lakeDepth(x, z, voxel, cap, shoreV1 && shallowProfile);
     }
 
     // Rivers ---------------------------------------------------------------------------------------
@@ -5133,6 +5137,10 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     private int lakeDepth(int x, int z, int voxel, double cap) {
+        return lakeDepth(x, z, voxel, cap, shoreV1);
+    }
+
+    private int lakeDepth(int x, int z, int voxel, double cap, boolean shallowProfile) {
         double scale = Math.max(1, voxel / 6.0), inner = 0, distance = -1;
         for (int radius : RINGS) {
             double r = radius * scale;
@@ -5141,7 +5149,23 @@ public final class EarthGenerator extends SurfaceGenerator {
                 int code = cover(x + RING_X[k] * r, z + RING_Z[k] * r, voxel);
                 if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA) land++;
             }
-            if (land > 0) { distance = inner + (r - inner) * (1 - land / 8.0); break; }
+            if (land > 0) {
+                distance = inner + (r - inner) * (1 - land / 8.0);
+                // Resolve only the near bank. No extra source, water-level lookup or recursive generation.
+                if (shallowProfile && voxel <= RIVER_VOXEL && radius <= 36) {
+                    double nearest = r;
+                    for (int k = 0; k < 8; k++) {
+                        final double dx = RING_X[k], dz = RING_Z[k];
+                        double edge = ShoreRules.edgeDistance(inner, r, d -> {
+                            int code = cover(x + dx * d, z + dz * d, voxel);
+                            return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA;
+                        });
+                        nearest = Math.min(nearest, edge);
+                    }
+                    distance = nearest;
+                }
+                break;
+            }
             inner = r;
         }
         if (distance < 0) distance = inner * 1.4;
@@ -5154,7 +5178,9 @@ public final class EarthGenerator extends SurfaceGenerator {
             }, x, z, scale);
             cap = Math.min(cap, bodyDepthCap(radius));
         }
-        return cappedLakeDepth(distance, patches.getValue(x / 23.0, z / 23.0), cap);
+        double noise = patches.getValue(x / 23.0, z / 23.0);
+        return shallowProfile ? ShoreRules.lakeDepth(distance, noise, cap, MAX_LAKE_DEPTH)
+                : cappedLakeDepth(distance, noise, cap);
     }
 
     @FunctionalInterface interface WaterProbe { boolean water(double x, double z); }
@@ -5643,9 +5669,15 @@ public final class EarthGenerator extends SurfaceGenerator {
         }
         Local local = cover == null ? null : local(x, z, y);
         double t = local == null ? temperature(x, z, y) : local.temperature();
-        if (water != DRY && water != SEA && cover != null) return lake(x, z, y, water, t, voxel);
+        if (water != DRY && water != SEA && cover != null) {
+            Surface lake = lake(x, z, y, water, t, voxel);
+            // Keep the ice and glacial-flour biomes, and the lagoon classifier, exactly as before.
+            if (!shoreV1 || t < -2 || lake.biome() == glacialLake || lake.biome() == warmOcean) return lake;
+            return shoreBed(lake, x, z, water - y, t, slope / 2.4, false);
+        }
         if (water != DRY) {
-            return oceanSurface(x, z, water - y, t);
+            Surface ocean = oceanSurface(x, z, water - y, t);
+            return shoreV1 && t >= -2 ? shoreBed(ocean, x, z, water - y, t, slope / 2.4, true) : ocean;
         }
         // Summed block steps over two blocks each way, as a rough rise per run.
         double steep = slope / 2.4;
@@ -5749,6 +5781,32 @@ public final class EarthGenerator extends SurfaceGenerator {
         // Freezing shallows at either pole keep dark sediment, including open water between ice floes.
         BlockState floor = t >= -2 && depth < 30 ? SAND : GRAVEL;
         return new Surface(b, floor, floor, 0, 0, 0, 0, 0, false);
+    }
+
+    /** Substrate changes only: sea zero, drainage, biome water colours and ice remain authoritative. */
+    private Surface shoreBed(Surface surface, int x, int z, int depth, double t, double slope, boolean salt) {
+        double patch = patches.getValue(x / 71.0 + 13.1, z / 71.0 - 7.3);
+        ShoreRules.Bed bed = ShoreRules.bed(salt, depth, t, slope, patch);
+        BlockState floor = switch (bed) {
+            case ROCK -> STONE;
+            case GRAVEL -> GRAVEL;
+            case MUD -> MUD;
+            case CLAY -> CLAY;
+            case SAND -> SAND;
+            case REEF -> switch ((int) Math.floorMod(mix(Math.floorDiv(x, 7), 101, Math.floorDiv(z, 7)), 3)) {
+                case 0 -> Blocks.BRAIN_CORAL_BLOCK.defaultBlockState();
+                case 1 -> Blocks.TUBE_CORAL_BLOCK.defaultBlockState();
+                default -> Blocks.HORN_CORAL_BLOCK.defaultBlockState();
+            };
+        };
+        // Regional sands are optional registered blocks, as on the adjacent beach.
+        if (salt && bed == ShoreRules.Bed.SAND && depth <= 24 && maps != null) {
+            int rock = rock(x, z);
+            if (modded.hasBlackSand() && (volcanic(x, z) || EarthMaps.volcanic(rock))) floor = modded.blackSand;
+            else if (modded.hasWhiteSand() && t > 22 && rock == EarthMaps.CARBONATE) floor = modded.whiteSand;
+        }
+        // Coral is a living surface only; its supporting layer stays mineral.
+        return new Surface(surface.biome(), floor, bed == ShoreRules.Bed.REEF ? SAND : floor, 0, 0, 0, 0, 0, false);
     }
 
     @Override protected boolean underwaterPlants(Surface surface, int x, int z) {
