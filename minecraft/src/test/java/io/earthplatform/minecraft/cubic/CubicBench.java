@@ -53,7 +53,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * {@code EARTH_BENCH_FAR} (far columns timed per level, default 150), {@code EARTH_BENCH_LEVEL} (the finest far level timed, default 1) and {@code EARTH_BENCH_PLACE}
  * (a place name prefix), {@code EARTH_BENCH_AT} ({@code name,latitude,longitude} for a place of one's own) and
  * {@code EARTH_BENCH_BARE=1} (towns on bare-earth ground) and {@code EARTH_BENCH_STREAMS=0} (no streams from the elevation). The cache dir has the game's {@code earthplatform/cache} layout; the first
- * run downloads what it needs. Results go to standard output.
+ * run downloads what it needs. {@code EARTH_BENCH_DETAIL=defaults} applies the current relief, shore
+ * and forest settings to both generators; unset keeps legacy generation. Results go to standard output.
  */
 class CubicBench {
     private record Place(String name, double latitude, double longitude) {}
@@ -69,6 +70,16 @@ class CubicBench {
     @Test
     @EnabledIfEnvironmentVariable(named = "EARTH_BENCH", matches = ".+")
     void bench() throws Exception {
+        String detail = System.getenv("EARTH_BENCH_DETAIL");
+        if (detail != null && !"defaults".equals(detail)) {
+            throw new IllegalArgumentException("Unsupported EARTH_BENCH_DETAIL '" + detail + "'; expected defaults or unset");
+        }
+        String relief = detail == null ? "" : CubicSettings.reliefSetting();
+        String shore = detail == null ? "" : CubicSettings.shoreSetting();
+        String forest = detail == null ? "" : CubicSettings.forestSetting();
+        if (detail != null) System.out.printf(Locale.ROOT,
+                "detail defaults (bootstrap + near/far): relief=%s, shore=%s, forest=%s%n",
+                relief.isEmpty() ? "off" : relief, shore.isEmpty() ? "off" : shore, forest.isEmpty() ? "off" : forest);
         Path cache = Path.of(System.getenv("EARTH_BENCH"));
         int threads = Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_THREADS", "2"));
         int farPerLevel = Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_FAR", "150"));
@@ -127,6 +138,7 @@ class CubicBench {
             if (!only.isEmpty() && !place.name.toLowerCase(Locale.ROOT).startsWith(only)) continue;
             EarthSettings settings = EarthSettings.at(place.latitude, place.longitude);
             EarthGenerator warm = new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth);
+            if (detail != null) applyDetail(warm, relief, shore, forest);
             int[] home = warm.arrival();
             var fetched = io.earthplatform.geography.globe.Downloads.totals();
             long t0 = System.nanoTime();
@@ -153,6 +165,7 @@ class CubicBench {
 
             // Cubes around a player standing on the ground, as the server loads them.
             EarthGenerator gen = new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth);
+            if (detail != null) applyDetail(gen, relief, shore, forest);
             int ground = gen.surfaceY(home[0], home[1]);
             int cx = home[0] >> 4, cy = (ground + 2) >> 4, cz = home[1] >> 4;
             CubeOffsets offsets = CubeOffsets.of(Cubic.MAX_HORIZONTAL_RADIUS, Cubic.VERTICAL_RADIUS);
@@ -179,6 +192,13 @@ class CubicBench {
             if (System.getenv("EARTH_BENCH_DEPTH") != null) depths(gen, offsets, cx, cy, cz, cubes, took);
             System.out.printf(Locale.ROOT, "cubes: %d in %.0f ms on %d threads = %.0f cubes/s (%.3f ms per cube per thread, cpu %.3f ms), gc %d ms%n",
                     cubes.size(), wall, threads, cubes.size() / wall * 1000, wall * threads / cubes.size(), cubeCpu.get() / 1e6 / cubes.size(), gcMillis() - gc0);
+            if (detail != null && took.length > 0) {
+                long[] sorted = took.clone();
+                java.util.Arrays.sort(sorted);
+                int p95 = (int) Math.ceil(sorted.length * 0.95) - 1;
+                System.out.printf(Locale.ROOT, "near individual cube p95: %.3f ms (%d cubes, nearest rank)%n",
+                        sorted[p95] / 1e6, sorted.length);
+            }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long bytes = 0, nonEmpty = 0;
             for (LevelChunkSection section : cubes) {
@@ -299,6 +319,13 @@ class CubicBench {
             digest.update(section.getBiomes().get(i & 3, i >> 4, i >> 2 & 3).unwrapKey().orElseThrow().location().toString()
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
+    }
+
+    private static void applyDetail(EarthGenerator gen, String relief, String shore, String forest) {
+        if (EarthGenerator.RELIEF_V1.equals(relief)) gen.enableReliefV1();
+        else if (EarthGenerator.RELIEF_V2.equals(relief)) gen.enableReliefV2();
+        if (EarthGenerator.SHORE_V1.equals(shore)) gen.enableShoreV1();
+        if (EarthGenerator.FOREST_V1.equals(forest)) gen.enableForestV1();
     }
 
     private static Runnable bindTagsAfter;
