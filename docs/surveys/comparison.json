@@ -1,0 +1,35 @@
+{
+ "new-zealand": {
+  "window_m": 512.0,
+  "nodata_pixels": 0,
+  "survey_min_max_m": [
+   3099.4,
+   3718.4
+  ],
+  "mean_difference_m": -16.82,
+  "mean_abs_difference_m": 19.33,
+  "p95_abs_difference_m": 56.59
+ },
+ "finland": {
+  "window_m": 512.0,
+  "nodata_pixels": 0,
+  "survey_min_max_m": [
+   137.6,
+   311.1
+  ],
+  "mean_difference_m": 9.44,
+  "mean_abs_difference_m": 10.12,
+  "p95_abs_difference_m": 27.83
+ },
+ "austria": {
+  "window_m": 512.0,
+  "nodata_pixels": 0,
+  "survey_min_max_m": [
+   3299.4,
+   3797.8
+  ],
+  "mean_difference_m": -2.79,
+  "mean_abs_difference_m": 3.76,
+  "p95_abs_difference_m": 11.14
+ }
+}
