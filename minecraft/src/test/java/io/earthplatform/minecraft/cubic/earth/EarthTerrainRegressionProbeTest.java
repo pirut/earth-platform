@@ -22,7 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import java.util.TreeMap;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -181,11 +182,13 @@ class EarthTerrainRegressionProbeTest {
         return out;
     }
 
-    private static void walk(Object obj, String name, Set<Object> seen, JsonObject out) throws Exception {
+    static void walk(Object obj, String name, Set<Object> seen, JsonObject out) throws Exception {
         if (obj == null || !seen.add(obj)) return;
         if (obj instanceof Map<?, ?> map) {
             // Only stable source keys, never memory tile maps (those are not visited below).
-            for (var e : new TreeMap<>(map).entrySet()) walk(e.getValue(), name + "/" + e.getKey(), seen, out);
+            var entries = new ArrayList<>(map.entrySet());
+            entries.sort(Comparator.comparing(e -> String.valueOf(e.getKey())));
+            for (var e : entries) walk(e.getValue(), name + "/" + e.getKey(), seen, out);
             return;
         }
         if (obj instanceof Object[] array) {
@@ -194,7 +197,9 @@ class EarthTerrainRegressionProbeTest {
         }
         if (!obj.getClass().getPackageName().equals("io.earthplatform.geography.globe")) return;
         JsonObject counters = new JsonObject();
-        for (Class<?> c = obj.getClass(); c != Object.class; c = c.getSuperclass()) {
+        // Globe enums and records inherit JDK classes whose private fields are not open.
+        for (Class<?> c = obj.getClass(); c != null
+                && c.getPackageName().equals("io.earthplatform.geography.globe"); c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
                 if (Modifier.isStatic(f.getModifiers())) continue;
                 f.setAccessible(true);
