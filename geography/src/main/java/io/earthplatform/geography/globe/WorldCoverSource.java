@@ -66,6 +66,10 @@ public final class WorldCoverSource implements AutoCloseable {
     private static final class Last {
         final long[] keys = new long[16];
         final byte[][] blocks = new byte[16][];
+        // Adjacent columns share the full-resolution row, even when their overviews differ.
+        double latitude = Double.NaN;
+        int south;
+        long row;
         Last() { java.util.Arrays.fill(keys, -1); }
     }
 
@@ -94,17 +98,24 @@ public final class WorldCoverSource implements AutoCloseable {
         if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported WorldCover overview " + overview);
         if (!(Math.abs(latitude) <= 90) || !Double.isFinite(longitude)) throw new IllegalArgumentException("Invalid position " + latitude + ", " + longitude);
         longitude = wrap(longitude);
-        int south = Math.floorDiv((int) Math.floor(latitude), SQUARE) * SQUARE, west = Math.floorDiv((int) Math.floor(longitude), SQUARE) * SQUARE;
-        if (south >= 90) south = 90 - SQUARE;
+        Last cached = recent.get();
+        if (cached.latitude != latitude) {
+            int south = Math.floorDiv((int) Math.floor(latitude), SQUARE) * SQUARE;
+            if (south >= 90) south = 90 - SQUARE;
+            cached.row = Math.min((long) SQUARE * PIXELS_PER_DEGREE - 1,
+                    Math.max(0, (long) ((south + SQUARE - latitude) * PIXELS_PER_DEGREE)));
+            cached.south = south;
+            cached.latitude = latitude;
+        }
+        int south = cached.south, west = Math.floorDiv((int) Math.floor(longitude), SQUARE) * SQUARE;
         int square = square(south, west);
         // Pixel in the full-resolution grid of this square, rows from its north edge.
-        double fx = (longitude - west) * PIXELS_PER_DEGREE, fy = (south + SQUARE - latitude) * PIXELS_PER_DEGREE;
+        double fx = (longitude - west) * PIXELS_PER_DEGREE;
         long full = (long) SQUARE * PIXELS_PER_DEGREE;
         // Overviews are rounded down, so the last full-resolution pixels fold into the last overview pixel.
         long last = (full >> overview) - 1;
-        long px = Math.min(last, Math.min(full - 1, (long) fx) >> overview), py = Math.min(last, Math.min(full - 1, Math.max(0, (long) fy)) >> overview);
+        long px = Math.min(last, Math.min(full - 1, (long) fx) >> overview), py = Math.min(last, cached.row >> overview);
         long key = blockKey(square, overview, (int) (py >> 10), (int) (px >> 10));
-        Last cached = recent.get();
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 60);
         if (cached.keys[slot] != key) {
             cached.blocks[slot] = block(square, overview, (int) (py >> 10), (int) (px >> 10));
