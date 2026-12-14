@@ -2,7 +2,10 @@ package io.earthplatform.geography.globe;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -21,6 +24,74 @@ class DiskCacheTest {
         Files.write(path, new byte[kib << 10]);
         Files.setLastModifiedTime(path, FileTime.fromMillis(time));
         return path;
+    }
+
+    @Test
+    void vanishedPartDuringTraversalDoesNotPreventEvictionOfLaterEntries() throws Exception {
+        Path oldest = file("oldest", 100, 1_000);
+        Path newer = file("newer", 100, 2_000);
+        Path recent = file("recent", 100, 12_000);
+        Path part = file("download.part", 1, 3_000);
+        DiskCache.trim(cache, 150 << 10, 4_000, 10_000, (folder, visitor) -> {
+            visitor.visitFile(oldest, Files.readAttributes(oldest, BasicFileAttributes.class));
+            Files.delete(part);
+            assertEquals(FileVisitResult.CONTINUE,
+                    visitor.visitFileFailed(part, new NoSuchFileException(part.toString())));
+            visitor.visitFile(newer, Files.readAttributes(newer, BasicFileAttributes.class));
+            visitor.visitFile(recent, Files.readAttributes(recent, BasicFileAttributes.class));
+        });
+        assertFalse(Files.exists(oldest));
+        assertFalse(Files.exists(newer), "traversal must continue beyond the vanished entry");
+        assertTrue(Files.exists(recent), "recent grace window still applies");
+    }
+
+    @Test
+    void nonMissingTraversalFailuresAbortBeforeAnyEviction() throws Exception {
+        Path oldest = file("oldest", 100, 1_000);
+        Path newer = file("newer", 100, 2_000);
+        var previousLog = DiskCache.log;
+        List<String> messages = new java.util.ArrayList<>();
+        DiskCache.log = messages::add;
+        try {
+            for (IOException failure : List.of(new AccessDeniedException("unreadable"),
+                    new FileSystemException("broken", null, "I/O error"))) {
+                DiskCache.trim(cache, 50 << 10, Long.MAX_VALUE, Long.MAX_VALUE, (folder, visitor) -> {
+                    visitor.visitFile(oldest, Files.readAttributes(oldest, BasicFileAttributes.class));
+                    visitor.visitFileFailed(newer, failure);
+                });
+                assertTrue(Files.exists(oldest), "partial measurements must never evict");
+                assertTrue(Files.exists(newer));
+            }
+            DiskCache.trim(cache, 50 << 10, Long.MAX_VALUE, Long.MAX_VALUE, (folder, visitor) -> {
+                visitor.visitFile(oldest, Files.readAttributes(oldest, BasicFileAttributes.class));
+                visitor.postVisitDirectory(folder, new IOException("directory iteration failed"));
+            });
+            assertTrue(Files.exists(oldest));
+            assertTrue(Files.exists(newer));
+            assertEquals(3, messages.size());
+            assertTrue(messages.stream().allMatch(message -> message.startsWith("Could not measure")));
+        } finally { DiskCache.log = previousLog; }
+    }
+
+    @Test
+    void trimDoesNotFollowFileOrDirectorySymlinks() throws Exception {
+        Path outside = Files.createTempDirectory("earth-cache-outside-");
+        try {
+            Path data = Files.write(outside.resolve("data"), new byte[100 << 10]);
+            Files.setLastModifiedTime(data, FileTime.fromMillis(1_000));
+            Path fileLink = Files.createSymbolicLink(cache.resolve("file-link"), data);
+            Files.createSymbolicLink(cache.resolve("directory-link"), outside);
+            Path local = file("local", 1, 2_000);
+            DiskCache.trim(cache, 2 << 10, Long.MAX_VALUE);
+            assertTrue(Files.exists(local), "linked data must not count against the cache limit");
+            assertTrue(Files.isSymbolicLink(fileLink));
+            assertTrue(Files.exists(data));
+            DiskCache.trim(cache.resolve("directory-link"), 1, Long.MAX_VALUE);
+            assertTrue(Files.exists(data), "a symlink root must not be traversed");
+        } finally {
+            Files.deleteIfExists(outside.resolve("data"));
+            Files.deleteIfExists(outside);
+        }
     }
 
     @Test
