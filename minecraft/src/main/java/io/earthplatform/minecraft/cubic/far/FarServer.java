@@ -1160,7 +1160,17 @@ public final class FarServer {
                 counts[0]++;
                 FarBuilds.Summary summary = FarBuilds.summarize(codec.read(tag).section().getStates(),
                         CubeKey.x(cubeKey), CubeKey.y(cubeKey), CubeKey.z(cubeKey), generator::surfaceY);
-                if (summary != null && builds.putIfAbsent(cubeKey, summary)) { counts[1]++; rebuilt.add(cubeKey); }
+                if (summary == null) return;
+                // Decode off the summary worker, but install on it: a live save may have replaced or
+                // demolished this build while the scan was reading it. The check and the put must be
+                // ordered with live summaries, including a null summary which removes an old build.
+                java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    if (closed) throw new java.util.concurrent.CancellationException();
+                    if (!summarized.contains(cubeKey) && builds.putIfAbsent(cubeKey, summary)) {
+                        counts[1]++;
+                        rebuilt.add(cubeKey);
+                    }
+                }, summarizer).join();
             });
             builds.flush();
             builds.markScanned();
@@ -1169,7 +1179,7 @@ public final class FarServer {
         } catch (java.util.concurrent.CancellationException stopped) {
             // The world closed first; the next opening reads them again.
         } catch (IOException | RuntimeException failure) {
-            EarthPlatformMod.LOGGER.warn("Could not read the builds of older saves for far terrain", failure);
+            if (!closed) EarthPlatformMod.LOGGER.warn("Could not read the builds of older saves for far terrain", failure);
         }
     }
 
