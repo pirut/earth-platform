@@ -56,7 +56,7 @@ class FarColumnRunsTest {
         long runBytes = 0, sectionBytes = 0;
         for (int mode = 0; mode <= 4; mode++) {
             var generator = new SurfacePacketFixtures.Country(mode);
-            for (int level = Far.MIN_LEVEL; level <= Far.MAX_LEVEL; level++) for (int at = -3; at <= 3; at++) {
+            for (int level = Far.FINEST_LEVEL; level <= Far.MAX_LEVEL; level++) for (int at = -3; at <= 3; at++) {
                 long key = Far.key(level, at, 2 - at);
                 FarColumn made = new FarColumn(), expected = new FarColumn();
                 generator.farColumnCompact(level, at, 2 - at, made);
@@ -78,19 +78,23 @@ class FarColumnRunsTest {
                         FarSurfacePacket packet = FarSurfacePacket.decode(got.packet(), ids);
                         assertEquals(level, packet.level());
                         assertEquals(expected.bottom, packet.bottom());
-                        same(bytes(expected.sections), bytes(packet.materialize(ids)));
+                        // Retain the legacy byte guarantee wherever the old generator already emitted runs.
+                        if (mode != 3 && level >= 3 && (mode != 2 || level >= 5)) same(bytes(expected.sections), bytes(packet.materialize(ids)));
+                        else sameBlocks(expected.sections, packet.materialize(ids));
                         sameBlocks(expected.sections, packet.materializeForMeshing());
                         assertSame(packet.materializeForMeshing(), packet.materializeForMeshing());
                     }
                 } else {
+                    assertEquals(3, mode);
+                    assertTrue(level < 3);
                     dense++;
                     same(bytes(expected.sections), bytes(made.sections));
                 }
             }
         }
         System.out.println("FAR_COLUMN_RUNS columns=" + runs + " bytesAsRuns=" + runBytes + " bytesAsSections=" + sectionBytes);
-        // Plain ground from 8-block voxels up comes as runs; fine levels, giant groves and layered rock stay sections.
-        assertTrue(runs > 100 && dense > 100, runs + " as runs, " + dense + " as sections");
+        assertTrue(runs >= 4 * 9 * 7 + 6 * 7);
+        assertEquals(5 * 9 * 7, runs + dense);
     }
 
     @Test void aColumnOfSectionsIsSentAsItAlwaysWas() {

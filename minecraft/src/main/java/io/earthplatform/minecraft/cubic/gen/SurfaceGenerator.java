@@ -3,6 +3,8 @@ package io.earthplatform.minecraft.cubic.gen;
 import io.earthplatform.minecraft.cubic.earth.ModdedBiomes;
 import io.earthplatform.minecraft.cubic.far.Far;
 import java.util.ArrayList;
+import java.util.Arrays;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import java.util.List;
 import io.earthplatform.geography.globe.MemoryPressure;
 import io.earthplatform.geography.globe.RotatingCache;
@@ -518,7 +520,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Override public void farPreview(int level, int columnX, int columnZ, FarColumn out) {
         previewing(level);
-        try { farColumn(level, columnX, columnZ, out, level >= 3, false, true, true); }
+        try { farColumn(level, columnX, columnZ, out, true, false, true, true); }
         finally { previewing(0); }
     }
 
@@ -543,21 +545,88 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** Solid rock kept below the lowest ground in fine far columns, so cave mouths do not immediately reach {@code vy = 0}. */
     private static final int CAVE_DEPTH = 32;
 
+    /** A surface worker reuses only fixed horizontal grids. No world, biome or strata references
+     * survive a job, and a nested generator call gets independent scratch. */
+    private static final class FarGrid {
+        final SurfaceRuns runs = new SurfaceRuns();
+        final int[] ground = new int[18 * 18], water = new int[18 * 18];
+        @SuppressWarnings("unchecked") final Holder<Biome>[] biome = new Holder[256];
+        final BlockState[] top = new BlockState[256], under = new BlockState[256], crown = new BlockState[256];
+        final boolean[] ice = new boolean[256], isBedrock = new boolean[256];
+        final Strata.Layers[] rock = new Strata.Layers[256];
+        final int[] lift = new int[256], tall = new int[256], pours = new int[256];
+        boolean busy;
+
+        @Nullable FarSurfacePacket encode(int level, int bottom, short[] drops) {
+            int v = 1 << level, base = bottom * 16 * v, half = v >> 1;
+            int baseRow = bottom * 16;
+            for (int cell = 0; cell < 256; cell++) {
+                if (runs.full()) return null;
+                int g = ((cell >> 4) + 1) * 18 + (cell & 15) + 1;
+                int h = ground[g], w = water[g];
+                boolean wet = w != DRY && w > h;
+                int ceiling = wet ? (w >> level) - baseRow : Integer.MAX_VALUE;
+                // Even a fraction of water in the top voxel owns that voxel.
+                int groundRow = Math.min((h >> level) - baseRow, ceiling - 1);
+                int pour = pours[cell] == DRY ? 0 : (pours[cell] >> level) - baseRow + 1;
+                runs.start(cell);
+                if (rock[cell] != null) rock[cell].emit(runs, base + half, v, (h >> level) - baseRow);
+                runs.until(groundRow - 1, isBedrock[cell] ? under[cell] : STONE);
+                runs.until(groundRow, under[cell] == AIR && pour >= groundRow ? WATER : under[cell]);
+                BlockState cap = top[cell];
+                if (isBedrock[cell] && cap == STONE && groundRow < (h >> level) - baseRow) cap = under[cell];
+                runs.until(groundRow + 1, cap == AIR && pour > groundRow ? WATER : cap);
+                if (wet) {
+                    runs.until(ceiling, WATER);
+                    runs.until(ceiling + 1, ice[cell] ? Blocks.ICE.defaultBlockState() : WATER);
+                } else if (crown[cell] != null) {
+                    int crownEnd = ((h + Math.max(v, tall[cell])) >> level) - baseRow + 1;
+                    runs.until(crownEnd, crown[cell]);
+                }
+                runs.until(pour, WATER);
+                runs.finish();
+            }
+            return runs.packet(level, bottom, drops, biome);
+        }
+
+        void release() {
+            Arrays.fill(biome, null);
+            Arrays.fill(rock, null);
+            Arrays.fill(crown, null);
+            Arrays.fill(lift, 0);
+            Arrays.fill(tall, 0);
+            busy = false;
+        }
+    }
+
+    private static final ThreadLocal<FarGrid> FAR_GRID = ThreadLocal.withInitial(FarGrid::new);
+
     private void farColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets, boolean materialize, boolean dense, boolean preview) {
+        FarGrid grid = FAR_GRID.get();
+        if (grid.busy) grid = new FarGrid();
+        grid.busy = true;
+        try {
+            fillFarColumn(level, columnX, columnZ, out, packets, materialize, dense, preview, grid);
+        } finally {
+            grid.release();
+        }
+    }
+
+    private void fillFarColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets,
+                               boolean materialize, boolean dense, boolean preview, FarGrid grid) {
         out.packet = null;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
         Column cachedL0 = !preview && level == 0 ? column(columnX, columnZ) : null;
-        int[] ground = new int[18 * 18], water;
+        int[] ground = grid.ground, water = grid.water;
         if (cachedL0 != null) {
-            water = cachedL0.water;
+            System.arraycopy(cachedL0.water, 0, water, 0, water.length);
             for (int i = 0; i < 18 * 18; i++) {
                 int w = water[i];
                 int floor = w == DRY ? Integer.MIN_VALUE : w - width;
                 ground[i] = Math.max(cachedL0.height[i], floor);
             }
         } else {
-            water = new int[18 * 18];
             int[] sample = new int[2];
             for (int j = 0; j < 18; j++) for (int i = 0; i < 18; i++) {
                 if (preview) previewGround(level, x0 + (i - 1) * v + half, z0 + (j - 1) * v + half, sample);
@@ -570,13 +639,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
         // Room for giant sequoias out to 16-block voxels (when farGiants allows).
         boolean giants = !preview && v <= 16 && farGiants(x0 + width / 2, z0 + width / 2, v);
-        @SuppressWarnings("unchecked") Holder<Biome>[] biome = new Holder[256];
-        BlockState[] top = new BlockState[256], under = new BlockState[256], crown = new BlockState[256];
-        boolean[] ice = new boolean[256], isBedrock = new boolean[256];
-        Strata.Layers[] rock = new Strata.Layers[256];
-        int[] lift = new int[256], tall = new int[256];
-        int[] pours = new int[256];
-        java.util.Arrays.fill(pours, Integer.MIN_VALUE);
+        Holder<Biome>[] biome = grid.biome;
+        BlockState[] top = grid.top, under = grid.under, crown = grid.crown;
+        boolean[] ice = grid.ice, isBedrock = grid.isBedrock;
+        Strata.Layers[] rock = grid.rock;
+        int[] lift = grid.lift, tall = grid.tall, pours = grid.pours;
+        Arrays.fill(pours, DRY);
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         boolean anyRock = false, anyBedrockUnder = false, anyTrees = false;
         boolean checkTrees = v <= 4 && !preview && !giants;
@@ -657,52 +725,34 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             int g = (cz + 1) * 18 + cx + 1;
             out.drops[cz * 16 + cx] = drop(ground[g], water[g], base, v);
         }
-        // First bounded case: no rasterized trees or vertical strata. Every unsupported case
-        // retains the original dense path, including all fine far levels and giant groves.
-        boolean canPacket = v >= 8 && !giants && !anyRock;
-        if (packets && canPacket) {
-            int[] runOffsets = new int[257];
-            long[] packedRuns = new long[1024];
-            int totalRuns = 0;
-            int rows = sections * 16;
-            int[] cuts = new int[23], runEnds = new int[23];
-            BlockState[] runStates = new BlockState[23];
-            for (int cell = 0; cell < 256; cell++) {
-                int g = ((cell >> 4) + 1) * 18 + (cell & 15) + 1;
-                int count = 2; cuts[0] = 0; cuts[1] = rows;
-                // All discrete state changes lie next to one of these exact integer thresholds.
-                for (int k = 0; k < 3; k++) {
-                    int threshold = k == 0 ? ground[g] : k == 1 ? water[g] : pours[cell];
-                    if (threshold == DRY) continue;
-                    long row = Math.floorDiv((long) threshold, v) - (long) bottom * 16;
-                    for (int delta = -3; delta <= 3; delta++) cuts[count++] = (int) Math.clamp(row + delta, 0, rows);
-                }
-                java.util.Arrays.sort(cuts, 0, count);
-                int from = 0, runCount = 0;
-                for (int ci = 0; ci < count; ci++) {
-                    int to = cuts[ci];
-                    if (to <= from) continue;
-                    int y0 = base + from * v;
-                    BlockState state = voxel(ground[g], water[g], y0, v, top[cell], under[cell]);
-                    if (state == WATER && ice[cell] && y0 + v > water[g]) state = Blocks.ICE.defaultBlockState();
-                    if (ground[g] >= y0 + v && state != WATER && state == STONE && isBedrock[cell]) state = under[cell];
-                    if (state == AIR && crown[cell] != null && ground[g] < y0 && ground[g] >= y0 - v) state = crown[cell];
-                    if (state == AIR && y0 <= pours[cell]) state = WATER;
-                    if (runCount == 0 || runStates[runCount - 1] != state) runStates[runCount++] = state;
-                    runEnds[runCount - 1] = to;
-                    from = to;
-                }
-                if (totalRuns + runCount > packedRuns.length) packedRuns = java.util.Arrays.copyOf(packedRuns, packedRuns.length * 2);
-                for (int i = 0; i < runCount; i++) packedRuns[totalRuns++] = (long) runEnds[i] << 32 | (Block.getId(runStates[i]) & 0xffffffffL);
-                runOffsets[cell + 1] = totalRuns;
+        boolean ranTrees = !preview && (giants || (v <= 4 && (anyTrees || mayHaveTreesNear(x0, z0, width))));
+        // Sample the surface and its material boundaries. Exceptionally fragmented columns
+        // that exceed the wire budget fall back to the section generator below.
+        if (packets) {
+            SurfaceRuns runs = grid.runs;
+            runs.reset(sections * 16);
+            if (ranTrees) rasterizeTrees(level, x0, z0, bottom, sections * 16, v > 4, runs::tree);
+            out.packet = grid.encode(level, bottom, out.drops);
+            if (out.packet != null) {
+                if (materialize) out.sections.addAll(out.packet.materialize(biomeIds));
+                return;
             }
-            java.util.List<Holder<Biome>> quarts = new java.util.ArrayList<>(16);
-            for (int qz = 0; qz < 4; qz++) for (int qx = 0; qx < 4; qx++) quarts.add(biome[(qz * 4 + 1) * 16 + qx * 4 + 1]);
-            out.packet = FarSurfacePacket.generated(level, bottom, rows, out.drops, biome[8 * 16 + 8], quarts, runOffsets, packedRuns);
-            if (materialize) out.sections.addAll(out.packet.materialize(biomeIds));
-            return;
         }
-        if (!dense) return;
+        if (dense) fillSections(grid, out, level, x0, z0, sections, min, surfaceMax, ranTrees,
+                giants, anyRock, anyBedrockUnder);
+    }
+
+    /** Reference, opt-out and exceptionally fragmented columns. Keep section writes out of the surface loop. */
+    private void fillSections(FarGrid grid, FarColumn out, int level, int x0, int z0, int sections,
+                              int min, int surfaceMax, boolean ranTrees, boolean giants, boolean anyRock,
+                              boolean anyBedrockUnder) {
+        int v = 1 << level, width = 16 * v, half = v >> 1, bottom = out.bottom;
+        int[] ground = grid.ground, water = grid.water, tall = grid.tall, pours = grid.pours;
+        Holder<Biome>[] biome = grid.biome;
+        BlockState[] top = grid.top, under = grid.under, crown = grid.crown;
+        boolean[] ice = grid.ice, isBedrock = grid.isBedrock;
+        Strata.Layers[] rock = grid.rock;
+        boolean canPacket = v >= 8 && !giants && !anyRock;
         Holder<Biome> centerBiome = biome[8 * 16 + 8];
         boolean uniformBiome = true;
         for (int qz = 0; qz < 4 && uniformBiome; qz++) for (int qx = 0; qx < 4; qx++) {
@@ -806,7 +856,6 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 nonEmpty[si] = true;
             }
         }
-        boolean ranTrees = !preview && (giants || (v <= 4 && (anyTrees || mayHaveTreesNear(x0, z0, width))));
         if (ranTrees) farTrees(level, x0, z0, bottom, stack, nonEmpty, biome, uniformBiome, v > 4);
         for (int si = 0; si < sections; si++) {
             if (!nonEmpty[si]) {
@@ -859,58 +908,45 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return container;
     }
 
-    /** Per-thread reusable scratch buffers for {@link #farTrees}, zeroing only touched voxel indices. */
+    /** Tree crowns can occupy a few hundred voxels in a column hundreds of rows tall.
+     * Index just those voxels, retaining first-touch order for the dense reference path. */
     private static final class FarTreeScratch {
-        static final int MAX_POOLED = 16 * 16 * 64;
-        int[] leafCount;
-        int[] logCount;
-        int[] snowCount;
-        BlockState[] leafKind;
-        BlockState[] logKind;
-        int[] touched = new int[1024];
-        int touchedCount;
+        private final Int2IntOpenHashMap slots = new Int2IntOpenHashMap(512);
+        int[] touched = new int[512], leafCount = new int[512], logCount = new int[512], snowCount = new int[512];
+        BlockState[] leafKind = new BlockState[512], logKind = new BlockState[512];
 
-        FarTreeScratch(int size) {
-            this.leafCount = new int[size];
-            this.logCount = new int[size];
-            this.snowCount = new int[size];
-            this.leafKind = new BlockState[size];
-            this.logKind = new BlockState[size];
-        }
+        FarTreeScratch() { slots.defaultReturnValue(-1); }
 
-        void ensureSize(int n) {
-            if (leafCount.length < n) {
-                leafCount = new int[n];
-                logCount = new int[n];
-                snowCount = new int[n];
-                leafKind = new BlockState[n];
-                logKind = new BlockState[n];
+        int mark(int voxel) {
+            int k = slots.size();
+            int previous = slots.putIfAbsent(voxel, k);
+            if (previous >= 0) return previous;
+            if (k == touched.length) {
+                int n = k * 2;
+                touched = Arrays.copyOf(touched, n);
+                leafCount = Arrays.copyOf(leafCount, n);
+                logCount = Arrays.copyOf(logCount, n);
+                snowCount = Arrays.copyOf(snowCount, n);
+                leafKind = Arrays.copyOf(leafKind, n);
+                logKind = Arrays.copyOf(logKind, n);
             }
-            touchedCount = 0;
-        }
-
-        void mark(int i) {
-            if (leafCount[i] == 0 && logCount[i] == 0 && snowCount[i] == 0) {
-                if (touchedCount == touched.length) touched = java.util.Arrays.copyOf(touched, touched.length * 2);
-                touched[touchedCount++] = i;
-            }
+            touched[k] = voxel;
+            return k;
         }
 
         void clear() {
-            for (int k = 0; k < touchedCount; k++) {
-                int i = touched[k];
-                leafCount[i] = 0;
-                logCount[i] = 0;
-                snowCount[i] = 0;
-                leafKind[i] = null;
-                logKind[i] = null;
-            }
-            touchedCount = 0;
+            int n = slots.size();
+            if (n > 16384) { FAR_TREE_SCRATCH.remove(); return; }
+            slots.clear();
+            Arrays.fill(leafCount, 0, n, 0);
+            Arrays.fill(logCount, 0, n, 0);
+            Arrays.fill(snowCount, 0, n, 0);
+            Arrays.fill(leafKind, 0, n, null);
+            Arrays.fill(logKind, 0, n, null);
         }
     }
 
-    private static final ThreadLocal<FarTreeScratch> FAR_TREE_SCRATCH =
-            ThreadLocal.withInitial(() -> new FarTreeScratch(16 * 16 * 16));
+    private static final ThreadLocal<FarTreeScratch> FAR_TREE_SCRATCH = ThreadLocal.withInitial(FarTreeScratch::new);
 
     /**
      * Rasterises the real trees into voxels of 1, 2 or 4 blocks, or only the sequoias into wider
@@ -919,13 +955,26 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     private void farTrees(int level, int x0, int z0, int bottom, LevelChunkSection[] stack, boolean[] nonEmpty,
                           Holder<Biome>[] biome, boolean uniformBiome, boolean giantsOnly) {
-        int v = 1 << level, width = 16 * v, height = stack.length * 16, baseY = bottom * width;
-        int totalVoxels = 16 * 16 * height;
-        FarTreeScratch scratch = totalVoxels <= FarTreeScratch.MAX_POOLED
-                ? FAR_TREE_SCRATCH.get() : new FarTreeScratch(totalVoxels);
-        scratch.ensureSize(totalVoxels);
-        int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
-        BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
+        rasterizeTrees(level, x0, z0, bottom, stack.length * 16, giantsOnly, (x, y, z, state) -> {
+            int si = y >> 4;
+            LevelChunkSection section = stack[si];
+            if (section == null) {
+                section = new LevelChunkSection(
+                        new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
+                        farBiomes(biome, uniformBiome));
+                stack[si] = section;
+            } else if (!section.getBlockState(x, y & 15, z).isAir()) return;
+            section.setBlockState(x, y & 15, z, state, false);
+            nonEmpty[si] = true;
+        });
+    }
+
+    @FunctionalInterface
+    private interface FarTreeWriter { void place(int x, int row, int z, BlockState state); }
+
+    private void rasterizeTrees(int level, int x0, int z0, int bottom, int height, boolean giantsOnly, FarTreeWriter writer) {
+        int v = 1 << level, width = 16 * v, baseY = bottom * width;
+        FarTreeScratch scratch = FAR_TREE_SCRATCH.get();
         try {
             TreeShape.Sink sink = (x, y, z, state, kind) -> {
                 if (kind == TreeShape.GROUND) return;
@@ -934,12 +983,14 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int i = (vy * 16 + vz) * 16 + vx;
                 Block block = state.getBlock();
                 // Crowns and trunks only: vines, cocoa and roots are too small to show.
-                if (block instanceof LeavesBlock || block instanceof HugeMushroomBlock) { scratch.mark(i); leafCount[i]++; leafKind[i] = state; }
-                else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { scratch.mark(i); logCount[i]++; logKind[i] = state; }
-                else if (block == Blocks.SNOW) { scratch.mark(i); snowCount[i]++; }
+                if (block instanceof LeavesBlock || block instanceof HugeMushroomBlock) { int k = scratch.mark(i); scratch.leafCount[k]++; scratch.leafKind[k] = state; }
+                else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { int k = scratch.mark(i); scratch.logCount[k]++; scratch.logKind[k] = state; }
+                else if (block == Blocks.SNOW) { int k = scratch.mark(i); scratch.snowCount[k]++; }
             };
             vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
-            int touchedCount = scratch.touchedCount;
+            int touchedCount = scratch.slots.size();
+            int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
+            BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
             if (touchedCount == 0) return;
             int quarter = Math.max(1, v * v * v / (giantsOnly ? 8 : 4));
             // A sequoia's crown is clumps on long branches: a wide voxel shows as crown on far fewer leaves. Its trunk is
@@ -949,30 +1000,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             int[] touched = scratch.touched;
             for (int k = 0; k < touchedCount; k++) {
                 int i = touched[k];
-                if (leafCount[i] + logCount[i] < quarter && leafCount[i] < loose) continue;
+                if (leafCount[k] + logCount[k] < quarter && leafCount[k] < loose) continue;
                 int vx = i & 15, vz = i >> 4 & 15, vy = i >> 8;
-                int si = vy >> 4;
-                LevelChunkSection section = stack[si];
-                if (section != null && !section.getBlockState(vx, vy & 15, vz).isAir()) continue;
                 // A trunk inside its crown shows as crown: a voxel is log only where the trunk stands nearly bare, or a
                 // thick trunk under a thin top would stand out of the forest as a brown post as wide as the voxel.
-                BlockState state = leafCount[i] >= loose || leafCount[i] * 4 >= logCount[i] ? leafKind[i] : logCount[i] < quarter ? null : giantsOnly ? Vegetation.leaves(Tree.SEQUOIA) : logKind[i];
+                BlockState state = leafCount[k] >= loose || leafCount[k] * 4 >= logCount[k] ? leafKind[k] : logCount[k] < quarter ? null : giantsOnly ? Vegetation.leaves(Tree.SEQUOIA) : logKind[k];
                 // Crowns' top leaves under snow that covers a quarter of the voxel, lying in it or just above, show white;
                 // the leaves below them stay green, as the trees' sides do nearer.
-                boolean above = i + 256 < totalVoxels;
-                int snow = snowCount[i] + (above ? snowCount[i + 256] : 0);
-                boolean covered = above && (leafCount[i + 256] >= quarter || logCount[i + 256] >= quarter);
-                if (state == leafKind[i] && !covered && snow > 0 && snow * 4 >= v * v) state = SNOW_BLOCK;
-                if (state != null) {
-                    if (section == null) {
-                        section = new LevelChunkSection(
-                                new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, AIR, PalettedContainer.Strategy.SECTION_STATES),
-                                farBiomes(biome, uniformBiome));
-                        stack[si] = section;
-                    }
-                    section.setBlockState(vx, vy & 15, vz, state, false);
-                    nonEmpty[si] = true;
-                }
+                int above = scratch.slots.get(i + 256);
+                int snow = snowCount[k] + (above >= 0 ? snowCount[above] : 0);
+                boolean covered = above >= 0 && (leafCount[above] >= quarter || logCount[above] >= quarter);
+                if (state == leafKind[k] && !covered && snow > 0 && snow * 4 >= v * v) state = SNOW_BLOCK;
+                if (state != null) writer.place(vx, vy, vz, state);
             }
         } finally {
             scratch.clear();

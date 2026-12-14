@@ -29,6 +29,12 @@ class FarCullTreeTest {
                 tree.close(outer);
             }
             tree.classify(frustum, camX, camY, camZ);
+            for (int i = 0; i < columns.size();) {
+                if (tree.state(i) != FarCullTree.OUTSIDE) { i++; continue; }
+                int next = tree.afterOutside(i);
+                assertTrue(next > i && next <= columns.size());
+                while (i < next) assertEquals(FarCullTree.OUTSIDE, tree.state(i++));
+            }
             int settled = 0;
             for (int i = 0; i < columns.size(); i++) {
                 AABB box = columns.get(i);

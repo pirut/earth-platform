@@ -16,6 +16,17 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.Test;
 
 class FarSmoothGroundTest {
+    @Test void smoothDiagonalsIsolateSinglePeaksAndPitsInEveryOrientation() {
+        for (float h : new float[] {-127, 127}) {
+            assertEquals(1, FarSmoothGround.diagonal(h, 0, 0, 0));
+            assertEquals(1, FarSmoothGround.diagonal(0, 0, 0, h));
+            assertEquals(0, FarSmoothGround.diagonal(0, h, 0, 0));
+            assertEquals(0, FarSmoothGround.diagonal(0, 0, h, 0));
+        }
+        assertEquals(0, FarSmoothGround.diagonal(10, 10, 10, 10));
+        assertEquals(0, FarSmoothGround.diagonal(5, 7, 7, 5));
+    }
+
     @Test void adjacentSlopesMeetAtExactlyTheSameHeightsColoursAndNormals() throws Exception {
         FarFaces faces = faces();
         FarSmoothGround left = new FarSmoothGround(new FarColumnMesh(job(0, 5, faces, null)));

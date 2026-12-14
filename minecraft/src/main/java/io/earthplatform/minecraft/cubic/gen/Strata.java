@@ -179,7 +179,7 @@ public final class Strata {
     private static final class Built {
         final Sequence sequence;
         final BlockState[] rock;
-        final int[] start, formation;
+        final int[] start, formation, bandTop;
         final BlockState basement;
 
         Built(Sequence sequence, int index) {
@@ -203,6 +203,10 @@ public final class Strata {
             }
             start[sequence.formations().size()] = total;
             basement = sequence.basement().defaultBlockState();
+            // Shallowest depth sharing this material. Compute once per sequence, never per column.
+            bandTop = new int[total];
+            for (int i = 1; i < total; i++)
+                bandTop[i] = rock[i] == rock[i - 1] ? bandTop[i - 1] : i;
         }
     }
 
@@ -228,6 +232,21 @@ public final class Strata {
             int d = Mth.floor(datum - (y - sea));
             if (d < 0) return built.rock[0];
             return d < built.rock.length ? built.rock[d] : built.basement;
+        }
+
+        /** Walk upward by whole rock bands, sampling the same voxel centres as at(y). */
+        void emit(SurfaceRuns out, int firstY, int step, int rows) {
+            for (int row = 0; row < rows && !out.full();) {
+                int d = Mth.floor(datum - (firstY + row * step - sea));
+                if (d < 0) { out.until(rows, built.rock[0]); break; }
+                boolean basement = d >= built.rock.length;
+                int top = basement ? built.rock.length : built.bandTop[d];
+                int end = Math.min(rows, row + (d - top) / step + 1);
+                // Near exact integral datums subtraction may round differently at the boundary.
+                if (end > row + 1 && Mth.floor(datum - (firstY + (end - 1) * step - sea)) < top) end--;
+                out.until(end, basement ? built.basement : built.rock[d]);
+                row = end;
+            }
         }
 
         /** Whether a block {@code depth} under the ground of column {@code i} of an 18-wide height grid shows in a cliff face, or lies just under the ground. */

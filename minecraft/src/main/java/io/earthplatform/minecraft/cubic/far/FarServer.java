@@ -922,7 +922,7 @@ public final class FarServer {
         FarSurfacePacket packet = column.packet;
         boolean built = level <= Far.EDIT_LEVELS ? edited(level, columnX, columnZ) : !builds.in(columnX << level,
                 (columnX << level) + (1 << level) - 1, columnZ << level, (columnZ << level) + (1 << level) - 1).isEmpty();
-        if (!built && (!CHECK_PACKETS || sameAsDense(level, columnX, columnZ, column))) return packet;
+        if (!built) return !CHECK_PACKETS || sameAsDense(level, columnX, columnZ, column) ? packet : null;
         column.sections.addAll(packet.materialize(biomeIds));
         return null;
     }
@@ -982,10 +982,22 @@ public final class FarServer {
         for (int i = 0; same && i < filled.size(); i++) {
             LevelChunkSection a = dense.sections.get(i), b = filled.get(i);
             boolean emptyA = a == null || a.hasOnlyAir(), emptyB = b == null || b.hasOnlyAir();
-            same = emptyA == emptyB && (emptyA || java.util.Arrays.equals(CubeCodec.sectionBytes(a), CubeCodec.sectionBytes(b)));
+            same = emptyA == emptyB;
+            if (!same || emptyA) continue;
+            // Fine terrain and tree sections may insert identical states in different palette order.
+            for (int j = 0; same && j < 4096; j++)
+                same = a.getBlockState(j & 15, j >> 8, j >> 4 & 15) == b.getBlockState(j & 15, j >> 8, j >> 4 & 15);
+            for (int j = 0; same && j < 64; j++)
+                same = a.getBiomes().get(j & 3, j >> 4, j >> 2 & 3).equals(b.getBiomes().get(j & 3, j >> 4, j >> 2 & 3));
         }
-        if (!same && wrongRuns.getAndIncrement() < 20)
-            EarthPlatformMod.LOGGER.warn("Far column level {} at {}, {} came out differently as runs; sent as sections", level, columnX, columnZ);
+        if (!same) {
+            if (wrongRuns.getAndIncrement() < 20)
+                EarthPlatformMod.LOGGER.warn("Far column level {} at {}, {} came out differently as runs; sent as sections", level, columnX, columnZ);
+            column.bottom = dense.bottom;
+            System.arraycopy(dense.drops, 0, column.drops, 0, 256);
+            column.packet = null;
+            column.sections.addAll(dense.sections);
+        }
         return same;
     }
 

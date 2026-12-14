@@ -24,6 +24,29 @@ class StrataTest {
         }, null);
     }
 
+    @Test void compressedBedsMatchEveryVoxelCentre() {
+        var rock = canyon().layers(0, 9000, 62.5);
+        var biome = SurfacePacketFixtures.biomes().getHolderOrThrow(Biomes.PLAINS);
+        @SuppressWarnings("unchecked") net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] biomes =
+                new net.minecraft.core.Holder[256];
+        java.util.Arrays.fill(biomes, biome);
+        var runs = new SurfaceRuns();
+        for (int level = 0; level <= 8; level++) {
+            int step = 1 << level;
+            int first = 2062 - 896 * step + step / 2;
+            runs.reset(1024);
+            for (int cell = 0; cell < 256; cell++) {
+                runs.start(cell);
+                if (cell < 8) rock.emit(runs, first + cell, step, 1024);
+                runs.finish();
+            }
+            var packet = runs.packet(level, 0, new short[256], biomes);
+            assertNotNull(packet);
+            for (int cell = 0; cell < 8; cell++) for (int row = 0; row < 1024; row++)
+                assertEquals(rock.at(first + cell + row * step), packet.block(cell, row, 0));
+        }
+    }
+
     @Test void datumFollowsThePlateauAndFallsAwayFromIt() {
         Strata strata = canyon();
         assertEquals(2000, strata.datum(0, 20_000), 1);

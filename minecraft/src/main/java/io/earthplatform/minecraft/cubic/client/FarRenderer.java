@@ -454,6 +454,7 @@ public final class FarRenderer {
      * {@link #drawn} and puts them here in place of the ones the branch drew before.
      */
     private long[] drawnKey = new long[4096];
+    private boolean sequentialWalk;
     private int[] walkOrder = new int[4096];
     private int walkCount;
     /** The view branch each top column of the last whole walk went in, in the walk's order, for a patch from the top. */
@@ -641,15 +642,21 @@ public final class FarRenderer {
          * finer column covers (north-west, north-east, south-west, south-east); worked out the first time
          * a zoomed view asks (see {@link FarZoom}).
          */
-        @Nullable private volatile int[] heights;
+        // Save the rows we already visited for the bounds. A zoom ray can query one
+        // coarse column thousands of times. Pay this cost only for queried columns.
+        private record Relief(int[] bounds, short[] tops) {}
+        @Nullable private volatile Relief relief;
 
-        private int[] heights() {
-            if (heights != null) return heights;
+        private Relief heights() {
+            Relief known = relief;
+            if (known != null) return known;
+            short[] tops = new short[256];
             int[] found = new int[10];
             for (int i = 0; i < 10; i += 2) { found[i] = Integer.MAX_VALUE; found[i + 1] = Integer.MIN_VALUE; }
             int voxel = Far.voxel(level), base = baseY();
             for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                 int row = topRow(x, z);
+                tops[z * 16 + x] = (short) row;
                 if (row < 0) continue;
                 int at = base + (row + 1) * voxel, quarter = 2 + 2 * ((z >> 3) * 2 + (x >> 3));
                 found[0] = Math.min(found[0], at);
@@ -659,11 +666,11 @@ public final class FarRenderer {
             }
             // A column or quarter of only air stands in as its whole box.
             for (int i = 0; i < 10; i += 2) if (found[i] > found[i + 1]) { found[i] = (int) box.minY; found[i + 1] = (int) box.maxY; }
-            return heights = found;
+            return relief = new Relief(found, tops);
         }
 
-        @Override public double lowY() { return heights()[0]; }
-        @Override public double highY() { return heights()[1]; }
+        @Override public double lowY() { return heights().bounds[0]; }
+        @Override public double highY() { return heights().bounds[1]; }
         @Override public double voxel() { return Far.voxel(level); }
 
         /**
@@ -673,13 +680,13 @@ public final class FarRenderer {
          */
         @Override public double topAt(int bx, int bz) {
             int vx = Math.clamp((bx - x0) >> level, 0, 15), vz = Math.clamp((bz - z0) >> level, 0, 15);
-            int row = topRow(vx, vz);
+            int row = heights().tops[vz * 16 + vx];
             return row < 0 ? Double.NEGATIVE_INFINITY : baseY() + (row + 1) * (double) Far.voxel(level) - drops[vz * 16 + vx] / (double) Far.DROP_UNIT;
         }
 
         /** The heights of the quarter a finer column covers ({@code dz * 2 + dx}), for that column until it is held. */
         @Override public FarZoom.Box quarter(int quarter) {
-            int[] heights = heights();
+            int[] heights = heights().bounds;
             int low = heights[2 + 2 * quarter], high = heights[3 + 2 * quarter];
             return new FarZoom.Box() {
                 @Override public double lowY() { return low; }
@@ -1713,11 +1720,9 @@ public final class FarRenderer {
     static void sortByRank(LongArrayList keys, java.util.function.LongUnaryOperator rank) {
         int size = keys.size();
         if (size < 2) return;
-        long[] ranks = new long[size], sorted = keys.toLongArray();
+        long[] ranks = new long[size], sorted = keys.elements();
         for (int i = 0; i < size; i++) ranks[i] = rank.applyAsLong(sorted[i]);
-        it.unimi.dsi.fastutil.longs.LongArrays.quickSort(ranks, sorted);
-        keys.clear();
-        keys.addElements(0, sorted, 0, size);
+        it.unimi.dsi.fastutil.longs.LongArrays.quickSort(ranks, sorted, 0, size);
     }
 
     private void askPreviews() {
@@ -3333,6 +3338,7 @@ public final class FarRenderer {
         walkCount = at + walkCount - next;
         spareOrder = walkOrder;
         walkOrder = order;
+        sequentialWalk = false;
         java.util.Arrays.fill(drawnInfo, start[0], size, -1);
         for (Column gone : before) sidesAgain(gone);
         for (int i = start[0]; i < size; i++) sidesAgain(drawn.get(i));
@@ -3541,6 +3547,7 @@ public final class FarRenderer {
         java.util.Arrays.fill(drawnInfo, 0, count, -1);
         for (int i = 0; i < count; i++) walkOrder[i] = i;
         walkCount = count;
+        sequentialWalk = true;
         walked = true;
         walkBx = bx;
         walkBz = bz;
@@ -3594,14 +3601,18 @@ public final class FarRenderer {
         // In the walk's order, which is that of their places in drawn but after a patch (see patch).
         for (int w = 0; w < walkCount; w++) {
             int i = walkOrder[w];
-            if (!drawnAny[i]) continue;
             int seen = tree ? cullTree.state(i) : FarCullTree.PARTLY;
+            if (seen == FarCullTree.OUTSIDE) {
+                if (sequentialWalk) w = cullTree.afterOutside(i) - 1;
+                continue;
+            }
+            if (!drawnAny[i]) continue;
             int at = i * 6;
             double minX = drawnBoxes[at], minY = drawnBoxes[at + 1], minZ = drawnBoxes[at + 2];
             double maxX = drawnBoxes[at + 3], maxY = drawnBoxes[at + 4], maxZ = drawnBoxes[at + 5];
             // Under the Earth's curve a column is drawn as much lower as its farthest corner drops.
-            if (cullCurvature > 0) minY -= EarthView.drop(minX, maxX, minZ, maxZ, position.x, position.z, grow, cullCurvature);
-            if (seen == FarCullTree.OUTSIDE || seen == FarCullTree.PARTLY && !(view != null
+            if (seen == FarCullTree.PARTLY && cullCurvature > 0) minY -= EarthView.drop(minX, maxX, minZ, maxZ, position.x, position.z, grow, cullCurvature);
+            if (seen == FarCullTree.PARTLY && !(view != null
                     // As Frustum.isVisible tests a box: its corners as floats from the frustum's camera.
                     ? test.testAab((float) (minX - grow - view.earthplatform$camX()), (float) (minY - grow - view.earthplatform$camY()),
                             (float) (minZ - grow - view.earthplatform$camZ()), (float) (maxX + grow - view.earthplatform$camX()),

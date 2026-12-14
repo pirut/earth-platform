@@ -14,6 +14,10 @@ import org.junit.jupiter.api.Test;
 
 class FarSurfacePacketTest {
     static void compare(FarColumn expected, FarColumn actual) {
+        compare(expected, actual, true);
+    }
+
+    static void compare(FarColumn expected, FarColumn actual, boolean checkPalette) {
         assertEquals(expected.bottom, actual.bottom); assertArrayEquals(expected.drops, actual.drops);
         assertEquals(expected.sections.size(), actual.sections.size());
         for (int si = 0; si < expected.sections.size(); si++) {
@@ -24,7 +28,7 @@ class FarSurfacePacketTest {
                 assertSame(a.getBlockState(x, y, z), b.getBlockState(x, y, z));
             for (int y = 0; y < 4; y++) for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++)
                 assertSame(a.getBiomes().get(x, y, z), b.getBiomes().get(x, y, z));
-            assertArrayEquals(CubeCodec.sectionBytes(a), CubeCodec.sectionBytes(b), "legacy encoding/order " + si);
+            if (checkPalette) assertArrayEquals(CubeCodec.sectionBytes(a), CubeCodec.sectionBytes(b), "legacy encoding/order " + si);
         }
     }
 
@@ -45,16 +49,36 @@ class FarSurfacePacketTest {
         System.out.println("SURFACE_PACKET_ORACLE columns=" + columns + " voxels=" + voxels + " dense+decoded exact");
     }
 
-    @Test void unsupportedFineTreesGiantsAndStrataUseTheDenseOracle() {
-        for (int mode : new int[] {0, 2, 3}) {
+    @Test void fineTreesGiantsIceAndCliffsMatchDenseBlocksAfterWireRoundTrip() throws Exception {
+        var ids = SurfacePacketFixtures.biomes().asHolderIdMap();
+        for (int mode : new int[] {0, 1, 2, 3, 4}) {
             var generator = new SurfacePacketFixtures.Country(mode);
-            for (int level : new int[] {1, 2, 3, 4}) {
-                boolean supported = mode == 0 && level >= 3 || mode == 2 && level >= 5;
-                FarColumn a = generator.column(level, 0, 0, false), b = generator.column(level, 0, 0, true);
-                if (!supported) assertNull(b.packet);
-                compare(a, b);
+            for (int level = 0; level <= 4; level++) for (int x = -2; x <= 2; x++) {
+                FarColumn a = generator.column(level, x, -x, false), b = new FarColumn();
+                generator.farColumnCompact(level, x, -x, b);
+                if (b.packet == null) {
+                    assertEquals(3, mode, "only layered terrain can exceed the run budget here");
+                    compare(a, b);
+                } else {
+                    assertNotNull(b.packet);
+                    assertTrue(b.sections.isEmpty());
+                    var packet = FarSurfacePacket.decode(b.packet.encode(ids), ids);
+                    assertEquals(b.bottom, packet.bottom());
+                    for (int i = 0; i < 256; i++) assertEquals(b.drops[i] & 65535, packet.drop(i));
+                    b.sections.addAll(packet.materialize(ids));
+                    compare(a, b, false);
+                }
             }
         }
+    }
+
+    @Test void tallCliffUsesOnlySurfaceTransitions() {
+        var flat = new SurfacePacketFixtures.Country(5).column(0, -1, 3, true);
+        var wallGenerator = new SurfacePacketFixtures.Country(6);
+        var wall = wallGenerator.column(0, -1, 3, true);
+        compare(wallGenerator.column(0, -1, 3, false), wall, false);
+        assertTrue(wall.packet.height() >= flat.packet.height() + 880);
+        assertEquals(flat.packet.runCount(), wall.packet.runCount());
     }
 
     @Test void sparseSnapshotsPreserveCavesOverhangsWaterBlockPropertiesAndRevisionOwnership() throws Exception {

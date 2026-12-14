@@ -15,6 +15,15 @@ class FarOrderTest {
             distances[i] = i % 3 == 0 ? base : Math.nextUp(base);
         }
         check(distances);
+        for (int i = 0; i < distances.length; i++)
+            distances[i] = switch (i % 8) {
+                case 0 -> -0.0;
+                case 1 -> 0.0;
+                case 2 -> Double.NaN;
+                case 3 -> Double.NEGATIVE_INFINITY;
+                default -> Double.longBitsToDouble(random.nextLong());
+            };
+        check(distances);
         check(new double[] {4, 1, 4, 0, Math.nextUp(1.0), 1, Double.POSITIVE_INFINITY});
     }
 

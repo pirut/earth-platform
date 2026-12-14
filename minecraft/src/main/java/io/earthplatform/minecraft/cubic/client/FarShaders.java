@@ -417,7 +417,10 @@ final class FarShaders {
                     // Smooth ground: each corner is a grid point of the column, whose height, colour and slope follow the faces.
                     uint side = q.w >> 20;
                     uint shown = face == 6u ? 1u : 2u + side;
-                    vec2 ab = vec2(CORNERS[int(shown) * 4 + corner]);
+                    // The top uses the wall-side field for its diagonal. Rotate the four
+                    // corners together so indexed and unindexed draws keep the same winding.
+                    int smoothCorner = face == 6u ? (corner + int(side)) & 3 : corner;
+                    vec2 ab = vec2(CORNERS[int(shown) * 4 + smoothCorner]);
                     float gx = x, gz = z;
                     if (face == 6u) { gx += ab.x * width; gz += ab.y * float(extent + 1u); }
                     else if (side < 2u) gx += ab.x * width;

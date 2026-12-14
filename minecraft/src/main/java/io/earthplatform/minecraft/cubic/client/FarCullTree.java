@@ -23,7 +23,9 @@ final class FarCullTree {
     private int[] parent = new int[64], start = new int[64], end = new int[64], owner = new int[1024];
     /** Each branch's combined box: min x, y, z, then max x, y, z. */
     private double[] box = new double[64 * 6];
-    private byte[] state = new byte[1024];
+    // A negative entry marks the first column of an outside span and stores its exclusive end.
+    private int[] state = new int[1024];
+    private int[] after = new int[64];
 
     void clear(boolean enabled) {
         this.enabled = enabled;
@@ -42,6 +44,7 @@ final class FarCullTree {
             parent = Arrays.copyOf(parent, size);
             start = Arrays.copyOf(start, size);
             end = Arrays.copyOf(end, size);
+            after = Arrays.copyOf(after, size);
             box = Arrays.copyOf(box, size * 6);
         }
         parent[nodes] = outer;
@@ -56,6 +59,7 @@ final class FarCullTree {
     void close(int outer) {
         if (!enabled) return;
         end[current] = columns;
+        after[current] = nodes;
         current = outer;
     }
 
@@ -115,7 +119,7 @@ final class FarCullTree {
             if (p >= 0) grow(p, box[n * 6], box[n * 6 + 1], box[n * 6 + 2], box[n * 6 + 3], box[n * 6 + 4], box[n * 6 + 5]);
         }
         grown = true;
-        if (state.length < columns) state = new byte[Math.max(columns, state.length * 2)];
+        if (state.length < columns) state = new int[Math.max(columns, state.length * 2)];
         Arrays.fill(state, 0, columns, PARTLY);
         for (int n = 0; n < nodes; ) {
             if (start[n] == end[n] || box[n * 6] > box[n * 6 + 3]) { n++; continue; }
@@ -125,10 +129,9 @@ final class FarCullTree {
             if (seen == FrustumIntersection.INTERSECT) { n++; continue; }
             byte settled = seen == FrustumIntersection.INSIDE ? INSIDE : OUTSIDE;
             Arrays.fill(state, start[n], end[n], settled);
-            // Its branches are settled with it: go on past them.
-            int last = end[n];
-            n++;
-            while (n < nodes && start[n] < last) n++;
+            if (settled == OUTSIDE) state[start[n]] = -end[n];
+            // Children opened by later patches have their own ranges outside this subtree.
+            n = after[n];
         }
     }
 
@@ -143,7 +146,15 @@ final class FarCullTree {
     }
 
     /** How the column at this index of the pick stands against the view; {@link #PARTLY} means test it. */
-    byte state(int index) { return enabled && index < columns ? state[index] : PARTLY; }
+    byte state(int index) {
+        int s = enabled && index < columns ? state[index] : PARTLY;
+        return s < 0 ? OUTSIDE : (byte) s;
+    }
+
+    /** Only valid for a sequential walk in original column order. */
+    int afterOutside(int index) {
+        return state[index] < 0 ? -state[index] : index + 1;
+    }
 
     private void grow(int n, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
         int at = n * 6;
