@@ -1,17 +1,23 @@
 package io.earthplatform.minecraft.cubic.client;
 
 /**
- * Keeps the far meshers' queue short while the player flies and frames are slow. The queue is first in, first out,
- * and at a low frame rate it grows (see {@code FarRenderer#submitDue}), up to 2,048 meshes: in flight, a column that
- * has just become urgent then waits behind work ordered for where the player was. A shorter queue lets the next
- * refill, ordered nearest first from where the player is now, take it sooner. It only says how many meshes wait at
- * the workers: the levels drawn and the columns wanted stay as they are, and nothing is dropped. So that the upload
- * deadline stays as it was too, it goes by the queue as it would be without this (see {@link #backlog}).
+ * Keeps the far meshers' queue from growing while the player flies and frames are slow. The queue is first in,
+ * first out, and at a low frame rate it grows (see {@code FarRenderer#submitDue}), up to 2,048 meshes: in flight, a
+ * column that has just become urgent then waits behind work ordered for where the player was. Held at {@link #FLOOR},
+ * the queue lets the next refill, ordered nearest first from where the player is now, take it sooner. It never takes
+ * the queue under that floor, so the workers get at least what they get without frame pacing, and until the queue
+ * has grown past it this changes nothing. It only says how many meshes wait at the workers: the levels drawn and the
+ * columns wanted stay as they are, and nothing is dropped. So that the upload deadline stays as it was too, it goes
+ * by the queue as it would be without this (see {@link #backlog}).
  * <p>
  * It takes both speed and slow frames to start, and either one to stop. Each has its own start and stop thresholds,
  * and a change has to last some ticks, so it does not flap. Render thread only.
  */
 final class FarFlightPace {
+    /** On unless {@code -Dearthplatform.far.flightPace=false}. */
+    static final boolean ENABLED = !"false".equals(System.getProperty("earthplatform.far.flightPace"));
+    /** The far meshers' queue at any frame rate, which holding never goes under. */
+    static final int FLOOR = 512;
     /** Horizontal speeds in blocks a second: an elytra with rockets is about 33, a sprint about 6. */
     static final double FAST = 25.0, SLOW = 12.0;
     /** Smoothed frame times (see {@link FarFramePace}): under 25 frames a second, and back at 30 (a common cap). */
@@ -36,16 +42,16 @@ final class FarFlightPace {
 
     boolean holding() { return holding; }
 
-    /** The meshes to keep queued: {@code target}, or while holding, at most {@code most}. */
-    int meshCap(int target, int most) {
-        return holding ? Math.min(target, most) : target;
+    /** The meshes to keep queued: {@code target}, or while holding, at most {@link #FLOOR} of it. */
+    int meshCap(int target) {
+        return holding ? Math.min(target, FLOOR) : target;
     }
 
     /**
-     * The meshes pending as the upload deadline counts them: {@code meshing}, and while holding, the {@code waiting}
-     * ones that a queue of {@code capacity} would have taken as well.
+     * The meshes pending as the upload deadline counts them: {@code meshing}, and while holding back a queue of
+     * {@code capacity} over {@link #FLOOR}, the {@code waiting} ones it would have taken as well.
      */
     int backlog(int meshing, int waiting, int capacity) {
-        return holding ? Math.max(meshing, Math.min(capacity, meshing + waiting)) : meshing;
+        return holding && capacity > FLOOR ? Math.max(meshing, Math.min(capacity, meshing + waiting)) : meshing;
     }
 }
