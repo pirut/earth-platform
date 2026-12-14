@@ -21,6 +21,7 @@ import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.geography.globe.Drainage;
 import io.earthplatform.geography.globe.EstonianRivers;
 import io.earthplatform.geography.globe.Dgm5Elevation;
+import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
@@ -62,7 +63,8 @@ public final class CubicSettings {
     private static final Map<String, TerrariumTileSource> tiles = new HashMap<>();
     private static CopernicusSource copernicus;
     private static RemaElevation rema;
-    private static HrdemElevation hrdem;
+    private static HrdemElevation hrdem, detailedHrdem;
+    private static SwissAlti3dElevation swiss;
     private static IgnElevation ign;
     private static GsiElevation gsi;
     /** 3DEP by each way of reading it a world may pin. */
@@ -143,7 +145,13 @@ public final class CubicSettings {
                         coverId.isEmpty() || imageryId.isEmpty() ? null : imagery(), coverId.isEmpty() || riversId.isEmpty() ? null : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId),
                         coverId.isEmpty() || groundId.isEmpty() ? null : bareEarth(elevationId));
                 if (cavesId.isEmpty()) earth.legacyCaves();
-                if (hydrologyV2) earth.enableHydrologyV2();
+                String faces = properties.getProperty("earth.alpineFaces", "");
+                if (!faces.isEmpty()) {
+                    if (!EarthGenerator.ALPINE_FACES.equals(faces)) throw new IllegalStateException("Unsupported alpine faces '" + faces + "' in " + file);
+                    earth.enableAlpineFaces();
+                }
+                if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
+                else if (hydrologyV2) earth.enableHydrologyV2();
                 String surveysId = properties.getProperty("earth.riverSurveys", "");
                 if (!surveysId.isEmpty() && !EstonianRivers.ID.equals(surveysId))
                     throw new IllegalStateException("Unsupported river surveys '" + surveysId + "' in " + file);
@@ -178,6 +186,12 @@ public final class CubicSettings {
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
+                // Saved detail pins are authoritative; absent pins preserve Build 98 behavior.
+                String relief = reliefVersion(properties.getProperty("earth.relief", ""), file);
+                if (EarthGenerator.RELIEF_V1.equals(relief)) earth.enableReliefV1();
+                else if (EarthGenerator.RELIEF_V2.equals(relief)) earth.enableReliefV2();
+                if (shoreV1(properties.getProperty("earth.shore", ""), file)) earth.enableShoreV1();
+                if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
                 yield earth;
             }
             default -> throw new IllegalStateException("Unknown cubic generator '" + id + "' in " + file);
@@ -213,6 +227,7 @@ public final class CubicSettings {
         properties.setProperty("earth.metresPerBlock", Double.toString(earth.metresPerBlock()));
         properties.setProperty("earth.projection", earth.projection());
         properties.setProperty("earth.elevation", elevation());
+        properties.setProperty("earth.alpineFaces", EarthGenerator.ALPINE_FACES);
         properties.setProperty("earth.cover", WorldCoverSource.DATASET_ID);
         properties.setProperty("earth.climate", ClimateSource.DATASET_ID);
         properties.setProperty("earth.rivers", riversPin());
@@ -231,6 +246,10 @@ public final class CubicSettings {
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
         properties.setProperty("earth.farmland", FARMLAND_GREEN);
         properties.setProperty("earth.tropics", TROPICS_SEASONAL);
+        // New worlds pin current detail versions; existing worlds keep their saved choices.
+        pinRelief(properties, reliefSetting());
+        pinShore(properties, shoreSetting());
+        pinForest(properties, forestSetting());
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
@@ -274,6 +293,67 @@ public final class CubicSettings {
         catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
     }
 
+    /** New worlds use relief v2 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
+    static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V2)); }
+    /** New worlds use shore v1 unless explicitly off. */
+    static String shoreSetting() { return detailV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
+    /** New worlds use forest v1 unless explicitly off. */
+    static String forestSetting() { return detailV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
+
+    private static String detailV1Property(String systemProperty, String pinKey, String expected) {
+        String value = newWorldDetailSetting(systemProperty, expected);
+        if (value.isEmpty() || expected.equals(value)) return value;
+        throw new IllegalStateException("Unsupported " + pinKey + " '" + value + "' in -D" + systemProperty);
+    }
+
+    /** Only absent JVM properties choose defaults; explicit empty values retain their historical off behavior. */
+    private static String newWorldDetailSetting(String systemProperty, String defaultVersion) {
+        String value = System.getProperty(systemProperty);
+        if (value == null) return defaultVersion;
+        return "false".equals(value) ? "" : value;
+    }
+
+    static void pinRelief(Properties properties, String value) {
+        String version = reliefVersion(value);
+        if (!version.isEmpty()) properties.setProperty("earth.relief", version);
+    }
+    static void pinShore(Properties properties, String value) { pinOptInV1(properties, "earth.shore", value, EarthGenerator.SHORE_V1); }
+    static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
+
+    private static void pinOptInV1(Properties properties, String key, String value, String expected) {
+        if (value == null || value.isEmpty()) return;
+        if (!expected.equals(value)) throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
+        properties.setProperty(key, expected);
+    }
+
+    static String reliefVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (EarthGenerator.RELIEF_V1.equals(value) || EarthGenerator.RELIEF_V2.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.relief '" + value + "'");
+    }
+
+    static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
+    static boolean isShoreV1(String value) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1); }
+    static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
+
+    private static boolean parseV1Pin(String key, String value, String expected) {
+        if (value == null || value.isEmpty()) return false;
+        if (expected.equals(value)) return true;
+        throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
+    }
+
+    private static String reliefVersion(String value, Path file) {
+        try { return reliefVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.relief '" + value + "' in " + file, failure); }
+    }
+    private static boolean shoreV1(String value, Path file) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1, file); }
+    private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
+
+    private static boolean parseV1Pin(String key, String value, String expected, Path file) {
+        try { return parseV1Pin(key, value, expected); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported " + key + " '" + value + "' in " + file, failure); }
+    }
+
     private static void store(Path folder, Properties properties) throws IOException {
         Files.createDirectories(folder);
         Path temp = folder.resolve(FILE + ".tmp");
@@ -300,10 +380,11 @@ public final class CubicSettings {
     /**
      * The elevation pin for new worlds: the Terrarium composite, then the layers laid over it, joined
      * by '+'. The Copernicus fill, Canada from HRDEM, the United States from 3DEP, Antarctica from REMA,
-     * France from IGN and Japan from GSI are on unless the game runs with
+     * France from IGN, Japan from GSI and Switzerland from swisstopo are on unless the game runs with
      * {@code -Dearthplatform.earth.copernicus=false}, {@code -Dearthplatform.earth.hrdem=false},
      * {@code -Dearthplatform.earth.3dep=false}, {@code -Dearthplatform.earth.rema=false},
-     * {@code -Dearthplatform.earth.ign=false} or {@code -Dearthplatform.earth.gsi=false}. Each national
+     * {@code -Dearthplatform.earth.ign=false}, {@code -Dearthplatform.earth.gsi=false}
+     * or {@code -Dearthplatform.earth.swiss=false}. Each national
      * source covers only its own country, so their order matters only at a border: 3DEP follows HRDEM,
      * and the United States keeps 3DEP.
      */
@@ -327,11 +408,12 @@ public final class CubicSettings {
     private static String baselineElevation() {
         String pin = TerrariumTileSource.V2_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.GEOID_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DATASET_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.GRADED_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DETAILED_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.rema"))) pin += "+" + RemaElevation.DATASET_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.ign"))) pin += "+" + IgnElevation.DATASET_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.gsi"))) pin += "+" + GsiElevation.DATASET_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.swiss"))) pin += "+" + SwissAlti3dElevation.ID;
         return pin;
     }
 
@@ -398,8 +480,10 @@ public final class CubicSettings {
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());
             else if (HrdemElevation.DATASET_ID.equals(ids[i])) layers.add(hrdem());
+            else if (HrdemElevation.DETAILED_ID.equals(ids[i])) layers.add(hrdem(true));
             else if (IgnElevation.DATASET_ID.equals(ids[i])) layers.add(ign());
             else if (GsiElevation.DATASET_ID.equals(ids[i])) layers.add(gsi());
+            else if (SwissAlti3dElevation.ID.equals(ids[i])) layers.add(swiss());
             else if (Dgm5Elevation.ID.equals(ids[i])) layers.add(new Dgm5Elevation());
             else throw new IllegalStateException("Unsupported elevation layer '" + ids[i] + "' in '" + pin + "'");
         }
@@ -493,17 +577,34 @@ public final class CubicSettings {
     }
 
     /** Canada from HRDEM lidar, cached on disk beside the elevation tiles. */
-    public static synchronized HrdemElevation hrdem() {
-        if (hrdem == null) {
-            Path cache = cacheFolder().resolve(HrdemElevation.DATASET_ID);
+    public static HrdemElevation hrdem() { return hrdem(false); }
+
+    private static synchronized HrdemElevation hrdem(boolean detailed) {
+        HrdemElevation known = detailed ? detailedHrdem : hrdem;
+        if (known != null) return known;
+        Path cache = cacheFolder().resolve(HrdemElevation.DATASET_ID);
+        try {
+            known = new HrdemElevation(HrdemElevation.AWS_HRDEM, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                    blocksKept(), transfers(6, 24), Duration.ofSeconds(30), detailed);
+            if (detailed) detailedHrdem = known;
+            else hrdem = known;
+            return known;
+        } catch (IOException failure) {
+            throw new UncheckedIOException("Could not open the HRDEM elevation cache at " + cache, failure);
+        }
+    }
+
+    private static synchronized SwissAlti3dElevation swiss() {
+        if (swiss == null) {
+            Path cache = cacheFolder().resolve(SwissAlti3dElevation.ID);
             try {
-                hrdem = new HrdemElevation(HrdemElevation.AWS_HRDEM, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        blocksKept(), transfers(6, 24), Duration.ofSeconds(30));
+                swiss = new SwissAlti3dElevation(SwissAlti3dElevation.BASE, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                        blocksKept(), transfers(4, 12), Duration.ofSeconds(30));
             } catch (IOException failure) {
-                throw new UncheckedIOException("Could not open the HRDEM elevation cache at " + cache, failure);
+                throw new UncheckedIOException("Could not open the swissALTI3D elevation cache at " + cache, failure);
             }
         }
-        return hrdem;
+        return swiss;
     }
 
     /**
@@ -555,6 +656,8 @@ public final class CubicSettings {
         if (copernicus != null) { copernicus.close(); copernicus = null; }
         if (rema != null) { rema.close(); rema = null; }
         if (hrdem != null) { hrdem.close(); hrdem = null; }
+        if (detailedHrdem != null) { detailedHrdem.close(); detailedHrdem = null; }
+        if (swiss != null) { swiss.close(); swiss = null; }
         if (ign != null) { ign.close(); ign = null; }
         if (gsi != null) { gsi.close(); gsi = null; }
         for (int i = 0; i < usgs.length; i++) {
@@ -603,6 +706,8 @@ public final class CubicSettings {
         Path base = cacheRoot.resolve(BareEarth.ID);
         boolean hasV2 = false, hasGeoid = false;
         for (String token : elevationPin.split("\\+")) {
+            if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
+                    || UsgsElevation.DETAILED_ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }
@@ -642,13 +747,13 @@ public final class CubicSettings {
 
     /** The {@code earth.hydrology} pin for new Earth worlds. */
     static String hydrologyPin() {
-        return EarthGenerator.HYDROLOGY_V2;
+        return EarthGenerator.HYDROLOGY_V3;
     }
 
     /** Whether an {@code earth.hydrology} pin enables v2 terrain-affecting hydrology rules. */
     static boolean isHydrologyV2(String hydrologyId) {
         if (hydrologyId.isEmpty() || "v1".equals(hydrologyId)) return false;
-        if (EarthGenerator.HYDROLOGY_V2.equals(hydrologyId)) return true;
+        if (EarthGenerator.HYDROLOGY_V2.equals(hydrologyId) || EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) return true;
         throw new IllegalStateException("Unsupported hydrology '" + hydrologyId + "'");
     }
 

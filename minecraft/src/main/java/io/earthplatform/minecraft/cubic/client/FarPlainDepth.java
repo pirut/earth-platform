@@ -453,10 +453,11 @@ final class FarPlainDepth {
         }
         GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, drawnFrom);
         try {
-            // Every pixel's depth is written, the nearer of the game's and far terrain's; no colour.
+            // A sampled D24 value can round one step farther away when written back.
+            // Keep the original depth unless the merge actually brings it closer.
             GL11C.glColorMask(false, false, false, false);
             GL11C.glEnable(GL11C.GL_DEPTH_TEST);
-            GL11C.glDepthFunc(GL11C.GL_ALWAYS);
+            GL11C.glDepthFunc(GL11C.GL_LESS);
             GL11C.glDepthMask(true);
             GL11C.glDisable(GL11C.GL_CULL_FACE);
             GlStateManager._glUseProgram(merge);

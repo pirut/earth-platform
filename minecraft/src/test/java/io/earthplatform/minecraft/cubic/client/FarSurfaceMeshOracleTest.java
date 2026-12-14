@@ -119,9 +119,52 @@ class FarSurfaceMeshOracleTest {
         }
     }
 
+    private static FarMesher.Job smoothJob(FarMesher.Job j) {
+        return new FarMesher.Job(j.key(), j.version(), j.level(), j.slot(), j.x0(), j.z0(), j.bottom(),
+                j.sections(), j.drops(), j.sides(), j.diagonals(), j.drawn(), true, j.looks(), j.faces(),
+                j.shaderIds(), j.shade(), j.white(), j.packet(), 5);
+    }
+
+    @Test void smoothWaterAndDiagonalsMatchWithoutExpandingTheColumn() throws Exception {
+        var g = new SurfacePacketFixtures.Country(4);
+        for (int level = 5; level <= 8; level++) {
+            var column = g.column(level, -1, 0, true);
+            var faces = faces(column.sections.toArray(LevelChunkSection[]::new));
+            var packed = smoothJob(direct(column, level, false, faces));
+            var a = FarMesher.buildDenseOracle(smoothJob(job(column, level, false, faces)));
+            var b = FarMesher.build(packed);
+            try {
+                assertNotNull(b.grid());
+                equal(a, b);
+                assertSame(column.packet, new FarColumnMesh(packed).job.packet());
+            } finally { a.free(); b.free(); }
+        }
+    }
+
+    @Test void movingCoverageAcrossCliffsAndWaterKeepsEverySeam() throws Exception {
+        var random = new Random(44703);
+        var generator = new SurfacePacketFixtures.Country(4);
+        for (int level = 0; level <= 4; level++) {
+            var column = generator.column(level, -1, 2, true);
+            var faces = faces(column.sections.toArray(LevelChunkSection[]::new));
+            for (int frame = 0; frame < 4; frame++) {
+                var reference = job(column, level, false, faces);
+                var compressed = direct(column, level, false, faces);
+                for (int z = -1; z <= 1 << level; z++) for (int x = -1; x <= 1 << level; x++)
+                    for (int y = -14; y <= 14; y++)
+                        if (random.nextInt(3) == 0) reference.drawn().add(CubeKey.pack(x, y, z));
+                compressed.drawn().addAll(reference.drawn());
+                assertSame(column.packet, new FarColumnMesh(compressed).job.packet());
+                var a = FarMesher.buildDenseOracle(reference);
+                var b = FarMesher.build(compressed);
+                try { equal(a, b); } finally { a.free(); b.free(); }
+            }
+        }
+    }
+
     @Test void legacyAdapterKeepsPackedFacesOrderingNormalsCoverageHaloAndWaterAttributes() throws Exception {
         var generator = new SurfacePacketFixtures.Country(0); int jobs = 0, waterParts = 0; long quads = 0;
-        for (int level = 3; level <= 8; level++) for (boolean masked : new boolean[] {false, true}) {
+        for (int level = 0; level <= 8; level++) for (boolean masked : new boolean[] {false, true}) {
             FarColumn dense = generator.column(level, 0, 0, false), packet = generator.column(level, 0, 0, true);
             FarFaces faces = faces(dense.sections.toArray(LevelChunkSection[]::new));
             var a = FarMesher.buildDenseOracle(job(dense, level, masked, faces));
@@ -140,7 +183,7 @@ class FarSurfaceMeshOracleTest {
     }
     @Test void differentNeighbourDropsBottomsAndBiomesKeepDirectFacesAndLookTableExact() throws Exception {
         var g=new SurfacePacketFixtures.Country(4);
-        for(int level:new int[]{3,5,8}) {
+        for(int level:new int[]{0,1,2,3,5,8}) {
             var own=g.column(level,-2,3,true);var faces=faces(own.sections.toArray(LevelChunkSection[]::new));
             var old=job(own,level,false,faces);var prototype=direct(own,level,false,faces);
             FarMesher.Side[] denseSides=new FarMesher.Side[4],runSides=new FarMesher.Side[4];

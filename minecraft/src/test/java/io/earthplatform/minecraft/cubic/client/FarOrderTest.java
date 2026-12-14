@@ -15,6 +15,15 @@ class FarOrderTest {
             distances[i] = i % 3 == 0 ? base : Math.nextUp(base);
         }
         check(distances);
+        for (int i = 0; i < distances.length; i++)
+            distances[i] = switch (i % 8) {
+                case 0 -> -0.0;
+                case 1 -> 0.0;
+                case 2 -> Double.NaN;
+                case 3 -> Double.NEGATIVE_INFINITY;
+                default -> Double.longBitsToDouble(random.nextLong());
+            };
+        check(distances);
         check(new double[] {4, 1, 4, 0, Math.nextUp(1.0), 1, Double.POSITIVE_INFINITY});
     }
 
@@ -83,12 +92,27 @@ class FarOrderTest {
         Integer[] sorted = new Integer[values.length];
         for (int i = 0; i < sorted.length; i++) sorted[i] = i;
         Arrays.sort(sorted, Comparator.comparingLong(i -> values[i]));
-        for (int wanted : new int[] {0, 1, 7, 128, values.length, values.length + 5}) {
-            int[] first = FarOrder.first(values, wanted);
-            assertEquals(Math.min(wanted, values.length), first.length);
-            for (int i = 0; i < first.length; i++) assertEquals(sorted[i], first[i], "wanted " + wanted + " at " + i);
+        var batch = new FarAdmission<Integer>();
+        for (int wanted : new int[] {0, 1, 7, 128, values.length, values.length + 5, 3, 512}) {
+            batch.begin(wanted);
+            for (int i = 0; i < values.length; i++) batch.offer(values[i], i);
+            batch.sort();
+            assertEquals(Math.min(wanted, values.length), batch.size());
+            for (int i = 0; i < batch.size(); i++) {
+                assertEquals(sorted[i], batch.get(i), "wanted " + wanted + " at " + i);
+                assertEquals(sorted[i].intValue(), batch.index(i));
+            }
         }
-        assertEquals(0, FarOrder.first(new long[0], 5).length);
+        batch.begin(5);
+        batch.sort();
+        assertEquals(0, batch.size());
+        batch.offer(Long.MAX_VALUE, 1);
+        batch.offer(Long.MIN_VALUE, 2);
+        batch.offer(Long.MAX_VALUE, 3);
+        batch.sort();
+        assertEquals(2, batch.get(0));
+        assertEquals(1, batch.get(1));
+        assertEquals(3, batch.get(2));
     }
 
     private static void check(double[] distances) {

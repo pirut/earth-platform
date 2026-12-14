@@ -1,12 +1,10 @@
 package io.earthplatform.minecraft.cubic.client;
 
-import it.unimi.dsi.fastutil.doubles.DoubleArrays;
-import it.unimi.dsi.fastutil.ints.IntComparator;
-import it.unimi.dsi.fastutil.ints.IntHeapPriorityQueue;
+import java.util.Arrays;
 
 /**
  * Stable primitive sorting keeps full distance precision and the old order of equal-distance water.
- * {@link #first} picks the first few of a long list without ordering all of it.
+ * {@link FarAdmission} picks the first few of a long list without ordering all of it.
  */
 final class FarOrder {
     private double[] distances = new double[0];
@@ -41,7 +39,58 @@ final class FarOrder {
         add(distance);
     }
 
-    void sort() { DoubleArrays.radixSortIndirect(indices, distances, 0, size, true); }
+    void sort() { stableSort(indices, size); }
+
+    private int[] workspace = new int[0];
+    private final int[] histogram = new int[8 * 256];
+
+    // A sortable unsigned key with exactly Double.compare ordering, including signed zero and NaNs.
+    private static long key(double value) {
+        long bits = Double.doubleToLongBits(value);
+        return bits ^ ((bits >> 63) | Long.MIN_VALUE);
+    }
+
+    /** The same distance order for a fresh walk or just the columns entering view.
+     * Count every digit together, then skip any pass whose digit never changes. */
+    private void stableSort(int[] values, int count) {
+        if (count < 64) {
+            for (int i = 1; i < count; i++) {
+                int value = values[i], j = i;
+                while (j > 0 && before(value, values[j - 1])) { values[j] = values[j - 1]; j--; }
+                values[j] = value;
+            }
+            return;
+        }
+        if (workspace.length < count) workspace = new int[Math.max(count, workspace.length * 2)];
+        int[] bins = histogram;
+        Arrays.fill(bins, 0);
+        long first = key(distances[values[0]]), changes = 0;
+        for (int i = 0; i < count; i++) {
+            long bits = key(distances[values[i]]);
+            changes |= bits ^ first;
+            for (int b = 0; b < 8; b++) bins[b * 256 + ((int) (bits >>> (b * 8)) & 255)]++;
+        }
+        int[] src = values, dst = workspace;
+        for (int b = 0; b < 8; b++) {
+            int shift = b * 8;
+            if (((changes >>> shift) & 255) == 0) continue;
+            int base = b * 256;
+            for (int j = base, sum = 0; j < base + 256; j++) {
+                int n = bins[j];
+                bins[j] = sum;
+                sum += n;
+            }
+            for (int i = 0; i < count; i++) {
+                int v = src[i];
+                int digit = (int) (key(distances[v]) >>> shift) & 255;
+                dst[bins[base + digit]++] = v;
+            }
+            int[] swap = src;
+            src = dst;
+            dst = swap;
+        }
+        if (src != values) System.arraycopy(src, 0, values, 0, count);
+    }
 
     /**
      * Sorts as {@link #sort} does, by value and among equal ones in the order added, starting from
@@ -101,7 +150,7 @@ final class FarOrder {
         // The rest, which came into view since, sorted on their own (in the order added among equals).
         int freshCount = 0;
         for (int i = 0; i < size; i++) if (places[elements[i]] >= 0) fresh[freshCount++] = i;
-        if (freshCount > 1) DoubleArrays.radixSortIndirect(fresh, distances, 0, freshCount, true);
+        if (freshCount > 1) stableSort(fresh, freshCount);
         // Merged.
         for (int i = 0, a = 0, b = 0; i < size; i++) {
             indices[i] = b >= freshCount || a < keptCount && before(kept[a], fresh[b]) ? kept[a++] : fresh[b++];
@@ -120,22 +169,4 @@ final class FarOrder {
     /** The value added {@code i}th. */
     double value(int i) { return distances[i]; }
 
-    /** The indices of the {@code wanted} smallest values, smallest first, in their list order among equals. */
-    static int[] first(long[] values, int wanted) {
-        int count = values.length, kept = Math.min(wanted, count);
-        if (kept <= 0) return new int[0];
-        // A max-heap of the smallest seen so far; a later equal value never displaces an earlier one.
-        IntComparator byValue = (a, b) -> values[a] != values[b] ? Long.compare(values[a], values[b]) : Integer.compare(a, b);
-        IntHeapPriorityQueue heap = new IntHeapPriorityQueue(kept, byValue.reversed());
-        for (int i = 0; i < count; i++) {
-            if (heap.size() < kept) heap.enqueue(i);
-            else if (byValue.compare(i, heap.firstInt()) < 0) {
-                heap.dequeueInt();
-                heap.enqueue(i);
-            }
-        }
-        int[] first = new int[heap.size()];
-        for (int i = first.length - 1; i >= 0; i--) first[i] = heap.dequeueInt();
-        return first;
-    }
 }

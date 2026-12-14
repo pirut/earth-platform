@@ -37,6 +37,17 @@ Forest types: Copernicus Global Land Service, Land Cover 100 m: collection 3, ep
 
 Estonian Topographic Database (ETAK) watercourses, 2026-11-14, Republic of Estonia Land and Spatial Development Board. Bundled derived river centre lines. [Open data licence](https://geoportaal.maaruum.ee/opendata-licence).
 
+Switzerland and Liechtenstein. [swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) © swisstopo. Reprojected, resampled and blended by Earth Platform under [swisstopo’s open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices).
+
+[swissALTIRegio](https://www.swisstopo.admin.ch/en/height-model-swissaltiregio), 2026 edition, supplies the wider views inside the same mask. Earth Platform resamples and blends these data. Source references for the regional product follow.
+
+- Bundesamt für Landestopografie swisstopo.
+- Tarquini S., I. Isola, M. Favalli, A. Battistini and G. Dotta (2023). [TINITALY, a digital elevation model of Italy with a 10 meters cell size, version 1.1](https://doi.org/10.13127/tinitaly/1.1). Istituto Nazionale di Geofisica e Vulcanologia (INGV).
+- Austria, DGM Österreich from [geoland.at](https://www.geoland.at/).
+- DGM1 for Bavaria from [Bayerische Vermessungsverwaltung](https://www.geodaten.bayern.de/).
+- DGM1 for Baden-Württemberg from [LGL](https://www.lgl-bw.de/), dl-de/by-2-0.
+- [RGEAlti](https://geoservices.ign.fr/rgealti#telechargement5m), Institut National de l’information géographique et forestière, original data updated July 2023.
+
 Helgoland: ATKIS DGM5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (Quelle verändert). Resampled by Earth Platform from the [Schleswig-Holstein OpenGBD portal](https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-dgm5.html).
 
 ## Separately installed shader inputs
@@ -88,3 +99,6 @@ A Photon v1.3b copy adjusted for Apple OpenGL was made for testing. It was used 
 ## BuildTheEarth Modified Airocean specification (compatibility)
 
 `geography/src/main/java/io/earthplatform/geography/globe/BteDymaxionProjection.java` is an original LGPL-3.0-only implementation compatible with the BuildTheEarth upright conformal Modified Airocean coordinate system (`bte-dymaxion-v1`). It follows L. P. Lee's 1976 conformal icosahedral mathematics (computing its conformal interpolation table analytically at runtime) and the public BuildTheEarth / Terra++ / `terraminusminus` (MIT) Modified Airocean vertex, cut, and scale specification (`7318261.522857145`). No third-party source code, jars, or binary lookup tables are bundled.
+
+USGS 3DEP 1 m bare-earth DEM, WA_PierceCounty_2020_A20 (public domain), courtesy of the U.S. Geological Survey. Experimental offline pilot only; no runtime use. Changes: native UTM crop and computed comparison hillshade. The USGS does not endorse Earth Platform.
+Source metadata and processing notes: `docs/research/USGS-1M-PILOT.md`. No 1 m data is bundled in the mod.

@@ -50,6 +50,14 @@ License: the [Copernicus WorldDEM-30 license](docs/licenses/License-COPDEM-30.pd
 United States: USGS 3D Elevation Program 1/3 arc-second DEM (public domain), courtesy of the U.S. Geological Survey. U.S. Geological Survey, 3D Elevation Program 1/3 arc-second Digital Elevation Model, https://www.usgs.gov/3d-elevation-program.
 Changes: tiles are fetched from the USGS National Map staged products (prd-tnm on AWS) only for visited places inside 1,450 pinned 1° cells, cached on disk and blended into the elevation above. Turn it off with `-Dearthplatform.earth.3dep=false`. The USGS does not endorse Earth Platform.
 
+## United States: USGS 3DEP 1 m (experimental offline pilot)
+
+**Thank you** to the U.S. Geological Survey and its partners for the public-domain 1 m bare-earth DEM used in this experimental offline pilot.
+
+USGS 3DEP 1 m bare-earth DEM, WA_PierceCounty_2020_A20 (public domain), courtesy of the U.S. Geological Survey. Experimental offline pilot only; no runtime use. Changes: native UTM crop and computed comparison hillshade. The USGS does not endorse Earth Platform.
+
+Project: [USGS 1 Meter 10 x56y522 WA_PierceCounty_2020_A20](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/WA_PierceCounty_2020_A20/metadata/USGS_1M_10_x56y522_WA_PierceCounty_2020_A20.xml). Source metadata identifies bare ground, NAD83 UTM zone 10N, NAVD88 metres and public-domain status. This pilot preserves a 1 m grid; it has no game-data binding.
+
 ## Antarctica: REMA (downloaded while you play)
 
 **What it gives Earth Platform:** Antarctica's ice sheet and mountains, at real height.
@@ -72,7 +80,7 @@ Geoid: EGM96 (NGA, public domain), shipped as a half-degree grid south of 50 S i
 **Attribution and license:**
 
 Canada: High Resolution Digital Elevation Model (HRDEM), Natural Resources Canada. Contains information licensed under the Open Government Licence - Canada.
-License: [Open Government Licence - Canada 2.0](https://open.canada.ca/en/open-government-licence-canada). Changes: blocks of the 2 m mosaic's digital terrain model are read from NRCan's bucket on AWS (canelevation-dem) only where you play, at 8 m and coarser, cached on disk and blended into the elevation above. Turn it off with `-Dearthplatform.earth.hrdem=false`. Natural Resources Canada does not endorse Earth Platform.
+License: [Open Government Licence - Canada 2.0](https://open.canada.ca/en/open-government-licence-canada). Changes: blocks of the 2 m mosaic's digital terrain model are read from NRCan's bucket on AWS (canelevation-dem) only where you play, at 4 m and coarser for new worlds, cached on disk and blended into the elevation above. Turn it off with `-Dearthplatform.earth.hrdem=false`. Natural Resources Canada does not endorse Earth Platform.
 
 ## France: RGE ALTI (downloaded while you play)
 
@@ -132,6 +140,19 @@ License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 JRC Global Surface Water v1.4 (Source: EC JRC/Google; Pekel et al. 2016, Nature 540, 418-422), Copernicus Programme.
 Pekel, J.-F., Cottam, A., Gorelick, N. & Belward, A.S. (2016). High-resolution mapping of global surface water and its long-term changes. *Nature* 540, 418-422. https://doi.org/10.1038/nature20584
 Terms: produced under the Copernicus Programme and provided free of charge, without restriction of use ([data access page](https://global-surface-water.appspot.com/download)). The European Union and the organisations in charge of the Copernicus programme do not incur any liability for any use of these data. Changes: the water occurrence layer is read where you play and turned into river channels in the terrain.
+
+## Switzerland and Liechtenstein elevation
+
+[swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) and swissALTIRegio © swisstopo. Earth Platform reads the production 2 m LV95/LN02 terrain model, resamples it to Web Mercator and blends the survey edges into global terrain. The [index generator](geography/tools/swiss-tiles.py) records a published edition for each square so worlds retain their data choices. See [swisstopo’s open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices).
+
+[swissALTIRegio](https://www.swisstopo.admin.ch/en/height-model-swissaltiregio), 2026 edition, supplies the wider views inside the same mask. Earth Platform resamples and blends these data. Source references for the regional product follow.
+
+- Bundesamt für Landestopografie swisstopo.
+- Tarquini S., I. Isola, M. Favalli, A. Battistini and G. Dotta (2023). [TINITALY, a digital elevation model of Italy with a 10 meters cell size, version 1.1](https://doi.org/10.13127/tinitaly/1.1). Istituto Nazionale di Geofisica e Vulcanologia (INGV).
+- Austria, DGM Österreich from [geoland.at](https://www.geoland.at/).
+- DGM1 for Bavaria from [Bayerische Vermessungsverwaltung](https://www.geodaten.bayern.de/).
+- DGM1 for Baden-Württemberg from [LGL](https://www.lgl-bw.de/), dl-de/by-2-0.
+- [RGEAlti](https://geoservices.ign.fr/rgealti#telechargement5m), Institut National de l’information géographique et forestière, original data updated July 2023.
 
 ## Helgoland elevation: Schleswig-Holstein DGM5 (bundled)
 

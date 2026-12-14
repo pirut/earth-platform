@@ -133,7 +133,10 @@ processResources {
                  fabric_api_version_range: fabric_api_version_range,
                  forge_config_api_port_version: forge_config_api_port_version]
     inputs.properties props
-    filesMatching('fabric.mod.json') { expand props }
+    // Keep JSON escapes such as \n as written; expand would otherwise turn them into raw control characters.
+    filesMatching('fabric.mod.json') {
+        expand(props) { escapeBackslash = true }
+    }
 }
 
 // LGPL-3.0 section 4 asks that the jar carry the LGPL and the GPL it refers to.

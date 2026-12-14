@@ -5,7 +5,7 @@ import java.util.List;
 
 /**
  * Morphology on square grids of pixels {@code span} across, row-major: growing, opening, thinning
- * to a skeleton, labeling connected shapes, pruning spurs and the lowest value around each pixel.
+ * to a skeleton, labeling connected shapes and pruning spurs.
  * {@link RiverMap} traces rivers with them.
  */
 final class Morphology {
@@ -35,22 +35,6 @@ final class Morphology {
                 if (y - radius - 1 >= 0 && across[(y - radius - 1) * span + x]) count--;
                 out[y * span + x] = count > 0;
             }
-        }
-        return out;
-    }
-
-    /** Lowest height within a square of the given radius of each pixel. */
-    static float[] lowest(float[] height, int span, int radius) {
-        float[] across = new float[height.length], out = new float[height.length];
-        for (int y = 0; y < span; y++) for (int x = 0; x < span; x++) {
-            float low = Float.MAX_VALUE;
-            for (int i = Math.max(0, x - radius); i <= Math.min(span - 1, x + radius); i++) low = Math.min(low, height[y * span + i]);
-            across[y * span + x] = low;
-        }
-        for (int y = 0; y < span; y++) for (int x = 0; x < span; x++) {
-            float low = Float.MAX_VALUE;
-            for (int j = Math.max(0, y - radius); j <= Math.min(span - 1, y + radius); j++) low = Math.min(low, across[j * span + x]);
-            out[y * span + x] = low;
         }
         return out;
     }
@@ -102,13 +86,19 @@ final class Morphology {
         int n = a.length;
         // A pixel's fate in a pass hangs on its eight neighbours alone, so after the first look each
         // pass only looks again at pixels next to one cleared since: wide water thins in many rounds.
-        int[][] dirty = {new int[n], new int[n]};
-        boolean[][] marked = {new boolean[n], new boolean[n]};
-        int[] count = new int[2], clear = new int[n];
+        // Only original water pixels can be queued or removed. A pixel appears at
+        // most once in each pending pass, even when several neighbours change.
+        int active = 0;
+        for (boolean value : a) if (value) active++;
+        if (active == 0 || active == n) return a;
+        int[][] dirty = {new int[active], new int[active]};
+        byte[] marked = new byte[n]; // One pending bit per thinning pass.
+        int[] count = new int[2], clear = new int[active];
         for (int y = 1; y < span - 1; y++) for (int x = 1; x < span - 1; x++) {
             int k = y * span + x;
             if (!a[k]) continue;
-            for (int pass = 0; pass < 2; pass++) { dirty[pass][count[pass]++] = k; marked[pass][k] = true; }
+            for (int pass = 0; pass < 2; pass++) dirty[pass][count[pass]++] = k;
+            marked[k] = 3;
         }
         // Ring order P2..P9: north, north-east, east, south-east, south, south-west, west, north-west.
         int[] ring = {-span, -span + 1, 1, span + 1, span, span - 1, -1, -span - 1};
@@ -121,7 +111,7 @@ final class Morphology {
                 count[pass] = 0;
                 for (int i = 0; i < m; i++) {
                     int k = list[i];
-                    marked[pass][k] = false;
+                    marked[k] &= ~(1 << pass);
                     if (!a[k]) continue;
                     int bits = 0;
                     for (int r = 0; r < 8; r++) if (a[k + ring[r]]) bits |= 1 << r;
@@ -134,7 +124,10 @@ final class Morphology {
                         int q = k + ring[r], qx = q % span, qy = q / span;
                         if (!a[q] || qx < 1 || qy < 1 || qx >= span - 1 || qy >= span - 1) continue;
                         for (int other = 0; other < 2; other++)
-                            if (!marked[other][q]) { marked[other][q] = true; dirty[other][count[other]++] = q; }
+                            if ((marked[q] & (1 << other)) == 0) {
+                                marked[q] |= 1 << other;
+                                dirty[other][count[other]++] = q;
+                            }
                     }
                 }
                 changed |= cleared > 0;
@@ -189,29 +182,27 @@ final class Morphology {
             for (int i = 0; i <= radius; i++) if (i * i + j * j <= radius * radius + radius) half[j + radius] = i;
         }
         int[] sums = rowSums(a, span);
-        boolean[] eroded = new boolean[a.length];
-        for (int y = 0; y < span; y++) for (int x = 0; x < span; x++) {
-            if (!a[y * span + x]) continue;
-            boolean fits = true;
-            for (int j = -radius; j <= radius && fits; j++) {
-                int w = half[j + radius];
-                if (w < 0) continue;
-                int py = y + j, x0 = x - w, x1 = x + w;
-                fits = py >= 0 && py < span && x0 >= 0 && x1 < span && run(sums, span, py, x0, x1) == x1 - x0 + 1;
-            }
-            eroded[y * span + x] = fits;
-        }
-        // The disc is its own mirror, so a pixel is in the opening where the disc round it holds an eroded one.
-        sums = rowSums(eroded, span);
+        // Adjacent fitting discs paint one continuous interval per row. Paint that union
+        // directly instead of building a second prefix table and probing every dry pixel.
         boolean[] opened = new boolean[a.length];
-        for (int y = 0; y < span; y++) for (int x = 0; x < span; x++) {
-            boolean hit = false;
-            for (int j = -radius; j <= radius && !hit; j++) {
-                int w = half[j + radius], py = y + j;
-                if (w < 0 || py < 0 || py >= span) continue;
-                hit = run(sums, span, py, Math.max(0, x - w), Math.min(span - 1, x + w)) > 0;
+        for (int y = radius; y < span - radius; y++) {
+            int start = -1;
+            for (int x = radius; x <= span - radius; x++) {
+                boolean fits = x < span - radius && a[y * span + x];
+                for (int j = -radius; j <= radius && fits; j++) {
+                    int w = half[j + radius];
+                    fits = run(sums, span, y + j, x - w, x + w) == 2 * w + 1;
+                }
+                if (fits) {
+                    if (start < 0) start = x;
+                } else if (start >= 0) {
+                    for (int j = -radius; j <= radius; j++) {
+                        int row = (y + j) * span, w = half[j + radius];
+                        java.util.Arrays.fill(opened, row + start - w, row + x + w, true);
+                    }
+                    start = -1;
+                }
             }
-            opened[y * span + x] = hit;
         }
         return opened;
     }

@@ -40,6 +40,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class EarthSurfaceRulesTest {
+    @Test void alpineRockDependsOnSurveyGradeAndTheWorldPin() {
+        int high = EarthGenerator.SEA + 3300;
+        assertTrue(EarthGenerator.exposedFace(true, high, 1.5, -1));
+        assertFalse(EarthGenerator.exposedFace(true, high, 0.65, 1));
+        assertFalse(EarthGenerator.exposedFace(false, high, 1.2, 1));
+        assertFalse(EarthGenerator.exposedFace(true, EarthGenerator.SEA + 500, 1.2, 1));
+        assertTrue(EarthGenerator.exposedFace(true, EarthGenerator.SEA + 500, 1.7, 0));
+    }
+
     private static Registry<Biome> biomes;
     private static HttpServer tileServer;
     private static TerrariumTileSource tiles;

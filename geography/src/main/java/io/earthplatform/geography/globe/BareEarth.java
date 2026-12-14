@@ -175,7 +175,7 @@ public final class BareEarth implements GlobalElevation.Tiles {
      *                  always verify by full input digest
      */
     public BareEarth(TerrariumTileSource tiles, WorldCoverSource cover, Path cacheRoot, Dgm5Elevation detailedGround, String sourceKey) {
-        this(tiles::tile, new Cover() {
+        this(tiles, new Cover() {
             @Override public int code(double latitude, double longitude) { return cover.code(latitude, longitude, 0); }
             @Override public void codes(double[] latitudes, double[] longitudes, byte[] out) { cover.codes(latitudes, longitudes, out); }
             @Override public void prefetch(double south, double west, double north, double east) { cover.prefetch(south, west, north, east, 0); }
@@ -400,17 +400,19 @@ public final class BareEarth implements GlobalElevation.Tiles {
     }
 
     /** Copies the window out of its tiles, each row in runs: it spans at most four tiles each way. */
-    private void copy(long size, long gx0, long gy0, float[] dem) {
+    private boolean copy(long size, long gx0, long gy0, float[] dem) {
+        var inputs = new GlobalElevation.Inputs();
         for (int j = 0; j < SPAN; j++) {
             long gy = Math.max(0, Math.min(size - 1, gy0 + j));
             for (int i = 0; i < SPAN; ) {
                 long gx = Math.floorMod(gx0 + i, size);
                 int run = (int) Math.min(SPAN - i, SIZE - (gx & 255));
-                float[] tile = tiles.tile(ZOOM, (int) (gx >> 8), (int) (gy >> 8));
+                float[] tile = inputs.read(tiles, ZOOM, (int) (gx >> 8), (int) (gy >> 8));
                 System.arraycopy(tile, (int) ((gy & 255) * SIZE + (gx & 255)), dem, j * SPAN + i, run);
                 i += run;
             }
         }
+        return inputs.clean;
     }
 
     /** Works out a tile's field from the tiles and land cover round it. */
@@ -453,9 +455,9 @@ public final class BareEarth implements GlobalElevation.Tiles {
         // The window's tiles, nine as a rule, read together rather than each as the rows below come to it.
         java.util.List<Runnable> reads = windowTiles(size, gx0, gy0);
         if (reads.size() > 1) RangeFiles.all(reads);
-        copy(size, gx0, gy0, dem);
+        boolean complete = copy(size, gx0, gy0, dem);
         double metres = 2 * Math.PI * EARTH_RADIUS * Math.cos(Math.toRadians(latitude[SPAN / 2])) / size;
-        if (cached == null) return compute(dem, code, metres, towns, clearings);
+        if (cached == null || !complete) return compute(dem, code, metres, towns, clearings);
         // Kept with a digest of what it was worked out from, so a field is never read back over changed tiles or cover.
         long digest = BareEarthCache.digest(dem, code);
         Field field = BareEarthCache.read(cached, digest, sourceKeyHash, tileX, tileY);

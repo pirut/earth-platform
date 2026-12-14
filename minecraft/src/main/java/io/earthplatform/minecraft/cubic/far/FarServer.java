@@ -538,7 +538,8 @@ public final class FarServer {
      */
     private static final boolean SCHEDULE = !"false".equals(System.getProperty("earthplatform.far.schedule"));
     /** The sessions whose waiting columns the far workers take from, in turn; and whose turn it is. */
-    private final java.util.concurrent.CopyOnWriteArrayList<Session> lanes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile Session[] lanes = new Session[0];
+    private final Runnable nextColumn = this::makeBest;
     private final java.util.concurrent.atomic.AtomicInteger turn = new java.util.concurrent.atomic.AtomicInteger();
 
     private static final class Session {
@@ -716,7 +717,7 @@ public final class FarServer {
             if (cached != null) session.outgoing.add(cached);
             else if (SCHEDULE) {
                 synchronized (session.waiting) { session.waiting.put(key, zoomed); }
-                workers.execute(this::makeBest);
+                workers.execute(nextColumn);
             }
             else submit(id, session, key, zoomed);
         }
@@ -724,11 +725,11 @@ public final class FarServer {
 
     /** Makes the column that is wanted most now, of all that wait: each player's best in turn. */
     private void makeBest() {
-        Object[] all = lanes.toArray();
+        Session[] all = lanes;
         if (all.length == 0) return;
         int first = Math.floorMod(turn.getAndIncrement(), all.length);
         for (int i = 0; i < all.length; i++) {
-            Session session = (Session) all[(first + i) % all.length];
+            Session session = all[(first + i) % all.length];
             if (session.gone) continue;
             long key;
             boolean zoomed;
@@ -749,7 +750,9 @@ public final class FarServer {
         Session session = sessions.get(player.getUUID());
         if (session == null) {
             sessions.put(player.getUUID(), session = new Session(player.getUUID()));
-            lanes.add(session);
+            Session[] updated = java.util.Arrays.copyOf(lanes, lanes.length + 1);
+            updated[updated.length - 1] = session;
+            lanes = updated;
             if (generator instanceof EarthGenerator earth) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.EarthScale(earth.grid().metresPerBlock(), previews, earth.grid().id()));
         }
         return session;
@@ -922,7 +925,7 @@ public final class FarServer {
         FarSurfacePacket packet = column.packet;
         boolean built = level <= Far.EDIT_LEVELS ? edited(level, columnX, columnZ) : !builds.in(columnX << level,
                 (columnX << level) + (1 << level) - 1, columnZ << level, (columnZ << level) + (1 << level) - 1).isEmpty();
-        if (!built && (!CHECK_PACKETS || sameAsDense(level, columnX, columnZ, column))) return packet;
+        if (!built) return !CHECK_PACKETS || sameAsDense(level, columnX, columnZ, column) ? packet : null;
         column.sections.addAll(packet.materialize(biomeIds));
         return null;
     }
@@ -982,10 +985,22 @@ public final class FarServer {
         for (int i = 0; same && i < filled.size(); i++) {
             LevelChunkSection a = dense.sections.get(i), b = filled.get(i);
             boolean emptyA = a == null || a.hasOnlyAir(), emptyB = b == null || b.hasOnlyAir();
-            same = emptyA == emptyB && (emptyA || java.util.Arrays.equals(CubeCodec.sectionBytes(a), CubeCodec.sectionBytes(b)));
+            same = emptyA == emptyB;
+            if (!same || emptyA) continue;
+            // Fine terrain and tree sections may insert identical states in different palette order.
+            for (int j = 0; same && j < 4096; j++)
+                same = a.getBlockState(j & 15, j >> 8, j >> 4 & 15) == b.getBlockState(j & 15, j >> 8, j >> 4 & 15);
+            for (int j = 0; same && j < 64; j++)
+                same = a.getBiomes().get(j & 3, j >> 4, j >> 2 & 3).equals(b.getBiomes().get(j & 3, j >> 4, j >> 2 & 3));
         }
-        if (!same && wrongRuns.getAndIncrement() < 20)
-            EarthPlatformMod.LOGGER.warn("Far column level {} at {}, {} came out differently as runs; sent as sections", level, columnX, columnZ);
+        if (!same) {
+            if (wrongRuns.getAndIncrement() < 20)
+                EarthPlatformMod.LOGGER.warn("Far column level {} at {}, {} came out differently as runs; sent as sections", level, columnX, columnZ);
+            column.bottom = dense.bottom;
+            System.arraycopy(dense.drops, 0, column.drops, 0, 256);
+            column.packet = null;
+            column.sections.addAll(dense.sections);
+        }
         return same;
     }
 
@@ -1145,7 +1160,17 @@ public final class FarServer {
                 counts[0]++;
                 FarBuilds.Summary summary = FarBuilds.summarize(codec.read(tag).section().getStates(),
                         CubeKey.x(cubeKey), CubeKey.y(cubeKey), CubeKey.z(cubeKey), generator::surfaceY);
-                if (summary != null && builds.putIfAbsent(cubeKey, summary)) { counts[1]++; rebuilt.add(cubeKey); }
+                if (summary == null) return;
+                // Decode off the summary worker, but install on it: a live save may have replaced or
+                // demolished this build while the scan was reading it. The check and the put must be
+                // ordered with live summaries, including a null summary which removes an old build.
+                java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    if (closed) throw new java.util.concurrent.CancellationException();
+                    if (!summarized.contains(cubeKey) && builds.putIfAbsent(cubeKey, summary)) {
+                        counts[1]++;
+                        rebuilt.add(cubeKey);
+                    }
+                }, summarizer).join();
             });
             builds.flush();
             builds.markScanned();
@@ -1154,7 +1179,7 @@ public final class FarServer {
         } catch (java.util.concurrent.CancellationException stopped) {
             // The world closed first; the next opening reads them again.
         } catch (IOException | RuntimeException failure) {
-            EarthPlatformMod.LOGGER.warn("Could not read the builds of older saves for far terrain", failure);
+            if (!closed) EarthPlatformMod.LOGGER.warn("Could not read the builds of older saves for far terrain", failure);
         }
     }
 
@@ -1297,12 +1322,18 @@ public final class FarServer {
         }
         // Told it is gone, not only dropped: its queued columns each hold it, with the position it left at, so the
         // "moved away" test never skipped them and up to thousands were still made, ahead of everyone else's.
-        sessions.entrySet().removeIf(entry -> {
+        boolean left = sessions.entrySet().removeIf(entry -> {
             if (present.contains(entry.getKey())) return false;
             entry.getValue().gone = true;
-            lanes.remove(entry.getValue());
             return true;
         });
+        if (left) {
+            // Publish once per membership change. Preserve player order for round-robin service.
+            Session[] updated = new Session[sessions.size()];
+            int i = 0;
+            for (Session lane : lanes) if (!lane.gone) updated[i++] = lane;
+            lanes = updated;
+        }
     }
 
     private int sendEntry(ServerPlayer player, ResourceKey<Level> dimension, boolean local, Entry entry) {
@@ -1347,7 +1378,7 @@ public final class FarServer {
             for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) forget(Far.key(level, cubeX >> level, cubeZ >> level));
         }
         sessions.clear();
-        lanes.clear();
+        lanes = new Session[0];
         if (store != null) store.close();
     }
 }

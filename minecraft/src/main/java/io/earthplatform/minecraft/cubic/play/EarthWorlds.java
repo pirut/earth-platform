@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import javax.annotation.Nullable;
 import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
@@ -132,7 +132,11 @@ public final class EarthWorlds {
         session = isEarth(server) ? new Session(server) : null;
     }
 
-    public static void stopped() { session = null; chosen = null; }
+    public static void stopped() {
+        if (session != null) session.approach.close();
+        session = null;
+        chosen = null;
+    }
 
     /** Whether the running world brings players in its overworld to the Earth itself, off the server thread (an Earth world does). */
     public static boolean landsArrivals() { return session != null; }
@@ -170,13 +174,13 @@ public final class EarthWorlds {
         /** Waiting players allowed to fly so a dedicated server does not kick them for floating. */
         final Set<UUID> floating = new HashSet<>();
         final EarthStatus status = new EarthStatus();
-        CompletableFuture<Void> preparing;
+        final HomeApproach approach = new HomeApproach();
+        Future<int[]> preparing;
+        final java.util.Map<UUID, Long> scatterRetry = new java.util.HashMap<>();
         /** Where the start's landing search found to stand, found off the server thread with the data. */
-        @Nullable volatile int[] landing;
+        @Nullable int[] landing;
         boolean ready;
         long retryAt, lastSample, firstWait;
-        /** Counts server spawn moves, so a landing search for an old spawn is thrown away. */
-        volatile int round;
         /** Waiting players sent to their own spawn, and when they may be sent again if that trip failed. */
         final java.util.Map<UUID, Long> sent = new java.util.HashMap<>();
 
@@ -223,7 +227,8 @@ public final class EarthWorlds {
             if (spawnCubes != null) for (UUID id : spots.keySet()) spawnCubes.release(holder(id));
             spots.clear();
             retryAt = 0;
-            round++;
+            approach.reset();
+            scatterRetry.clear();
         }
 
         String place() {
@@ -250,6 +255,8 @@ public final class EarthWorlds {
             sent.remove(player);
             ownSince.remove(player);
             ownGivenUp.remove(player);
+            approach.forget(player);
+            scatterRetry.remove(player);
             status.forget(player);
             // Left while waiting: the cubes held at their landing go too, so nothing stays resident.
             ServerCubeWorld spawnCubes = cubes();
@@ -280,6 +287,8 @@ public final class EarthWorlds {
                     sent.remove(id);
                     ownSince.remove(id);
                     ownGivenUp.remove(id);
+                    approach.forget(id);
+                    scatterRetry.remove(id);
                     if (spots.remove(id) != null) cubes.release(holder(id));
                     if (player != null) release(player);
                     continue;
@@ -294,6 +303,10 @@ public final class EarthWorlds {
                             .withStyle(ChatFormatting.YELLOW));
                 }
                 if (own.isPresent() && !ownGivenUp.contains(id)) {
+                    // An operator may assign a personal spawn during a shared approach.
+                    approach.forget(id);
+                    scatterRetry.remove(id);
+                    if (spots.remove(id) != null) cubes.release(holder(id));
                     // A spawn of their own: travel there, held up here until the trip lands; tried again if it fails.
                     hold(player);
                     if (now >= sent.getOrDefault(id, 0L) && !CubicEvents.tripPending(player)) {
@@ -305,7 +318,7 @@ public final class EarthWorlds {
                     status.send(player, status.payload(EarthStatus.PREPARING, EarthStatus.OK, (int) ((now - firstWait) / 1000), own.get().label()), now);
                     continue;
                 }
-                Vec3 stand = ready ? landed(id, cubes) : null;
+                Vec3 stand = ready ? landed(id, cubes, now) : null;
                 if (stand != null) {
                     // The hold goes however landing ends, before the entries that track it (the player stands there now).
                     cubes.landHeld(holder(id), () -> {
@@ -323,7 +336,7 @@ public final class EarthWorlds {
         }
 
         /** A waiting player's own spot, scattered about the landing, and how many ticks they have waited for it. */
-        private record Spot(int[] at, ArrivalWait.Wait waited) {}
+        private record Spot(int[] at, int ground, ArrivalWait.Wait waited) {}
         final java.util.Map<UUID, Spot> spots = new java.util.HashMap<>();
         /** When each waiting player was first sent toward a spawn of their own, and those whose own spawn was given up. */
         final java.util.Map<UUID, Long> ownSince = new java.util.HashMap<>();
@@ -340,30 +353,46 @@ public final class EarthWorlds {
          * held, so waiting on is safe; a spot whose cubes cannot be had by the arrival's bound is
          * scattered again, so another column round the landing is tried.
          */
-        @Nullable private Vec3 landed(UUID id, ServerCubeWorld cubes) {
-            if (landing == null) landing = ArrivalWait.orNone(() -> CubicEvents.landing(cubes, view(cubes))); // found here when not found ahead
-            int[] found = landing;
-            if (found == null) return null; // its terrain is not to be had yet: they wait, held
+        @Nullable private Vec3 landed(UUID id, ServerCubeWorld cubes, long now) {
             Spot spot = spots.get(id);
             if (spot == null) {
-                // A failed elevation sample keeps them waiting, held, rather than throwing out of the server tick.
-                int[] scattered = scatterOrWait(() -> CubicEvents.scatter(cubes, found));
-                if (scattered == null) return null;
-                spots.put(id, spot = new Spot(scattered, ArrivalWait.Wait.NEW));
+                if (now < scatterRetry.getOrDefault(id, 0L)) return null;
+                Future<HomeApproach.Spot> task = approach.pending(id);
+                if (task == null) {
+                    // The server owns the level RNG. As in travel to spawn, give the worker its own.
+                    var level = cubes.level() instanceof ServerLevel earth ? earth : server.overworld();
+                    var random = net.minecraft.util.RandomSource.create(level.random.nextLong());
+                    int[] found = landing;
+                    var generator = cubes.generator();
+                    approach.scatter(id, () -> {
+                        int[] column = CubicEvents.scatter(cubes, found, random);
+                        int ground = Math.max(generator.surfaceY(column[0], column[1]), generator.waterY(column[0], column[1]));
+                        return new HomeApproach.Spot(column, ground);
+                    });
+                    return null;
+                }
+                if (!task.isDone()) return null;
+                approach.forget(id);
+                if (task.state() != Future.State.SUCCESS) {
+                    if (!task.isCancelled()) EarthPlatformMod.LOGGER.debug("Waiting on arrival column", task.exceptionNow());
+                    scatterRetry.put(id, now + 1000);
+                    return null;
+                }
+                scatterRetry.remove(id);
+                HomeApproach.Spot sample = task.resultNow();
+                spots.put(id, spot = new Spot(sample.column(), sample.ground(), ArrivalWait.Wait.NEW));
             }
-            var generator = cubes.generator();
-            int x = spot.at[0], z = spot.at[1];
-            Integer ground = ArrivalWait.orNone(() -> Math.max(generator.surfaceY(x, z), generator.waterY(x, z)));
-            if (ground == null) return null;
-            var at = new net.minecraft.core.BlockPos(x, ground, z);
+            var at = new net.minecraft.core.BlockPos(spot.at[0], spot.ground, spot.at[1]);
             cubes.keepAround(holder(id), at);
             ArrivalWait.Next next = ArrivalWait.step(spot.waited, ArrivalWait.around(cubes, at));
-            Vec3 stand = next.step() == ArrivalWait.Step.GO ? CubicEvents.standAt(cubes, spot.at) : null;
+            int[] column = spot.at;
+            Vec3 stand = next.step() == ArrivalWait.Step.GO
+                    ? ArrivalWait.orNone(() -> CubicEvents.standAt(cubes, column)) : null;
             if (stand != null) return stand;
             if (next.step() == ArrivalWait.Step.GIVE_UP || spot.waited.ticks() >= ArrivalWait.TOTAL) {
                 spots.remove(id);
                 cubes.release(holder(id));
-            } else spots.put(id, new Spot(spot.at, next.then()));
+            } else spots.put(id, new Spot(spot.at, spot.ground, next.then()));
             return null;
         }
 
@@ -374,26 +403,30 @@ public final class EarthWorlds {
                 var generator = cubes.generator();
                 int[] home = start(cubes);
                 int[] view = view(cubes);
-                int asked = round;
-                preparing = CompletableFuture.runAsync(() -> {
-                    // Only what the cubes about the home read: the far levels' data loads on without holding up the arrival.
-                    generator.prepareNear(home[0], home[1]);
-                    // Throws when the home's terrain is still missing.
+                boolean overlap = generator instanceof EarthGenerator
+                        && !io.earthplatform.geography.globe.MemoryPressure.tight()
+                        && !"false".equals(System.getProperty("earthplatform.earth.parallelArrival"));
+                preparing = approach.start(() -> {
+                    try {
+                        generator.prepareNear(home[0], home[1]);
+                    } catch (RuntimeException failure) {
+                        if (!overlap) throw failure;
+                        EarthPlatformMod.LOGGER.debug("Home surroundings not fully cached", failure);
+                    }
+                }, () -> {
+                    // Demand reads still fail if a required source is absent. The surrounding
+                    // prefetch is advisory. Never substitute a guessed height for the real one.
                     generator.surfaceY(home[0], home[1]);
-                    // The search reads ground kilometres out, from the network where it is new: never on the server thread.
-                    int[] found = CubicEvents.landing(cubes, home, view);
-                    if (asked == round) landing = found;
-                }, Util.ioPool());
+                    return CubicEvents.landing(cubes, home, view);
+                }, overlap);
             } else if (preparing.isDone()) {
-                if (preparing.isCompletedExceptionally()) {
-                    preparing.exceptionally(failure -> {
-                        EarthPlatformMod.LOGGER.warn("The Earth's home area is not available yet: {}", failure.toString());
-                        return null;
-                    });
+                if (preparing.state() != Future.State.SUCCESS) {
+                    if (!preparing.isCancelled()) EarthPlatformMod.LOGGER.warn("Earth home not ready: {}", preparing.exceptionNow().toString());
                     preparing = null;
                     retryAt = now + 5_000;
                     status.suspect(now);
                 } else {
+                    landing = preparing.resultNow();
                     ready = true;
                 }
             }

@@ -20,7 +20,6 @@ import static io.earthplatform.geography.globe.Morphology.NY;
 import static io.earthplatform.geography.globe.Morphology.at;
 import static io.earthplatform.geography.globe.Morphology.grow;
 import static io.earthplatform.geography.globe.Morphology.label;
-import static io.earthplatform.geography.globe.Morphology.lowest;
 import static io.earthplatform.geography.globe.Morphology.open;
 import static io.earthplatform.geography.globe.Morphology.prune;
 import static io.earthplatform.geography.globe.Morphology.thin;
@@ -353,17 +352,10 @@ public final class RiverMap {
         int r1 = (int) Math.floor((SurfaceWaterSource.NORTH - Math.max(SurfaceWaterSource.SOUTH, south)) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
         int c0 = (int) Math.floor((west + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE, c1 = (int) Math.floor((east + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) / TILE;
         List<Runnable> loads = new ArrayList<>();
-        // The streams' drained land is the longest wait, so it starts at once beside the water record's reads.
-        if (drainage != null) {
-            double margin = margin() / SurfaceWaterSource.PIXELS_PER_DEGREE;
-            double top = SurfaceWaterSource.NORTH - (double) Math.max(0, r0) * TILE / SurfaceWaterSource.PIXELS_PER_DEGREE + margin;
-            double bottom = SurfaceWaterSource.NORTH - (double) (r1 + 1) * TILE / SurfaceWaterSource.PIXELS_PER_DEGREE - margin;
-            double left = (double) c0 * TILE / SurfaceWaterSource.PIXELS_PER_DEGREE - 180 - margin;
-            double right = (double) (c1 + 1) * TILE / SurfaceWaterSource.PIXELS_PER_DEGREE - 180 + margin;
-            loads.add(() -> drainage.prefetch(bottom, left, top, right));
-        }
+        // Start parallel drainage reads only on a traced-tile miss. A saved tile already
+        // includes stream backing and must be usable offline without its source DEM.
         for (int r = Math.max(0, r0); r <= r1 && r * TILE < SurfaceWaterSource.DOWN; r++)
-            for (int c = c0; c <= c1; c++) { int row = r * TILE, column = c * TILE; loads.add(() -> traced(column, row)); }
+            for (int c = c0; c <= c1; c++) { int row = r * TILE, column = c * TILE; loads.add(() -> traced(column, row, true)); }
         RangeFiles.all(loads);
     }
 
@@ -379,6 +371,10 @@ public final class RiverMap {
     }
 
     private Traced traced(int column, int row) {
+        return traced(column, row, false);
+    }
+
+    private Traced traced(int column, int row, boolean prefetch) {
         column = Math.floorMod(column, SurfaceWaterSource.ACROSS);
         long key = (long) (row / TILE) << 32 | column / TILE;
         Last cached = recent.get();
@@ -401,8 +397,9 @@ public final class RiverMap {
                     int tx = column / TILE, ty = row / TILE;
                     Traced made = readTracedCache(key, tx, ty);
                     if (made == null) {
-                        made = trace(key, tx * TILE, ty * TILE);
-                        writeTracedCache(tx, ty, made);
+                        var inputs = new GlobalElevation.Inputs();
+                        made = trace(key, tx * TILE, ty * TILE, prefetch, inputs);
+                        if (inputs.clean) writeTracedCache(tx, ty, made);
                     }
                     synchronized (memory) {
                         memory.putAndTrim(key, made, maxTiles);
@@ -434,6 +431,8 @@ public final class RiverMap {
         boolean hasDrained = payload[0] != 0;
         int expected = 1 + pixels + (hasDrained ? drainedWords * 8 : 0);
         if (payload.length != expected) return null;
+        if (!hasDrained && Arrays.equals(payload, 1, payload.length, DRY_PIXELS, 0, pixels))
+            return new Traced(key, DRY_PIXELS, DRY_CELLS);
         byte[] strength = new byte[pixels];
         System.arraycopy(payload, 1, strength, 0, pixels);
         byte[] cells = new byte[(TILE / CELL) * (TILE / CELL)];
@@ -455,10 +454,20 @@ public final class RiverMap {
         return new Traced(key, strength, cells, drainedBits);
     }
 
+    private static final class DryCache {
+        static final ProcessedCache.ZeroTemplate TEMPLATE =
+                new ProcessedCache.ZeroTemplate(ProcessedCache.MAGIC_RIVER, RIVER_CACHE_VERSION, 1 + TILE * TILE);
+    }
+
     private void writeTracedCache(int tx, int ty, Traced traced) {
         if (cacheRoot == null) return;
         int pixels = TILE * TILE, drainedWords = pixels / 64;
         boolean hasDrained = traced.drained != null;
+        Path path = cacheRoot.resolve(ty + "/" + tx + ".river");
+        if (!hasDrained && traced.strength == DRY_PIXELS) {
+            DiskCache.save(path, DryCache.TEMPLATE.entry(cacheKeyHash, globalJoin ? 2 : 1, tx, ty), "river");
+            return;
+        }
         byte[] payload = new byte[1 + pixels + (hasDrained ? drainedWords * 8 : 0)];
         payload[0] = (byte) (hasDrained ? 1 : 0);
         System.arraycopy(traced.strength, 0, payload, 1, pixels);
@@ -468,7 +477,7 @@ public final class RiverMap {
         }
         byte[] encoded = ProcessedCache.encode(ProcessedCache.MAGIC_RIVER, RIVER_CACHE_VERSION,
                 cacheKeyHash, globalJoin ? 2 : 1, tx, ty, payload, payload.length);
-        DiskCache.save(cacheRoot.resolve(ty + "/" + tx + ".river"), encoded, "river");
+        DiskCache.save(path, encoded, "river");
     }
 
     // Tracing -------------------------------------------------------------------------------------
@@ -478,27 +487,29 @@ public final class RiverMap {
     /** Steps along each of {@link #DIRECTIONS} that span a gap of {@value #CLOSE} pixels. */
     private static final int[] CLOSE_STEPS = java.util.Arrays.stream(DIRECTIONS).mapToInt(d -> Math.max(1, (int) Math.round(CLOSE / Math.hypot(d[0], d[1])))).toArray();
 
+    // Traced arrays are read-only once published.
+    private static final byte[] DRY_PIXELS = new byte[TILE * TILE], DRY_CELLS = new byte[(TILE / CELL) * (TILE / CELL)];
+
     private int margin() { return globalJoin ? V2_MARGIN : MARGIN; }
     private int span() { return TILE + 2 * margin(); }
 
-    private Traced trace(long key, int x0, int y0) {
+    private Traced trace(long key, int x0, int y0, boolean prefetch, GlobalElevation.Inputs inputs) {
         int margin = margin(), span = span();
         int originX = x0 - margin, originY = y0 - margin;
         // The streams are worked out while the occurrence pixels are read, which may wait on downloads.
-        java.util.concurrent.FutureTask<float[]> streams = drainage == null ? null : new java.util.concurrent.FutureTask<>(() -> streams(originX, originY, span));
+        java.util.concurrent.FutureTask<float[]> streams = drainage == null ? null : new java.util.concurrent.FutureTask<>(() -> streams(originX, originY, span, prefetch, inputs));
         if (streams != null) Thread.ofVirtual().start(MemoryPressure.wrapChild(streams));
-        int[] occurrence = new int[span * span];
+        int[] occurrence;
         float[] streamValues;
         try {
-            for (int j = 0; j < span; j++) {
-                if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while reading surface water");
-                for (int i = 0; i < span; i++)
-                    occurrence[j * span + i] = source.occurrence(originX + i, originY + j);
-            }
+            occurrence = source.riverWindow(originX, originY, span, NONE);
             streamValues = streams == null ? null : finished(streams);
         } finally {
             if (streams != null) streams.cancel(true);
         }
+        if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing rivers");
+        // Both sources must agree. A narrow stream may be invisible in the satellite data.
+        if (occurrence == null && streamValues == null) return new Traced(key, DRY_PIXELS, DRY_CELLS);
         float[] strength = trace(occurrence, streamValues, span, originX, originY, globalJoin);
         byte[] out = new byte[TILE * TILE], cells = new byte[(TILE / CELL) * (TILE / CELL)];
         for (int j = 0; j < TILE; j++) for (int i = 0; i < TILE; i++) {
@@ -508,6 +519,7 @@ public final class RiverMap {
             if (value > (cells[cell] & 0xFF)) cells[cell] = (byte) value;
         }
         long[] drainedBits = packDrained(streamValues, span, margin);
+        if (drainedBits == null && Arrays.equals(cells, DRY_CELLS)) return new Traced(key, DRY_PIXELS, DRY_CELLS);
         return new Traced(key, out, cells, drainedBits);
     }
 
@@ -557,6 +569,13 @@ public final class RiverMap {
     /** Strength per pixel using either legacy window-local joining or global-coordinate order-invariant joining. */
     static float[] trace(int[] occurrence, float[] streams, int span, int originX, int originY, boolean globalJoin) {
         int n = span * span;
+        // With no satellite signal there is nothing to close and no nearby rivers to mask streams.
+        if (occurrence == null) {
+            float[] f = streams == null ? new float[n] : streams.clone();
+            boolean[] solid = new boolean[n];
+            for (int k = 0; k < n; k++) solid[k] = f[k] >= SOLID;
+            return finishTrace(f, solid, span, originX, originY, globalJoin);
+        }
         float[] v = new float[n];
         for (int k = 0; k < n; k++) v[k] = Math.max(0, Math.min(1, (occurrence[k] - NONE) / (float) (FULL - NONE)));
         float[] f = close(v, span);
@@ -578,10 +597,14 @@ public final class RiverMap {
                 solid[k] |= streams[k] >= SOLID;
             }
         }
+        return finishTrace(f, solid, span, originX, originY, globalJoin);
+    }
+
+    private static float[] finishTrace(float[] f, boolean[] solid, int span, int originX, int originY, boolean globalJoin) {
         join(f, solid, span, originX, originY, globalJoin);
         // Leave out wide water: pixels inside a disc of the given radius that fits wholly in water, and the disc.
         boolean[] wide = open(solid, span, WIDE);
-        for (int k = 0; k < n; k++) if (wide[k]) f[k] = 0;
+        for (int k = 0; k < f.length; k++) if (wide[k]) f[k] = 0;
         return f;
     }
 
@@ -591,21 +614,16 @@ public final class RiverMap {
      * valley floor costs {@value #CLIMB} a metre, with spurs off the courses pruned. Strength per
      * pixel, rising from {@link #STREAM} for the smallest stream to full for a river.
      */
-    private float[] streams(int column, int row, int span) {
+    private float[] streams(int column, int row, int span, boolean prefetch, GlobalElevation.Inputs inputs) {
         if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing streams");
         int n = span * span;
-        float[] height = new float[n];
-        double[] latitudes = new double[span], longitudes = new double[span];
-        for (int j = 0; j < span; j++) latitudes[j] = SurfaceWaterSource.NORTH - (row + j + 0.5) / SurfaceWaterSource.PIXELS_PER_DEGREE;
-        for (int i = 0; i < span; i++) longitudes[i] = (column + i + 0.5) / SurfaceWaterSource.PIXELS_PER_DEGREE - 180;
-        drainage.metres(latitudes, longitudes, height);
-        if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing streams");
-        float[] floor = lowest(height, span, FLOOR);
-        float[] streams = new float[n];
+        record Link(int ax, int ay, int bx, int by, float strength) {}
+        List<Link> links = new ArrayList<>();
         double north = SurfaceWaterSource.NORTH - (double) row / SurfaceWaterSource.PIXELS_PER_DEGREE;
         double south = SurfaceWaterSource.NORTH - (double) (row + span) / SurfaceWaterSource.PIXELS_PER_DEGREE;
         double west = (double) column / SurfaceWaterSource.PIXELS_PER_DEGREE - 180, east = (double) (column + span) / SurfaceWaterSource.PIXELS_PER_DEGREE - 180;
-        drainage.links(south, west, north, east, (latitude, longitude, toLatitude, toLongitude, area) -> {
+        if (prefetch) drainage.prefetch(south, west, north, east);
+        drainage.links(south, west, north, east, inputs, (latitude, longitude, toLatitude, toLongitude, area) -> {
             if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing streams");
             int ax = (int) Math.floor((longitude + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) - column;
             int ay = (int) Math.floor((SurfaceWaterSource.NORTH - latitude) * SurfaceWaterSource.PIXELS_PER_DEGREE) - row;
@@ -614,14 +632,42 @@ public final class RiverMap {
             if (ax < 0 || ay < 0 || bx < 0 || by < 0 || ax >= span || ay >= span || bx >= span || by >= span) return;
             double share = Math.log(Math.max(1, area / Drainage.STREAM_AREA)) / Math.log(Drainage.RIVER_AREA / Drainage.STREAM_AREA);
             float strength = (float) (STREAM + (1 - STREAM) * Math.min(1, share));
-            course(height, floor, streams, span, snap(height, span, ax, ay), snap(height, span, bx, by), strength);
+            links.add(new Link(ax, ay, bx, by, strength));
         });
         if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing streams");
+        if (links.isEmpty()) return null;
+
+        // Snap moves endpoints by SNAP, the path can venture ROOM beyond those, and each
+        // step inspects FLOOR more pixels. Nothing outside this union can affect a route.
+        BitSet wanted = new BitSet(n);
+        int pad = SNAP + ROOM + FLOOR;
+        for (Link link : links) {
+            int left = Math.max(0, Math.min(link.ax, link.bx) - pad);
+            int right = Math.min(span, Math.max(link.ax, link.bx) + pad + 1);
+            int bottom = Math.min(span, Math.max(link.ay, link.by) + pad + 1);
+            for (int y = Math.max(0, Math.min(link.ay, link.by) - pad); y < bottom; y++) {
+                wanted.set(y * span + left, y * span + right);
+            }
+        }
+        double[] latitudes = new double[span], longitudes = new double[span];
+        for (int j = 0; j < span; j++) latitudes[j] = SurfaceWaterSource.NORTH - (row + j + 0.5) / SurfaceWaterSource.PIXELS_PER_DEGREE;
+        for (int i = 0; i < span; i++) longitudes[i] = (column + i + 0.5) / SurfaceWaterSource.PIXELS_PER_DEGREE - 180;
+        float[] height = new float[n], streams = new float[n];
+        drainage.metres(latitudes, longitudes, height, wanted, inputs);
+        CourseWork work = new CourseWork(n);
+        for (Link link : links) {
+            course(height, work, streams, span,
+                    snap(height, span, link.ax, link.ay), snap(height, span, link.bx, link.by), link.strength);
+        }
         boolean[] on = new boolean[n];
         for (int k = 0; k < n; k++) on[k] = streams[k] > 0;
         prune(on, span, SPUR);
-        for (int k = 0; k < n; k++) if (!on[k]) streams[k] = 0;
-        return streams;
+        boolean any = false;
+        for (int k = 0; k < n; k++) {
+            if (!on[k]) streams[k] = 0;
+            else any = true;
+        }
+        return any ? streams : null;
     }
 
     /** The lowest pixel within {@value #SNAP} pixels of one, as its index. */
@@ -633,26 +679,58 @@ public final class RiverMap {
         return best;
     }
 
+    /** One trace owns its workspace. The floor is queried only at pixels reached during search. */
+    private static final class CourseWork {
+        final float[] floor;
+        final BitSet known;
+        double[] cost, heapDist;
+        int[] previous, heapIdx;
+
+        CourseWork(int n) {
+            floor = new float[n];
+            known = new BitSet(n);
+        }
+
+        void reset(int n) {
+            if (cost == null || cost.length < n) {
+                int size = Math.max(256, n + n / 2);
+                cost = new double[size];
+                previous = new int[size];
+                heapDist = new double[size];
+                heapIdx = new int[size];
+            }
+            Arrays.fill(cost, 0, n, Double.MAX_VALUE);
+        }
+
+        float lowest(float[] height, int k, int span) {
+            if (!known.get(k)) {
+                int x = k % span, y = k / span;
+                int left = Math.max(0, x - FLOOR), right = Math.min(span - 1, x + FLOOR);
+                float low = Float.MAX_VALUE;
+                for (int j = Math.max(0, y - FLOOR); j <= Math.min(span - 1, y + FLOOR); j++)
+                    for (int i = left; i <= right; i++) low = Math.min(low, height[j * span + i]);
+                floor[k] = low;
+                known.set(k);
+            }
+            return floor[k];
+        }
+    }
+
     /** Lays the cheapest course from one pixel to another, within {@value #ROOM} pixels of the box round them, at a strength. */
-    private static void course(float[] height, float[] floor, float[] out, int span, int from, int to, float strength) {
+    private static void course(float[] height, CourseWork work, float[] out, int span, int from, int to, float strength) {
         int fx = from % span, fy = from / span, tx = to % span, ty = to / span;
         int x0 = Math.max(0, Math.min(fx, tx) - ROOM), y0 = Math.max(0, Math.min(fy, ty) - ROOM);
         int x1 = Math.min(span - 1, Math.max(fx, tx) + ROOM), y1 = Math.min(span - 1, Math.max(fy, ty) + ROOM);
         int w = x1 - x0 + 1, h = y1 - y0 + 1, n = w * h;
-        double[] cost = new double[n];
-        int[] previous = new int[n];
-        Arrays.fill(cost, Double.MAX_VALUE);
-        // Primitive binary min-heap replacing boxed PriorityQueue<double[]>, preserving exact (cost, index) order.
-        int heapCap = Math.max(32, n);
-        double[] heapDist = new double[heapCap];
-        int[] heapIdx = new int[heapCap];
-        int heapSize = 0;
+        work.reset(n);
+        double[] cost = work.cost, heapDist = work.heapDist;
+        int[] previous = work.previous, heapIdx = work.heapIdx;
         int start = (fy - y0) * w + fx - x0, goal = (ty - y0) * w + tx - x0;
         cost[start] = 0;
         previous[start] = -1;
         heapDist[0] = 0;
         heapIdx[0] = start;
-        heapSize = 1;
+        int heapSize = 1;
         int visited = 0;
         while (heapSize > 0) {
             if ((visited++ & 1023) == 0 && Thread.currentThread().isInterrupted()) {
@@ -686,15 +764,15 @@ public final class RiverMap {
                 int nx = x + NX[d], ny = y + NY[d];
                 if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
                 int next = ny * w + nx, k = (ny + y0) * span + nx + x0;
-                double step = (1 + CLIMB * (height[k] - floor[k])) * ((d & 1) == 1 ? SQRT2 : 1);
+                double step = (1 + CLIMB * (height[k] - work.lowest(height, k, span))) * ((d & 1) == 1 ? SQRT2 : 1);
                 double nextCost = cost[at] + step;
                 if (nextCost < cost[next]) {
                     cost[next] = nextCost;
                     previous[next] = at;
                     if (heapSize == heapDist.length) {
                         int grown = heapDist.length << 1;
-                        heapDist = Arrays.copyOf(heapDist, grown);
-                        heapIdx = Arrays.copyOf(heapIdx, grown);
+                        heapDist = work.heapDist = Arrays.copyOf(heapDist, grown);
+                        heapIdx = work.heapIdx = Arrays.copyOf(heapIdx, grown);
                     }
                     int pos = heapSize++;
                     while (pos > 0) {
@@ -709,6 +787,7 @@ public final class RiverMap {
                 }
             }
         }
+        if (cost[goal] == Double.MAX_VALUE) throw new MissingTerrainException("No finite stream course");
         for (int at = goal; at >= 0; at = at == start ? -1 : previous[at]) {
             int k = (at / w + y0) * span + at % w + x0;
             out[k] = Math.max(out[k], strength);
@@ -722,25 +801,49 @@ public final class RiverMap {
     /** Pixels raised to most of the weaker of the strongest pixels within a gap on either side of them along a line. */
     static float[] close(float[] v, int span) {
         float[] f = v.clone();
-        // A pixel only rises with water on both sides of it within the gap, so nowhere without any near by.
-        boolean[] some = new boolean[v.length];
-        for (int k = 0; k < v.length; k++) some[k] = v[k] > 0;
-        boolean[] near = grow(some, span, CLOSE);
-        for (int y = 0; y < span; y++) for (int x = 0; x < span; x++) {
-            int k = y * span + x;
-            if (!near[k] || v[k] >= 0.8f) continue;
-            float best = 0;
-            for (int i = 0; i < DIRECTIONS.length; i++) {
-                int[] d = DIRECTIONS[i];
-                int steps = CLOSE_STEPS[i];
-                float ahead = 0, behind = 0;
-                for (int s = 1; s <= steps; s++) {
-                    ahead = Math.max(ahead, at(v, span, x + d[0] * s, y + d[1] * s));
-                    behind = Math.max(behind, at(v, span, x - d[0] * s, y - d[1] * s));
+        int wet = 0;
+        for (float value : v) if (value > 0) wet++;
+        if (wet == 0) return f;
+        // In open water most centres are already saturated. Work outwards from the
+        // few weak centres instead of enumerating every pair in the lake.
+        if (wet > v.length / 4) {
+            for (int k = 0; k < v.length; k++) {
+                if (v[k] >= 0.8f) continue;
+                int x = k % span, y = k / span;
+                float best = 0;
+                for (int i = 0; i < DIRECTIONS.length && best < 1; i++) {
+                    int dx = DIRECTIONS[i][0], dy = DIRECTIONS[i][1];
+                    float ahead = 0, behind = 0;
+                    for (int step = 1; step <= CLOSE_STEPS[i]; step++) {
+                        ahead = Math.max(ahead, at(v, span, x + dx * step, y + dy * step));
+                        behind = Math.max(behind, at(v, span, x - dx * step, y - dy * step));
+                    }
+                    best = Math.max(best, Math.min(ahead, behind));
                 }
-                best = Math.max(best, Math.min(ahead, behind));
+                f[k] = Math.max(v[k], best * 0.8f);
             }
-            f[k] = Math.max(v[k], best * 0.8f);
+            return f;
+        }
+        // Enumerate wet endpoint pairs instead of growing and scanning an entire mask.
+        // max over pairs of min(a,b) = min(max on one side, max on the other).
+        // Read only v: a freshly raised pixel never becomes an endpoint in this pass.
+        for (int k = 0; k < v.length; k++) {
+            if (v[k] <= 0) continue;
+            int x = k % span, y = k / span;
+            for (int i = 0; i < DIRECTIONS.length; i++) {
+                int dx = DIRECTIONS[i][0], dy = DIRECTIONS[i][1], stride = dy * span + dx;
+                int steps = CLOSE_STEPS[i];
+                for (int d = 2; d <= 2 * steps; d++) {
+                    if (x + dx * d >= span || y + dy * d < 0 || y + dy * d >= span) break;
+                    float other = v[k + d * stride];
+                    if (other <= 0) continue;
+                    float raised = Math.min(v[k], other) * 0.8f;
+                    for (int m = Math.max(1, d - steps); m <= Math.min(steps, d - 1); m++) {
+                        int at = k + m * stride;
+                        f[at] = Math.max(f[at], raised);
+                    }
+                }
+            }
         }
         return f;
     }
@@ -946,7 +1049,7 @@ public final class RiverMap {
      * Whether {@code (ax, ay)} and {@code (bx, by)} are 8-connected on the immutable {@code skeleton}
      * within a strictly local Chebyshev box of radius {@value #LOCAL_CONNECT_RADIUS} centred on their midpoint.
      */
-    private static boolean locallyConnected(boolean[] skeleton, int span, int ax, int ay, int bx, int by,
+    private static boolean locallyConnected(byte[] edges, boolean[] skeleton, int span, int ax, int ay, int bx, int by,
                                             int[] stampGrid, int[] queue, int[] stampRef) {
         if (ax == bx && ay == by) return true;
         int mx = (ax + bx) >> 1, my = (ay + by) >> 1;
@@ -971,10 +1074,10 @@ public final class RiverMap {
             int cur = queue[head++];
             int lx = cur % side, ly = cur / side;
             int x = boxX0 + lx, y = boxY0 + ly;
-            for (int d = 0; d < 8; d++) {
+            for (int bits = directions(edges, skeleton, span, x, y); bits != 0; bits &= bits - 1) {
+                int d = Integer.numberOfTrailingZeros(bits);
                 int nx = x + NX[d], ny = y + NY[d];
                 if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-                if (!skeleton[ny * span + nx]) continue;
                 int nextLocal = (ny - boxY0) * side + (nx - boxX0);
                 if (nextLocal == goalLocal) return true;
                 if (stampGrid[nextLocal] == stamp) continue;
@@ -985,7 +1088,84 @@ public final class RiverMap {
         return false;
     }
 
-    private static Candidate bestCandidate(HopEnd at, boolean[] solid, boolean[] skeleton,
+    /** Only a few of the eight neighbours are wet on a thinned line.
+     * Cache the immutable neighbour mask for all searches in this window. */
+    private static int directions(byte[] edges, boolean[] skeleton, int span, int x, int y) {
+        int k = y * span + x;
+        int bits = edges[k] & 255;
+        if (bits == 0) {
+            for (int d = 0; d < 8; d++)
+                if (at(skeleton, span, x + NX[d], y + NY[d])) bits |= 1 << d;
+            edges[k] = (byte) bits;
+        }
+        return bits;
+    }
+
+    /**
+     * Many candidates share a source. Every permitted midpoint box lies inside the source
+     * box of radius R + ceil(R/2). A miss in that larger box is conclusive. A hit is
+     * conclusive only if the whole discovered path fits the actual midpoint box.
+     * Otherwise repeat the exact bounded search. Never join on a distant detour.
+     */
+    static final class Connections {
+        private static final int R = LOCAL_CONNECT_RADIUS;
+        private static final int OUTER = R + (R + 1) / 2;
+        private static final int SIDE = 2 * OUTER + 1;
+        private final int[] seen = new int[SIDE * SIDE];
+        private final byte[] extent = new byte[SIDE * SIDE];
+        private int source = -1, stamp;
+        private final byte[] edges;
+
+        Connections(byte[] edges) { this.edges = edges; }
+
+        boolean connected(boolean[] skeleton, int span, int ax, int ay, int bx, int by,
+                          int[] grid, int[] queue, int[] stampRef) {
+            if (Math.abs(bx - ax) > R || Math.abs(by - ay) > R)
+                return locallyConnected(edges, skeleton, span, ax, ay, bx, by, grid, queue, stampRef);
+            int key = ay * span + ax;
+            if (source != key) {
+                source = key;
+                if (++stamp == Integer.MAX_VALUE) {
+                    Arrays.fill(seen, 0);
+                    stamp = 1;
+                }
+                int start = OUTER * SIDE + OUTER;
+                seen[start] = stamp;
+                queue[0] = start;
+                int head = 0, tail = 1;
+                while (head < tail) {
+                    int cur = queue[head++];
+                    int x = cur % SIDE - OUTER, y = cur / SIDE - OUTER;
+                    for (int bits = directions(edges, skeleton, span, ax + x, ay + y); bits != 0; bits &= bits - 1) {
+                        int d = Integer.numberOfTrailingZeros(bits);
+                        int dx = x + NX[d], dy = y + NY[d];
+                        int reach = Math.max(Math.abs(dx), Math.abs(dy));
+                        if (reach > OUTER) continue;
+                        int next = cur + NY[d] * SIDE + NX[d];
+                        if (seen[next] == stamp) continue;
+                        extent[next] = (byte) Math.max(extent[cur], reach);
+                        seen[next] = stamp;
+                        queue[tail++] = next;
+                    }
+                }
+            }
+            int goal = (by - ay + OUTER) * SIDE + bx - ax + OUTER;
+            if (seen[goal] != stamp) return false;
+            int shift = Math.max(Math.abs((bx - ax) >> 1), Math.abs((by - ay) >> 1));
+            return extent[goal] + shift <= R
+                    || locallyConnected(edges, skeleton, span, ax, ay, bx, by, grid, queue, stampRef);
+        }
+    }
+
+    private static final double[][] DISTANCES = distances();
+
+    private static double[][] distances() {
+        double[][] distances = new double[JOIN + 1][JOIN + 1];
+        for (int y = 0; y <= JOIN; y++) for (int x = 0; x <= JOIN; x++) distances[y][x] = Math.hypot(x, y);
+        return distances;
+    }
+
+    private static Candidate bestCandidate(HopEnd at, Connections current, Connections seed, boolean[] solid, boolean[] skeleton,
                                            int[] visitedGlimpses, int visitedCount,
                                            int[] stampGrid, int[] bfsQueue, int[] stampRef,
                                            int[] rowStart, int[] columns, int span, int originX, int originY, boolean reverseOrder) {
@@ -1007,15 +1187,15 @@ public final class RiverMap {
                 if (squared > JOIN * JOIN || squared < 1) continue;
                 long sdx = x - at.seedX, sdy = y - at.seedY;
                 if (sdx * sdx + sdy * sdy > reachSquared) continue;
-                double d = Math.hypot(gx, gy), ahead = (at.dx * gx + at.dy * gy) / d;
+                double d = DISTANCES[Math.abs(y - at.y)][Math.abs(x - at.x)], ahead = (at.dx * gx + at.dy * gy) / d;
                 if (ahead < 0.5 + 0.4 * d / JOIN) continue;
                 double score = d * (2 - ahead);
                 if (score > bestScore) continue;
                 if (wet(solid, span, x, y) > NARROW) continue;
                 if (containsPixel(visitedGlimpses, visitedCount, y * span + x)) continue;
-                if (locallyConnected(skeleton, span, at.x, at.y, x, y, stampGrid, bfsQueue, stampRef)) continue;
+                if (current.connected(skeleton, span, at.x, at.y, x, y, stampGrid, bfsQueue, stampRef)) continue;
                 if (at.hop > 0 && Math.abs(x - at.seedX) <= LOCAL_CONNECT_RADIUS && Math.abs(y - at.seedY) <= LOCAL_CONNECT_RADIUS
-                        && locallyConnected(skeleton, span, at.seedX, at.seedY, x, y, stampGrid, bfsQueue, stampRef)) {
+                        && seed.connected(skeleton, span, at.seedX, at.seedY, x, y, stampGrid, bfsQueue, stampRef)) {
                     continue;
                 }
                 int gbx = globalX(originX, x), gby = originY + y;
@@ -1085,6 +1265,7 @@ public final class RiverMap {
             if (wet > NARROW) continue;
             ends.add(new End(x, y, dx / length, dy / length, Math.max(1, wet / 5.0), 0));
         }
+        if (ends.isEmpty()) return;
         int[] rowStart = new int[span + 1];
         for (int k = 0; k < skeleton.length; k++) if (skeleton[k]) rowStart[k / span + 1]++;
         for (int y = 0; y < span; y++) rowStart[y + 1] += rowStart[y];
@@ -1097,7 +1278,9 @@ public final class RiverMap {
 
         int bfsSide = 2 * LOCAL_CONNECT_RADIUS + 1;
         int[] stampGrid = new int[bfsSide * bfsSide];
-        int[] bfsQueue = new int[bfsSide * bfsSide];
+        int[] bfsQueue = new int[Connections.SIDE * Connections.SIDE];
+        byte[] edges = new byte[skeleton.length];
+        Connections current = new Connections(edges), seed = new Connections(edges);
         int[] stampRef = {0};
         int[] visitedGlimpses = new int[HOPS * LONG];
         int processed = 0;
@@ -1108,7 +1291,7 @@ public final class RiverMap {
             HopEnd at = new HopEnd(start.x, start.y, start.dx, start.dy, start.width, 0, start.x, start.y);
             int visitedCount = 0;
             for (int hop = 0; hop < HOPS; hop++) {
-                Candidate cand = bestCandidate(at, solid, skeleton, visitedGlimpses, visitedCount,
+                Candidate cand = bestCandidate(at, current, seed, solid, skeleton, visitedGlimpses, visitedCount,
                         stampGrid, bfsQueue, stampRef, rowStart, columns, span, originX, originY, reverseOrder);
                 if (cand == null) break;
                 int tx = cand.tx, ty = cand.ty;
@@ -1175,7 +1358,10 @@ public final class RiverMap {
             for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) {
                 int qx = ax + cx + i, qy = ay + cy + j;
                 if (qx < 0 || qy < 0 || qx >= span || qy >= span) continue;
-                if (Math.hypot((cx + i) - ox, (cy + j) - oy) <= radius) f[qy * span + qx] = Math.max(f[qy * span + qx], 1);
+                int k = qy * span + qx;
+                if (f[k] >= 1) continue;
+                double ex = (cx + i) - ox, ey = (cy + j) - oy;
+                if (Math.abs(ex) <= radius && Math.abs(ey) <= radius && Math.hypot(ex, ey) <= radius) f[k] = 1;
             }
         }
     }

@@ -1260,14 +1260,16 @@ final class FarGpu {
     }
 
     private void uploadLooks(FarLooks source) {
-        // After a rebind every look's pack block id may differ, so all of them go up again. One that
-        // lands while this copies leaves looksRebinds behind, and the next frame uploads them all.
-        int rebinds = source.rebinds(), from = rebinds == looksRebinds ? looksUploaded : 0;
-        int count = source.count();
+        // Capture count, revision and bytes together. A concurrent append or rebind remains
+        // pending for the next upload, never acknowledged with bytes from another generation.
+        FarLooks.Read read = source.read();
+        int rebinds = read.rebinds(), from = rebinds == looksRebinds ? looksUploaded : 0;
+        int count = read.count();
+        if (count != from) {
+            looks.ensure(count * FarLooks.TEXELS);
+            looks.upload(from * FarLooks.TEXELS, read.copy(from, count));
+        }
         looksRebinds = rebinds;
-        if (count == from) return;
-        looks.ensure(count * FarLooks.TEXELS);
-        looks.upload(from * FarLooks.TEXELS, source.copy(from, count));
         looksUploaded = count;
     }
 
@@ -1986,7 +1988,7 @@ final class FarGpu {
         private float boxMinX, boxMinY, boxMinZ, boxMaxX, boxMaxY, boxMaxZ, boxReach;
         /** The same ranges as the multi-draw takes them: corner counts, and where each range starts. */
         private IntBuffer drawCounts = MemoryUtil.memAllocInt(1024), drawStarts = MemoryUtil.memAllocInt(1024);
-        private PointerBuffer offsets = MemoryUtil.memAllocPointer(1024);
+        private PointerBuffer offsets = MemoryUtil.memCallocPointer(1024);
         int draws;
 
         Arena(int quads) {
@@ -2054,7 +2056,10 @@ final class FarGpu {
             if (drawCounts.capacity() < draws) {
                 drawCounts = MemoryUtil.memRealloc(drawCounts, firsts.length);
                 drawStarts = MemoryUtil.memRealloc(drawStarts, firsts.length);
-                offsets = MemoryUtil.memRealloc(offsets, firsts.length);
+                // Each range starts at index zero, with its own base vertex. GL only reads these.
+                PointerBuffer larger = MemoryUtil.memCallocPointer(firsts.length);
+                MemoryUtil.memFree(offsets);
+                offsets = larger;
             }
             drawCounts.clear().limit(draws);
             drawStarts.clear().limit(draws);
@@ -2065,7 +2070,6 @@ final class FarGpu {
             }
             if (INDEXED) {
                 offsets.clear().limit(draws);
-                for (int i = 0; i < draws; i++) offsets.put(i, 0L);
                 GL32C.glMultiDrawElementsBaseVertex(GL11C.GL_TRIANGLES, drawCounts, GL11C.GL_UNSIGNED_INT, offsets, drawStarts);
             }
             else GL14C.glMultiDrawArrays(GL11C.GL_TRIANGLES, drawStarts, drawCounts);

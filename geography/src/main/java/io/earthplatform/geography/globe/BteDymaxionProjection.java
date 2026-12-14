@@ -200,9 +200,47 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
         return new double[]{py * s, px * s};
     }
 
+    /**
+     * Recent inverse answers on one thread. {@link #localJacobian} reads a point and its two
+     * neighbours, so adjacent columns, and callers that sample a point and then its scale, ask
+     * for the same positions again. Matches the exact bits, so an answer is always the one computed.
+     */
+    private static final class Recent {
+        static final int BITS = 10;
+        final double[] xs = new double[1 << BITS];
+        final double[] zs = new double[1 << BITS];
+        /** Metres per block of the projection that answered; 0 marks an empty slot. */
+        final double[] scales = new double[1 << BITS];
+        final GeoPoint[] points = new GeoPoint[1 << BITS];
+        // Private to this thread and consumed before any further projection call.
+        // Six interpolation entries are overwritten in place by the inverse vector.
+        final double[] inverse = new double[6];
+
+        static int slot(long x, long z) {
+            return (int) ((x * 0x9E3779B97F4A7C15L + z) * 0xD1B54A32D192ED03L >>> 64 - BITS);
+        }
+    }
+
+    private static final ThreadLocal<Recent> RECENT = ThreadLocal.withInitial(Recent::new);
+
     @Override public GeoPoint tryGeographic(double x, double z) {
         if (!Double.isFinite(x) || !Double.isFinite(z))
             throw new IllegalArgumentException("Non-finite block position");
+        Recent recent = RECENT.get();
+        long xBits = Double.doubleToRawLongBits(x), zBits = Double.doubleToRawLongBits(z);
+        int slot = Recent.slot(xBits, zBits);
+        if (Double.doubleToRawLongBits(recent.xs[slot]) == xBits && Double.doubleToRawLongBits(recent.zs[slot]) == zBits
+                && recent.scales[slot] == metresPerBlock) return recent.points[slot];
+        GeoPoint point = computeGeographic(x, z);
+        recent.xs[slot] = x;
+        recent.zs[slot] = z;
+        recent.scales[slot] = metresPerBlock;
+        recent.points[slot] = point;
+        return point;
+    }
+
+    /** {@link #tryGeographic} worked out afresh for a finite position. */
+    GeoPoint computeGeographic(double x, double z) {
         double s = scale();
         double bx = x / s;
         double by = -z / s;
@@ -242,7 +280,8 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
             py = -py;
         }
 
-        double[] vec = ConformalTable.inverse(px, py);
+        double[] vec = RECENT.get().inverse;
+        ConformalTable.inverse(px, py, vec);
         double[][] m = INV_ROT[face];
         double gx = m[0][0] * vec[0] + m[0][1] * vec[1] + m[0][2] * vec[2];
         double gy = m[1][0] * vec[0] + m[1][1] * vec[1] + m[1][2] * vec[2];
@@ -377,7 +416,7 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
         return new double[]{0.5 * (b - c), (2.0 * a - b - c) / (2.0 * ROOT3)};
     }
 
-    private static double[] fullerInverse(double xpp, double ypp) {
+    private static void fullerInverse(double xpp, double ypp, double[] out) {
         double tanAOff = Math.tan(ROOT3 * ypp + xpp);
         double tanBOff = Math.tan(2.0 * xpp);
         double aNumer = tanAOff * tanAOff + 1.0;
@@ -397,7 +436,9 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
         double xp = DVE * tanB + yp / ROOT3 + EL6;
         double xpoZ = xp / Z, ypoZ = yp / Z;
         double z = 1.0 / Math.sqrt(1.0 + xpoZ * xpoZ + ypoZ * ypoZ);
-        return new double[]{z * xpoZ, z * ypoZ, z};
+        out[0] = z * xpoZ;
+        out[1] = z * ypoZ;
+        out[2] = z;
     }
 
     /**
@@ -514,10 +555,9 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
             return new double[]{(xe - 0.5) * ARC, (ye - ROOT3 / 6.0) * ARC};
         }
 
-        static double[] inverse(double tx, double ty) {
-            double[] sample = new double[6];
-            interpolate(tx / ARC + 0.5, ty / ARC + ROOT3 / 6.0, sample);
-            return fullerInverse(sample[0], sample[1]);
+        static void inverse(double tx, double ty, double[] out) {
+            interpolate(tx / ARC + 0.5, ty / ARC + ROOT3 / 6.0, out);
+            fullerInverse(out[0], out[1], out);
         }
 
         private static void interpolate(double x, double y, double[] out) {

@@ -96,6 +96,12 @@ final class FarMesher {
             this(key,version,level,slot,x0,z0,bottom,sections,drops,sides,diagonals,drawn,textured,looks,faces,shaderIds,shade,white,null);
         }
         int height() { return packet == null ? sections.length * 16 : packet.height(); }
+        Job resolveEdits() {
+            if (packet == null || packet.editCount() == 0) return this;
+            return new Job(key, version, level, slot, x0, z0, bottom,
+                    packet.materializeForMeshing().toArray(LevelChunkSection[]::new), drops, sides, diagonals,
+                    drawn, textured, looks, faces, shaderIds, shade, white, null, smoothFrom, cutsWater);
+        }
         Job dense() {
             Side[] plainSides=denseSides(sides),plainDiagonals=denseSides(diagonals);
             if(packet==null&&plainSides==sides&&plainDiagonals==diagonals)return this;
@@ -170,9 +176,6 @@ final class FarMesher {
         return job.packet==null?buildRunPrototype(job):buildPrepared(job);
     }
     private static Built buildPrepared(Job job) {
-        // Bounded direct consumer: coverage masks, smooth terrain and edit overlays retain the dense oracle.
-        // Smooth ground reads its neighbours' sections too, so it is filled in even when only they came as runs.
-        if (smooth(job) || job.packet != null && (job.drawn != null && !job.drawn.isEmpty() || job.packet.editCount() != 0)) job=job.dense();
         return FarColumnMesh.build(job);
     }
 

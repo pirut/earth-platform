@@ -14,6 +14,10 @@
    "thanks": "Thank you to the U.S. Geological Survey and its partners for surveying the country in such detail and putting it in the public domain."
   },
   {
+   "name": "United States: USGS 3DEP 1 m (experimental offline pilot)",
+   "thanks": "Thank you to the U.S. Geological Survey and its partners for the public-domain 1 m bare-earth DEM used in this experimental offline pilot."
+  },
+  {
    "name": "Antarctica: REMA",
    "thanks": "Thank you to the Polar Geospatial Center, the Byrd Polar and Climate Research Center and the U.S. National Science Foundation for mapping a whole continent and sharing it."
   },
@@ -40,6 +44,10 @@
   {
    "name": "Rivers: JRC Global Surface Water",
    "thanks": "Thank you to the European Commission's Joint Research Centre, Google and the Copernicus programme for mapping decades of the world's surface water and sharing it without restriction."
+  },
+  {
+   "name": "Switzerland and Liechtenstein elevation",
+   "thanks": "swissALTI3D and swissALTIRegio © swisstopo."
   },
   {
    "name": "Helgoland elevation: Schleswig-Holstein DGM5",

@@ -7,8 +7,8 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.SoftReference;
-import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.LinkedHashSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Set;
@@ -33,17 +33,20 @@ final class GlobeImagery {
     private static final int COVER_FROM = 7, COVER_FULL = 10;
     private static final int MAX_TILES = 192, WORKERS = 6;
     private static final ResourceLocation BASE = ResourceLocation.fromNamespaceAndPath("earthplatform", "textures/globe/blue_marble.jpg");
-    private static SoftReference<Base> base = new SoftReference<>(null);
+    private static volatile SoftReference<Base> base = new SoftReference<>(null);
 
-    private record Base(int[] argb, int width, int height) {}
+    record Base(int[] argb, int width, int height) {}
 
     private final Base world;
-    private final LinkedHashMap<Long, int[]> ready = new LinkedHashMap<>(256, 0.75f, true);
-    private final Set<Long> loading = new HashSet<>(), failed = new HashSet<>();
-    private final Deque<Long> queue = new ArrayDeque<>();
+    Base world() { return world; }
+    private final LinkedHashMap<Long, TerrainProfile.Tile> ready = new LinkedHashMap<>(256, 0.75f, true);
+    private final Set<Long> loading = new HashSet<>();
+    private final LinkedHashMap<Long, Long> failed = new LinkedHashMap<>();
+    private final LinkedHashSet<Long> queue = new LinkedHashSet<>();
     private final ExecutorService workers;
-    private volatile boolean changed, closed;
-    private volatile int unreachable;
+    private final AtomicBoolean changed = new AtomicBoolean();
+    private volatile boolean closed;
+    private volatile boolean unreachable;
 
     GlobeImagery() {
         world = loadBase();
@@ -51,6 +54,13 @@ final class GlobeImagery {
                 NamedThreads.daemon("earth-globe-tiles"));
         pool.allowCoreThreadTimeOut(true);
         workers = pool;
+    }
+
+    // Decode the bundled JPEG while the player browses the setup screen. This
+    // touches no remote tiles and shares the same decode with a fast click.
+    static void warmBase() {
+        if (base.get() == null && !io.earthplatform.geography.globe.MemoryPressure.tight())
+            net.minecraft.Util.ioPool().execute(GlobeImagery::loadBase);
     }
 
     private static synchronized Base loadBase() {
@@ -83,19 +93,36 @@ final class GlobeImagery {
 
     /** A loaded detail tile, or null; never waits. */
     int[] tile(int zoom, int x, int y) {
-        synchronized (ready) { return ready.get(key(zoom, x, y)); }
+        synchronized (ready) {
+            TerrainProfile.Tile tile = ready.get(key(zoom, x, y));
+            return tile == null ? null : tile.colour();
+        }
+    }
+
+    TerrainProfile profile(double lat, double lon, double toLat, double toLon) {
+        // Snapshot references only, then let background workers publish new tiles during the trace.
+        var elevations = new java.util.HashMap<Long, TerrainProfile.Tile>();
+        synchronized (ready) { elevations.putAll(ready); }
+        return TerrainProfile.trace(lat, lon, toLat, toLon, elevations::get);
     }
 
     boolean failed(int zoom, int x, int y) {
-        synchronized (ready) { return failed.contains(key(zoom, x, y)); }
+        synchronized (ready) { return failed.containsKey(key(zoom, x, y)); }
     }
 
     /** Asks for exactly these tiles, nearest the centre first; anything asked for earlier and not started is dropped. */
     void want(Iterable<Long> keys) {
         synchronized (ready) {
+            if (closed) return;
+            long now = System.nanoTime();
+            while (!failed.isEmpty() && now - failed.firstEntry().getValue() >= TimeUnit.SECONDS.toNanos(30))
+                failed.pollFirstEntry();
             queue.clear();
-            for (long key : keys) if (!ready.containsKey(key) && !loading.contains(key) && !failed.contains(key)) queue.add(key);
-            while (loading.size() < WORKERS && !queue.isEmpty()) start(queue.poll());
+            for (long key : keys) {
+                // Protect the visible tiles from eviction when late, obsolete requests finish.
+                if (ready.get(key) == null && !loading.contains(key) && !failed.containsKey(key)) queue.add(key);
+            }
+            while (loading.size() < WORKERS && !queue.isEmpty()) start(queue.removeFirst());
         }
     }
 
@@ -105,13 +132,14 @@ final class GlobeImagery {
     }
 
     /** True once a tile could not be downloaded, until one can. */
-    boolean unreachable() { return unreachable > 0; }
+    boolean unreachable() { return unreachable; }
 
     /** True once since the last call if a tile finished loading. */
     boolean takeChanged() {
-        boolean was = changed;
-        changed = false;
-        return was;
+        if (changed.getAndSet(false)) return true;
+        synchronized (ready) {
+            return !failed.isEmpty() && System.nanoTime() - failed.firstEntry().getValue() >= TimeUnit.SECONDS.toNanos(30);
+        }
     }
 
     void close() {
@@ -123,30 +151,32 @@ final class GlobeImagery {
     private void start(long key) {
         loading.add(key);
         workers.execute(() -> {
-            int[] pixels = null;
+            TerrainProfile.Tile pixels = null;
             try {
                 if (!closed) pixels = build((int) (key >>> 58), (int) (key >>> 29 & 0x1FFFFFFF), (int) (key & 0x1FFFFFFF));
-                unreachable = 0;
+                unreachable = false;
             } catch (RuntimeException failure) {
-                unreachable++;
+                unreachable = true;
             }
             synchronized (ready) {
                 loading.remove(key);
                 if (closed) return;
-                if (pixels == null) failed.add(key);
-                else {
+                if (pixels == null) {
+                    failed.put(key, System.nanoTime());
+                    if (failed.size() > MAX_TILES) failed.pollFirstEntry();
+                } else {
                     ready.put(key, pixels);
                     var oldest = ready.entrySet().iterator();
                     while (ready.size() > MAX_TILES && oldest.hasNext()) { oldest.next(); oldest.remove(); }
                 }
-                while (loading.size() < WORKERS && !queue.isEmpty()) start(queue.poll());
+                while (loading.size() < WORKERS && !queue.isEmpty()) start(queue.removeFirst());
             }
-            changed = true;
+            changed.set(true);
         });
     }
 
     /** One 256-pixel Web Mercator tile: Blue Marble, then land cover up close, lit by the ground's slope. */
-    private int[] build(int zoom, int x, int y) {
+    private TerrainProfile.Tile build(int zoom, int x, int y) {
         float[] metres = CubicSettings.tiles().tile(zoom, x, y);
         double n = 1 << zoom;
         double cover = Math.min(1, Math.max(0, (zoom - COVER_FROM + 1) / (double) (COVER_FULL - COVER_FROM + 1)));
@@ -183,7 +213,7 @@ final class GlobeImagery {
                 out[i] = colour;
             }
         }
-        return out;
+        return TerrainProfile.Tile.encode(out, metres);
     }
 
     /** Lights a colour by the ground's slope, from the north-west; flat ground keeps its colour. */

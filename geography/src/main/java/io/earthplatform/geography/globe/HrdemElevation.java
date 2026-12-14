@@ -22,13 +22,16 @@ import java.util.List;
  * <p>It comes as 56 cloud-optimised GeoTIFFs of 500 km squares on Canada Atlas Lambert (EPSG:3979)
  * from NRCan's AWS bucket, read with {@link FloatCogs}. Their full 2 m level is never read: its block
  * table alone is megabytes a file, and the ground a player stands on, in tiles of zoom 15, has
- * pixels of about 3 m there. To keep first visits quick, tiles read one level coarser than
- * their pixels: zoom 15 reads the 8 m level and zoom 14 the 16 m. Coarser tiles keep the composite: at their pixel size the lidar adds little to it, and
+ * pixels of about 3 m there. To keep first visits quick, worlds pinned to {@value #DATASET_ID} read one level
+ * coarser than their pixels: around 50° N, zoom 15 reads the 8 m level and zoom 14 the 16 m. Worlds pinned
+ * to {@value #DETAILED_ID} read 4 m at zoom 15 and 8 m at zoom 14, from the same files. Coarser tiles keep the composite: at their pixel size the lidar adds little to it, and
  * its blocks, about 1 MB each, would more than double a first visit's download. Where
  * there is no lidar the tile keeps its own values, blended over a few pixels.
  */
 public final class HrdemElevation implements ElevationLayer, AutoCloseable {
     public static final String DATASET_ID = "hrdem-2m-v1";
+    /** The same files read a level finer: 4 m in tiles of zoom 15 and 8 m at zoom 14. */
+    public static final String DETAILED_ID = "hrdem-2m-v2";
     public static final String ATTRIBUTION = "Canada: High Resolution Digital Elevation Model (HRDEM), Natural Resources Canada; "
             + "contains information licensed under the Open Government Licence - Canada";
     public static final URI AWS_HRDEM = URI.create("https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-2m/");
@@ -63,6 +66,7 @@ public final class HrdemElevation implements ElevationLayer, AutoCloseable {
     }
 
     private final FloatCogs files;
+    private final boolean detailed;
 
     /**
      * @param base              URI prefix the files are named under
@@ -71,11 +75,18 @@ public final class HrdemElevation implements ElevationLayer, AutoCloseable {
      * @param maxBlocksInMemory decoded blocks kept (1 MiB each)
      */
     public HrdemElevation(URI base, Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+        this(base, cacheRoot, allowNetwork, maxBlocksInMemory, maxConcurrentTransfers, timeout, false);
+    }
+
+    /** @param detailed read as {@value #DETAILED_ID}, a level finer; the downloaded files are cached the same either way */
+    public HrdemElevation(URI base, Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
+                          boolean detailed) throws IOException {
+        this.detailed = detailed;
         files = new FloatCogs("HRDEM elevation", DATASET_ID, "earth-hrdem-io", base, file -> SQUARES.get(file).name + "-mosaic-2m-dtm.tif", -32767f,
                 cacheRoot, allowNetwork, maxBlocksInMemory, maxConcurrentTransfers, timeout, SKIPPED);
     }
 
-    @Override public String id() { return DATASET_ID; }
+    @Override public String id() { return detailed ? DETAILED_ID : DATASET_ID; }
 
     @Override public boolean covers(int zoom, int x, int y) {
         if (zoom < MIN_ZOOM) return false;
@@ -135,6 +146,8 @@ public final class HrdemElevation implements ElevationLayer, AutoCloseable {
         double centre = MercatorTileLayer.latitude(world, (y + 0.5) * size);
         double pixel = 40_075_016.685578488 / world * Math.cos(Math.toRadians(centre));
         int overview = Math.max(SKIPPED, Math.min(MAX_OVERVIEW, (int) Math.ceil(Math.log(pixel / RESOLUTION) / Math.log(2) - 1e-9) + COARSER));
+        // Detailed: no coarser than 4 m at zoom 15 and 8 m at zoom 14. In the high Arctic the line above is already finer.
+        if (detailed) overview = Math.min(overview, zoom >= 15 ? SKIPPED : SKIPPED + 1);
         int edge = Math.min(MAX_OVERVIEW, overview + 2);
         // As UsgsElevation reads 3DEP: the files' headers, then the coarse level that gives each pixel's
         // share of data, then the level read where that share is enough, each pass loaded all at once.

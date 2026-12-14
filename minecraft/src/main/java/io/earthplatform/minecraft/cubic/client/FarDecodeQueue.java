@@ -1,7 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
 import java.util.Iterator;
-import java.util.LinkedHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -20,8 +20,26 @@ import java.util.function.LongSupplier;
  * it again; a stand-in waiting does not (see {@link #waitingReal}). Render thread only.
  */
 final class FarDecodeQueue<T> {
-    private final LinkedHashMap<Long, T> real = new LinkedHashMap<>(), previews = new LinkedHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<T> real = new Long2ObjectLinkedOpenHashMap<>(), previews = new Long2ObjectLinkedOpenHashMap<>();
     private int peak;
+    private FarFocus focus = FarFocus.EMPTY;
+    private boolean reorder;
+
+    void focus(FarFocus next) {
+        focus = next;
+        reorder = next.size() != 0 && size() != 0;
+    }
+
+    // Only touch the bounded focus prefix, regardless of how many old arrivals
+    // are waiting. The two lanes retain independent time budgets.
+    private void promote() {
+        if (!reorder) return;
+        reorder = false;
+        for (int i = focus.size() - 1; i >= 0; i--) {
+            long key = focus.key(i);
+            if (real.getAndMoveToFirst(key) == null) previews.getAndMoveToFirst(key);
+        }
+    }
     /** Number of leading jobs in each lane visited by {@link #prepare} and eligible for out-of-order ready draining. */
     private int preparedReal, preparedPreviews;
     private boolean usedPrepare;
@@ -38,6 +56,7 @@ final class FarDecodeQueue<T> {
             }
             real.put(key, payload);
         }
+        if (focus.size() != 0 && focus.rank(key) >= 0) reorder = true;
         peak = Math.max(peak, size());
         return true;
     }
@@ -75,7 +94,7 @@ final class FarDecodeQueue<T> {
         return n + p;
     }
 
-    private static <T> int drain(LinkedHashMap<Long, T> lane, CubeWorkBudget budget, LongSupplier clock, Consumer<T> read) {
+    private static <T> int drain(Long2ObjectLinkedOpenHashMap<T> lane, CubeWorkBudget budget, LongSupplier clock, Consumer<T> read) {
         int n = 0;
         for (Iterator<T> it = lane.values().iterator(); it.hasNext(); ) {
             if (!budget.take(clock.getAsLong())) break;
@@ -89,6 +108,7 @@ final class FarDecodeQueue<T> {
 
     /** Submit in lane order, interleaved so a short scheduling budget still feeds both workers. */
     void prepare(int limit, long deadline, LongSupplier clock, Consumer<T> prepare) {
+        promote();
         usedPrepare = true;
         var realJobs = real.values().iterator();
         var previewJobs = previews.values().iterator();
@@ -126,7 +146,7 @@ final class FarDecodeQueue<T> {
         installReady(previews, true, deadline, Math.max(reserve, nanos - realWork), clock, ready, install);
     }
 
-    private long installReady(LinkedHashMap<Long, T> lane, boolean preview, long deadline, long credit, LongSupplier clock,
+    private long installReady(Long2ObjectLinkedOpenHashMap<T> lane, boolean preview, long deadline, long credit, LongSupplier clock,
                               java.util.function.Predicate<T> ready, java.util.function.ToLongFunction<T> install) {
         int scanLimit = usedPrepare ? (preview ? preparedPreviews : preparedReal) : DEFAULT_READY_SCAN;
         long spent = 0;
@@ -147,6 +167,7 @@ final class FarDecodeQueue<T> {
     }
 
     void clear() {
+        focus(FarFocus.EMPTY);
         real.clear();
         previews.clear();
         preparedReal = 0;

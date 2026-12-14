@@ -417,7 +417,10 @@ final class FarShaders {
                     // Smooth ground: each corner is a grid point of the column, whose height, colour and slope follow the faces.
                     uint side = q.w >> 20;
                     uint shown = face == 6u ? 1u : 2u + side;
-                    vec2 ab = vec2(CORNERS[int(shown) * 4 + corner]);
+                    // The top uses the wall-side field for its diagonal. Rotate the four
+                    // corners together so indexed and unindexed draws keep the same winding.
+                    int smoothCorner = face == 6u ? (corner + int(side)) & 3 : corner;
+                    vec2 ab = vec2(CORNERS[int(shown) * 4 + smoothCorner]);
                     float gx = x, gz = z;
                     if (face == 6u) { gx += ab.x * width; gz += ab.y * float(extent + 1u); }
                     else if (side < 2u) gx += ab.x * width;
@@ -613,13 +616,15 @@ final class FarShaders {
                 return vec3(float((colour >> 16) & 255u), float((colour >> 8) & 255u), float(colour & 255u)) / 255.0;
             }
 
-            #ifdef EARTH_RELIEF
+            #if defined(EARTH_RELIEF) || defined(EARTH_CROWNS)
             float earth_hash2(uvec2 p) {
                 uint h = p.x * 374761393u + p.y * 668265263u;
                 h = (h ^ (h >> 13)) * 1274126177u;
                 return float((h ^ (h >> 16)) & 0xFFFFu) * (1.0 / 65535.0);
             }
+            #endif
 
+            #ifdef EARTH_RELIEF
             float earth_vnoise(vec2 p, uint mask) {
                 ivec2 i = ivec2(floor(p));
                 vec2 f = fract(p);
@@ -790,42 +795,47 @@ final class FarShaders {
 
             #ifdef EARTH_CROWNS
             // Leaves on a voxel too wide to hold single trees, seen close enough to tell blocks apart, would be one
-            // even sheet. There the blocks are shaded as tree crowns seen from outside: lit crowns a few blocks
-            // wide, a darker ring round each and dark gaps between, block by block, the same from any distance.
-            vec2 earth_crowns() {
+            // even sheet. Shade them in continuous world space (earth_worldMod) on an 8-block periodic cell grid
+            // (512 cells per 4096-block wrap) with a deterministic integer hash and mean-1.0 balance so crowns never
+            // jump across column seams or LOD transitions and never introduce an L2->L3 darkening cliff.
+            float earth_crowns() {
                 uint material = (earth_flags >> 4) & 15u;
                 float voxel = earth_reach * 0.0625;
                 // Water, lava and lights keep their look; only coarse voxels (>= 8 blocks) synthesize individual crowns.
-                if (voxel < 8.0 || earth_smooth > 0.5 || material == 12u || material == 6u || material == 15u) return vec2(1.0, 0.0);
-                vec2 at = earth_tile * earth_tileScale;
+                if (voxel < 8.0 || earth_smooth > 0.5 || material == 12u || material == 6u || material == 15u) return 1.0;
+                vec2 at = earth_face < 2u ? earth_worldMod.xz
+                        : earth_face < 4u ? earth_worldMod.xy : earth_worldMod.zy;
                 // Seen at a low angle a block is wide but not deep: the two together say whether crowns still show.
                 float pixels = 1.0 / max(sqrt(length(dFdx(at)) * length(dFdy(at))), 1e-6);
                 if (material != 1u) {
                     // Subtle block-to-block variation on coarse non-foliage ground when seen closely.
                     float blocks = smoothstep(1.5, 3.0, pixels);
-                    if (blocks <= 0.0) return vec2(1.0, 0.0);
-                    vec2 b = floor(at);
-                    float roll = fract(sin(dot(b, vec2(127.1, 311.7))) * 43758.5453);
-                    return vec2(mix(1.0, 0.94 + 0.12 * roll, blocks), 0.35 * blocks);
+                    if (blocks <= 0.0) return 1.0;
+                    ivec2 b = ivec2(floor(at));
+                    float roll = earth_hash2(uvec2(uint(b.x) & 4095u, uint(b.y) & 4095u));
+                    return mix(1.0, 0.94 + 0.12 * roll, blocks);
                 }
-                // Too small to tell blocks apart, the sheet keeps the crowns' and gaps' brightness together.
+                // Too small to tell blocks apart, keep unity gain matching finer levels with zero L2->L3 cliff.
                 float shown = smoothstep(0.7, 1.8, pixels);
-                if (shown <= 0.0) return vec2(0.88, 0.0);
+                if (shown <= 0.0) return 1.0;
                 vec2 block = floor(at) + 0.5;
-                vec2 cell = floor(block / 6.0);
-                float shade = 0.48;
+                ivec2 cell = ivec2(floor(block * 0.125));
+                float shade = 0.78;
                 for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-                    vec2 c = cell + vec2(float(i), float(j));
-                    vec3 roll = fract(sin(vec3(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)), dot(c, vec2(419.2, 371.9)))) * 43758.5453);
-                    vec2 centre = (c + 0.2 + 0.6 * roll.xy) * 6.0;
-                    float radius = 1.6 + 1.9 * roll.z;
+                    ivec2 c = cell + ivec2(i, j);
+                    uvec2 w = uvec2(uint(c.x) & 511u, uint(c.y) & 511u);
+                    float rx = earth_hash2(w);
+                    float ry = earth_hash2(w ^ uvec2(0x1F3u, 0x2A7u));
+                    float rz = earth_hash2(w ^ uvec2(0x3C5u, 0x159u));
+                    vec2 centre = (vec2(c) + 0.18 + 0.64 * vec2(rx, ry)) * 8.0;
+                    float radius = 2.8 + 2.2 * rz;
                     vec2 d = abs(block - centre);
                     // Crowns are squares with their corners cut, as a tree's leaves are.
                     float reach = max(max(d.x, d.y), (d.x + d.y) * 0.7);
-                    if (reach <= radius - 1.0) shade = max(shade, 1.0 + 0.24 * (roll.z - 0.5));
-                    else if (reach <= radius) shade = max(shade, 0.74);
+                    if (reach <= radius - 1.0) shade = max(shade, 1.13 + 0.18 * (rz - 0.5));
+                    else if (reach <= radius) shade = max(shade, 0.97);
                 }
-                return vec2(mix(0.88, shade, shown), shown);
+                return mix(1.0, shade, shown);
             }
             #endif
 
@@ -900,9 +910,8 @@ final class FarShaders {
                 texel.rgb = earth_applyOverlayAverage(texel.rgb, earth_hereOverlayAvg, earth_hereOverlayTint);
             #endif
             #ifdef EARTH_CROWNS
-                // Coarse canopy voxels synthesize organic tree crowns on top of the mipmapped leaf texture.
-                vec2 crowns = earth_crowns();
-                texel.rgb = mix(texel.rgb, earth_hereAverage, 0.45 * crowns.y) * crowns.x;
+                // Coarse canopy voxels synthesize world-space tree crowns on top of the mipmapped leaf texture.
+                texel.rgb *= earth_crowns();
             #endif
                 texel.rgb *= earth_cliffStrata(earth_hereExtra) * earth_macroDetail(earth_hereExtra);
                 // Smooth ground's colour blends from voxel column to voxel column; the texture keeps its pattern on top.

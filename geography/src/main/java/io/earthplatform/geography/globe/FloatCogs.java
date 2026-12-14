@@ -114,6 +114,13 @@ final class FloatCogs implements AutoCloseable {
      */
     FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, float noData,
               Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout, int skipLevels) throws IOException {
+        this(what, datasetId, threadName, base, names, noData, cacheRoot, allowNetwork,
+                maxBlocksInMemory, maxConcurrentTransfers, timeout, skipLevels, null);
+    }
+
+    FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, float noData,
+              Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
+              int skipLevels, String expectedETag) throws IOException {
         if (skipLevels < 0 || skipLevels > 4) throw new IllegalArgumentException("Unsupported " + what + " levels skipped: " + skipLevels);
         this.skipLevels = skipLevels;
         this.what = what;
@@ -126,7 +133,7 @@ final class FloatCogs implements AutoCloseable {
         this.cacheRoot = cacheRoot;
         this.allowNetwork = allowNetwork;
         this.maxBlocksInMemory = maxBlocksInMemory;
-        this.files = new RangeFiles(what, datasetId, threadName, maxConcurrentTransfers, timeout);
+        this.files = new RangeFiles(what, datasetId, threadName, maxConcurrentTransfers, timeout, RangeFiles.MAX_FALLBACK_BYTES, expectedETag);
     }
 
     /** One overview of one file: where its pixels lie and where each block is. */

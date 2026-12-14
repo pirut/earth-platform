@@ -15,7 +15,7 @@ Security problems go to the private form on the [Security tab](https://github.co
 ## Changing the code
 
 - Build and test as described in [docs/BUILDING.md](docs/BUILDING.md): JDK 21, Gradle 9.2.1, and three checked files (Iris, Sodium, stock Photon) that the build uses but never bundles.
-- Keep pull requests to one change, and say what a player sees before and after.
+- Keep pull requests to one change, and say what a player sees before and after. Attach a labelled comparison image. Match the camera, seed and shader settings for screenshots. Label offline renders, measured plots and diagrams clearly.
 - Terrain fixes should be rules that work everywhere (from elevation, land cover, climate, slope and so on), not lists of hand-placed spots.
 - The mod must keep working with **stock, unmodified** Photon. Fixes go in the mod, not in a shader pack.
 - CI builds and tests every pull request.

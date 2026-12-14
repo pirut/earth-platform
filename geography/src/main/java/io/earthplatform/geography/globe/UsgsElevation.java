@@ -43,11 +43,18 @@ public final class UsgsElevation implements ElevationLayer, AutoCloseable {
      */
     public static final String GRADED_ID = "3dep-13-v3";
 
+    /**
+     * Finer near the player than {@link #GRADED_ID}: zoom 14 reads 3DEP at its full 10 m and zoom 13 at
+     * 20 m. Zoom 12 and coarser stay at 80 m, the grid hydrology routes water on, as there.
+     */
+    public static final String DETAILED_ID = "3dep-13-v4";
+
     /** How a world reads 3DEP, by the id it pinned. */
     public enum Reading {
         FULL(DATASET_ID, 0, 0, 0, 0),
         COARSE(COARSE_ID, 0, 0, 2, 2),
-        GRADED(GRADED_ID, 1, 2, 3, 3);
+        GRADED(GRADED_ID, 1, 2, 3, 3),
+        DETAILED(DETAILED_ID, 0, 1, 3, 3);
 
         final String id;
         /** Finest overview read at zooms 14, 13 and 12, and at 11 and coarser (each a halving from 10 m). */

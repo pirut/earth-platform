@@ -30,6 +30,12 @@ public final class SurfacePacketFixtures {
         }, null);
         public Country(int mode) { super(9876, biomes(), RandomSource.create(9876)); this.mode = mode; }
         @Override protected void ground(int x, int z, int[] out) {
+            // Same dry top materials, either flat or with a 900-block cliff down the middle.
+            if (mode == 5 || mode == 6) {
+                out[0] = mode == 6 && (x & 15) < 8 ? -450 : 450;
+                out[1] = DRY;
+                return;
+            }
             out[0] = -180 + Math.floorMod(x * 17 + z * 29, 370);
             out[1] = Math.floorMod(x / 8 + z / 8, 4) == 0 ? 24 : DRY;
         }

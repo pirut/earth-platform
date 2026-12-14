@@ -15,7 +15,7 @@ import net.minecraft.world.level.block.state.BlockState;
  * average colour (for faces drawn without the texture), the biome tint, and the shader pack's block
  * id. Ids are handed out on mesher threads and never reused; the render thread uploads new ones.
  * The pack's block id is not part of a look's identity: when a pack comes, goes or remaps its
- * blocks, {@link #rebind} rewrites it in place, so far meshes keep their look ids and need no
+ * blocks, {@link #rebind} replaces its published data, so far meshes keep their look ids and need no
  * rebuild.
  */
 final class FarLooks {
@@ -87,6 +87,36 @@ final class FarLooks {
     private int[] data = new int[INTS * 1024];
     private BlockState[] states = new BlockState[1024];
     private int count, rebinds;
+    /**
+     * Writers hold this table's monitor. Published rows are immutable: allocations only append,
+     * and rebind/reload replace the backing array. The volatile descriptor publishes all row
+     * writes before an id can escape to a completed mesh, without copying the table per id.
+     */
+    private volatile Read published = new Read(data, 0, 0);
+
+    static final class Read {
+        private final int[] data;
+        private final int count, rebinds;
+
+        private Read(int[] data, int count, int rebinds) {
+            this.data = data;
+            this.count = count;
+            this.rebinds = rebinds;
+        }
+
+        int count() { return count; }
+        int rebinds() { return rebinds; }
+
+        int[] copy(int from, int to) {
+            if (from < 0 || to < from || to > count) throw new IndexOutOfBoundsException();
+            return Arrays.copyOfRange(data, from * INTS, to * INTS);
+        }
+    }
+
+    /** One coherent generation for an upload; never waits for a mesher holding the monitor. */
+    Read read() { return published; }
+
+    private void publish() { published = new Read(data, count, rebinds); }
     private boolean overflowWarned;
     /** Counts {@link #reload}s, so each mesher thread drops the looks it remembered from before one. */
     private volatile int reloads;
@@ -103,9 +133,14 @@ final class FarLooks {
     /** The id of a block's look on one side, in a biome. Never exceeds {@link FarMesher#VOXEL_LOOK_MASK}. */
     synchronized int id(FarFaces faces, BlockState state, Direction direction, Holder<Biome> biome, boolean textured) {
         FarFaces.Face face = faces.face(state, direction);
+        return id(state, direction, face, faces.tint(state, biome, face), faces.overlayTint(state, biome, face), textured);
+    }
+
+    /** Core allocation, shared with the Chunks3 implementation. */
+    synchronized int id(BlockState state, Direction direction, FarFaces.Face face, int tint, int overlayTint, boolean textured) {
         int dir = direction.get3DDataValue();
-        int tint = faces.tint(state, biome, face) & 0xFFFFFF;
-        int overlayTint = faces.overlayTint(state, biome, face) & 0xFFFFFF;
+        tint &= 0xFFFFFF;
+        overlayTint &= 0xFFFFFF;
         Key key = new Key(state, dir, tint, overlayTint, textured);
         int id = ids.getOrDefault(key, -1);
         if (id >= 0) return id;
@@ -137,6 +172,7 @@ final class FarLooks {
         writeLook(at, state, direction, face, tint, overlayTint, textured);
         ids.put(key, id);
         fallbacks.putIfAbsent(new FallbackKey(state, dir, textured), id);
+        publish();
         return id;
     }
 
@@ -229,8 +265,11 @@ final class FarLooks {
     synchronized void rebind(@Nullable Object2IntMap<BlockState> ids) {
         if (ids == blockIds) return;
         blockIds = ids;
-        for (int id = 0; id < count; id++) data[id * INTS + 6] = blockId(states[id]);
+        int[] replacement = data.clone();
+        for (int id = 0; id < count; id++) replacement[id * INTS + 6] = blockId(states[id]);
+        data = replacement;
         rebinds++;
+        publish();
     }
 
     /**
@@ -239,6 +278,7 @@ final class FarLooks {
      * with the pack's colour maps gets a new id as its columns mesh again.
      */
     synchronized void reload(FarFaces faces) {
+        int[] data = this.data.clone();
         for (var entry : ids.object2IntEntrySet()) {
             Key key = entry.getKey();
             Direction direction = Direction.from3DDataValue(key.face());
@@ -255,15 +295,17 @@ final class FarLooks {
             data[at + 10] = face.overlayRgb();
             data[at + 11] = extraFlags(key.state(), direction, face);
         }
-        reloads++;
+        this.data = data;
         rebinds++;
+        publish();
+        reloads++;
     }
 
     /** Counts {@link #rebind}s that changed the ids, so the render thread knows to upload every look again. */
-    synchronized int rebinds() { return rebinds; }
+    int rebinds() { return published.rebinds(); }
 
-    synchronized int count() { return count; }
+    int count() { return published.count(); }
 
     /** The ints of looks {@code from} (inclusive) to {@code to} (exclusive). */
-    synchronized int[] copy(int from, int to) { return Arrays.copyOfRange(data, from * INTS, to * INTS); }
+    int[] copy(int from, int to) { return published.copy(from, to); }
 }

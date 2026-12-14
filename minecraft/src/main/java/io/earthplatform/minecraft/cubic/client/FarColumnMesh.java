@@ -120,11 +120,8 @@ final class FarColumnMesh {
     private FarColumnMesh(Job job, MeshScratch scratch) {
         boolean smooth = smooth(job);
         boolean hasDrawn = job.drawn() != null && !job.drawn().isEmpty();
-        // Match FarMesher.buildPrepared: smooth ground, near-cube masking and packet edit overlays
-        // materialize dense sections up front so surface(), groundRow() and meshing stay exact.
-        if (smooth || job.packet() != null && (hasDrawn || job.packet().editCount() != 0)) {
-            job = job.dense();
-        }
+        // Only an edited centre needs sections. Borders, diagonals and coverage use the runs directly.
+        job = job.resolveEdits();
         this.job = job;
         this.scratch = scratch;
         this.smoothMode = smooth;
@@ -575,10 +572,10 @@ final class FarColumnMesh {
     private Built buildParts() {
         // The ground is drawn as one smooth surface rather than voxels, so only water is meshed voxel by voxel.
         // Trees are part of that surface: a leaf voxel this far out is 32 blocks or more, and as a box it floated over the slope.
-        if (job.packet() != null) {
+        if (job.packet() != null && !hasDrawn) {
             buildPacketVoxels(job.packet());
         } else if (height > 0) {
-            buildDenseVoxels();
+            buildVoxelSlices();
         }
         if (!smoothMode) emitBottomCap();
         IntArrayList[] groups = scratch.groups;
@@ -617,8 +614,7 @@ final class FarColumnMesh {
     }
 
     /**
-     * Direct O(runs) mesher for zero-edit {@link FarSurfacePacket}s (smooth, masked and edited packets
-     * are densified in the constructor). Visits cells in (z, x) order and sweeps vertical runs bottom-up,
+     * Direct O(runs) mesher for unmasked {@link FarSurfacePacket}s. Visits cells in (z, x) order and sweeps vertical runs bottom-up,
      * skipping completely buried interior/underground spans in O(1) and advancing 4 neighbour run cursors
      * monotonically without binary searches or {@code edits.get(Integer)} boxing.
      */
@@ -646,6 +642,7 @@ final class FarColumnMesh {
                 int gRow = groundRows[cell];
                 int sTopCell = scratch.solidTop[cell];
                 float surf = surface[cell];
+                if (smoothMode && surf < 0.0F) continue;
                 boolean dryFullSky = surf < 0.0F && drop <= voxel;
                 Holder<Biome> cellBiome = packet.biome(x, z);
 
@@ -730,7 +727,7 @@ final class FarColumnMesh {
                 for (int r = packet.firstRun(cell); r < after; r++) {
                     int endRow = packet.runEnd(r);
                     BlockState state = packet.runState(r);
-                    if (state.isAir()) {
+                    if (state.isAir() || smoothMode && !seeThrough(state)) {
                         prevState = state;
                         startRow = endRow;
                         continue;
@@ -831,14 +828,13 @@ final class FarColumnMesh {
     }
 
     /**
-     * Matching cell-by-cell mesher for dense columns (L0/L1/L2, masked, smooth, edited, and dense oracle).
-     * Reads from {@link #denseStates} unpacked once in the constructor and skips buried voxels when unmasked,
-     * preserving 100% bit-for-bit ordering equivalence with {@link #buildPacketVoxels}.
+     * Coverage can expose interior faces. Keep the same seam rules for dense and compact input,
+     * skipping uniform runs only below the seam and below all four neighbours' solid floors.
      */
-    private void buildDenseVoxels() {
+    private void buildVoxelSlices() {
         char[] drops = job.drops();
         Side[] sidesArr = job.sides();
-        LevelChunkSection[] sections = job.sections();
+        FarSurfacePacket packet = job.packet();
         BlockState[] states = this.denseStates;
         int[] ownSFloor = scratch.solidFloor, ownFFloor = scratch.fullFloor;
         int[][] sSFloor = scratch.sideSolidFloor, sFFloor = scratch.sideFullFloor;
@@ -851,7 +847,7 @@ final class FarColumnMesh {
         FarSurfacePacket[] nbPacket = scratch.nbPacket;
         LevelChunkSection[][] nbSections = scratch.nbSections;
         float invUnit = 1.0F / UNIT;
-        boolean canSkipBuried = !hasDrawn;
+        boolean canSkipBuried = !hasDrawn || packet != null;
 
         for (int z = 0; z < 16; z++) {
             int zBase = z << 4;
@@ -883,7 +879,12 @@ final class FarColumnMesh {
                         int nCell = (nz << 4) | nx;
                         nbCell[d] = nCell;
                         nbShift[d] = 0;
-                        nbKind[d] = 4;
+                        if (packet == null) nbKind[d] = 4;
+                        else {
+                            nbKind[d] = 2; // An extended top may revisit the previous neighbour row.
+                            nbPacket[d] = packet;
+                            nbHeight[d] = height;
+                        }
                         sf = ownSFloor[nCell];
                         ff = ownFFloor[nCell];
                     } else {
@@ -925,6 +926,7 @@ final class FarColumnMesh {
                             sLim = sf - 1 + dropRowShift;
                             if (wall >= 0) sLim = Math.min(sLim, sideTops[wall][wall < 2 ? x : z] - WALL_DEPTH - 1);
                         }
+                        if (hasDrawn) sLim = Math.min(sLim, seamTop - SEAM_DEPTH - 1);
                         dirSolidBuried[d] = sLim;
                         if (sLim < solidBuriedMax) solidBuriedMax = sLim;
 
@@ -935,6 +937,7 @@ final class FarColumnMesh {
                             wLim = ff - 1 + dropRowShift;
                             if (wall >= 0) wLim = Math.min(wLim, maxVy - WALL_DEPTH - 1);
                         }
+                        if (hasDrawn) wLim = Math.min(wLim, seamTop - SEAM_DEPTH - 1);
                         dirWaterBuried[d] = wLim;
                         if (wLim < waterBuriedMax) waterBuriedMax = wLim;
                     } else {
@@ -943,28 +946,42 @@ final class FarColumnMesh {
                     }
                 }
 
+                int run = packet == null ? 0 : packet.firstRun(cell);
+                int start = 0, end = 0;
+                BlockState current = AIR;
                 for (int vy = 0; vy <= maxVy; vy++) {
-                    BlockState state = states[(vy << 8) | cell];
+                    if (packet != null && vy >= end) {
+                        start = end;
+                        end = packet.runEnd(run);
+                        current = packet.runState(run++);
+                        if (current.isAir()) { vy = end - 1; continue; }
+                    }
+                    BlockState state = packet == null ? states[(vy << 8) | cell] : current;
                     if (state.isAir()) continue;
                     boolean liquid = seeThrough(state);
                     if (smoothMode && !liquid) continue;
-                    if (hasDrawn && drawn(x, vy, z)) continue;
-
                     int buriedMax = liquid ? waterBuriedMax : solidBuriedMax;
-                    BlockState below = vy == 0 ? GROUND : states[((vy - 1) << 8) | cell];
-                    BlockState above = vy + 1 >= height ? AIR : states[((vy + 1) << 8) | cell];
-                    if (vy <= buriedMax) {
+                    if (packet != null && vy > start && vy + 1 < end && vy <= buriedMax) {
+                        vy = Math.min(end - 2, buriedMax);
+                        continue;
+                    }
+                    if (hasDrawn && drawn(x, vy, z)) continue;
+                    BlockState below = vy == 0 ? GROUND : packet == null ? states[((vy - 1) << 8) | cell]
+                            : vy == start ? packet.runState(run - 2) : current;
+                    BlockState above = vy + 1 >= height ? AIR : packet == null ? states[((vy + 1) << 8) | cell]
+                            : vy + 1 == end ? packet.runState(run) : current;
+                    if (!hasDrawn && vy <= buriedMax) {
                         // All 4 sides are buried (and !hasDrawn): fast-skip completely enclosed interior voxels.
                         if (below == state && above == state) continue;
                         Holder<Biome> biome = null;
                         int bottom = vy * voxel - drop;
                         if (!hides(state, below, Direction.DOWN)) {
-                            biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                            biome = FarMesher.biome(job, x, vy, z);
                             int downLight = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
                             emitVertical(state, biome, Direction.DOWN, x, vy, z, cell, liquid, downLight, bottom, gRow);
                         }
                         if (!hides(state, above, Direction.UP)) {
-                            if (biome == null) biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                            if (biome == null) biome = FarMesher.biome(job, x, vy, z);
                             int top = bottom + Math.round(voxel * Far.fill(state));
                             int upLight = verticalFaceLight(state, Direction.UP, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
                             emitVertical(state, biome, Direction.UP, x, vy, z, cell, liquid, upLight, top, gRow);
@@ -987,7 +1004,7 @@ final class FarColumnMesh {
                         emitDown = !hides(state, below, Direction.DOWN);
                     }
                     if (emitDown) {
-                        biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                        biome = FarMesher.biome(job, x, vy, z);
                         int downLight = verticalFaceLight(state, Direction.DOWN, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
                         emitVertical(state, biome, Direction.DOWN, x, vy, z, cell, liquid, downLight, bottom, gRow);
                     }
@@ -999,7 +1016,7 @@ final class FarColumnMesh {
                         emitUp = !hides(state, above, Direction.UP);
                     }
                     if (emitUp) {
-                        if (biome == null) biome = sections[vy >> 4].getBiomes().get(x >> 2, (vy & 15) >> 2, z >> 2);
+                        if (biome == null) biome = FarMesher.biome(job, x, vy, z);
                         int upLight = verticalFaceLight(state, Direction.UP, liquid, dryFullSky, surf, vy, drop, gRow, sTopCell, invUnit);
                         emitVertical(state, biome, Direction.UP, x, vy, z, cell, liquid, upLight, top, gRow);
                     }
@@ -1352,7 +1369,7 @@ final class FarColumnMesh {
             for (int x = 0; x < 16; x++) {
                 if (drawn(x, -1, z)) continue;
                 int cell = zBase | x;
-                if (!drawn(x, 0, z) && hides(GROUND, states[cell], Direction.UP)) continue;
+                if (!drawn(x, 0, z) && hides(GROUND, states == null ? at(job, x, 0, z) : states[cell], Direction.UP)) continue;
                 if (look < 0) look = (long) (recent.id(GROUND, Direction.UP, null, job.textured()) & VOXEL_LOOK_MASK) << 8;
                 opaqueFlat.addOpaque(Direction.UP, x, -1, z, -drops[cell], look);
             }

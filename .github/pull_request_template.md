@@ -1,6 +1,10 @@
 ## What changes for players
 
-<!-- Before and after, in a sentence or two. Screenshots for anything visible. -->
+<!-- Describe what changed for players in a sentence or two. -->
+
+## Before and after
+
+<!-- Attach matched images with captions. For internal changes, show a measured comparison or a diagram of the changed behaviour. Identify offline renders and diagrams explicitly. -->
 
 ## How it was checked
 
