@@ -148,6 +148,12 @@ public final class EarthGenerator extends SurfaceGenerator {
     private boolean hydrologyV2, levelLakeInteriors;
     public static final String ALPINE_FACES = "v1";
     private boolean alpineFaces;
+    /** Opt-in v1 world detail pins; absent pins preserve Build 98 behavior. */
+    public static final String RELIEF_V1 = "v1";
+    public static final String SHORE_V1 = "v1";
+    public static final String FOREST_V1 = "v1";
+    public static final String OVERHANGS_V1 = "v1";
+    boolean reliefV1, shoreV1, forestV1, overhangsV1;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -628,6 +634,15 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     public void enableAlpineFaces() { alpineFaces = true; }
     public boolean alpineFaces() { return alpineFaces; }
+
+    public void enableReliefV1() { reliefV1 = true; }
+    public boolean reliefV1() { return reliefV1; }
+    public void enableShoreV1() { shoreV1 = true; }
+    public boolean shoreV1() { return shoreV1; }
+    public void enableForestV1() { forestV1 = true; }
+    public boolean forestV1() { return forestV1; }
+    public void enableOverhangsV1() { overhangsV1 = true; }
+    public boolean overhangsV1() { return overhangsV1; }
 
     /** Narrow river map used by this world, or null when disabled. */
     @Nullable public RiverMap rivers() { return rivers; }
@@ -7090,8 +7105,23 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     @Override protected boolean customTrees() { return customTreesOverride != null ? customTreesOverride : EarthConfig.customTrees(); }
 
-    /** Far columns kept on disk show the trees they were made with, so turning custom trees off or on makes them again. */
-    @Override public String farFingerprint() { return customTrees() ? "" : "vanillaTrees"; }
+    /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
+    @Override public String farFingerprint() {
+        boolean vanillaTrees = !customTrees();
+        if (!reliefV1 && !shoreV1 && !forestV1 && !overhangsV1) return vanillaTrees ? "vanillaTrees" : "";
+        StringBuilder stamp = new StringBuilder();
+        if (vanillaTrees) stamp.append("vanillaTrees");
+        if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
+        if (shoreV1) appendStamp(stamp, "shore=" + SHORE_V1);
+        if (forestV1) appendStamp(stamp, "forest=" + FOREST_V1);
+        if (overhangsV1) appendStamp(stamp, "overhangs=" + OVERHANGS_V1);
+        return stamp.toString();
+    }
+
+    private static void appendStamp(StringBuilder stamp, String token) {
+        if (stamp.length() > 0) stamp.append(',');
+        stamp.append(token);
+    }
 
     @Override @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) {
         Local local = local(x, z, y);

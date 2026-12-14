@@ -186,6 +186,11 @@ public final class CubicSettings {
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
+                // Independent opt-in v1 world detail pins; absent pins preserve Build 98 behavior.
+                if (reliefV1(properties.getProperty("earth.relief", ""), file)) earth.enableReliefV1();
+                if (shoreV1(properties.getProperty("earth.shore", ""), file)) earth.enableShoreV1();
+                if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
+                if (overhangsV1(properties.getProperty("earth.overhangs", ""), file)) earth.enableOverhangsV1();
                 yield earth;
             }
             default -> throw new IllegalStateException("Unknown cubic generator '" + id + "' in " + file);
@@ -240,6 +245,11 @@ public final class CubicSettings {
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
         properties.setProperty("earth.farmland", FARMLAND_GREEN);
         properties.setProperty("earth.tropics", TROPICS_SEASONAL);
+        // Independent opt-in v1 detail pins for new worlds only; absent by default until visual tests pass.
+        pinRelief(properties, reliefSetting());
+        pinShore(properties, shoreSetting());
+        pinForest(properties, forestSetting());
+        pinOverhangs(properties, overhangsSetting());
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
@@ -281,6 +291,54 @@ public final class CubicSettings {
         if (value == null) return SurfaceGenerator.DEFAULT_LAVA_DEPTH;
         try { return SurfaceGenerator.lavaDepth(Integer.parseInt(value.trim())); }
         catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
+    }
+
+    /** Opt-in {@code earth.relief} pin for new worlds via {@code -Dearthplatform.earth.relief=v1}; absent by default. */
+    static String reliefSetting() { return optInV1Property("earthplatform.earth.relief", "earth.relief", EarthGenerator.RELIEF_V1); }
+    /** Opt-in {@code earth.shore} pin for new worlds via {@code -Dearthplatform.earth.shore=v1}; absent by default. */
+    static String shoreSetting() { return optInV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
+    /** Opt-in {@code earth.forest} pin for new worlds via {@code -Dearthplatform.earth.forest=v1}; absent by default. */
+    static String forestSetting() { return optInV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
+    /** Opt-in {@code earth.overhangs} pin for new worlds via {@code -Dearthplatform.earth.overhangs=v1}; absent by default. */
+    static String overhangsSetting() { return optInV1Property("earthplatform.earth.overhangs", "earth.overhangs", EarthGenerator.OVERHANGS_V1); }
+
+    private static String optInV1Property(String systemProperty, String pinKey, String expected) {
+        String raw = System.getProperty(systemProperty);
+        if (raw == null || raw.isEmpty()) return "";
+        if (expected.equals(raw)) return expected;
+        throw new IllegalStateException("Unsupported " + pinKey + " '" + raw + "' in -D" + systemProperty);
+    }
+
+    static void pinRelief(Properties properties, String value) { pinOptInV1(properties, "earth.relief", value, EarthGenerator.RELIEF_V1); }
+    static void pinShore(Properties properties, String value) { pinOptInV1(properties, "earth.shore", value, EarthGenerator.SHORE_V1); }
+    static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
+    static void pinOverhangs(Properties properties, String value) { pinOptInV1(properties, "earth.overhangs", value, EarthGenerator.OVERHANGS_V1); }
+
+    private static void pinOptInV1(Properties properties, String key, String value, String expected) {
+        if (value == null || value.isEmpty()) return;
+        if (!expected.equals(value)) throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
+        properties.setProperty(key, expected);
+    }
+
+    static boolean isReliefV1(String value) { return parseV1Pin("earth.relief", value, EarthGenerator.RELIEF_V1); }
+    static boolean isShoreV1(String value) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1); }
+    static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
+    static boolean isOverhangsV1(String value) { return parseV1Pin("earth.overhangs", value, EarthGenerator.OVERHANGS_V1); }
+
+    private static boolean parseV1Pin(String key, String value, String expected) {
+        if (value == null || value.isEmpty()) return false;
+        if (expected.equals(value)) return true;
+        throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
+    }
+
+    private static boolean reliefV1(String value, Path file) { return parseV1Pin("earth.relief", value, EarthGenerator.RELIEF_V1, file); }
+    private static boolean shoreV1(String value, Path file) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1, file); }
+    private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
+    private static boolean overhangsV1(String value, Path file) { return parseV1Pin("earth.overhangs", value, EarthGenerator.OVERHANGS_V1, file); }
+
+    private static boolean parseV1Pin(String key, String value, String expected, Path file) {
+        try { return parseV1Pin(key, value, expected); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported " + key + " '" + value + "' in " + file, failure); }
     }
 
     private static void store(Path folder, Properties properties) throws IOException {
