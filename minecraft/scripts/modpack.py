@@ -15,7 +15,7 @@ import json, pathlib, sys, zipfile
 
 MINECRAFT = "1.21.1"
 NEOFORGE = "21.1.259"
-FABRIC_LOADER = "0.16.14"
+FABRIC_LOADER = "0.19.5"
 
 def pin(path, url, size, sha1, sha512):
     return {"path": path, "hashes": {"sha1": sha1, "sha512": sha512}, "env": {"client": "required", "server": "unsupported"},
@@ -37,6 +37,10 @@ PACKS = {
             "33fddb430e16222902eac75b8b3d57c381b0f3cc729f3b56c4628df12ca108f23a0b11e2feb167923d6d14d1fc7e8ee1a977ec421b19d1951bdca74c4092b9c5"),
         PHOTON]},
     "fabric": {"loader": {"fabric-loader": FABRIC_LOADER}, "files": [
+        pin("mods/ForgeConfigAPIPort-v21.1.6-1.21.1-Fabric.jar",
+            "https://cdn.modrinth.com/data/ohNO6lps/versions/N5qzq0XV/ForgeConfigAPIPort-v21.1.6-1.21.1-Fabric.jar", 633065,
+            "18bf1f21cd2db6dcd4e42db85eae54e2a49a48ee",
+            "cd9296e78ba969f7aed6e3692aa25eb61c102c79c55ca5f9592576bacaa26feab5d5d48fa30cf07ca852e0f1d42afc4d4558feff69a67b225183d2bc15898cf9"),
         pin("mods/fabric-api-0.116.18+1.21.1.jar",
             "https://cdn.modrinth.com/data/P7dR8mSH/versions/5SwzqWUu/fabric-api-0.116.18%2B1.21.1.jar", 2453884,
             "584d303f646287ee6be059ecb2fc451255be9ee9",

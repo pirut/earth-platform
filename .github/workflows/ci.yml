@@ -65,6 +65,9 @@ jobs:
             echo "EARTH_BUG_COURIER_JAR=$PWD/bugcourier-neoforge.jar"
           } >> "$GITHUB_ENV"
 
+      - name: Test the install packs
+        run: python3 -m unittest discover -s minecraft/scripts -p 'test_*.py'
+
       - name: Build and verify the current artifact
         working-directory: minecraft
         env:
@@ -124,6 +127,21 @@ jobs:
       - name: Build the Fabric jar
         working-directory: fabric
         run: gradle --no-daemon --console=plain build "-PearthBuildCommit=$(git rev-parse HEAD)"
+
+      # Python's parser rejects raw control characters in strings, as strict mod tooling does.
+      - name: Check the packaged Fabric metadata
+        run: |
+          python3 - <<'PY'
+          import glob, json, zipfile
+          [jar] = glob.glob('fabric/build/libs/earthplatform-fabric-*.jar')
+          with zipfile.ZipFile(jar) as archive:
+              metadata = json.loads(archive.read('fabric.mod.json').decode('utf-8'))
+          with open('fabric/src/main/resources/fabric.mod.json', encoding='utf-8') as file:
+              source = json.load(file)
+          assert metadata['description'] == source['description'], 'description changed in the jar'
+          assert metadata['custom']['earthplatform:credits'] == source['custom']['earthplatform:credits'], 'credits changed in the jar'
+          assert '${' not in json.dumps(metadata), 'unexpanded placeholder'
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
