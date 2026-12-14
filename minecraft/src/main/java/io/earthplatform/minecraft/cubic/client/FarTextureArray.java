@@ -25,9 +25,9 @@ import org.lwjgl.system.MemoryUtil;
  *
  * <p>Each sprite gets a full 5-level mip chain ({@code 16x16} down to {@code 1x1}) computed on the
  * CPU in linear light space ({@code sRGB -> linear -> box -> linear -> sRGB}) with transparent-pixel
- * colour bleeding and cutout alpha-coverage preservation. Distant terrain therefore tiles cleanly at
- * 1-block scale with zero atlas bleeding, zero darkening/muddying, and zero shimmer on both plain
- * Minecraft and Iris/Photon shader packs while using only a single texture image unit.
+ * colour bleeding and exact linear mean-alpha preservation. Distant terrain therefore tiles cleanly
+ * at 1-block scale with zero atlas bleeding, zero mid-mip leaf darkening/muddying, and zero shimmer
+ * on both plain Minecraft and Iris/Photon shader packs while using only a single texture image unit.
  *
  * <p>Layer {@code 0} is always opaque white. Real sprites occupy layers {@code 1..MAX_LAYERS-1}.
  * {@link #register} is thread-safe for mesher workers; {@link #uploadPending} and {@link #close}
@@ -234,190 +234,169 @@ final class FarTextureArray {
             int srcW = sprite.contents().width();
             int srcH = sprite.contents().height();
             if (srcW <= 0 || srcH <= 0) return null;
-
-            // Decode frame 0 into linear RGB + alpha and compute opaque mean RGB for transparent bleed fill.
-            float[] srcR = new float[srcW * srcH];
-            float[] srcG = new float[srcW * srcH];
-            float[] srcB = new float[srcW * srcH];
-            float[] srcA = new float[srcW * srcH];
-            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
-            int opaqueCount = 0;
-            double anyR = 0.0, anyG = 0.0, anyB = 0.0;
-            int anyCount = 0;
-
+            int[] abgrPixels = new int[srcW * srcH];
             for (int y = 0; y < srcH; y++) {
                 int row = y * srcW;
                 for (int x = 0; x < srcW; x++) {
-                    int abgr = image.getPixelRGBA(x, y);
-                    int ri = abgr & 255, gi = (abgr >> 8) & 255, bi = (abgr >> 16) & 255, ai = abgr >>> 24;
-                    float lr = SRGB_TO_LINEAR[ri], lg = SRGB_TO_LINEAR[gi], lb = SRGB_TO_LINEAR[bi];
-                    float a = ai / 255.0F;
-                    int idx = row + x;
-                    srcR[idx] = lr;
-                    srcG[idx] = lg;
-                    srcB[idx] = lb;
-                    srcA[idx] = a;
-                    if (ai >= 128) {
-                        sumR += lr; sumG += lg; sumB += lb;
-                        opaqueCount++;
-                    }
-                    if (ai > 0) {
-                        anyR += lr; anyG += lg; anyB += lb;
-                        anyCount++;
-                    }
+                    abgrPixels[row + x] = image.getPixelRGBA(x, y);
                 }
             }
-            float bleedR, bleedG, bleedB;
-            if (opaqueCount > 0) {
-                bleedR = (float) (sumR / opaqueCount);
-                bleedG = (float) (sumG / opaqueCount);
-                bleedB = (float) (sumB / opaqueCount);
-            } else if (anyCount > 0) {
-                bleedR = (float) (anyR / anyCount);
-                bleedG = (float) (anyG / anyCount);
-                bleedB = (float) (anyB / anyCount);
-            } else {
-                bleedR = bleedG = bleedB = 1.0F;
-            }
-
-            // Resample frame 0 to 16x16 in linear space with alpha-weighted colour and bleed fill.
-            float[] curR = new float[SIZE * SIZE];
-            float[] curG = new float[SIZE * SIZE];
-            float[] curB = new float[SIZE * SIZE];
-            float[] curA = new float[SIZE * SIZE];
-            if (srcW == SIZE && srcH == SIZE) {
-                for (int i = 0; i < SIZE * SIZE; i++) {
-                    if (srcA[i] < 0.0625F) {
-                        curR[i] = bleedR; curG[i] = bleedG; curB[i] = bleedB;
-                    } else {
-                        curR[i] = srcR[i]; curG[i] = srcG[i]; curB[i] = srcB[i];
-                    }
-                    curA[i] = srcA[i];
-                }
-            } else {
-                for (int dy = 0; dy < SIZE; dy++) {
-                    int y0 = (dy * srcH) / SIZE;
-                    int y1 = Math.max(y0 + 1, ((dy + 1) * srcH) / SIZE);
-                    for (int dx = 0; dx < SIZE; dx++) {
-                        int x0 = (dx * srcW) / SIZE;
-                        int x1 = Math.max(x0 + 1, ((dx + 1) * srcW) / SIZE);
-                        double rAcc = 0.0, gAcc = 0.0, bAcc = 0.0, aWeight = 0.0, aAcc = 0.0;
-                        int n = 0;
-                        for (int sy = y0; sy < y1; sy++) {
-                            int row = sy * srcW;
-                            for (int sx = x0; sx < x1; sx++) {
-                                int si = row + sx;
-                                float a = srcA[si];
-                                aAcc += a;
-                                if (a > 0.0F) {
-                                    rAcc += srcR[si] * a;
-                                    gAcc += srcG[si] * a;
-                                    bAcc += srcB[si] * a;
-                                    aWeight += a;
-                                }
-                                n++;
-                            }
-                        }
-                        int di = dy * SIZE + dx;
-                        if (aWeight > 1.0E-5) {
-                            curR[di] = (float) (rAcc / aWeight);
-                            curG[di] = (float) (gAcc / aWeight);
-                            curB[di] = (float) (bAcc / aWeight);
-                        } else {
-                            curR[di] = bleedR;
-                            curG[di] = bleedG;
-                            curB[di] = bleedB;
-                        }
-                        curA[di] = (float) (aAcc / Math.max(1, n));
-                    }
-                }
-            }
-
-            // Measure base alpha coverage to preserve cutout silhouettes (leaves, grass-side overlays).
-            int covered = 0, binary = 0;
-            for (int i = 0; i < SIZE * SIZE; i++) {
-                float a = curA[i];
-                if (a >= 0.5F) covered++;
-                if (a <= 0.1F || a >= 0.9F) binary++;
-            }
-            float baseCoverage = covered / (float) (SIZE * SIZE);
-            boolean cutout = binary >= (SIZE * SIZE * 4) / 5 && baseCoverage > 0.04F && baseCoverage < 0.98F;
-
-            byte[] out = new byte[LAYER_BYTES];
-            int outOffset = 0;
-            int dim = SIZE;
-            for (int mip = 0; mip < MIP_LEVELS; mip++) {
-                int count = dim * dim;
-                for (int i = 0; i < count; i++) {
-                    out[outOffset++] = linearToSrgbByte(curR[i]);
-                    out[outOffset++] = linearToSrgbByte(curG[i]);
-                    out[outOffset++] = linearToSrgbByte(curB[i]);
-                    out[outOffset++] = clampByte(curA[i]);
-                }
-                if (mip + 1 == MIP_LEVELS) break;
-
-                int nextDim = dim >> 1;
-                float[] nextR = new float[nextDim * nextDim];
-                float[] nextG = new float[nextDim * nextDim];
-                float[] nextB = new float[nextDim * nextDim];
-                float[] nextA = new float[nextDim * nextDim];
-                for (int ny = 0; ny < nextDim; ny++) {
-                    int r0 = (ny * 2) * dim;
-                    int r1 = r0 + dim;
-                    for (int nx = 0; nx < nextDim; nx++) {
-                        int c0 = nx * 2;
-                        int i00 = r0 + c0, i10 = i00 + 1, i01 = r1 + c0, i11 = i01 + 1;
-                        float a00 = curA[i00], a10 = curA[i10], a01 = curA[i01], a11 = curA[i11];
-                        float aSum = a00 + a10 + a01 + a11;
-                        int ni = ny * nextDim + nx;
-                        nextA[ni] = aSum * 0.25F;
-                        if (aSum > 1.0E-5F) {
-                            float inv = 1.0F / aSum;
-                            nextR[ni] = (curR[i00] * a00 + curR[i10] * a10 + curR[i01] * a01 + curR[i11] * a11) * inv;
-                            nextG[ni] = (curG[i00] * a00 + curG[i10] * a10 + curG[i01] * a01 + curG[i11] * a11) * inv;
-                            nextB[ni] = (curB[i00] * a00 + curB[i10] * a10 + curB[i01] * a01 + curB[i11] * a11) * inv;
-                        } else {
-                            nextR[ni] = bleedR;
-                            nextG[ni] = bleedG;
-                            nextB[ni] = bleedB;
-                        }
-                    }
-                }
-                if (cutout) {
-                    if (nextDim == 1) {
-                        nextA[0] = baseCoverage;
-                    } else {
-                        preserveAlphaCoverage(nextA, baseCoverage);
-                    }
-                }
-                curR = nextR;
-                curG = nextG;
-                curB = nextB;
-                curA = nextA;
-                dim = nextDim;
-            }
-            return out;
+            return buildMipChain(srcW, srcH, abgrPixels);
         } catch (RuntimeException unreadable) {
             return null;
         }
     }
 
-    /** Scales a cutout mip's alphas so the fraction >= 0.5 stays close to {@code targetCoverage}. */
-    private static void preserveAlphaCoverage(float[] alphas, float targetCoverage) {
-        int n = alphas.length;
-        int target = Math.max(1, Math.min(n - 1, Math.round(targetCoverage * n)));
-        float lo = 0.5F, hi = 2.5F;
-        for (int iter = 0; iter < 8; iter++) {
-            float mid = 0.5F * (lo + hi);
-            int pass = 0;
-            for (float a : alphas) if (a * mid >= 0.5F) pass++;
-            if (pass < target) lo = mid;
-            else hi = mid;
+    /**
+     * Pure CPU 5-level mip builder from raw ABGR pixels (matching {@link NativeImage#getPixelRGBA}).
+     * RGB is filtered in linear light space with transparent-pixel colour bleed; alpha uses an exact
+     * 2x2 box filter so linear-blended shaders ({@code mix(inner, texel, texel.a)} on leaves and
+     * grass-side overlays) keep invariant mean coverage and brightness across all 5 mip levels.
+     */
+    static byte[] buildMipChain(int srcW, int srcH, int[] abgrPixels) {
+        if (srcW <= 0 || srcH <= 0 || abgrPixels == null || abgrPixels.length < srcW * srcH) return null;
+
+        // Decode frame 0 into linear RGB + alpha and compute opaque mean RGB for transparent bleed fill.
+        float[] srcR = new float[srcW * srcH];
+        float[] srcG = new float[srcW * srcH];
+        float[] srcB = new float[srcW * srcH];
+        float[] srcA = new float[srcW * srcH];
+        double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+        int opaqueCount = 0;
+        double anyR = 0.0, anyG = 0.0, anyB = 0.0;
+        int anyCount = 0;
+
+        for (int idx = 0; idx < srcW * srcH; idx++) {
+            int abgr = abgrPixels[idx];
+            int ri = abgr & 255, gi = (abgr >> 8) & 255, bi = (abgr >> 16) & 255, ai = abgr >>> 24;
+            float lr = SRGB_TO_LINEAR[ri], lg = SRGB_TO_LINEAR[gi], lb = SRGB_TO_LINEAR[bi];
+            float a = ai / 255.0F;
+            srcR[idx] = lr;
+            srcG[idx] = lg;
+            srcB[idx] = lb;
+            srcA[idx] = a;
+            if (ai >= 128) {
+                sumR += lr; sumG += lg; sumB += lb;
+                opaqueCount++;
+            }
+            if (ai > 0) {
+                anyR += lr; anyG += lg; anyB += lb;
+                anyCount++;
+            }
         }
-        float scale = 0.5F * (lo + hi);
-        for (int i = 0; i < n; i++) {
-            alphas[i] = Math.min(1.0F, alphas[i] * scale);
+        float bleedR, bleedG, bleedB;
+        if (opaqueCount > 0) {
+            bleedR = (float) (sumR / opaqueCount);
+            bleedG = (float) (sumG / opaqueCount);
+            bleedB = (float) (sumB / opaqueCount);
+        } else if (anyCount > 0) {
+            bleedR = (float) (anyR / anyCount);
+            bleedG = (float) (anyG / anyCount);
+            bleedB = (float) (anyB / anyCount);
+        } else {
+            bleedR = bleedG = bleedB = 1.0F;
         }
+
+        // Resample frame 0 to 16x16 in linear space with alpha-weighted colour and bleed fill.
+        float[] curR = new float[SIZE * SIZE];
+        float[] curG = new float[SIZE * SIZE];
+        float[] curB = new float[SIZE * SIZE];
+        float[] curA = new float[SIZE * SIZE];
+        if (srcW == SIZE && srcH == SIZE) {
+            for (int i = 0; i < SIZE * SIZE; i++) {
+                if (srcA[i] < 0.0625F) {
+                    curR[i] = bleedR; curG[i] = bleedG; curB[i] = bleedB;
+                } else {
+                    curR[i] = srcR[i]; curG[i] = srcG[i]; curB[i] = srcB[i];
+                }
+                curA[i] = srcA[i];
+            }
+        } else {
+            for (int dy = 0; dy < SIZE; dy++) {
+                int y0 = (dy * srcH) / SIZE;
+                int y1 = Math.max(y0 + 1, ((dy + 1) * srcH) / SIZE);
+                for (int dx = 0; dx < SIZE; dx++) {
+                    int x0 = (dx * srcW) / SIZE;
+                    int x1 = Math.max(x0 + 1, ((dx + 1) * srcW) / SIZE);
+                    double rAcc = 0.0, gAcc = 0.0, bAcc = 0.0, aWeight = 0.0, aAcc = 0.0;
+                    int n = 0;
+                    for (int sy = y0; sy < y1; sy++) {
+                        int row = sy * srcW;
+                        for (int sx = x0; sx < x1; sx++) {
+                            int si = row + sx;
+                            float a = srcA[si];
+                            aAcc += a;
+                            if (a > 0.0F) {
+                                rAcc += srcR[si] * a;
+                                gAcc += srcG[si] * a;
+                                bAcc += srcB[si] * a;
+                                aWeight += a;
+                            }
+                            n++;
+                        }
+                    }
+                    int di = dy * SIZE + dx;
+                    if (aWeight > 1.0E-5) {
+                        curR[di] = (float) (rAcc / aWeight);
+                        curG[di] = (float) (gAcc / aWeight);
+                        curB[di] = (float) (bAcc / aWeight);
+                    } else {
+                        curR[di] = bleedR;
+                        curG[di] = bleedG;
+                        curB[di] = bleedB;
+                    }
+                    curA[di] = (float) (aAcc / Math.max(1, n));
+                }
+            }
+        }
+
+        byte[] out = new byte[LAYER_BYTES];
+        int outOffset = 0;
+        int dim = SIZE;
+        for (int mip = 0; mip < MIP_LEVELS; mip++) {
+            int count = dim * dim;
+            for (int i = 0; i < count; i++) {
+                out[outOffset++] = linearToSrgbByte(curR[i]);
+                out[outOffset++] = linearToSrgbByte(curG[i]);
+                out[outOffset++] = linearToSrgbByte(curB[i]);
+                out[outOffset++] = clampByte(curA[i]);
+            }
+            if (mip + 1 == MIP_LEVELS) break;
+
+            int nextDim = dim >> 1;
+            float[] nextR = new float[nextDim * nextDim];
+            float[] nextG = new float[nextDim * nextDim];
+            float[] nextB = new float[nextDim * nextDim];
+            float[] nextA = new float[nextDim * nextDim];
+            for (int ny = 0; ny < nextDim; ny++) {
+                int r0 = (ny * 2) * dim;
+                int r1 = r0 + dim;
+                for (int nx = 0; nx < nextDim; nx++) {
+                    int c0 = nx * 2;
+                    int i00 = r0 + c0, i10 = i00 + 1, i01 = r1 + c0, i11 = i01 + 1;
+                    float a00 = curA[i00], a10 = curA[i10], a01 = curA[i01], a11 = curA[i11];
+                    float aSum = a00 + a10 + a01 + a11;
+                    int ni = ny * nextDim + nx;
+                    nextA[ni] = aSum * 0.25F;
+                    if (aSum > 1.0E-5F) {
+                        float inv = 1.0F / aSum;
+                        nextR[ni] = (curR[i00] * a00 + curR[i10] * a10 + curR[i01] * a01 + curR[i11] * a11) * inv;
+                        nextG[ni] = (curG[i00] * a00 + curG[i10] * a10 + curG[i01] * a01 + curG[i11] * a11) * inv;
+                        nextB[ni] = (curB[i00] * a00 + curB[i10] * a10 + curB[i01] * a01 + curB[i11] * a11) * inv;
+                    } else {
+                        nextR[ni] = bleedR;
+                        nextG[ni] = bleedG;
+                        nextB[ni] = bleedB;
+                    }
+                }
+            }
+            curR = nextR;
+            curG = nextG;
+            curB = nextB;
+            curA = nextA;
+            dim = nextDim;
+        }
+        return out;
     }
 
     private static byte[] whiteLayer() {

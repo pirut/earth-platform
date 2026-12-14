@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -393,6 +394,26 @@ class FarShadersTest {
                 }
             }
         }
+    }
+
+    @Test void worldSpaceCrownsAvoidSinColumnSeamsAndL3DarkeningCliff() {
+        String frag = FarShaders.FRAGMENT;
+        int crownsStart = frag.indexOf("float earth_crowns()");
+        assertTrue(crownsStart >= 0, "plain fragment defines float earth_crowns()");
+        int crownsEnd = frag.indexOf("#endif", crownsStart);
+        String crownsBody = frag.substring(crownsStart, crownsEnd);
+        assertTrue(crownsBody.contains("earth_worldMod"), "crowns must use continuous world-space coordinates, not column-local earth_tile");
+        assertFalse(crownsBody.contains("earth_tile"), "crowns must not depend on column-local earth_tile");
+        assertTrue(crownsBody.contains("earth_hash2("), "crowns must use deterministic integer hash");
+        assertFalse(crownsBody.contains("sin("), "crowns must not call slow GPU-dependent sin()");
+        assertTrue(crownsBody.contains("if (shown <= 0.0) return 1.0;"), "far-field crowns must return unity gain with no L2->L3 cliff");
+        assertFalse(crownsBody.contains("0.88"), "legacy 0.88 L3 darkening cliff must be gone");
+        assertTrue(frag.contains("#if defined(EARTH_RELIEF) || defined(EARTH_CROWNS)"),
+                "earth_hash2 must remain available even when EARTH_RELIEF is disabled");
+        // Unmodified shader packs still exclude EARTH_CROWNS and EARTH_RELIEF.
+        String pack = FarShaders.packFragment("#version 330 core\n", PHOTON_NORMAL, true, FarGpu.NO_FADE);
+        assertFalse(pack.contains("#define EARTH_CROWNS"));
+        assertFalse(pack.contains("#define EARTH_RELIEF"));
     }
 
     private static int count(String text, String part) {
