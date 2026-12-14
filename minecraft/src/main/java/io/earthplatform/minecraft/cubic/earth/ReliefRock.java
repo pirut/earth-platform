@@ -34,8 +34,13 @@ final class ReliefRock {
         double gx = (e - w) / 24, gz = (s - n) / 24, slope = Math.hypot(gx, gz);
         if (!(slope >= FOOT)) return null;
         double ux = gx / slope, uz = gz / slope;
-        // A road cut or a seam between surveys is steep for a few metres only; a real flank holds its slope wider out.
-        slope = Math.min(slope, 1.35 * Math.hypot(h.at(32, 0) - h.at(-32, 0), h.at(0, 32) - h.at(0, -32)) / 64);
+        // A centred difference still sees a survey step however wide its span. Check the flanks separately,
+        // reusing the inner samples: a step cannot make both outer intervals steep along the same axis.
+        double flankX = sustained((w - h.at(-32, 0)) / 20, (h.at(32, 0) - e) / 20);
+        double flankZ = sustained((n - h.at(0, -32)) / 20, (h.at(0, 32) - s) / 20);
+        double flank = Math.hypot(flankX, flankZ);
+        if (!(flank >= FOOT)) return null;
+        slope = Math.min(slope, 1.35 * flank);
         if (!(slope >= FOOT)) return null;
         double up = h.at(ux * 24, uz * 24), far = h.at(ux * 56, uz * 56);
         double above = Math.max((up - here) / 24, (far - up) / 32);
@@ -43,6 +48,11 @@ final class ReliefRock {
         double range = Math.max(here, Math.max(Math.max(a, b), Math.max(c, d)))
                 - Math.min(here, Math.min(Math.min(a, b), Math.min(c, d)));
         return new Shape(slope, above, (e + w + s + n - 4 * here) / 4 / 12, range);
+    }
+
+    /** Slope supported on both sides; opposite signs describe a crest or hollow, not a continuous flank. */
+    private static double sustained(double before, double after) {
+        return before * after > 0 ? Math.copySign(Math.min(Math.abs(before), Math.abs(after)), before) : 0;
     }
 
     /** Only natural open ground: never snow, ice, water, towns, fields or wetland. */

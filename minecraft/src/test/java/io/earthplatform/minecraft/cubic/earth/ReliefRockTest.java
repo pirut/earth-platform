@@ -64,6 +64,52 @@ class ReliefRockTest {
         assertNull(ReliefRock.shape((east, south) -> Math.max(-6, Math.min(6, east))));
     }
 
+    @Test void isolatedSurveyStepsBetweenGentleFlanksLeaveMaterialsAlone() {
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        // Translate and rotate the step, including either sign, rather than special-casing a tile boundary.
+        for (double angle : new double[] {0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4}) {
+            double ux = Math.cos(angle), uz = Math.sin(angle);
+            for (double rise : new double[] {-80, -24, 24, 80})
+                for (int offset = -10; offset <= 10; offset += 2) {
+                    final int edge = offset;
+                    ReliefRock.Shape shape = ReliefRock.shape((east, south) -> {
+                        double along = east * ux + south * uz;
+                        return 500 + 0.3 * along + (along >= edge ? rise : 0);
+                    });
+                    assertNull(shape, "an isolated step must not turn gentle flanks into a slope");
+                    assertSame(grass, open(grass, shape, 1));
+                }
+        }
+    }
+
+    @Test void inclinedPlanesKeepTheirSlopeInEveryDirection() {
+        for (double angle : new double[] {0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4, Math.PI}) {
+            double ux = Math.cos(angle), uz = Math.sin(angle);
+            for (double slope : new double[] {0.4, 0.7, 1.2, 2}) {
+                ReliefRock.Shape shape = ReliefRock.shape((east, south) -> 500 + slope * (east * ux + south * uz));
+                assertEquals(slope, shape.slope(), 1e-9);
+                assertEquals(slope, shape.above(), 1e-9);
+            }
+        }
+    }
+
+    @Test void sustainedSteepFlanksSurviveASurveyStep() {
+        for (double rise : new double[] {-80, 80}) {
+            ReliefRock.Shape shape = ReliefRock.shape((east, south) -> 500 + 1.2 * east + (east >= 0 ? rise : 0));
+            assertTrue(shape.slope() >= 1.2 - 1e-9);
+            assertTrue(open(of(Blocks.GRASS_BLOCK), shape, 0).top().is(Blocks.STONE));
+        }
+    }
+
+    @Test void rejectedStepsNeedNoExtraHeightSamples() {
+        int[] reads = {0};
+        assertNull(ReliefRock.shape((east, south) -> {
+            reads[0]++;
+            return 500 + (east >= 0 ? 80 : 0);
+        }));
+        assertEquals(9, reads[0], "reuse the inner samples and reject before reading uphill and regional heights");
+    }
+
     @Test void screeLiesBelowAFaceAndGulliesInHollows() {
         ReliefRock.Shape foot = ReliefRock.shape((east, south) -> east < 18 ? east * 0.5 : 9 + (east - 18) * 1.6);
         assertTrue(foot.above() > 0.95);
