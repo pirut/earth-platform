@@ -43,4 +43,9 @@ final class FarFramePace {
     static int meshCap(int previous, int target) {
         return target <= previous ? target : Math.min(target, previous + MESH_GROWTH);
     }
+
+    /** The meshes {@link #meshCap} grows toward: one a mesher thread a smoothed millisecond, {@code floor} to 2,048. */
+    static int meshTarget(long smoothed, int threads, int floor) {
+        return Math.max(floor, (int) Math.min(2048, smoothed / 1_000_000L * threads));
+    }
 }

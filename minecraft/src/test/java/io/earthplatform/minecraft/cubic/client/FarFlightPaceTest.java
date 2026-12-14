@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import org.junit.jupiter.api.Test;
 
 class FarFlightPaceTest {
@@ -13,13 +16,18 @@ class FarFlightPaceTest {
         for (int i = 0; i < ticks; i++) pace.tick(speed, frame);
     }
 
+    @Test void isOnByDefaultAboveTheQueueKeptAtAnyFrameRate() {
+        assertTrue(FarFlightPace.ENABLED, "no flag needed");
+        assertEquals(512, FarFlightPace.FLOOR);
+    }
+
     @Test void needsBothFlightAndSlowFrames() {
         var pace = new FarFlightPace();
         run(pace, 200, 33, SMOOTH);
         assertFalse(pace.holding(), "fast on a smooth game keeps the full queue");
         run(pace, 200, 0, SLOW_FRAME);
         assertFalse(pace.holding(), "a slow game at rest keeps the full queue");
-        assertEquals(2048, pace.meshCap(2048, 256));
+        assertEquals(2048, pace.meshCap(2048));
     }
 
     @Test void startsAndStopsOnlyAfterAChangeHasLasted() {
@@ -67,17 +75,94 @@ class FarFlightPaceTest {
         run(flight, FarFlightPace.START_TICKS, 33, SLOW_FRAME);
         long normal = 3_000_000L;
         // A backlog held back from the queue still counts, so the deadline is as long as with a full queue.
-        assertEquals(pace.uploadNanos(normal, 2048, 2048), pace.uploadNanos(normal, flight.backlog(256, 5000, 2048), 2048));
-        assertTrue(pace.uploadNanos(normal, flight.backlog(256, 5000, 2048), 2048) > normal);
-        // Half of the short queue is no backlog by itself.
+        assertEquals(pace.uploadNanos(normal, 2048, 2048), pace.uploadNanos(normal, flight.backlog(512, 5000, 2048), 2048));
+        assertTrue(pace.uploadNanos(normal, flight.backlog(512, 5000, 2048), 2048) > normal);
+        // A few meshes with nothing waiting are no backlog.
         assertEquals(normal, pace.uploadNanos(normal, flight.backlog(200, 0, 2048), 2048));
+        // A queue that never grew is not held back, so what waits counts no more than without this.
+        assertEquals(200, flight.backlog(200, 5000, FarFlightPace.FLOOR));
     }
 
-    @Test void onlyEverShortensTheQueueAndNeverEmptiesIt() {
+    @Test void onlyTrimsAGrownQueueAndNeverGoesUnderTheFloor() {
         var pace = new FarFlightPace();
         run(pace, FarFlightPace.START_TICKS, 33, SLOW_FRAME);
-        assertEquals(256, pace.meshCap(2048, 256));
-        assertEquals(256, pace.meshCap(512, 256));
-        assertEquals(100, pace.meshCap(100, 256));
+        assertEquals(512, pace.meshCap(2048));
+        assertEquals(512, pace.meshCap(513));
+        assertEquals(512, pace.meshCap(512));
+        assertEquals(100, pace.meshCap(100));
+    }
+
+    @Test void theTargetQueueIsAsItWas() {
+        assertEquals(512, FarFramePace.meshTarget(16_000_000L, 12, 512));
+        assertEquals(512, FarFramePace.meshTarget(85_000_000L, 6, 512));
+        assertEquals(516, FarFramePace.meshTarget(86_000_000L, 6, 512));
+        assertEquals(1188, FarFramePace.meshTarget(99_999_999L, 12, 512));
+        assertEquals(2048, FarFramePace.meshTarget(250_000_000L, 12, 512));
+        assertEquals(512, FarFramePace.meshTarget(250_000_000L, 2, 512));
+    }
+
+    /** The renderer's queue frame by frame, with its own pace, controller and admission; a tick a frame. */
+    private static final class Meshes {
+        private final FarFramePace pace = new FarFramePace();
+        final FarFlightPace flight = new FarFlightPace();
+        private final FarAdmission<Integer> admission = new FarAdmission<>();
+        private final LinkedHashSet<Integer> due = new LinkedHashSet<>();
+        private final ArrayDeque<Integer> meshing = new ArrayDeque<>();
+        final LinkedHashSet<Integer> done = new LinkedHashSet<>();
+        private int pacedCap = FarFlightPace.FLOOR;
+        int cap = FarFlightPace.FLOOR, wanted;
+
+        void frame(long nanos, double speed, int threads, int arriving, int finishing) {
+            for (int i = 0; i < arriving; i++) due.add(wanted++);
+            pace.frame(nanos);
+            flight.tick(speed, pace.smoothed());
+            int before = cap;
+            pacedCap = FarFramePace.meshCap(pacedCap, FarFramePace.meshTarget(pace.smoothed(), threads, FarFlightPace.FLOOR));
+            cap = FarFramePace.meshCap(cap, flight.meshCap(pacedCap));
+            assertTrue(cap >= FarFlightPace.FLOOR && cap <= 2048, "cap " + cap);
+            assertTrue(cap <= before + FarFramePace.MESH_GROWTH, "grows a step at a time");
+            if (flight.holding()) assertEquals(FarFlightPace.FLOOR, cap);
+            else assertEquals(pacedCap, Math.max(pacedCap, cap), "never over the adaptive queue");
+            int free = cap - meshing.size();
+            admission.begin(Math.min(free, due.size()));
+            for (int column : due) admission.offer(column, column);
+            admission.sort();
+            var started = new ArrayList<Integer>();
+            for (int i = 0; i < admission.size(); i++) started.add(admission.get(i));
+            admission.clear();
+            assertEquals(Math.max(0, Math.min(free, due.size())), started.size(), "the queue is filled, never overfilled");
+            for (int column : started) {
+                assertTrue(due.remove(column));
+                meshing.add(column);
+            }
+            for (int i = 0; i < finishing && !meshing.isEmpty(); i++) assertTrue(done.add(meshing.remove()), "meshed once");
+        }
+
+        int queued() { return meshing.size(); }
+
+        boolean idle() { return due.isEmpty() && meshing.isEmpty(); }
+    }
+
+    @Test void overManyFramesOfFlightTheQueueKeepsItsBoundsAndLosesNothing() {
+        var meshes = new Meshes();
+        for (int i = 0; i < 200; i++) meshes.frame(SMOOTH, 33, 12, 40, 200);
+        assertEquals(512, meshes.cap, "fast but smooth");
+        for (int i = 0; i < 200; i++) meshes.frame(100_000_000L, 0, 12, 400, 300);
+        assertEquals(1188, meshes.cap, "slow at rest keeps the adaptive queue");
+        assertEquals(1188, meshes.queued() + 300);
+        for (int i = 0; i < 400; i++) meshes.frame(100_000_000L, 33, 12, 400, 100);
+        assertTrue(meshes.flight.holding());
+        assertEquals(512, meshes.cap);
+        assertEquals(412, meshes.queued(), "drained to the floor and refilled to it");
+        // Frame times and speeds wandering between the thresholds keep it held.
+        for (int i = 0; i < 400; i++) meshes.frame(i % 40 < 20 ? 36_000_000L : 46_000_000L, i % 2 == 0 ? 15 : 33, 12, 100, 100);
+        assertTrue(meshes.flight.holding());
+        for (int i = 0; i < 200; i++) meshes.frame(100_000_000L, 0, 12, 400, 300);
+        assertFalse(meshes.flight.holding());
+        assertEquals(1188, meshes.cap, "grown back after landing");
+        for (int i = 0; i < 200; i++) meshes.frame(SMOOTH, 33, 12, 0, 300);
+        for (int i = 0; i < 2000 && !meshes.idle(); i++) meshes.frame(SMOOTH, 0, 12, 0, 300);
+        assertTrue(meshes.idle());
+        assertEquals(meshes.wanted, meshes.done.size(), "every column wanted was meshed");
     }
 }
