@@ -3,9 +3,11 @@ package io.earthplatform.minecraft.cubic.client;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
@@ -60,6 +62,52 @@ class FarLeadTest {
         assertFalse(ahead.isEmpty());
         Far.Window window = new Far.Window(bx, bz, FINEST, HOLE, OUTER), then = new Far.Window(lead[0], lead[1], FINEST, HOLE, OUTER);
         for (long key : ahead) assertTrue(!window.contains(key) && then.contains(key));
+    }
+
+    @Test void heldLeadPreviewsStillRequestTheirRealColumns() throws ReflectiveOperationException {
+        int bx = 3_189_983, bz = -4_662_177;
+        int[] lead = FarLead.at(bx, bz, 32, 0);
+        assertNotNull(lead);
+        Far.Window window = new Far.Window(bx, bz, FINEST, HOLE, OUTER);
+        LongOpenHashSet ahead = new LongOpenHashSet();
+        Far.around(lead[0], lead[1], FINEST, HOLE, OUTER, key -> {
+            if (!window.contains(key) && Far.level(key) >= Far.PREVIEW_LEVEL) ahead.add(key);
+        });
+        assertFalse(ahead.isEmpty());
+        long key = ahead.iterator().nextLong();
+        var constructor = Class.forName(FarRenderer.class.getName() + "$Column").getDeclaredConstructor(
+                long.class, int.class, LevelChunkSection[].class, char[].class, FarSurfacePacket.class, boolean.class);
+        constructor.setAccessible(true);
+        for (boolean previews : new boolean[]{false, true}) {
+            var empty = plan(bx, bz, lead, key, null, previews);
+            for (int state = 0; state < 3; state++) {
+                // Absent, real, and preview columns at the same lead-only key.
+                Object column = state == 0 ? null : constructor.newInstance(
+                        key, 0, new LevelChunkSection[0], new char[256], null, state == 2);
+                var flying = plan(bx, bz, lead, key, column, previews);
+                var still = plan(bx, bz, null, key, column, previews);
+                String context = "state=" + state + ", previews=" + previews;
+                assertEquals(state == 0 || state == 2 && previews, flying.plan.contains(key), context);
+                assertFalse(flying.previews.contains(key), context);
+                assertTrue(flying.wanted.contains(key), context);
+                assertFalse(flying.departed.contains(key), context);
+                assertArrayEquals(empty.counts, flying.counts, context);
+                for (int i = 0; i < 4; i++) assertEquals(still.counts[i], flying.counts[i], context);
+            }
+        }
+    }
+
+    // Column stays private; only the reflective fixture crosses its generic map boundary.
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static FarRenderer.PlanResult plan(int bx, int bz, int[] lead, long key, Object column, boolean previews) {
+        Long2ObjectOpenHashMap columns = new Long2ObjectOpenHashMap();
+        if (column != null) columns.put(key, column);
+        LongOpenHashSet meshed = new LongOpenHashSet(), oldWanted = new LongOpenHashSet();
+        meshed.add(key);
+        oldWanted.add(key);
+        return new FarRenderer.PlanSnapshot(bx, bz, lead, FINEST, HOLE, OUTER, 1, 0, null, Vec3.ZERO, 0, 0, FarZoom.Motion.STILL, 0, 0, null,
+                columns, meshed, new LongOpenHashSet(), new LongOpenHashSet(), oldWanted,
+                previews, new Long2IntOpenHashMap(), 20, new FarRenderer.PlanResult()).compute().out();
     }
 
     private static FarRenderer.PlanResult plan(int bx, int bz, int[] lead) {

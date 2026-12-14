@@ -1529,6 +1529,10 @@ public final class FarRenderer {
                 if (window.contains(key)) return;
                 counts[4]++;
                 if (!want(key)) missing.add(key);
+                else if (previews) {
+                    Column column = columns.get(key);
+                    if (column != null && column.preview) missing.add(key);
+                }
             });
             LongOpenHashSet zoomed = out.zoomed;
             LongArrayList zoomMissing = new LongArrayList(), zoomBare = new LongArrayList();
