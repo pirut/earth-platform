@@ -1,0 +1,514 @@
+[
+  {
+    "id": "yosemite",
+    "lat": 37.724,
+    "lon": -119.6365,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "cliff"
+  },
+  {
+    "id": "niagara",
+    "lat": 43.0799,
+    "lon": -79.0747,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "waterfall"
+  },
+  {
+    "id": "grand-canyon",
+    "lat": 36.1069,
+    "lon": -112.1129,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "canyon"
+  },
+  {
+    "id": "rainier",
+    "lat": 46.8523,
+    "lon": -121.7603,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "volcano"
+  },
+  {
+    "id": "denali",
+    "lat": 63.0695,
+    "lon": -151.0074,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "glacier"
+  },
+  {
+    "id": "florida-keys",
+    "lat": 24.5551,
+    "lon": -81.78,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "shore"
+  },
+  {
+    "id": "outer-banks",
+    "lat": 35.558,
+    "lon": -75.466,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "barrier"
+  },
+  {
+    "id": "mississippi",
+    "lat": 29.15,
+    "lon": -89.25,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "delta"
+  },
+  {
+    "id": "banff",
+    "lat": 51.1784,
+    "lon": -115.5708,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "baffin",
+    "lat": 67.05,
+    "lon": -61.3,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "arctic"
+  },
+  {
+    "id": "amazon",
+    "lat": -3.4653,
+    "lon": -62.2159,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "iguazu",
+    "lat": -25.6953,
+    "lon": -54.4367,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "waterfall"
+  },
+  {
+    "id": "patagonia",
+    "lat": -50.337,
+    "lon": -72.2648,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "glacier"
+  },
+  {
+    "id": "aconcagua",
+    "lat": -32.6532,
+    "lon": -70.0109,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "atacama",
+    "lat": -23.863,
+    "lon": -69.131,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "desert"
+  },
+  {
+    "id": "andes",
+    "lat": -13.1631,
+    "lon": -72.545,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "galapagos",
+    "lat": -0.9538,
+    "lon": -90.9656,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "island"
+  },
+  {
+    "id": "pantanal",
+    "lat": -18.0,
+    "lon": -56.5,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "wetland"
+  },
+  {
+    "id": "matterhorn",
+    "lat": 45.9763,
+    "lon": 7.6586,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "cliff"
+  },
+  {
+    "id": "mont-blanc",
+    "lat": 45.8326,
+    "lon": 6.8652,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "glacier"
+  },
+  {
+    "id": "dolomites",
+    "lat": 46.4983,
+    "lon": 11.3548,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "cliff"
+  },
+  {
+    "id": "grossglockner",
+    "lat": 47.0741,
+    "lon": 12.6939,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "iceland",
+    "lat": 64.327,
+    "lon": -20.121,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "waterfall"
+  },
+  {
+    "id": "norway",
+    "lat": 62.1,
+    "lon": 7.2,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "fjord"
+  },
+  {
+    "id": "finland",
+    "lat": 68.386,
+    "lon": 23.809,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "estonia",
+    "lat": 58.5,
+    "lon": 25.5,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "wetland"
+  },
+  {
+    "id": "pyrenees",
+    "lat": 42.632,
+    "lon": 0.657,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "scottish-highlands",
+    "lat": 57.2,
+    "lon": -4.7,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "moor"
+  },
+  {
+    "id": "rhine",
+    "lat": 47.678,
+    "lon": 8.615,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "river"
+  },
+  {
+    "id": "camargue",
+    "lat": 43.5,
+    "lon": 4.5,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "delta"
+  },
+  {
+    "id": "richat",
+    "lat": 21.124,
+    "lon": -11.402,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "desert"
+  },
+  {
+    "id": "sahara",
+    "lat": 24.5,
+    "lon": 10.5,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "desert"
+  },
+  {
+    "id": "kilimanjaro",
+    "lat": -3.0674,
+    "lon": 37.3556,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "rift-valley",
+    "lat": -2.5,
+    "lon": 36.0,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "volcano"
+  },
+  {
+    "id": "victoria-falls",
+    "lat": -17.9243,
+    "lon": 25.856,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "waterfall"
+  },
+  {
+    "id": "congo",
+    "lat": -0.5,
+    "lon": 23.5,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "namib",
+    "lat": -24.727,
+    "lon": 15.342,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "dune"
+  },
+  {
+    "id": "drakensberg",
+    "lat": -28.75,
+    "lon": 29.25,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "cliff"
+  },
+  {
+    "id": "cape-town",
+    "lat": -33.962,
+    "lon": 18.409,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "shore"
+  },
+  {
+    "id": "madagascar",
+    "lat": -18.85,
+    "lon": 48.45,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "himalaya",
+    "lat": 27.9881,
+    "lon": 86.925,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "karakoram",
+    "lat": 35.8808,
+    "lon": 76.5158,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "tibet",
+    "lat": 32.0,
+    "lon": 89.0,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "plateau"
+  },
+  {
+    "id": "mongolia",
+    "lat": 47.5,
+    "lon": 103.0,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "steppe"
+  },
+  {
+    "id": "baikal",
+    "lat": 53.5,
+    "lon": 108.0,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "lake"
+  },
+  {
+    "id": "siberia",
+    "lat": 66.0,
+    "lon": 129.0,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "japan-fuji",
+    "lat": 35.3606,
+    "lon": 138.7274,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "volcano"
+  },
+  {
+    "id": "japan-coast",
+    "lat": 38.3,
+    "lon": 141.5,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "shore"
+  },
+  {
+    "id": "mekong",
+    "lat": 10.2,
+    "lon": 105.9,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "delta"
+  },
+  {
+    "id": "borneo",
+    "lat": 1.0,
+    "lon": 114.0,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "bali",
+    "lat": -8.342,
+    "lon": 115.508,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "volcano"
+  },
+  {
+    "id": "new-guinea",
+    "lat": -4.083,
+    "lon": 137.183,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "mountain"
+  },
+  {
+    "id": "philippines",
+    "lat": 12.25,
+    "lon": 123.7,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "reef"
+  },
+  {
+    "id": "new-zealand-alps",
+    "lat": -43.595,
+    "lon": 170.142,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "glacier"
+  },
+  {
+    "id": "milford-sound",
+    "lat": -44.671,
+    "lon": 167.925,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "fjord"
+  },
+  {
+    "id": "tongariro",
+    "lat": -39.281,
+    "lon": 175.568,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "volcano"
+  },
+  {
+    "id": "blue-mountains",
+    "lat": -33.714,
+    "lon": 150.312,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "cliff"
+  },
+  {
+    "id": "uluru",
+    "lat": -25.3444,
+    "lon": 131.0369,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "desert"
+  },
+  {
+    "id": "queensland-reef",
+    "lat": -18.287,
+    "lon": 147.699,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "reef"
+  },
+  {
+    "id": "tasmania",
+    "lat": -41.68,
+    "lon": 145.96,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "forest"
+  },
+  {
+    "id": "hawaii",
+    "lat": 19.421,
+    "lon": -155.287,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "volcano"
+  },
+  {
+    "id": "greenland",
+    "lat": 69.17,
+    "lon": -49.9,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "glacier"
+  },
+  {
+    "id": "svalbard",
+    "lat": 78.2,
+    "lon": 15.6,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "arctic"
+  },
+  {
+    "id": "antarctic-peninsula",
+    "lat": -65.25,
+    "lon": -64.25,
+    "yaw": -90,
+    "pitch": 25,
+    "terrain": "glacier"
+  }
+]
