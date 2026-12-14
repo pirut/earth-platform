@@ -5,6 +5,11 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.FileVisitor;
+import java.nio.file.FileVisitResult;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
@@ -16,7 +21,6 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Stream;
 import java.util.function.Consumer;
 
 /**
@@ -329,23 +333,40 @@ public final class DiskCache {
      * {@code limit}.
      */
     static void trim(Path folder, long limit, long since, long keepAfter) {
-        if (!Files.isDirectory(folder)) return;
+        trim(folder, limit, since, keepAfter, (path, visitor) -> Files.walkFileTree(path, visitor));
+    }
+
+    /** Traversal seam for deterministic concurrent-disappearance and I/O-failure tests. */
+    @FunctionalInterface
+    interface Walker { void walk(Path folder, FileVisitor<Path> visitor) throws IOException; }
+
+    static void trim(Path folder, long limit, long since, long keepAfter, Walker walker) {
+        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return;
         record Entry(Path path, long size, long time) {}
         List<Entry> entries = new ArrayList<>();
-        long total = 0;
-        try (Stream<Path> files = Files.walk(folder)) {
-            for (Path path : (Iterable<Path>) files::iterator) {
-                BasicFileAttributes attributes;
-                try { attributes = Files.readAttributes(path, BasicFileAttributes.class); }
-                catch (IOException gone) { continue; }
-                if (!attributes.isRegularFile()) continue;
-                entries.add(new Entry(path, attributes.size(), attributes.lastModifiedTime().toMillis()));
-                total += attributes.size();
-            }
+        try {
+            // walkFileTree does not follow links and can continue after a writer moves a .part file.
+            walker.walk(folder, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFile(Path path, BasicFileAttributes attributes) {
+                    if (attributes.isRegularFile())
+                        entries.add(new Entry(path, attributes.size(), attributes.lastModifiedTime().toMillis()));
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path path, IOException failure) throws IOException {
+                    if (failure instanceof NoSuchFileException) return FileVisitResult.CONTINUE;
+                    throw failure;
+                }
+            });
         } catch (IOException | RuntimeException failure) {
             log.accept("Could not measure the Earth data cache: " + failure);
             return;
         }
+        // Never evict from a partial measurement after a real traversal failure.
+        long total = 0;
+        for (Entry entry : entries) total += entry.size;
         if (total <= limit) return;
         entries.sort(Comparator.comparingLong(Entry::time));
         long target = limit / 10 * 9, freed = 0;

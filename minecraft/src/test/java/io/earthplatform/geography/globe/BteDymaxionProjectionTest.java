@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.GeoPoint;
@@ -108,6 +109,41 @@ class BteDymaxionProjectionTest {
             assertEquals(0.0, sample[1], 1e-6);
             assertEquals(1.0, sample[2], 1e-6);
         }
+    }
+
+    @Test void rememberedAnswersMatchFreshOnesBitForBit() {
+        BteDymaxionProjection half = new BteDymaxionProjection(0.5);
+        double[] alps = BTE.toBlock(46.55, 7.98);
+        double ax = Math.floor(alps[0]), az = Math.floor(alps[1]);
+        // Two passes over more points than the memory holds, with two scales taking turns at each position.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < 64; i++) {
+                for (int j = 0; j < 64; j++) {
+                    for (double[] p : new double[][]{{ax + i, az + j}, {ax + i + 0.5, az + j + 0.5}, {(i - 32) * 700_000.0, (j - 32) * 450_000.0}}) {
+                        for (BteDymaxionProjection grid : new BteDymaxionProjection[]{BTE, half, BTE}) {
+                            assertSameBits(grid.computeGeographic(p[0], p[1]), grid.tryGeographic(p[0], p[1]), p[0], p[1]);
+                            assertSameBits(grid.computeGeographic(p[0], p[1]), grid.tryGeographic(p[0], p[1]), p[0], p[1]);
+                        }
+                    }
+                }
+            }
+        }
+        // Signed zeros are different positions, and a null answer is remembered as null.
+        for (double x : new double[]{0.0, -0.0}) {
+            for (double z : new double[]{0.0, -0.0}) assertSameBits(BTE.computeGeographic(x, z), BTE.tryGeographic(x, z), x, z);
+        }
+        assertNull(BTE.tryGeographic(50_000_000.0, 50_000_000.0));
+        assertNull(BTE.tryGeographic(50_000_000.0, 50_000_000.0));
+        assertThrows(IllegalArgumentException.class, () -> BTE.tryGeographic(Double.NaN, 0.0));
+        assertThrows(IllegalArgumentException.class, () -> BTE.tryGeographic(0.0, Double.POSITIVE_INFINITY));
+    }
+
+    private static void assertSameBits(GeoPoint fresh, GeoPoint got, double x, double z) {
+        String at = "at " + x + "," + z;
+        assertEquals(fresh == null, got == null, at);
+        if (fresh == null) return;
+        assertEquals(Double.doubleToRawLongBits(fresh.latitude()), Double.doubleToRawLongBits(got.latitude()), at);
+        assertEquals(Double.doubleToRawLongBits(fresh.longitude()), Double.doubleToRawLongBits(got.longitude()), at);
     }
 
     @Test void eastUnitPointsGeographicallyEastAndHasUnitLength() {

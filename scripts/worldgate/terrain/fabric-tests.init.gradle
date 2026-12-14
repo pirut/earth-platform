@@ -1,0 +1,20 @@
+// Opt-in test wiring only; no main sources or published jars change.
+gradle.projectsEvaluated {
+    def p = gradle.rootProject
+    if (p.name == null || !p.file('../minecraft/src/test').isDirectory()) {
+        throw new GradleException('Run this init script from the Earth fabric/ project.')
+    }
+    p.sourceSets.test.java {
+        setSrcDirs([p.file('../minecraft/src/test/java')])
+        include 'io/earthplatform/minecraft/cubic/earth/EarthTerrainRegressionProbeTest.java'
+        include 'io/earthplatform/minecraft/cubic/earth/EarthShorelineTest.java'
+    }
+    p.dependencies.add('testImplementation', p.dependencies.platform('org.junit:junit-bom:5.11.4'))
+    p.dependencies.add('testImplementation', 'org.junit.jupiter:junit-jupiter')
+    p.dependencies.add('testRuntimeOnly', 'org.junit.platform:junit-platform-launcher')
+    p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+        useJUnitPlatform()
+        maxParallelForks = 1
+        testLogging { showStandardStreams = true }
+    }
+}

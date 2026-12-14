@@ -1260,14 +1260,16 @@ final class FarGpu {
     }
 
     private void uploadLooks(FarLooks source) {
-        // After a rebind every look's pack block id may differ, so all of them go up again. One that
-        // lands while this copies leaves looksRebinds behind, and the next frame uploads them all.
-        int rebinds = source.rebinds(), from = rebinds == looksRebinds ? looksUploaded : 0;
-        int count = source.count();
+        // Capture count, revision and bytes together. A concurrent append or rebind remains
+        // pending for the next upload, never acknowledged with bytes from another generation.
+        FarLooks.Read read = source.read();
+        int rebinds = read.rebinds(), from = rebinds == looksRebinds ? looksUploaded : 0;
+        int count = read.count();
+        if (count != from) {
+            looks.ensure(count * FarLooks.TEXELS);
+            looks.upload(from * FarLooks.TEXELS, read.copy(from, count));
+        }
         looksRebinds = rebinds;
-        if (count == from) return;
-        looks.ensure(count * FarLooks.TEXELS);
-        looks.upload(from * FarLooks.TEXELS, source.copy(from, count));
         looksUploaded = count;
     }
 

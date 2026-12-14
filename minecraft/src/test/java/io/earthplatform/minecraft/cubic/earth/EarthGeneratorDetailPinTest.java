@@ -1,0 +1,201 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.net.httpserver.HttpServer;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.Lifecycle;
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.ImagerySource;
+import io.earthplatform.geography.globe.MercatorGrid;
+import io.earthplatform.geography.globe.TerrariumTileSource;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.InetSocketAddress;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import javax.imageio.ImageIO;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Verifies package-visible detail pin fields, public activation methods, and {@link EarthGenerator#farFingerprint()}
+ * cache isolation on {@link EarthGenerator}.
+ */
+class EarthGeneratorDetailPinTest {
+    private static Registry<Biome> biomes;
+    private static TerrariumTileSource tiles;
+
+    @BeforeAll
+    static void setup() throws Exception {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        MappedRegistry<Biome> r = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
+        var registries = VanillaRegistries.createLookup();
+        registries.lookupOrThrow(Registries.BIOME).listElements().forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
+        try (var in = EarthGeneratorDetailPinTest.class.getResourceAsStream("/data/earthplatform/worldgen/biome/glacial_lake.json")) {
+            var json = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+            Biome glacial = Biome.DIRECT_CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, registries), json).getOrThrow();
+            r.register(ResourceKey.create(Registries.BIOME, ResourceLocation.fromNamespaceAndPath("earthplatform", "glacial_lake")),
+                    glacial, RegistrationInfo.BUILT_IN);
+        }
+        biomes = r.freeze();
+        tiles = new TerrariumTileSource(URI.create("http://127.0.0.1:1/tiles/"), null, false, 16, 1, Duration.ofSeconds(1));
+    }
+
+    @AfterAll
+    static void tearDown() {
+        if (tiles != null) tiles.close();
+    }
+
+    private static EarthGenerator fresh() {
+        EarthGenerator earth = new EarthGenerator(1234L, biomes, EarthSettings.defaults(), tiles, null, null, null);
+        earth.customTrees(true);
+        return earth;
+    }
+
+    @Test
+    void packageVisibleFieldsDefaultFalseAndActivateIndependently() {
+        EarthGenerator earth = fresh();
+        assertFalse(earth.reliefV1);
+        assertFalse(earth.shoreV1);
+        assertFalse(earth.forestV1);
+        assertEquals("", earth.farFingerprint(), "absent pins preserve Build 98 farFingerprint");
+
+        earth.enableReliefV1();
+        assertTrue(earth.reliefV1);
+        assertTrue(earth.reliefV1());
+        assertFalse(earth.shoreV1);
+        assertFalse(earth.forestV1);
+        assertEquals("relief=v1", earth.farFingerprint());
+
+        earth.enableShoreV1();
+        assertTrue(earth.shoreV1);
+        assertTrue(earth.shoreV1());
+        assertEquals("relief=v1,shore=v1", earth.farFingerprint());
+
+        earth.enableForestV1();
+        assertTrue(earth.forestV1);
+        assertTrue(earth.forestV1());
+        assertEquals("relief=v1,shore=v1,forest=v1", earth.farFingerprint());
+
+        earth.customTrees(false);
+        assertEquals("vanillaTrees,relief=v1,shore=v1,forest=v1", earth.farFingerprint());
+    }
+
+    @Test
+    void forestFarCanopyKeepsRawReadingsWithoutTerrainClimateOrEdgeFetches() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try (var terrain = new TerrariumTileSource(base.resolve("tiles/"), null, true, 16, 1, Duration.ofSeconds(1));
+             var cover = new WorldCoverSource(base.resolve("cover/"), null, true, 16, 1, Duration.ofSeconds(1));
+             var climate = new ClimateSource(base.resolve("climate/"), null, true, 16, 1, Duration.ofSeconds(1))) {
+            EarthGenerator earth = new EarthGenerator(1234L, biomes, EarthSettings.defaults(), terrain, cover, climate, null);
+            earth.enableForestV1();
+            EarthGenerator off = new EarthGenerator(1234L, biomes, EarthSettings.defaults(), terrain, cover, climate, null);
+            int unknownGround = earth.surfaceYIfKnown(0, 0);
+            for (double height : new double[]{-1.0, 0.0, 0.6, 22.4, 37.6}) {
+                earth.setStandOverride(height);
+                off.setStandOverride(height);
+                for (int voxel : new int[]{1, 2, 4, 8}) {
+                    assertEquals((int) Math.round(height), earth.farCanopy(0, 0, voxel),
+                            "far canopy keeps the raw reading at voxel " + voxel);
+                    assertEquals(off.farCanopy(0, 0, voxel), earth.farCanopy(0, 0, voxel),
+                            "the forest pin leaves far canopy unchanged at voxel " + voxel);
+                }
+                assertEquals(-1, earth.farCanopy(0, 0, 16));
+                assertEquals(-1, earth.farCanopy(0, 0, 64));
+            }
+            earth.previewing(5);
+            try {
+                assertEquals(-1, earth.farCanopy(0, 0, 8));
+            } finally {
+                earth.previewing(0);
+            }
+            assertEquals(unknownGround, earth.surfaceYIfKnown(0, 0), "far canopy must not resolve surfaceY");
+            assertEquals(0, requests.get(), "far canopy must not fetch terrain, climate or forest edges");
+
+            earth.setStandOverride(22.4);
+            assertThrowsExactly(MissingTerrainException.class, () -> earth.canopy(0, 0),
+                    "near canopy still samples the terrain to modulate a living stand");
+            assertTrue(requests.get() > 0, "near canopy reached the terrain server");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void imageryHasTheLastWordOverReliefRock() throws Exception {
+        // A warm brown-pink, as granite looks in the mosaic: relief alone never lays anything that colour.
+        BufferedImage colour = new BufferedImage(256, 256, BufferedImage.TYPE_INT_RGB);
+        Graphics2D paint = colour.createGraphics();
+        paint.setColor(new Color(158, 104, 72));
+        paint.fillRect(0, 0, 256, 256);
+        paint.dispose();
+        ByteArrayOutputStream jpg = new ByteArrayOutputStream();
+        ImageIO.write(colour, "jpg", jpg);
+        byte[] tile = jpg.toByteArray();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, tile.length);
+            try (var out = exchange.getResponseBody()) { out.write(tile); }
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try (var imagery = new ImagerySource(base, null, true, 64, 4, Duration.ofSeconds(5));
+             var world = new EarthShorelineTest.SyntheticWorld(biomes, 40, -105,
+                     (dx, dz) -> 500 + 1.2 * Math.max(-300, Math.min(600, dx)), (dx, dz) -> WorldCoverSource.GRASSLAND)) {
+            EarthGenerator earth = world.generator;
+            earth.enableReliefV1();
+            ImageryGround ground = new ImageryGround(imagery,
+                    new MercatorGrid(EarthSettings.at(40, -105).metresPerBlock()), 1234L);
+            int[] at = new int[2];
+            int bare = 0;
+            for (int dx = -96; dx <= 96; dx += 32) for (int dz = -96; dz <= 96; dz += 32) {
+                int x = world.homeX + dx, z = world.homeZ + dz;
+                world.ground(dx, dz, at);
+                Surface relief = earth.surface(x, z, at[0], at[1], 0, 1, null);
+                if (!relief.top().is(Blocks.STONE) && !relief.top().is(Blocks.ANDESITE)) continue;
+                bare++;
+                Surface seen = earth.surface(x, z, at[0], at[1], 0, 1, ground);
+                assertFalse(seen.top().is(Blocks.STONE) || seen.top().is(Blocks.ANDESITE),
+                        "imagery recolours the rock relief bared");
+            }
+            assertTrue(bare > 0, "the steep flank bares rock");
+        } finally {
+            server.stop(0);
+        }
+    }
+}
