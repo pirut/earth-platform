@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Verifies independent opt-in v1 world detail pins ({@code earth.relief}, {@code earth.shore},
+ * Verifies independent opt-in world detail pins ({@code earth.relief}, {@code earth.shore},
  * {@code earth.forest}): absent pins preserve Build 98 behavior,
  * new worlds opt in via {@code -Dearthplatform.earth.<pin>=v1}, existing worlds are unaffected,
  * and unknown values fail fast.
@@ -66,11 +66,13 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
-    void pinParsingAcceptsAbsentAndV1AndRejectsUnknowns() {
+    void pinParsingAcceptsSupportedVersionsAndRejectsUnknowns() {
         assertFalse(CubicSettings.isReliefV1(null));
         assertFalse(CubicSettings.isReliefV1(""));
         assertTrue(CubicSettings.isReliefV1(EarthGenerator.RELIEF_V1));
-        assertThrows(IllegalStateException.class, () -> CubicSettings.isReliefV1("v2"));
+        assertFalse(CubicSettings.isReliefV1("v2"));
+        assertEquals("v2", CubicSettings.reliefVersion("v2"));
+        assertThrows(IllegalStateException.class, () -> CubicSettings.reliefVersion("v99"));
         assertThrows(IllegalStateException.class, () -> CubicSettings.isReliefV1("true"));
 
         assertFalse(CubicSettings.isShoreV1(null));
@@ -99,7 +101,9 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals("v1", props.getProperty("earth.shore"));
         assertEquals("v1", props.getProperty("earth.forest"));
 
-        assertThrows(IllegalStateException.class, () -> CubicSettings.pinRelief(new Properties(), "v2"));
+        CubicSettings.pinRelief(props, EarthGenerator.RELIEF_V2);
+        assertEquals("v2", props.getProperty("earth.relief"));
+        assertThrows(IllegalStateException.class, () -> CubicSettings.pinRelief(new Properties(), "v99"));
         assertThrows(IllegalStateException.class, () -> CubicSettings.pinShore(new Properties(), "true"));
         assertThrows(IllegalStateException.class, () -> CubicSettings.pinForest(new Properties(), "v0"));
     }
@@ -122,6 +126,7 @@ class CubicSettingsWorldDetailPinTest {
 
             EarthGenerator openedDefault = assertInstanceOf(EarthGenerator.class, CubicSettings.open(defaultWorld, 1234L, biomes));
             assertFalse(openedDefault.reliefV1());
+            assertFalse(openedDefault.reliefV2());
             assertFalse(openedDefault.shoreV1());
             assertFalse(openedDefault.forestV1());
 
@@ -139,6 +144,26 @@ class CubicSettingsWorldDetailPinTest {
             assertFalse(openedRelief.shoreV1());
             assertFalse(openedRelief.forestV1());
 
+            // V2 is independently pinned, survives reopening without the JVM flag, and has its own far cache stamp.
+            System.setProperty("earthplatform.earth.relief", "v2");
+            Path reliefV2World = tempDir.resolve("relief-v2-only");
+            CubicSettings.pinEarth(reliefV2World, EarthSettings.defaults(), "Relief v2");
+            System.clearProperty("earthplatform.earth.relief");
+            assertEquals("v2", loadProps(reliefV2World).getProperty("earth.relief"));
+            EarthGenerator openedV2 = assertInstanceOf(EarthGenerator.class, CubicSettings.open(reliefV2World, 1234L, biomes));
+            assertTrue(openedV2.reliefV2());
+            assertFalse(openedV2.reliefV1());
+            assertFalse(openedV2.shoreV1());
+            assertFalse(openedV2.forestV1());
+            openedV2.customTrees(true);
+            assertEquals("relief=v2", openedV2.farFingerprint());
+            openedV2.enableReliefV1();
+            assertFalse(openedV2.reliefV2());
+            assertEquals("relief=v1", openedV2.farFingerprint());
+            openedV2.enableReliefV2();
+            assertFalse(openedV2.reliefV1());
+            assertEquals("relief=v2", openedV2.farFingerprint());
+
             System.setProperty("earthplatform.earth.shore", "v1");
             System.setProperty("earthplatform.earth.forest", "v1");
             Path multiWorld = tempDir.resolve("shore-forest");
@@ -148,12 +173,16 @@ class CubicSettingsWorldDetailPinTest {
             assertTrue(openedMulti.forestV1());
 
             // 3. Opt-in JVM properties do not alter an already-pinned Build 98 world.
-            System.setProperty("earthplatform.earth.relief", "v1");
+            System.setProperty("earthplatform.earth.relief", "v2");
             EarthGenerator reopenedDefault = assertInstanceOf(EarthGenerator.class, CubicSettings.open(defaultWorld, 1234L, biomes));
             assertFalse(reopenedDefault.reliefV1());
+            assertFalse(reopenedDefault.reliefV2());
             assertFalse(reopenedDefault.shoreV1());
             assertFalse(reopenedDefault.forestV1());
             assertNull(loadProps(defaultWorld).getProperty("earth.relief"));
+            EarthGenerator reopenedV1 = assertInstanceOf(EarthGenerator.class, CubicSettings.open(reliefWorld, 1234L, biomes));
+            assertTrue(reopenedV1.reliefV1());
+            assertFalse(reopenedV1.reliefV2());
 
             // 4. Unknown opt-in JVM property fails fast when pinning a new world.
             clearPinProperties();
@@ -165,7 +194,7 @@ class CubicSettingsWorldDetailPinTest {
             // 5. Unknown values in saved generator.properties fail fast on open for each pin.
             for (String key : new String[]{"earth.relief", "earth.shore", "earth.forest"}) {
                 Path badWorld = tempDir.resolve("bad-" + key);
-                writeEarthProperties(badWorld, Map.of(key, "v2"));
+                writeEarthProperties(badWorld, Map.of(key, "v99"));
                 assertThrows(IllegalStateException.class, () -> CubicSettings.open(badWorld, 1234L, biomes),
                         "unknown value for " + key + " must fail fast");
             }

@@ -148,11 +148,12 @@ public final class EarthGenerator extends SurfaceGenerator {
     private boolean hydrologyV2, levelLakeInteriors;
     public static final String ALPINE_FACES = "v1";
     private boolean alpineFaces;
-    /** Opt-in v1 world detail pins; absent pins preserve Build 98 behavior. */
+    /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
     public static final String RELIEF_V1 = "v1";
+    public static final String RELIEF_V2 = "v2";
     public static final String SHORE_V1 = "v1";
     public static final String FOREST_V1 = "v1";
-    boolean reliefV1, shoreV1, forestV1;
+    boolean reliefV1, reliefV2, shoreV1, forestV1;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -634,8 +635,10 @@ public final class EarthGenerator extends SurfaceGenerator {
     public void enableAlpineFaces() { alpineFaces = true; }
     public boolean alpineFaces() { return alpineFaces; }
 
-    public void enableReliefV1() { reliefV1 = true; }
+    public void enableReliefV1() { reliefV1 = true; reliefV2 = false; }
     public boolean reliefV1() { return reliefV1; }
+    public void enableReliefV2() { reliefV2 = true; reliefV1 = false; }
+    public boolean reliefV2() { return reliefV2; }
     public void enableShoreV1() { shoreV1 = true; }
     public boolean shoreV1() { return shoreV1; }
     public void enableForestV1() { forestV1 = true; }
@@ -5682,7 +5685,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(level)) : WATER_ZOOM);
         double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
         if (!(mpb > 0)) return made;
-        ReliefRock.Shape shape = ReliefRock.shape((east, south) -> dem.metres(x + 0.5 + east / mpb, z + 0.5 + south / mpb));
+        ReliefRock.Shape shape = ReliefRock.shape((east, south) -> dem.metres(x + 0.5 + east / mpb, z + 0.5 + south / mpb), reliefV2);
         if (shape == null) return made;
         for (int k = 0; k < 8; k += 2)
             if (cover(x + (int) RING_X[k] * 12, z + (int) RING_Z[k] * 12, voxel) == WorldCoverSource.WATER) return made;
@@ -5765,7 +5768,7 @@ public final class EarthGenerator extends SurfaceGenerator {
             }
             // Layered country already shows its own beds, so relief rock stays off it.
             Strata.Layers rock = quick() ? null : cachedStrata(x, z);
-            if (reliefV1 && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
+            if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
@@ -7212,10 +7215,11 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
-        if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
+        if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
+        else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + SHORE_V1);
         if (forestV1) appendStamp(stamp, "forest=" + FOREST_V1);
         return stamp.toString();

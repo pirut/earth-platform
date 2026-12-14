@@ -186,8 +186,10 @@ public final class CubicSettings {
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
                 earth.caveLavaDepth(caveLavaDepth(properties));
-                // Independent opt-in v1 world detail pins; absent pins preserve Build 98 behavior.
-                if (reliefV1(properties.getProperty("earth.relief", ""), file)) earth.enableReliefV1();
+                // Independent opt-in world detail pins; absent pins preserve Build 98 behavior.
+                String relief = reliefVersion(properties.getProperty("earth.relief", ""), file);
+                if (EarthGenerator.RELIEF_V1.equals(relief)) earth.enableReliefV1();
+                else if (EarthGenerator.RELIEF_V2.equals(relief)) earth.enableReliefV2();
                 if (shoreV1(properties.getProperty("earth.shore", ""), file)) earth.enableShoreV1();
                 if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
                 yield earth;
@@ -291,8 +293,8 @@ public final class CubicSettings {
         catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
     }
 
-    /** Opt-in {@code earth.relief} pin for new worlds via {@code -Dearthplatform.earth.relief=v1}; absent by default. */
-    static String reliefSetting() { return optInV1Property("earthplatform.earth.relief", "earth.relief", EarthGenerator.RELIEF_V1); }
+    /** Opt-in {@code earth.relief} pin for new worlds: v1 or v2; absent by default. */
+    static String reliefSetting() { return reliefVersion(System.getProperty("earthplatform.earth.relief")); }
     /** Opt-in {@code earth.shore} pin for new worlds via {@code -Dearthplatform.earth.shore=v1}; absent by default. */
     static String shoreSetting() { return optInV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
     /** Opt-in {@code earth.forest} pin for new worlds via {@code -Dearthplatform.earth.forest=v1}; absent by default. */
@@ -305,7 +307,10 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported " + pinKey + " '" + raw + "' in -D" + systemProperty);
     }
 
-    static void pinRelief(Properties properties, String value) { pinOptInV1(properties, "earth.relief", value, EarthGenerator.RELIEF_V1); }
+    static void pinRelief(Properties properties, String value) {
+        String version = reliefVersion(value);
+        if (!version.isEmpty()) properties.setProperty("earth.relief", version);
+    }
     static void pinShore(Properties properties, String value) { pinOptInV1(properties, "earth.shore", value, EarthGenerator.SHORE_V1); }
     static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
 
@@ -315,7 +320,13 @@ public final class CubicSettings {
         properties.setProperty(key, expected);
     }
 
-    static boolean isReliefV1(String value) { return parseV1Pin("earth.relief", value, EarthGenerator.RELIEF_V1); }
+    static String reliefVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (EarthGenerator.RELIEF_V1.equals(value) || EarthGenerator.RELIEF_V2.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.relief '" + value + "'");
+    }
+
+    static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
     static boolean isShoreV1(String value) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1); }
     static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
 
@@ -325,7 +336,10 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
     }
 
-    private static boolean reliefV1(String value, Path file) { return parseV1Pin("earth.relief", value, EarthGenerator.RELIEF_V1, file); }
+    private static String reliefVersion(String value, Path file) {
+        try { return reliefVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.relief '" + value + "' in " + file, failure); }
+    }
     private static boolean shoreV1(String value, Path file) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1, file); }
     private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
 

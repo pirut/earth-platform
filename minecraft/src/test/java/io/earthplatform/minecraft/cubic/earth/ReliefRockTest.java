@@ -118,6 +118,79 @@ class ReliefRockTest {
         assertTrue(open(of(Blocks.GRASS_BLOCK), gully, -0.5).top().is(Blocks.COARSE_DIRT));
     }
 
+    @Test void v2RejectsIsolatedJoinsOnModerateSlopesWithoutChangingV1() {
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        for (double slope : new double[] {0.4, 0.6}) {
+            // The reported case: one 20 m join beyond the near sample creates v1 scree.
+            ReliefRock.Heights joined = (east, south) -> 500 + slope * east + (east >= 40 ? 20 : 0);
+            assertTrue(open(grass, ReliefRock.shape(joined), 0).top().is(Blocks.GRAVEL), "preserve v1 scree");
+            assertSame(grass, open(grass, ReliefRock.shape(joined, true), 0));
+            for (double angle : new double[] {0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4, Math.PI}) {
+                double ux = Math.cos(angle), uz = Math.sin(angle);
+                for (double rise : new double[] {-80, -20, 20, 80})
+                    for (int offset = -64; offset <= 64; offset += 2) {
+                        final int edge = offset;
+                        ReliefRock.Shape shape = ReliefRock.shape((east, south) -> {
+                            double along = east * ux + south * uz;
+                            return 500 + slope * along + (along >= edge ? rise : 0);
+                        }, true);
+                        assertTrue(shape == null || shape.above() < 0.95, "one join cannot support both uphill intervals");
+                        assertTrue(!open(grass, shape, 0).top().is(Blocks.GRAVEL), "one join cannot create a scree band");
+                    }
+            }
+        }
+    }
+
+    @Test void v2DoesNotTurnEitherSideOfASurveyJoinIntoARibOrHollow() {
+        Surface grass = of(Blocks.GRASS_BLOCK);
+        for (double slope : new double[] {0.4, 0.6})
+            for (double rise : new double[] {-24, 24})
+                for (int edge : new int[] {-6, 6}) {
+                    ReliefRock.Heights joined = (east, south) -> 500 + slope * east + (east >= edge ? rise : 0);
+                    ReliefRock.Shape v1 = ReliefRock.shape(joined), v2 = ReliefRock.shape(joined, true);
+                    assertEquals(Math.abs(rise) / 48, Math.abs(v1.hollow()), 1e-9, "v1 retains step curvature");
+                    assertEquals(0, v2.hollow(), 1e-9, "v2 discards unsupported step curvature");
+                    assertSame(grass, open(grass, v2, 0), "neither side of a join adds an outcrop or soil patch");
+                    if (slope == 0.4 && rise == 24 && edge == -6)
+                        assertTrue(open(grass, v1, 0).top().is(Blocks.STONE), "preserve the reported v1 outcrop");
+                }
+        ReliefRock.Shape gully = ReliefRock.shape((east, south) -> east * 0.65 + south * south / 100, true);
+        assertTrue(gully.hollow() > 0.02, "real curvature survives on a sustained flank");
+        assertTrue(open(grass, gully, -0.5).top().is(Blocks.COARSE_DIRT));
+    }
+
+    @Test void v2KeepsRealCliffsOutcropsAndTalusWithTheSameSampleBudget() {
+        for (double angle : new double[] {0, Math.PI / 4, Math.PI / 2, 3 * Math.PI / 4, Math.PI}) {
+            double ux = Math.cos(angle), uz = Math.sin(angle);
+            for (double slope : new double[] {0.4, 0.6, 0.7, 1.2, 2}) {
+                ReliefRock.Heights plane = (east, south) -> 500 + slope * (east * ux + south * uz);
+                ReliefRock.Shape v1 = ReliefRock.shape(plane), v2 = ReliefRock.shape(plane, true);
+                assertEquals(v1.slope(), v2.slope(), 1e-9);
+                assertEquals(v1.above(), v2.above(), 1e-9);
+                assertEquals(v1.hollow(), v2.hollow(), 1e-9);
+                assertEquals(v1.range(), v2.range(), 1e-9);
+            }
+            ReliefRock.Shape cliff = ReliefRock.shape((east, south) -> 500 + 1.2 * (east * ux + south * uz), true);
+            assertTrue(open(of(Blocks.GRASS_BLOCK), cliff, 0).top().is(Blocks.STONE));
+            ReliefRock.Shape outcrop = ReliefRock.shape((east, south) -> 500 + 0.7 * (east * ux + south * uz), true);
+            assertTrue(open(of(Blocks.GRASS_BLOCK), outcrop, 0.8).top().is(Blocks.STONE));
+            int[] reads = {0};
+            ReliefRock.Shape talus = ReliefRock.shape((east, south) -> {
+                reads[0]++;
+                double along = east * ux + south * uz;
+                return 500 + (along < 12 ? along * 0.5 : 6 + (along - 12) * 1.6);
+            }, true);
+            assertEquals(15, reads[0], "v2 reuses v1's samples");
+            assertTrue(open(of(Blocks.GRASS_BLOCK), talus, 0).top().is(Blocks.GRAVEL));
+        }
+        int[] reads = {0};
+        assertNull(ReliefRock.shape((east, south) -> {
+            reads[0]++;
+            return 500 + (east >= 0 ? 80 : 0);
+        }, true));
+        assertEquals(9, reads[0], "v2 retains early rejection");
+    }
+
     @Test void guardsSnowIceTownsFieldsAndForest() {
         ReliefRock.Shape steep = plane(1.2);
         for (Block block : new Block[] {Blocks.SNOW_BLOCK, Blocks.PACKED_ICE, Blocks.BLUE_ICE, Blocks.POWDER_SNOW, Blocks.CLAY, Blocks.TERRACOTTA}) {
@@ -150,23 +223,26 @@ class ReliefRockTest {
                 (dx, dz) -> 500 + 1.2 * Math.max(-300, Math.min(600, dx)), (dx, dz) -> WorldCoverSource.GRASSLAND)) {
             EarthGenerator earth = world.generator;
             int[] ground = new int[2];
-            int painted = 0;
-            for (int voxel : new int[] {1, 8})
+            int[] painted = {0, 0};
+            for (boolean v2 : new boolean[] {false, true}) for (int voxel : new int[] {1, 8})
                 for (int dx = -96; dx <= 96; dx += 32) for (int dz = -96; dz <= 96; dz += 32) {
                     int x = world.homeX + dx, z = world.homeZ + dz;
                     earth.reliefV1 = false;
+                    earth.reliefV2 = false;
                     world.ground(dx, dz, ground);
                     int y = ground[0], water = ground[1];
                     Surface off = earth.surface(x, z, y, water, 3, voxel, null);
-                    earth.reliefV1 = true;
+                    earth.reliefV1 = !v2;
+                    earth.reliefV2 = v2;
                     world.ground(dx, dz, ground);
                     assertEquals(y, ground[0]);
                     assertEquals(water, ground[1]);
                     Surface on = earth.surface(x, z, y, water, 3, voxel, null);
                     assertEquals(off.biome(), on.biome());
-                    if (!off.top().equals(on.top())) painted++;
+                    if (!off.top().equals(on.top())) painted[v2 ? 1 : 0]++;
                 }
-            assertTrue(painted > 0, "a steep flank shows rock");
+            assertTrue(painted[0] > 0, "v1 shows rock on a steep flank");
+            assertTrue(painted[1] > 0, "v2 shows rock on a steep flank");
         }
     }
 
