@@ -1824,14 +1824,19 @@ public final class EarthGenerator extends SurfaceGenerator {
         for (int k = 0; k < 4; k++) {
             int dx = RING_STEP_X[k] * stride, dz = RING_STEP_Z[k] * stride;
             int maxSteps = Math.max(2, k < 2 ? BRIDGE_SPAN / stride : (int) Math.round(BRIDGE_SPAN / (stride * SQRT2)));
-            long a = waterAcross(x, z, -dx, -dz, maxSteps - 1, cover, water);
+            long a = waterAcross(x, z, -dx, -dz, maxSteps - 1, cover);
             if (a == 0L) continue;
             int stepsA = (int) ((a >>> 32) & 0xFFFF);
-            long b = waterAcross(x, z, dx, dz, maxSteps - stepsA, cover, water);
+            long b = waterAcross(x, z, dx, dz, maxSteps - stepsA, cover);
             if (b == 0L) continue;
             boolean built = startBuilt || (a >>> 48) != 0 || (b >>> 48) != 0;
-            int levelA = (int) a, levelB = (int) b;
-            if (built && Math.abs(levelA - levelB) <= 1) return Math.min(levelA, levelB);
+            if (!built) continue;
+            // Classify water only after both first-water endpoints and a built-up deck are known.
+            int stepsB = (int) ((b >>> 32) & 0xFFFF);
+            int levelA = water.level(x - stepsA * dx, z - stepsA * dz);
+            if (levelA == DRY) continue;
+            int levelB = water.level(x + stepsB * dx, z + stepsB * dz);
+            if (levelB != DRY && Math.abs(levelA - levelB) <= 1) return Math.min(levelA, levelB);
         }
         return DRY;
     }
@@ -1853,18 +1858,18 @@ public final class EarthGenerator extends SurfaceGenerator {
     private static final int[] RING_STEP_X = {1, 0, 1, 1}, RING_STEP_Z = {0, 1, 1, -1};
 
     /**
-     * First water reached from a column along a step past built-up or bare deck cover, packed as
-     * {@code (sawBuiltUp << 48) | (steps << 32) | (level & 0xFFFFFFFFL)}, or {@code 0L} if dry.
+     * First water or no-data cover reached past built-up or bare deck cover, packed as
+     * {@code (sawBuiltUp << 48) | (steps << 32)}, or {@code 0L} if no endpoint is found.
+     * Stop at that first endpoint even when its later water-level classification is dry.
      */
-    private static long waterAcross(int x, int z, int dx, int dz, int steps, CoverProbe cover, LevelProbe water) {
+    private static long waterAcross(int x, int z, int dx, int dz, int steps, CoverProbe cover) {
         boolean built = false;
         for (int i = 1; i <= steps; i++) {
             int px = x + i * dx, pz = z + i * dz, code = cover.cover(px, pz);
             if (code == WorldCoverSource.BUILT_UP) { built = true; continue; }
             if (code == WorldCoverSource.BARE) continue;
             if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA) return 0L;
-            int level = water.level(px, pz);
-            return level == DRY ? 0L : (built ? 1L << 48 : 0L) | (long) i << 32 | level & 0xFFFFFFFFL;
+            return (built ? 1L << 48 : 0L) | (long) i << 32;
         }
         return 0L;
     }

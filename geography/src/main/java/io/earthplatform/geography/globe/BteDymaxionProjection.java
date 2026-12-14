@@ -200,9 +200,44 @@ public record BteDymaxionProjection(double metresPerBlock) implements GlobeProje
         return new double[]{py * s, px * s};
     }
 
+    /**
+     * Recent inverse answers on one thread. {@link #localJacobian} reads a point and its two
+     * neighbours, so adjacent columns, and callers that sample a point and then its scale, ask
+     * for the same positions again. Matches the exact bits, so an answer is always the one computed.
+     */
+    private static final class Recent {
+        static final int BITS = 10;
+        final double[] xs = new double[1 << BITS];
+        final double[] zs = new double[1 << BITS];
+        /** Metres per block of the projection that answered; 0 marks an empty slot. */
+        final double[] scales = new double[1 << BITS];
+        final GeoPoint[] points = new GeoPoint[1 << BITS];
+
+        static int slot(long x, long z) {
+            return (int) ((x * 0x9E3779B97F4A7C15L + z) * 0xD1B54A32D192ED03L >>> 64 - BITS);
+        }
+    }
+
+    private static final ThreadLocal<Recent> RECENT = ThreadLocal.withInitial(Recent::new);
+
     @Override public GeoPoint tryGeographic(double x, double z) {
         if (!Double.isFinite(x) || !Double.isFinite(z))
             throw new IllegalArgumentException("Non-finite block position");
+        Recent recent = RECENT.get();
+        long xBits = Double.doubleToRawLongBits(x), zBits = Double.doubleToRawLongBits(z);
+        int slot = Recent.slot(xBits, zBits);
+        if (Double.doubleToRawLongBits(recent.xs[slot]) == xBits && Double.doubleToRawLongBits(recent.zs[slot]) == zBits
+                && recent.scales[slot] == metresPerBlock) return recent.points[slot];
+        GeoPoint point = computeGeographic(x, z);
+        recent.xs[slot] = x;
+        recent.zs[slot] = z;
+        recent.scales[slot] = metresPerBlock;
+        recent.points[slot] = point;
+        return point;
+    }
+
+    /** {@link #tryGeographic} worked out afresh for a finite position. */
+    GeoPoint computeGeographic(double x, double z) {
         double s = scale();
         double bx = x / s;
         double by = -z / s;
