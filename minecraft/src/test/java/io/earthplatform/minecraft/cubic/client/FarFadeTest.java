@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.client;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -69,9 +70,10 @@ class FarFadeTest {
         }
     }
 
-    @Test void theLeadIsOnlyFlyingFast() {
+    @Test void theLeadIsOnlyFlying() {
         assertNull(FarLead.at(100, 200, 4.3, 0.0));
-        assertNull(FarLead.at(100, 200, 120.0, 100.0));
+        assertNull(FarLead.at(100, 200, 5.0, 5.0));
+        assertArrayEquals(new int[]{196, 200}, FarLead.at(100, 200, 32.0, 0.0));
         int[] lead = FarLead.at(100, 200, 1440.0, -300.0);
         assertEquals(100 + 4320, lead[0]);
         assertEquals(200 - 900, lead[1]);
