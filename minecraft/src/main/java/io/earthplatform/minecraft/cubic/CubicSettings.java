@@ -190,7 +190,6 @@ public final class CubicSettings {
                 if (reliefV1(properties.getProperty("earth.relief", ""), file)) earth.enableReliefV1();
                 if (shoreV1(properties.getProperty("earth.shore", ""), file)) earth.enableShoreV1();
                 if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
-                if (overhangsV1(properties.getProperty("earth.overhangs", ""), file)) earth.enableOverhangsV1();
                 yield earth;
             }
             default -> throw new IllegalStateException("Unknown cubic generator '" + id + "' in " + file);
@@ -249,7 +248,6 @@ public final class CubicSettings {
         pinRelief(properties, reliefSetting());
         pinShore(properties, shoreSetting());
         pinForest(properties, forestSetting());
-        pinOverhangs(properties, overhangsSetting());
         if (imageryEnabled()) properties.setProperty("earth.imagery", ImagerySource.DATASET_ID);
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
@@ -299,8 +297,6 @@ public final class CubicSettings {
     static String shoreSetting() { return optInV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
     /** Opt-in {@code earth.forest} pin for new worlds via {@code -Dearthplatform.earth.forest=v1}; absent by default. */
     static String forestSetting() { return optInV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
-    /** Opt-in {@code earth.overhangs} pin for new worlds via {@code -Dearthplatform.earth.overhangs=v1}; absent by default. */
-    static String overhangsSetting() { return optInV1Property("earthplatform.earth.overhangs", "earth.overhangs", EarthGenerator.OVERHANGS_V1); }
 
     private static String optInV1Property(String systemProperty, String pinKey, String expected) {
         String raw = System.getProperty(systemProperty);
@@ -312,7 +308,6 @@ public final class CubicSettings {
     static void pinRelief(Properties properties, String value) { pinOptInV1(properties, "earth.relief", value, EarthGenerator.RELIEF_V1); }
     static void pinShore(Properties properties, String value) { pinOptInV1(properties, "earth.shore", value, EarthGenerator.SHORE_V1); }
     static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
-    static void pinOverhangs(Properties properties, String value) { pinOptInV1(properties, "earth.overhangs", value, EarthGenerator.OVERHANGS_V1); }
 
     private static void pinOptInV1(Properties properties, String key, String value, String expected) {
         if (value == null || value.isEmpty()) return;
@@ -323,7 +318,6 @@ public final class CubicSettings {
     static boolean isReliefV1(String value) { return parseV1Pin("earth.relief", value, EarthGenerator.RELIEF_V1); }
     static boolean isShoreV1(String value) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1); }
     static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
-    static boolean isOverhangsV1(String value) { return parseV1Pin("earth.overhangs", value, EarthGenerator.OVERHANGS_V1); }
 
     private static boolean parseV1Pin(String key, String value, String expected) {
         if (value == null || value.isEmpty()) return false;
@@ -334,7 +328,6 @@ public final class CubicSettings {
     private static boolean reliefV1(String value, Path file) { return parseV1Pin("earth.relief", value, EarthGenerator.RELIEF_V1, file); }
     private static boolean shoreV1(String value, Path file) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1, file); }
     private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
-    private static boolean overhangsV1(String value, Path file) { return parseV1Pin("earth.overhangs", value, EarthGenerator.OVERHANGS_V1, file); }
 
     private static boolean parseV1Pin(String key, String value, String expected, Path file) {
         try { return parseV1Pin(key, value, expected); }

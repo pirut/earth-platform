@@ -152,8 +152,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     public static final String RELIEF_V1 = "v1";
     public static final String SHORE_V1 = "v1";
     public static final String FOREST_V1 = "v1";
-    public static final String OVERHANGS_V1 = "v1";
-    boolean reliefV1, shoreV1, forestV1, overhangsV1;
+    boolean reliefV1, shoreV1, forestV1;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -641,8 +640,6 @@ public final class EarthGenerator extends SurfaceGenerator {
     public boolean shoreV1() { return shoreV1; }
     public void enableForestV1() { forestV1 = true; }
     public boolean forestV1() { return forestV1; }
-    public void enableOverhangsV1() { overhangsV1 = true; }
-    public boolean overhangsV1() { return overhangsV1; }
 
     /** Narrow river map used by this world, or null when disabled. */
     @Nullable public RiverMap rivers() { return rivers; }
@@ -5669,14 +5666,17 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
-        Surface made = columnSurface(x, z, y, water, slope, voxel, imageryGround);
-        if (reliefV1) made = relieved(made, x, z, y, water, voxel);
-        return withoutCoarseDirt(made);
+        return withoutCoarseDirt(columnSurface(x, z, y, water, slope, voxel, imageryGround));
     }
 
-    /** {@link ReliefRock}'s cliff, outcrop and scree materials over a column's surface; heights are untouched. */
-    private Surface relieved(Surface made, int x, int z, int y, int water, int voxel) {
-        if (cover == null || water != DRY || y <= SEA + 4) return made;
+    /**
+     * {@link ReliefRock}'s cliff, outcrop and scree materials over a dry column's land-cover surface, before imagery;
+     * heights are untouched. The cheap tests come first, so ineligible columns read no elevation.
+     *
+     * @param code the column's mapped cover, before any stand-in for missing data
+     */
+    @Nullable private Surface relieved(@Nullable Surface made, int code, Local local, int x, int z, int y, int voxel) {
+        if (made == null || y <= SEA + 4 || !reliefTop(made.top()) || !ReliefRock.natural(code) || inTown(x, z, voxel)) return made;
         // Far voxels read their own level's coarser tiles rather than fetching fine ones over their whole square.
         int level = Integer.numberOfTrailingZeros(voxel);
         GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(level)) : WATER_ZOOM);
@@ -5684,17 +5684,18 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (!(mpb > 0)) return made;
         ReliefRock.Shape shape = ReliefRock.shape((east, south) -> dem.metres(x + 0.5 + east / mpb, z + 0.5 + south / mpb));
         if (shape == null) return made;
-        int code = groundCover(x, z, voxel);
-        if (!ReliefRock.natural(code) || inTown(x, z, voxel)) return made;
         for (int k = 0; k < 8; k += 2)
             if (cover(x + (int) RING_X[k] * 12, z + (int) RING_Z[k] * 12, voxel) == WorldCoverSource.WATER) return made;
-        // Layered country already shows its own beds.
-        if (!quick() && cachedStrata(x, z) != null) return made;
-        Local local = local(x, z, y);
         double broad = 0.7 * patches.getValue(x / 67.0 + 151.7, z / 67.0 - 88.3) + 0.3 * patches.getValue(x / 19.0 - 37.2, z / 19.0 + 64.9);
         double kind = 0.75 * patches.getValue(x / 143.0 - 211.4, z / 143.0 + 17.6) + 0.25 * patches.getValue(x / 37.0 + 5.5, z / 37.0 - 119.1);
         int bedY = y + Mth.floor(5 * patches.getValue(x / 311.0 + 44.0, z / 311.0 + 201.0));
         return ReliefRock.apply(made, code, shape, maps == null ? EarthMaps.NO_ROCK : rock(x, z), local.rain(), local.temperature(), broad, kind, bedY);
+    }
+
+    /** The tops {@link ReliefRock#apply} can change: rock, soil and loose ground. */
+    private static boolean reliefTop(BlockState top) {
+        return top.is(Blocks.STONE) || top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.COARSE_DIRT) || top.is(Blocks.PODZOL)
+                || top.is(Blocks.GRAVEL) || top.is(Blocks.SAND) || top.is(Blocks.RED_SAND);
     }
 
     private Surface columnSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
@@ -5736,6 +5737,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         }
         if (local != null) {
             int code = groundCover(x, z, voxel);
+            int mapped = code;
             boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
             if (built) code = townWild(x, z, voxel);
             Surface covered = code == WorldCoverSource.NO_DATA ? null : covered(code, x, z, y, local, steep, roll, slope, voxel, modded);
@@ -5761,11 +5763,13 @@ public final class EarthGenerator extends SurfaceGenerator {
                                 covered.grass(), covered.flowers(), covered.ferns(), covered.broadleaf(), covered.scrub());
                 }
             }
+            // Layered country already shows its own beds, so relief rock stays off it.
+            Strata.Layers rock = quick() ? null : cachedStrata(x, z);
+            if (reliefV1 && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
-            Strata.Layers rock = quick() ? null : cachedStrata(x, z);
             return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
         }
         if (t < -8) {
@@ -6119,7 +6123,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                     double evergreen = forestEvergreenShare(x, z);
                     return EarthForestRules.modulateForestSurface(
                             s, local, steep, patch, carbon, openNeighbors, evergreen, modded,
-                            GRASS, DIRT, PODZOL, MOSS, COARSE_DIRT);
+                            GRASS, DIRT, PODZOL);
                 }
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
                 if (steep > 0.8) return new Surface(s.biome(), patch > 0.35 ? PODZOL : GRASS, DIRT, s.trees() * 3 / 4, s.spruce(), s.birch(),
@@ -7208,13 +7212,12 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !shoreV1 && !forestV1 && !overhangsV1) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + SHORE_V1);
         if (forestV1) appendStamp(stamp, "forest=" + FOREST_V1);
-        if (overhangsV1) appendStamp(stamp, "overhangs=" + OVERHANGS_V1);
         return stamp.toString();
     }
 
@@ -7364,7 +7367,10 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected int farCanopy(int x, int z, int voxel) {
-        return modulatedCanopy(x, z, voxel);
+        // Far crowns only use canopy to distinguish treeless columns. Keep the measured
+        // height without terrain, climate or edge sampling, including at voxel 8.
+        double height = standHeight(x, z, voxel);
+        return height < 0 ? -1 : (int) Math.round(height);
     }
 
     private int modulatedCanopy(int x, int z, int voxel) {

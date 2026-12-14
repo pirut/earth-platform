@@ -158,9 +158,7 @@ final class EarthForestRules {
             ModdedBiomes modded,
             BlockState grass,
             BlockState dirt,
-            BlockState podzol,
-            BlockState moss,
-            BlockState coarseDirt) {
+            BlockState podzol) {
         double moisture = moistureIndex(local.rain(), local.temperature(), soilCarbon);
         double edge = edgeExposure(openNeighbors, patch);
         SeasonRegime regime = seasonRegime(local);
@@ -180,6 +178,8 @@ final class EarthForestRules {
         boolean ferns = base.ferns();
         Tree broadleaf = base.broadleaf();
 
+        // New forest floors stay on grass or podzol: shared tree placement rejects
+        // moss and coarse dirt. Existing base substrates retain their legacy behavior.
         // Seasonal climatology adjustments (never wall-clock dependent).
         boolean deciduousBroadleaf = evergreenBroadleaf < 0.0 || evergreenBroadleaf < 0.55;
         switch (regime) {
@@ -200,7 +200,6 @@ final class EarthForestRules {
                 if (local.warmest() >= 21.0) {
                     densityScale *= 0.88;
                     if (moisture < 0.45) ferns = false;
-                    if (top == grass && steep > 0.45 && patch > 0.25) top = coarseDirt;
                 }
             }
             case MONSOON_DRY_WINTER -> {
@@ -221,7 +220,7 @@ final class EarthForestRules {
                 if (moisture > 0.72 && local.temperature() < 12.0) {
                     ferns = true;
                     if (top == grass && steep < 0.7) {
-                        if (patch > 0.32) top = moss;
+                        if (patch > 0.32) top = podzol;
                         else if (patch < -0.35) top = podzol;
                     }
                 }
@@ -229,7 +228,7 @@ final class EarthForestRules {
             case EVERWET -> {
                 if (moisture > 0.75 && local.temperature() < 16.0) {
                     ferns = true;
-                    if (top == grass && steep < 0.65 && patch > 0.42) top = moss;
+                    if (top == grass && steep < 0.65 && patch > 0.42) top = podzol;
                 }
             }
             case ARID -> {

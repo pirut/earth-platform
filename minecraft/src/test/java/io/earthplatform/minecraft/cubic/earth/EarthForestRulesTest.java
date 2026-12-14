@@ -67,18 +67,16 @@ class EarthForestRulesTest {
         BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState();
         BlockState dirt = Blocks.DIRT.defaultBlockState();
         BlockState podzol = Blocks.PODZOL.defaultBlockState();
-        BlockState moss = Blocks.MOSS_BLOCK.defaultBlockState();
-        BlockState coarse = Blocks.COARSE_DIRT.defaultBlockState();
 
         var local = new EarthGenerator.Local(ClimateZone.CONTINENTAL, 10.0, 20.5, 950.0, ClimateSource.DFB);
         var base = new Surface(modded.woodland, grass, dirt, 85, 0, 2, 90, 130, false);
 
         Surface interior = EarthForestRules.modulateForestSurface(
-                base, local, 0.15, 0.0, 0.5, 0, 0.1, modded, grass, dirt, podzol, moss, coarse);
+                base, local, 0.15, 0.0, 0.5, 0, 0.1, modded, grass, dirt, podzol);
         Surface margin = EarthForestRules.modulateForestSurface(
-                base, local, 0.15, 0.0, 0.5, 2, 0.1, modded, grass, dirt, podzol, moss, coarse);
+                base, local, 0.15, 0.0, 0.5, 2, 0.1, modded, grass, dirt, podzol);
         Surface tip = EarthForestRules.modulateForestSurface(
-                base, local, 0.15, 0.0, 0.5, 4, 0.1, modded, grass, dirt, podzol, moss, coarse);
+                base, local, 0.15, 0.0, 0.5, 4, 0.1, modded, grass, dirt, podzol);
 
         assertTrue(interior.trees() > margin.trees() && margin.trees() > tip.trees() && tip.trees() >= 1);
         assertTrue(margin.grass() > interior.grass());
@@ -93,32 +91,61 @@ class EarthForestRulesTest {
         BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState();
         BlockState dirt = Blocks.DIRT.defaultBlockState();
         BlockState podzol = Blocks.PODZOL.defaultBlockState();
-        BlockState moss = Blocks.MOSS_BLOCK.defaultBlockState();
-        BlockState coarse = Blocks.COARSE_DIRT.defaultBlockState();
 
         var wetCool = new EarthGenerator.Local(ClimateZone.OCEANIC, 8.0, 14.5, 1900.0, ClimateSource.CFB);
         var dryMed = new EarthGenerator.Local(ClimateZone.MEDITERRANEAN, 17.5, 25.0, 420.0, ClimateSource.CSA);
         var base = new Surface(modded.woodland, grass, dirt, 80, 2, 2, 100, 130, false);
 
         Surface flat = EarthForestRules.modulateForestSurface(
-                base, wetCool, 0.2, 0.5, 0.7, 0, 0.2, modded, grass, dirt, podzol, moss, coarse);
+                base, wetCool, 0.2, 0.5, 0.7, 0, 0.2, modded, grass, dirt, podzol);
         Surface midSlope = EarthForestRules.modulateForestSurface(
-                base, wetCool, 0.75, 0.5, 0.7, 0, 0.2, modded, grass, dirt, podzol, moss, coarse);
+                base, wetCool, 0.75, 0.5, 0.7, 0, 0.2, modded, grass, dirt, podzol);
         Surface steepSlope = EarthForestRules.modulateForestSurface(
-                base, wetCool, 1.2, 0.5, 0.7, 0, 0.2, modded, grass, dirt, podzol, moss, coarse);
+                base, wetCool, 1.2, 0.5, 0.7, 0, 0.2, modded, grass, dirt, podzol);
 
         assertTrue(flat.trees() > midSlope.trees() && midSlope.trees() > steepSlope.trees());
         assertTrue(midSlope.spruce() > flat.spruce());
         assertTrue(midSlope.spruce() + midSlope.birch() <= 10);
         assertTrue(flat.ferns());
-        assertEquals(moss, flat.top());
+        assertEquals(podzol, flat.top());
 
         Surface drySurface = EarthForestRules.modulateForestSurface(
                 new Surface(modded.mediterraneanForest, grass, dirt, 70, 1, 0, 140, 170, true),
-                dryMed, 0.6, 0.4, 0.1, 0, 0.7, modded, grass, dirt, podzol, moss, coarse);
+                dryMed, 0.6, 0.4, 0.1, 0, 0.7, modded, grass, dirt, podzol);
         assertTrue(drySurface.trees() < 70);
         assertFalse(drySurface.ferns());
-        assertEquals(coarse, drySurface.top());
+        assertEquals(grass, drySurface.top());
+    }
+
+    @Test void wetForestFloorsKeepLiveTreeSubstratesAndPreserveLegacyBaseGround() {
+        var modded = ModdedBiomes.resolve(SurfacePacketFixtures.biomes(), false);
+        BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState();
+        BlockState dirt = Blocks.DIRT.defaultBlockState();
+        BlockState podzol = Blocks.PODZOL.defaultBlockState();
+        var climates = new EarthGenerator.Local[]{
+                new EarthGenerator.Local(ClimateZone.OCEANIC, 8.0, 14.5, 1900.0, ClimateSource.CFB),
+                new EarthGenerator.Local(ClimateZone.SUBARCTIC, 1.5, 11.5, 1100.0, ClimateSource.DFC),
+                new EarthGenerator.Local(ClimateZone.MEDITERRANEAN, 17.5, 25.0, 420.0, ClimateSource.CSA)
+        };
+        for (var local : climates) {
+            for (double patch : new double[]{-0.8, -0.4, 0.0, 0.4, 0.8}) {
+                for (double steep : new double[]{0.2, 0.6, 0.9}) {
+                    var base = new Surface(modded.woodland, grass, dirt, 80, 2, 2, 100, 130, false);
+                    Surface forest = EarthForestRules.modulateForestSurface(
+                            base, local, steep, patch, 0.7, 0, 0.2, modded, grass, dirt, podzol);
+                    assertTrue(forest.trees() > 0);
+                    assertTrue(forest.top().is(Blocks.GRASS_BLOCK) || forest.top().is(Blocks.PODZOL),
+                            "forest floors must remain eligible for shared tree placement: " + local + " " + forest.top());
+                }
+            }
+        }
+        // These substrates already occur in legacy forest rules. This change must not rewrite them.
+        for (var block : new net.minecraft.world.level.block.Block[]{Blocks.MOSS_BLOCK, Blocks.COARSE_DIRT, Blocks.MUD}) {
+            var base = new Surface(modded.woodland, block.defaultBlockState(), dirt, 80, 2, 2, 100, 130, false);
+            Surface forest = EarthForestRules.modulateForestSurface(
+                    base, climates[0], 0.2, 0.8, 0.7, 0, 0.2, modded, grass, dirt, podzol);
+            assertEquals(base.top(), forest.top());
+        }
     }
 
     @Test void canopyHeightVariationPreservesZeroAndNoDataAndTapersWithSlopeTreelineAndEdge() {
