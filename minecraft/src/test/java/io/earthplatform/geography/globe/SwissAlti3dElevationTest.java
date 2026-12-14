@@ -162,6 +162,18 @@ class SwissAlti3dElevationTest {
                              .withProcessedCache(processed, layer.id())) {
                     assertEquals(restored ? 4450 : 4300, tiles.tile(13, x, y)[128 * 256 + 128], .01);
                     assertEquals(restored, java.nio.file.Files.exists(saved));
+                    // A field reads nine tiles, including ones already in the memory cache.
+                    // A fast-key field saved on the first pass would mask the restored data.
+                    int tx = x / 2, ty = y / 2;
+                    Path fields = cache.resolve("fields");
+                    var ground = new BareEarth(tiles, (lat, lon) -> WorldCoverSource.BUILT_UP,
+                            8, 8, fields, null, layer.id());
+                    ground.field(tx, ty);
+                    assertEquals(restored, java.nio.file.Files.exists(fields.resolve("12/" + tx + "/" + ty + ".field")));
+                    var drainage = new Drainage(tiles, null, 8, cache.resolve("drainage"), layer.id());
+                    double lat = 45.9764, lon = 7.6586;
+                    drainage.links(lat, lon, lat, lon, (a, b, c, d, area) -> {});
+                    assertEquals(restored, java.nio.file.Files.exists(cache.resolve("drainage/" + x / 8 + "/" + y / 8 + ".drain")));
                 }
             }
         } finally { server.stop(0); }

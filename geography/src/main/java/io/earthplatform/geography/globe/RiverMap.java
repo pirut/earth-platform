@@ -397,8 +397,9 @@ public final class RiverMap {
                     int tx = column / TILE, ty = row / TILE;
                     Traced made = readTracedCache(key, tx, ty);
                     if (made == null) {
-                        made = trace(key, tx * TILE, ty * TILE, prefetch);
-                        writeTracedCache(tx, ty, made);
+                        var inputs = new GlobalElevation.Inputs();
+                        made = trace(key, tx * TILE, ty * TILE, prefetch, inputs);
+                        if (inputs.clean) writeTracedCache(tx, ty, made);
                     }
                     synchronized (memory) {
                         memory.putAndTrim(key, made, maxTiles);
@@ -492,11 +493,11 @@ public final class RiverMap {
     private int margin() { return globalJoin ? V2_MARGIN : MARGIN; }
     private int span() { return TILE + 2 * margin(); }
 
-    private Traced trace(long key, int x0, int y0, boolean prefetch) {
+    private Traced trace(long key, int x0, int y0, boolean prefetch, GlobalElevation.Inputs inputs) {
         int margin = margin(), span = span();
         int originX = x0 - margin, originY = y0 - margin;
         // The streams are worked out while the occurrence pixels are read, which may wait on downloads.
-        java.util.concurrent.FutureTask<float[]> streams = drainage == null ? null : new java.util.concurrent.FutureTask<>(() -> streams(originX, originY, span, prefetch));
+        java.util.concurrent.FutureTask<float[]> streams = drainage == null ? null : new java.util.concurrent.FutureTask<>(() -> streams(originX, originY, span, prefetch, inputs));
         if (streams != null) Thread.ofVirtual().start(MemoryPressure.wrapChild(streams));
         int[] occurrence;
         float[] streamValues;
@@ -613,7 +614,7 @@ public final class RiverMap {
      * valley floor costs {@value #CLIMB} a metre, with spurs off the courses pruned. Strength per
      * pixel, rising from {@link #STREAM} for the smallest stream to full for a river.
      */
-    private float[] streams(int column, int row, int span, boolean prefetch) {
+    private float[] streams(int column, int row, int span, boolean prefetch, GlobalElevation.Inputs inputs) {
         if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing streams");
         int n = span * span;
         record Link(int ax, int ay, int bx, int by, float strength) {}
@@ -622,7 +623,7 @@ public final class RiverMap {
         double south = SurfaceWaterSource.NORTH - (double) (row + span) / SurfaceWaterSource.PIXELS_PER_DEGREE;
         double west = (double) column / SurfaceWaterSource.PIXELS_PER_DEGREE - 180, east = (double) (column + span) / SurfaceWaterSource.PIXELS_PER_DEGREE - 180;
         if (prefetch) drainage.prefetch(south, west, north, east);
-        drainage.links(south, west, north, east, (latitude, longitude, toLatitude, toLongitude, area) -> {
+        drainage.links(south, west, north, east, inputs, (latitude, longitude, toLatitude, toLongitude, area) -> {
             if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while tracing streams");
             int ax = (int) Math.floor((longitude + 180) * SurfaceWaterSource.PIXELS_PER_DEGREE) - column;
             int ay = (int) Math.floor((SurfaceWaterSource.NORTH - latitude) * SurfaceWaterSource.PIXELS_PER_DEGREE) - row;
@@ -652,7 +653,7 @@ public final class RiverMap {
         for (int j = 0; j < span; j++) latitudes[j] = SurfaceWaterSource.NORTH - (row + j + 0.5) / SurfaceWaterSource.PIXELS_PER_DEGREE;
         for (int i = 0; i < span; i++) longitudes[i] = (column + i + 0.5) / SurfaceWaterSource.PIXELS_PER_DEGREE - 180;
         float[] height = new float[n], streams = new float[n];
-        drainage.metres(latitudes, longitudes, height, wanted);
+        drainage.metres(latitudes, longitudes, height, wanted, inputs);
         CourseWork work = new CourseWork(n);
         for (Link link : links) {
             course(height, work, streams, span,

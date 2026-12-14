@@ -58,6 +58,23 @@ public final class GlobalElevation {
     public interface Tiles {
         /** Metres, row-major north to south, 256x256; shared and never modified. */
         float[] tile(int zoom, int x, int y);
+
+        /** Read for a derived cache. Ordinary sources always supply complete tiles. */
+        default Reading reading(int zoom, int x, int y) { return new Reading(tile(zoom, x, y), true); }
+    }
+
+    /** Keep completeness with the pixels through shared futures, overlays and memory hits. */
+    public record Reading(float[] values, boolean clean) {}
+
+    /** One per field, drainage region or river trace. Parallel readers can only clear the flag. */
+    static final class Inputs {
+        volatile boolean clean = true;
+
+        float[] read(Tiles source, int zoom, int x, int y) {
+            Reading tile = source.reading(zoom, x, y);
+            if (!tile.clean) clean = false;
+            return tile.values;
+        }
     }
 
     public GlobalElevation(GlobeProjection projection, TerrariumTileSource tiles, int zoom) {

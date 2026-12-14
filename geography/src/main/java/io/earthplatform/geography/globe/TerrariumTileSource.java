@@ -30,7 +30,7 @@ import javax.imageio.ImageIO;
  * cache so the same world regenerates from the same bytes offline. Callers block; this is meant for world-generation
  * worker threads, never a game tick thread. Missing or undecodable tiles throw {@link MissingTerrainException}.
  */
-public final class TerrariumTileSource implements AutoCloseable {
+public final class TerrariumTileSource implements AutoCloseable, GlobalElevation.Tiles {
     public static final String DATASET_ID = "terrarium-v1";
     /** Refined cleaning & despiking mode; shares the raw {@value #DATASET_ID} PNG disk cache. */
     public static final String V2_ID = "terrarium-v2";
@@ -70,11 +70,11 @@ public final class TerrariumTileSource implements AutoCloseable {
     private volatile Path processedCacheRoot;
     private volatile long processedCacheKey;
     static final int PROCESSED_VERSION = 1;
-    private final LruMap<Long, float[]> memory = new LruMap<>(64);
+    private final LruMap<Long, GlobalElevation.Reading> memory = new LruMap<>(64);
     /** Bounded raw-tile LRU so neighbour seam/stray-zero reads avoid decoding the same PNGs repeatedly from disk. */
     private final LruMap<Long, float[]> rawMemory = new LruMap<>(64);
     private static final int RAW_MEMORY_CAP = 64;
-    private final Map<Long, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
+    private final Map<Long, CompletableFuture<GlobalElevation.Reading>> inFlight = new ConcurrentHashMap<>();
     /** Tiles' raw values being read, so a tile and its neighbours' seams wanting the same one fetch it once. */
     private final Map<Long, CompletableFuture<float[]>> rawInFlight = new ConcurrentHashMap<>();
     /** Cleaned pre-layer tiles being built, so concurrent repair/Copernicus checks share one read. */
@@ -172,33 +172,38 @@ public final class TerrariumTileSource implements AutoCloseable {
     }
 
     /** Decoded metres, row-major north to south, 256×256. The returned array is shared and must not be modified. */
-    public float[] tile(int zoom, int x, int y) {
+    @Override public float[] tile(int zoom, int x, int y) {
+        return reading(zoom, x, y).values();
+    }
+
+    @Override public GlobalElevation.Reading reading(int zoom, int x, int y) {
         checkTile(zoom, x, y);
-        if (parent != null && !overlayLayer.covers(zoom, x, y)) return parent.tile(zoom, x, y);
+        if (parent != null && !overlayLayer.covers(zoom, x, y)) return parent.reading(zoom, x, y);
         long key = key(zoom, x, y);
         synchronized (memory) {
-            float[] hit = memory.get(key);
+            GlobalElevation.Reading hit = memory.get(key);
             if (hit != null) { memoryHits.incrementAndGet(); return hit; }
         }
         TickShare.giveWay();
         MemoryPressure.enterHeavy();
         try {
-            CompletableFuture<float[]> mine = new CompletableFuture<>();
-            CompletableFuture<float[]> shared = inFlight.putIfAbsent(key, mine);
+            CompletableFuture<GlobalElevation.Reading> mine = new CompletableFuture<>();
+            CompletableFuture<GlobalElevation.Reading> shared = inFlight.putIfAbsent(key, mine);
             if (shared == null) {
                 try {
                     float[] values = readProcessed(zoom, x, y);
+                    boolean[] clean = {true};
                     if (values == null) {
-                        boolean[] clean = {true};
                         values = parent != null
                                 ? parent.computeTile(zoom, x, y, overlayLayer, clean)
                                 : computeTile(zoom, x, y, null, clean);
                         if (clean[0]) writeProcessed(zoom, x, y, values);
                     }
+                    var result = new GlobalElevation.Reading(values, clean[0]);
                     synchronized (memory) {
-                        memory.putAndTrim(key, values, maxTilesInMemory);
+                        memory.putAndTrim(key, result, maxTilesInMemory);
                     }
-                    mine.complete(values);
+                    mine.complete(result);
                 } catch (Throwable failure) {
                     failures.incrementAndGet();
                     mine.completeExceptionally(failure);

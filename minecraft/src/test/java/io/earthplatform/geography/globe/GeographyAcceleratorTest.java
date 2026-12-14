@@ -292,6 +292,23 @@ class GeographyAcceleratorTest {
             };
             Path riverCache = temp.resolve("river-cache");
             double lat = 45.02, lon = 10.02;
+            // Either an incomplete coarse region or missing fine course data must
+            // leave the trace out of the fast-key cache, even for dry output.
+            for (int missing : new int[] {Drainage.ZOOM, Drainage.FINE_ZOOM}) {
+                var partial = new GlobalElevation.Tiles() {
+                    public float[] tile(int zoom, int x, int y) { return valleyTiles.tile(zoom, x, y); }
+                    public GlobalElevation.Reading reading(int zoom, int x, int y) {
+                        return new GlobalElevation.Reading(tile(zoom, x, y), zoom != missing);
+                    }
+                };
+                try (var water = new SurfaceWaterSource(uri, temp.resolve("partial"), true, 8, 2, Duration.ofSeconds(5))) {
+                    var drainage = new Drainage(partial, (la, lo) -> 1200.0, 8);
+                    var rivers = new RiverMap(water, drainage, 16, true, riverCache, "rivers-v2|elev-v2");
+                    rivers.strength(lat, lon);
+                    assertFalse(Files.exists(riverCache), "degraded elevation at zoom " + missing);
+                }
+            }
+            elevReads.set(0);
             double firstStrength;
             boolean firstDrained;
             try (SurfaceWaterSource sw1 = new SurfaceWaterSource(uri, temp.resolve("sw1"), true, 8, 2, Duration.ofSeconds(5))) {

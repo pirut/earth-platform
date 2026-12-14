@@ -73,7 +73,9 @@ public final class Drainage {
     private final Map<Long, InFlight> inFlight = new ConcurrentHashMap<>();
     volatile Runnable onProducerFinished;
     /** One drained tile: per pixel, the direction (0 to 7) a kept stream steps on in, or -1; and the ground it drains. */
-    record Region(byte[] step, float[] area) {}
+    record Region(byte[] step, float[] area, boolean clean) {
+        Region(byte[] step, float[] area) { this(step, area, true); }
+    }
 
     /**
      * Single-flight region computation decoupled from any single caller's cancellation: cancelling one
@@ -142,11 +144,11 @@ public final class Drainage {
     }
 
     public Drainage(TerrariumTileSource tiles, Rain rain, int maxRegions) {
-        this((GlobalElevation.Tiles) tiles::tile, rain, maxRegions, null, null);
+        this((GlobalElevation.Tiles) tiles, rain, maxRegions, null, null);
     }
 
     public Drainage(TerrariumTileSource tiles, Rain rain, int maxRegions, Path cacheRoot, String cacheKey) {
-        this((GlobalElevation.Tiles) tiles::tile, rain, maxRegions, cacheRoot, cacheKey);
+        this((GlobalElevation.Tiles) tiles, rain, maxRegions, cacheRoot, cacheKey);
     }
 
     /** @param cacheRoot optional processed-region disk cache directory, or null for memory only */
@@ -161,6 +163,10 @@ public final class Drainage {
 
     /** Every stream step starting inside an area. */
     public void links(double south, double west, double north, double east, Link sink) {
+        links(south, west, north, east, new GlobalElevation.Inputs(), sink);
+    }
+
+    void links(double south, double west, double north, double east, GlobalElevation.Inputs inputs, Link sink) {
         long size = (long) TILE << ZOOM;
         long x0 = (long) Math.floor(pixelX(west, ZOOM)), x1 = (long) Math.floor(pixelX(east, ZOOM));
         long y0 = Math.max(0, (long) Math.floor(pixelY(north, ZOOM))), y1 = Math.min(size - 1, (long) Math.floor(pixelY(south, ZOOM)));
@@ -171,6 +177,7 @@ public final class Drainage {
             for (long x = x0; x <= x1; ) {
                 long gx = Math.floorMod(x, size);
                 Region region = region((int) (gx / TILE), (int) (y / TILE));
+                if (!region.clean) inputs.clean = false;
                 int first = (int) (gx % TILE), at = (int) (y % TILE) * TILE + first;
                 long end = Math.min(x1, x + TILE - first - 1);
                 for (; x <= end; x++, at++) {
@@ -207,6 +214,10 @@ public final class Drainage {
 
     /** Samples only requested row-major pixels, leaving the others untouched. Null requests the full grid. */
     void metres(double[] latitudes, double[] longitudes, float[] out, java.util.BitSet wanted) {
+        metres(latitudes, longitudes, out, wanted, new GlobalElevation.Inputs());
+    }
+
+    void metres(double[] latitudes, double[] longitudes, float[] out, java.util.BitSet wanted, GlobalElevation.Inputs inputs) {
         int across = longitudes.length;
         long size = (long) TILE << FINE_ZOOM;
         long[] ix = new long[across];
@@ -230,21 +241,21 @@ public final class Drainage {
                     k = wanted == null ? k + 1 : wanted.nextSetBit(k + 1)) {
                 int i = k - base;
                 long x0 = Math.floorMod(ix[i], size), x1 = Math.floorMod(ix[i] + 1, size);
-                float a = fine(read, key, last, x0, y0), b = fine(read, key, last, x1, y0);
-                float c = fine(read, key, last, x0, y1), d = fine(read, key, last, x1, y1);
+                float a = fine(inputs, read, key, last, x0, y0), b = fine(inputs, read, key, last, x1, y0);
+                float c = fine(inputs, read, key, last, x0, y1), d = fine(inputs, read, key, last, x1, y1);
                 out[k] = (float) ((a * (1 - tx[i]) + b * tx[i]) * (1 - ty) + (c * (1 - tx[i]) + d * tx[i]) * ty);
             }
         }
     }
 
     /** A fine pixel through a grid read's own tiles, its last two kept at hand. */
-    private float fine(Map<Long, float[]> read, long[] key, float[][] last, long x, long y) {
+    private float fine(GlobalElevation.Inputs inputs, Map<Long, float[]> read, long[] key, float[][] last, long x, long y) {
         long k = (x / TILE) << 32 | y / TILE;
         float[] pixels;
         if (key[0] == k) pixels = last[0];
         else if (key[1] == k) pixels = last[1];
         else {
-            pixels = read.computeIfAbsent(k, ignored -> tiles.tile(FINE_ZOOM, (int) (x / TILE), (int) (y / TILE)));
+            pixels = read.computeIfAbsent(k, ignored -> inputs.read(tiles, FINE_ZOOM, (int) (x / TILE), (int) (y / TILE)));
             key[1] = key[0]; last[1] = last[0];
             key[0] = k; last[0] = pixels;
         }
@@ -335,12 +346,13 @@ public final class Drainage {
         Region cached = readRegionCache(tx, ty);
         if (cached != null) return cached;
         int across = 1 << ZOOM;
+        var inputs = new GlobalElevation.Inputs();
         float[] height = new float[SIDE * SIDE];
         List<Runnable> loads = new ArrayList<>();
         for (int j = -SPREAD; j <= SPREAD; j++) for (int i = -SPREAD; i <= SPREAD; i++) {
             int ox = (i + SPREAD) * TILE, oy = (j + SPREAD) * TILE, x = Math.floorMod(tx + i, across), y = ty + j;
             loads.add(() -> {
-                float[] tile = y < 0 || y >= across ? null : tiles.tile(ZOOM, x, y);
+                float[] tile = y < 0 || y >= across ? null : inputs.read(tiles, ZOOM, x, y);
                 for (int r = 0; r < TILE; r++) for (int c = 0; c < TILE; c++)
                     height[(oy + r) * SIDE + ox + c] = tile == null ? 0 : tile[r * TILE + c];
             });
@@ -404,8 +416,8 @@ public final class Drainage {
             for (int d = 0; d < 8; d++) if (NX[d] == dx && NY[d] == dy) step[out] = (byte) d;
             gathered[out] = area[at];
         }
-        Region region = new Region(step, gathered);
-        writeRegionCache(tx, ty, region);
+        Region region = new Region(step, gathered, inputs.clean);
+        if (region.clean) writeRegionCache(tx, ty, region);
         return region;
     }
 
