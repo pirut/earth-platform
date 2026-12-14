@@ -6079,6 +6079,14 @@ public final class EarthGenerator extends SurfaceGenerator {
                 if (steep > 1.7) return rock(x, z, y, voxel);
                 Surface s = forest(local, patch, x, z, y, voxel, modded);
                 if (steep > 1.3 && crag < (steep - 1.3) * 2 - 0.3) return new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false);
+                if (forestV1) {
+                    int openNeighbors = voxel <= 8 ? forestEdgeOpen(x, z, voxel) : 0;
+                    double carbon = maps == null ? -1.0 : soilCarbon(x, z);
+                    double evergreen = forestEvergreenShare(x, z);
+                    return EarthForestRules.modulateForestSurface(
+                            s, local, steep, patch, carbon, openNeighbors, evergreen, modded,
+                            GRASS, DIRT, PODZOL, MOSS, COARSE_DIRT);
+                }
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
                 if (steep > 0.8) return new Surface(s.biome(), patch > 0.35 ? PODZOL : GRASS, DIRT, s.trees() * 3 / 4, s.spruce(), s.birch(),
                         s.grass() / 2, s.flowers() / 2, s.ferns(), s.broadleaf());
@@ -7190,6 +7198,17 @@ public final class EarthGenerator extends SurfaceGenerator {
         boolean sandy = surface.top().is(BlockTags.SAND) || ModdedBiomes.isSand(surface.top());
         boolean lowland = y <= SEA + 120;
         int chance = (int) Math.floorMod(roll >>> 36, 100);
+        if (forestV1) {
+            double steep = quick() ? 0.0 : broadSteep(x, z);
+            int openNeighbors = forestEdgeOpen(x, z, 1);
+            return EarthForestRules.chooseRegionalTreeV1(
+                    local == null ? null : local.zone(),
+                    local == null ? Double.NaN : local.temperature(),
+                    local == null ? Double.NaN : local.warmest(),
+                    local == null ? Double.NaN : local.rain(),
+                    local == null ? ClimateSource.NO_DATA : local.koppen(),
+                    ecoBiome, realm, coastal, sandy, lowland, steep, openNeighbors, surface.biome(), kind, chance);
+        }
         return chooseRegionalTree(local == null ? null : local.zone(), local == null ? Double.NaN : local.temperature(),
                 ecoBiome, realm, coastal, sandy, lowland, surface.biome(), kind, chance);
     }
@@ -7307,13 +7326,43 @@ public final class EarthGenerator extends SurfaceGenerator {
 
     /** How tall the trees round a column stand, in metres; -1 where there is no map or it has no reading. */
     @Override protected int canopy(int x, int z) {
-        double height = standHeight(x, z);
-        return height < 0 ? -1 : (int) Math.round(height);
+        return modulatedCanopy(x, z, 1);
     }
 
     @Override protected int farCanopy(int x, int z, int voxel) {
+        return modulatedCanopy(x, z, voxel);
+    }
+
+    private int modulatedCanopy(int x, int z, int voxel) {
         double height = standHeight(x, z, voxel);
-        return height < 0 ? -1 : (int) Math.round(height);
+        if (height < 0) return -1;
+        if (!forestV1 || height == 0) return (int) Math.round(height);
+        Local local = local(x, z, surfaceY(x, z));
+        double steep = voxel <= 4 ? broadSteep(x, z) : 0.0;
+        int openNeighbors = voxel <= 8 ? forestEdgeOpen(x, z, voxel) : 0;
+        double noise = 0.75 * patches.getValue(x / 47.0 + 13.1, z / 47.0 - 29.7)
+                + 0.25 * (((mix(x, 0x43414E50L, z) & 1023) / 511.5) - 1.0);
+        return (int) Math.round(EarthForestRules.modulateCanopyHeight(height, local, steep, openNeighbors, noise));
+    }
+
+    /** Count of open cardinal neighbors around a forested column, 0..4, for natural sunlit forest edges. */
+    private int forestEdgeOpen(int x, int z, int voxel) {
+        if (cover == null) return 0;
+        int reach = Math.max(10, voxel * 2), open = 0;
+        for (int k = 0; k < 8; k += 2) {
+            int near = landCover(x + (int) RING_X[k] * reach, z + (int) RING_Z[k] * reach, voxel);
+            if (EarthForestRules.isOpenCover(near)) open++;
+        }
+        return open;
+    }
+
+    /** Evergreen share of broadleaf trees from the forest type map, 0..1, or -1 when unavailable. */
+    private double forestEvergreenShare(int x, int z) {
+        if (forestTypes == null) return -1.0;
+        ColumnMemo memo = frayedMemo(x, z);
+        if (!memo.frayValid) return -1.0;
+        double[] mix = forestMix.get();
+        return forestTypes.at(memo.frayLat, memo.frayLon, mix) ? mix[1] : -1.0;
     }
 
     /**
