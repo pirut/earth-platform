@@ -227,7 +227,8 @@ class CubicBench {
             CubeOffsets offsets = CubeOffsets.of(Cubic.MAX_HORIZONTAL_RADIUS, Cubic.VERTICAL_RADIUS);
             ExecutorService pool = Executors.newFixedThreadPool(threads);
             List<Future<LevelChunkSection>> futures = new ArrayList<>();
-            java.util.concurrent.atomic.AtomicLong cubeCpu = new java.util.concurrent.atomic.AtomicLong();
+            boolean cpuAvailable = CPU.isCurrentThreadCpuTimeSupported() && CPU.isThreadCpuTimeEnabled();
+            long[] cpuTook = new long[offsets.size()];
             long[] took = new long[offsets.size()];
             long gc0 = gcMillis();
             t0 = System.nanoTime();
@@ -235,25 +236,40 @@ class CubicBench {
                 int x = cx + offsets.dx(i), y = cy + offsets.dy(i), z = cz + offsets.dz(i);
                 int index = i;
                 futures.add(pool.submit(() -> {
-                    long start = System.nanoTime(), cpu0 = CPU.getCurrentThreadCpuTime();
+                    long start = System.nanoTime(), cpu0 = cpuAvailable ? CPU.getCurrentThreadCpuTime() : -1;
                     LevelChunkSection section = gen.generate(x, y, z);
                     took[index] = System.nanoTime() - start;
-                    cubeCpu.addAndGet(CPU.getCurrentThreadCpuTime() - cpu0);
+                    long cpu1 = cpuAvailable ? CPU.getCurrentThreadCpuTime() : -1;
+                    cpuTook[index] = cpu0 >= 0 && cpu1 >= cpu0 ? cpu1 - cpu0 : -1;
                     return section;
                 }));
             }
             List<LevelChunkSection> cubes = new ArrayList<>(futures.size());
             for (Future<LevelChunkSection> future : futures) cubes.add(future.get());
             double wall = ms(t0);
+            long cubeCpu = 0;
+            boolean cpuValid = cpuAvailable;
+            for (long nanos : cpuTook) {
+                if (nanos < 0) cpuValid = false;
+                else cubeCpu += nanos;
+            }
             if (System.getenv("EARTH_BENCH_DEPTH") != null) depths(gen, offsets, cx, cy, cz, cubes, took);
             System.out.printf(Locale.ROOT, "cubes: %d in %.0f ms on %d threads = %.0f cubes/s (%.3f ms per cube per thread, cpu %.3f ms), gc %d ms%n",
-                    cubes.size(), wall, threads, cubes.size() / wall * 1000, wall * threads / cubes.size(), cubeCpu.get() / 1e6 / cubes.size(), gcMillis() - gc0);
+                    cubes.size(), wall, threads, cubes.size() / wall * 1000, wall * threads / cubes.size(), cpuValid ? cubeCpu / 1e6 / cubes.size() : Double.NaN, gcMillis() - gc0);
             if (took.length > 0) {
                 long[] sorted = took.clone();
                 java.util.Arrays.sort(sorted);
                 int p95 = (int) Math.ceil(sorted.length * 0.95) - 1;
                 System.out.printf(Locale.ROOT, "near individual cube p95: %.3f ms (%d cubes, nearest rank)%n",
                         sorted[p95] / 1e6, sorted.length);
+                if (cpuValid) {
+                    long[] cpuSorted = cpuTook.clone();
+                    java.util.Arrays.sort(cpuSorted);
+                    System.out.printf(Locale.ROOT, "near individual CPU p95: %.3f ms (%d cubes, nearest rank)%n",
+                            cpuSorted[p95] / 1e6, cpuSorted.length);
+                } else {
+                    System.out.println("near individual CPU p95: unavailable");
+                }
             }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long bytes = 0, nonEmpty = 0;
