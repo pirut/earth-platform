@@ -7,8 +7,8 @@ package io.earthplatform.minecraft.cubic.client;
  * the queue lets the next refill, ordered nearest first from where the player is now, take it sooner. It never takes
  * the queue under that floor, so the workers get at least what they get without frame pacing, and until the queue
  * has grown past it this changes nothing. It only says how many meshes wait at the workers: the levels drawn and the
- * columns wanted stay as they are, and nothing is dropped. So that the upload deadline stays as it was too, it goes
- * by the queue as it would be without this (see {@link #backlog}).
+ * columns wanted stay as they are, and nothing is dropped. The adaptive upload deadline also counts work ready
+ * to mesh but left waiting solely by this cap (see {@link #backlog}); the upload byte cap is unchanged.
  * <p>
  * It takes both speed and slow frames to start, and either one to stop. Each has its own start and stop thresholds,
  * and a change has to last some ticks, so it does not flap. Render thread only.
@@ -49,7 +49,8 @@ final class FarFlightPace {
 
     /**
      * The meshes pending as the upload deadline counts them: {@code meshing}, and while holding back a queue of
-     * {@code capacity} over {@link #FLOOR}, the {@code waiting} ones it would have taken as well.
+     * {@code capacity} over {@link #FLOOR}, the {@code waiting} ready, nonbuilding ones left solely by the cap.
+     * Delayed hidden remeshes and retries do not count, nor do columns already included in {@code meshing}.
      */
     int backlog(int meshing, int waiting, int capacity) {
         return holding && capacity > FLOOR ? Math.max(meshing, Math.min(capacity, meshing + waiting)) : meshing;

@@ -509,6 +509,8 @@ public final class FarRenderer {
     private int meshCap = MESHES_IN_FLIGHT;
     /** That queue as it would be without {@link #flight}, which the upload deadline goes by. */
     private int pacedCap = MESHES_IN_FLIGHT;
+    /** Ready, nonbuilding columns left at the last flight-capped admission, for the upload deadline. */
+    private int flightWaiting;
     /** Holds that queue back in flight while frames are slow (see {@link FarFlightPace}), {@code -Dearthplatform.far.flightPace=false} off. */
     private final FarFlightPace flight = new FarFlightPace();
     private boolean closed;
@@ -2323,8 +2325,13 @@ public final class FarRenderer {
             // Let go, the queue grows back a step at a time too.
             meshCap = FarFramePace.meshCap(meshCap, MESH_QUEUE && FarFlightPace.ENABLED ? flight.meshCap(pacedCap) : pacedCap);
         }
+        flightWaiting = 0;
+        boolean patchFill = !now && fillingPatch();
+        boolean countWaiting = !now && !patchFill && MESH_QUEUE && FarFlightPace.ENABLED
+                && flight.holding() && pacedCap > meshCap;
+        int eligible = 0;
         int admission = now ? target : meshCap;
-        if (!now && fillingPatch()) admission = Math.min(admission, PATCH_BACKGROUND_COLUMNS);
+        if (patchFill) admission = Math.min(admission, PATCH_BACKGROUND_COLUMNS);
         int free = admission - meshing;
         if (dueColumns.isEmpty()) return;
         admissionBatch.begin(Math.min(free, dueColumns.size()));
@@ -2334,6 +2341,7 @@ public final class FarRenderer {
                 alreadyBuilding.add(column);
                 continue;
             }
+            if (countWaiting) eligible++;
             if (free <= 0) continue;
             // A zoomed child is invisible until its siblings along the path are
             // drawable too. Use the same bounded ordering for the mesh and network.
@@ -2363,6 +2371,7 @@ public final class FarRenderer {
             for (Column column : alreadyBuilding) submit(column);
             admissionBatch.sort();
             for (int i = 0; i < admissionBatch.size(); i++) submit(admissionBatch.get(i));
+            if (countWaiting) flightWaiting = eligible - admissionBatch.size();
         } finally {
             admissionBatch.clear();
             alreadyBuilding.clear();
@@ -2466,7 +2475,8 @@ public final class FarRenderer {
     private void upload(FarGpu gpu, boolean all) {
         long begin = System.nanoTime();
         gpu.reclaim(all ? Long.MAX_VALUE : begin + UPLOAD_NANOS / 4);
-        FarUploadBudget budget = all ? null : new FarUploadBudget(begin, pace.uploadNanos(UPLOAD_NANOS, MESH_QUEUE && FarFlightPace.ENABLED ? flight.backlog(meshing, dueColumns.size(), pacedCap) : meshing, pacedCap),
+        if (!MESH_QUEUE || !FarFlightPace.ENABLED || !flight.holding() || fillingPatch() || dueColumns.isEmpty()) flightWaiting = 0;
+        FarUploadBudget budget = all ? null : new FarUploadBudget(begin, pace.uploadNanos(UPLOAD_NANOS, MESH_QUEUE && FarFlightPace.ENABLED ? flight.backlog(meshing, flightWaiting, pacedCap) : meshing, pacedCap),
                 FarFramePace.uploadBytes(UPLOAD_BYTES, pace.smoothed()));
         while (pendingUpload != null || built.peek() != null) {
             FarMesher.Built next = pendingUpload == null ? built.peek() : pendingUpload.result;
@@ -4810,6 +4820,7 @@ public final class FarRenderer {
         waterSurfaces.clear();
         waterEdges.clear();
         dueColumns.clear();
+        flightWaiting = 0;
         if (gpu != null) { gpu.close(); gpu = null; }
     }
 }
