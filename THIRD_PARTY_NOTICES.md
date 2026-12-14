@@ -99,3 +99,6 @@ A Photon v1.3b copy adjusted for Apple OpenGL was made for testing. It was used 
 ## BuildTheEarth Modified Airocean specification (compatibility)
 
 `geography/src/main/java/io/earthplatform/geography/globe/BteDymaxionProjection.java` is an original LGPL-3.0-only implementation compatible with the BuildTheEarth upright conformal Modified Airocean coordinate system (`bte-dymaxion-v1`). It follows L. P. Lee's 1976 conformal icosahedral mathematics (computing its conformal interpolation table analytically at runtime) and the public BuildTheEarth / Terra++ / `terraminusminus` (MIT) Modified Airocean vertex, cut, and scale specification (`7318261.522857145`). No third-party source code, jars, or binary lookup tables are bundled.
+
+USGS 3DEP 1 m bare-earth DEM, WA_PierceCounty_2020_A20 (public domain), courtesy of the U.S. Geological Survey. Experimental offline pilot only; no runtime use. Changes: native UTM crop and computed comparison hillshade. The USGS does not endorse Earth Platform.
+Source metadata and processing notes: `docs/research/USGS-1M-PILOT.md`. No 1 m data is bundled in the mod.

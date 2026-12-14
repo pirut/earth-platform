@@ -1,0 +1,7 @@
+{
+  "ranges": {
+    "0-16383": "514018f7378127add5e08282615a97fc65037855b7b984b622cdd50b4c66a40d",
+    "393920512-395591679": "862489f3c44f9843106e5dca2fcfc5ec02582209c43bcad21f52bc33e0434479"
+  },
+  "url": "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/historical/n48w123/USGS_13_n48w123_20240327.tif"
+}
