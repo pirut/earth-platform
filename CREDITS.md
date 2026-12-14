@@ -50,6 +50,12 @@ License: the [Copernicus WorldDEM-30 license](docs/licenses/License-COPDEM-30.pd
 United States: USGS 3D Elevation Program 1/3 arc-second DEM (public domain), courtesy of the U.S. Geological Survey. U.S. Geological Survey, 3D Elevation Program 1/3 arc-second Digital Elevation Model, https://www.usgs.gov/3d-elevation-program.
 Changes: tiles are fetched from the USGS National Map staged products (prd-tnm on AWS) only for visited places inside 1,450 pinned 1° cells, cached on disk and blended into the elevation above. Turn it off with `-Dearthplatform.earth.3dep=false`. The USGS does not endorse Earth Platform.
 
+## United States: USGS 3DEP 1 m (experimental offline pilot)
+
+USGS 3DEP 1 m bare-earth DEM, WA_PierceCounty_2020_A20 (public domain), courtesy of the U.S. Geological Survey. Experimental offline pilot only; no runtime use. Changes: native UTM crop and computed comparison hillshade. The USGS does not endorse Earth Platform.
+
+Project: [USGS 1 Meter 10 x56y522 WA_PierceCounty_2020_A20](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/WA_PierceCounty_2020_A20/metadata/USGS_1M_10_x56y522_WA_PierceCounty_2020_A20.xml). Source metadata identifies bare ground, NAD83 UTM zone 10N, NAVD88 metres and public-domain status. This pilot preserves a 1 m grid; it has no game-data binding.
+
 ## Antarctica: REMA (downloaded while you play)
 
 **What it gives Earth Platform:** Antarctica's ice sheet and mountains, at real height.
