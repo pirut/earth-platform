@@ -5144,23 +5144,33 @@ public final class EarthGenerator extends SurfaceGenerator {
         double scale = Math.max(1, voxel / 6.0), inner = 0, distance = -1;
         for (int radius : RINGS) {
             double r = radius * scale;
-            int land = 0;
+            int landMask = 0;
             for (int k = 0; k < 8; k++) {
                 int code = cover(x + RING_X[k] * r, z + RING_Z[k] * r, voxel);
-                if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA) land++;
+                if (code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA) landMask |= 1 << k;
             }
-            if (land > 0) {
+            if (landMask != 0) {
+                int land = Integer.bitCount(landMask);
                 distance = inner + (r - inner) * (1 - land / 8.0);
                 // Resolve only the near bank. No extra source, water-level lookup or recursive generation.
                 if (shallowProfile && voxel <= RIVER_VOXEL && radius <= 36) {
                     double nearest = r;
-                    for (int k = 0; k < 8; k++) {
+                    // Earlier rings were wet on every ray. At radius zero the centre is
+                    // not sampled yet and may be land, even when the caller expects water.
+                    int centre = inner == 0 ? cover(x, z, voxel) : WorldCoverSource.WATER;
+                    if (centre != WorldCoverSource.WATER && centre != WorldCoverSource.NO_DATA) nearest = inner;
+                    else for (int rays = landMask; rays != 0; rays &= rays - 1) {
+                        int k = Integer.numberOfTrailingZeros(rays);
                         final double dx = RING_X[k], dz = RING_Z[k];
-                        double edge = ShoreRules.edgeDistance(inner, r, d -> {
-                            int code = cover(x + dx * d, z + dz * d, voxel);
-                            return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA;
-                        });
-                        nearest = Math.min(nearest, edge);
+                        double low = inner, high = r;
+                        // Same four bisections as edgeDistance, with the endpoints already known.
+                        for (int step = 0; step < 4; step++) {
+                            double middle = (low + high) * 0.5;
+                            int code = cover(x + dx * middle, z + dz * middle, voxel);
+                            if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA) low = middle;
+                            else high = middle;
+                        }
+                        nearest = Math.min(nearest, (low + high) * 0.5);
                     }
                     distance = nearest;
                 }
