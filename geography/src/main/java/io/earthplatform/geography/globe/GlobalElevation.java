@@ -33,6 +33,24 @@ public final class GlobalElevation {
         final float[][] tiles = new float[SLOTS][];
         int cursor;
         final float[] kernel = new float[16];
+        // Allocated only for grid sampling. Each instance is local to a thread, zoom and data source.
+        Rows rows;
+        Depths depths;
+    }
+
+    /** Separable cubic interpolation. Adjacent block rows often use the same four source rows. */
+    private static final class Rows {
+        final double[] x = new double[64];
+        final long[] y = new long[64];
+        final double[] terms = new double[64 * 12];
+        long valid;
+    }
+
+    /** A mixed coastal pixel would otherwise do another 4x4 interpolation per use. */
+    private static final class Depths {
+        final long[] tags = new long[64];
+        final double[] values = new double[64];
+        long valid;
     }
 
     /** Decoded Terrarium tiles by zoom and tile, as {@link TerrariumTileSource#tile} serves them. */
@@ -129,48 +147,7 @@ public final class GlobalElevation {
     public double sample(double blockX, double blockZ, double[] out) {
         if (mercator != null) {
             double px = mercator.pixelX(blockX, zoom) - 0.5, py = mercator.pixelY(blockZ, zoom) - 0.5;
-            long ix = (long) Math.floor(px), iy = (long) Math.floor(py);
-            double fx = px - ix, fy = py - iy;
-            float[] kernel = kernel(ix, iy);
-            if (bathymetry != null && allZero(kernel)) {
-                double value = bathymetry.sample(blockX, blockZ, out);
-                if (value > 0.0) {
-                    value = 0.0;
-                    out[0] = 0.0;
-                    out[1] = 0.0;
-                }
-                out[2] = 1.0;
-                return value;
-            }
-            double wx0 = weight(-1 - fx), wx1 = weight(-fx), wx2 = weight(1 - fx), wx3 = weight(2 - fx);
-            double dwx0 = -slope(-1 - fx), dwx1 = -slope(-fx), dwx2 = -slope(1 - fx), dwx3 = -slope(2 - fx);
-            double value = 0, dx = 0, dy = 0, sea = 0;
-            for (int j = -1; j <= 2; j++) {
-                double wy = weight(j - fy), dwy = -slope(j - fy);
-                int rowBase = (j + 1) * 4;
-                double rVal = 0, rDx = 0, rSea = 0;
-                for (int i = 0; i < 4; i++) {
-                    double wx = i == 0 ? wx0 : i == 1 ? wx1 : i == 2 ? wx2 : wx3;
-                    double dwx = i == 0 ? dwx0 : i == 1 ? dwx1 : i == 2 ? dwx2 : dwx3;
-                    float raw = kernel[rowBase + i];
-                    double p = raw;
-                    if (raw == 0f && bathymetry != null) {
-                        p = fill(ix + i - 1, iy + j);
-                        rSea += wx;
-                    }
-                    rVal += p * wx;
-                    rDx += p * dwx;
-                }
-                value += rVal * wy;
-                dx += rDx * wy;
-                dy += rVal * dwy;
-                sea += rSea * wy;
-            }
-            double pixelsPerBlock = 1.0 / mercator.blocksPerPixel(zoom);
-            out[0] = dx * pixelsPerBlock;
-            out[1] = dy * pixelsPerBlock;
-            out[2] = sea;
-            return value;
+            return gridSample(blockX, blockZ, px, py, out);
         }
         GeoPoint point = projection.tryGeographic(blockX, blockZ);
         if (point == null || point.latitude() > MercatorGrid.MAX_LATITUDE) {
@@ -247,6 +224,70 @@ public final class GlobalElevation {
         return value;
     }
 
+    private double gridSample(double blockX, double blockZ, double px, double py, double[] out) {
+        long iy = (long) Math.floor(py);
+        Last cache = last.get();
+        Rows rows = cache.rows;
+        if (rows == null) cache.rows = rows = new Rows();
+        long bits = Double.doubleToLongBits(px);
+        int slot = (int) (((bits ^ (bits >>> 32)) * 0x9E3779B97F4A7C15L) >>> 58);
+        long flag = 1L << slot;
+        int base = 12 * slot;
+        double[] terms = rows.terms;
+        if ((rows.valid & flag) == 0 || rows.x[slot] != px || rows.y[slot] != iy) {
+            long ix = (long) Math.floor(px);
+            float[] raw = kernel(ix, iy);
+            if (bathymetry != null && allZero(raw)) {
+                double value = bathymetry.sample(blockX, blockZ, out);
+                if (value > 0.0) {
+                    value = 0.0;
+                    out[0] = out[1] = 0.0;
+                }
+                out[2] = 1.0;
+                return value;
+            }
+            // Resolving the coast may have to wait for a tile or throw. Never publish a partial row.
+            rows.valid &= ~flag;
+            double fx = px - ix;
+            double w0 = weight(-1 - fx), w1 = weight(-fx), w2 = weight(1 - fx), w3 = weight(2 - fx);
+            double d0 = -slope(-1 - fx), d1 = -slope(-fx), d2 = -slope(1 - fx), d3 = -slope(2 - fx);
+            for (int row = 0; row < 4; row++) {
+                int k = row * 4;
+                long y = iy + row - 1;
+                double a = pixel(raw[k], ix - 1, y), b = pixel(raw[k+1], ix, y);
+                double c = pixel(raw[k+2], ix + 1, y), d = pixel(raw[k+3], ix + 2, y);
+                int offset = base + row * 3;
+                terms[offset] = 0.0 + a*w0 + b*w1 + c*w2 + d*w3;
+                terms[offset + 1] = 0.0 + a*d0 + b*d1 + c*d2 + d*d3;
+                double sea = 0;
+                if (bathymetry != null) {
+                    if (raw[k] == 0) sea += w0;
+                    if (raw[k+1] == 0) sea += w1;
+                    if (raw[k+2] == 0) sea += w2;
+                    if (raw[k+3] == 0) sea += w3;
+                }
+                terms[offset + 2] = sea;
+            }
+            rows.x[slot] = px;
+            rows.y[slot] = iy;
+            rows.valid |= flag;
+        }
+        double fy = py - iy;
+        double value = 0, dx = 0, dy = 0, sea = 0;
+        for (int j = -1; j <= 2; j++, base += 3) {
+            double wy = weight(j - fy);
+            value += terms[base] * wy;
+            dx += terms[base + 1] * wy;
+            dy += terms[base] * -slope(j - fy);
+            sea += terms[base + 2] * wy;
+        }
+        double pixelsPerBlock = 1.0 / mercator.blocksPerPixel(zoom);
+        out[0] = dx * pixelsPerBlock;
+        out[1] = dy * pixelsPerBlock;
+        out[2] = sea;
+        return value;
+    }
+
     private double mercatorPixelX(GeoPoint point) {
         return MercatorGrid.UNIT.pixelX(MercatorGrid.UNIT.blockX(point), zoom);
     }
@@ -267,9 +308,19 @@ public final class GlobalElevation {
     /** Depth for an open-sea pixel from the bathymetry zoom; never above sea level. */
     private double fill(long gx, long gy) {
         long size = (long) tilesAcross * TerrariumTileSource.TILE_SIZE;
+        long x = Math.floorMod(gx, size), y = Math.clamp(gy, 0L, size - 1);
+        Last cache = last.get();
+        Depths depths = cache.depths;
+        if (depths == null) cache.depths = depths = new Depths();
+        int slot = (int) ((x & 7) | ((y & 7) << 3));
+        long flag = 1L << slot, tag = (x << 32) | y;
+        if ((depths.valid & flag) != 0 && depths.tags[slot] == tag) return depths.values[slot];
         double scale = (double) (1L << BATHYMETRY_ZOOM) / tilesAcross;
-        double bx = (Math.floorMod(gx, size) + 0.5) * scale - 0.5, by = (Math.max(0, Math.min(size - 1, gy)) + 0.5) * scale - 0.5;
-        return Math.min(0, bathymetry.atPixel(bx, by));
+        double depth = Math.min(0, bathymetry.atPixel((x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5));
+        depths.tags[slot] = tag;
+        depths.values[slot] = depth;
+        depths.valid |= flag;
+        return depth;
     }
 
     private double atPixel(double px, double py) {

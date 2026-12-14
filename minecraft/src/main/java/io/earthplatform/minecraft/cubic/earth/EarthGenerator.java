@@ -118,6 +118,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     private final TerrariumTileSource tiles;
     /** The tiles every height is read from: with {@link BareEarth}, the ground under towns in place of their roofs. */
     private final GlobalElevation.Tiles ground;
+    private final int[] levelZoom = new int[Far.MAX_LEVEL + 1];
     private final GlobalElevation[] elevation = new GlobalElevation[TerrariumTileSource.MAX_ZOOM + 1];
     /**
      * The tiles as they are, for far voxels of {@value #PLAIN_VOXEL} blocks or more. A town's roofs
@@ -500,6 +501,10 @@ public final class EarthGenerator extends SurfaceGenerator {
         this.settings = settings;
         this.grid = GlobeProjection.of(settings.projection(), settings.metresPerBlock());
         this.mercator = grid instanceof MercatorGrid m ? m : null;
+        for (int l = 0; l < levelZoom.length; l++) {
+            double z = Math.log(grid.worldWidthBlocks() / (256.0 * (1 << l))) / Math.log(2);
+            levelZoom[l] = Math.clamp(Math.round(z), COARSEST_ZOOM, TerrariumTileSource.MAX_ZOOM);
+        }
         this.tiles = tiles;
         this.ground = bareEarth != null && cover != null ? bareEarth : tiles::tile;
         this.cover = cover;
@@ -724,8 +729,7 @@ public final class EarthGenerator extends SurfaceGenerator {
      * does at the same zoom, for detail the sources don't have.
      */
     private int zoom(int level) {
-        double zoom = Math.log(grid.worldWidthBlocks() / (256.0 * (1 << level))) / Math.log(2);
-        return Math.clamp(Math.round(zoom), COARSEST_ZOOM, TerrariumTileSource.MAX_ZOOM);
+        return levelZoom[level];
     }
 
     @Override protected void ground(int x, int z, int[] out) { farGround(0, x, z, out); }

@@ -10,6 +10,48 @@ import org.junit.jupiter.api.Test;
 
 class MercatorGridAndElevationFastPathTest {
 
+    @Test void warmRowsRetainExactHeightGradientAndWaterAtTileSeamsAndAfterEviction() {
+        var grid = new MercatorGrid(1.0);
+        float[] mixed = new float[65536], deep = new float[65536], land = new float[65536];
+        for (int k = 0; k < mixed.length; k++) {
+            land[k] = (k % 397) * 0.125f + 1;
+            mixed[k] = k % 3 == 0 ? land[k] : 0;
+            deep[k] = -land[k];
+        }
+        GlobalElevation.Tiles tiles = (zoom, x, y) -> zoom == 10 ? deep : (x + y) % 2 == 0 ? land : mixed;
+        var warm = new GlobalElevation(grid, tiles, 14);
+        double[] a = new double[3], b = new double[3];
+        for (int z : new int[]{-13, -12, 1, 9, 50, 1024, 9, 1}) {
+            for (int x = -16; x < 16; x++) {
+                double px = x + 0.5, pz = z + 0.5;
+                double h = warm.sample(px, pz, a);
+                var cold = new GlobalElevation(grid, tiles, 14);
+                assertEquals(cold.sample(px, pz, b), h);
+                assertArrayEquals(b, a);
+                assertEquals(cold.metres(px, pz), h, 1e-10);
+            }
+        }
+    }
+
+    @Test void aMissingDepthTileCannotPublishPartialInterpolation() {
+        var grid = new MercatorGrid(1.0);
+        float[] mixed = new float[65536], deep = new float[65536];
+        for (int k = 0; k < mixed.length; k++) {
+            mixed[k] = (k & 1) == 0 ? 3 : 0;
+            deep[k] = -10;
+        }
+        AtomicInteger attempts = new AtomicInteger();
+        GlobalElevation dem = new GlobalElevation(grid, (zoom, x, z) -> {
+            if (zoom != 10) return mixed;
+            if (attempts.getAndIncrement() == 0) throw new IllegalStateException("depth not ready");
+            return deep;
+        }, 14);
+        double[] sample = new double[3];
+        assertThrows(IllegalStateException.class, () -> dem.sample(64, 64, sample));
+        assertEquals(dem.metres(64.0, 64.0), dem.sample(64, 64, sample), 1e-10);
+        assertTrue(sample[2] > 0 && sample[2] < 1);
+    }
+
     @Test void mercatorRowCacheTaylorMatchesExactAcrossLatitudesAndScales() {
         for (double mpb : new double[]{1.0, 4.0, 25.0}) {
             MercatorGrid grid = new MercatorGrid(mpb);
