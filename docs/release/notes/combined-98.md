@@ -5,12 +5,12 @@ Requires Minecraft 1.21.1 on NeoForge 21.1.256 or newer, or Fabric Loader 0.16.1
 ### Mountain detail
 
 - New worlds use swissALTI3D across surveyed parts of Switzerland and Liechtenstein. Wider views use swissALTIRegio. Both come from swisstopo. See the [data credits](https://github.com/pirut/earth-platform/blob/combined-98/CREDITS.md) for the regional sources.
-- US and Canadian terrain uses finer survey readings where coverage permits. First visits can download more data.
-- Across the world, steep snowy faces expose more rock. Larger patches of stone, andesite and tuff remain visible from a distance. Low icefalls retain their existing treatment.
+- US terrain uses finer readings at distance. The closest US views still use the same 10 m data. Canada gets finer readings up close where surveys exist. First visits can download more data.
+- Across the world, steep snowy faces expose more rock. Larger patches of stone, andesite and tuff remain visible from a distance. High glaciers retain more snow in summer, with less exposed blue ice. Low icefalls retain their existing treatment.
 
 ### Lakes
 
-Where several nearby water samples agree, deep spots in the lake bed and a distant low bank no longer pull the middle of a lake down. Some shoreline gaps and stepped river reaches remain.
+Water stays level over more survey dips. A distant low bank has less influence on a lake when other shores support its water level. Some shoreline gaps and stepped river reaches remain.
 
 ### Flight and distant views
 

@@ -34,8 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class EngineTogglesTest {
-    private static final String ELEVATION_LAYER = "a command-line flag only: BareEarth, which every world's heights are read through, is one process-wide "
-            + "object built from the current flags rather than the world's own earth.elevation pin, so a setting could not keep existing worlds' layers";
+    private static final String ELEVATION_LAYER = "command-line selection of data sources pinned when a world is created";
     private static final Toggle OFF = new Toggle(Side.CLIENT, Group.FAR_TERRAIN, "far.smooth", false, When.RESTART, List.of());
     private static final Toggle ON = new Toggle(Side.CLIENT, Group.FAR_TERRAIN, "far.fade", true, When.RESTART, List.of());
     private static final Toggle WORLDS = new Toggle(Side.COMMON, Group.WORLD_DATA, "earth.canopy", true, When.NEW_WORLDS, List.of());
@@ -342,6 +341,7 @@ class EngineTogglesTest {
             Map.entry("earth.rema", ELEVATION_LAYER),
             Map.entry("earth.ign", ELEVATION_LAYER),
             Map.entry("earth.gsi", ELEVATION_LAYER),
+            Map.entry("earth.swiss", ELEVATION_LAYER),
             Map.entry("iris.overworld", "command-line escape hatch for packs that need the Earth dimension ID"),
             Map.entry("far.replaySnapshots", "escape hatch for Flashback recordings only: keeps far columns so its snapshots can carry them; on by default only when Flashback is installed"),
             Map.entry("sable.followShips", "escape hatch for comparing Sable ship physics against the old fixed origin; only matters with Sable installed"),

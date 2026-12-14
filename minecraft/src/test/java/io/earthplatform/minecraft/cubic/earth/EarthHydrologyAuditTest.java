@@ -36,6 +36,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Focused regression tests for Wave 2 PR 6 hydrology fixes in {@link EarthGenerator}:
@@ -496,8 +498,9 @@ class EarthHydrologyAuditTest {
         assertFalse(EarthGenerator.isSteepCliffShadow(1.4, 60.0, false, false, false, false, false));
     }
 
-    @Test
-    void sheerCliffShadowPatchRejectedEndToEndWhileValleyRiverStaysWet() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sheerCliffShadowPatchRejectedEndToEndWhileValleyRiverStaysWet(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Broad oblique NW mountain rock-wall shadow band (spanning > 1500 blocks along the ridge so
         // strayWater does not treat it as a small isolated patch): dx + dz < -280 rises at 0.55 m/block
@@ -528,7 +531,7 @@ class EarthHydrologyAuditTest {
             // V2 generator rejects the unbacked steep cliff shadow while preserving the valley river.
             EarthGenerator v2 = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
                     world.tiles, world.cover, null, null);
-            v2.enableHydrologyV2();
+            if (v3) v2.enableHydrologyV3(); else v2.enableHydrologyV2();
 
             int[] cliffOut = new int[2];
             v2.ground(world.homeX - 143, world.homeZ - 143, cliffOut);
@@ -659,8 +662,9 @@ class EarthHydrologyAuditTest {
         }
     }
 
-    @Test
-    void cliffShadowFallingReachPreservedOnSteepMountainWaterfall() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cliffShadowFallingReachPreservedOnSteepMountainWaterfall(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Wide upper plateau lake (y = 220 m, dz <= -150) feeding a steep waterfall face
         // (dz in [-149, -50], slope = 2.0 > 0.7, 100 blocks tall -> center at dz = -100 is > 32 blocks
@@ -678,7 +682,7 @@ class EarthHydrologyAuditTest {
                     if (dz > -150 && dz < -50 && Math.abs(dx) <= 45) return WorldCoverSource.WATER;     // steep falls face
                     return WorldCoverSource.BARE;
                 })) {
-            world.generator.enableHydrologyV2();
+            if (v3) world.generator.enableHydrologyV3(); else world.generator.enableHydrologyV2();
             int[] fallsMid = new int[2];
             world.ground(0, -100, fallsMid);
             assertNotEquals(SurfaceGenerator.DRY, fallsMid[1],
@@ -717,8 +721,9 @@ class EarthHydrologyAuditTest {
                 "only drowned samples within the same elevation band should apply");
     }
 
-    @Test
-    void subGridUplandPondBesideLowerDrownedReservoirStaysAtUplandLevelInV2AndFollowsLegacyPinInV1() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void subGridUplandPondBesideLowerDrownedReservoirStaysAtUplandLevelInV2AndFollowsLegacyPinInV1(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Wide drowned reservoir on the west (dx in [-480, -40], dz in [-320, 320]) with stepped pre-dam valley bed
         // (60 m -> 75 m -> 90 m, giving >= DROWNED_CROSSINGS steps > DROP) surrounded by 100 m shores, so Reaches
@@ -751,7 +756,7 @@ class EarthHydrologyAuditTest {
             // V2 generator: reservoir stays at ~100 m, and sub-grid upland pond stays perched near 150 m!
             EarthGenerator v2 = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
                     world.tiles, world.cover, null, null);
-            v2.enableHydrologyV2();
+            if (v3) v2.enableHydrologyV3(); else v2.enableHydrologyV2();
 
             int[] reservoirOut = new int[2];
             v2.ground(world.homeX - 260, world.homeZ, reservoirOut);
@@ -769,8 +774,9 @@ class EarthHydrologyAuditTest {
         }
     }
 
-    @Test
-    void lakeShoreRaisesHollowsOnBothRims() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void lakeShoreRaisesHollowsOnBothRims(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Large +50 m plateau + lake (|dx| <= 60, |dz| <= 60) with small 2.5 m shore hollows straddling the
         // east and west rims (48 <= |dx| <= 80, |dz| <= 14). Even with WorldCover shoreline warp, the first
@@ -778,7 +784,7 @@ class EarthHydrologyAuditTest {
         try (EarthShorelineTest.SyntheticWorld world = new EarthShorelineTest.SyntheticWorld(
                 (dx, dz) -> (Math.abs(dx) >= 48 && Math.abs(dx) <= 80 && Math.abs(dz) <= 14) ? 47.5 : 50.0,
                 (dx, dz) -> (Math.abs(dx) <= 60 && Math.abs(dz) <= 60) ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
-            world.generator.enableHydrologyV2();
+            if (v3) world.generator.enableHydrologyV3(); else world.generator.enableHydrologyV2();
             assertTrue(world.homeX < 0 && world.homeZ < 0, "fixture origin must be in negative Mercator quadrant");
             int[] lake = new int[2], probe = new int[2], away = new int[2];
             world.ground(0, 0, lake);
@@ -880,8 +886,9 @@ class EarthHydrologyAuditTest {
         }
     }
 
-    @Test
-    void benchEdgeSubGridUplandPondWithDry100mDropKeeps150mLevelInV2() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void benchEdgeSubGridUplandPondWithDry100mDropKeeps150mLevelInV2(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Same 100 m drowned reservoir on the west (dx in [-480, -40], |dz| <= 320) and 150 m bench (dx in [0, 160],
         // |dz| <= 160) with a dry 100 m drop immediately west of the bench (dx < 0). Place the sub-grid upland pond
@@ -905,7 +912,7 @@ class EarthHydrologyAuditTest {
                 })) {
             EarthGenerator v2 = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
                     world.tiles, world.cover, null, null);
-            v2.enableHydrologyV2();
+            if (v3) v2.enableHydrologyV3(); else v2.enableHydrologyV2();
 
             // Verify drowned reservoir bed and reservoir shore still adopt the ~100 m reservoir level.
             int[] reservoirBed = new int[2];
@@ -1282,8 +1289,9 @@ class EarthHydrologyAuditTest {
         }
     }
 
-    @Test
-    void coastalFjordShoreNearSlopingShadowStaysSeaInSurveyedAndWaterLevel() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void coastalFjordShoreNearSlopingShadowStaysSeaInSurveyedAndWaterLevel(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Align to the 64-block reach-sample grid so the coastal fjord shore pocket sits between a shadowed
         // sample to the north (zSample) and a dry bar sample to the south (zSample + 64), with open sea
@@ -1311,7 +1319,7 @@ class EarthHydrologyAuditTest {
                 })) {
             EarthGenerator v2 = new EarthGenerator(1234L, EarthShorelineTest.biomes, world.generator.settings(),
                     world.tiles, world.cover, null, null);
-            v2.enableHydrologyV2();
+            if (v3) v2.enableHydrologyV3(); else v2.enableHydrologyV2();
 
             // Sloping mountain shadow above the fjord is stripped to DRY in both ground() and waterLevelAt().
             int[] shadowOut = new int[2];
@@ -1631,8 +1639,9 @@ class EarthHydrologyAuditTest {
         }
     }
 
-    @Test
-    void tidalCoastalSeaAndSteepSeaColumnsStayConsistentAcrossSurveyedWaterLevelAndShore() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void tidalCoastalSeaAndSteepSeaColumnsStayConsistentAcrossSurveyedWaterLevelAndShore(boolean v3) throws Exception {
         EarthShorelineTest.bootRegistries();
         // Align to the 64-block reach-sample grid:
         // Part A: Tidal coastal water pocket (elevation 5 m -> SEA + 5, within TIDAL = 6) separated from open sea
@@ -1665,10 +1674,10 @@ class EarthHydrologyAuditTest {
                      (dx, dz) -> dz >= dz0 + 110 ? WorldCoverSource.NO_DATA : WorldCoverSource.BARE)) {
             EarthGenerator v2Tidal = new EarthGenerator(1234L, EarthShorelineTest.biomes, tidalWorld.generator.settings(),
                     tidalWorld.tiles, tidalWorld.cover, null, null);
-            v2Tidal.enableHydrologyV2();
+            if (v3) v2Tidal.enableHydrologyV3(); else v2Tidal.enableHydrologyV2();
             EarthGenerator v2Control = new EarthGenerator(1234L, EarthShorelineTest.biomes, dryControl.generator.settings(),
                     dryControl.tiles, dryControl.cover, null, null);
-            v2Control.enableHydrologyV2();
+            if (v3) v2Control.enableHydrologyV3(); else v2Control.enableHydrologyV2();
 
             int tidalZ = tidalWorld.homeZ + dz0 + 36;
             assertFalse(v2Tidal.seaWaterAt(tidalWorld.homeX, tidalZ, 1),
@@ -1715,7 +1724,7 @@ class EarthHydrologyAuditTest {
                 })) {
             EarthGenerator v2 = new EarthGenerator(1234L, EarthShorelineTest.biomes, steepSeaWorld.generator.settings(),
                     steepSeaWorld.tiles, steepSeaWorld.cover, null, null);
-            v2.enableHydrologyV2();
+            if (v3) v2.enableHydrologyV3(); else v2.enableHydrologyV2();
 
             int steepZ = steepSeaWorld.homeZ + dz0 + 24;
             assertTrue(v2.seaWaterAt(steepSeaWorld.homeX, steepZ, 1),

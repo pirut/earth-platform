@@ -135,7 +135,7 @@ Terms: produced under the Copernicus Programme and provided free of charge, with
 
 ## Switzerland and Liechtenstein elevation
 
-[swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) © swisstopo. Earth Platform reads the production 2 m LV95/LN02 terrain model, resamples it to Web Mercator and blends the survey edges into global terrain. The [index generator](geography/tools/swiss-tiles.py) records a published edition for each square so worlds retain their data choices. See [swisstopo’s open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices).
+[swissALTI3D](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) and swissALTIRegio © swisstopo. Earth Platform reads the production 2 m LV95/LN02 terrain model, resamples it to Web Mercator and blends the survey edges into global terrain. The [index generator](geography/tools/swiss-tiles.py) records a published edition for each square so worlds retain their data choices. See [swisstopo’s open geodata terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices).
 
 [swissALTIRegio](https://www.swisstopo.admin.ch/en/height-model-swissaltiregio), 2026 edition, supplies the wider views inside the same mask. Earth Platform resamples and blends these data. Source references for the regional product follow.
 

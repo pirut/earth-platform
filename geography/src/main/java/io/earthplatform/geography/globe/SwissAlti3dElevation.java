@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * National swissALTI3D bare-earth survey (EPSG:2056, LN02 heights), read by HTTP ranges.
@@ -25,7 +26,6 @@ public final class SwissAlti3dElevation implements ElevationLayer, AutoCloseable
     private static final int SIZE = 256;
     private static final double EASE = 240;
     private final FloatCogs files, regional;
-    private final java.util.concurrent.atomic.AtomicBoolean editionWarning = new java.util.concurrent.atomic.AtomicBoolean();
 
     public SwissAlti3dElevation(URI base, Path cacheRoot, boolean allowNetwork,
                                int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
@@ -67,10 +67,14 @@ public final class SwissAlti3dElevation implements ElevationLayer, AutoCloseable
     @Override public void refine(int zoom, int x, int y, float[] values, Object plan) {
         Readings r = plan instanceof Readings p ? p : read(zoom, x, y);
         if (r.heights == null) return;
+        apply(values, r);
+    }
+
+    private static void apply(float[] values, Readings r) {
         for (int i = 0; i < SIZE * SIZE; i++) {
             double h = r.heights[i], w = r.weights[i];
             float own = values[i];
-            if (own == 0 || w <= 0 || !Double.isFinite(h) || (own < 0 && h <= 0)) continue;
+            if (own == 0 || w <= 0 || !validHeight(h) || (own < 0 && h <= 0)) continue;
             float result = (float) (own + w * (h - own));
             values[i] = result == 0 ? Float.MIN_VALUE : result;
         }
@@ -84,21 +88,28 @@ public final class SwissAlti3dElevation implements ElevationLayer, AutoCloseable
         int overview = pixel >= 4 ? 1 : 0, across = overview == 0 ? 500 : 250;
         double[] east = new double[SIZE * SIZE], north = new double[east.length];
         positions(world, x, y, east, north);
-        if (zoom < 14) {
-            try {
-                return regional(zoom, east, north);
-            } catch (RangeFiles.EditionChanged changed) {
-                // The provider replaces the regional mosaic annually. Keep cached views and
-                // the underlying global DEM for uncovered ranges until the next pin.
-                if (editionWarning.compareAndSet(false, true))
-                    System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
-                            changed.getMessage() + ". Using composite elevation for uncached distant tiles.");
-                return Readings.NONE;
-            }
-        }
-        // The projected footprint spans only a few adjacent kilometre squares.
-        // Keep its source grid in one flat array instead of allocating a map entry
-        // for each of the four neighbours of every output pixel.
+        // Propagate an edition change to TerrariumTileSource.refine: it restores the
+        // composite, logs once and skips writing a degraded tile to the processed cache.
+        if (zoom < 14) return regional(zoom, east, north);
+        FineArea area = fineArea(east, north, across);
+        if (area.ids.isEmpty()) return Readings.NONE;
+        files.headers(area.ids);
+        FloatCogs.Reader reader = files.reader();
+        FloatCogs.Grid[] grids = fineGrids(reader, area, overview);
+        double[] source = new double[area.width() * (area.top - area.bottom + 1)];
+        Arrays.fill(source, Double.NaN);
+        finePixels(reader, grids, area, source, true);
+        reader.load();
+        finePixels(reader, grids, area, source, false);
+        return interpolate(east, north, area, source);
+    }
+
+    private record FineArea(int left, int right, int bottom, int top, int across, List<Integer> ids) {
+        int width() { return right - left + 1; }
+        int spacing() { return 1000 / across; }
+    }
+
+    private static FineArea fineArea(double[] east, double[] north, int across) {
         int spacing = 1000 / across;
         int left = Integer.MAX_VALUE, right = Integer.MIN_VALUE, bottom = left, top = right;
         for (int i = 0; i < east.length; i++) {
@@ -113,27 +124,44 @@ public final class SwissAlti3dElevation implements ElevationLayer, AutoCloseable
         for (int n = bottom / across; n <= top / across; n++)
             for (int e = left / across; e <= right / across; e++)
                 if (SwissTiles.year(e, n) != 0) touched.add(file(e, n));
-        if (touched.isEmpty()) return Readings.NONE;
-        files.headers(touched);
-        int width = right - left + 1;
-        double[] source = new double[width * (top - bottom + 1)];
-        Arrays.fill(source, Double.NaN);
-        FloatCogs.Reader reader = files.reader();
-        for (int pass = 0; pass < 2; pass++) {
-            if (pass == 1) reader.load();
-            for (int id : touched) {
-                int x0 = (id / 400 + 2400) * across, y0 = (id % 400 + 1000) * across;
-                for (int r = Math.max(y0, bottom); r <= Math.min(top, y0 + across - 1); r++) {
-                    for (int c = Math.max(x0, left); c <= Math.min(right, x0 + across - 1); c++) {
-                        double e = (c + .5) * spacing, n = (r + .5) * spacing;
-                        FloatCogs.Grid grid = reader.grid(id, overview, e, n);
-                        if (grid == null) continue;
-                        if (pass == 0) reader.wantMetres(grid, e, n);
-                        else source[(r - bottom) * width + c - left] = reader.metres(grid, e, n);
+        return new FineArea(left, right, bottom, top, across, touched);
+    }
+
+    /** Resolve each prefetched header once, before either pixel pass. */
+    private static FloatCogs.Grid[] fineGrids(FloatCogs.Reader reader, FineArea area, int overview) {
+        FloatCogs.Grid[] grids = new FloatCogs.Grid[area.ids.size()];
+        for (int i = 0; i < grids.length; i++) {
+            int id = area.ids.get(i);
+            grids[i] = reader.grid(id, overview, (id / 400 + 2400) * 1000.0 + 500,
+                    (id % 400 + 1000) * 1000.0 + 500);
+        }
+        return grids;
+    }
+
+    /** No waits: the first pass notes blocks; the second reads blocks held by reader.load(). */
+    private static void finePixels(FloatCogs.Reader reader, FloatCogs.Grid[] grids, FineArea area,
+                                   double[] source, boolean want) {
+        int across = area.across, spacing = area.spacing(), width = area.width();
+        for (int i = 0; i < grids.length; i++) {
+            FloatCogs.Grid grid = grids[i];
+            if (grid == null) continue;
+            int id = area.ids.get(i);
+            int x0 = (id / 400 + 2400) * across, y0 = (id % 400 + 1000) * across;
+            for (int r = Math.max(y0, area.bottom); r <= Math.min(area.top, y0 + across - 1); r++) {
+                for (int c = Math.max(x0, area.left); c <= Math.min(area.right, x0 + across - 1); c++) {
+                    double e = (c + .5) * spacing, n = (r + .5) * spacing;
+                    if (want) reader.wantMetres(grid, e, n);
+                    else {
+                        double height = reader.metres(grid, e, n);
+                        if (validHeight(height)) source[(r - area.bottom) * width + c - area.left] = height;
                     }
                 }
             }
         }
+    }
+
+    private static Readings interpolate(double[] east, double[] north, FineArea area, double[] source) {
+        int spacing = area.spacing(), width = area.width(), bottom = area.bottom, left = area.left;
         double[] heights = new double[east.length], weights = new double[east.length];
         for (int at = 0; at < east.length; at++) {
             double edge = coverageWeight(east[at], north[at]);
@@ -158,26 +186,50 @@ public final class SwissAlti3dElevation implements ElevationLayer, AutoCloseable
     // The 2026 mosaic has 10, 40, 80, 160, 320 and 640 m levels. The country
     // mask and feather are identical to the fine survey at every distance.
     private Readings regional(int zoom, double[] east, double[] north) {
+        double[] weights = coverageWeights(east, north);
+        int first = firstCovered(weights);
+        if (first < 0) return Readings.NONE;
+        regional.headers(List.of(0));
         var reader = regional.reader();
-        int overview = Math.max(0, 12 - zoom);
-        double[] weights = new double[east.length];
-        FloatCogs.Grid grid = null;
-        for (int i = 0; i < east.length; i++) {
-            weights[i] = coverageWeight(east[i], north[i]);
-            if (weights[i] == 0) continue;
-            if (grid == null) {
-                grid = reader.grid(0, overview, east[i], north[i]);
-                if (grid == null) return Readings.NONE;
-            }
-            reader.wantMetres(grid, east[i], north[i]);
-        }
+        FloatCogs.Grid grid = reader.grid(0, Math.max(0, 12 - zoom), east[first], north[first]);
         if (grid == null) return Readings.NONE;
+        wantRegional(reader, grid, east, north, weights);
         reader.load();
+        return regionalPixels(reader, grid, east, north, weights);
+    }
+
+    private static double[] coverageWeights(double[] east, double[] north) {
+        double[] weights = new double[east.length];
+        for (int i = 0; i < weights.length; i++) weights[i] = coverageWeight(east[i], north[i]);
+        return weights;
+    }
+
+    private static int firstCovered(double[] weights) {
+        for (int i = 0; i < weights.length; i++) if (weights[i] > 0) return i;
+        return -1;
+    }
+
+    private static void wantRegional(FloatCogs.Reader reader, FloatCogs.Grid grid,
+                                     double[] east, double[] north, double[] weights) {
+        for (int i = 0; i < east.length; i++)
+            if (weights[i] > 0) reader.wantMetres(grid, east[i], north[i]);
+    }
+
+    private static Readings regionalPixels(FloatCogs.Reader reader, FloatCogs.Grid grid,
+                                           double[] east, double[] north, double[] weights) {
         double[] heights = new double[east.length];
         for (int i = 0; i < east.length; i++) {
-            if (weights[i] > 0) heights[i] = reader.metres(grid, east[i], north[i]);
+            if (weights[i] <= 0) continue;
+            double height = reader.metres(grid, east[i], north[i]);
+            if (validHeight(height)) heights[i] = height;
+            else weights[i] = 0;
         }
         return new Readings(heights, weights);
+    }
+
+    /** Broad terrestrial bounds also reject corrupt finite samples besides the published no-data value. */
+    private static boolean validHeight(double height) {
+        return Double.isFinite(height) && height >= -12000 && height <= 10000;
     }
 
     /** Project a shared 16-pixel mesh, then interpolate: under a centimetre of error at zoom 14. */

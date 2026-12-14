@@ -94,11 +94,13 @@ class CubicSettingsRiverPinTest {
             EarthGenerator openedNew = assertInstanceOf(EarthGenerator.class, CubicSettings.open(newWorld, 42L, biomes));
             assertTrue(openedNew.hydrologyV2(), "new world reopened via CubicSettings.open must enable hydrologyV2");
             assertTrue(openedNew.levelLakeInteriors());
+            assertTrue(openedNew.alpineFaces());
             Path oldWorld = tempDir.resolve("legacy-v2");
             writeEarthProperties(oldWorld, CubicSettings.legacyBaseline(), RiverMap.V2_ID, EarthGenerator.HYDROLOGY_V2);
             EarthGenerator old = assertInstanceOf(EarthGenerator.class, CubicSettings.open(oldWorld, 42L, biomes));
             assertTrue(old.hydrologyV2());
             assertFalse(old.levelLakeInteriors());
+            assertFalse(old.alpineFaces());
 
             assertNotNull(openedNew.rivers(), "new world must load RiverMap");
             assertTrue(openedNew.rivers().isGlobalJoin(), "new world reopened via CubicSettings.open must use RiverMap v2");

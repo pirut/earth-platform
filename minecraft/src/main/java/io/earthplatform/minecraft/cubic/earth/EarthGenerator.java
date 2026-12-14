@@ -627,6 +627,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     public boolean hydrologyV2() { return hydrologyV2; }
 
     public void enableAlpineFaces() { alpineFaces = true; }
+    public boolean alpineFaces() { return alpineFaces; }
 
     /** Narrow river map used by this world, or null when disabled. */
     @Nullable public RiverMap rivers() { return rivers; }
@@ -3417,8 +3418,9 @@ public final class EarthGenerator extends SurfaceGenerator {
         if ((drowned || fallingNear) && surface > column + BANK) {
             int capped = WaterLevels.capToBanks(surface, column, bankEdge(dem, x, z, voxel, column), BANK);
             // One low reading at a distant shore can otherwise cut a hole in a broad lake.
-            if (capped < surface && drowned && !fallingNear && lakeCorners == 4 && surface > SEA + TIDAL
-                    && levelLakeInterior(x, z, voxel, surface, heights, drownedFlags, found, true)) return surface;
+            if (capped < surface && drowned && !glacialNear && !fallingNear && lakeCorners == 4 && surface > SEA + TIDAL
+                    && levelLakeInterior(x, z, voxel, surface, heights, drownedFlags, found, true))
+                return supportedLakeLevel(dem, x, z, voxel, surface, capped);
             surface = capped;
         }
         if (fallingNear) return surface;
@@ -3452,6 +3454,34 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (lakeCorners == 4 && !glacialNear && surface > SEA + TIDAL && surface - local <= DROP
                 && levelLakeInterior(x, z, voxel, surface, heights, drownedFlags, found, false)) return surface;
         return local + BANK;
+    }
+
+    // A wide canyon also has a wet ring and four level survey samples. Only discount a
+    // single low shore (one ray or adjacent pair) when a majority of the sampled banks
+    // can hold the water. Keep large corrections and opposing low banks capped.
+    int supportedLakeLevel(GlobalElevation dem, double x, double z, int voxel, int surface, int capped) {
+        int dip = surface - capped;
+        if (dip <= BANK || dip > 4 * DROP) return capped;
+        int supporters = 0, banks = 0, low = 0;
+        for (int d = 0; d < 8; d++) {
+            for (int distance = HELD_REACH + 8; distance <= 2 * BANK_SEEK; distance += 8) {
+                double px = x + RING_X[d] * distance, pz = z + RING_Z[d] * distance;
+                int code = cover(px, pz, voxel);
+                if (code == WorldCoverSource.WATER) continue;
+                if (code == WorldCoverSource.NO_DATA) break;
+                int bank = Mth.floor(SEA + 0.5 + dem.metres(Math.floor(px) + 0.5, Math.floor(pz) + 0.5));
+                banks++;
+                if (bank + BANK < surface) low |= 1 << d;
+                else if (bank <= surface + 3 * DROP) supporters++;
+                break;
+            }
+        }
+        int adjacent = (low << 1 | low >>> 7) & 255;
+        boolean oneShore = Integer.bitCount(low) == 1 || Integer.bitCount(low) == 2 && (low & adjacent) != 0;
+        if (!oneShore || supporters < 2 || supporters * 2 <= banks) return capped;
+        // Keep shallow gradients within bank tolerance. Ease out the remaining
+        // depression until a full drop separates the outlier from the lake.
+        return capped + Math.min(dip, 2 * (dip - BANK));
     }
 
     private boolean levelLakeInterior(double x, double z, int voxel, int surface, double[] heights, boolean[] drownedFlags, int found, boolean drowned) {
@@ -5932,7 +5962,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (eco != 0 && y > SEA + 3000 && code != WorldCoverSource.SNOW_AND_ICE && code != WorldCoverSource.WATER
                 && code != WorldCoverSource.CROPLAND && code != WorldCoverSource.BARE && code != WorldCoverSource.MOSS_AND_LICHEN
                 && local.warmest() >= 4 && zone != ClimateZone.ICE && Ecoregions.get().biome(eco) == Ecoregions.MONTANE_GRASSLAND) {
-            if (cliff) return rock();
+            if (cliff) return rock(x, z, y, voxel);
             // Mostly grass, with dust and scree in patches whose edges break up grain by grain.
             BlockState top = rocky != null ? rocky : patch > 0.45 + roll * 0.003 ? GRAVEL : patch < -0.3 - roll * 0.003 || roll < 6 ? COARSE_DIRT : GRASS;
             return new Surface(modded.highland, top, top == GRASS ? DIRT : STONE, 0, 0, 0, 260, 262, false);
@@ -5973,7 +6003,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         switch (code) {
             case WorldCoverSource.TREE_COVER -> {
                 // Forest climbs steep slopes, rooted in duff and stony soil; only the steepest faces are bare.
-                if (steep > 1.7) return rock();
+                if (steep > 1.7) return rock(x, z, y, voxel);
                 Surface s = forest(local, patch, x, z, y, voxel, modded);
                 if (steep > 1.3 && crag < (steep - 1.3) * 2 - 0.3) return new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false);
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
@@ -5982,13 +6012,13 @@ public final class EarthGenerator extends SurfaceGenerator {
                 return s;
             }
             case PARKLAND -> {
-                if (cliff) return rock();
+                if (cliff) return rock(x, z, y, voxel);
                 Surface s = forest(local, patch, x, z, y, voxel, modded);
                 if (rocky != null) return new Surface(stonyPeaks, rocky, STONE, 0, 0, 0, 0, 0, false);
                 return new Surface(s.biome(), GRASS, DIRT, Math.min(s.trees(), 12), s.spruce(), s.birch(), 330, 360, s.ferns(), s.broadleaf());
             }
             case WorldCoverSource.SHRUBLAND -> {
-                if (cliff || rocky != null && t < -3) return rock();
+                if (cliff || rocky != null && t < -3) return rock(x, z, y, voxel);
                 BlockState top = rocky != null ? rocky : patch > 0.4 || roll < 20 ? COARSE_DIRT : GRASS;
                 int trees = slope > 6 || top != GRASS ? 0 : 1;
                 if (moor) return moor(code, x, z, local, patch, roll, rocky, voxel, modded);
@@ -6023,7 +6053,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 };
             }
             case WorldCoverSource.CROPLAND -> {
-                if (cliff) return rock();
+                if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
                 if (dry || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE)
                     return new Surface(plains, rocky != null ? rocky : GRASS, DIRT, 2, 0, 0, 340, 360, false);
@@ -6046,7 +6076,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 return farmed;
             }
             case WorldCoverSource.GRASSLAND -> {
-                if (cliff || rocky != null && t < -3) return rock();
+                if (cliff || rocky != null && t < -3) return rock(x, z, y, voxel);
                 BlockState top = rocky != null ? rocky : GRASS;
                 if (coldSnowy(x, z, local)) return new Surface(snowyPlains, top, DIRT, 0, 0, 0, 160, 170, false);
                 // Cold steppe, as in Mongolia and the Great Basin: tufts of grass on bare ground, about a third grass.
@@ -6117,7 +6147,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 if (exposedFace(alpineFaces, y, face, drift)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
                     if (y < SEA + 600) return new Surface(frozenPeaks, BLUE_ICE, PACKED_ICE, 0, 0, 0, 0, 0, false);
-                    BlockState exposed = faceRock(x, z, y, voxel, rockKind(x, z), 0.1);
+                    BlockState exposed = faceRock(x, z, y, voxel, alpineFaces && voxel >= 8 ? 0 : rockKind(x, z), 0.1);
                     return new Surface(stonyPeaks, exposed, STONE, 0, 0, 0, 0, 0, false);
                 }
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
@@ -6156,7 +6186,7 @@ public final class EarthGenerator extends SurfaceGenerator {
                 return new Surface(mangroveSwamp, MUD, MUD, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
             }
             case WorldCoverSource.MOSS_AND_LICHEN -> {
-                if (cliff || rocky != null && t < -2) return rock();
+                if (cliff || rocky != null && t < -2) return rock(x, z, y, voxel);
                 if (moor) return moor(code, x, z, local, patch, roll, rocky, voxel, modded);
                 BlockState top = rocky != null ? rocky : patch > 0.2 ? MOSS : roll < 30 ? GRAVEL : GRASS;
                 // Arctic tundra lies under snow; high mountain lichen fields, warm for a few weeks each summer, mostly do not.
@@ -6199,7 +6229,10 @@ public final class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Bare rock in a biome where snow does not lie, for faces too steep to hold it. */
-    private Surface rock() { return new Surface(stonyPeaks, STONE, STONE, 0, 0, 0, 0, 0, false); }
+    private Surface rock(int x, int z, int y, int voxel) {
+        BlockState top = alpineFaces ? faceRock(x, z, y, voxel, voxel < 8 ? rockKind(x, z) : 0, -0.1) : STONE;
+        return new Surface(stonyPeaks, top, STONE, 0, 0, 0, 0, 0, false);
+    }
 
     /** Rise per run of the elevation survey across eight blocks either way. */
     private double surveySlope(int x, int z) {

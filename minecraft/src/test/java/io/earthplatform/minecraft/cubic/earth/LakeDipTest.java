@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import org.junit.jupiter.api.BeforeAll;
@@ -67,6 +68,16 @@ class LakeDipTest {
                 world.ground(dx, 0, after);
                 assertEquals(middle, after[1], "dx=" + dx);
             }
+            // The old shore step at the actual 20 m survey discontinuity remains.
+            // Bound that step and ensure the correction does not create any new ones.
+            int previous = middle;
+            for (int dx = 156; dx <= 176; dx += 4) {
+                old.ground(world.homeX + dx, world.homeZ, before);
+                world.ground(dx, 0, after);
+                assertEquals(before[1], after[1], "shore at dx=" + dx);
+                assertTrue(Math.abs(after[1] - previous) <= 16);
+                previous = after[1];
+            }
             // The edge itself still follows the bank, and the dry side stays dry.
             for (int dx : new int[] {176, 240}) {
                 old.ground(world.homeX + dx, world.homeZ, before);
@@ -74,6 +85,20 @@ class LakeDipTest {
                 assertEquals(before[1], after[1]);
             }
             assertEquals(EarthGenerator.DRY, after[1]);
+        }
+    }
+
+    @Test
+    void twoLowBanksKeepAWideCanyonAtChannelLevel() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld(
+                (x, z) -> Math.abs(x) < 100 ? 600 : 660,
+                (x, z) -> Math.abs(x) < 100 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND)) {
+            world.generator.enableHydrologyV3();
+            var dem = new GlobalElevation(world.generator.grid(), world.tiles, 15);
+            int level = EarthGenerator.SEA + 860, cap = EarthGenerator.SEA + 664;
+            for (int dx = -24; dx <= 24; dx += 4)
+                for (int offered : new int[] {level, cap + 12})
+                    assertEquals(cap, world.generator.supportedLakeLevel(dem, world.homeX + dx, world.homeZ, 1, offered, cap));
         }
     }
 }

@@ -119,7 +119,15 @@ class SwissAlti3dElevationTest {
 
     @Test void regionalOverviewPreservesRidgeAndRejectsChangedFileOffsets() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        var edition = new java.util.concurrent.atomic.AtomicReference<>(SwissAlti3dElevation.REGIONAL_ETAG);
+        var edition = new java.util.concurrent.atomic.AtomicReference<>("replaced");
+        float[] baseline = new float[65536];
+        Arrays.fill(baseline, 4300);
+        byte[] png = TerrariumTileSource.encode(baseline);
+        server.createContext("/tiles/", ex -> {
+            ex.sendResponseHeaders(200, png.length);
+            ex.getResponseBody().write(png);
+            ex.close();
+        });
         byte[] data = cog(2617, 1091);
         var bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         // Scale the test raster to 10 m and centre it over the ridge.
@@ -142,17 +150,131 @@ class SwissAlti3dElevationTest {
         try {
             int x = (int) ((7.6586139 + 180) / 360 * 8192);
             int y = (int) ((1 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(45.9764131) / 2)) / Math.PI) * 4096);
-            float[] tile = new float[65536];
-            Arrays.fill(tile, 4300);
-            try (var layer = new SwissAlti3dElevation(base, cache, true, 4, 2, Duration.ofSeconds(5))) {
-                layer.refine(13, x, y, tile);
-                assertEquals(4450, tile[128 * 256 + 128], .01);
+            Path processed = cache.resolve("processed");
+            Path saved = processed.resolve("13/" + x + "/" + y + ".ptile");
+            // A temporary edition mismatch must leave the global grid available, without
+            // writing it as a successful survey result under the same cache identity.
+            for (boolean restored : new boolean[]{false, true}) {
+                if (restored) edition.set(SwissAlti3dElevation.REGIONAL_ETAG);
+                try (var layer = new SwissAlti3dElevation(base, cache, true, 4, 2, Duration.ofSeconds(5));
+                     var tiles = new TerrariumTileSource(base.resolve("tiles/"), cache.resolve("raw"), true,
+                             16, 2, Duration.ofSeconds(5), java.util.List.of(layer), true)
+                             .withProcessedCache(processed, layer.id())) {
+                    assertEquals(restored ? 4450 : 4300, tiles.tile(13, x, y)[128 * 256 + 128], .01);
+                    assertEquals(restored, java.nio.file.Files.exists(saved));
+                }
             }
-            edition.set("changed");
-            try (var layer = new SwissAlti3dElevation(base, cache.resolve("fresh"), true, 4, 2, Duration.ofSeconds(5))) {
-                Arrays.fill(tile, 4300);
-                layer.refine(13, x, y, tile);
-                assertEquals(4300, tile[128 * 256 + 128], 0, "a replaced mosaic must leave the composite intact");
+        } finally { server.stop(0); }
+    }
+
+    @Test void editionMismatchSuppressesTransfersButPreservesDiskHitsUntilReopened() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        var edition = new java.util.concurrent.atomic.AtomicReference<>(SwissAlti3dElevation.REGIONAL_ETAG);
+        byte[] data = cog(2617, 1091);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", ex -> {
+            requests.incrementAndGet();
+            String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
+            int start = Integer.parseInt(span[0]), end = Math.min(data.length - 1, Integer.parseInt(span[1]));
+            ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + data.length);
+            ex.getResponseHeaders().set("ETag", edition.get());
+            ex.sendResponseHeaders(206, end - start + 1);
+            ex.getResponseBody().write(data, start, end - start + 1);
+            ex.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        try {
+            // Seed a header and block, then reopen so the later hits must come from disk.
+            try (var files = pinnedCogs(base)) {
+                assertEquals(2005, readCog(files, 0), .001);
+            }
+            edition.set("replaced");
+            try (var files = pinnedCogs(base)) {
+                int before = requests.get();
+                assertThrows(RangeFiles.EditionChanged.class, () -> readCog(files, 1));
+                assertEquals(before + 1, requests.get(), "the mismatch must not be retried");
+                edition.set(SwissAlti3dElevation.REGIONAL_ETAG);
+                assertThrows(RangeFiles.EditionChanged.class, () -> readCog(files, 1));
+                assertThrows(RangeFiles.EditionChanged.class, () -> readCog(files, 2));
+                assertEquals(2005, readCog(files, 0), .001);
+                assertTrue(files.stats().diskHits() >= 2, "cached header and block remain readable");
+                assertEquals(before + 1, requests.get(), "later uncached reads stay suppressed this session");
+            }
+            int before = requests.get();
+            try (var files = pinnedCogs(base)) {
+                assertEquals(2005, readCog(files, 1), .001);
+                assertTrue(requests.get() > before, "reopening retries the restored edition");
+            }
+        } finally { server.stop(0); }
+    }
+
+    private FloatCogs pinnedCogs(URI base) throws Exception {
+        return new FloatCogs("regional test", "test", "test-swiss-io", base, id -> id + ".tif",
+                -9999f, cache.resolve("pinned"), true, 1, 1, Duration.ofSeconds(5),
+                0, SwissAlti3dElevation.REGIONAL_ETAG);
+    }
+
+    private static double readCog(FloatCogs files, int id) {
+        var reader = files.reader();
+        var grid = reader.grid(id, 0, 2617100, 1091100);
+        assertNotNull(grid);
+        reader.wantMetres(grid, 2617100, 1091100);
+        reader.load();
+        return reader.metres(grid, 2617100, 1091100);
+    }
+
+    @Test void regionalNoDataAndInvalidHeightsKeepCompositeAndExactZero() throws Exception {
+        var raster = new java.util.concurrent.atomic.AtomicReference<byte[]>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", ex -> {
+            byte[] data = raster.get();
+            String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
+            int start = Integer.parseInt(span[0]), end = Math.min(data.length - 1, Integer.parseInt(span[1]));
+            ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + data.length);
+            ex.getResponseHeaders().set("ETag", SwissAlti3dElevation.REGIONAL_ETAG);
+            ex.sendResponseHeaders(206, end - start + 1);
+            ex.getResponseBody().write(data, start, end - start + 1);
+            ex.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        int x = (int) ((7.6586139 + 180) / 360 * 8192);
+        int y = (int) ((1 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(45.9764131) / 2)) / Math.PI) * 4096);
+        double[] east = new double[65536], north = new double[65536];
+        SwissAlti3dElevation.positions(256.0 * 8192, x, y, east, north);
+        try {
+            for (float invalid : new float[]{3.4e38f, Float.NaN, Float.POSITIVE_INFINITY, 20000, -20000}) {
+                byte[] data = cog(2617, 1091);
+                ByteBuffer bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+                bytes.position(512); bytes.putDouble(10).putDouble(10);
+                bytes.position(560); bytes.putDouble(2614500).putDouble(1094000);
+                // A missing/corrupt band through the ridge, surrounded by valid heights.
+                for (int row = 0; row < 512; row++) for (int col = 0; col < 512; col++) {
+                    double e = 2614500 + (col + .5) * 10;
+                    bytes.putFloat(1024 + (row * 512 + col) * 4, e >= 2616800 && e < 2617300 ? invalid : 4450);
+                }
+                raster.set(data);
+                try (var layer = new SwissAlti3dElevation(base, null, true, 4, 2, Duration.ofSeconds(5))) {
+                    Object plan = layer.plan(13, x, y);
+                    float[] tile = new float[65536]; Arrays.fill(tile, 4300);
+                    layer.refine(13, x, y, tile, plan);
+                    int missing = 0, valid = 0;
+                    for (int i = 0; i < tile.length; i += 13) {
+                        if (SwissAlti3dElevation.coverageWeight(east[i], north[i]) != 1) continue;
+                        if (east[i] > 2616820 && east[i] < 2617280) {
+                            assertEquals(4300, tile[i], 0, "invalid regional data stays composite: " + invalid);
+                            missing++;
+                        } else if (east[i] < 2616780 || east[i] > 2617320) {
+                            assertEquals(4450, tile[i], .01, "valid regional heights still refine");
+                            valid++;
+                        }
+                    }
+                    assertTrue(missing > 0 && valid > 0);
+                    float[] sea = new float[65536];
+                    layer.refine(13, x, y, sea, plan);
+                    assertArrayEquals(new float[65536], sea, "exact zero retains its open-sea convention");
+                }
             }
         } finally { server.stop(0); }
     }

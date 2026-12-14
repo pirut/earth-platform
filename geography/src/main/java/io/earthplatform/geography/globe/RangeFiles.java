@@ -71,6 +71,7 @@ final class RangeFiles implements AutoCloseable {
 
     private final String what, agent;
     private final String expectedETag;
+    private volatile EditionChanged editionChanged;
 
     /** An optional mosaic was replaced in place. Never decode its new bytes with old offsets. */
     static final class EditionChanged extends RuntimeException {
@@ -177,17 +178,20 @@ final class RangeFiles implements AutoCloseable {
         if (offset < 0 || length <= 0 || offset > Long.MAX_VALUE - (long) length) {
             throw new IllegalArgumentException("Invalid range " + offset + "+" + length);
         }
+        checkEdition();
         long rangeEnd = offset + (long) length - 1;
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).header("User-Agent", "earth-platform/" + agent)
                 .header("Range", "bytes=" + offset + "-" + rangeEnd).GET().build();
         IOException last = null;
         // Three tries for ordinary failures; a host asking us to slow down is waited out a few more times.
         for (int attempt = 0, slowed = 0; attempt < 3; attempt++) {
+            checkEdition();
             if (attempt > 0) Thread.sleep(250L << attempt);
             HostBackoff.await(uri);
             HostBackoff.reachable(uri, what);
             transfers.acquire();
             try {
+                checkEdition();
                 // Asked again: a host can go down while this transfer waited its turn.
                 HostBackoff.reachable(uri, what);
                 long start = System.nanoTime();
@@ -199,8 +203,11 @@ final class RangeFiles implements AutoCloseable {
                     if (status == 206 || status == 200) {
                         // A mutable mosaic can get a completely different block directory on update.
                         // Never combine its new ranges with an earlier edition's cached offsets.
-                        if (expectedETag != null && !expectedETag.equals(response.headers().firstValue("ETag").orElse("")))
-                            throw new EditionChanged(what + " edition changed at " + uri);
+                        if (expectedETag != null && !expectedETag.equals(response.headers().firstValue("ETag").orElse(""))) {
+                            editionChanged = new EditionChanged(what + " edition changed at " + uri);
+                            drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
+                            throw editionChanged;
+                        }
                         byte[] body = readBoundedBody(
                                 uri,
                                 status,
@@ -248,6 +255,12 @@ final class RangeFiles implements AutoCloseable {
             }
         }
         throw new MissingTerrainException(what + " download failed after retries: " + uri + " (" + last + ")");
+    }
+
+    /** Disk caches are checked by callers first; only new transfers are suppressed for this session. */
+    private void checkEdition() {
+        EditionChanged changed = editionChanged;
+        if (changed != null) throw changed;
     }
 
     private static void drainSmall(InputStream stream, int maxBytes) {
