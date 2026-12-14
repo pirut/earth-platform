@@ -133,9 +133,14 @@ final class FarLooks {
     /** The id of a block's look on one side, in a biome. Never exceeds {@link FarMesher#VOXEL_LOOK_MASK}. */
     synchronized int id(FarFaces faces, BlockState state, Direction direction, Holder<Biome> biome, boolean textured) {
         FarFaces.Face face = faces.face(state, direction);
+        return id(state, direction, face, faces.tint(state, biome, face), faces.overlayTint(state, biome, face), textured);
+    }
+
+    /** Core allocation, shared with the Chunks3 implementation. */
+    synchronized int id(BlockState state, Direction direction, FarFaces.Face face, int tint, int overlayTint, boolean textured) {
         int dir = direction.get3DDataValue();
-        int tint = faces.tint(state, biome, face) & 0xFFFFFF;
-        int overlayTint = faces.overlayTint(state, biome, face) & 0xFFFFFF;
+        tint &= 0xFFFFFF;
+        overlayTint &= 0xFFFFFF;
         Key key = new Key(state, dir, tint, overlayTint, textured);
         int id = ids.getOrDefault(key, -1);
         if (id >= 0) return id;

@@ -2,10 +2,25 @@ package io.earthplatform.minecraft.cubic.client;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.Map;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.Direction;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /** Regression tests for {@link FarLooks} 14-bit look-id overflow protection and tint quantization. */
 class FarLooksTest {
+    @BeforeAll static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @Test void quantizeTintPreservesBlackWhiteAndQuantizesToFiveBitsPerChannel() {
         assertEquals(0xFFFFFF, FarLooks.quantizeTint(0xFFFFFF));
         assertEquals(0x000000, FarLooks.quantizeTint(0x000000));
