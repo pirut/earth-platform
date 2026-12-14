@@ -3619,23 +3619,24 @@ public final class EarthGenerator extends SurfaceGenerator {
     private int bankEdge(GlobalElevation dem, double x, double z, int voxel, int ground) {
         int seek = Math.max(BANK_SEEK, voxel * 8);
         for (int reach : new int[] {seek / 2, seek}) {
-            boolean land = false;
-            for (int k = 0; k < 8 && !land; k++)
-                land = !openWater(x + RING_X[k] * reach, z + RING_Z[k] * reach, voxel);
-            if (!land && reach == seek) return WaterLevels.MISSING;
-            if (!land) continue;
+            int first = 0;
+            while (first < 8 && openWater(x + RING_X[first] * reach, z + RING_Z[first] * reach, voxel)) first++;
+            if (first == 8 && reach == seek) return WaterLevels.MISSING;
+            if (first == 8) continue;
             int stride = Math.max(8, voxel), fine = Math.max(1, voxel);
             int[] heights = new int[8];
             int n = 0;
             for (int k = 0; k < 8; k++) {
                 int edge = -1;
+                // For power-of-two voxels, the steps land on seek / 2 and seek: reuse what the reach check read there.
                 for (int step = stride; step <= seek; step += stride) {
-                    if (!openWater(x + RING_X[k] * step, z + RING_Z[k] * step, voxel)) { edge = step; break; }
+                    boolean wet = step == reach && k <= first ? k < first
+                            : reach == seek && step == seek / 2 || openWater(x + RING_X[k] * step, z + RING_Z[k] * step, voxel);
+                    if (!wet) { edge = step; break; }
                 }
-                if (edge < 0 && !openWater(x + RING_X[k] * seek, z + RING_Z[k] * seek, voxel)) edge = seek;
                 if (edge < 0) continue;
-                int prev = Math.max(0, edge - stride);
-                for (int step = prev + fine; step <= edge; step += fine) {
+                // The stride before the edge was water, and the edge itself is already known to be land.
+                for (int step = edge - stride + fine; step < edge; step += fine) {
                     if (!openWater(x + RING_X[k] * step, z + RING_Z[k] * step, voxel)) { edge = step; break; }
                 }
                 double landX = Math.floor(x + RING_X[k] * edge) + 0.5, landZ = Math.floor(z + RING_Z[k] * edge) + 0.5;
