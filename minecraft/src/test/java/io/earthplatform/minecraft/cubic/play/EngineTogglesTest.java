@@ -332,7 +332,7 @@ class EngineTogglesTest {
 
     /** On/off flags that are deliberately not settings, each with the reason. */
     private static final Map<String, String> NOT_SETTINGS = Map.ofEntries(
-            Map.entry("far.flightPace", "command-line comparison switch for shortening the adaptive mesh queue during slow-frame flight; requires far.meshQueue"),
+            Map.entry("far.flightPace", "opt-in command-line experiment, off until a live A/B comparison, for shortening the adaptive mesh queue during slow-frame flight; requires far.meshQueue"),
             Map.entry("clouds.layered", "already a setting of its own (layeredClouds), with its own screens: see EarthConfig"),
             Map.entry("earth.offline", "already a setting of its own (offline): see EarthConfig"),
             Map.entry("earth.imagery", "already a setting of its own (satelliteImagery): see EarthConfig"),
