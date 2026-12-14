@@ -1,0 +1,479 @@
+{
+ "measured_utc": "2026-12-14T14:14:22Z",
+ "sources": {
+  "new-zealand": {
+   "name": "LINZ New Zealand LiDAR 1m DEM (national composite)",
+   "url": "https://nz-elevation.s3.ap-southeast-2.amazonaws.com/new-zealand/new-zealand/dem_1m/2193/BX15.tiff",
+   "control": {
+    "name": "Aoraki",
+    "lat": -43.595,
+    "lon": 170.1418
+   },
+   "epsg": 2193,
+   "native_gsd_m": 1,
+   "edition": {
+    "kind": "mutable",
+    "note": "LINZ overwrites the merged product in place. Pin per-file STAC checksum or mirror."
+   },
+   "bare_earth": {
+    "pass": true,
+    "note": "DEM (ground) product; DSM is a separate collection."
+   },
+   "vertical_datum": "NZVD2016",
+   "licence": "CC BY 4.0; per-survey licensors in STAC and capture-dates.geojson",
+   "attribution": "Contains data sourced from the LINZ Data Service and licensed for reuse under CC BY 4.0. Toitū Te Whenua Land Information New Zealand.",
+   "links": [
+    "https://registry.opendata.aws/nz-elevation/",
+    "https://github.com/linz/elevation",
+    "https://www.linz.govt.nz/products-services/data/licensing-and-using-data/attributing-linz-data"
+   ],
+   "tiff": {
+    "bigtiff": false,
+    "width": 24000,
+    "height": 36000,
+    "bits": 32,
+    "sample_format": 3,
+    "bands": 1,
+    "compression": 34887,
+    "predictor": 1,
+    "tile": [
+     512,
+     512
+    ],
+    "nodata": "-9999",
+    "compression_name": "LERC",
+    "epsg": 2193,
+    "vertical_epsg": null,
+    "origin": [
+     1348000.0,
+     5190000.0
+    ],
+    "pixel_m": [
+     1.0,
+     1.0
+    ],
+    "bounds": [
+     1348000.0,
+     5154000.0,
+     1372000.0,
+     5190000.0
+    ],
+    "levels_m": [
+     1.0,
+     2.0,
+     4.0,
+     8.0,
+     16.0,
+     32.0,
+     64.0,
+     128.342
+    ],
+    "tiled": true
+   },
+   "control_projected": [
+    1369288.52,
+    5169138.25
+   ],
+   "sample": {
+    "index": 1921,
+    "offset": 1025807354,
+    "bytes": 463677,
+    "sha256": "b421288b9af0061b2158526ee84191df6a553132ea474fc1d99490e01c859778",
+    "repeat_matches": true
+   },
+   "status": 206,
+   "http": {
+    "total_bytes": 1606150393,
+    "etag": "\"1c54917719c9e4072556b7b3cbb8e5af-131\"",
+    "last-modified": "Thu, 31 Jul 2025 21:07:03 GMT",
+    "content-type": "image/tiff; application=geotiff; profile=cloud-optimized",
+    "cache-control": null
+   },
+   "transfer": {
+    "requests": 3,
+    "bytes": 992890,
+    "seconds": 10.23
+   },
+   "gates": {
+    "anonymous_range": true,
+    "stable_repeat_read": true,
+    "projection_matches": true,
+    "covers_control": true,
+    "float32": true,
+    "tiled_with_overviews": true,
+    "immutable_edition": false,
+    "bare_earth": true,
+    "licence_and_attribution": true,
+    "mod_reader_supports": false
+   },
+   "qualified": false,
+   "runtime_enabled": false
+  },
+  "finland": {
+   "name": "National Land Survey of Finland Elevation model 2 m (Funet mirror)",
+   "url": "https://www.nic.funet.fi/index/geodata/mml/dem2m/2008_latest/P5/P53/P5324H.tif",
+   "control": {
+    "name": "Koli",
+    "lat": 63.097,
+    "lon": 29.808
+   },
+   "epsg": 3067,
+   "native_gsd_m": 2,
+   "edition": {
+    "kind": "mutable",
+    "note": "'2008_latest' is updated in place; the mirror is not the publisher. Needs a pinned copy or content hashes."
+   },
+   "bare_earth": {
+    "pass": true,
+    "note": "Terrain model from airborne laser scanning; NLS notes gaps in outer archipelago and eastern border."
+   },
+   "vertical_datum": "N2000",
+   "licence": "CC BY 4.0",
+   "attribution": "Contains data from the National Land Survey of Finland Elevation model 2 m, retrieved <month/year>, CC BY 4.0.",
+   "links": [
+    "https://www.maanmittauslaitos.fi/en/maps-and-spatial-data/datasets-and-interfaces/product-descriptions/elevation-model-2-m",
+    "https://www.maanmittauslaitos.fi/en/opendata-licence-cc40",
+    "https://www.nic.funet.fi/index/geodata/mml/dem2m/"
+   ],
+   "tiff": {
+    "bigtiff": false,
+    "width": 3000,
+    "height": 3000,
+    "bits": 32,
+    "sample_format": 3,
+    "bands": 1,
+    "compression": 5,
+    "predictor": 1,
+    "tile": [
+     256,
+     256
+    ],
+    "nodata": "-9999",
+    "compression_name": "LZW",
+    "epsg": 3067,
+    "vertical_epsg": null,
+    "origin": [
+     638000.0,
+     7002000.0
+    ],
+    "pixel_m": [
+     2.0,
+     2.0
+    ],
+    "bounds": [
+     638000.0,
+     6996000.0,
+     644000.0,
+     7002000.0
+    ],
+    "levels_m": [
+     2.0
+    ],
+    "tiled": true
+   },
+   "control_projected": [
+    641726.73,
+    6999494.69
+   ],
+   "sample": {
+    "index": 55,
+    "offset": 8300244,
+    "bytes": 240734,
+    "sha256": "cc5f0d6a1ebcf74d8f8ad1833a9625cba10ab3fe1a3e1d8e363db05b2868b501",
+    "repeat_matches": true
+   },
+   "status": 206,
+   "http": {
+    "total_bytes": 24218111,
+    "etag": "\"17189ff-60c1d654dd01d\"",
+    "last-modified": "Sun, 10 Dec 2023 01:04:13 GMT",
+    "content-type": "image/tiff",
+    "cache-control": null
+   },
+   "transfer": {
+    "requests": 3,
+    "bytes": 547004,
+    "seconds": 7.65
+   },
+   "gates": {
+    "anonymous_range": true,
+    "stable_repeat_read": true,
+    "projection_matches": true,
+    "covers_control": true,
+    "float32": true,
+    "tiled_with_overviews": false,
+    "immutable_edition": false,
+    "bare_earth": true,
+    "licence_and_attribution": true,
+    "mod_reader_supports": true
+   },
+   "qualified": false,
+   "runtime_enabled": false
+  },
+  "iceland": {
+   "name": "ÍslandsDEM v1.0 10 m (Natural Science Institute of Iceland)",
+   "url": "https://ftp.lmi.is/gisdata/raster/IslandsDEMv1.0_10x10m_isn93_zmasl.tif",
+   "control": {
+    "name": "Skogafoss",
+    "lat": 63.532,
+    "lon": -19.511
+   },
+   "epsg": 3057,
+   "native_gsd_m": 10,
+   "edition": {
+    "kind": "versioned-name",
+    "note": "v1.0 in the file name, unchanged since 2021-08-30."
+   },
+   "bare_earth": {
+    "pass": false,
+    "note": "Mostly ArcticDEM stereo (a surface model) with lidar and GLO-30 input; not uniformly bare earth."
+   },
+   "vertical_datum": "height above mean sea level (file name 'zmasl')",
+   "licence": "CC BY 4.0",
+   "attribution": "ÍslandsDEM v1.0, Náttúrufræðistofnun (Natural Science Institute of Iceland), CC BY 4.0.",
+   "links": [
+    "https://gatt.natt.is/geonetwork/srv/api/records/e6712430-a63c-4ae5-9158-c89d16da6361",
+    "https://ftp.natt.is/gisdata/raster/"
+   ],
+   "tiff": {
+    "bigtiff": false,
+    "width": 52002,
+    "height": 37001,
+    "bits": 32,
+    "sample_format": 3,
+    "bands": 1,
+    "compression": 50000,
+    "predictor": 2,
+    "tile": [
+     512,
+     512
+    ],
+    "nodata": "-3.4028234663852886e+38",
+    "compression_name": "ZSTD",
+    "epsg": 3057,
+    "vertical_epsg": null,
+    "origin": [
+     239990.0,
+     680000.0
+    ],
+    "pixel_m": [
+     10.0,
+     10.0
+    ],
+    "bounds": [
+     239990.0,
+     309990.0,
+     760010.0,
+     680000.0
+    ],
+    "levels_m": [
+     10.0
+    ],
+    "tiled": true
+   },
+   "control_projected": [
+    474572.75,
+    336444.29
+   ],
+   "sample": {
+    "index": 6879,
+    "offset": 2686946179,
+    "bytes": 778077,
+    "sha256": "8c022b13d41417701c4301b880d7e7e334cc20aa88d8cec8035e75ed0ae53e3c",
+    "repeat_matches": true
+   },
+   "status": 206,
+   "http": {
+    "total_bytes": 2712557900,
+    "etag": "\"612cf113-a1ae594c\"",
+    "last-modified": "Mon, 30 Aug 2021 14:54:11 GMT",
+    "content-type": "image/tiff",
+    "cache-control": null
+   },
+   "transfer": {
+    "requests": 3,
+    "bytes": 1621690,
+    "seconds": 8.92
+   },
+   "gates": {
+    "anonymous_range": true,
+    "stable_repeat_read": true,
+    "projection_matches": true,
+    "covers_control": true,
+    "float32": true,
+    "tiled_with_overviews": false,
+    "immutable_edition": true,
+    "bare_earth": false,
+    "licence_and_attribution": true,
+    "mod_reader_supports": false
+   },
+   "qualified": false,
+   "runtime_enabled": false
+  },
+  "france": {
+   "name": "IGN LiDAR HD MNT 0.5 m (Géoplateforme WMS)",
+   "url": "https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93&STYLES=&CRS=EPSG:2154&BBOX=999749.75,6532750.25,1000249.75,6533250.25&WIDTH=1000&HEIGHT=1000&FORMAT=image/geotiff",
+   "control": {
+    "name": "Mont Blanc",
+    "lat": 45.8326,
+    "lon": 6.8652
+   },
+   "epsg": 2154,
+   "native_gsd_m": 0.5,
+   "edition": {
+    "kind": "mutable",
+    "note": "Rendered on request; no edition in the URL."
+   },
+   "bare_earth": {
+    "pass": true,
+    "note": "MNT is the ground model; MNS is surface."
+   },
+   "vertical_datum": "NGF-IGN69 (mainland), IGN78 Corsica",
+   "licence": "Licence Ouverte / Open Licence 2.0",
+   "attribution": "IGN LiDAR HD MNT, edition date of the tile, Licence Ouverte 2.0.",
+   "links": [
+    "https://www.data.gouv.fr/datasets/mnt-lidar-hd",
+    "https://geoservices.ign.fr/lidarhd",
+    "https://www.etalab.gouv.fr/licence-ouverte-open-licence/",
+    "https://cartes.gouv.fr/cgu"
+   ],
+   "error": "Unreadable: range request answered HTTP 200",
+   "status": 200,
+   "http": {
+    "total_bytes": null,
+    "etag": null,
+    "last-modified": null,
+    "content-type": "image/geotiff",
+    "cache-control": "private, max-age=1814400"
+   },
+   "transfer": {
+    "requests": 1,
+    "bytes": 65536,
+    "seconds": 3.17
+   },
+   "gates": {
+    "anonymous_range": false,
+    "stable_repeat_read": false,
+    "projection_matches": false,
+    "covers_control": false,
+    "float32": false,
+    "tiled_with_overviews": false,
+    "immutable_edition": false,
+    "bare_earth": true,
+    "licence_and_attribution": true,
+    "mod_reader_supports": false
+   },
+   "qualified": false,
+   "runtime_enabled": false
+  },
+  "austria": {
+   "name": "BEV ALS DTM 1 m, Stichtag 2025-09-15",
+   "url": "https://data.bev.gv.at/download/ALS/DTM/20250915/ALS_DTM_CRS3035RES50000mN2650000E4500000.tif",
+   "control": {
+    "name": "Grossglockner",
+    "lat": 47.0742,
+    "lon": 12.6947
+   },
+   "epsg": 3035,
+   "native_gsd_m": 1,
+   "edition": {
+    "kind": "dated-path",
+    "note": "Each Stichtag has its own path; 2023, 2024 and 2025 are all served."
+   },
+   "bare_earth": {
+    "pass": true,
+    "note": "DTM; DSM published separately."
+   },
+   "vertical_datum": "EVRF2000 Austria height (EPSG:9274) per BEV record; not stored in the file",
+   "licence": "CC BY 4.0",
+   "attribution": "© BEV (Austrian Federal Office of Metrology and Surveying), ALS DTM, Stichtag 15.09.2025, CC BY 4.0.",
+   "links": [
+    "https://data.bev.gv.at/geonetwork/srv/api/records/5f1a1cd9-1690-4b48-87ba-81016ce006fd/formatters/xml",
+    "https://www.bev.gv.at/Services/Produkte/Digitales-Gelaendehoehenmodell.html",
+    "https://creativecommons.org/licenses/by/4.0/"
+   ],
+   "tiff": {
+    "bigtiff": true,
+    "width": 50001,
+    "height": 50001,
+    "bits": 32,
+    "sample_format": 3,
+    "bands": 1,
+    "compression": 5,
+    "predictor": 3,
+    "tile": [
+     512,
+     512
+    ],
+    "nodata": "-9999",
+    "compression_name": "LZW",
+    "epsg": 3035,
+    "vertical_epsg": null,
+    "origin": [
+     4499999.5,
+     2700000.5
+    ],
+    "pixel_m": [
+     1.0,
+     1.0
+    ],
+    "bounds": [
+     4499999.5,
+     2649999.5,
+     4550000.5,
+     2700000.5
+    ],
+    "levels_m": [
+     1.0,
+     2.0,
+     4.0,
+     8.0,
+     16.0,
+     32.011,
+     64.022,
+     128.208,
+     256.415
+    ],
+    "tiled": true
+   },
+   "control_projected": [
+    4525782.65,
+    2666017.28
+   ],
+   "sample": {
+    "index": 6518,
+    "offset": 5979329195,
+    "bytes": 632505,
+    "sha256": "cd7b091fc47e54571756503dc50f88e7304ab7e8396097fbe256c1cecfac1f2a",
+    "repeat_matches": true
+   },
+   "status": 206,
+   "http": {
+    "total_bytes": 7744599716,
+    "etag": "\"1cd9d36a4-65a84381ef600\"",
+    "last-modified": "Wed, 02 Sep 2026 18:29:44 GMT",
+    "content-type": "image/tiff",
+    "cache-control": "no-cache,must-revalidate"
+   },
+   "transfer": {
+    "requests": 4,
+    "bytes": 1330550,
+    "seconds": 10.29
+   },
+   "gates": {
+    "anonymous_range": true,
+    "stable_repeat_read": true,
+    "projection_matches": true,
+    "covers_control": true,
+    "float32": true,
+    "tiled_with_overviews": true,
+    "immutable_edition": true,
+    "bare_earth": true,
+    "licence_and_attribution": true,
+    "mod_reader_supports": true
+   },
+   "qualified": true,
+   "runtime_enabled": false
+  }
+ }
+}
