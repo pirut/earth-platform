@@ -186,18 +186,49 @@ public final class Far {
 
     /** The same with the coarsest level's half-width (see {@link #outer()}) read once by the caller too. */
     public static void around(int bx, int bz, int finest, int hole, int outer, LongConsumer out) {
-        int minX = 0, minZ = 0, maxX = 0, maxZ = 0;
-        for (int level = MAX_LEVEL; level >= finest; level--) {
-            if (level == MAX_LEVEL) {
-                int px = column(bx, level), pz = column(bz, level);
-                minX = px - outer; maxX = px + outer; minZ = pz - outer; maxZ = pz + outer;
-            } else {
-                // The children of the coarser level's middle, as far as the coarser level reaches.
-                int h = hole(level + 1, hole, outer), px = column(bx, level + 1), pz = column(bz, level + 1);
-                minX = 2 * Math.max(minX, px - h); maxX = 2 * Math.min(maxX, px + h) + 1;
-                minZ = 2 * Math.max(minZ, pz - h); maxZ = 2 * Math.min(maxZ, pz + h) + 1;
+        new Window(bx, bz, finest, hole, outer).forEach(out);
+    }
+
+    /** The exact square at each level of a single plan, including clipped outer rings.
+     * Compute it once instead of walking in from the root for every zoom child. */
+    public static final class Window {
+        private final int finest;
+        private final int[] edges = new int[4 * (MAX_LEVEL + 1)];
+
+        public Window(int bx, int bz, int finest, int hole, int outer) {
+            this.finest = finest;
+            int minX = 0, minZ = 0, maxX = 0, maxZ = 0;
+            for (int level = MAX_LEVEL; level >= finest; level--) {
+                if (level == MAX_LEVEL) {
+                    int px = column(bx, level), pz = column(bz, level);
+                    minX = px - outer; maxX = px + outer; minZ = pz - outer; maxZ = pz + outer;
+                } else {
+                    // The children of the coarser level's middle, as far as the coarser level reaches.
+                    int h = hole(level + 1, hole, outer), px = column(bx, level + 1), pz = column(bz, level + 1);
+                    minX = 2 * Math.max(minX, px - h); maxX = 2 * Math.min(maxX, px + h) + 1;
+                    minZ = 2 * Math.max(minZ, pz - h); maxZ = 2 * Math.min(maxZ, pz + h) + 1;
+                }
+                int at = level * 4;
+                edges[at] = minX;
+                edges[at + 1] = maxX;
+                edges[at + 2] = minZ;
+                edges[at + 3] = maxZ;
             }
-            for (int z = minZ; z <= maxZ; z++) for (int x = minX; x <= maxX; x++) out.accept(key(level, x, z));
+        }
+
+        public boolean contains(long key) {
+            int level = level(key);
+            if (level < finest || level > MAX_LEVEL) return false;
+            int at = level * 4, x = x(key), z = z(key);
+            return x >= edges[at] && x <= edges[at + 1] && z >= edges[at + 2] && z <= edges[at + 3];
+        }
+
+        public void forEach(LongConsumer out) {
+            for (int level = MAX_LEVEL; level >= finest; level--) {
+                int at = level * 4;
+                for (int z = edges[at + 2]; z <= edges[at + 3]; z++)
+                    for (int x = edges[at]; x <= edges[at + 1]; x++) out.accept(key(level, x, z));
+            }
         }
     }
 

@@ -482,6 +482,14 @@ final class FarZoom {
     LongArrayList plan(@Nullable Horizon horizon, double eyeX, double eyeY, double eyeZ, float yaw, float pitch, int topX, int topZ, int outer,
             Held held, Kept kept, int budget, LongOpenHashSet split, @Nullable Ring ring,
             Motion motion, double tanHalfH, double tanHalfV, @Nullable LongOpenHashSet previousSplit) {
+        return plan(horizon, eyeX, eyeY, eyeZ, yaw, pitch, topX, topZ, outer, held, kept, budget, split, ring,
+                motion, tanHalfH, tanHalfV, previousSplit, null);
+    }
+
+    /** Optionally report the sightline hits without changing the split set or casting a second ray. */
+    LongArrayList plan(@Nullable Horizon horizon, double eyeX, double eyeY, double eyeZ, float yaw, float pitch, int topX, int topZ, int outer,
+            Held held, Kept kept, int budget, LongOpenHashSet split, @Nullable Ring ring,
+            Motion motion, double tanHalfH, double tanHalfV, @Nullable LongOpenHashSet previousSplit, @Nullable LongArrayList aim) {
         record Node(long key, Box box, double size, boolean hysteresis) {}
         @FunctionalInterface
         interface NodeFactory { Node create(long key, Box box); }
@@ -515,6 +523,7 @@ final class FarZoom {
         double vMax = baseV + Math.max(0.0, panV);
 
         Visibility hits = new Visibility();
+        hits.aim = aim;
         double reach = (outer + 0.5) * Far.width(Far.MAX_LEVEL);
         double startT = Math.max(16.0, nearBlocks * 0.4);
         Held rayColumns = new RayColumns(held);
@@ -786,6 +795,8 @@ final class FarZoom {
      * hashing or allocation. Non-creating lookups keep empty sky cheap.
      */
     private static final class Visibility {
+        @Nullable LongArrayList aim;
+        int centers;
         private final Long2ObjectOpenHashMap<float[]> pages = new Long2ObjectOpenHashMap<>();
         private final float[][] hot = new float[Far.MAX_LEVEL + 1][];
         private final long[] tags = new long[Far.MAX_LEVEL + 1];
@@ -987,6 +998,17 @@ final class FarZoom {
     private void markFocus(double ex, double ez, double dx, double dz, double distance,
                            Visibility hits) {
         int x = (int) Math.floor(ex + dx * distance), z = (int) Math.floor(ez + dz * distance);
+        // A one-block rounding difference at a column edge can select the opposite
+        // sibling group. Include both sides at boundaries, for the top and base hits.
+        if (hits.aim != null) {
+            // Suppress sub-centimetre drift from float pitch or sin(pi) at a boundary.
+            int cx = Far.column((int) Math.floor(ex + dx * distance + 0.01), finest);
+            int cz = Far.column((int) Math.floor(ez + dz * distance + 0.01), finest);
+            hits.aim.add(hits.centers++, Far.key(finest, cx, cz));
+            for (int ax = Far.column(x - 1, finest); ax <= Far.column(x + 1, finest); ax++)
+                for (int az = Far.column(z - 1, finest); az <= Far.column(z + 1, finest); az++)
+                    if (ax != cx || az != cz) hits.aim.add(Far.key(finest, ax, az));
+        }
         for (int level = Far.MAX_LEVEL; level > finest; level--) {
             int cx = Far.column(x, level), cz = Far.column(z, level);
             int width = Far.width(level);

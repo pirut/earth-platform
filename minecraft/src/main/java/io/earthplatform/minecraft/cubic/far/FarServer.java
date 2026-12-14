@@ -538,7 +538,8 @@ public final class FarServer {
      */
     private static final boolean SCHEDULE = !"false".equals(System.getProperty("earthplatform.far.schedule"));
     /** The sessions whose waiting columns the far workers take from, in turn; and whose turn it is. */
-    private final java.util.concurrent.CopyOnWriteArrayList<Session> lanes = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile Session[] lanes = new Session[0];
+    private final Runnable nextColumn = this::makeBest;
     private final java.util.concurrent.atomic.AtomicInteger turn = new java.util.concurrent.atomic.AtomicInteger();
 
     private static final class Session {
@@ -716,7 +717,7 @@ public final class FarServer {
             if (cached != null) session.outgoing.add(cached);
             else if (SCHEDULE) {
                 synchronized (session.waiting) { session.waiting.put(key, zoomed); }
-                workers.execute(this::makeBest);
+                workers.execute(nextColumn);
             }
             else submit(id, session, key, zoomed);
         }
@@ -724,11 +725,11 @@ public final class FarServer {
 
     /** Makes the column that is wanted most now, of all that wait: each player's best in turn. */
     private void makeBest() {
-        Object[] all = lanes.toArray();
+        Session[] all = lanes;
         if (all.length == 0) return;
         int first = Math.floorMod(turn.getAndIncrement(), all.length);
         for (int i = 0; i < all.length; i++) {
-            Session session = (Session) all[(first + i) % all.length];
+            Session session = all[(first + i) % all.length];
             if (session.gone) continue;
             long key;
             boolean zoomed;
@@ -749,7 +750,9 @@ public final class FarServer {
         Session session = sessions.get(player.getUUID());
         if (session == null) {
             sessions.put(player.getUUID(), session = new Session(player.getUUID()));
-            lanes.add(session);
+            Session[] updated = java.util.Arrays.copyOf(lanes, lanes.length + 1);
+            updated[updated.length - 1] = session;
+            lanes = updated;
             if (generator instanceof EarthGenerator earth) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.EarthScale(earth.grid().metresPerBlock(), previews, earth.grid().id()));
         }
         return session;
@@ -1309,12 +1312,18 @@ public final class FarServer {
         }
         // Told it is gone, not only dropped: its queued columns each hold it, with the position it left at, so the
         // "moved away" test never skipped them and up to thousands were still made, ahead of everyone else's.
-        sessions.entrySet().removeIf(entry -> {
+        boolean left = sessions.entrySet().removeIf(entry -> {
             if (present.contains(entry.getKey())) return false;
             entry.getValue().gone = true;
-            lanes.remove(entry.getValue());
             return true;
         });
+        if (left) {
+            // Publish once per membership change. Preserve player order for round-robin service.
+            Session[] updated = new Session[sessions.size()];
+            int i = 0;
+            for (Session lane : lanes) if (!lane.gone) updated[i++] = lane;
+            lanes = updated;
+        }
     }
 
     private int sendEntry(ServerPlayer player, ResourceKey<Level> dimension, boolean local, Entry entry) {
@@ -1359,7 +1368,7 @@ public final class FarServer {
             for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) forget(Far.key(level, cubeX >> level, cubeZ >> level));
         }
         sessions.clear();
-        lanes.clear();
+        lanes = new Session[0];
         if (store != null) store.close();
     }
 }
