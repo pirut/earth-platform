@@ -31,7 +31,10 @@ final class ReliefRock {
     /** The shape of the ground round a column, or null where it is too gentle for any of these materials. */
     static Shape shape(Heights h) { return shape(h, false); }
 
-    /** V2 requires both uphill intervals to rise steeply, so a single survey join cannot imply a face. */
+    /**
+     * V2 requires both uphill intervals to rise steeply, so a single survey join cannot imply a face. It also
+     * reads the slope no steeper than the sustained flanks and discounts curvature they do not support.
+     */
     static Shape shape(Heights h, boolean v2) {
         double here = h.at(0, 0), e = h.at(12, 0), w = h.at(-12, 0), s = h.at(0, 12), n = h.at(0, -12);
         double gx = (e - w) / 24, gz = (s - n) / 24, slope = Math.hypot(gx, gz);
@@ -43,10 +46,7 @@ final class ReliefRock {
         double flankZ = sustained((n - h.at(0, -32)) / 20, (h.at(0, 32) - s) / 20);
         double flank = Math.hypot(flankX, flankZ);
         if (!(flank >= FOOT)) return null;
-        // A join can also masquerade as a rib or hollow. Compare vectors so a downward step
-        // that reverses the inner gradient is caught too; real curvature on a sustained flank stays.
-        boolean joined = v2 && Math.hypot(gx - flankX, gz - flankZ) > 0.35 * flank;
-        slope = Math.min(slope, 1.35 * flank);
+        slope = Math.min(slope, v2 ? flank : 1.35 * flank);
         if (!(slope >= FOOT)) return null;
         double up = h.at(ux * 24, uz * 24), far = h.at(ux * 56, uz * 56);
         double nearRise = (up - here) / 24, farRise = (far - up) / 32;
@@ -54,7 +54,13 @@ final class ReliefRock {
         double a = h.at(200, 0), b = h.at(-200, 0), c = h.at(0, 200), d = h.at(0, -200);
         double range = Math.max(here, Math.max(Math.max(a, b), Math.max(c, d)))
                 - Math.min(here, Math.min(Math.min(a, b), Math.min(c, d)));
-        double hollow = joined ? 0 : (e + w + s + n - 4 * here) / 4 / 12;
+        double hollow = (e + w + s + n - 4 * here) / 4 / 12;
+        // A join can also masquerade as a rib or hollow. Take off as much as the inner gradient departs from
+        // the flanks: with no threshold, a small step cannot slip under it.
+        if (v2) {
+            double unsupported = (Math.abs(gx - flankX) + Math.abs(gz - flankZ)) / 2;
+            hollow = Math.copySign(Math.max(0, Math.abs(hollow) - unsupported), hollow);
+        }
         return new Shape(slope, above, hollow, range);
     }
 
