@@ -24,9 +24,13 @@ Nothing has been published. The clicks for each of JR's steps are in [GO-PUBLIC.
 
 Merge fix pull requests into `main` freely. A merge on its own does not publish a release.
 
+When assembling a candidate, include every open PR by `pirut`, including drafts. Fetch the current heads and verify their commits are in the candidate. Review other authors’ changes for correctness, data rights, saved worlds, compatibility and test coverage before including them. List any exclusions and blockers in the build PR. Refresh the list and heads before merging so later pushes are accounted for. Keep the release in draft if an included change still needs work.
+
+Attach before-and-after images to each PR. Link the release notes and the issue checklist on the build PR. Separate measured results from the remaining playtests.
+
 To ship, open a pull request from a branch in this repository that:
 
-1. Bumps `mod_version` in `minecraft/gradle.properties` to the next `0.1.0-alpha.N`. Fabric takes its version from that same line. If `fabric/gradle.properties` ever has its own `mod_version`, bump that to the same value in this pull request.
+1. Bumps `mod_version` in `minecraft/gradle.properties` to the next `0.1.0-beta.N`. Fabric takes its version from that same line. If `fabric/gradle.properties` ever has its own `mod_version`, bump that to the same value in this pull request.
 2. Adds `docs/release/notes/combined-N.md` for that same N. The release workflow stops if the version and the notes file name a different build.
 3. Has the `build` label. The label has to be on the pull request when it merges.
 
