@@ -2457,7 +2457,7 @@ public final class FarRenderer {
     private void upload(FarGpu gpu, boolean all) {
         long begin = System.nanoTime();
         gpu.reclaim(all ? Long.MAX_VALUE : begin + UPLOAD_NANOS / 4);
-        FarUploadBudget budget = all ? null : new FarUploadBudget(begin, UPLOAD_NANOS,
+        FarUploadBudget budget = all ? null : new FarUploadBudget(begin, pace.uploadNanos(UPLOAD_NANOS, meshing, meshCap),
                 FarFramePace.uploadBytes(UPLOAD_BYTES, pace.smoothed()));
         while (pendingUpload != null || built.peek() != null) {
             FarMesher.Built next = pendingUpload == null ? built.peek() : pendingUpload.result;

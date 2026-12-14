@@ -20,6 +20,20 @@ final class FarFramePace {
 
     long smoothed() { return smoothed; }
 
+    /**
+     * A slow driver can spend the whole normal deadline synchronizing the first
+     * write, then leave hundreds of completed meshes waiting. Allow up to 1/8 of
+     * sustained slow frames while the queue is at least half full. A single hitch
+     * cannot engage it and one fast frame immediately restores the normal budget.
+     * The byte limit and the deadlines between upload slices still apply.
+     */
+    long uploadNanos(long normal, int pending, int capacity) {
+        if (pending < capacity / 2 || capacity <= 0) return normal;
+        long sustained = Math.min(smoothed, Math.min(last, previous));
+        if (sustained < 48_000_000L) return normal;
+        return Math.max(normal, sustained / 8);
+    }
+
     static final long FRAME_60 = 16_666_667L;
 
     static long uploadBytes(long per60, long smoothed) {
