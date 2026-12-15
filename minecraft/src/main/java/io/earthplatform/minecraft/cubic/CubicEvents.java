@@ -815,7 +815,7 @@ public final class CubicEvents {
         if (generator.allowsLanding(centre[0], centre[1])) return centre;
         // An enclosure can cover the whole ordinary search, especially on low coastal ground.
         // Find an allowed alternative even where the elevation test rejected every candidate.
-        for (int radius = 4; radius <= Math.min(maxRadius, 256); radius += 4) {
+        for (int radius = 4; radius <= maxRadius; radius += 4) {
             for (int d = -radius; d < radius; d += 4) {
                 for (int edge = 0; edge < 4; edge++) {
                     int x = centre[0] + switch (edge) { case 0 -> d; case 1 -> radius; case 2 -> -d; default -> -radius; };
