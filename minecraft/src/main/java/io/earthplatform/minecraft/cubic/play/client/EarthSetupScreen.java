@@ -25,13 +25,13 @@ public final class EarthSetupScreen extends Screen {
     private PlaceList list;
     private EditBox latitude, longitude;
     private Button done;
-    private CycleButton<Boolean> imagery;
+    private CycleButton<Boolean> imagery, cities;
     private CycleButton<String> projection;
     /** True while fields are filled from the list, so typing in them can tell the two apart. */
     private boolean filling;
     /** What was on screen when the globe opened, so coming back keeps it. */
     private double[] kept;
-    private Boolean keptImagery;
+    private Boolean keptImagery, keptCities;
     private String keptProjection;
 
     EarthSetupScreen(Screen parent) {
@@ -41,8 +41,8 @@ public final class EarthSetupScreen extends Screen {
 
     @Override protected void init() {
         GlobeImagery.warmBase();
-        int listTop = 26 + 10 * font.split(Component.translatable("earthplatform.setup.hint"), width - 40).size() + 4, listBottom = height - 132;
-        list = new PlaceList(minecraft, Math.min(340, width - 20), Math.max(40, listBottom - listTop), listTop);
+        int listTop = 26 + 10 * font.split(Component.translatable("earthplatform.setup.hint"), width - 40).size() + 4, listBottom = height - 156;
+        list = new PlaceList(minecraft, Math.min(340, width - 20), Math.max(20, listBottom - listTop), listTop);
         list.setX(width / 2 - list.getWidth() / 2);
         addRenderableWidget(list);
 
@@ -53,10 +53,14 @@ public final class EarthSetupScreen extends Screen {
 
         addRenderableWidget(Button.builder(Component.translatable("earthplatform.setup.globe"), button -> openGlobe())
                 .tooltip(Tooltip.create(Component.translatable("earthplatform.setup.globe.tooltip")))
-                .bounds(width / 2 - 155, height - 124, 150, 20).build());
+                .bounds(width / 2 - 155, height - 148, 150, 20).build());
         imagery = addRenderableWidget(CycleButton.onOffBuilder(keptImagery != null ? keptImagery : EarthConfig.imagery())
                 .withTooltip(on -> Tooltip.create(Component.translatable("earthplatform.setup.imagery.tooltip")))
-                .create(width / 2 + 5, height - 124, 150, 20, Component.translatable("earthplatform.setup.imagery")));
+                .create(width / 2 + 5, height - 148, 150, 20, Component.translatable("earthplatform.setup.imagery")));
+        boolean enabled = keptCities != null ? keptCities : chosen != null && chosen.cities();
+        cities = addRenderableWidget(CycleButton.onOffBuilder(enabled)
+                .withTooltip(on -> Tooltip.create(Component.translatable("earthplatform.setup.cities.tooltip")))
+                .create(width / 2 - 155, height - 124, 310, 20, Component.translatable("earthplatform.setup.cities")));
         projection = addRenderableWidget(CycleButton.<String>builder(EarthSetupScreen::projectionLabel)
                 .withValues(MercatorGrid.PROJECTION_ID, BteDymaxionProjection.PROJECTION_ID)
                 .withInitialValue(initialProjection)
@@ -98,10 +102,19 @@ public final class EarthSetupScreen extends Screen {
                 : "earthplatform.setup.projection.web_mercator");
     }
 
+    @Override public void resize(Minecraft client, int width, int height) {
+        kept = point().orElse(kept);
+        keptImagery = imagery.getValue();
+        keptCities = cities.getValue();
+        keptProjection = projection.getValue();
+        super.resize(client, width, height);
+    }
+
     private void openGlobe() {
         double[] at = point().orElse(new double[]{EarthPlaces.YOSEMITE.latitude(), EarthPlaces.YOSEMITE.longitude()});
         kept = at;
         keptImagery = imagery.getValue();
+        keptCities = cities.getValue();
         keptProjection = projection.getValue();
         minecraft.setScreen(new EarthGlobeScreen(this, at[0], at[1], keptProjection, (lat, lon) -> kept = new double[]{lat, lon}));
     }
@@ -146,7 +159,7 @@ public final class EarthSetupScreen extends Screen {
             var selected = list.getSelected();
             String name = selected != null ? selected.place.label() : EarthPlaces.near(point[0], point[1]).map(EarthPlaces.Place::label)
                     .orElseGet(() -> townAt(latitude.getValue().trim(), longitude.getValue().trim()));
-            EarthWorlds.choose(new EarthWorlds.Choice(EarthSettings.at(point[0], point[1], projection.getValue()), name));
+            EarthWorlds.choose(new EarthWorlds.Choice(EarthSettings.at(point[0], point[1], projection.getValue()), name, cities.getValue()));
             if (imagery.getValue() != EarthConfig.imagery()) EarthConfig.setImagery(imagery.getValue());
             onClose();
         });

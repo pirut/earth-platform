@@ -95,7 +95,7 @@ import net.minecraft.world.level.levelgen.synth.SimplexNoise;
  * Called from {@code CubicSettings}, which builds the generator for an Earth world, and from the cube and far
  * terrain workers through {@link SurfaceGenerator}.
  */
-public final class EarthGenerator extends SurfaceGenerator {
+public class EarthGenerator extends SurfaceGenerator {
     public static final String ID = "earth-v1";
     /** Top water block of the sea. */
     public static final int SEA = 62;
@@ -464,7 +464,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     /** Explicit override for stand canopy height in metres (mainly for tests); null reads {@link #canopy}. */
     @Nullable private volatile Double standOverride;
     private final SimplexNoise relief, crags, wetBroad, wetLocal, warmth, warpX, warpZ, patches;
-    private final Registry<Biome> biomeRegistry;
+    final Registry<Biome> biomeRegistry;
     private volatile ModdedBiomes modded;
     private final Holder<Biome> ocean, deepOcean, coldOcean, deepColdOcean, frozenOcean, lukewarmOcean, deepLukewarmOcean, warmOcean,
             beach, snowyBeach, stonyShore, snowySlopes, frozenPeaks, stonyPeaks, meadow, taiga, oldTaiga, forest,
@@ -602,6 +602,7 @@ public final class EarthGenerator extends SurfaceGenerator {
     @Override protected boolean emeralds(int maxGround) { return maxGround > SEA + 1800; }
     @Override public boolean barren(int x, int z, int y) { return (cover == null ? temperature(x, z, y) : local(x, z, y).temperature()) < -3; }
     public EarthSettings settings() { return settings; }
+    protected boolean cities() { return false; }
     public GlobeProjection grid() { return grid; }
 
     /**
@@ -5774,6 +5775,18 @@ public final class EarthGenerator extends SurfaceGenerator {
             int code = groundCover(x, z, voxel);
             int mapped = code;
             boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
+            if (built && cities()) {
+                // Leave mapped green spaces alone. Break up developed ground with planted verges and paving.
+                double green = patches.getValue(x / 38.0, z / 38.0)
+                        + .32 * patches.getValue(x / 10.0, z / 10.0);
+                if (green > (local.rain() < 300 ? .25 : -.08)) {
+                    Surface garden = forest(local, green, x, z, y, voxel, modded);
+                    return new Surface(plains, GRASS, DIRT, Math.min(10, garden.trees()), garden.spruce(),
+                            garden.birch(), 70, 110, false, garden.broadleaf());
+                }
+                BlockState pavement = (roll < 12 ? Blocks.ANDESITE : Blocks.SMOOTH_STONE).defaultBlockState();
+                return new Surface(plains, pavement, STONE, 0, 0, 0, 0, 0, false);
+            }
             if (built) code = townWild(x, z, voxel);
             Surface covered = code == WorldCoverSource.NO_DATA ? null : covered(code, x, z, y, local, steep, roll, slope, voxel, modded);
             if (covered == null) {
@@ -7157,6 +7170,7 @@ public final class EarthGenerator extends SurfaceGenerator {
         if (cover == null) return -1;
         int code = groundCover(x, z, 1);
         if (code == WorldCoverSource.BUILT_UP || (code == WorldCoverSource.BARE && inTown(x, z, 1))) {
+            if (cities()) return 738; // The same upper bound as parkland.
             code = townWild(x, z, 1);
         }
         return switch (code) {

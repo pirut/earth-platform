@@ -86,7 +86,7 @@ public final class EarthWorlds {
     }
 
     /** A home picked on the Create World screen, for the next new Earth world this game makes. */
-    public record Choice(EarthSettings settings, String name) {}
+    public record Choice(EarthSettings settings, String name, boolean cities) {}
     private static volatile Choice chosen;
 
     /** The running Earth world, or null when the running world is not one. */
@@ -119,9 +119,9 @@ public final class EarthWorlds {
             EarthSettings settings = EarthConfig.home(text, projection);
             if (settings == null) settings = EarthSettings.at(EarthSettings.DEFAULT_LATITUDE, EarthSettings.DEFAULT_LONGITUDE, projection);
             String name = EarthPlaces.byId(text.trim()).map(EarthPlaces.Place::label).orElse("");
-            choice = new Choice(settings, name);
+            choice = new Choice(settings, name, server.isDedicatedServer() && EarthConfig.CITIES.get());
         }
-        CubicSettings.pinEarth(cubicFolder(server), choice.settings, choice.name);
+        CubicSettings.pinEarth(cubicFolder(server), choice.settings, choice.name, choice.cities);
         // Nobody stays in the stand-in overworld: keep no spawn area loaded, and don't search one for a spawn spot.
         server.getWorldData().getGameRules().getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, null);
         server.getWorldData().getGameRules().getRule(GameRules.RULE_SPAWN_RADIUS).set(0, null);

@@ -29,7 +29,7 @@ public final class CitySource {
     /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
     public record Building(long id, List<double[]> rings, int height, int base, String colour) {}
     public record Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
-                       boolean bridge, boolean oneWay, int layer) {}
+                       boolean bridge, boolean oneWay, int layer, double before, double after) {}
     public record Features(List<Building> buildings, List<Road> roads) {}
 
     public CitySource(Path world, GlobeProjection projection, boolean online) {
@@ -122,11 +122,21 @@ public final class CitySource {
             }
             for (var r : snapshot.tile().roads) {
                 double[] p = project(tx, ty, r.line());
+                // Distance from a bridge's abutments, across bends. A clip edge is not an
+                // abutment. Keep the full deck height through the tile's overlap.
+                double before = r.bridge() && clipped(r.line(), 0) ? 100 : 0;
+                double after = r.bridge() && clipped(r.line(), p.length-2) ? 100 : 0;
+                if (r.bridge()) for (int i = 2; i < p.length; i += 2)
+                    if (!jump(p, i-2, i, r.line())) after += Math.hypot(p[i]-p[i-2], p[i+1]-p[i-1]);
                 for (int i = 2; i < p.length; i += 2) {
                     if (jump(p, i - 2, i, r.line())) continue;
                     double x = p[i-2], z = p[i-1], u = p[i], v = p[i+1];
                     if (x == u && z == v) continue;
-                    Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer());
+                    double span = r.bridge() ? Math.hypot(u-x, v-z) : 0;
+                    after -= span;
+                    Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer(),
+                            Math.min(100, before), Math.clamp(after, 0, 100));
+                    before += span;
                     // Divide long diagonals for indexing, but preserve the original geometry for markings.
                     int steps = (int) Math.ceil(Math.max(Math.abs(x-u), Math.abs(z-v)) / 64);
                     for (int a = 0; a < steps; a++) {
@@ -204,6 +214,10 @@ public final class CitySource {
             return rings.isEmpty() ? house : new Building(identity(merged.getBounds2D(), house.height, house.base),
                     rings, house.height, house.base, house.colour);
         }
+    }
+
+    private static boolean clipped(int[] line, int i) {
+        return line[i] <= 0 || line[i] >= EXTENT || line[i+1] <= 0 || line[i+1] >= EXTENT;
     }
 
     private static boolean touches(int[] ring, int dx, int dz) {

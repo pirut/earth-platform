@@ -1,0 +1,71 @@
+package io.earthplatform.geography.globe;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.zip.GZIPOutputStream;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Hand-written test geometry, in z14 tile units. No external map or network needed. */
+public final class CityFixture {
+    private CityFixture() {}
+
+    private static final class Message extends ByteArrayOutputStream {
+        Message number(int n) {
+            while ((n & ~127) != 0) {
+                write(128 | n & 127);
+                n >>>= 7;
+            }
+            write(n);
+            return this;
+        }
+        Message delta(int d) { return number((d << 1) ^ (d >> 31)); }
+        Message field(int tag, byte[] bytes) {
+            number(tag).number(bytes.length);
+            writeBytes(bytes);
+            return this;
+        }
+        Message field(int tag, Message m) { return field(tag, m.toByteArray()); }
+        Message text(int tag, String s) { return field(tag, s.getBytes(UTF_8)); }
+    }
+
+    public static byte[] building(int height, int[]... paths) {
+        Message points = new Message();
+        int x = 0, z = 0;
+        for (int[] path : paths) {
+            points.number(9).delta(path[0]-x).delta(path[1]-z).number(((path.length/2-1)<<3) | 2);
+            x = path[0];
+            z = path[1];
+            for (int i = 2; i < path.length; i += 2) {
+                points.delta(path[i]-x).delta(path[i+1]-z);
+                x = path[i];
+                z = path[i+1];
+            }
+            points.number(15);
+        }
+        Message feature = new Message().field(18, new byte[]{0,0}).number(24).number(3).field(34, points);
+        Message layer = new Message().text(10, "building").field(18, feature).text(26, "render_height")
+                .field(34, new Message().number(40).number(height)).number(40).number(4096).number(120).number(2);
+        return new Message().field(26, layer).toByteArray();
+    }
+
+    static byte[] road(String brunnel, String kind) {
+        Message line = new Message().number(9).delta(70).delta(64).number(10).delta(-120).delta(40);
+        Message feature = new Message().field(18, new byte[]{0,0,1,1}).number(24).number(2).field(34,line);
+        Message layer = new Message().text(10,"transportation").field(18,feature).text(26,"class").text(26,"brunnel")
+                .field(34,new Message().text(10,kind)).field(34,new Message().text(10,brunnel));
+        return new Message().field(26,layer).toByteArray();
+    }
+
+    public static void write(Path world, int x, int y, byte[] bytes) throws IOException {
+        Path dir = Files.createDirectories(world.resolve("cities").resolve(CitySource.ID).resolve(Integer.toString(x)));
+        try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
+            out.writeUTF("20260101_000000_pt");
+            out.writeInt(bytes.length);
+            out.write(bytes);
+        }
+    }
+}

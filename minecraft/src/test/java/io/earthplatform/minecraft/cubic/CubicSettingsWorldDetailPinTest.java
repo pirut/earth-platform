@@ -132,6 +132,28 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
+    void citiesAreOptInAndPinnedOnlyOnce() throws Exception {
+        Path wild = tempDir.resolve("wild");
+        CubicSettings.pinEarth(wild, EarthSettings.defaults(), "");
+        CubicSettings.pinEarth(wild, EarthSettings.defaults(), "", true);
+        assertNull(loadProps(wild).getProperty("earth.cities"));
+        assertEquals(EarthGenerator.class, open(wild).getClass());
+        assertFalse(Files.exists(wild.resolve("cities")));
+
+        Path city = tempDir.resolve("city");
+        CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+        CubicSettings.pinEarth(city, EarthSettings.defaults(), "", false);
+        assertEquals("openfreemap-v1", loadProps(city).getProperty("earth.cities"));
+        EarthGenerator generator = open(city);
+        assertTrue(generator.credits().contains("OpenStreetMap"));
+        assertTrue(generator.farFingerprint().contains("cities=openfreemap-v1"));
+        assertNotEquals(open(wild).farFingerprint(), generator.farFingerprint());
+        assertFalse(Files.exists(city.resolve("cities")), "opening a save should not request tiles");
+        writeEarthProperties(city, Map.of("earth.cities", "not-supported"));
+        assertThrows(IllegalStateException.class, () -> open(city));
+    }
+
+    @Test
     void bothCreationPathsPinCurrentDefaultsAndReopenWithoutArguments() throws Exception {
         for (boolean pinFirst : new boolean[]{true, false}) {
             Path world = tempDir.resolve("default-" + pinFirst);

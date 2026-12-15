@@ -43,6 +43,7 @@ public final class EarthConfig {
     public static final ModConfigSpec.ConfigValue<String> DEFAULT_HOME;
     public static final ModConfigSpec.ConfigValue<String> DEFAULT_PROJECTION;
     public static final ModConfigSpec.BooleanValue OFFLINE;
+    public static final ModConfigSpec.BooleanValue CITIES;
     public static final ModConfigSpec.BooleanValue SATELLITE_IMAGERY;
     public static final ModConfigSpec.IntValue CAVE_LAVA_DEPTH;
     public static final ModConfigSpec.BooleanValue CUSTOM_TREES;
@@ -121,6 +122,9 @@ public final class EarthConfig {
         DEFAULT_PROJECTION = common.comment("Map projection for new Earth worlds: \"web-mercator-v1\" (default, north-up) or \"bte-dymaxion-v1\" (BuildTheEarth upright conformal Modified Airocean, ~1:1 scale worldwide).",
                         "Singleplayer worlds can pick one on the Create World screen.")
                 .translation(key("defaultProjection")).define("defaultProjection", MercatorGrid.PROJECTION_ID, value -> value instanceof String text && GlobeProjection.supported(text));
+        CITIES = common.comment("Generate cities and roads from OpenStreetMap in new dedicated server worlds.",
+                        "The server downloads map tiles from OpenFreeMap and stores them with the save.")
+                .translation(key("cities")).define("cities", false);
         OFFLINE = common.comment("Never download Earth data; only places already in the cache generate.")
                 .translation(key("offline")).gameRestart().define("offline", false);
         CACHE_LIMIT_GB = common.comment("Largest size of the downloaded Earth data cache, in gigabytes; the least recently used files go first,",
