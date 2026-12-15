@@ -162,6 +162,9 @@ class CitySourceTest {
             var tiles = new CityTiles(cache,uri,true);
             assertEquals("20260102_000000_pt", tiles.at(1,1).edition());
             assertEquals(3, replies.get());
+            String notice = java.nio.file.Files.readString(cache.resolve("NOTICE.txt"));
+            assertTrue(notice.contains(CitySource.CREDIT));
+            assertTrue(notice.contains("https://opendatacommons.org/licenses/odbl/1-0/"));
             for (int y : new int[]{2,3}) for (int i=0; i<4; i++) {
                 assertThrows(MissingTerrainException.class, () -> tiles.at(1,y));
                 assertFalse(HostBackoff.isDown(uri));

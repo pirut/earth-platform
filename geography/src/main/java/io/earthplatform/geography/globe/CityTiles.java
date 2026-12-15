@@ -35,6 +35,7 @@ final class CityTiles {
     private final RotatingCache<Long, Snapshot> loaded = new RotatingCache<>(32);
     private final ConcurrentHashMap<Long, CompletableFuture<Snapshot>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(loaded::shed);
+    private boolean noticeWritten;
     private String edition;
     private long lastRefresh;
     private static final long REFRESH_INTERVAL = Duration.ofMinutes(5).toNanos();
@@ -102,6 +103,7 @@ final class CityTiles {
         }
         CityTile tile = CityTile.read(data);
         Files.createDirectories(file.getParent());
+        ensureNotice();
         Path temp = Files.createTempFile(file.getParent(), "map-", ".part");
         try {
             try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(temp)))) {
@@ -115,6 +117,25 @@ final class CityTiles {
             Files.deleteIfExists(temp);
         }
         return new Snapshot(version, tile);
+    }
+
+    // Keep the data licence with shared saves. Offline reads never need a writable world.
+    private synchronized void ensureNotice() throws IOException {
+        if (noticeWritten) return;
+        Path notice = path.resolve("NOTICE.txt");
+        if (!Files.exists(notice)) {
+            Path temp = Files.createTempFile(path, "notice-", ".part");
+            try {
+                Files.writeString(temp, CitySource.CREDIT + "\n"
+                        + "https://openfreemap.org/\nhttps://openmaptiles.org/\n"
+                        + "https://www.openstreetmap.org/copyright\n"
+                        + "Open Database License 1.0 https://opendatacommons.org/licenses/odbl/1-0/\n");
+                DiskCache.moveNew(temp, notice);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        }
+        noticeWritten = true;
     }
 
     // Only the first failed request for a retired edition refreshes TileJSON. A missing

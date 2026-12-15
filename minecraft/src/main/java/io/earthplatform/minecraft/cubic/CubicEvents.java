@@ -176,7 +176,7 @@ public final class CubicEvents {
             ArrivalWait.Next next;
             Vec3 found;
             try {
-                ground = Math.max(generator.surfaceY(arrival.x, arrival.z), generator.waterY(arrival.x, arrival.z));
+                ground = generator.landingY(arrival.x, arrival.z);
                 BlockPos at = new BlockPos(arrival.x, ground, arrival.z);
                 // Nobody may be there yet: the cubes in first must not go again while the rest, or the structures, are made.
                 cubes.keepAround(arrival.holder(), at);
@@ -391,7 +391,7 @@ public final class CubicEvents {
      */
     @Nullable private static Vec3 standOn(ServerCubeWorld cubes, int x, int z, boolean loadAll) {
         CubeGenerator generator = cubes.generator();
-        int ground = Math.max(generator.surfaceY(x, z), generator.waterY(x, z));
+        int ground = generator.landingY(x, z);
         if (loadAll) cubes.loadAround(new BlockPos(x, ground, z));
         else cubes.readyAround(new BlockPos(x, ground, z)); // asked of the workers, never made here
         // First somewhere dry and roomy, so nobody arrives in a one-block pit facing a wall, then dry
@@ -409,8 +409,16 @@ public final class CubicEvents {
                     return new Vec3(x + dx + 0.5, y, z + dz + 0.5);
                 }
             }
-        if (!generator.allowsLanding(x, z)) return null;
         int y = ground + 1;
+        if (!generator.allowsLanding(x, z)) {
+            // The search ran out of ground. Require a real roof and clear headroom before
+            // using it. Never clear a path into a building or place the player in midair.
+            if (ground <= Math.max(generator.surfaceY(x, z), generator.waterY(x, z))
+                    || !loaded(cubes, x, ground, z, loadAll) || !open(cubes, x, y, z) || !open(cubes, x, y + 1, z)) return null;
+            var roof = cubes.getBlockState(new BlockPos(x, ground, z));
+            if (!roof.isSolid() || roof.is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)) return null;
+            return new Vec3(x + 0.5, y, z + 0.5);
+        }
         // Under a closed canopy, clear the leaves where the player stands rather than land on the treetops.
         if (cubes.getBlockState(new BlockPos(x, y - 1, z)).isSolid() && leafy(cubes, x, y, z) && leafy(cubes, x, y + 1, z)) {
             clearLeaves(cubes, x, y, z);

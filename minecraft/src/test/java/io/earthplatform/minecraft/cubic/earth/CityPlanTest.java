@@ -3,6 +3,8 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
@@ -65,6 +67,7 @@ class CityPlanTest {
             for (int i=0; i<16; i++) {
                 var c = p.cells[128+i];
                 assertTrue(Math.abs(c.top() - previous) <= 1);
+                assertEquals(x+i >= 12 && x+i < 36, c.overWater());
                 assertFalse(c.state(c.top(),1).isAir());
                 previous = c.top();
             }
@@ -92,6 +95,18 @@ class CityPlanTest {
         for (int i=0; i<256; i++) for (int y=64; y<=140; y++)
             assertEquals(a.cells[i] == null ? null : a.cells[i].state(y,1),
                     b.cells[i] == null ? null : b.cells[i].state(y,1));
+    }
+
+    @Test void distantCliffKeepsTheRoofInsideTheSectionBudget() {
+        var out = new FarColumn();
+        out.bottom = -22;
+        for (int i = 0; i < 34; i++) out.sections.add(null);
+        CityEarthGenerator.fitRoof(out, 1, 891);
+        assertEquals(-22, out.bottom);
+        assertEquals(34, out.sections.size());
+        CityEarthGenerator.fitRoof(out, 0, 891);
+        assertEquals(Far.MAX_SECTIONS-1, (891 >> 4) - out.bottom);
+        assertEquals(12, out.bottom + out.sections.size());
     }
 
     @Test void narrowRaisedPartHasNoAtticBelowItsBase() {

@@ -47,7 +47,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override protected boolean cities() { return true; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT; }
-    @Override public String farFingerprint() { return super.farFingerprint() + ",cities=" + CitySource.ID; }
+    @Override public String farFingerprint() { return super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2"; }
     @Override public void attach(ServerLevel level) {
         server = level.getServer();
         super.attach(level);
@@ -120,11 +120,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     // Suppressing the root avoids leaving fragments of the canopy hanging outside a
     // stamped lot. The near surface is also used to choose individual trees at fine LODs.
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
-    @Override protected Surface surface(int x, int z, int y, int water, int slope) {
+    @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
         Surface s = super.surface(x, z, y, water, slope);
         if (s.trees() == 0) return s;
-        // Biome lookups on the tick thread need no new plan. Tree suppression changes
-        // neither the biome nor the substrate, and generation always runs on workers.
+        // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
         if (current != null && current.isSameThread()) return s;
         if (plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)] == null) return s;
@@ -161,6 +160,15 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override protected int extraColumnTop(int cx, int cz) { return plan(cx, cz).highest; }
 
+    // A ray can cross hundreds of kilometres. Use only buildings we have already planned
+    // along it. The zoom target itself still gets exact heights and generated blocks.
+    @Override public int zoomRayTopY(int x, int z) {
+        CityPlan layout = plans.get(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
+        if (layout == null) return UNKNOWN_Y;
+        CityPlan.Cell cell = layout.cells[(z & 15)*16 + (x & 15)];
+        return cell == null ? UNKNOWN_Y : cell.top();
+    }
+
     @Override public int skyTopY(int x, int z) {
         var c = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
         if (c != null) return c.top();
@@ -192,6 +200,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             if (!blockEntities.isEmpty()) blockEntities.removeIf(tag -> overwritten(layout, cx, cz,
                     tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
             if (!entities.isEmpty()) entities.removeIf(tag -> {
+                if (tag.contains("TileX", Tag.TAG_ANY_NUMERIC) && tag.contains("TileY", Tag.TAG_ANY_NUMERIC)
+                        && tag.contains("TileZ", Tag.TAG_ANY_NUMERIC) && overwritten(layout, cx, cz,
+                        tag.getInt("TileX"), tag.getInt("TileY"), tag.getInt("TileZ"))) return true;
                 var pos = tag.getList("Pos", Tag.TAG_DOUBLE);
                 return pos.size() == 3 && overwritten(layout, cx, cz, (int)Math.floor(pos.getDouble(0)),
                         (int)Math.floor(pos.getDouble(1)), (int)Math.floor(pos.getDouble(2)));
@@ -240,6 +251,16 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         overlay(level, cx, cz, out);
     }
 
+    // The wire format has a fixed section budget. Like the terrain generator, keep the
+    // top when a deep valley and a tall building share a column.
+    static void fitRoof(FarColumn out, int level, int top) {
+        int bottom = (top >> (level + 4)) - Far.MAX_SECTIONS + 1;
+        if (bottom <= out.bottom) return;
+        int skip = Math.min(out.sections.size(), bottom - out.bottom);
+        out.sections.subList(0, skip).clear();
+        out.bottom = bottom;
+    }
+
     /** No city reads in speculative previews or the outer, continent-scale rings. */
     private void overlay(int level, int cx, int cz, FarColumn out) {
         if (level > LAST_CITY_LEVEL) return;
@@ -251,6 +272,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         Holder<Biome> biome = null;
         for (var section : out.sections) if (section != null) { biome = section.getNoiseBiome(0, 0, 0); break; }
         if (biome == null) biome = holder(biomeRegistry, net.minecraft.world.level.biome.Biomes.PLAINS);
+        fitRoof(out, level, layout.highest);
         int step = 1 << level, base = out.bottom << (level + 4);
         int last = Math.min(Far.MAX_SECTIONS*16-1, (layout.highest + 34 - base) >> level);
         boolean[] changed = new boolean[Far.MAX_SECTIONS];
@@ -259,7 +281,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             if (c == null) continue;
             int roof = c.top(), high = (roof - base) >> level;
             if (high < 0) continue;
-            out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
+            // The drop applies to the whole stack, including the river under a bridge.
+            if (!c.overWater()) out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
             for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (34 >> level)); row++) {
                 int y0 = base + row*step;
                 int y = row == high ? roof : y0 + (step>>1);

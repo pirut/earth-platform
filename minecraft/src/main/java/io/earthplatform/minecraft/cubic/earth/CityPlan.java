@@ -170,9 +170,10 @@ final class CityPlan {
         private List<CityBuilding.Slice> parts;
         private Street road, bridge;
         private int ground, roadY, deck, bed, low, top;
-        private boolean junction, crossing, lamp, intersection;
+        private boolean junction, crossing, lamp, intersection, wet;
         private int nodeX, nodeZ;
         int top() { return top; }
+        boolean overWater() { return wet && bridge != null; }
         boolean open() { return !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
 
         private void add(CityBuilding.Slice slice) {
@@ -207,7 +208,7 @@ final class CityPlan {
         private boolean finish(Terrain t, int x, int z, int step) {
             ground = t.land(x, z);
             int water = t.water(x, z);
-            boolean wet = water > ground;
+            wet = water > ground;
             if (parts != null) {
                 // No solid plinth across a mapped river or bay. Small shoreline discrepancies
                 // are left to the foundation, as are steep-sided lots on sloping streets.

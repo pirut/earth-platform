@@ -367,7 +367,7 @@ public final class EarthWorlds {
                     var generator = cubes.generator();
                     approach.scatter(id, () -> {
                         int[] column = CubicEvents.scatter(cubes, found, random);
-                        int ground = Math.max(generator.surfaceY(column[0], column[1]), generator.waterY(column[0], column[1]));
+                        int ground = generator.landingY(column[0], column[1]);
                         return new HomeApproach.Spot(column, ground);
                     });
                     return null;
