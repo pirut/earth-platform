@@ -117,6 +117,12 @@ public interface CubeGenerator {
     /** Highest generated block that blocks skylight in a column, used as the initial sky top. */
     default int skyTopY(int x, int z) { return surfaceY(x, z); }
     /**
+     * Optional height above terrain and water along a zoom sightline. A distant probe can
+     * return {@link #UNKNOWN_Y} to avoid loading extra data. The target and lighting still
+     * use the exact {@link #skyTopY}.
+     */
+    default int zoomRayTopY(int x, int z) { return skyTopY(x, z); }
+    /**
      * Fills a far-terrain column at a level: 16^3-voxel sections whose voxels are 2^level blocks,
      * covering every height the column's surface (and anything on it) can reach. Called from
      * worker threads.
@@ -139,6 +145,16 @@ public interface CubeGenerator {
     int seaLevel();
     /** Ground too cold or high for a new arrival to start on. */
     default boolean barren(int x, int z, int y) { return false; }
+    /**
+     * Whether a ground-level arrival is allowed here, for instance outside a generated enclosure.
+     * Search runs on workers. Final placement can run on the server thread and must never block.
+     */
+    default boolean allowsLanding(int x, int z) { return true; }
+    /** Height to keep loaded for an arrival. If the entire search is enclosed, try the roof. */
+    default int landingY(int x, int z) {
+        int ground = Math.max(surfaceY(x, z), waterY(x, z));
+        return allowsLanding(x, z) ? ground : Math.max(ground, skyTopY(x, z));
+    }
     /** Block X and Z around which new players arrive. */
     default int[] arrival() { return new int[]{0, 0}; }
     /** Where a block column is in the generator's own terms (such as latitude and longitude), or empty. */

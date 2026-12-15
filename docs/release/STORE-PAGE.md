@@ -71,7 +71,7 @@ Paste everything between the lines into the description editor (Markdown mode on
 - **Shaders.** Works with Iris and the stock Photon download, which light near blocks and far terrain alike, Macs included.
 - **Servers and other mods.** Runs on a dedicated server where everyone shares the same Earth. Create, Mekanism, Waystones, the Twilight Forest and the popular map mods work in the Earth world.
 
-There are no cities: built-up land becomes the wild land around it. Vanilla villages and structures still appear.
+**Cities & Roads** is optional. In a new Earth world, open **Customize** and turn it on for streets, bridges and buildings from OpenStreetMap. The game fills in missing heights and designs façades and roofs. Coverage varies by area. Leave it off for the original wilderness and vanilla structures.
 
 ## Get started
 
@@ -88,6 +88,8 @@ You don't need Distant Horizons: Earth Platform has its own far terrain, and Dis
 [Install guide](https://github.com/pirut/earth-platform/blob/main/docs/INSTALL.md) · [Playing on the Earth](https://github.com/pirut/earth-platform/blob/main/docs/PLAYING.md) · [FAQ](https://github.com/pirut/earth-platform/blob/main/docs/FAQ.md) · [Report a problem](https://github.com/pirut/earth-platform/issues)
 
 ## Credits
+
+**Cities & Roads** uses [OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors (ODbL)](https://www.openstreetmap.org/copyright). Natural Earth boundaries guide regional road markings. A 2019 USGS 3DEP lidar survey helps estimate roof heights in downtown West Palm Beach.
 
 **Earth Platform would not be possible without open data.** Elevation from AWS Terrain Tiles (USGS 3DEP, SRTM, GMTED2010, NOAA ETOPO1, Copernicus EU-DEM, ArcticDEM and national mapping agencies), Copernicus DEM GLO-30 (produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved), USGS 3DEP (courtesy of the U.S. Geological Survey) and REMA (Polar Geospatial Center, University of Minnesota; DEMs provided by the Byrd Polar and Climate Research Center and the Polar Geospatial Center under NSF-OPP awards 1043681, 1542736, 1543501, 1559691, 1810976, and 2129685). Land cover © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium (CC BY 4.0). Climate from CHELSA V2.1 (Karger et al. 2017, CC0). Rivers from JRC Global Surface Water (Source: EC JRC/Google). Ecoregions from RESOLVE Ecoregions 2017 (Dinerstein et al. 2017, CC BY 4.0). Tree heights from Meta and World Resources Institute High Resolution Canopy Height Maps v2 (CC BY 4.0). Rock from the Global Lithological Map (Hartmann and Moosdorf 2012, CC BY 3.0) via HydroATLAS (Linke et al. 2019, CC BY 4.0). Soil from ISRIC SoilGrids 2.0 (Poggio et al. 2021, CC BY 4.0). Red ground from NASA Blue Marble. Globe from NASA Blue Marble (NASA Earth Observatory, Reto Stöckli). Optional ground colors (off by default) from EOxCloudless - https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016). Full credits are in the mod (Mods → Earth Platform) and in [CREDITS.md](https://github.com/pirut/earth-platform/blob/main/CREDITS.md).
 

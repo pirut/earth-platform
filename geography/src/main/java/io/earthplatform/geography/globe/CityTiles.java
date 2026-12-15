@@ -1,0 +1,213 @@
+package io.earthplatform.geography.globe;
+
+import io.earthplatform.geography.MissingTerrainException;
+import java.io.*;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+
+/**
+ * Immutable first-visit snapshots for unedited cubes, which can be regenerated years later.
+ * The shared terrain cache is evictable. These files instead travel with the save.
+ * OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors (ODbL).
+ */
+final class CityTiles {
+    static final int SIDE = 1 << 14;
+    private static final int MAX_BYTES = 8 << 20;
+    private static final Duration TIMEOUT = Duration.ofSeconds(12);
+    private static final Semaphore TRANSFERS = new Semaphore(4, true);
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+    private static final Pattern VERSION = Pattern.compile("/planet/([0-9]{8}_[0-9]{6}_pt)/");
+    private final Path path;
+    private final URI planet;
+    private final boolean online;
+    private final RotatingCache<Long, Snapshot> loaded = new RotatingCache<>(32);
+    private final ConcurrentHashMap<Long, CompletableFuture<Snapshot>> loading = new ConcurrentHashMap<>();
+    private final MemoryPressure.Hook pressure = MemoryPressure.keep(loaded::shed);
+    private boolean noticeWritten;
+    private String edition;
+    private long lastRefresh;
+    private static final long REFRESH_INTERVAL = Duration.ofMinutes(5).toNanos();
+
+    record Snapshot(String edition, CityTile tile) {}
+
+    CityTiles(Path path, URI planet, boolean online) {
+        this.path = path;
+        this.planet = planet;
+        this.online = online;
+    }
+
+    Snapshot at(int x, int y) {
+        int wrapped = Math.floorMod(x, SIDE);
+        long key = ((long) wrapped << 32) | (y & 0xffffffffL);
+        Snapshot old = loaded.get(key);
+        if (old != null) return old;
+        return RotatingCache.singleFlight(loading, key, () -> {
+            Snapshot ready = loaded.get(key);
+            if (ready != null) return ready;
+            try {
+                Snapshot result = read(wrapped, y);
+                loaded.put(key, result);
+                return result;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new MissingTerrainException("Interrupted reading city tile " + wrapped + "/" + y);
+            } catch (IOException failed) {
+                throw new MissingTerrainException("City tile " + wrapped + "/" + y + ": " + failed.getMessage());
+            }
+        });
+    }
+
+    private Snapshot read(int x, int y) throws IOException, InterruptedException {
+        Path file = path.resolve(Integer.toString(x)).resolve(y + ".mvt.gz");
+        String savedEdition = null;
+        if (Files.exists(file)) {
+            try (var raw = Files.newInputStream(file);
+                 var in = new DataInputStream(new GZIPInputStream(raw))) {
+                String version = in.readUTF();
+                if (!VERSION.matcher("/planet/" + version + "/").matches()) throw new IOException("Invalid city edition");
+                savedEdition = version;
+                int size = in.readInt();
+                byte[] data = bounded(in, MAX_BYTES);
+                if (data.length != size) throw new IOException("Incomplete city snapshot");
+                return new Snapshot(version, CityTile.read(data));
+            } catch (IOException corrupt) {
+                // Only repair a damaged payload if its original edition can still be identified.
+                // Never overwrite a snapshot with a different map, or discard it on a read error.
+                if (!online || savedEdition == null) throw corrupt;
+            }
+        }
+        if (!online) throw new IOException("Unavailable offline");
+        String version = savedEdition != null ? savedEdition : version(null);
+        String tilePath = "/14/" + x + "/" + y + ".pbf";
+        byte[] data;
+        try {
+            data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
+        } catch (FileNotFoundException expired) {
+            if (savedEdition != null) throw expired;
+            String refreshed = version(version);
+            if (version.equals(refreshed)) throw expired;
+            version = refreshed;
+            data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
+        }
+        CityTile tile = CityTile.read(data);
+        Files.createDirectories(file.getParent());
+        ensureNotice();
+        Path temp = Files.createTempFile(file.getParent(), "map-", ".part");
+        try {
+            try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(temp)))) {
+                out.writeUTF(version);
+                out.writeInt(data.length);
+                out.write(data);
+            }
+            if (savedEdition == null) DiskCache.moveNew(temp, file);
+            else DiskCache.moveReplacing(temp, file);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+        return new Snapshot(version, tile);
+    }
+
+    // Keep the data licence with shared saves. Offline reads never need a writable world.
+    private synchronized void ensureNotice() throws IOException {
+        if (noticeWritten) return;
+        Path notice = path.resolve("NOTICE.txt");
+        if (!Files.exists(notice)) {
+            Path temp = Files.createTempFile(path, "notice-", ".part");
+            try {
+                Files.writeString(temp, CitySource.CREDIT + "\n"
+                        + "https://openfreemap.org/\nhttps://openmaptiles.org/\n"
+                        + "https://www.openstreetmap.org/copyright\n"
+                        + "Open Database License 1.0 https://opendatacommons.org/licenses/odbl/1-0/\n");
+                DiskCache.moveNew(temp, notice);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        }
+        noticeWritten = true;
+    }
+
+    // Only the first failed request for a retired edition refreshes TileJSON. A missing
+    // tile in the current edition must not cause every worker to refresh the catalogue.
+    private synchronized String version(String expired) throws IOException, InterruptedException {
+        long now = System.nanoTime();
+        if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
+            String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
+            var match = VERSION.matcher(json);
+            if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
+            edition = match.group(1);
+            if (expired != null) lastRefresh = System.nanoTime();
+        }
+        return edition;
+    }
+
+    private static byte[] bounded(InputStream in, int max) throws IOException {
+        byte[] data = in.readNBytes(max + 1);
+        if (data.length > max) throw new IOException("City data exceeds size limit");
+        return data;
+    }
+
+    private static byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(uri).timeout(TIMEOUT)
+                .header("User-Agent", "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
+                .header("Accept-Encoding", "gzip").build();
+        DataWaits.before();
+        try {
+            for (int attempt = 1; ; attempt++) {
+                HostBackoff.await(uri);
+                TRANSFERS.acquire();
+                try {
+                    HostBackoff.reachable(uri, "Cities");
+                    long start = System.nanoTime();
+                    HttpResponse<InputStream> response;
+                    byte[] body;
+                    int code;
+                    try {
+                        response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                        code = response.statusCode();
+                        try (var raw = response.body(); var deadline = new BodyDeadline(raw, TIMEOUT)) {
+                            body = deadline.stream().readNBytes(code == 200 ? max + 1 : 4096);
+                            if (deadline.timedOut()) throw new IOException("City tile response stalled");
+                        }
+                    } catch (IOException transport) {
+                        HostBackoff.failed(uri, "Cities", transport);
+                        throw transport;
+                    }
+                    if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
+                    else HostBackoff.answered(uri);
+                    if (HostBackoff.slowDown(code)) {
+                        HostBackoff.pause(uri, response, attempt, "Cities");
+                        if (attempt < HostBackoff.ATTEMPTS) continue;
+                    }
+                    if (code == 404 || code == 410) throw new FileNotFoundException("HTTP " + code);
+                    if (code != 200 && code != 204) throw new IOException("HTTP " + code);
+                    if (body.length > max) throw new IOException("City data exceeds size limit");
+                    if (response.headers().firstValueAsLong("Content-Length").orElse(body.length) != body.length)
+                        throw new IOException("Incomplete city tile response");
+                    Downloads.count("Cities", body.length, System.nanoTime() - start);
+                    if (body.length >= 2 && body[0] == (byte) 0x1f && body[1] == (byte) 0x8b) {
+                        try (var gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
+                            return bounded(gzip, max);
+                        }
+                    }
+                    return body;
+                } finally {
+                    TRANSFERS.release();
+                }
+            }
+        } finally {
+            DataWaits.after();
+        }
+    }
+}

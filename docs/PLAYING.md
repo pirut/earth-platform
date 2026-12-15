@@ -87,6 +87,7 @@ Mods → Earth Platform → Config, or the files in `config/`. On NeoForge the M
 | `layeredClouds` | client | off | Experimental: three cloud banks with their own wind and regional weather instead of the single deck. Not drawn under a shader pack. Changes at once (also on Sodium's Earth page). See [FLIGHT-RENDERING.md](FLIGHT-RENDERING.md) |
 | `cloudQuality` | client | High | With `layeredClouds`: Balanced, High or Cinematic. Higher costs more GPU time. Changes at once |
 | `cloudOpacity` | client | 0.72 (0.2 to 0.98) | With `layeredClouds`: the most the clouds may hide, so some of the view stays when you fly inside a bank. Changes at once |
+| `cities` | common | off | Adds [Cities & Roads](CITIES.md) to new dedicated server worlds. Singleplayer uses the Customize screen. |
 | `defaultHome` | common | Yosemite Valley | Where new worlds start when nobody picks: a place id from `/earth places`, or `latitude,longitude` |
 | `satelliteImagery` | common | off | Ground colors from EOX satellite imagery for new worlds (also a toggle on the Customize screen) |
 | `caveLavaDepth` | common | 118 (16 to 4096) | How many blocks under sea level caves start to fill with lava in new worlds (under the sea floor out at sea). 118 is vanilla's depth, about Y -56; larger leaves more dry caves below. Each world keeps the depth it was made with |

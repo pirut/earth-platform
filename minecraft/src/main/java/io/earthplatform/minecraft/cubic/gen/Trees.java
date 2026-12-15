@@ -312,7 +312,7 @@ final class Trees {
                     int maxRoll = gen.maxTreeRoll(x, z, h, water);
                     if (maxRoll >= 0 && roll >= maxRoll) continue;
                 }
-                Surface surface = gen.coverAt(x, z, h, water);
+                Surface surface = gen.treeCoverAt(x, z, h, water);
                 if (surface.trees() <= 0) continue;
                 Tree kind = surface.tree((int) Math.floorMod(r >>> 16, 10));
                 // Cheap pre-filter before gen.canopy(x, z): effectiveTrees never exceeds surface.trees().
@@ -439,7 +439,7 @@ final class Trees {
                 if (x >> 4 != cx || z >> 4 != cz || Math.floorMod(r >>> 24, 100) >= 35) continue;
                 int h = gen.surfaceY(x, z), water = gen.waterY(x, z);
                 if (water != DRY) continue;
-                Surface surface = gen.coverAt(x, z, h, water);
+                Surface surface = gen.treeCoverAt(x, z, h, water);
                 if (surface.broadleaf() != Tree.SEQUOIA || surface.trees() <= 0 || !surface.top().is(BlockTags.DIRT)) continue;
                 int foot = h;
                 for (int i = 0; i < 8; i++) {
@@ -507,7 +507,7 @@ final class Trees {
         // Chances in 65536ths: attempts per chunk x 256, as for vanilla's trees.
         if (roll >= mostAdded() * 256) return null;
         int h = gen.surfaceY(x, z), water = gen.waterY(x, z);
-        Surface surface = gen.coverAt(x, z, h, water);
+        Surface surface = gen.treeCoverAt(x, z, h, water);
         Additions here = additions(surface.biome());
         if (here.trees.length == 0) return null;
         int canopy = gen.canopy(x, z);

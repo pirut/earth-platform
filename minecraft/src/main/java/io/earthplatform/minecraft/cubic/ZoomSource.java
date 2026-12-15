@@ -276,9 +276,14 @@ final class ZoomSource {
         }
     }
 
-    private static boolean usesDefaultSkyTopY(CubeGenerator generator) {
+    private static boolean hasMatchingSkyBatch(CubeGenerator generator) {
         try {
-            return generator.getClass().getMethod("skyTopY", int.class, int.class).getDeclaringClass() == CubeGenerator.class;
+            Class<?> type = generator.getClass();
+            Class<?> single = type.getMethod("skyTopY", int.class, int.class).getDeclaringClass();
+            // A generator overriding only the scalar method must keep its custom result.
+            // An explicit matching batch override can serve the whole column at once.
+            return single == CubeGenerator.class
+                    || single == type.getMethod("skyTopsColumn", int.class, int.class).getDeclaringClass();
         } catch (NoSuchMethodException unexpected) {
             return false;
         }
@@ -288,7 +293,7 @@ final class ZoomSource {
     static World of(ServerCubeWorld world) {
         CubeGenerator generator = world.generator();
         @Nullable SurfaceGenerator surfaceGen = generator instanceof SurfaceGenerator sg ? sg : null;
-        boolean batchSkyTops = surfaceGen != null && usesDefaultSkyTopY(generator);
+        boolean batchSkyTops = surfaceGen != null && hasMatchingSkyBatch(generator);
         GeneratedTerrain terrain = new GeneratedTerrain(Math.clamp(Integer.getInteger("earthplatform.zoom.generatedCache", 4096), 0, 16384));
         return new World() {
             @Override public int lowestTop(int cx, int cz) { return generator.lowestSurface(cx, cz); }

@@ -151,6 +151,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** The cover of a column, from its ground, water and slope (summed block steps across it). */
     protected abstract Surface surface(int x, int z, int ground, int water, int slope);
 
+    /** Cover for generated columns and tree roots. Biome searches need only the underlying surface. */
+    protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
+        return surface(x, z, ground, water, slope);
+    }
+
     /** The same for a far level's voxel centre; levels with big voxels may use coarser, cheaper data. */
     protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
@@ -320,7 +325,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int i = (dz + 1) * 18 + dx + 1, y = h[i];
                 min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
                 int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
-                surface[dz * 16 + dx] = surface(x0 + dx, z0 + dz, y, w[i], slope);
+                surface[dz * 16 + dx] = placementSurface(x0 + dx, z0 + dz, y, w[i], slope);
                 layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
             }
             // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
@@ -348,9 +353,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return low;
     }
 
+    /** Absolute top Y of any extra content a subclass adds after terrain, or no extra content. */
+    protected int extraColumnTop(int cubeX, int cubeZ) { return Integer.MIN_VALUE; }
+
     @Override public final int highestSurface(int cubeX, int cubeZ) {
         Column column = column(cubeX, cubeZ);
-        return Math.max(column.max, column.maxWater);
+        return Math.max(Math.max(column.max, column.maxWater), extraColumnTop(cubeX, cubeZ));
     }
 
     /**
@@ -372,7 +380,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         Column col = column(cx, cz);
         int y0 = cy << 4;
         if (y0 <= Math.max(col.max + vegetation.tallest(cx, cz), col.maxWater)) return false;
-        if (vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) return false;
+        if (y0 <= extraColumnTop(cx, cz) || vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) return false;
         VanillaStructures structures = vanilla;
         return structures == null || (structures.laidOut(cx, cz) && structures.startsAt(cx, cz).isEmpty());
     }
@@ -457,10 +465,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** A column's cover, from the cube column cache when it holds the column. */
     final Surface coverAt(int x, int z, int ground, int water) {
+        return coverAt(x, z, ground, water, false);
+    }
+
+    final Surface treeCoverAt(int x, int z, int ground, int water) {
+        return coverAt(x, z, ground, water, true);
+    }
+
+    private Surface coverAt(int x, int z, int ground, int water, boolean placement) {
         Column cached = columns.get(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.surface[(z & 15) * 16 + (x & 15)];
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
-        return surface(x, z, ground, water, slope);
+        return placement ? placementSurface(x, z, ground, water, slope) : surface(x, z, ground, water, slope);
     }
 
     /** Whether trees grow in a column (the same rule tree placement uses), for callers outside generation. */
