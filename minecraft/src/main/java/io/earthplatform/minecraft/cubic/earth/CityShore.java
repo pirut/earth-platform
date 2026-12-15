@@ -32,6 +32,36 @@ final class CityShore {
 
     /** Null means no changes. Coordinates and mask samples always refer to world block centres. */
     static Column[] plan(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
+        return plan(x0, z0, step, terrain, features, -1);
+    }
+
+    /** Keep chunk-wide ocean and development evidence even when only one cell is needed. */
+    static Column[] plan(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features, int target) {
+        return plan(prepare(x0, z0, step, terrain, features), target);
+    }
+
+    /** Immutable chunk evidence plus private, lazily sampled palm roots. Owned by one job only. */
+    static final class Input {
+        private final int x0, z0, step;
+        private final CityPlan.Terrain terrain;
+        private final CityWaterfront map, rootMap;
+        private final int[] flags;
+        private final boolean[] candidate;
+        private final Development developed;
+        private final WaterEvidence waterEvidence;
+        private final Palms palms;
+
+        private Input(int x0, int z0, int step, CityPlan.Terrain terrain, CityWaterfront map,
+                      CityWaterfront rootMap, int[] flags, boolean[] candidate,
+                      Development developed, WaterEvidence waterEvidence) {
+            this.x0=x0; this.z0=z0; this.step=step; this.terrain=terrain;
+            this.map=map; this.rootMap=rootMap; this.flags=flags; this.candidate=candidate;
+            this.developed=developed; this.waterEvidence=waterEvidence;
+            palms = new Palms(terrain,rootMap,developed);
+        }
+    }
+
+    static Input prepare(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
         if (!terrain.detailedCities() || step < 1 || step > 8 || features.waterfront().isEmpty()) return null;
         CityEarthGenerator city = terrain instanceof CityEarthGenerator generator ? generator : null;
         if (city != null) terrain = city.shoreTerrain(step);
@@ -92,10 +122,22 @@ final class CityShore {
         // This broad map includes every possible root and its shore/development tests, even
         // across a fine chunk boundary. A query's narrow 12-block halo cannot do that reliably.
         CityWaterfront rootMap = context.waterfront().isEmpty() ? map : context.waterfront();
-        Palms palms = new Palms(terrain,rootMap,developed);
+        return new Input(x0,z0,step,terrain,map,rootMap,flags,candidate,developed,waterEvidence);
+    }
+
+    static Column[] plan(Input input, int target) {
+        if (input == null) return null;
+        int x0=input.x0, z0=input.z0, step=input.step;
+        CityPlan.Terrain terrain=input.terrain;
+        CityWaterfront map=input.map, rootMap=input.rootMap;
+        int[] flags=input.flags;
+        boolean[] candidate=input.candidate;
+        Development developed=input.developed;
+        WaterEvidence waterEvidence=input.waterEvidence;
+        Palms palms=input.palms;
         Column[] result = new Column[256];
         boolean changed = false;
-        for (int i = 0; i < 256; i++) {
+        for (int i = target < 0 ? 0 : target; i < (target < 0 ? 256 : target+1); i++) {
             if (!candidate[i]) continue;
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = flags[i];

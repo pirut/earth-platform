@@ -304,10 +304,13 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return expanded == null ? features : new CitySource.Features(expanded, features.roads(), features.waterfront());
     }
 
+    private CitySource.Features features(int x, int z, int width) {
+        return detailed ? refine(source.query(x, z, width, true)) : source.query(x, z, width);
+    }
+
     private CityPlan make(int cx, int cz, int level) {
         int step = 1 << level, width = 16 * step, x = cx*width, z = cz*width;
-        CitySource.Features features = detailed ? refine(source.query(x, z, width, true)) : source.query(x, z, width);
-        return CityPlan.build(x, z, step, this, features, this::building);
+        return CityPlan.build(x, z, step, this, features(x, z, width), this::building);
     }
 
     private CityPlan plan(int cx, int cz) {
@@ -341,9 +344,34 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
         if (current != null && current.isSameThread()) return s;
-        CityPlan.Cell cell = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
+        CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    private CityPlan.Cell placementCell(int x, int z) {
+        int cx = x >> 4, cz = z >> 4;
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        CityPlan cached = plans.get(key);
+        if (cached != null) return cached.cells[(z & 15)*16 + (x & 15)];
+        FarJob job = horizonCities() ? farJob.get() : null;
+        if (job == null || !job.treeCandidates()) return plan(cx, cz).cells[(z & 15)*16 + (x & 15)];
+        job.depth++;
+        try {
+            CityPlan.PlacementInput input = job.treeInput;
+            // Trees visits one chunk's roots together. Keep its large shore context only until
+            // the next chunk, and publish it only after every required probe has succeeded.
+            job.treeInput = null;
+            if (job.treeFeatures == null) job.treeFeatures = new HashMap<>();
+            // A job can try several roots in one chunk. Share only the complete refined input,
+            // never the temporary single-cell layout with lighting, landing or zoom requests.
+            CitySource.Features features = job.treeFeatures.computeIfAbsent(key,
+                    k -> features(cx*16, cz*16, 16));
+            if (input == null || !input.covers(x, z)) input = new CityPlan.PlacementInput(x, z, features);
+            CityPlan.Cell cell = CityPlan.placementCell(x, z, this, input, this::building);
+            job.treeInput = input;
+            return cell;
+        } finally { job.depth--; }
     }
 
     @Override public boolean allowsLanding(int x, int z) {
@@ -520,6 +548,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         final boolean preview;
         final FarJob previous;
         final int[] ground, water, naturalGround;
+        Map<Long, CitySource.Features> treeFeatures;
+        CityPlan.PlacementInput treeInput;
         CityHorizon horizon;
         int depth, groundCursor, surfaceCursor;
         boolean sampling = true;
@@ -557,6 +587,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             return index < groundCursor ? index : -1;
         }
         int surfaceIndex() { return (surfaceCursor / 16 + 1) * 18 + surfaceCursor % 16 + 1; }
+        boolean treeCandidates() {
+            return sampling && !preview && ground != null && depth == 0
+                    && groundCursor == 324 && surfaceCursor == 256;
+        }
         int naturalSlope(int index) {
             return (Math.abs(naturalGround[index + 1] - naturalGround[index - 1])
                     + Math.abs(naturalGround[index + 18] - naturalGround[index - 18])) / step;

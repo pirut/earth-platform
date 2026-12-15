@@ -43,9 +43,53 @@ final class CityPlan {
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
+        return build(x0, z0, step, terrain, features, resolve, -1, null);
+    }
+
+    /** Resolve one near cell with the canonical chunk origin, scale and complete feature halo.
+     * The temporary layout stays private; it must never enter a near-plan cache.
+     */
+    static Cell placementCell(int x, int z, Terrain terrain, CitySource.Features features,
+                              Function<CitySource.Building, CityBuilding> resolve) {
+        return placementCell(x, z, terrain, new PlacementInput(x, z, features), resolve);
+    }
+
+    /** Retain only the last chunk's shore context: development bounds can be large in cities. */
+    static final class PlacementInput {
+        private final int x0, z0;
+        private final CitySource.Features features;
+        private CityShore.Input shore;
+        private boolean shoreReady;
+
+        PlacementInput(int x, int z, CitySource.Features features) {
+            x0 = x & ~15; z0 = z & ~15;
+            this.features = features;
+        }
+        boolean covers(int x, int z) { return (x & ~15) == x0 && (z & ~15) == z0; }
+        private CityShore.Column[] shore(Terrain terrain, int target) {
+            if (!shoreReady) {
+                shore = CityShore.prepare(x0, z0, 1, terrain, features);
+                shoreReady = true;
+            }
+            return CityShore.plan(shore, target);
+        }
+    }
+
+    static Cell placementCell(int x, int z, Terrain terrain, PlacementInput input,
+                              Function<CitySource.Building, CityBuilding> resolve) {
+        if (!input.covers(x, z)) throw new IllegalArgumentException("Tree cell outside chunk input");
+        int target = (z & 15)*16 + (x & 15);
+        return build(input.x0, input.z0, 1, terrain, input.features, resolve, target, input).cells[target];
+    }
+
+    private static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
+                                  Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
+        int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX;
+        int minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
         CityBridges bridges = terrain.bridges();
         List<CityBridges.Span> spans = bridges == null || !CityBridges.candidate(features) ? List.of() : bridges.spans(x0, z0, step*16, terrain);
-        CityShore.Column[] shore = terrain.detailedCities() ? CityShore.plan(x0, z0, step, terrain, features) : null;
+        CityShore.Column[] shore = !terrain.detailedCities() ? null : input == null
+                ? CityShore.plan(x0, z0, step, terrain, features, target) : input.shore(terrain, target);
         if (features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null) return EMPTY;
         CityPlan plan = new CityPlan();
         // A corrected water surface can sit six blocks below the old false shore.
@@ -56,10 +100,10 @@ final class CityPlan {
             CityBuilding b = resolve.apply(f);
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
-            int x1 = Math.max(0, (int)Math.ceil((b.minX-x0-half)/step));
-            int x2 = Math.min(15, (int)Math.floor((b.maxX-x0-half)/step));
-            int z1 = Math.max(0, (int)Math.ceil((b.minZ-z0-half)/step));
-            int z2 = Math.min(15, (int)Math.floor((b.maxZ-z0-half)/step));
+            int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step));
+            int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step));
+            int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step));
+            int z2 = Math.min(maxZ, (int)Math.floor((b.maxZ-z0-half)/step));
             for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
                 CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
                 if (sample != null) plan.cell(x, z).add(sample);
@@ -67,7 +111,7 @@ final class CityPlan {
             if (f.height() >= 36 && (b.maxX-b.minX < step || b.maxZ-b.minZ < step)) {
                 double cx = (b.minX+b.maxX)*.5, cz = (b.minZ+b.maxZ)*.5;
                 int x = (int)Math.floor((cx-x0)/step), z = (int)Math.floor((cz-z0)/step);
-                if (x >= 0 && z >= 0 && x < 16 && z < 16) {
+                if (x >= minX && z >= minZ && x <= maxX && z <= maxZ) {
                     var cap = b.sample(cx, cz, step);
                     if (cap != null) plan.cell(x,z).add(cap);
                 }
@@ -103,10 +147,10 @@ final class CityPlan {
                     : design.extent;
             double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), length = Math.hypot(dx, dz);
             if (length < .01) continue;
-            int x1 = Math.max(0, (int)Math.ceil((Math.min(r.x(),r.endX())-extent-x0-half)/step));
-            int x2 = Math.min(15, (int)Math.floor((Math.max(r.x(),r.endX())+extent-x0-half)/step));
-            int z1 = Math.max(0, (int)Math.ceil((Math.min(r.z(),r.endZ())-extent-z0-half)/step));
-            int z2 = Math.min(15, (int)Math.floor((Math.max(r.z(),r.endZ())+extent-z0-half)/step));
+            int x1 = Math.max(minX, (int)Math.ceil((Math.min(r.x(),r.endX())-extent-x0-half)/step));
+            int x2 = Math.min(maxX, (int)Math.floor((Math.max(r.x(),r.endX())+extent-x0-half)/step));
+            int z1 = Math.max(minZ, (int)Math.ceil((Math.min(r.z(),r.endZ())-extent-z0-half)/step));
+            int z2 = Math.min(maxZ, (int)Math.floor((Math.max(r.z(),r.endZ())+extent-z0-half)/step));
             for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
                 double bx = x0 + x*step + half, bz = z0 + z*step + half;
                 double t = Math.clamp(((bx-r.x())*dx + (bz-r.z())*dz)/(length*length), 0, 1);
@@ -124,11 +168,11 @@ final class CityPlan {
                 else c.road = c.better(c.road, s, nodes);
             }
         }
-        for (CityBridges.Span span : spans) for (int z=0; z<16; z++) for (int x=0; x<16; x++) {
+        for (CityBridges.Span span : spans) for (int z=minZ; z<=maxZ; z++) for (int x=minX; x<=maxX; x++) {
             CityBridges.Slice sample = span.sample(x0+x*step, z0+z*step, step);
             if (sample != null) plan.cell(x,z).suspension = sample;
         }
-        for (int cell = 0; cell < 256; cell++) {
+        for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             if (shore != null && shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
             Cell c = plan.cells[cell];
             if (c == null) continue;

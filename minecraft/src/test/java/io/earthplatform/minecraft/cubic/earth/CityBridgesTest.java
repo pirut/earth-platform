@@ -99,6 +99,28 @@ class CityBridgesTest {
         return spans.getFirst();
     }
 
+    @Test void singleTreeCellsMatchFullSuspensionPlansAtTowersDeckAndApproaches() {
+        Bay bay=new Bay();
+        bay.bridges=resolver(3,new AtomicInteger());
+        List<Building> buildings=towers();
+        List<Road> roads=roads();
+        for (int x0 : new int[]{-640,0,640,1280,1792}) {
+            Features features=query(buildings,roads,x0,0,16,3);
+            CityPlan full=CityPlan.build(x0,0,1,bay,features,f -> new CityBuilding(f,1234,bay));
+            for (int i=0; i<256; i++) {
+                var actual=CityPlan.placementCell(x0+(i & 15),i >> 4,bay,features,f -> new CityBuilding(f,1234,bay));
+                var expected=full.cells[i];
+                String label="span at "+x0+" cell "+i;
+                assertEquals(expected == null,actual == null,label);
+                if (expected == null) continue;
+                assertEquals(expected.keepsVegetation(),actual.keepsVegetation(),label);
+                assertEquals(expected.overWater(),actual.overWater(),label);
+                assertEquals(expected.top(),actual.top(),label);
+                for (int y=-25; y<=240; y++) assertSame(expected.state(y,1),actual.state(y,1),label+" y="+y);
+            }
+        }
+    }
+
     @Test void mappedTowersShareDatumPortalsSaddlesAndFoundations() {
         Bay bay=new Bay();CityBridges bridges=resolver(3,new AtomicInteger());
         var span=span(bridges,bay,640);

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CityFixture;
+import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.far.Far;
@@ -15,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.core.Registry;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -181,6 +183,130 @@ class CityEarthGeneratorDispatchTest {
             previous.farColumnCompact(2, 1, 1, legacy);
             assertNull(legacy.packet, "waterfront-v2 retains the dense city overlay");
         }
+    }
+
+    @Test void mappedTreeCandidatesUseSingleCellsWithoutPublishingNearPlans() throws Exception {
+        writeMappedBuilding(12);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
+                (x,z) -> 23, (x,z) -> WorldCoverSource.TREE_COVER)) {
+            CityEarthGenerator city = city(map, EarthSettings.at(0,0), CityEarthGenerator.Style.HORIZON_V3, true);
+            int x=80,z=80,ground=city.land(x,z),water=city.water(x,z);
+            var original=city.surface(x,z,ground,water,0);
+            assertTrue(original.trees() > 0,"fixture needs a natural tree candidate");
+            long key=((long)(x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL);
+            var cache=plans(city);
+            for (int level=1; level<=3; level++) {
+                Object job=begin(city,level,0,0,false);
+                try {
+                    completeSampling(job);
+                    assertEquals(0,city.placementSurface(x,z,ground,water,0).trees());
+                    assertEquals(0,cache.size(),"a tree decision must not warm the near cache");
+                    Object inputs=field(job,"treeFeatures").get(job);
+                    assertInstanceOf(Map.class,inputs);
+                    assertEquals(1,((Map<?,?>)inputs).size());
+                    Object shoreInput=field(job,"treeInput").get(job);
+                    assertNotNull(shoreInput);
+                    assertEquals(0,city.placementSurface(x+1,z,ground,water,0).trees());
+                    assertSame(inputs,field(job,"treeFeatures").get(job));
+                    assertEquals(1,((Map<?,?>)inputs).size(),"roots in one chunk share complete refined input");
+                    assertSame(shoreInput,field(job,"treeInput").get(job),"same-chunk roots share shore context");
+                    assertEquals(0,city.placementSurface(x+16,z,ground,water,0).trees());
+                    Object nextInput=field(job,"treeInput").get(job);
+                    assertNotNull(nextInput);
+                    assertNotSame(shoreInput,nextInput,"moving chunks releases the previous shore context");
+                    assertEquals(0,city.placementSurface(x,z,ground,water,0).trees());
+                    assertNotSame(shoreInput,field(job,"treeInput").get(job),"large contexts are not retained per chunk");
+                    assertNotSame(nextInput,field(job,"treeInput").get(job));
+                    assertEquals(2,((Map<?,?>)inputs).size(),"small refined inputs can still be reused");
+                    assertEquals(0,cache.size());
+
+                    assertFalse(city.allowsLanding(x,z));
+                    CityPlan canonical=cache.get(key);
+                    assertNotNull(canonical,"landing must still build a complete near plan");
+                    assertNotNull(canonical.cells[255],"the far tree must not publish a partial plan");
+                    field(job,"treeFeatures").set(job,null);
+                    field(job,"treeInput").set(job,null);
+                    assertEquals(0,city.placementSurface(x,z,ground,water,0).trees());
+                    assertNull(field(job,"treeFeatures").get(job),"cached canonical plans take precedence");
+                    assertNull(field(job,"treeInput").get(job));
+                } finally { jobs(city).remove(); cache.clear(); }
+            }
+        }
+    }
+
+    @Test void singleTreePathIsLimitedToCompletedMappedFinalJobs() throws Exception {
+        writeMappedBuilding(12);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
+                (x,z) -> 23, (x,z) -> WorldCoverSource.TREE_COVER)) {
+            for (var style : CityEarthGenerator.Style.values()) {
+                CityEarthGenerator city=city(map,EarthSettings.at(0,0),style,true);
+                int x=80,z=80,ground=city.land(x,z),water=city.water(x,z);
+                assertTrue(city.surface(x,z,ground,water,0).trees() > 0);
+                // No job, L0, coarse final, preview, nested probe, overlay, incomplete ground and surface.
+                for (int mode=0; mode<8; mode++) {
+                    Object job=mode == 0 ? null : begin(city,mode == 1 ? 0 : mode == 2 ? 4 : 2,0,0,mode == 3);
+                    try {
+                        if (job != null) {
+                            completeSampling(job);
+                            if (mode == 4) field(job,"depth").setInt(job,1);
+                            if (mode == 5) field(job,"sampling").setBoolean(job,false);
+                            if (mode == 6) field(job,"groundCursor").setInt(job,323);
+                            if (mode == 7) field(job,"surfaceCursor").setInt(job,255);
+                        }
+                        assertEquals(0,city.placementSurface(x,z,ground,water,0).trees());
+                        assertEquals(1,plans(city).size(),style+" mode "+mode+" needs the canonical path");
+                        if (job != null) {
+                            assertNull(field(job,"treeFeatures").get(job),style+" mode "+mode);
+                            assertNull(field(job,"treeInput").get(job),style+" mode "+mode);
+                        }
+                    } finally { jobs(city).remove(); plans(city).clear(); }
+                }
+                // Even a completed eligible job must keep V1/V2 on their original path.
+                if (style != CityEarthGenerator.Style.HORIZON_V3) {
+                    Object job=begin(city,2,0,0,false);
+                    try {
+                        completeSampling(job);
+                        assertEquals(0,city.placementSurface(x,z,ground,water,0).trees());
+                        assertEquals(1,plans(city).size());
+                        assertNull(field(job,"treeFeatures").get(job));
+                        assertNull(field(job,"treeInput").get(job));
+                    } finally { jobs(city).remove(); plans(city).clear(); }
+                }
+            }
+        }
+    }
+
+    @Test void incompleteTreeInputsAreRetriedAndNeverPublishNearPlans() throws Exception {
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
+                (x,z) -> 23, (x,z) -> WorldCoverSource.TREE_COVER)) {
+            CityEarthGenerator city=city(map,EarthSettings.at(0,0),CityEarthGenerator.Style.HORIZON_V3,true);
+            int x=80,z=80,ground=city.land(x,z),water=city.water(x,z);
+            assertTrue(city.surface(x,z,ground,water,0).trees() > 0);
+            Object job=begin(city,2,0,0,false);
+            try {
+                completeSampling(job);
+                assertThrows(MissingTerrainException.class,() -> city.placementSurface(x,z,ground,water,0));
+                assertEquals(0,field(job,"depth").getInt(job));
+                assertEquals(0,((Map<?,?>)field(job,"treeFeatures").get(job)).size());
+                assertNull(field(job,"treeInput").get(job),"failed context must not be retained");
+                assertEquals(0,plans(city).size());
+                writeMappedBuilding(12);
+                assertEquals(0,city.placementSurface(x,z,ground,water,0).trees(),"retry must use newly complete evidence");
+                assertEquals(1,((Map<?,?>)field(job,"treeFeatures").get(job)).size());
+                assertNotNull(field(job,"treeInput").get(job));
+                assertEquals(0,plans(city).size());
+            } finally { jobs(city).remove(); }
+        }
+    }
+
+    private static void completeSampling(Object job) throws Exception {
+        field(job,"groundCursor").setInt(job,324);
+        field(job,"surfaceCursor").setInt(job,256);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static RotatingCache<Long,CityPlan> plans(CityEarthGenerator city) throws Exception {
+        return (RotatingCache<Long,CityPlan>)field(city,"plans").get(city);
     }
 
     @Test void failedJobsRemoveStateAndNestedJobsRestoreTheirCaller() throws Exception {
