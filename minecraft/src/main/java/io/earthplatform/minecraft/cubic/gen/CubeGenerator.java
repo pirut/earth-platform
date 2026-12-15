@@ -139,6 +139,11 @@ public interface CubeGenerator {
     int seaLevel();
     /** Ground too cold or high for a new arrival to start on. */
     default boolean barren(int x, int z, int y) { return false; }
+    /**
+     * Whether a ground-level arrival is allowed here, for instance outside a generated enclosure.
+     * Search runs on workers. Final placement can run on the server thread and must never block.
+     */
+    default boolean allowsLanding(int x, int z) { return true; }
     /** Block X and Z around which new players arrive. */
     default int[] arrival() { return new int[]{0, 0}; }
     /** Where a block column is in the generator's own terms (such as latitude and longitude), or empty. */

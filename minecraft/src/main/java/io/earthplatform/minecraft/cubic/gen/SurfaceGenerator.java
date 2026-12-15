@@ -348,9 +348,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return low;
     }
 
+    /** Absolute top Y of any extra content a subclass adds after terrain, or no extra content. */
+    protected int extraColumnTop(int cubeX, int cubeZ) { return Integer.MIN_VALUE; }
+
     @Override public final int highestSurface(int cubeX, int cubeZ) {
         Column column = column(cubeX, cubeZ);
-        return Math.max(column.max, column.maxWater);
+        return Math.max(Math.max(column.max, column.maxWater), extraColumnTop(cubeX, cubeZ));
     }
 
     /**
@@ -372,7 +375,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         Column col = column(cx, cz);
         int y0 = cy << 4;
         if (y0 <= Math.max(col.max + vegetation.tallest(cx, cz), col.maxWater)) return false;
-        if (vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) return false;
+        if (y0 <= extraColumnTop(cx, cz) || vegetation.hasOverhangingTrees(cx, cz, y0, col.max)) return false;
         VanillaStructures structures = vanilla;
         return structures == null || (structures.laidOut(cx, cz) && structures.startsAt(cx, cz).isEmpty());
     }

@@ -294,7 +294,8 @@ public final class CubicEvents {
         for (int attempt = 0; attempt < 16; attempt++) {
             int x = spot[0] + random.nextInt(radius * 2 + 1) - radius, z = spot[1] + random.nextInt(radius * 2 + 1) - radius;
             int y = generator.surfaceY(x, z);
-            if (generator.waterY(x, z) < y && Math.abs(y - ground) <= Math.max(2, radius / 2)) return new int[]{x, z};
+            if (generator.waterY(x, z) < y && Math.abs(y - ground) <= Math.max(2, radius / 2)
+                    && generator.allowsLanding(x, z)) return new int[]{x, z};
         }
         return spot;
     }
@@ -399,7 +400,7 @@ public final class CubicEvents {
             for (int radius = 0; radius <= 15; radius++) for (int dz = -radius; dz <= radius; dz++) for (int dx = -radius; dx <= radius; dx++) {
                 if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) continue;
                 boolean roomy = pass % 2 == 0, dry = generator.waterY(x + dx, z + dz) < generator.surfaceY(x + dx, z + dz);
-                if (pass < 2 && !dry) continue;
+                if ((pass < 2 && !dry) || !generator.allowsLanding(x + dx, z + dz)) continue;
                 int y = Math.max(generator.surfaceY(x + dx, z + dz), generator.waterY(x + dx, z + dz)) + 1;
                 if (open(cubes, x + dx, y, z + dz) && open(cubes, x + dx, y + 1, z + dz) && cubes.isLoaded(new BlockPos(x + dx, y - 1, z + dz))
                         && !cubes.getBlockState(new BlockPos(x + dx, y - 1, z + dz)).is(net.minecraft.world.level.block.Blocks.POWDER_SNOW)
@@ -408,6 +409,7 @@ public final class CubicEvents {
                     return new Vec3(x + dx + 0.5, y, z + dz + 0.5);
                 }
             }
+        if (!generator.allowsLanding(x, z)) return null;
         int y = ground + 1;
         // Under a closed canopy, clear the leaves where the player stands rather than land on the treetops.
         if (cubes.getBlockState(new BlockPos(x, y - 1, z)).isSolid() && leafy(cubes, x, y, z) && leafy(cubes, x, y + 1, z)) {
@@ -809,7 +811,20 @@ public final class CubicEvents {
             if (open != null) return open;
         }
         int[] spot = search(generator, centre, maxRadius, welcoming, Integer.MAX_VALUE, null);
-        return spot != null ? spot : centre;
+        if (spot != null) return spot;
+        if (generator.allowsLanding(centre[0], centre[1])) return centre;
+        // An enclosure can cover the whole ordinary search, especially on low coastal ground.
+        // Find an allowed alternative even where the elevation test rejected every candidate.
+        for (int radius = 4; radius <= Math.min(maxRadius, 256); radius += 4) {
+            for (int d = -radius; d < radius; d += 4) {
+                for (int edge = 0; edge < 4; edge++) {
+                    int x = centre[0] + switch (edge) { case 0 -> d; case 1 -> radius; case 2 -> -d; default -> -radius; };
+                    int z = centre[1] + switch (edge) { case 0 -> -radius; case 1 -> d; case 2 -> radius; default -> -d; };
+                    if (generator.allowsLanding(x, z)) return new int[]{x, z};
+                }
+            }
+        }
+        return centre;
     }
 
     private static int[] search(CubeGenerator generator, int[] centre, int maxRadius, boolean welcoming, int highest) {
@@ -863,7 +878,8 @@ public final class CubicEvents {
         if (y <= generator.seaLevel() + 2 || y > highest || generator.waterY(x, z) >= y) return false;
         int slope = Math.abs(generator.surfaceY(x + 2, z) - generator.surfaceY(x - 2, z))
                 + Math.abs(generator.surfaceY(x, z + 2) - generator.surfaceY(x, z - 2));
-        return slope <= 3 && !(welcoming && generator.barren(x, z, y)) && (unwooded == null || !unwooded.wooded(x, z));
+        return slope <= 3 && !(welcoming && generator.barren(x, z, y))
+                && (unwooded == null || !unwooded.wooded(x, z)) && generator.allowsLanding(x, z);
     }
 
     /**
