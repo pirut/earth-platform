@@ -438,6 +438,7 @@ public class EarthGenerator extends SurfaceGenerator {
         openSea.shed();
         cliffTiles.shed();
         seaAround.shed();
+        horizonSeaAround.shed();
         slopeTiles.shed();
         slopes.shed();
         icyCells.shed();
@@ -796,6 +797,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether this thread is making a quick stand-in, whose rules read only the little its level's own data holds. */
     private boolean quick() { return previewing.get()[0] != 0; }
 
+    private boolean horizonPreview() { return this instanceof CityEarthGenerator city && city.horizonCities() && quick(); }
+
     /**
      * The tiles a rule reads at a zoom; for a quick stand-in, its own level's coarser tiles, which
      * are there already.
@@ -831,6 +834,11 @@ public class EarthGenerator extends SurfaceGenerator {
      * most of the half minute the horizon took.
      */
     @Override protected void previewGround(int level, int x, int z, int[] out) {
+        previewBaseGround(level, x, z, out);
+    }
+
+    // Shore probes need the plain preview ground, without dispatching through the city's overlay.
+    private void previewBaseGround(int level, int x, int z, int[] out) {
         if (mercator == null && grid.tryGeographic(x + 0.5, z + 0.5) == null) {
             out[0] = SEA - 4000;
             out[1] = SEA;
@@ -2047,7 +2055,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int bed = Math.min(SEA - 1, Mth.floor(SEA + 0.5 + depth));
         // It shelves no deeper than a lagoon: shelving on toward a lake's forty blocks, lagoon water the detail marks
         // as open sea lay three times as deep as the rest of the lagoon, behind a hard edge.
-        if (bed > SEA - LAGOON_DEPTH && cover != null) bed = Math.min(bed, SEA - Math.min(LAGOON_DEPTH, lakeDepth(x, z, voxel)));
+        if (bed > SEA - LAGOON_DEPTH && cover != null) bed = Math.min(bed, SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, LAGOON_DEPTH));
         return bed;
     }
 
@@ -2065,10 +2073,10 @@ public class EarthGenerator extends SurfaceGenerator {
         // seabed is already at or below SEA - min(LAGOON_DEPTH, lakeDepth) with cover.
         // Keep the old fallback for missing cover, real depths and NaN elevations.
         if (cover != null && metres >= -LAGOON_DEPTH)
-            return SEA - Math.min(Math.min(LAGOON_DEPTH, lowland(x, z)), lakeDepth(x, z, voxel));
+            return SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, Math.min(LAGOON_DEPTH, lowland(x, z)));
         int bed = seabed(x, z, metres, voxel);
         // Where the detail holds real depths deeper than a lagoon lies, as in the North Sea, they stand.
-        return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - Math.min(Math.min(LAGOON_DEPTH, lowland(x, z)), lakeDepth(x, z, voxel)));
+        return metres < -LAGOON_DEPTH ? bed : Math.max(bed, SEA - lakeDepth(x, z, voxel, MAX_LAKE_DEPTH, shoreV1, Math.min(LAGOON_DEPTH, lowland(x, z))));
     }
 
     /** Surface, in blocks above the sea's, under which coastal-plain water also stays within {@link #lowland}. */
@@ -2362,6 +2370,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * voxel. Up close the read point wanders by about half a pixel, so class borders curve. Water
      * on a glacier with only snow and ice round it is more of the ice ({@link #iceWater}).
      */
+    boolean hasWorldCover() { return cover != null; }
+
     int cover(double x, double z, int voxel) { return water(rawCover(x, z, voxel)); }
 
     /** The cover of a column, or {@link #RIVER} where only the river map has water. */
@@ -2380,7 +2390,11 @@ public class EarthGenerator extends SurfaceGenerator {
     private int cover(CoverMemo memo, int ix, int iz, int voxel) { return water(rawCover(memo, ix, iz, voxel)); }
 
     private int rawCover(CoverMemo memo, int ix, int iz, int voxel) {
-        long key = (long) (ix & 0x7FFFFFF) << 31 | (long) (iz & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
+        // wild() also passes non-power-of-two widths (18, 56, ...). Their overviews and warp
+        // differ from the power-of-two voxel that trailingZeros would put in this memo.
+        if ((voxel & (voxel - 1)) != 0 && this instanceof CityEarthGenerator city && city.horizonCities())
+            return coverAt(ix, iz, voxel);
+        long key = coverKey(ix, iz, voxel);
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.keys[slot] == key) return memo.codes[slot];
         int kind = cellCover(memo, ix, iz, voxel);
@@ -2388,6 +2402,12 @@ public class EarthGenerator extends SurfaceGenerator {
         memo.keys[slot] = key;
         memo.codes[slot] = code;
         return code;
+    }
+
+    /** Preview cover omits rivers and stray-water rejection; v3 must keep those answers separate. */
+    private long coverKey(int x, int z, int voxel) {
+        long mode = this instanceof CityEarthGenerator city && city.horizonCities() && quick() ? 1L << 58 : 0;
+        return mode | (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
     }
 
     boolean isWorldCoverWater(int ix, int iz, int voxel) { return isWorldCoverWater(coverMemo.get(), ix, iz, voxel); }
@@ -2421,7 +2441,7 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private boolean isWorldCoverWater(CoverMemo memo, int ix, int iz, int voxel) {
         if (cover == null) return false;
-        long key = (long) (ix & 0x7FFFFFF) << 31 | (long) (iz & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
+        long key = coverKey(ix, iz, voxel);
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.wcKeys[slot] == key) return memo.wcWater[slot];
         if (memo.keys[slot] == key && memo.codes[slot] == WorldCoverSource.WATER) {
@@ -5152,6 +5172,12 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private int lakeDepth(int x, int z, int voxel, double cap, boolean shallowProfile) {
+        return lakeDepth(x, z, voxel, cap, shallowProfile, MAX_LAKE_DEPTH);
+    }
+
+    /** Exact depth clipped by its caller's shelf, allowing a proven lower bound to finish wet rings early. */
+    private int lakeDepth(int x, int z, int voxel, double cap, boolean shallowProfile, int limit) {
+        double noise = patches.getValue(x / 23.0, z / 23.0);
         double scale = Math.max(1, voxel / 6.0), inner = 0, distance = -1;
         int knownRings = 0, firstLandMask = 0;
         for (int radius : RINGS) {
@@ -5191,20 +5217,26 @@ public class EarthGenerator extends SurfaceGenerator {
                 break;
             }
             inner = r;
+            // All rays were wet through r. Their first possible bank is halfway to the next body ray,
+            // and the shore distance is at least r. Both depth profiles increase with distance and cap.
+            double minimumRadius = (r + BODY_RAYS[knownRings] * scale) * 0.5;
+            double minimumCap = Math.min(cap, bodyDepthCap(minimumRadius));
+            int minimumDepth = shallowProfile ? ShoreRules.lakeDepth(r, noise, minimumCap, MAX_LAKE_DEPTH)
+                    : cappedLakeDepth(r, noise, minimumCap);
+            if (minimumDepth >= limit) return limit;
         }
         if (distance < 0) distance = inner * 1.4;
         // A small pond, however steep the ground round it, is not a deep basin (#287): bound the depth by the
         // water body's size, read only where the shore distance alone would make it deeper than a pond.
         if (1.2 + distance / 6.0 > POND_DEPTH_FREE) {
-            double radius = bodyRadius((px, pz) -> {
+            cap = bodyDepthCap((px, pz) -> {
                 int code = cover(px, pz, voxel);
                 return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA;
-            }, x, z, scale, knownRings, firstLandMask);
-            cap = Math.min(cap, bodyDepthCap(radius));
+            }, x, z, scale, knownRings, firstLandMask, cap);
         }
-        double noise = patches.getValue(x / 23.0, z / 23.0);
-        return shallowProfile ? ShoreRules.lakeDepth(distance, noise, cap, MAX_LAKE_DEPTH)
+        int depth = shallowProfile ? ShoreRules.lakeDepth(distance, noise, cap, MAX_LAKE_DEPTH)
                 : cappedLakeDepth(distance, noise, cap);
+        return Math.min(limit, depth);
     }
 
     @FunctionalInterface interface WaterProbe { boolean water(double x, double z); }
@@ -5249,6 +5281,40 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             sum += length;
         }
+        return sum / 8;
+    }
+
+    /** Same capped result as bodyDepthCap(bodyRadius(...)), stopping when even the smallest body reaches cap. */
+    static double bodyDepthCap(WaterProbe water, double x, double z, double scale, int knownRings, int landMask, double cap) {
+        double[] lengths = new double[8];
+        double inner = BODY_RAYS[knownRings - 1] * scale;
+        double previous = knownRings == 1 ? 0 : BODY_RAYS[knownRings - 2] * scale;
+        double next = BODY_RAYS[knownRings] * scale;
+        for (int k = 0; k < 8; k++) lengths[k] = (landMask & (1 << k)) != 0
+                ? (previous + inner) * 0.5 : (inner + next) * 0.5;
+        if (bodyDepthCap(meanRadius(lengths)) >= cap) return cap;
+        for (int k = 0; k < 8; k++) {
+            if ((landMask & (1 << k)) != 0) continue;
+            double wet = inner;
+            lengths[k] = BODY_RAYS[BODY_RAYS.length - 1] * scale;
+            for (int i = knownRings; i < BODY_RAYS.length; i++) {
+                double r = BODY_RAYS[i] * scale;
+                if (!water.water(x + RING_X[k] * r, z + RING_Z[k] * r)) {
+                    lengths[k] = (wet + r) * 0.5;
+                    break;
+                }
+                wet = r;
+            }
+            // Sum in the original ray order, including lower bounds for rays not read yet. This
+            // avoids subtract/update rounding changing the final cap when it is below the limit.
+            if (bodyDepthCap(meanRadius(lengths)) >= cap) return cap;
+        }
+        return Math.min(cap, bodyDepthCap(meanRadius(lengths)));
+    }
+
+    private static double meanRadius(double[] lengths) {
+        double sum = 0;
+        for (double length : lengths) sum += length;
         return sum / 8;
     }
 
@@ -5581,10 +5647,11 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private boolean seaWithin(int x, int z, int r, int voxel) {
         boolean coarse = voxel >= SHORE_VOXEL || quick();
+        int seaVoxel = horizonPreview() ? 1 << previewing.get()[0] : Math.max(voxel, SHORE_VOXEL);
         for (int d = 8; d <= r; d <<= 1)
             for (int k = 0; k < 8; k++) {
                 int px = x + (int) (RING_X[k] * d), pz = z + (int) (RING_Z[k] * d);
-                if (coarse ? coarseSea(px, pz, Math.max(voxel, SHORE_VOXEL)) : waterY(px, pz) == SEA) return true;
+                if (coarse ? coarseSea(px, pz, seaVoxel) : waterY(px, pz) == SEA) return true;
             }
         return false;
     }
@@ -5601,11 +5668,27 @@ public class EarthGenerator extends SurfaceGenerator {
      * rather than running as a line a fixed distance from the water).
      */
     boolean nearSea(int x, int z, int voxel) {
+        if (horizonPreview()) {
+            int level = previewing.get()[0];
+            int[] at = new int[2];
+            if (voxel == 1 && (previewSea(level, x + 1, z, at) || previewSea(level, x - 1, z, at)
+                    || previewSea(level, x, z + 1, at) || previewSea(level, x, z - 1, at)
+                    || previewSea(level, x + 2, z, at) || previewSea(level, x - 2, z, at)
+                    || previewSea(level, x, z + 2, at) || previewSea(level, x, z - 2, at))) return true;
+            int d = voxel == 1 ? 3 + (int) Math.floorMod(mix(x, 0x42454143L, z), 4) : 4;
+            return previewSea(level, x + d, z, at) || previewSea(level, x - d, z, at)
+                    || previewSea(level, x, z + d, at) || previewSea(level, x, z - d, at);
+        }
         if (voxel == 1 && (waterY(x + 1, z) == SEA || waterY(x - 1, z) == SEA || waterY(x, z + 1) == SEA || waterY(x, z - 1) == SEA
                 || waterY(x + 2, z) == SEA || waterY(x - 2, z) == SEA || waterY(x, z + 2) == SEA || waterY(x, z - 2) == SEA))
             return true;
         int d = voxel == 1 ? 3 + (int) Math.floorMod(mix(x, 0x42454143L, z), 4) : 4;
         return waterY(x + d, z) == SEA || waterY(x - d, z) == SEA || waterY(x, z + d) == SEA || waterY(x, z - d) == SEA;
+    }
+
+    private boolean previewSea(int level, int x, int z, int[] at) {
+        previewBaseGround(level, x, z, at);
+        return at[1] == SEA;
     }
 
     /**
@@ -5981,7 +6064,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether glaciers or snowfields lie within about eight kilometres of a cell's middle, for cells of 128 or 1024 blocks. */
     private boolean glacierCell(int gx, int gz, int size) {
         long key = glacierKey(gx, gz, size);
-        Boolean known = glacierFed.get(key);
+        // A v3 preview reads its own overview even if a final job has already surveyed this cell.
+        boolean preview = this instanceof CityEarthGenerator city && city.horizonCities() && quick();
+        Boolean known = preview ? null : glacierFed.get(key);
         if (known != null) return known;
         int cx = gx * size + size / 2, cz = gz * size + size / 2;
         // A quick stand-in reads the land cover at its own level's overview, and its answer is not kept.
@@ -5999,6 +6084,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean lagoon(int x, int z, int water, int voxel) {
         // Judged from the full ground round it: a quick stand-in leaves a lagoon the colour of other water.
         if (quick()) return false;
+        if (voxel >= PLAIN_VOXEL && this instanceof CityEarthGenerator city && city.horizonCities())
+            return horizonLagoon(x, z, voxel);
         // The sea test first: it is judged per cell and cached, and away from coasts, as along every river of the
         // Amazon, it alone answers; reading the ring for every warm river voxel of a far column thrashed the tiles.
         if (!seaAround(x, z, Integer.numberOfTrailingZeros(voxel))) return false;
@@ -6011,6 +6098,50 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         return wide >= 5;
     }
+
+    /** Coarse v3 colour evidence only; never calls generated ground or changes a water surface. */
+    private boolean horizonLagoon(int x, int z, int voxel) {
+        if (cover == null) return false;
+        int level = Integer.numberOfTrailingZeros(voxel);
+        GlobalElevation dem = plain[zoom(level)];
+        double[] sample = new double[3];
+        int shift = Math.max(SEA_AROUND_CELL, level), cx = x >> shift, cz = z >> shift;
+        long key = (long) level << 56 | ((long) cx & 0xFFFFFFFL) << 28 | (long) cz & 0xFFFFFFFL;
+        Boolean near = horizonSeaAround.get(key);
+        if (near == null) {
+            int mx = (cx << shift) + (1 << shift - 1), mz = (cz << shift) + (1 << shift - 1);
+            int sea = 0;
+            for (int radius = 1500; radius <= 3000 && sea < 2; radius += 1500)
+                for (int k = 0; k < 8 && sea < 2; k++) {
+                    int px = mx + (int) (RING_X[k] * radius), pz = mz + (int) (RING_Z[k] * radius);
+                    if (horizonWater(dem, px, pz, voxel, sample) == 2) sea++;
+                }
+            near = sea >= 2;
+            horizonSeaAround.put(key, near);
+        }
+        if (!near) return false;
+        int wide = 0, radius = Math.max(150, voxel);
+        for (int k = 0; k < 8; k++) {
+            if (horizonWater(dem, x + (int) (RING_X[k] * radius), z + (int) (RING_Z[k] * radius), voxel, sample) != 0) wide++;
+            if (wide >= 5) return true;
+            if (wide + 7 - k < 5) return false;
+        }
+        return false;
+    }
+
+    /** Raw LOD-matched data: 0 land, 1 mapped inland water, 2 sea. No fine hydrology or city overlay probes. */
+    private int horizonWater(GlobalElevation dem, int x, int z, int voxel, double[] sample) {
+        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        if (point == null) return 0; // Projection gaps must not supply sea evidence.
+        int code = cover.code(point.latitude(), point.longitude(), coverOverview(x, z, voxel));
+        double metres = dem.sample(x + 0.5, z + 0.5, sample);
+        if (sample[2] > 0.5 || (code == WorldCoverSource.NO_DATA || code == WorldCoverSource.WATER) && metres < PREVIEW_SEA
+                || code == WorldCoverSource.MANGROVES && metres < -1) return 2;
+        return code == WorldCoverSource.WATER ? 1 : 0;
+    }
+
+    /** Separate from full and preview hydrology; only immutable v3 LOD evidence is stored here. */
+    private final RotatingCache<Long, Boolean> horizonSeaAround = new RotatingCache<>(1 << 14);
 
     /** Cells of {@link #seaAround}'s answers, by the level read and the cell; the rings are kilometres wide, so a cell's centre stands for it. */
     private final RotatingCache<Long, Boolean> seaAround = new RotatingCache<>(1 << 16);
@@ -6137,7 +6268,7 @@ public class EarthGenerator extends SurfaceGenerator {
             if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return covered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
             if (biome == Ecoregions.FLOODED_GRASSLAND) {
                 // A frost-free marsh coast, as the Everglades' Florida Bay and Ten Thousand Islands: mangrove islands among the creeks.
-                if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && lagoon(x, z, waterY(x, z), 1))
+                if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, waterY(x, z), 1))
                     return new Surface(mangroveSwamp, MUD, MUD, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
                 // Sloughs and ponds: standing water among the sawgrass, the more of it the wetter the climate, so that the
                 // Everglades are a river of grass and water, the Pantanal less so, and the Okavango's dry edges little.

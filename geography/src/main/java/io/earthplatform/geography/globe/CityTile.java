@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * OpenMapTiles vector-tile layers used by the city generator (buildings, transportation, water,
@@ -14,7 +15,16 @@ import java.util.List;
 final class CityTile {
     static final int EXTENT = 4096;
     record Building(List<int[]> rings, int height, int base, String colour) {}
-    record Road(int[] line, String kind, boolean dirt, boolean bridge, boolean oneWay, int layer) {}
+    /** Optional OpenMapTiles road attributes. Missing numbers are 0. Direction is -1, 0 or +1 along the line. */
+    record Tags(int direction, boolean ramp, boolean expressway, int lanes, double width, int speedKph,
+                String subclass, String service) {
+        static final Tags NONE = new Tags(0, false, false, 0, 0, 0, "", "");
+    }
+    record Road(int[] line, String kind, boolean dirt, boolean bridge, boolean oneWay, int layer, Tags tags) {
+        Road(int[] line, String kind, boolean dirt, boolean bridge, boolean oneWay, int layer) {
+            this(line, kind, dirt, bridge, oneWay, layer, Tags.NONE);
+        }
+    }
     record Area(List<int[]> rings, int flags) {}
     record Stroke(int[] line, int flags) {}
     final List<Building> buildings = new ArrayList<>();
@@ -108,7 +118,9 @@ final class CityTile {
         }
         String kind = "", colour = "", surface = "", bridge = "", sub = "", service = "";
         int height = 5, base = 0, level = 0;
-        boolean oneWay = false, intermittent = false;
+        boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
+        int direction = 0, lanes = 0, speed = 0;
+        double width = 0;
         while (tags != null && tags.more()) {
             int k = tags.integer(), v = tags.integer();
             if (k >= keys.size() || v >= values.size()) throw new IOException("Invalid city attribute");
@@ -125,7 +137,12 @@ final class CityTile {
                 case "brunnel" -> bridge = item.toString();
                 case "layer" -> level = Math.clamp(n, -5, 5);
                 case "surface" -> surface = item.toString();
-                case "oneway" -> oneWay = n != 0;
+                case "oneway" -> { oneWay = n != 0; direction = direction(item); }
+                case "ramp" -> ramp = truthy(item);
+                case "expressway" -> expressway = truthy(item);
+                case "lanes" -> lanes = (int) Math.clamp(Math.round(measure(item, false)), 0, 16);
+                case "width" -> width = Math.clamp(measure(item, false), 0, 60);
+                case "maxspeed", "speed" -> speed = (int) Math.clamp(Math.round(measure(item, true)), 0, 350);
                 case "intermittent" -> intermittent = n != 0;
             }
         }
@@ -219,11 +236,60 @@ final class CityTile {
             } else {
                 if (isRoad) {
                     boolean dirt = surface.equals("unpaved") || kind.equals("track") && !surface.equals("paved");
-                    roads.add(new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level));
+                    Tags roadTags = new Tags(direction, ramp || kind.endsWith("_link") || sub.endsWith("_link"), expressway,
+                            lanes, width, speed, sub, service);
+                    roads.add(new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level, roadTags));
                 }
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+    }
+
+    private static boolean truthy(Object item) {
+        if (item instanceof Number n) return n.doubleValue() != 0;
+        String v = item.toString().trim().toLowerCase(Locale.ROOT);
+        return v.equals("1") || v.equals("yes") || v.equals("true");
+    }
+
+    /** +1 forward, -1 reverse, 0 two-way or unknown. Accepts 1, -1, "yes", "-1" and "reverse". */
+    private static int direction(Object item) {
+        if (item instanceof Number n) return (int) Math.signum(n.doubleValue());
+        String v = item.toString().trim().toLowerCase(Locale.ROOT);
+        return switch (v) {
+            case "1", "yes", "true", "forward" -> 1;
+            case "-1", "reverse", "backward" -> -1;
+            default -> 0;
+        };
+    }
+
+    /**
+     * First number in a value such as 3.5, "3,5 m", "12 ft", "50 mph" or "2;3" (the largest wins),
+     * in metres or km/h. Anything unparseable (none, signals, walk) is 0.
+     */
+    private static double measure(Object item, boolean speed) {
+        if (item instanceof Number n) {
+            double v = n.doubleValue();
+            return Double.isFinite(v) && v > 0 ? v : 0;
+        }
+        String text = item.toString().trim().toLowerCase(Locale.ROOT);
+        if (text.length() > 64) return 0;
+        double best = 0;
+        for (String part : text.split("[;|]")) {
+            int i = 0;
+            while (i < part.length() && !Character.isDigit(part.charAt(i))) i++;
+            int j = i;
+            while (j < part.length() && (Character.isDigit(part.charAt(j)) || part.charAt(j) == '.' || part.charAt(j) == ',')) j++;
+            if (i == j) continue;
+            double v;
+            try { v = Double.parseDouble(part.substring(i, j).replace(',', '.')); }
+            catch (NumberFormatException e) { continue; }
+            String unit = part.substring(j).trim();
+            if (speed && unit.startsWith("mph")) v *= 1.609344;
+            else if (speed && unit.startsWith("knot")) v *= 1.852;
+            else if (!speed && (unit.startsWith("ft") || unit.startsWith("'") || unit.startsWith("feet"))) v *= 0.3048;
+            if (Double.isFinite(v) && v > best) best = v;
+        }
+        return best;
     }
 
     private static int coord(int a, long delta) throws IOException {

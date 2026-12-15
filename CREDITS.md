@@ -128,7 +128,7 @@ License: [Public Data License 1.0](https://www.digital.go.jp/resources/open_data
 
 © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.
 Zanaga, D., Van De Kerchove, R., Daems, D., et al. (2022). ESA WorldCover 10 m 2021 v200. https://doi.org/10.5281/zenodo.7254221
-License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land.
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3.
 
 ## Climate: CHELSA
 
@@ -265,7 +265,7 @@ The globe on the Customize screen shows NASA's Blue Marble: NASA Earth Observato
 
 ## Country borders (bundled)
 
-**What it gives Earth Platform:** The country names shown as you cross a border, `/earth border country`, and the country in `/earth where`, Where on Earth reveals and the web map.
+**What it gives Earth Platform:** The country names shown as you cross a border, `/earth border country`, the country in `/earth where`, Where on Earth reveals and the web map, and regional traffic rules for mapped roads. Coasts and borders are approximate.
 
 **Thank you** to Natural Earth and its volunteers for free, public domain map data.
 

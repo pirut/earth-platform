@@ -346,6 +346,178 @@ class CityWaterfrontTest {
         assertThrows(IOException.class, () -> CityTile.read(badCoord));
     }
 
+    private static final int[] PROBE_MASKS = {
+            OCEAN, LAKE, PIER, GRASS, SAND, POOL, PITCH, PARKING,
+            GRASS | PITCH, OCEAN | LAKE, SAND | PIER, 0xFF, 0
+    };
+
+    /** A star-shaped ring with {@code vertices} corners, exterior winding unless {@code hole}. */
+    private static int[] blob(java.util.Random rnd, int cx, int cy, int radius, int vertices, boolean hole) {
+        int[] ring = new int[vertices * 2];
+        for (int i = 0; i < vertices; i++) {
+            double a = 2 * Math.PI * i / vertices * (hole ? -1 : 1);
+            double r = radius * (0.55 + 0.45 * rnd.nextDouble());
+            ring[2 * i] = Math.clamp(Math.round(cx + r * Math.cos(a)), -60, 4160);
+            ring[2 * i + 1] = Math.clamp(Math.round(cy + r * Math.sin(a)), -60, 4160);
+        }
+        return ring;
+    }
+
+    /** Every waterfront flag, small rectangles and long jagged coastlines, packed around one tile corner. */
+    private static byte[] cornerTile(int seed, int cx, int cy) {
+        var rnd = new java.util.Random(seed);
+        return new Mvt()
+                .layer("water")
+                    .polygon(Map.of("class", "ocean"), blob(rnd, cx, cy, 330, 140, false), blob(rnd, cx - 60, cy + 20, 50, 28, true))
+                    .polygon(Map.of("class", "lake", "intermittent", 0), blob(rnd, cx - 190, cy - 150, 110, 40, false))
+                    .polygon(Map.of("class", "swimming_pool", "intermittent", 0), rect(cx + 190, cy + 60, cx + 230, cy + 90))
+                .layer("transportation")
+                    .polygon(Map.of("class", "pier"), rect(cx - 20, cy - 12, cx + 60, cy + 6))
+                    .line(Map.of("class", "pier", "brunnel", "bridge", "layer", 1), new int[]{cx - 250, cy + 80, cx + 20, cy + 140, cx + 200, cy + 140})
+                .layer("landcover")
+                    .polygon(Map.of("class", "sand", "subclass", "beach"), blob(rnd, cx + 100, cy - 80, 140, 70, false))
+                    .polygon(Map.of("class", "grass", "subclass", "grass"), blob(rnd, cx + 160, cy + 150, 90, 30, false))
+                .layer("landuse")
+                    .polygon(Map.of("class", "pitch"), blob(rnd, cx - 120, cy + 190, 50, 26, false))
+                    .polygon(Map.of("class", "parking"), rect(cx + 230, cy - 150, cx + 300, cy - 90))
+                .build();
+    }
+
+    private static int[][] windowFlags(CityWaterfront wf, int x0, int z0, int size) {
+        int[][] out = new int[size][size];
+        for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) out[z][x] = wf.flags(x0 + x, z0 + z);
+        return out;
+    }
+
+    private static void assertMaskLookups(CityWaterfront wf, int x0, int z0, int size, String label) {
+        int[][] flags = windowFlags(wf, x0, z0, size);
+        for (int mask : PROBE_MASKS) {
+            boolean any = false;
+            for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) {
+                boolean expect = (flags[z][x] & mask) != 0;
+                any |= expect;
+                assertEquals(expect, wf.has(x0 + x, z0 + z, mask), label + " has(" + (x0 + x) + "," + (z0 + z) + "," + mask + ")");
+            }
+            if (any) assertTrue(wf.mayHave(mask), label + " mayHave(" + mask + ")");
+        }
+    }
+
+    /** Returns how many rectangles the map proved empty. */
+    private static int assertNoFalseNegatives(CityWaterfront wf, int x0, int z0, int size, long seed, String label) {
+        int[][] flags = windowFlags(wf, x0, z0, size);
+        var rnd = new java.util.Random(seed);
+        int culled = 0;
+        for (int n = 0; n < 500; n++) {
+            int w = 1 + rnd.nextInt(n % 4 == 0 ? 80 : 18), h = 1 + rnd.nextInt(n % 4 == 0 ? 80 : 18);
+            int rx = x0 - 20 + rnd.nextInt(size + 40), rz = z0 - 20 + rnd.nextInt(size + 40);
+            int mask = PROBE_MASKS[rnd.nextInt(PROBE_MASKS.length - 1)];
+            boolean any = false;
+            for (int z = Math.max(rz, z0); z < Math.min(rz + h, z0 + size) && !any; z++) {
+                for (int x = Math.max(rx, x0); x < Math.min(rx + w, x0 + size); x++) {
+                    if ((flags[z - z0][x - x0] & mask) != 0) { any = true; break; }
+                }
+            }
+            boolean may = wf.mayHave(rx, rz, rx + w, rz + h, mask);
+            if (any) assertTrue(may, label + " false negative rect " + rx + "," + rz + " " + w + "x" + h + " mask " + mask);
+            if (!may) culled++;
+        }
+        return culled;
+    }
+
+    @Test void flagSpecificLookupsAndCoverageMatchFullFlagsAtEveryZoomAndSeam(@TempDir Path world) throws Exception {
+        // Four tiles meet at block (0, 0): lookups, probes and the coverage grid cross every seam.
+        CityFixture.write(world, 8192, 8192, cornerTile(1, 350, 350));
+        CityFixture.write(world, 8191, 8192, cornerTile(2, 3780, 350));
+        CityFixture.write(world, 8192, 8191, cornerTile(3, 350, 3780));
+        CityFixture.write(world, 8191, 8191, cornerTile(4, 3780, 3780));
+        var source = new CitySource(world, MercatorGrid.UNIT, false);
+        var fine = new java.util.HashMap<Long, CityWaterfront>();
+        int culled = 0, maps = 0;
+        for (int width : new int[]{16, 32, 64, 128}) {
+            for (int ox : new int[]{-width - 20, -width / 2 - 3, 5, 150}) {
+                for (int oz : new int[]{-width - 20, -width / 2 - 3, 5, 150}) {
+                    CityWaterfront wf = source.query(ox, oz, width, true).waterfront();
+                    String label = "width " + width + " at " + ox + "," + oz;
+                    if (wf.isEmpty()) continue;
+                    maps++;
+                    int x0 = ox - HALO, z0 = oz - HALO, size = width + 2 * HALO;
+                    // The 16-wide scanline raster is the reference for the vector polygons and strokes.
+                    for (int z = z0; z < z0 + size; z++) for (int x = x0; x < x0 + size; x++) {
+                        int fx = Math.floorDiv(x, 16) * 16, fz = Math.floorDiv(z, 16) * 16;
+                        long key = ((long) fx << 32) ^ (fz & 0xffffffffL);
+                        CityWaterfront ref = fine.computeIfAbsent(key, k -> source.query(fx, fz, 16, true).waterfront());
+                        assertEquals(ref.flags(x, z), wf.flags(x, z), label + " flags(" + x + "," + z + ")");
+                    }
+                    assertMaskLookups(wf, x0 - 3, z0 - 3, size + 6, label);
+                    culled += assertNoFalseNegatives(wf, x0, z0, size, 31L * width + ox * 7 + oz, label);
+                    assertEquals(wf.mayHave(PIER), wf.mayHavePiers(), label);
+                }
+            }
+        }
+        assertTrue(maps > 40, "fixture should reach most windows");
+        assertTrue(culled > 100, "the coverage grid should prove far windows empty, culled " + culled);
+    }
+
+    @Test void coverageGridKeepsInteriorCellsOfAHugeCoastlineAndSkipsFarOnes(@TempDir Path world) throws Exception {
+        // One ocean ring with 400 corners covers the left half of the tile; its bounds reach across the whole tile.
+        var rnd = new java.util.Random(9);
+        int n = 400;
+        int[] coast = new int[(n + 6) * 2];
+        int k = 0;
+        coast[k++] = 0; coast[k++] = 0;
+        for (int i = 0; i < n; i++) {
+            coast[k++] = 1800 + (int) (300 * Math.sin(i * 0.37) + rnd.nextInt(40));
+            coast[k++] = i * 4096 / n;
+        }
+        // A thin spike along the tile's south edge stretches the ring's bounds across the whole tile.
+        coast[k++] = 3900; coast[k++] = 4090;
+        coast[k++] = 3900; coast[k++] = 4096;
+        coast[k++] = 0; coast[k++] = 4096;
+        byte[] tile = new Mvt().layer("water").polygon(Map.of("class", "ocean"), java.util.Arrays.copyOf(coast, k)).build();
+        CityFixture.write(world, 8192, 8192, tile);
+        var source = new CitySource(world, MercatorGrid.UNIT, false);
+        double unit = MercatorGrid.UNIT.worldWidthBlocks() / (CityTiles.SIDE * (double) CityTile.EXTENT);
+        int z0 = (int) (1000 * unit);
+        // Deep in the water, far inland, and straddling the shore at 128 blocks wide.
+        int[] xs = {(int) (300 * unit), (int) (3600 * unit), (int) (1750 * unit)};
+        int inside = 0, outside = 0;
+        for (int x0 : xs) {
+            CityWaterfront wf = source.query(x0, z0, 128, true).waterfront();
+            assertFalse(wf.isEmpty());
+            int size = 128 + 2 * HALO;
+            assertMaskLookups(wf, x0 - HALO, z0 - HALO, size, "coast at " + x0);
+            assertNoFalseNegatives(wf, x0 - HALO, z0 - HALO, size, x0, "coast at " + x0);
+            if (wf.mayHave(x0, z0, x0 + 128, z0 + 128, OCEAN)) inside++; else outside++;
+            if (x0 == xs[0]) assertTrue(wf.mayHave(x0 + 40, z0 + 40, x0 + 41, z0 + 41, OCEAN));
+            if (x0 == xs[1]) assertFalse(wf.mayHave(x0 + 40, z0 + 40, x0 + 100, z0 + 100, OCEAN));
+        }
+        assertEquals(2, inside);
+        assertEquals(1, outside);
+    }
+
+    @Test void projectedMapsKeepFlagSpecificLookupsExact(@TempDir Path world) throws Exception {
+        byte[] tile = new Mvt()
+                .layer("water")
+                    .polygon(Map.of("class", "ocean"), rect(0, 0, 4096, 4096))
+                .layer("transportation")
+                    .polygon(Map.of("class", "pier"), rect(1000, 1000, 1200, 1200))
+                    .line(Map.of("class", "pier"), new int[]{410, 2048, 3686, 2048})
+                .build();
+        CityFixture.write(world, 31, 7800, tile);
+        var grid = new BteDymaxionProjection(1);
+        double[] west = grid.toBlock(8.570157714682571, 31.1 * 360.0 / 16384.0 - 180.0);
+        int wx = (int) Math.floor(west[0]);
+        int wz = (int) Math.floor(west[1]);
+        var source = new CitySource(world, grid, false);
+        for (int width : new int[]{16, 32, 64}) {
+            CityWaterfront wf = source.query(wx - width / 2, wz - width / 2, width, true).waterfront();
+            assertFalse(wf.isEmpty());
+            int size = width + 2 * HALO;
+            assertMaskLookups(wf, wx - width / 2 - HALO, wz - width / 2 - HALO, size, "dymaxion " + width);
+            assertNoFalseNegatives(wf, wx - width / 2 - HALO, wz - width / 2 - HALO, size, width, "dymaxion " + width);
+        }
+    }
+
     private static int[] rect(int x0, int y0, int x1, int y1) {
         return new int[]{x0, y0, x1, y0, x1, y1, x0, y1};
     }

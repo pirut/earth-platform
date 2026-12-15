@@ -1,7 +1,9 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource;
+import io.earthplatform.geography.globe.CityFixture;
 import io.earthplatform.geography.globe.CityWaterfront;
+import io.earthplatform.geography.globe.MercatorGrid;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.function.IntBinaryOperator;
@@ -534,4 +536,177 @@ class CityShoreTest {
         assertEquals(32,probes[0]);
     }
 
+
+    @Test void vectorAndRasterWaterfrontsPlanIdenticalColumnsAtEveryZoomAndSeam(@org.junit.jupiter.api.io.TempDir java.nio.file.Path world) throws Exception {
+        // Two tiles meet at block x = 0. The east tile also holds a long jagged coast with a beach strip,
+        // a park, a pier and a pool, so every probe of plan() runs against polygons and strokes.
+        var rnd = new java.util.Random(11);
+        int n = 500;
+        int[] coast = new int[(n + 4) * 2];
+        int k = 0;
+        coast[k++] = 0; coast[k++] = 0;
+        for (int i = 0; i < n; i++) {
+            coast[k++] = 1700 + (int) (260 * Math.sin(i * 0.06) + 50 * Math.sin(i * 0.8) + rnd.nextInt(24));
+            coast[k++] = i * 4096 / n;
+        }
+        coast[k++] = 1700; coast[k++] = 4096;
+        coast[k++] = 0; coast[k++] = 4096;
+        int m = 120;
+        int[] beach = new int[m * 4];
+        int b = 0;
+        for (int i = 0; i < m; i++) { beach[b++] = 1700 + (int) (260 * Math.sin(i * 5 * 0.06)) - 70; beach[b++] = i * 4096 / m; }
+        for (int i = m - 1; i >= 0; i--) { beach[b++] = 1700 + (int) (260 * Math.sin(i * 5 * 0.06)) + 40; beach[b++] = i * 4096 / m; }
+        byte[] east = new Tile()
+                .polygon("water","ocean",java.util.Arrays.copyOf(coast,k),rect(300,300,420,380))
+                .polygon("landcover","sand",beach)
+                .polygon("landcover","grass",rect(1000,1200,1400,1500))
+                .polygon("landuse","park",rect(900,2000,1300,2300))
+                .polygon("landuse","parking",rect(1100,2600,1300,2700))
+                .polygon("water","swimming_pool",rect(1450,1700,1500,1760))
+                .polygon("transportation","pier",rect(1850,1300,1950,1330))
+                .line("transportation","pier",new int[]{1900,1500,2300,1500,2300,1540})
+                .build();
+        byte[] west = new Tile()
+                .polygon("water","ocean",rect(3500,200,4096,1400))
+                .polygon("landcover","sand",rect(3300,200,3500,1400))
+                .polygon("landcover","grass",rect(3000,1600,3400,2000))
+                .line("transportation","pier",new int[]{3700,900,4090,900})
+                .build();
+        CityFixture.write(world,8192,8192,east);
+        CityFixture.write(world,8191,8192,west);
+        CityFixture.write(world,8191,8191,new byte[0]);
+        CityFixture.write(world,8192,8191,new byte[0]);
+        var source = new CitySource(world,MercatorGrid.UNIT,false);
+        double unit = MercatorGrid.UNIT.worldWidthBlocks() / (16384.0 * 4096.0);
+        int compared = 0;
+        for (int step : new int[]{1,2,4,8}) {
+            int span = 16*step;
+            int[][] anchors = {
+                    {-span/2,(int)(400*unit)}, {-span,(int)(700*unit)}, {0,(int)(900*unit)},
+                    {(int)(1500*unit)-span/2,(int)(1500*unit)}, {(int)(1700*unit),(int)(2200*unit)},
+                    {(int)(1800*unit),(int)(300*unit)}, {(int)(1550*unit),(int)(1400*unit)}, {(int)(1900*unit),(int)(1420*unit)},
+                    {(int)(1000*unit),(int)(1200*unit)}, {(int)(2000*unit),(int)(3000*unit)}};
+            for (int[] at : anchors) {
+                int x0 = Math.floorDiv(at[0],span)*span, z0 = Math.floorDiv(at[1],span)*span;
+                var vector = new Terrain();
+                var raster = new Terrain();
+                for (var t : new Terrain[]{vector,raster}) {
+                    t.height = (x,z) -> SEA + ((x*31 + z*17) & 7) - 2;
+                    t.built = (x,z) -> 1;
+                }
+                CityWaterfront map = source.query(x0,z0,span,true).waterfront();
+                vector.query = (x,z,w) -> features(source.query(x,z,w,true).waterfront(),STREET);
+                raster.query = (x,z,w) -> features(rasterOf(source.query(x,z,w,true).waterfront(),x,z,w),STREET);
+                var expected = CityShore.plan(x0,z0,step,raster,features(rasterOf(map,x0,z0,span),STREET));
+                var actual = CityShore.plan(x0,z0,step,vector,features(map,STREET));
+                String label = "step " + step + " at " + x0 + "," + z0;
+                if (expected == null) { assertNull(actual,label); continue; }
+                assertNotNull(actual,label);
+                compared++;
+                for (int i = 0; i < 256; i++) {
+                    var e = expected[i];
+                    var a = actual[i];
+                    assertEquals(e == null,a == null,label + " column " + i);
+                    if (e == null) continue;
+                    assertEquals(e.low(),a.low(),label + " low " + i);
+                    assertEquals(e.top(),a.top(),label + " top " + i);
+                    assertEquals(e.waterLevel(),a.waterLevel(),label + " water " + i);
+                    assertEquals(e.overWater(),a.overWater(),label + " overWater " + i);
+                    assertEquals(e.open(),a.open(),label + " open " + i);
+                    assertEquals(e.quayEdge(),a.quayEdge(),label + " quay " + i);
+                    assertEquals(e.keepsVegetation(),a.keepsVegetation(),label + " vegetation " + i);
+                    for (int y = e.low()-1; y <= e.top()+2; y++)
+                        assertSame(e.state(y,step),a.state(y,step),label + " state " + i + " y " + y);
+                }
+                // Park edges read the same neighbourhoods through the same lookups.
+                var exactMap = rasterOf(map,x0,z0,span);
+                for (int z = z0; z < z0 + span; z += step) for (int x = x0; x < x0 + span; x += step)
+                    assertEquals(CityShore.nearPark(exactMap,x,z),CityShore.nearPark(map,x,z),label + " park " + x + "," + z);
+            }
+        }
+        assertTrue(compared >= 12,"fixture should plan shore columns, compared " + compared);
+    }
+
+    /** Every block of a vector query, including its twelve-block halo, as an exact raster. */
+    private static CityWaterfront rasterOf(CityWaterfront vector,int x,int z,int width) {
+        int halo = 12, span = width + 2*halo;
+        int[] cells = new int[span*span];
+        for (int j=0; j<span; j++) for (int i=0; i<span; i++) cells[j*span+i] = vector.flags(x-halo+i,z-halo+j);
+        return CityWaterfront.raster(x-halo,z-halo,span,cells);
+    }
+
+    private static int[] rect(int x0,int y0,int x1,int y1) { return new int[]{x0,y0,x1,y0,x1,y1,x0,y1}; }
+
+    /** Just enough Mapbox vector tile to carry polygons and lines with one string tag. */
+    private static final class Tile {
+        private final java.util.Map<String,java.io.ByteArrayOutputStream> layers = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String,java.util.List<byte[]>> features = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String,java.util.List<String>> values = new java.util.LinkedHashMap<>();
+
+        Tile polygon(String layer,String cls,int[]... rings) {
+            java.io.ByteArrayOutputStream geom = new java.io.ByteArrayOutputStream();
+            int x = 0, y = 0;
+            for (int[] ring : rings) {
+                if (ring.length < 6) continue;
+                number(geom,9); delta(geom,ring[0]-x); delta(geom,ring[1]-y);
+                number(geom,((ring.length/2-1) << 3) | 2);
+                x = ring[0]; y = ring[1];
+                for (int i = 2; i < ring.length; i += 2) {
+                    delta(geom,ring[i]-x); delta(geom,ring[i+1]-y);
+                    x = ring[i]; y = ring[i+1];
+                }
+                number(geom,15);
+            }
+            return add(layer,cls,3,geom);
+        }
+
+        Tile line(String layer,String cls,int[] line) {
+            java.io.ByteArrayOutputStream geom = new java.io.ByteArrayOutputStream();
+            number(geom,9); delta(geom,line[0]); delta(geom,line[1]);
+            number(geom,((line.length/2-1) << 3) | 2);
+            for (int i = 2; i < line.length; i += 2) { delta(geom,line[i]-line[i-2]); delta(geom,line[i+1]-line[i-1]); }
+            return add(layer,cls,2,geom);
+        }
+
+        private Tile add(String layer,String cls,int type,java.io.ByteArrayOutputStream geom) {
+            var vals = values.computeIfAbsent(layer,l -> new java.util.ArrayList<>());
+            if (!vals.contains(cls)) vals.add(cls);
+            java.io.ByteArrayOutputStream feature = new java.io.ByteArrayOutputStream();
+            field(feature,18,new byte[]{0,(byte) vals.indexOf(cls)});
+            number(feature,24); number(feature,type);
+            field(feature,34,geom.toByteArray());
+            features.computeIfAbsent(layer,l -> new java.util.ArrayList<>()).add(feature.toByteArray());
+            return this;
+        }
+
+        byte[] build() {
+            java.io.ByteArrayOutputStream tile = new java.io.ByteArrayOutputStream();
+            for (String name : features.keySet()) {
+                java.io.ByteArrayOutputStream layer = new java.io.ByteArrayOutputStream();
+                field(layer,10,name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                for (byte[] f : features.get(name)) field(layer,18,f);
+                field(layer,26,"class".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                for (String v : values.get(name)) field(layer,34,tagged(v));
+                number(layer,40); number(layer,4096);
+                number(layer,120); number(layer,2);
+                field(tile,26,layer.toByteArray());
+            }
+            return tile.toByteArray();
+        }
+
+        private static byte[] tagged(String v) {
+            java.io.ByteArrayOutputStream value = new java.io.ByteArrayOutputStream();
+            field(value,10,v.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return value.toByteArray();
+        }
+
+        private static void number(java.io.ByteArrayOutputStream out,int n) {
+            while ((n & ~127) != 0) { out.write(128 | n & 127); n >>>= 7; }
+            out.write(n);
+        }
+        private static void delta(java.io.ByteArrayOutputStream out,int d) { number(out,(d << 1) ^ (d >> 31)); }
+        private static void field(java.io.ByteArrayOutputStream out,int tag,byte[] bytes) {
+            number(out,tag); number(out,bytes.length); out.writeBytes(bytes);
+        }
+    }
 }

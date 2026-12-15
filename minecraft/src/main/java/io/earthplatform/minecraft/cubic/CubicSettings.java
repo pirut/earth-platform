@@ -147,8 +147,11 @@ public final class CubicSettings {
                 if (!cities.isEmpty() && !CitySource.ID.equals(cities))
                     throw new IllegalStateException("Unsupported city data '" + cities + "' in " + file);
                 String cityStyle = properties.getProperty("earth.cityStyle", "");
-                if (!cityStyle.isEmpty() && !"waterfront-v2".equals(cityStyle))
-                    throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file);
+                CityEarthGenerator.Style style;
+                try { style = CityEarthGenerator.Style.parse(cityStyle); }
+                catch (IllegalArgumentException failure) {
+                    throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file, failure);
+                }
                 TerrariumTileSource elevation = tiles(elevationId);
                 WorldCoverSource land = coverId.isEmpty() ? null : cover();
                 ClimateSource weather = land == null ? null : climate();
@@ -159,7 +162,7 @@ public final class CubicSettings {
                 EarthGenerator earth = cities.isEmpty()
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
                         : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
-                                folder, !Boolean.getBoolean("earthplatform.earth.offline"), "waterfront-v2".equals(cityStyle));
+                                folder, !Boolean.getBoolean("earthplatform.earth.offline"), style);
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 String faces = properties.getProperty("earth.alpineFaces", "");
                 if (!faces.isEmpty()) {
@@ -228,7 +231,7 @@ public final class CubicSettings {
         earth(properties, earth, name);
         if (cities) {
             properties.setProperty("earth.cities", CitySource.ID);
-            properties.setProperty("earth.cityStyle", "waterfront-v2");
+            properties.setProperty("earth.cityStyle", CityEarthGenerator.Style.HORIZON_V3.pin());
         }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }

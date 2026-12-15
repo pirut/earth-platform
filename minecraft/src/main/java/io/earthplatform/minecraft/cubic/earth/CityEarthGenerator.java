@@ -33,7 +33,23 @@ import net.minecraft.world.level.material.Fluid;
 /** Only an opted-in Earth constructs this generator. Wilderness retains the batched sky-top path. */
 public final class CityEarthGenerator extends EarthGenerator implements CityPlan.Terrain, CityShore.Urban {
     private static final int LAST_CITY_LEVEL = 3;
+    /** A missing saved style is the original city generator, never today's creation default. */
+    public enum Style {
+        V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3");
+
+        private final String pin;
+        Style(String pin) { this.pin = pin; }
+        public String pin() { return pin; }
+        public static Style parse(String pin) {
+            if (pin == null || pin.isEmpty()) return V1;
+            for (Style style : values()) if (style.pin.equals(pin)) return style;
+            throw new IllegalArgumentException("Unsupported city style '" + pin + "'");
+        }
+    }
+
     private final CitySource source;
+    private final Style style;
+    private final ThreadLocal<FarJob> farJob = new ThreadLocal<>();
     private final boolean detailed;
     private final CityBridges bridges;
     @Nullable private final ClimateSource cityClimate;
@@ -69,24 +85,42 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
                               @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, boolean detailed) {
+        this(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth, world, online,
+                detailed ? Style.WATERFRONT_V2 : Style.V1);
+    }
+
+    public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
+                              @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
+                              @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
-        source = new CitySource(world, grid(), online);
-        this.detailed = detailed;
-        this.bridges = detailed ? new CityBridges(source) : null;
+        this.style = java.util.Objects.requireNonNull(style);
+        source = style == Style.HORIZON_V3 ? new CitySource(world, grid(), online, CityRegions::at)
+                : new CitySource(world, grid(), online);
+        this.detailed = style != Style.V1;
+        this.bridges = this.detailed ? new CityBridges(source) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
     }
 
     @Override protected boolean cities() { return true; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT
-            + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : ""); }
-    @Override public String farFingerprint() { return super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2" + (detailed ? ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1" : ""); }
+            + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : "")
+            + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : ""); }
+    @Override public String farFingerprint() {
+        String legacy = super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2";
+        return legacy + switch (style) {
+            case V1 -> "";
+            case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
+            case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
+        };
+    }
     @Override public void attach(ServerLevel level) {
         server = level.getServer();
         super.attach(level);
     }
 
     @Override public boolean detailedCities() { return detailed; }
+    @Override public boolean horizonCities() { return style == Style.HORIZON_V3; }
     @Override public CityBridges bridges() { return bridges; }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
         if (!detailed) return null;
@@ -110,7 +144,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         boolean warm = false;
         var point = grid().tryBlockCentre(cx, cz);
         if (point != null && Math.abs(point.latitude()) <= 35) {
-            int y = surfaceY(cx, cz);
+            int y;
+            if (horizonCities()) {
+                int[] ground = new int[2];
+                farGround(3, cx, cz, ground);
+                y = ground[0];
+            } else y = surfaceY(cx, cz);
             if (y >= SEA - 2 && y <= SEA + 30) {
                 var climate = cityClimate.at(point.latitude(), point.longitude(), Math.max(0, y - SEA));
                 if (climate != null && climate.meanTemperature() >= 20 && climate.precipitation() >= 800) {
@@ -167,21 +206,32 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
     private final class ShoreTerrain implements CityPlan.Terrain, CityShore.Urban {
         final int level;
-        final Map<Long,int[]> samples=new HashMap<>();
-        ShoreTerrain(int level) { this.level=level; }
-        private int[] sample(int x,int z) {
+        final FarJob job;
+        Map<Long,int[]> misses;
+        ShoreTerrain(int level) {
+            this.level=level;
+            FarJob current = horizonCities() ? farJob.get() : null;
+            job = current != null && !current.preview && current.level == level && current.ground != null
+                    ? current : null;
+        }
+        private int sample(int x,int z,int part) {
+            int index = job == null ? -1 : job.sampleIndex(x,z);
+            if (index >= 0) return part == 0 ? job.ground[index] : job.water[index];
+            if (misses == null) misses = new HashMap<>();
             long key=((long)x << 32) ^ (z & 0xffffffffL);
-            return samples.computeIfAbsent(key,k -> {
+            int[] pair = misses.computeIfAbsent(key,k -> {
                 int[] height=new int[2];
                 farGround(level,x,z,height);
                 return height;
             });
+            return pair[part];
         }
-        @Override public int land(int x,int z) { return sample(x,z)[0]; }
-        @Override public int water(int x,int z) { return sample(x,z)[1]; }
+        @Override public int land(int x,int z) { return sample(x,z,0); }
+        @Override public int water(int x,int z) { return sample(x,z,1); }
         @Override public double latitude(int x,int z) { return CityEarthGenerator.this.latitude(x,z); }
         @Override public double scale(int x,int z) { return CityEarthGenerator.this.scale(x,z); }
         @Override public boolean detailedCities() { return detailed; }
+        @Override public boolean horizonCities() { return CityEarthGenerator.this.horizonCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
@@ -408,13 +458,180 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
 
     @Override public void farColumn(int level, int cx, int cz, FarColumn out) {
-        super.farColumn(level, cx, cz, out);
-        overlay(level, cx, cz, out);
+        if (!horizonCities()) {
+            super.farColumn(level, cx, cz, out);
+            overlay(level, cx, cz, out);
+            return;
+        }
+        FarJob job = beginFarJob(level, cx, cz, false);
+        try {
+            super.farColumn(level, cx, cz, out);
+            job.sampling = false;
+            overlay(level, cx, cz, out);
+        } finally { restoreFarJob(job.previous); }
     }
 
     @Override public void farColumnCompact(int level, int cx, int cz, FarColumn out) {
-        super.farColumnCompact(level, cx, cz, out);
-        overlay(level, cx, cz, out);
+        if (!horizonCities()) {
+            super.farColumnCompact(level, cx, cz, out);
+            overlay(level, cx, cz, out);
+            return;
+        }
+        FarJob job = beginFarJob(level, cx, cz, false);
+        try {
+            super.farColumnCompact(level, cx, cz, out);
+            job.sampling = false;
+            overlay(level, cx, cz, out);
+        } finally { restoreFarJob(job.previous); }
+    }
+
+    @Override public void farPreview(int level, int cx, int cz, FarColumn out) {
+        if (!horizonCities()) {
+            super.farPreview(level, cx, cz, out);
+            return;
+        }
+        FarJob job = beginFarJob(level, cx, cz, true);
+        try { super.farPreview(level, cx, cz, out); }
+        finally { restoreFarJob(job.previous); }
+    }
+
+    private FarJob beginFarJob(int level, int cx, int cz, boolean preview) {
+        FarJob job = new FarJob(level, cx, cz, preview, farJob.get());
+        farJob.set(job);
+        try {
+            // Helpers can probe terrain during setup too; those are not the output lattice.
+            job.depth++;
+            if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz);
+            return job;
+        } catch (RuntimeException | Error failure) {
+            restoreFarJob(job.previous);
+            throw failure;
+        } finally { job.depth--; }
+    }
+
+    private void restoreFarJob(@Nullable FarJob previous) {
+        if (previous == null) farJob.remove();
+        else farJob.set(previous);
+    }
+
+    /** A job owns only its ordered output lattice. Nested hydrology/surface probes stay bare Earth. */
+    private static final class FarJob {
+        final int level, step, x0, z0;
+        final boolean preview;
+        final FarJob previous;
+        final int[] ground, water, naturalGround;
+        CityHorizon horizon;
+        int depth, groundCursor, surfaceCursor;
+        boolean sampling = true;
+
+        FarJob(int level, int cx, int cz, boolean preview, @Nullable FarJob previous) {
+            this.level = level;
+            this.step = 1 << level;
+            this.x0 = cx * 16 * step;
+            this.z0 = cz * 16 * step;
+            this.preview = preview;
+            this.previous = previous;
+            boolean mapped = !preview && level >= 1 && level <= LAST_CITY_LEVEL;
+            ground = mapped ? new int[324] : null;
+            water = mapped ? new int[324] : null;
+            naturalGround = preview || level > LAST_CITY_LEVEL ? new int[324] : null;
+        }
+
+        boolean ground(int level, int x, int z, boolean preview) {
+            return sampling && depth == 0 && this.level == level && this.preview == preview && groundCursor < 324
+                    && x == x0 + (groundCursor % 18 - 1) * step + (step >> 1)
+                    && z == z0 + (groundCursor / 18 - 1) * step + (step >> 1);
+        }
+        boolean surface(int level, int x, int z, boolean preview) {
+            return sampling && depth == 0 && this.level == level && this.preview == preview
+                    && groundCursor == 324 && surfaceCursor < 256
+                    && x == x0 + (surfaceCursor % 16) * step + (step >> 1)
+                    && z == z0 + (surfaceCursor / 16) * step + (step >> 1);
+        }
+        int sampleIndex(int x, int z) {
+            long dx = (long)x - x0 + step - (step >> 1), dz = (long)z - z0 + step - (step >> 1);
+            if (dx < 0 || dz < 0 || dx % step != 0 || dz % step != 0) return -1;
+            long col = dx / step, row = dz / step;
+            if (col >= 18 || row >= 18) return -1;
+            int index = (int)(row * 18 + col);
+            return index < groundCursor ? index : -1;
+        }
+        int surfaceIndex() { return (surfaceCursor / 16 + 1) * 18 + surfaceCursor % 16 + 1; }
+        int naturalSlope(int index) {
+            return (Math.abs(naturalGround[index + 1] - naturalGround[index - 1])
+                    + Math.abs(naturalGround[index + 18] - naturalGround[index - 18])) / step;
+        }
+        void sampled(int x, int z, int[] sample) {
+            if (ground != null) {
+                ground[groundCursor] = sample[0];
+                water[groundCursor] = sample[1];
+            }
+            if (naturalGround != null) {
+                // Match SurfaceGenerator's deep-bed clipping before reconstructing natural slopes.
+                int floor = sample[1] == DRY ? Integer.MIN_VALUE : sample[1] - 16 * step;
+                naturalGround[groundCursor] = Math.max(sample[0], floor);
+            }
+            groundCursor++;
+            if (horizon != null) horizon.raise(x, z, sample);
+        }
+    }
+
+    @Override protected void farGround(int level, int x, int z, int[] out) {
+        if (!horizonCities()) { super.farGround(level, x, z, out); return; }
+        FarJob job = farJob.get();
+        boolean lattice = job != null && job.ground(level, x, z, false);
+        if (job != null) job.depth++;
+        try {
+            super.farGround(level, x, z, out);
+            if (lattice) job.sampled(x, z, out);
+        } finally { if (job != null) job.depth--; }
+    }
+
+    @Override protected void previewGround(int level, int x, int z, int[] out) {
+        if (!horizonCities()) { super.previewGround(level, x, z, out); return; }
+        FarJob job = farJob.get();
+        boolean lattice = job != null && job.ground(level, x, z, true);
+        if (job != null) job.depth++;
+        try {
+            super.previewGround(level, x, z, out);
+            if (lattice) job.sampled(x, z, out);
+        } finally { if (job != null) job.depth--; }
+    }
+
+    @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
+        if (!horizonCities()) return super.farSurface(level, x, z, ground, water, slope);
+        FarJob job = farJob.get();
+        boolean lattice = job != null && job.surface(level, x, z, false);
+        if (job != null) job.depth++;
+        try {
+            if (lattice && job.naturalGround != null) {
+                int index = job.surfaceIndex();
+                ground = job.naturalGround[index];
+                slope = job.naturalSlope(index);
+            }
+            Surface original = super.farSurface(level, x, z, ground, water, slope);
+            if (!lattice) return original;
+            job.surfaceCursor++;
+            return job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original);
+        } finally { if (job != null) job.depth--; }
+    }
+
+    @Override protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) {
+        if (!horizonCities()) return super.previewSurface(level, x, z, ground, water, slope);
+        FarJob job = farJob.get();
+        boolean lattice = job != null && job.surface(level, x, z, true);
+        if (job != null) job.depth++;
+        try {
+            if (lattice && job.naturalGround != null) {
+                int index = job.surfaceIndex();
+                ground = job.naturalGround[index];
+                slope = job.naturalSlope(index);
+            }
+            Surface original = super.previewSurface(level, x, z, ground, water, slope);
+            if (!lattice) return original;
+            job.surfaceCursor++;
+            return job.horizon.surface(x, z, ground, water, slope, original);
+        } finally { if (job != null) job.depth--; }
     }
 
     // The wire format has a fixed section budget. Like the terrain generator, keep the
@@ -427,11 +644,13 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         out.bottom = bottom;
     }
 
-    /** No city reads in speculative previews or the outer, continent-scale rings. */
+    /** Mapped geometry is confined to the fine rings; the horizon uses only coarse data. */
     private void overlay(int level, int cx, int cz, FarColumn out) {
         if (level > LAST_CITY_LEVEL) return;
         CityPlan layout = level == 0 ? plan(cx, cz) : make(cx, cz, level);
         if (layout == CityPlan.EMPTY) return;
+        if (horizonCities() && level >= 1 && out.packet != null && out.sections.isEmpty()
+                && CityFarOverlay.apply(level, layout, out)) return;
         if (out.sections.isEmpty() && out.packet != null) out.sections.addAll(out.packet.materialize(biomeIds));
         // A stale packet would silently replace our sections on the wire.
         out.packet = null;

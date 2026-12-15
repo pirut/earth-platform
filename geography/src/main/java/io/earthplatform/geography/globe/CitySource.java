@@ -26,6 +26,8 @@ public final class CitySource {
     private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
     private final CityTiles tiles;
     private final GlobeProjection projection;
+    private final boolean rich;
+    private final RegionLookup regions;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
@@ -36,10 +38,66 @@ public final class CitySource {
             this(id, rings, height, base, colour, null);
         }
     }
+    /**
+     * Mapped road attributes. {@code direction} is -1, 0 or +1 along the segment from (x, z) to (endX, endZ).
+     * {@code lanes}, {@code width} (metres) and {@code speedKph} are 0 when the map has no value.
+     * {@code country} is a bundled English country name, empty when unknown. {@code urban} means mapped
+     * buildings stand close to the segment in its source tile.
+     */
+    public record RoadInfo(int direction, boolean ramp, boolean expressway, int lanes, double width, int speedKph,
+                           String subclass, String service, String country, boolean urban) {
+        public RoadInfo {
+            subclass = subclass == null ? "" : subclass;
+            service = service == null ? "" : service;
+            country = country == null ? "" : country;
+        }
+    }
+    /** Geographic region lookup for a road segment midpoint, in degrees. Returns "" when unknown. */
+    @FunctionalInterface
+    public interface RegionLookup {
+        String at(double latitude, double longitude);
+    }
+    /** {@code info} is null for sources built without a {@link RegionLookup} (legacy v1/v2 behaviour). */
     public record Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
-                       boolean bridge, boolean oneWay, int layer, double before, double after) {
+                       boolean bridge, boolean oneWay, int layer, double before, double after, RoadInfo info) {
+        public Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
+                    boolean bridge, boolean oneWay, int layer, double before, double after) {
+            this(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,before,after,null);
+        }
+
+        private Road withInfo(RoadInfo value) {
+            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,before,after,value);
+        }
+
         private Road distances(double from, double to) {
-            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,from,to);
+            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,from,to,info);
+        }
+
+        /** Identity for de-duplicating the same segment read from overlapping tiles. */
+        private Road key() {
+            // Allocation-free for legacy roads, whose info is null and whose non-bridge distances are 0.
+            if (info == null && (!bridge || before == 0 && after == 0)) return this;
+            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,bridge ? 0 : before,bridge ? 0 : after,null);
+        }
+
+        // Total order over every field, so the winner never depends on which tile was read first.
+        private static final Comparator<RoadInfo> RICHNESS = Comparator
+                .comparing(RoadInfo::urban)
+                .thenComparing(i -> !i.country.isEmpty())
+                .thenComparing(RoadInfo::country)
+                .thenComparingInt(RoadInfo::lanes)
+                .thenComparingDouble(RoadInfo::width)
+                .thenComparingInt(RoadInfo::speedKph)
+                .thenComparingInt(RoadInfo::direction)
+                .thenComparing(RoadInfo::ramp)
+                .thenComparing(RoadInfo::expressway)
+                .thenComparing(RoadInfo::subclass)
+                .thenComparing(RoadInfo::service);
+
+        private static RoadInfo richer(RoadInfo a, RoadInfo b) {
+            if (a == null) return b;
+            if (b == null) return a;
+            return RICHNESS.compare(a, b) >= 0 ? a : b;
         }
     }
     public record Features(List<Building> buildings, List<Road> roads, CityWaterfront waterfront) {
@@ -56,9 +114,20 @@ public final class CitySource {
         this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online), projection);
     }
 
+    /** Adds {@link Road#info()} to every road. A null lookup leaves countries empty. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online), projection, true, regions);
+    }
+
     CitySource(CityTiles tiles, GlobeProjection projection) {
+        this(tiles, projection, false, null);
+    }
+
+    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, RegionLookup regions) {
         this.tiles = tiles;
         this.projection = projection;
+        this.rich = rich;
+        this.regions = regions;
     }
 
     /** Read only tiles intersecting a near or zoomed view. Never called by a coarse preview. */
@@ -166,12 +235,16 @@ public final class CitySource {
         final List<Road> roads = new ArrayList<>();
     }
     private record Lot(Building building, Rectangle2D bounds, int edges) {}
+    private static final double URBAN_RADIUS = 64;
+    private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
 
     private final class Index {
         final int tx, ty;
         final String edition;
         final Map<Long, Bin> bins = new HashMap<>();
+        // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
+        final Map<Long, double[]> centres = new HashMap<>();
         final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
         private CityTile rawTile;
         private volatile CityWaterfront.TileData waterfrontData;
@@ -186,7 +259,10 @@ public final class CitySource {
             else waterfrontData = CityWaterfront.TileData.EMPTY;
             for (var b : tile.buildings) {
                 Lot lot = lot(tx, ty, b);
-                if (lot != null) insert(lot.bounds, lot, null);
+                if (lot != null) {
+                    insert(lot.bounds, lot, null);
+                    if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
+                }
             }
             for (var r : tile.roads) {
                 double[] p = project(tx, ty, r.line());
@@ -202,8 +278,9 @@ public final class CitySource {
                     if (x == u && z == v) continue;
                     double span = r.bridge() ? Math.hypot(u-x, v-z) : 0;
                     after -= span;
+                    RoadInfo info = rich ? info(tx, ty, r, p, i) : null;
                     Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer(),
-                            Math.min(100, before), Math.clamp(after, 0, 100));
+                            Math.min(100, before), Math.clamp(after, 0, 100), info);
                     before += span;
                     // Divide long diagonals for indexing, but preserve the original geometry for markings.
                     int steps = (int) Math.ceil(Math.max(Math.abs(x-u), Math.abs(z-v)) / 64);
@@ -215,6 +292,44 @@ public final class CitySource {
                     }
                 }
             }
+        }
+
+        private void centre(double x, double z) {
+            long k = key(cell(x), cell(z));
+            double[] a = centres.get(k);
+            if (a == null) a = new double[5];
+            else if ((int) a[0] * 2 + 3 > a.length) a = Arrays.copyOf(a, a.length * 2);
+            int n = (int) a[0]++;
+            a[1 + 2 * n] = x;
+            a[2 + 2 * n] = z;
+            centres.put(k, a);
+        }
+
+        private boolean urban(double x, double z) {
+            int found = 0;
+            for (int i = cell(x) - 1; i <= cell(x) + 1; i++) for (int j = cell(z) - 1; j <= cell(z) + 1; j++) {
+                double[] a = centres.get(key(i, j));
+                if (a == null) continue;
+                for (int n = 0; n < (int) a[0]; n++)
+                    if (Math.hypot(a[1 + 2 * n] - x, a[2 + 2 * n] - z) <= URBAN_RADIUS && ++found >= URBAN_BUILDINGS) return true;
+            }
+            return false;
+        }
+
+        private RoadInfo info(int tx, int ty, CityTile.Road r, double[] p, int i) {
+            CityTile.Tags t = r.tags();
+            String country = "";
+            if (regions != null) {
+                // Midpoint of the original Mercator segment, so a Dymaxion cut can't move it.
+                int[] l = r.line();
+                double rx = (l[i-2] + l[i]) / 2.0, rz = (l[i-1] + l[i+1]) / 2.0;
+                double wx = (tx * (double) EXTENT + rx) / WORLD - .5, wz = (ty * (double) EXTENT + rz) / WORLD - .5;
+                String name = regions.at(Math.toDegrees(Math.atan(Math.sinh(-2 * Math.PI * wz))),
+                        GeoPoint.wrapLongitude(wx * 360));
+                country = name == null ? "" : name;
+            }
+            return new RoadInfo(t.direction(), t.ramp(), t.expressway(), t.lanes(), t.width(), t.speedKph(),
+                    t.subclass(), t.service(), country, urban((p[i-2] + p[i]) / 2, (p[i-1] + p[i+1]) / 2));
         }
 
         CityWaterfront.TileData waterfront() {
@@ -257,9 +372,9 @@ public final class CitySource {
                 for (Road r : bin.roads) {
                     if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
                             Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
-                    if (!r.bridge) roads.putIfAbsent(r, r);
-                    else roads.merge(r.distances(0,0), r, (a,b) ->
-                            a.distances(Math.min(a.before, b.before), Math.min(a.after, b.after)));
+                    if (!r.bridge) roads.merge(r.key(), r, (a,b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
+                    else roads.merge(r.key(), r, (a,b) -> a.distances(Math.min(a.before, b.before),
+                            Math.min(a.after, b.after)).withInfo(Road.richer(a.info, b.info)));
                 }
             }
         }

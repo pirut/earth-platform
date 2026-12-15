@@ -31,7 +31,7 @@ NASA Blue Marble Next Generation (bundled as `minecraft/src/main/resources/asset
 
 GeoNames towns of 1,000 people or more (bundled as `minecraft/src/main/resources/earthplatform/towns.bin`, converted by `minecraft/scripts/towns.py` from `cities1000`, `admin1CodesASCII` and `countryInfo`, for finding places by name): GeoNames, https://www.geonames.org/. Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/. Changes: only names, regions and positions are kept, positions rounded to 1/1000 degree. GeoNames natural features (bundled as `minecraft/src/main/resources/earthplatform/features.bin`, converted by `minecraft/scripts/features.py` from `allCountries` and `alternateNamesV2`, for finding lakes, peaks, waterfalls and the like by name): same source, license and changes.
 
-Natural Earth Admin 0 countries, 1:10m (bundled as `minecraft/src/main/resources/earthplatform/countries.bin`, converted by `minecraft/scripts/countries.py`, for country names and country borders on servers): Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Public domain.
+Natural Earth Admin 0 countries, 1:10m (bundled as `minecraft/src/main/resources/earthplatform/countries.bin`, converted by `minecraft/scripts/countries.py`, for country names, country borders on servers and regional traffic rules for mapped roads; coasts and borders are approximate): Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Public domain.
 
 Regional relief and surface appearance are explicitly procedural heuristics layered on pinned measurements. They are not additional measured elevation, climate, biome or geology data.
 
@@ -70,7 +70,7 @@ Shaders are optional. Players install Iris (1.8.14 or a later 1.8 release, LGPL-
 
 CHELSA V2.1 climatologies 1981-2010 (streamed by `geography/.../globe/ClimateSource` from https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/): Karger, D.N. et al. (2017) Climatologies at high resolution for the earth's land surface areas. Scientific Data 4:170122; Karger, D.N. et al. (2021) EnviDat, https://doi.org/10.16904/envidat.228. CC0 1.0.
 
-ESA WorldCover 10 m 2021 v200 (streamed by `WorldCoverSource` from its public cloud-optimized GeoTIFFs): attribution as above, CC BY 4.0; classes are mapped to Minecraft biomes and blocks and built-up classes are replaced by surrounding land cover.
+ESA WorldCover 10 m 2021 v200 (streamed by `WorldCoverSource` from its public cloud-optimized GeoTIFFs): attribution as above, CC BY 4.0; classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by surrounding land cover for terrain and used to infer distant city district silhouettes in horizon-v3.
 
 High Resolution Canopy Height Maps v2 (streamed by `geography/.../globe/CanopySource` from https://dataforgood-fb-data.s3.amazonaws.com/forests/v2/global/ by range reads, cached on disk, for tree heights and giant groves in new worlds; off with `-Dearthplatform.earth.canopy=false`): Meta and World Resources Institute (WRI), High Resolution Canopy Height Maps v2, on the Registry of Open Data on AWS; method: Tolan, J. et al. (2024), Very high resolution canopy height maps from RGB imagery using self-supervised vision transformer and convolutional decoder trained on aerial lidar, Remote Sensing of Environment 300, 113888. CC BY 4.0: https://creativecommons.org/licenses/by/4.0/.
 

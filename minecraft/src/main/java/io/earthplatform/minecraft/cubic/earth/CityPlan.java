@@ -25,6 +25,7 @@ final class CityPlan {
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
         default boolean detailedCities() { return false; }
+        default boolean horizonCities() { return false; }
         default boolean warmCoast(int x, int z) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
@@ -70,12 +71,15 @@ final class CityPlan {
                 }
             }
         }
-        double scale = Math.clamp(terrain.scale(x0 + step*8, z0 + step*8), .55, 2.5);
+        double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
+        double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
         for (Road r : features.roads()) {
             int rank = rank(r.kind());
             if (step >= 4 && rank < 3 || step >= 8 && rank < 5) continue;
-            double radius = Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13);
-            double extent = radius + (rank >= 3 && rank < 7 && !r.dirt() ? 2 : rank >= 7 || r.bridge() ? 1 : 0);
+            CityRoads design = terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
+            double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
+            double extent = design == null ? radius + (rank >= 3 && rank < 7 && !r.dirt() ? 2 : rank >= 7 || r.bridge() ? 1 : 0)
+                    : design.extent;
             double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), length = Math.hypot(dx, dz);
             if (length < .01) continue;
             int x1 = Math.max(0, (int)Math.ceil((Math.min(r.x(),r.endX())-extent-x0-half)/step));
@@ -89,9 +93,11 @@ final class CityPlan {
                 double dist = Math.hypot(bx-px, bz-pz);
                 if (dist > extent) continue;
                 double signed = ((bx-r.x())*dz - (bz-r.z())*dx)/length;
+                if (design != null && !design.contains(dist, signed)) continue;
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
-                        (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length));
+                        (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),
+                        design, design == null ? along : CityRoads.phase(bx, bz, dx/length, dz/length), length);
                 Cell c = plan.cell(x,z);
                 if (r.bridge()) c.bridge = c.better(c.bridge, s);
                 else c.road = c.better(c.road, s);
@@ -158,7 +164,7 @@ final class CityPlan {
     }
 
     private record Street(Road road, int rank, double distance, double radius, double side, int along,
-                          double dx, double dz, int centreX, int centreZ, double run) {
+                          double dx, double dz, int centreX, int centreZ, double run, CityRoads design, double phase, double length) {
         // Median along the centre line removes isolated bumps without flattening a slope.
         int grade(Terrain terrain) {
             int x = (int)Math.round(5*dx), z = (int)Math.round(5*dz);
@@ -169,12 +175,13 @@ final class CityPlan {
         boolean post() { return road.bridge() && verge() && distance >= radius + .4; }
         boolean light() {
             // One column of the pavement at regular intervals, staggered across the street.
-            return rank >= 4 && rank < 7 && !road.dirt() && !road.bridge()
+            return (design == null || design.sidewalk) && rank >= 4 && rank < 7 && !road.dirt() && !road.bridge()
                     && distance > radius + .75 && distance <= radius + 1.5
                     && Math.floorMod(along, 32) == (side < 0 ? 16 : 0);
         }
         boolean pier() { return distance < 1.25 && Math.floorMod(along, 24) < 2; }
         Block paving(boolean junction, int voxel) {
+            if (design != null) return design.paving(distance, side, phase, dx, dz, junction, voxel);
             if (verge()) return distance < radius + .85 ? POLISHED_ANDESITE : SMOOTH_STONE;
             if (road.dirt()) return rank < 2 ? DIRT_PATH : COARSE_DIRT;
             if (rank == 1) return STONE_BRICKS;
@@ -219,19 +226,28 @@ final class CityPlan {
             if (a == null) return b;
             if (a.road.layer() != b.road.layer()) return a.road.layer() > b.road.layer() ? a : b;
             double det = a.dx*b.dz - b.dx*a.dz;
-            if (Math.abs(det) > .55 && Math.min(a.rank,b.rank) >= 3 && !a.road.bridge()) {
+            boolean modern = a.design != null;
+            if (Math.abs(det) > .55 && Math.min(a.rank,b.rank) >= 3 && !a.road.bridge()
+                    && (!modern || !b.road.bridge() && !a.road.dirt() && !b.road.dirt()
+                    && !a.design.ramp && !b.design.ramp && !a.design.expressway && !b.design.expressway)) {
                 // Grade both directions from the same point, including the marked crossings.
                 double offset = ((b.road.x()-a.road.x())*b.dz - (b.road.z()-a.road.z())*b.dx) / det;
                 int ix = (int)Math.floor(a.road.x()+offset*a.dx), iz = (int)Math.floor(a.road.z()+offset*a.dz);
-                if (Math.abs(ix-a.centreX) <= 16 && Math.abs(iz-a.centreZ) <= 16) {
+                double otherOffset = ((b.road.x()-a.road.x())*a.dz - (b.road.z()-a.road.z())*a.dx) / det;
+                boolean onSegments = !modern || offset >= 0 && offset <= a.length
+                        && otherOffset >= 0 && otherOffset <= b.length;
+                if (onSegments && Math.abs(ix-a.centreX) <= 16 && Math.abs(iz-a.centreZ) <= 16) {
                     intersection = true;
                     nodeX = ix;
                     nodeZ = iz;
                 }
-                if (!a.verge() && !b.verge()) junction = true;
-                if (a.verge() != b.verge() && Math.max(a.rank,b.rank) >= 4) {
+                if (onSegments && !a.verge() && !b.verge()) junction = true;
+                boolean interiorNode = !modern || offset > a.radius && offset < a.length-a.radius
+                        || otherOffset > b.radius && otherOffset < b.length-b.radius;
+                if (onSegments && interiorNode && a.verge() != b.verge() && Math.max(a.rank,b.rank) >= 4) {
                     Street street = a.verge() ? b : a;
-                    crossing |= ((int)Math.floor(street.side) & 1) == 0;
+                    crossing |= modern ? a.design.crossings() && b.design.crossings() && street.design.crossingStripe(street.side)
+                            : ((int)Math.floor(street.side) & 1) == 0;
                 }
             }
             if (a.verge() != b.verge()) return a.verge() ? b : a;
@@ -270,6 +286,7 @@ final class CityPlan {
                 if (parts.getLast().building().ground == parts.getLast().bottom()) road = null;
             }
             if (wet && road != null) {
+                if (road.design != null) crossing = false;
                 // A short ditch under an otherwise continuous road can have a culvert.
                 // Never extend an untagged causeway across open water.
                 int dx = (int)Math.round(road.dx*4), dz = (int)Math.round(road.dz*4);
@@ -331,7 +348,7 @@ final class CityPlan {
                 // The lower road is no longer the highest surface in its column.
                 // A coarse sample at the centre of its voxel can miss its one-block top.
                 if (road != null && voxel > 1 && Math.floorDiv(roadY,voxel) == Math.floorDiv(y,voxel))
-                    return road.paving(junction, voxel).defaultBlockState();
+                    return road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
             }
             if (bridge != null) {
                 if (bridge.post() && y == deck+1) return STONE_BRICK_WALL.defaultBlockState();
@@ -353,7 +370,7 @@ final class CityPlan {
                         default -> IRON_BARS.defaultBlockState();
                     };
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
-                        : road.paving(junction, voxel).defaultBlockState();
+                        : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
                 if (y < roadY && y >= (shore == null ? low : roadBed)) return STONE.defaultBlockState();
             }
             if (road == null && ((bridge != null && y < deck) || (y <= ground && parts == null)))

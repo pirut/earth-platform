@@ -46,8 +46,11 @@ final class CityShore {
             // Preserve a thin mapped pier anywhere inside the zoom voxel, including deep water.
             if (searchPiers && (f & PIER) == 0) {
                 int half = step >> 1;
-                search: for (int dz = -half; dz < step-half; dz++) for (int dx = -half; dx < step-half; dx++) {
-                    if ((map.flags(x+dx,z+dz) & PIER) != 0) { f |= PIER; break search; }
+                // Most voxels have no deck anywhere near; the map proves that without a probe.
+                if (map.mayHave(x-half,z-half,x+step-half,z+step-half,PIER)) {
+                    search: for (int dz = -half; dz < step-half; dz++) for (int dx = -half; dx < step-half; dx++) {
+                        if (map.has(x+dx,z+dz,PIER)) { f |= PIER; break search; }
+                    }
                 }
             }
             flags[i] = f;
@@ -112,8 +115,8 @@ final class CityShore {
             Column c = null;
             if ((f & PIER) != 0) {
                 int water = (f & OCEAN) != 0 ? SEA : terrain.water(x,z);
-                boolean sideX = (map.flags(x-1,z) & PIER) == 0 || (map.flags(x+1,z) & PIER) == 0;
-                boolean sideZ = (map.flags(x,z-1) & PIER) == 0 || (map.flags(x,z+1) & PIER) == 0;
+                boolean sideX = !map.has(x-1,z,PIER) || !map.has(x+1,z,PIER);
+                boolean sideZ = !map.has(x,z-1,PIER) || !map.has(x,z+1,PIER);
                 boolean post = sideX && Math.floorMod(z,6) == 0 || sideZ && Math.floorMod(x,6) == 0;
                 // A mapped pier can start on a dry bank. The walkway must not
                 // excavate a canal on the way out to the water.
@@ -214,19 +217,20 @@ final class CityShore {
         int arms = 0;
         for (int d=0;d<4;d++) {
             int dx=d == 0 ? -1 : d == 1 ? 1 : 0, dz=d == 2 ? -1 : d == 3 ? 1 : 0;
-            if ((map.flags(x+dx*32,z+dz*32) & (LAKE | OCEAN)) != 0
-                    && (map.flags(x+dx*64,z+dz*64) & (LAKE | OCEAN)) != 0) arms++;
+            if (map.has(x+dx*32,z+dz*32,LAKE | OCEAN) && map.has(x+dx*64,z+dz*64,LAKE | OCEAN)) arms++;
         }
         return arms >= 3;
     }
 
     static boolean nearPark(CityWaterfront map,int x,int z) {
         if (map.isEmpty()) return false;
+        // Every probe below stays within eight blocks; the map says whether any park is that close.
+        if (!map.mayHaveNear(x,z,8,GRASS | PITCH)) return false;
         if (distance(map,x,z,GRASS | PITCH,8) <= 8) return true;
         // A diagonal corner can lie within a crown even when the cardinal rays miss.
         for (int d=1; d<=6; d++) {
-            if (((map.flags(x-d,z-d) | map.flags(x+d,z-d) | map.flags(x-d,z+d)
-                    | map.flags(x+d,z+d)) & (GRASS | PITCH)) != 0) return true;
+            if (map.has(x-d,z-d,GRASS | PITCH) || map.has(x+d,z-d,GRASS | PITCH)
+                    || map.has(x-d,z+d,GRASS | PITCH) || map.has(x+d,z+d,GRASS | PITCH)) return true;
         }
         return false;
     }
@@ -234,6 +238,8 @@ final class CityShore {
     // Beach polygons can overlap the ocean by tens of metres. Start at the seaward sand edge.
     // Probe at most twelve rings in the broad context, then refine the first hit.
     private static int beachDistance(CityWaterfront map,int x,int z) {
+        // No mapped sand within 48 blocks means no ray can hit; skip all sixty probes.
+        if (!map.mayHaveNear(x,z,48,SAND)) return 49;
         for (int d=4; d<=48; d+=4) {
             if (!sandAt(map,x,z,d)) continue;
             for (int near=d-3; near<d; near++) if (sandAt(map,x,z,near)) return near;
@@ -243,22 +249,24 @@ final class CityShore {
     }
 
     private static boolean sandAt(CityWaterfront map,int x,int z,int d) {
-        return ((map.flags(x-d,z) | map.flags(x+d,z) | map.flags(x,z-d) | map.flags(x,z+d)) & SAND) != 0;
+        return map.has(x-d,z,SAND) || map.has(x+d,z,SAND) || map.has(x,z-d,SAND) || map.has(x,z+d,SAND);
     }
 
     private static int distance(CityWaterfront map,int x,int z,int mask,int radius) {
-        if ((map.flags(x,z) & mask) != 0) return 0;
+        // The window holds every probe below; when the map has nothing there, none can hit.
+        if (!map.mayHaveNear(x,z,radius,mask)) return radius+1;
+        if (map.has(x,z,mask)) return 0;
         for (int d = 1; d <= radius; d++) {
-            if ((map.flags(x-d,z) & mask) != 0 || (map.flags(x+d,z) & mask) != 0
-                    || (map.flags(x,z-d) & mask) != 0 || (map.flags(x,z+d) & mask) != 0) return d;
+            if (map.has(x-d,z,mask) || map.has(x+d,z,mask)
+                    || map.has(x,z-d,mask) || map.has(x,z+d,mask)) return d;
         }
         return radius+1;
     }
 
     private static int distanceMissing(CityWaterfront map,int x,int z,int mask,int radius) {
         for (int d = 1; d <= radius; d++) {
-            if ((map.flags(x-d,z) & mask) == 0 || (map.flags(x+d,z) & mask) == 0
-                    || (map.flags(x,z-d) & mask) == 0 || (map.flags(x,z+d) & mask) == 0) return d;
+            if (!map.has(x-d,z,mask) || !map.has(x+d,z,mask)
+                    || !map.has(x,z-d,mask) || !map.has(x,z+d,mask)) return d;
         }
         return radius+1;
     }

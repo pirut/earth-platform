@@ -1,0 +1,64 @@
+# Mapped road design in horizon-v3
+
+When `CityPlan.Terrain.horizonCities()` is enabled, `CityRoads` creates a road profile for each mapped segment. The setting defaults to false. Earlier city modes keep their existing road rules.
+
+The profiles approximate road design with Minecraft blocks. They are not surveyed cross-sections, traffic restrictions, or certification against a design manual. The mod does not bundle FDOT data or manual pages.
+
+## Map data and defaults
+
+The mapped line determines a road's position and digitisation direction. Roads are not moved to a generated grid. Existing paved and unpaved, bridge, and layer classifications still apply.
+
+`CitySource.RoadInfo` can provide one-way direction, ramp and expressway status, lane count, paved width, speed, subclass, service, country and nearby-building context. Missing numerical values are zero, an unknown country is empty, and the record itself may be null. Country comes from bundled boundaries. `CityRegions.left` determines driving side. Nearby buildings indicate urban context, not a DOT context class.
+
+A positive mapped width or lane count takes precedence over its inferred value. A mapped width does not gain an inferred shoulder. Speed affects fallback lane widths and dash lengths, but a mapped speed limit is not necessarily a design speed. The OpenFreeMap development sample lacked lane count, width and speed, so most of its cross-sections are inferred even where centerlines and one-way direction are mapped.
+
+## Width and layout
+
+A one-way line represents one carriageway. Separately mapped one-way lines retain their mapped separation, without a second carriageway or median added to either line. A motorway label alone does not establish a divided road. A two-way line remains undivided.
+
+Without a lane count, ordinary two-way roads use two lanes, ramps use one, and major one-way roads use two. Paths, service access and living streets use one. A supplied width can refine the count. Inferred two-way counts are even unless only one lane fits. A supplied odd two-way count is retained, but internal paint is omitted because the data does not identify turn or reversible lanes. Counts are capped at 12. The drawing extent, including sidewalks and bridge railings, is capped at the 18-block query margin. Widths are clipped to fit, with a minimum road radius of half a block.
+
+Fallback lane widths in metres are:
+
+| Palette | Urban local | Other urban | High speed / rural fallback |
+| --- | --- | --- | --- |
+| US | 3.048 (10 ft), below 60 km/h | 3.3528 (11 ft), 60–79 km/h | 3.6576 (12 ft), at least 80 km/h or nonurban |
+| UK | 3.25 | 3.25 | 3.65 at least 80 km/h |
+| Continental Europe | 3.0 | 3.25 | 3.5 at least 80 km/h |
+| Japan | 2.75 | 3.25 | 3.5 at least 80 km/h |
+| Australia | 3.0 | 3.3 | 3.5 at least 80 km/h |
+| Unknown | 3.0 | 3.25 | 3.5 at least 80 km/h |
+
+The US values are inspired by FDM Table 210.2.1. Its requirements also depend on context, design speed, freight designation, alignment and other conditions unavailable to the renderer. Its notes generally require 12-foot lanes on undivided two-lane roads, with conditional exceptions. The renderer's 10- and 11-foot defaults do not establish that an exception applies. Other palettes use visual defaults, not complete national design calculations. For non-US palettes, nonurban roads below 80 km/h use the other-urban column.
+
+Where eligible, inferred paved shoulders are 1.5 m on high-speed roads, 0.65 m on other major roads and 0.25 m on smaller roads. On separately mapped expressway carriageways, the inferred inner shoulder is half the outer shoulder. Driving side and one-way direction determine which side is inner, while travel lanes stay centered on the mapped line. Bridges keep symmetric decks and railings. Eligible paved urban streets receive a curb and sidewalk up to 1.8 m wide, capped at two blocks. Ramps, expressways, driveways, parking access, paths, bridges and unpaved roads do not receive inferred sidewalks.
+
+## Paint and crossings
+
+US opposing-flow lines are broken yellow and same-direction lane lines are white. The left travel edge of a US one-way road is yellow and the other edge is white, including when the line is digitised against traffic. UK, continental European, Japanese, Australian and neutral palettes use white ordinary lines. The renderer does not infer no-passing zones, stop controls, bus lanes, cycle lanes, turn arrows or yellow parking restrictions from road class.
+
+US broken lines use a 10-foot mark and 30-foot gap. UK center lines use 2/4 m at up to 40 mph and 3/6 m above that threshold, approximated as 64 km/h. UK same-direction lane lines use 1/5 m and 2/7 m respectively. UK opposing-flow paint is omitted below 5.5 m of travel width. Japan uses an inferred 5/5 m local or 8/12 m high-speed module. Other palettes use an inferred 2/4 m local or 3/9 m high-speed module. These inferred modules are visual approximations, not rules for every jurisdiction.
+
+Ordinary low-speed residential streets, living streets, paths, access lanes and unpaved roads have no inferred longitudinal paint. Multiple mapped lanes or a higher speed can permit markings on a residential road. Paint is omitted when effective lanes are narrower than 2.4 m. Stripe coverage is half open so an integer-coordinate centerline selects one of its two adjacent voxel centers.
+
+At qualifying same-layer junctions, overlapping carriageways suppress longitudinal paint. Junctions are checked against finite segments, so their extensions cannot create a junction. A simple bend with both segments ending at the node does not produce a crosswalk. At eligible paved urban junctions with sidewalks and a segment continuing through the node, US, continental European and Japanese palettes can draw inferred striped approach crossings. These are decorative, not mapped observations. UK, Australian and unknown palettes omit them because crossing and control details are missing. Ramps, expressways, bridges, roads on different layers and dirt roads do not produce inferred crossings. Complex junctions still lack lane connectivity and traffic-control data.
+
+## Scale and precedence
+
+Ground metres per block convert profile and dash lengths. A world-space tangent sets dash phase, so clipping or reversing a straight segment does not restart the pattern. Continuous phase around bends would require polyline chainage that `RoadInfo` does not contain.
+
+Paint and crossing stripes disappear when the voxel step exceeds one, leaving solid asphalt rather than a distant checkerboard. Existing class filtering also omits minor roads at larger steps. The renderer does not add unmapped streets or guarantee that sub-voxel roads survive every coarse sample.
+
+Buildings, corrected shoreline, water, generic bridge decks and suspension spans retain `CityPlan` precedence. Untagged roads do not become causeways over open water. A surviving shallow culvert receives plain paving. Bridge decks may retain road paint, without inferred pedestrian crossings. Suspension bridges keep their dedicated renderer.
+
+## References
+
+- [FDOT Design Manual 2026, Chapter 210](https://fdotwww.blob.core.windows.net/sitefinity/docs/default-source/roadway/fdm/2026/2026fdm210arterialscollectors.pdf), Table 210.2.1 and notes: contextual lane widths.
+- [FDOT 2026 Standard Plans, Index 711-001](https://fdotwww.blob.core.windows.net/sitefinity/docs/default-source/design/standardplans/2026/idx/711-001.pdf): US marking examples, including a white 10-foot mark and 30-foot gap skip line.
+- [FHWA MUTCD, 11th edition, Part 3](https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part3.pdf): US pavement marking reference.
+- [UK Traffic Signs Manual](https://www.gov.uk/government/publications/traffic-signs-manual), [Chapter 5](https://assets.publishing.service.gov.uk/media/5c4ace6ded915d38a0611abc/traffic-signs-manual-chapter-05.pdf): Sections 2.2–2.3, Figures 2-1 and 2-3, and Tables 2-1 and 2-2 cover center and lane line modules and narrow-road center lines.
+- [MLIT Roads in Japan 2024](https://www.mlit.go.jp/road/road_e/pdf/ROAD2024web.pdf): road structure and class-dependent lane widths. The renderer does not infer a Japanese legal road class from an OpenMapTiles class.
+- [Transport for NSW, road lines and markings](https://www.nsw.gov.au/driving-boating-and-transport/driving-nsw/roads-safety-and-rules/road-lanes-lines-markings/road-lines-markings): dividing, lane and edge lines. Australian widths in the table are visual defaults.
+- [UN Convention on Road Signs and Signals, 1968](https://treaties.un.org/doc/Publication/UNTS/Volume%201091/volume-1091-I-16743-English.pdf): background on road marking meanings. The continental palette does not implement every national supplement.
+
+`CityRoadsTest` has rendering fixtures for dimensions, regional paint, one-way edges, shoulders, stripe placement, dash phase, ramps, residential streets, coarse surfaces, junctions, bridges, water and the legacy gate.

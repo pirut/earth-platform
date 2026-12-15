@@ -8,6 +8,7 @@ import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.earth.CityEarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthSettings;
 import io.earthplatform.minecraft.cubic.gen.HighlandsGenerator;
@@ -145,25 +146,56 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
         CubicSettings.pinEarth(city, EarthSettings.defaults(), "", false);
         assertEquals("openfreemap-v1", loadProps(city).getProperty("earth.cities"));
-        assertEquals("waterfront-v2", loadProps(city).getProperty("earth.cityStyle"));
+        assertEquals("horizon-v3", loadProps(city).getProperty("earth.cityStyle"));
         EarthGenerator generator = open(city);
         assertTrue(generator.credits().contains("OpenStreetMap"));
         assertTrue(generator.farFingerprint().contains("cities=openfreemap-v1"));
         assertNotEquals(open(wild).farFingerprint(), generator.farFingerprint());
-        assertTrue(generator.farFingerprint().contains("cityStyle=waterfront-v2"));
+        assertTrue(generator.farFingerprint().contains("cityStyle=horizon-v3"));
+        assertTrue(generator.credits().contains("Natural Earth"));
+        assertTrue(((CityEarthGenerator) generator).horizonCities());
+        assertFalse(generator.farFingerprint().contains("|"));
+        var tokens = java.util.List.of(generator.farFingerprint().split(","));
+        for (String token : new String[]{"cityStyle=horizon-v3", "cityHeights=city-heights-3dep-v1",
+                "roadRules=v1", "countries=EPC3", "skyline=v1"})
+            assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         Path legacy = tempDir.resolve("legacy-city");
         writeEarthProperties(legacy, Map.of("earth.cities", "openfreemap-v1"));
         EarthGenerator old = open(legacy);
         assertFalse(old.farFingerprint().contains("cityStyle="));
+        assertFalse(((CityEarthGenerator) old).detailedCities());
+        assertFalse(((CityEarthGenerator) old).horizonCities());
+        assertTrue(old.farFingerprint().endsWith(",cities=openfreemap-v1,cityLod=2"));
         assertNotEquals(old.farFingerprint(), generator.farFingerprint());
         CubicSettings.pinEarth(legacy, EarthSettings.defaults(), "", true);
         assertNull(loadProps(legacy).getProperty("earth.cityStyle"));
+        Path waterfront = tempDir.resolve("waterfront-city");
+        writeEarthProperties(waterfront, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "waterfront-v2"));
+        byte[] savedWaterfront = Files.readAllBytes(waterfront.resolve("generator.properties"));
+        CityEarthGenerator previous = assertInstanceOf(CityEarthGenerator.class, open(waterfront));
+        assertTrue(previous.detailedCities());
+        assertFalse(previous.horizonCities());
+        assertEquals(old.farFingerprint() + ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1",
+                previous.farFingerprint());
+        assertFalse(previous.credits().contains("Natural Earth"));
+        CubicSettings.pinEarth(waterfront, EarthSettings.defaults(), "", true);
+        assertArrayEquals(savedWaterfront, Files.readAllBytes(waterfront.resolve("generator.properties")));
         Path unknownStyle = tempDir.resolve("unknown-style");
         writeEarthProperties(unknownStyle, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "unknown"));
         assertThrows(IllegalStateException.class, () -> open(unknownStyle));
         assertFalse(Files.exists(city.resolve("cities")), "opening a save should not request tiles");
         writeEarthProperties(city, Map.of("earth.cities", "not-supported"));
         assertThrows(IllegalStateException.class, () -> open(city));
+    }
+
+    @Test
+    void cityStyleParsingKeepsAbsentLegacyAndRejectsOtherSpellings() {
+        assertEquals(CityEarthGenerator.Style.V1, CityEarthGenerator.Style.parse(null));
+        assertEquals(CityEarthGenerator.Style.V1, CityEarthGenerator.Style.parse(""));
+        assertEquals(CityEarthGenerator.Style.WATERFRONT_V2, CityEarthGenerator.Style.parse("waterfront-v2"));
+        assertEquals(CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.parse("horizon-v3"));
+        for (String invalid : new String[]{"v1", "false", "HORIZON-V3", " ", "horizon-v4"})
+            assertThrows(IllegalArgumentException.class, () -> CityEarthGenerator.Style.parse(invalid));
     }
 
     @Test
