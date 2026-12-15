@@ -41,10 +41,9 @@ Nothing here is promised. These are the known gaps, roughly in the order we expe
 - Move from alpha to beta once a few releases go out with no serious bug reports.
 - Deeper lake beds (a patch exists and is parked until the freeze ends).
 
-## What we decided not to do
+## Design decisions
 
-- **No cities or roads.** Built-up land becomes the wild land around it. Vanilla villages and structures still generate.
-- **No OpenStreetMap data.** Everything comes from elevation, land cover, climate and water surveys.
+- **Optional cities and roads.** New worlds can use OpenStreetMap buildings and streets from OpenFreeMap. Existing worlds and the default generator keep their wilderness. See [Cities & Roads](docs/CITIES.md).
 - **Looks and speed together.** A speed-up must not cost visible detail. Where detail and speed do trade off, the player chooses, with the far detail setting.
 - **Our own far renderer.** Voxy and Distant Horizons don't work with cubic worlds, so we wrote our own. If Distant Horizons is installed it is paused in Earth worlds. We don't plan to add support for either.
 - **Fixes should be general.** We fix terrain problems by reading the data better, not with lists of special places.

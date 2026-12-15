@@ -71,7 +71,7 @@ Paste everything between the lines into the description editor (Markdown mode on
 - **Shaders.** Works with Iris and the stock Photon download, which light near blocks and far terrain alike, Macs included.
 - **Servers and other mods.** Runs on a dedicated server where everyone shares the same Earth. Create, Mekanism, Waystones, the Twilight Forest and the popular map mods work in the Earth world.
 
-There are no cities: built-up land becomes the wild land around it. Vanilla villages and structures still appear.
+**Cities & Roads** is optional. In a new Earth world, open **Customize** and turn it on for streets, bridges and buildings from OpenStreetMap. The game fills in missing heights and designs façades and roofs. Coverage varies by area. Leave it off for the original wilderness and vanilla structures.
 
 ## Get started
 

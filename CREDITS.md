@@ -2,9 +2,15 @@
 
 **Earth Platform would not be possible without the people and organizations below.** Every mountain, coastline, forest and river in the game comes from data that scientists, space agencies and mapping agencies spent years collecting and then chose to share openly. We are deeply grateful to each of them. If you enjoy exploring the Earth in Minecraft, they deserve the thanks.
 
-Earth Platform builds its world from this open data. Apart from the few small files marked bundled below, none of it ships in the mod: the mod downloads each area while you play and keeps it in `earthplatform/cache` in your game folder. Earth Platform changes these data to make a Minecraft world (resampling, block and biome choices, procedural detail), so the result is not the original data, not a survey, and not for navigation.
+Earth Platform builds its world from this open data. Apart from the few small files marked bundled below, none of it ships in the mod: the mod downloads each area while you play and keeps it in `earthplatform/cache` in your game folder. Cities & Roads keeps its tiles with the save so rebuilding an untouched block uses the same source data. Earth Platform changes these data to make a Minecraft world (resampling, block and biome choices, procedural detail), so the result is not the original data, not a survey, and not for navigation.
 
 The same credits appear in game under Mods → Earth Platform, on the Credits page of Earth Platform's settings (Mods → Earth Platform → Config → Credits, which also thanks everyone who reported an issue or had a pull request merged), and as a short line when you arrive on the Earth. The Credits page is made from this file and the GitHub issue tracker by `scripts/update_credits.py`, which every release runs before it builds.
+
+## Cities & Roads • OpenStreetMap
+
+**Thank you** to © OpenStreetMap contributors for mapping streets and buildings, to © OpenMapTiles for the vector tiles and to OpenFreeMap for hosting them.
+
+[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles only in worlds with Cities & Roads enabled. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
 
 ## Elevation: AWS Terrain Tiles
 

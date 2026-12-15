@@ -6,6 +6,7 @@ First checked on 2026-10-13 against the cubic engine branch (PR #2) and the feat
 
 | Item | Status | What's needed before a public release |
 | --- | --- | --- |
+| Cities & Roads | Optional runtime source | OpenFreeMap, © OpenMapTiles and © OpenStreetMap contributors. The world keeps local tiles under the ODbL. No tile ships in the jar. See [credits and filming guidance](../CITIES.md). |
 | EOX Sentinel-2 cloudless (ground colors, PR #4) | Mitigated | Imagery is off by default (JR, 2026-10-13); players opt in. Emailing EOX is an optional follow-up |
 | Photon on Macs | Resolved | No modified pack is distributed (JR: stock Photon only). The mod adapts Photon on the player's machine, which the license allows; since PR #3 5d8f139 the jar carries no Photon text |
 | Public name ("Minecraft Earth") | Resolved | JR chose Earth Platform (2026-10-13); PR #8's offline hint now says Earth Platform (179686a) |
@@ -133,7 +134,7 @@ Paste each credit into CREDITS.md, THIRD_PARTY_NOTICES.md and the `credits` in `
 - PR #19 streams the v1.4 occurrence layer at runtime (`SurfaceWaterSource`, Google Cloud Storage); nothing is bundled. Credit added to CREDITS.md, THIRD_PARTY_NOTICES.md and the mods list with the Copernicus no-liability sentence, which the Copernicus data policy asks for on any Copernicus product.
 
 ### Hand-traced water at famous falls (PR #16, `KnownWater`)
-- **Resolved 2026-10-13: removed.** PR #16 first re-derived the points from OpenStreetMap (e95ba96), then deleted `KnownWater` entirely (3e297c3): the falls now come from general rules over Terrarium elevation and ESA WorldCover. Nothing traced from imagery and no OSM data ships, so no OSM credit is needed. History below.
+- **Resolved 2026-10-13: removed.** PR #16 first re-derived the points from OpenStreetMap (e95ba96), then deleted `KnownWater` entirely (3e297c3): the falls now come from general rules over Terrarium elevation and ESA WorldCover. The falls use no OSM data. The separate Cities & Roads option has its own attribution. History below.
 - What: about 70 latitude/longitude points with widths, for Victoria Falls' gorges, the Niagara gorge and the river above the Horseshoe Falls, the Welland River and Skógafoss, "traced from satellite imagery". Water levels come from our elevation tiles.
 - Risk depends on the imagery:
   - EOX `s2cloudless_3857` (the 2016 mosaic, what our imagery client uses): released CC BY 4.0. OK with an EOX credit that is not marked optional.

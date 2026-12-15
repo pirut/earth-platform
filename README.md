@@ -13,7 +13,7 @@
 - **Shaders.** Works with Iris and shader packs made for Voxy, such as the stock Photon download, which light near blocks and far terrain alike, Macs included.
 - **Servers and other mods.** Runs on a dedicated server where everyone shares the same Earth. Create, Mekanism, Waystones, CC: Tweaked, the Twilight Forest, Replay Mod and the popular map mods work in the Earth world; see the [FAQ](docs/FAQ.md#which-other-mods-work).
 
-There are no cities: built-up land becomes the wild land around it. Vanilla villages and structures still appear.
+**Cities & Roads** is optional. In a new Earth world, open **Customize** and turn it on for streets, bridges and buildings from OpenStreetMap. The game fills in missing heights and designs façades and roofs. Coverage varies by area. Leave it off for the original wilderness and vanilla structures. See the [filming guide](docs/CITIES.md) for locations and credits.
 
 | | |
 | --- | --- |
