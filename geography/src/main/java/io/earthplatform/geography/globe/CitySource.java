@@ -1,0 +1,284 @@
+package io.earthplatform.geography.globe;
+
+import io.earthplatform.geography.GeoPoint;
+import java.awt.geom.Area;
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
+import java.awt.geom.Rectangle2D;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static io.earthplatform.geography.globe.CityTile.EXTENT;
+import static io.earthplatform.geography.globe.CityTiles.SIDE;
+
+/** OpenFreeMap building footprints and street centre lines in continuous Earth block coordinates. */
+public final class CitySource {
+    public static final String ID = "openfreemap-v1";
+    public static final String CREDIT = "OpenFreeMap © OpenMapTiles · © OpenStreetMap contributors (ODbL) · openstreetmap.org/copyright";
+    private static final int WORLD = SIDE * EXTENT;
+    private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
+    private final CityTiles tiles;
+    private final GlobeProjection projection;
+    private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
+    private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
+    private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
+
+    /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
+    public record Building(long id, List<double[]> rings, int height, int base, String colour) {}
+    public record Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
+                       boolean bridge, boolean oneWay, int layer) {}
+    public record Features(List<Building> buildings, List<Road> roads) {}
+
+    public CitySource(Path world, GlobeProjection projection, boolean online) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online), projection);
+    }
+
+    CitySource(CityTiles tiles, GlobeProjection projection) {
+        this.tiles = tiles;
+        this.projection = projection;
+    }
+
+    /** Read only tiles intersecting a near or zoomed view. Never called by a coarse preview. */
+    public Features query(int x, int z, int width) {
+        if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        Set<Road> roads = new LinkedHashSet<>();
+        Set<Long> seen = new HashSet<>();
+        // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
+        // rectangle between their geographic positions (which may be continents apart).
+        for (int j = 0; j < width + 64; j += 64) for (int i = 0; i < width + 64; i += 64) {
+            double bx = x + Math.min(i, width - 1) + .5, bz = z + Math.min(j, width - 1) + .5;
+            GeoPoint p = projection.tryGeographic(bx, bz);
+            if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
+            int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
+                    : (int) Math.floor((p.longitude() + 180) * SIDE / 360);
+            int ty = (int) Math.floor((.5 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(p.latitude()) / 2)) / (2 * Math.PI)) * SIDE);
+            if (ty < 0 || ty >= SIDE) continue;
+            long key = key(tx, ty);
+            if (!seen.add(key)) continue;
+            Index index = indices.get(key);
+            if (index == null) index = RotatingCache.singleFlight(inflight, key, () -> {
+                Index result = indices.get(key);
+                if (result == null) {
+                    result = new Index(tx, ty);
+                    indices.put(key, result);
+                }
+                return result;
+            });
+            index.collect(x, z, width, buildings, roads);
+        }
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads));
+    }
+
+    private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
+
+    private double[] project(int tx, int ty, int[] line) {
+        double[] result = new double[line.length];
+        for (int i = 0; i < line.length; i += 2) {
+            double x = (tx * (double) EXTENT + line[i]) / WORLD - .5;
+            double z = (ty * (double) EXTENT + line[i + 1]) / WORLD - .5;
+            if (projection.isWebMercator()) {
+                result[i] = x * projection.worldWidthBlocks();
+                result[i+1] = z * projection.worldWidthBlocks();
+            } else {
+                double[] block = projection.toBlock(Math.toDegrees(Math.atan(Math.sinh(-2 * Math.PI * z))),
+                        GeoPoint.wrapLongitude(x * 360));
+                result[i] = block[0];
+                result[i+1] = block[1];
+            }
+        }
+        return result;
+    }
+
+    private boolean jump(double[] points, int i, int j, int[] raw) {
+        if (projection.isWebMercator()) return false;
+        double metres = Math.hypot(raw[i] - raw[j], raw[i+1] - raw[j+1]) * (2 * Math.PI * MercatorGrid.RADIUS / WORLD);
+        return Math.hypot(points[i] - points[j], points[i+1] - points[j+1]) > 3 * metres + 4;
+    }
+
+    private static class Bin {
+        final List<Lot> lots = new ArrayList<>();
+        final List<Road> roads = new ArrayList<>();
+    }
+    private record Lot(Building building, Rectangle2D bounds, int dx, int dz) {}
+
+    private final class Index {
+        final int tx, ty;
+        final String edition;
+        final Map<Long, Bin> bins = new HashMap<>();
+        final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
+
+        Index(int tx, int ty) {
+            this.tx = tx;
+            this.ty = ty;
+            CityTiles.Snapshot snapshot = tiles.at(tx, ty);
+            edition = snapshot.edition();
+            for (var b : snapshot.tile().buildings) {
+                Lot lot = lot(tx, ty, b);
+                if (lot != null) insert(lot.bounds, lot, null);
+            }
+            for (var r : snapshot.tile().roads) {
+                double[] p = project(tx, ty, r.line());
+                for (int i = 2; i < p.length; i += 2) {
+                    if (jump(p, i - 2, i, r.line())) continue;
+                    double x = p[i-2], z = p[i-1], u = p[i], v = p[i+1];
+                    if (x == u && z == v) continue;
+                    Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer());
+                    // Divide long diagonals for indexing, but preserve the original geometry for markings.
+                    int steps = (int) Math.ceil(Math.max(Math.abs(x-u), Math.abs(z-v)) / 64);
+                    for (int a = 0; a < steps; a++) {
+                        double px = x + (u-x) * a / steps, pz = z + (v-z) * a / steps;
+                        double qx = x + (u-x) * (a+1) / steps, qz = z + (v-z) * (a+1) / steps;
+                        insert(new Rectangle2D.Double(Math.min(px,qx)-18, Math.min(pz,qz)-18,
+                                Math.abs(px-qx)+36, Math.abs(pz-qz)+36), null, road);
+                    }
+                }
+            }
+        }
+
+        void insert(Rectangle2D box, Lot lot, Road road) {
+            for (int i = cell(box.getMinX()); i <= cell(box.getMaxX()); i++)
+                for (int j = cell(box.getMinY()); j <= cell(box.getMaxY()); j++) {
+                    Bin bin = bins.computeIfAbsent(key(i, j), k -> new Bin());
+                    if (lot != null) bin.lots.add(lot);
+                    else bin.roads.add(road);
+                }
+        }
+
+        void collect(int x, int z, int width, Map<Long, Building> buildings, Set<Road> roads) {
+            for (int i = cell(x); i <= cell(x + width - 1); i++) for (int j = cell(z); j <= cell(z + width - 1); j++) {
+                Bin bin = bins.get(key(i, j));
+                if (bin == null) continue;
+                for (Lot lot : bin.lots) {
+                    if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
+                    Building b = lot.building;
+                    if (lot.dx != 0 || lot.dz != 0) {
+                        b = stitched.get(lot);
+                        if (b == null) {
+                            b = join(lot);
+                            stitched.putIfAbsent(lot, b);
+                        }
+                    }
+                    buildings.putIfAbsent(b.id, b);
+                }
+                for (Road r : bin.roads) {
+                    if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
+                            Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
+                    roads.add(r);
+                }
+            }
+        }
+
+        // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
+        // the same building share positive area, unlike adjoining houses along a party wall.
+        Building join(Lot lot) {
+            Building house = lot.building;
+            Area merged = area(house.rings);
+            boolean changed = false;
+            for (int i = 0; i <= Math.abs(lot.dx); i++) for (int j = 0; j <= Math.abs(lot.dz); j++) {
+                if (i + j == 0) continue;
+                int u = tx + i * lot.dx, v = ty + j * lot.dz;
+                if (v < 0 || v >= SIDE) continue;
+                CityTiles.Snapshot neighbour = tiles.at(u, v);
+                if (!edition.equals(neighbour.edition())) continue;
+                for (var other : neighbour.tile().buildings) {
+                    if (other.height() != house.height || other.base() != house.base) continue;
+                    int[] exterior = other.rings().getFirst();
+                    if (!touches(exterior, u - tx, v - ty)) continue;
+                    Lot part = lot(u, v, other);
+                    if (part == null || !lot.bounds.intersects(part.bounds)) continue;
+                    if (Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
+                    Area next = area(part.building.rings);
+                    Area same = new Area(next);
+                    same.intersect(merged);
+                    if (same.isEmpty()) continue;
+                    merged.add(next);
+                    changed = true;
+                }
+            }
+            if (!changed) return house;
+            List<double[]> rings = outlines(merged);
+            return rings.isEmpty() ? house : new Building(identity(merged.getBounds2D(), house.height, house.base),
+                    rings, house.height, house.base, house.colour);
+        }
+    }
+
+    private static boolean touches(int[] ring, int dx, int dz) {
+        boolean x = dx == 0, z = dz == 0;
+        for (int i = 0; i < ring.length; i += 2) {
+            x |= dx > 0 ? ring[i] <= 64 : ring[i] >= EXTENT - 64;
+            z |= dz > 0 ? ring[i+1] <= 64 : ring[i+1] >= EXTENT - 64;
+        }
+        return x && z;
+    }
+
+    private static int cell(double x) { return (int) Math.floor(x / 64); }
+
+    private Lot lot(int tx, int ty, CityTile.Building b) {
+        List<double[]> rings = new ArrayList<>(b.rings().size());
+        int dx = 0, dz = 0;
+        Rectangle2D box = null;
+        for (int[] line : b.rings()) {
+            double[] p = project(tx, ty, line);
+            for (int i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
+                if (jump(p, i, j, line)) return null;
+                if (box == null) box = new Rectangle2D.Double(p[i], p[i+1], 0, 0);
+                else box.add(p[i], p[i+1]);
+                if (line[i] < 0) dx = -1;
+                if (line[i] > EXTENT) dx = 1;
+                if (line[i+1] < 0) dz = -1;
+                if (line[i+1] > EXTENT) dz = 1;
+            }
+            rings.add(p);
+        }
+        if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
+        Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
+        return new Lot(house, box, dx, dz);
+    }
+
+    private static long identity(Rectangle2D b, int h, int base) {
+        long id = key((int) Math.round(b.getCenterX() * 16), (int) Math.round(b.getCenterY() * 16));
+        id = 31 * id + Math.round(b.getWidth() * 16);
+        id = 31 * id + Math.round(b.getHeight() * 16);
+        return 31 * (31 * id + h) + base;
+    }
+
+    private static Area area(List<double[]> rings) {
+        Path2D.Double path = new Path2D.Double(Path2D.WIND_EVEN_ODD);
+        for (double[] ring : rings) {
+            path.moveTo(ring[0], ring[1]);
+            for (int i = 2; i < ring.length; i += 2) path.lineTo(ring[i], ring[i+1]);
+            path.closePath();
+        }
+        return new Area(path);
+    }
+
+    private static List<double[]> outlines(Area area) {
+        List<double[]> rings = new ArrayList<>();
+        double[] xy = new double[6], line = new double[32];
+        int n = 0;
+        for (var it = area.getPathIterator(null); !it.isDone(); it.next()) {
+            if (it.currentSegment(xy) == PathIterator.SEG_CLOSE) {
+                if (n >= 6) rings.add(Arrays.copyOf(line, n));
+                n = 0;
+            } else {
+                if (n == line.length) line = Arrays.copyOf(line, n * 2);
+                line[n++] = xy[0];
+                line[n++] = xy[1];
+            }
+        }
+        // java.awt Area writes inner contours first. Put the largest contour first.
+        rings.sort(Comparator.comparingDouble(CitySource::areaSize).reversed());
+        return rings;
+    }
+
+    private static double areaSize(double[] ring) {
+        double value = 0;
+        for (int i = 0, j = ring.length - 2; i < ring.length; j=i, i+=2)
+            value += ring[i]*ring[j+1] - ring[j]*ring[i+1];
+        return Math.abs(value);
+    }
+}
