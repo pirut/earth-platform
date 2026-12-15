@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -396,6 +397,132 @@ class CityHorizonTest {
                 assertEquals(BASE_GROUND, sample[0], "cut void must not rise at level " + level);
                 assertSame(original, cutHorizon.surface(wx, wz, sample[0], sample[1], 0, original));
             }
+        }
+    }
+
+    /** Counts the ice entry point too: quick previews bypass icyCell but still read ice rings. */
+    private static final class SkylineProbeEarth extends EarthGenerator {
+        final boolean fullCoverOracle;
+        int iceReads, builtReads, otherReads;
+
+        SkylineProbeEarth(SyntheticWorld world, boolean fullCoverOracle) {
+            super(1234L, EarthShorelineTest.biomes, world.generator.settings(), world.tiles, world.cover, null, null);
+            this.fullCoverOracle = fullCoverOracle;
+        }
+
+        @Override boolean isWorldCoverBuiltUp(int x, int z, int voxel) {
+            boolean built = fullCoverOracle ? cover(x, z, voxel) == WorldCoverSource.BUILT_UP
+                    : super.isWorldCoverBuiltUp(x, z, voxel);
+            if (built) builtReads++; else otherReads++;
+            return built;
+        }
+
+        @Override boolean iceWater(double x, double z, int overview, double metresPerBlock) {
+            iceReads++;
+            return super.iceWater(x, z, overview, metresPerBlock);
+        }
+    }
+
+    @Test
+    void coastalL7L8SkylineAndPreviewsSkipIceAndOverview2WithoutChangingLifts() throws Exception {
+        for (int level : new int[] {7, 8}) for (boolean preview : new boolean[] {false, true}) {
+            // Fresh source per case: its loaded overview keys expose accidental WATER_OVERVIEW reads.
+            try (SyntheticWorld coast = new SyntheticWorld((dx, dz) -> 8.0,
+                    (dx, dz) -> dx >= 0 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
+                SkylineProbeEarth fast = new SkylineProbeEarth(coast, false);
+                SkylineProbeEarth oracle = new SkylineProbeEarth(coast, true);
+                try {
+                    fast.previewing(preview ? level : 0);
+                    oracle.previewing(preview ? level : 0);
+                    int cx = columnCoord(coast.homeX, level), cz = columnCoord(coast.homeZ, level);
+                    Map<Long, Integer> actual = collectLifts(fast, level, cx, cz);
+                    assertTrue(fast.builtReads > 0 && fast.otherReads > 0,
+                            "coastal neighborhood must sample both buildings and surrounding WATER");
+                    assertTrue(actual.values().stream().anyMatch(lift -> lift > 0));
+                    assertTrue(actual.values().stream().anyMatch(lift -> lift == 0));
+                    assertEquals(0, fast.iceReads, "neither icyCell nor quick ice rings may run");
+                    var memoryField = WorldCoverSource.class.getDeclaredField("memory");
+                    memoryField.setAccessible(true);
+                    Map<?, ?> blocks = (Map<?, ?>) memoryField.get(coast.cover);
+                    assertFalse(blocks.isEmpty());
+                    for (Object key : blocks.keySet()) {
+                        int overview = (int) ((Long) key >>> 28) & 15;
+                        assertEquals(level - 4, overview, "only the LOD-matched overview may be loaded");
+                    }
+                    assertEquals(0, coast.terrariumRequests.get(), "skyline must not load elevation");
+                    assertEquals(collectLifts(oracle, level, cx, cz), actual,
+                            "coastal skyline elevations and dominant built cells must match full cover");
+                    assertTrue(oracle.iceReads > 0, "oracle must exercise surrounding WATER classification");
+                } finally {
+                    fast.previewing(0);
+                    oracle.previewing(0);
+                    fast.detach();
+                    oracle.detach();
+                }
+            }
+        }
+    }
+
+    @Test
+    void rawBuiltSupportMatchesFullCoverAtL4ToL8AndNormalPreviewsL1ToL8() throws Exception {
+        try (SyntheticWorld coast = new SyntheticWorld((dx, dz) -> 8.0,
+                (dx, dz) -> dx >= 0 && dz >= 0 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER)) {
+            SkylineProbeEarth fast = new SkylineProbeEarth(coast, false);
+            SkylineProbeEarth oracle = new SkylineProbeEarth(coast, true);
+            try {
+                for (boolean preview : new boolean[] {false, true}) {
+                    for (int level = preview ? 1 : 4; level <= 8; level++) {
+                        fast.previewing(preview ? level : 0);
+                        oracle.previewing(preview ? level : 0);
+                        int cx = columnCoord(coast.homeX, level), cz = columnCoord(coast.homeZ, level);
+                        assertEquals(collectLifts(oracle, level, cx, cz), collectLifts(fast, level, cx, cz),
+                                "level=" + level + " preview=" + preview);
+                    }
+                }
+                assertEquals(0, fast.iceReads);
+            } finally {
+                fast.previewing(0);
+                oracle.previewing(0);
+                fast.detach();
+                oracle.detach();
+            }
+        }
+    }
+
+    @Test
+    void rawBuiltSupportSkipsUnsafeFineMemoAndNeverWritesFullCoverMemo() throws Exception {
+        try (SyntheticWorld urban = new SyntheticWorld((dx, dz) -> 8.0,
+                (dx, dz) -> WorldCoverSource.BUILT_UP)) {
+            EarthGenerator earth = urban.generator;
+            var memoField = EarthGenerator.class.getDeclaredField("coverMemo");
+            memoField.setAccessible(true);
+            Object memo = ((ThreadLocal<?>) memoField.get(earth)).get();
+            var keysField = memo.getClass().getDeclaredField("keys");
+            var codesField = memo.getClass().getDeclaredField("codes");
+            keysField.setAccessible(true);
+            codesField.setAccessible(true);
+            long[] keys = (long[]) keysField.get(memo);
+            int[] codes = (int[]) codesField.get(memo);
+            var keyMethod = EarthGenerator.class.getDeclaredMethod("coverKey", int.class, int.class, int.class);
+            keyMethod.setAccessible(true);
+            // Models a full-cover river override on raw BUILT_UP, including direct L0 preview
+            // where previewing(0) leaves quick() false. Its memo must remain a full-cover answer.
+            for (int voxel : new int[] {1, 2, 4, 8}) {
+                long key = (long) keyMethod.invoke(earth, urban.homeX, urban.homeZ, voxel);
+                int slot = (int) (key * 0x9E3779B97F4A7C15L >>> (64 - 14));
+                keys[slot] = key;
+                codes[slot] = 1000; // RIVER: full cover may replace raw buildings at these voxels.
+                assertTrue(earth.isWorldCoverBuiltUp(urban.homeX, urban.homeZ, voxel));
+                assertEquals(key, keys[slot]);
+                assertEquals(1000, codes[slot], "raw built evidence must not replace full-cover memo");
+            }
+            long[] beforeKeys = keys.clone();
+            int[] beforeCodes = codes.clone();
+            for (int voxel : new int[] {1, 2, 4, 8, 16, 128, 256}) {
+                assertTrue(earth.isWorldCoverBuiltUp(urban.homeX + 300, urban.homeZ + 300, voxel));
+            }
+            assertArrayEquals(beforeKeys, keys, "raw reads must not populate the full-cover memo");
+            assertArrayEquals(beforeCodes, codes);
         }
     }
 

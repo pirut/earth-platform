@@ -1,7 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.MercatorGrid;
-import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
@@ -11,7 +10,7 @@ import net.minecraft.world.level.block.state.BlockState;
 /**
  * Deterministic v3 raised city districts for distant far columns (final levels 4–8 and previews 0–8).
  *
- * <p>Uses only {@link EarthGenerator#cover(double, double, int)} at the current {@code 1 << level}
+ * <p>Uses only {@link EarthGenerator#isWorldCoverBuiltUp(int, int, int)} at the current {@code 1 << level}
  * overview (matching {@code preparePreview}, with no z14 or extra overviews), accepting only dry
  * ESA {@code BUILT_UP} support. Wilderness columns allocate no scratch arrays; urban candidates
  * lazily share a 19x19 sub-grid corner cache and a bounded macro-grid neighborhood cache (Ring-1 at
@@ -136,14 +135,14 @@ public final class CityHorizon {
 
         int mx = x >> macroShift;
         int mz = z >> macroShift;
-        if (level >= 5 && slot >= 0 && macroBuilt != null) {
+        if (level >= 4 && slot >= 0 && macroBuilt != null) {
             if (!macroIsBuilt(mx, mz)) return;
         } else {
             if (!isBuilt(x, z)) return;
         }
 
         ensureScratch();
-        if (level >= 5 && slot >= 0) setMacroBuilt(mx, mz, true);
+        if (level >= 4 && slot >= 0) setMacroBuilt(mx, mz, true);
 
         int rs = ringStep;
         int n = macroIsBuilt(mx, mz - rs) ? 1 : 0;
@@ -244,7 +243,7 @@ public final class CityHorizon {
 
     private boolean isBuilt(int x, int z) {
         if (cutProjection && generator.grid().tryGeographic(x + 0.5, z + 0.5) == null) return false;
-        return generator.cover(x, z, voxel) == WorldCoverSource.BUILT_UP;
+        return generator.isWorldCoverBuiltUp(x, z, voxel);
     }
 
     private boolean cornerIsBuilt(int ux, int uz) {

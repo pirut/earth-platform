@@ -2410,6 +2410,21 @@ public class EarthGenerator extends SurfaceGenerator {
         return mode | (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
     }
 
+    /** Raw ESA support for CityHorizon, without water, ice, river or hydrology classification. */
+    boolean isWorldCoverBuiltUp(int x, int z, int voxel) {
+        if (cover == null) return false;
+        // Only these full-cover answers preserve raw BUILT_UP membership. In particular, direct
+        // L0 previews are not quick(), and fine full-cover reads can replace buildings with rivers
+        // or stray water with land. Never fill the full-cover memo with this raw answer.
+        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL)) {
+            CoverMemo memo = coverMemo.get();
+            long key = coverKey(x, z, voxel);
+            int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+            if (memo.keys[slot] == key) return memo.codes[slot] == WorldCoverSource.BUILT_UP;
+        }
+        return worldCoverAt(x, z, voxel) == WorldCoverSource.BUILT_UP;
+    }
+
     boolean isWorldCoverWater(int ix, int iz, int voxel) { return isWorldCoverWater(coverMemo.get(), ix, iz, voxel); }
 
     /** Warps cover-sampling coordinates with the fine-voxel jitter shared by {@link #coverAt}, {@link #isWorldCoverWater}, and {@link #warpedCoverPoint}. */
@@ -2958,7 +2973,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * which found the ice behind it and the lake before it, and when water came to count as ice
      * the front's water turned to ice, leaving Perito Moreno's cliff standing back from a beach.
      */
-    private boolean iceWater(double x, double z, int overview, double metresPerBlock) {
+    // Package access lets focused skyline tests count accidental ice classification.
+    boolean iceWater(double x, double z, int overview, double metresPerBlock) {
         // The cells are a first look at a finer overview, to spare the rings; a quick stand-in reads only its own, so goes by the rings alone.
         if (!quick() && !icyCell(Math.floorDiv(Mth.floor(x), WATER_CELL), Math.floorDiv(Mth.floor(z), WATER_CELL))) return false;
         int snow = 0, other = 0, water = 0;
@@ -6106,7 +6122,7 @@ public class EarthGenerator extends SurfaceGenerator {
         GlobalElevation dem = plain[zoom(level)];
         double[] sample = new double[3];
         int shift = Math.max(SEA_AROUND_CELL, level), cx = x >> shift, cz = z >> shift;
-        long key = (long) level << 56 | ((long) cx & 0xFFFFFFFL) << 28 | (long) cz & 0xFFFFFFFL;
+        long key = it.unimi.dsi.fastutil.HashCommon.mix((long) level << 56 | ((long) cx & 0xFFFFFFFL) << 28 | (long) cz & 0xFFFFFFFL);
         Boolean near = horizonSeaAround.get(key);
         if (near == null) {
             int mx = (cx << shift) + (1 << shift - 1), mz = (cz << shift) + (1 << shift - 1);
