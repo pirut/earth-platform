@@ -1048,8 +1048,13 @@ public class EarthGenerator extends SurfaceGenerator {
         // its shore, a few metres under the water's level in the old valley's slopes, rises to it. Below its dam
         // the valley keeps its drop.
         if (cover != null) {
-            boolean[] under = new boolean[1];
-            double drowned = drownedLevel(x, z, under);
+            DrownedMemo drownedMemo = null;
+            if (this instanceof CityEarthGenerator city && city.horizonCities()) {
+                if (memo.drowned == null) memo.drowned = new DrownedMemo();
+                drownedMemo = memo.drowned;
+            }
+            boolean[] under = drownedMemo == null ? new boolean[1] : drownedMemo.under;
+            double drowned = drownedMemo == null ? drownedLevel(x, z, under) : drownedLevel(drownedMemo, x, z);
             if (!Double.isNaN(drowned)) {
                 int level = Mth.floor(SEA + 0.5 + drowned);
                 if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
@@ -2509,6 +2514,8 @@ public class EarthGenerator extends SurfaceGenerator {
         /** {@link #waterless}'s answers by cell. */
         final long[] dryKeys = new long[256];
         final int[] dry = new int[256];
+        /** Allocated only by horizon-v3's drowned-ground lookup. */
+        DrownedMemo drowned;
         CoverMemo() {
             Arrays.fill(dryKeys, -1L);
             Arrays.fill(flatKeys, -1L);
@@ -4376,6 +4383,38 @@ public class EarthGenerator extends SurfaceGenerator {
     private double drownedLevel(int x, int z, boolean[] under) {
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         int sx = Mth.floor(x / spacing - 0.5), sz = Mth.floor(z / spacing - 0.5);
+        return drownedSupport(sx, sz, under);
+    }
+
+    /** Exact support results, including dry answers, private to this generator and thread's CoverMemo. */
+    private static final class DrownedMemo {
+        final long[] keys = new long[256];
+        final double[] levels = new double[256];
+        final boolean[] valid = new boolean[256], submerged = new boolean[256];
+        final boolean[] under = new boolean[1];
+    }
+
+    private double drownedLevel(DrownedMemo memo, int x, int z) {
+        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        int sx = Mth.floor(x / spacing - 0.5), sz = Mth.floor(z / spacing - 0.5);
+        long key = (long) sx << 32 | sz & 0xFFFFFFFFL;
+        int slot = (int) (it.unimi.dsi.fastutil.HashCommon.mix(key) & 255);
+        if (memo.valid[slot] && memo.keys[slot] == key) {
+            memo.under[0] = memo.submerged[slot];
+            return memo.levels[slot];
+        }
+        // Early dry returns do not write under; keep the fresh-array behavior of the uncached caller.
+        memo.under[0] = false;
+        double level = drownedSupport(sx, sz, memo.under);
+        // Publish only after every source query and the full calculation have succeeded.
+        memo.levels[slot] = level;
+        memo.submerged[slot] = memo.under[0];
+        memo.keys[slot] = key;
+        memo.valid[slot] = true;
+        return level;
+    }
+
+    private double drownedSupport(int sx, int sz, boolean[] under) {
         if (!mayDrown(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES))) return Double.NaN;
         if (FAST_DROWNED && !mayBeDrowned(sx, sz)) return Double.NaN;
         if (reachLevels(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES)).drownedLand == null) return Double.NaN;
