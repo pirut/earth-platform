@@ -4,6 +4,8 @@ import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.function.Function;
 import net.minecraft.world.level.block.Block;
@@ -73,10 +75,29 @@ final class CityPlan {
         }
         double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
-        for (Road r : features.roads()) {
+        List<Road> roads = features.roads();
+        Map<Road, CityRoads> profiles = null;
+        Map<Node, Arms> nodes = null;
+        if (terrain.horizonCities() && step == 1) {
+            // A stable fold also makes overlapping profiles independent of source feature order.
+            roads = roads.stream().sorted(ROAD_ORDER).toList();
+            profiles = new HashMap<>();
+            nodes = new HashMap<>();
+            for (Road r : roads) {
+                CityRoads profile = CityRoads.design(r, rank(r.kind()), scale);
+                profiles.put(r, profile);
+                if (!profile.crossings()) continue;
+                double dx = r.endX()-r.x(), dz = r.endZ()-r.z(), length = Math.hypot(dx,dz);
+                if (length < .01) continue;
+                nodes.computeIfAbsent(new Node(r.x(),r.z(),r.layer()), n -> new Arms()).add(dx/length,dz/length);
+                nodes.computeIfAbsent(new Node(r.endX(),r.endZ(),r.layer()), n -> new Arms()).add(-dx/length,-dz/length);
+            }
+        }
+        for (Road r : roads) {
             int rank = rank(r.kind());
             if (step >= 4 && rank < 3 || step >= 8 && rank < 5) continue;
-            CityRoads design = terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
+            CityRoads design = profiles != null ? profiles.get(r)
+                    : terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
             double extent = design == null ? radius + (rank >= 3 && rank < 7 && !r.dirt() ? 2 : rank >= 7 || r.bridge() ? 1 : 0)
                     : design.extent;
@@ -99,8 +120,8 @@ final class CityPlan {
                         (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),
                         design, design == null ? along : CityRoads.phase(bx, bz, dx/length, dz/length), length);
                 Cell c = plan.cell(x,z);
-                if (r.bridge()) c.bridge = c.better(c.bridge, s);
-                else c.road = c.better(c.road, s);
+                if (r.bridge()) c.bridge = c.better(c.bridge, s, nodes);
+                else c.road = c.better(c.road, s, nodes);
             }
         }
         for (CityBridges.Span span : spans) for (int z=0; z<16; z++) for (int x=0; x<16; x++) {
@@ -163,6 +184,47 @@ final class CityPlan {
         };
     }
 
+    // Endpoint identity comes from mapped coordinates, not rounded intersection arithmetic.
+    private static final double NODE_EPSILON = 1e-7;
+    private record Node(double x, double z, int layer) {}
+    private static final class Arms {
+        private final List<double[]> directions = new ArrayList<>(3);
+        void add(double dx, double dz) {
+            if (directions.size() == 3) return;
+            for (double[] d : directions) if (dx*d[0] + dz*d[1] > 1-1e-8) return;
+            directions.add(new double[]{dx,dz});
+        }
+        boolean through() { return directions.size() >= 3; }
+    }
+
+    private static boolean forward(Road r) {
+        return r.x() < r.endX() || r.x() == r.endX() && r.z() <= r.endZ();
+    }
+
+    private static final Comparator<Road> ROAD_ORDER = Comparator
+            .comparingInt(Road::layer)
+            .thenComparingDouble(r -> Math.min(r.x(),r.endX()))
+            .thenComparingDouble(r -> forward(r) ? r.z() : r.endZ())
+            .thenComparingDouble(r -> Math.max(r.x(),r.endX()))
+            .thenComparingDouble(r -> forward(r) ? r.endZ() : r.z())
+            .thenComparing(Road::kind).thenComparing(Road::dirt).thenComparing(Road::bridge)
+            .thenComparing(Road::oneWay)
+            .thenComparingDouble(Road::x).thenComparingDouble(Road::z)
+            .thenComparingDouble(Road::before).thenComparingDouble(Road::after);
+
+    private static Node sharedNode(Street a, Street b, double offset, double otherOffset) {
+        boolean start = Math.abs(offset) <= NODE_EPSILON;
+        boolean end = Math.abs(offset-a.length) <= NODE_EPSILON;
+        boolean otherStart = Math.abs(otherOffset) <= NODE_EPSILON;
+        boolean otherEnd = Math.abs(otherOffset-b.length) <= NODE_EPSILON;
+        if (!(start || end) || !(otherStart || otherEnd)) return null;
+        double ax = start ? a.road.x() : a.road.endX(), az = start ? a.road.z() : a.road.endZ();
+        double bx = otherStart ? b.road.x() : b.road.endX(), bz = otherStart ? b.road.z() : b.road.endZ();
+        if (Math.hypot(ax-bx,az-bz) > NODE_EPSILON) return null;
+        // Pick an actual endpoint even if a reconstructed coordinate lies just below an integer.
+        return ax < bx || ax == bx && az <= bz ? new Node(ax,az,a.road.layer()) : new Node(bx,bz,a.road.layer());
+    }
+
     private record Street(Road road, int rank, double distance, double radius, double side, int along,
                           double dx, double dz, int centreX, int centreZ, double run, CityRoads design, double phase, double length) {
         // Median along the centre line removes isolated bumps without flattening a slope.
@@ -174,10 +236,11 @@ final class CityPlan {
         boolean verge() { return distance > radius; }
         boolean post() { return road.bridge() && verge() && distance >= radius + .4; }
         boolean light() {
+            double lightSide = design != null && (dx < 0 || dx == 0 && dz < 0) ? -side : side;
             // One column of the pavement at regular intervals, staggered across the street.
             return (design == null || design.sidewalk) && rank >= 4 && rank < 7 && !road.dirt() && !road.bridge()
                     && distance > radius + .75 && distance <= radius + 1.5
-                    && Math.floorMod(along, 32) == (side < 0 ? 16 : 0);
+                    && Math.floorMod(along, 32) == (lightSide < 0 ? 16 : 0);
         }
         boolean pier() { return distance < 1.25 && Math.floorMod(along, 24) < 2; }
         Block paving(boolean junction, int voxel) {
@@ -222,7 +285,7 @@ final class CityPlan {
             parts.add(slice);
         }
 
-        private Street better(Street a, Street b) {
+        private Street better(Street a, Street b, Map<Node, Arms> nodes) {
             if (a == null) return b;
             if (a.road.layer() != b.road.layer()) return a.road.layer() > b.road.layer() ? a : b;
             double det = a.dx*b.dz - b.dx*a.dz;
@@ -232,10 +295,13 @@ final class CityPlan {
                     && !a.design.ramp && !b.design.ramp && !a.design.expressway && !b.design.expressway)) {
                 // Grade both directions from the same point, including the marked crossings.
                 double offset = ((b.road.x()-a.road.x())*b.dz - (b.road.z()-a.road.z())*b.dx) / det;
-                int ix = (int)Math.floor(a.road.x()+offset*a.dx), iz = (int)Math.floor(a.road.z()+offset*a.dz);
                 double otherOffset = ((b.road.x()-a.road.x())*a.dz - (b.road.z()-a.road.z())*a.dx) / det;
-                boolean onSegments = !modern || offset >= 0 && offset <= a.length
-                        && otherOffset >= 0 && otherOffset <= b.length;
+                Node node = modern ? sharedNode(a,b,offset,otherOffset) : null;
+                int ix = (int)Math.floor(node == null ? a.road.x()+offset*a.dx : node.x),
+                        iz = (int)Math.floor(node == null ? a.road.z()+offset*a.dz : node.z);
+                // Only absorb floating-point error, never a radius-sized extension past an end.
+                boolean onSegments = !modern || offset >= -NODE_EPSILON && offset <= a.length+NODE_EPSILON
+                        && otherOffset >= -NODE_EPSILON && otherOffset <= b.length+NODE_EPSILON;
                 if (onSegments && Math.abs(ix-a.centreX) <= 16 && Math.abs(iz-a.centreZ) <= 16) {
                     intersection = true;
                     nodeX = ix;
@@ -243,10 +309,11 @@ final class CityPlan {
                 }
                 if (onSegments && !a.verge() && !b.verge()) junction = true;
                 boolean interiorNode = !modern || offset > a.radius && offset < a.length-a.radius
-                        || otherOffset > b.radius && otherOffset < b.length-b.radius;
-                if (onSegments && interiorNode && a.verge() != b.verge() && Math.max(a.rank,b.rank) >= 4) {
+                        || otherOffset > b.radius && otherOffset < b.length-b.radius
+                        || node != null && nodes != null && nodes.containsKey(node) && nodes.get(node).through();
+                if (onSegments && interiorNode && (!modern || nodes != null) && a.verge() != b.verge() && Math.max(a.rank,b.rank) >= 4) {
                     Street street = a.verge() ? b : a;
-                    crossing |= modern ? a.design.crossings() && b.design.crossings() && street.design.crossingStripe(street.side)
+                    crossing |= modern ? a.design.crossings() && b.design.crossings() && street.design.crossingStripe(street.side,street.dx,street.dz)
                             : ((int)Math.floor(street.side) & 1) == 0;
                 }
             }

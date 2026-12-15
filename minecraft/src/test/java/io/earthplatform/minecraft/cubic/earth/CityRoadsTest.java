@@ -76,6 +76,29 @@ class CityRoadsTest {
         }
     }
 
+    @Test void americanMultilaneTwoWayCentreIsContinuousButOtherLaneLinesStayBroken() {
+        for (int lanes : new int[]{4,6,8,12}) {
+            var p = CityRoads.design(road("primary",info("United States of America",true,0,lanes,lanes*3.5,50)),6,1);
+            for (double along : new double[]{-20,-5,0,3.048,5,12,20})
+                assertSame(YELLOW_TERRACOTTA,paint(p,0,along),"Continuous opposing-flow separator: " + lanes);
+            assertSame(WHITE_CONCRETE,paint(p,p.laneWidth,0));
+            assertSame(GRAY_CONCRETE,paint(p,p.laneWidth,5),"Same-direction separators still have gaps");
+            assertSame(GRAY_CONCRETE,p.paving(0,0,5,1,0,false,2),"No centre paint at coarse LOD");
+            assertSame(GRAY_CONCRETE,p.paving(0,0,5,1,0,true,1),"No centre paint in a junction core");
+        }
+        var twoLane = CityRoads.design(road("secondary",info("United States of America",true,0,2,7,50)),5,1);
+        assertSame(YELLOW_TERRACOTTA,paint(twoLane,0,0));
+        assertSame(GRAY_CONCRETE,paint(twoLane,0,5),"Two-lane roads keep dashed yellow");
+        var oneWay = CityRoads.design(road("primary",info("United States of America",true,1,4,14,50)),6,1);
+        assertSame(WHITE_CONCRETE,paint(oneWay,0,0));
+        assertSame(GRAY_CONCRETE,paint(oneWay,0,5));
+        for (int lanes : new int[]{3,5}) {
+            var odd = CityRoads.design(road("primary",info("United States of America",true,0,lanes,lanes*3.5,50)),6,1);
+            assertSame(GRAY_CONCRETE,paint(odd,0,0));
+            assertSame(GRAY_CONCRETE,paint(odd,1.75,0));
+        }
+    }
+
     @Test void britishCentreAndLaneDashesHaveDifferentModulesAndUseSuppliedSpeed() {
         var low = CityRoads.design(road("secondary",info("United Kingdom",true,0,4,13,50)),5,1);
         assertSame(WHITE_CONCRETE,paint(low,0,1.5)); // 2 m centre mark
@@ -199,6 +222,97 @@ class CityRoadsTest {
         var second = new Road(8.5,8.5,8.5,128,"secondary",false,false,false,0,0,0,info);
         var p = plan(new Plain(),0,1,first,second);
         assertTrue(p.cells[8*16+3].state(64,1).is(GRAY_CONCRETE));
+    }
+
+    // Non-axis-aligned, shared mapped endpoints reproduce computed offsets just beyond length
+    // (about 1e-14 blocks) and a reconstructed node of 7.999999999999986 instead of 8.
+    private static Road[] diagonalNode(int arms) {
+        double[][] ends = {{-64.123,-40.456},{80.123,56.456},{56.456,-64.123},{-40.456,80.123}};
+        Road[] roads = new Road[arms];
+        for (int i=0;i<arms;i++) roads[i] = new Road(ends[i][0],ends[i][1],8,8,
+                "secondary",false,false,false,0,0,0,info("United States of America",true,0,2,7,50));
+        return roads;
+    }
+
+    private static Road reversed(Road r) {
+        return new Road(r.endX(),r.endZ(),r.x(),r.z(),r.kind(),r.dirt(),r.bridge(),r.oneWay(),
+                r.layer(),r.after(),r.before(),r.info());
+    }
+
+    private static void assertSamePlan(CityPlan expected, CityPlan actual) {
+        for (int i=0;i<256;i++) {
+            var a = expected.cells[i];
+            var b = actual.cells[i];
+            assertEquals(a == null,b == null,"Cell presence: " + i);
+            if (a == null) continue;
+            assertEquals(a.top(),b.top(),"Surface level: " + i);
+            for (int y=62;y<=70;y++) assertEquals(a.state(y,1),b.state(y,1),"Paint/grade at cell " + i + ", y=" + y);
+        }
+    }
+
+    private static void assertNodeOrders(Plain terrain, CityPlan expected, Road[] roads, int at) {
+        if (at == roads.length) {
+            assertSamePlan(expected,plan(terrain,0,1,roads));
+            return;
+        }
+        for (int i=at;i<roads.length;i++) {
+            Road tmp = roads[at]; roads[at] = roads[i]; roads[i] = tmp;
+            assertNodeOrders(terrain,expected,roads,at+1);
+            tmp = roads[at]; roads[at] = roads[i]; roads[i] = tmp;
+        }
+    }
+
+    @Test void sharedDiagonalTAndFourWayNodesKeepLevelUnpaintedCoresAndStripedApproaches() {
+        var grade = new Plain() {
+            @Override public int land(int x,int z) { return x < 8 || z < 8 ? 63 : 65; }
+        };
+        for (int arms : new int[]{3,4}) {
+            Road[] roads = diagonalNode(arms);
+            var p = plan(grade,0,1,roads);
+            for (int z=7;z<=8;z++) for (int x=7;x<=8;x++) {
+                assertEquals(65,p.cells[z*16+x].top(),"Grade is anchored at mapped (8,8)");
+                assertTrue(p.cells[z*16+x].state(65,1).is(GRAY_CONCRETE),"No longitudinal paint in the core");
+                assertTrue(p.cells[z*16+x].state(66,1).isAir());
+            }
+            assertTrue(p.cells[3*16+8].state(65,1).is(WHITE_CONCRETE),"White approach stripe");
+            assertTrue(p.cells[3*16+9].state(65,1).is(GRAY_CONCRETE),"Asphalt gap beside the stripe");
+            for (int mask=0;mask<(1<<arms);mask++) {
+                Road[] directed = roads.clone();
+                for (int i=0;i<arms;i++) if ((mask & (1<<i)) != 0) directed[i] = reversed(directed[i]);
+                assertNodeOrders(grade,p,directed,0);
+            }
+        }
+    }
+
+    @Test void duplicateArmsAndIneligibleThirdArmsCannotPromoteABendToACrossing() {
+        Road[] node = diagonalNode(3);
+        Road a = node[0], bend = node[2], third = node[1];
+        Road duplicate = new Road(-136.246,-88.912,8,8,"secondary",false,false,false,0,0,0,a.info());
+        var ramp = new RoadInfo(0,true,false,2,7,50,"secondary_link","","United States of America",true);
+        var expressway = new RoadInfo(0,false,true,2,7,50,"","","United States of America",true);
+        for (Road extra : List.of(duplicate,
+                new Road(third.x(),third.z(),8,8,"secondary",false,false,false,1,0,0,third.info()),
+                new Road(third.x(),third.z(),8,8,"secondary",false,true,false,0,0,0,third.info()),
+                new Road(third.x(),third.z(),8,8,"secondary",true,false,false,0,0,0,third.info()),
+                new Road(third.x(),third.z(),8,8,"secondary",false,false,false,0,0,0,ramp),
+                new Road(third.x(),third.z(),8,8,"secondary",false,false,false,0,0,0,expressway))) {
+            var p = plan(new Plain(),0,1,a,bend,extra);
+            assertTrue(p.cells[2*16+8].state(64,1).is(GRAY_CONCRETE),"Two eligible arms do not create a crossing");
+            assertNodeOrders(new Plain(),p,new Road[]{a,bend,extra},0);
+        }
+        var simple = plan(new Plain(),0,1,a,bend);
+        assertTrue(simple.cells[2*16+8].state(64,1).is(GRAY_CONCRETE));
+    }
+
+    @Test void finiteSegmentToleranceDoesNotCreateJunctionsPastMappedEnds() {
+        var info = info("United States of America",true,0,2,7,50);
+        for (double gap : new double[]{1e-5,.25,2}) {
+            var first = new Road(-64,1.5,1.5-gap,1.5,"secondary",false,false,false,0,0,0,info);
+            var second = new Road(1.5,-64,1.5,128,"secondary",false,false,false,0,0,0,info);
+            var p = plan(new Plain(),0,1,first,second);
+            assertTrue(p.cells[1*16+1].state(64,1).is(YELLOW_TERRACOTTA),"No paint suppression beyond end: " + gap);
+            assertSamePlan(p,plan(new Plain(),0,1,second,first));
+        }
     }
 
     @Test void shallowCulvertKeepsPlainPavingInsteadOfWaterbornePaint() {

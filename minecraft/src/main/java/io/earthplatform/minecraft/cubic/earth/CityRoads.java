@@ -131,8 +131,10 @@ final class CityRoads {
                 || standard == Standard.EUROPE || standard == Standard.JAPAN);
     }
 
-    boolean crossingStripe(double side) {
-        return Math.floorMod((int)Math.floor(side * scale), 2) == 0;
+    boolean crossingStripe(double side, double dx, double dz) {
+        // Use the same world-space handedness when a segment is digitised in reverse.
+        double canonicalSide = dx < 0 || dx == 0 && dz < 0 ? -side : side;
+        return Math.floorMod((int)Math.floor(canonicalSide * scale), 2) == 0;
     }
 
     Block paving(double distance, double side, double along, double dx, double dz, boolean junction, int voxel) {
@@ -155,6 +157,9 @@ final class CityRoads {
         if (boundary < 1 || boundary >= lanes || !stripe(at - boundary * laneWidth, halfStripe)) return surface;
         double metre = along * scale;
         boolean centre = !oneWay && boundary * 2 == lanes;
+        // MUTCD Figure 3B-2: double solid yellow on ordinary undivided 4+ lane roads.
+        // At block resolution the pair is represented by one continuous yellow stripe.
+        if (centre && standard == Standard.US && lanes >= 4) return YELLOW_TERRACOTTA;
         double cycle = centre ? period : lanePeriod;
         double paint = centre ? dash : laneDash;
         if (metre - Math.floor(metre / cycle) * cycle >= paint) return surface;
