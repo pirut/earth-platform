@@ -9,7 +9,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,7 +35,9 @@ final class CityTiles {
     private final RotatingCache<Long, Snapshot> loaded = new RotatingCache<>(32);
     private final ConcurrentHashMap<Long, CompletableFuture<Snapshot>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(loaded::shed);
-    private volatile String edition;
+    private String edition;
+    private long lastRefresh;
+    private static final long REFRESH_INTERVAL = Duration.ofMinutes(5).toNanos();
 
     record Snapshot(String edition, CityTile tile) {}
 
@@ -69,19 +70,36 @@ final class CityTiles {
 
     private Snapshot read(int x, int y) throws IOException, InterruptedException {
         Path file = path.resolve(Integer.toString(x)).resolve(y + ".mvt.gz");
+        String savedEdition = null;
         if (Files.exists(file)) {
-            try (DataInputStream in = new DataInputStream(new GZIPInputStream(Files.newInputStream(file)))) {
+            try (var raw = Files.newInputStream(file);
+                 var in = new DataInputStream(new GZIPInputStream(raw))) {
                 String version = in.readUTF();
+                if (!VERSION.matcher("/planet/" + version + "/").matches()) throw new IOException("Invalid city edition");
+                savedEdition = version;
                 int size = in.readInt();
                 byte[] data = bounded(in, MAX_BYTES);
                 if (data.length != size) throw new IOException("Incomplete city snapshot");
                 return new Snapshot(version, CityTile.read(data));
+            } catch (IOException corrupt) {
+                // Only repair a damaged payload if its original edition can still be identified.
+                // Never overwrite a snapshot with a different map, or discard it on a read error.
+                if (!online || savedEdition == null) throw corrupt;
             }
         }
         if (!online) throw new IOException("Unavailable offline");
-        String version = version();
-        URI address = planet.resolve(version + "/14/" + x + "/" + y + ".pbf");
-        byte[] data = fetch(address, MAX_BYTES);
+        String version = savedEdition != null ? savedEdition : version(null);
+        String tilePath = "/14/" + x + "/" + y + ".pbf";
+        byte[] data;
+        try {
+            data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
+        } catch (FileNotFoundException expired) {
+            if (savedEdition != null) throw expired;
+            String refreshed = version(version);
+            if (version.equals(refreshed)) throw expired;
+            version = refreshed;
+            data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
+        }
         CityTile tile = CityTile.read(data);
         Files.createDirectories(file.getParent());
         Path temp = Files.createTempFile(file.getParent(), "map-", ".part");
@@ -91,16 +109,20 @@ final class CityTiles {
                 out.writeInt(data.length);
                 out.write(data);
             }
-            try { Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE); }
-            catch (java.nio.file.AtomicMoveNotSupportedException unsupported) { Files.move(temp, file); }
+            if (savedEdition == null) DiskCache.moveNew(temp, file);
+            else DiskCache.moveIntoPlace(temp, file);
         } finally {
             Files.deleteIfExists(temp);
         }
         return new Snapshot(version, tile);
     }
 
-    private synchronized String version() throws IOException, InterruptedException {
-        if (edition == null) {
+    // Only the first failed request for a retired edition refreshes TileJSON. A missing
+    // tile in the current edition must not cause every worker to refresh the catalogue.
+    private synchronized String version(String expired) throws IOException, InterruptedException {
+        long now = System.nanoTime();
+        if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
+            if (expired != null) lastRefresh = now;
             String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
             var match = VERSION.matcher(json);
             if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
@@ -121,20 +143,37 @@ final class CityTiles {
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
         try {
-            HostBackoff.await(uri);
-            TRANSFERS.acquire();
-            try {
-                HostBackoff.reachable(uri, "Cities");
-                long start = System.nanoTime();
-                HttpResponse<InputStream> response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                try (var raw = response.body(); var deadline = new BodyDeadline(raw, TIMEOUT)) {
-                    int code = response.statusCode();
-                    if (HostBackoff.slowDown(code)) HostBackoff.pause(uri, response, 1, "Cities");
+            for (int attempt = 1; ; attempt++) {
+                HostBackoff.await(uri);
+                TRANSFERS.acquire();
+                try {
+                    HostBackoff.reachable(uri, "Cities");
+                    long start = System.nanoTime();
+                    HttpResponse<InputStream> response;
+                    byte[] body;
+                    int code;
+                    try {
+                        response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                        code = response.statusCode();
+                        try (var raw = response.body(); var deadline = new BodyDeadline(raw, TIMEOUT)) {
+                            body = deadline.stream().readNBytes(code == 200 ? max + 1 : 4096);
+                            if (deadline.timedOut()) throw new IOException("City tile response stalled");
+                        }
+                    } catch (IOException transport) {
+                        HostBackoff.failed(uri, "Cities", transport);
+                        throw transport;
+                    }
+                    if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
+                    else HostBackoff.answered(uri);
+                    if (HostBackoff.slowDown(code)) {
+                        HostBackoff.pause(uri, response, attempt, "Cities");
+                        if (attempt < HostBackoff.ATTEMPTS) continue;
+                    }
+                    if (code == 404 || code == 410) throw new FileNotFoundException("HTTP " + code);
                     if (code != 200 && code != 204) throw new IOException("HTTP " + code);
-                    byte[] body = bounded(deadline.stream(), max);
-                    if (deadline.timedOut() || response.headers().firstValueAsLong("Content-Length").orElse(body.length) != body.length)
+                    if (body.length > max) throw new IOException("City data exceeds size limit");
+                    if (response.headers().firstValueAsLong("Content-Length").orElse(body.length) != body.length)
                         throw new IOException("Incomplete city tile response");
-                    HostBackoff.answered(uri);
                     Downloads.count("Cities", body.length, System.nanoTime() - start);
                     if (body.length >= 2 && body[0] == (byte) 0x1f && body[1] == (byte) 0x8b) {
                         try (var gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
@@ -142,12 +181,9 @@ final class CityTiles {
                         }
                     }
                     return body;
+                } finally {
+                    TRANSFERS.release();
                 }
-            } catch (IOException failure) {
-                HostBackoff.failed(uri, "Cities", failure);
-                throw failure;
-            } finally {
-                TRANSFERS.release();
             }
         } finally {
             DataWaits.after();

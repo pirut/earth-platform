@@ -18,6 +18,10 @@ import static io.earthplatform.geography.globe.CityTiles.SIDE;
 public final class CitySource {
     public static final String ID = "openfreemap-v1";
     public static final String CREDIT = "OpenFreeMap © OpenMapTiles · © OpenStreetMap contributors (ODbL) · openstreetmap.org/copyright";
+    // OpenFreeMap encodes z14 transport and building geometry with a 64-unit overlap.
+    private static final int BUFFER = 64;
+    private static final int ROAD_MARGIN = 18;
+    private static final int WEST = 1, EAST = 2, NORTH = 4, SOUTH = 8;
     private static final int WORLD = SIDE * EXTENT;
     private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
     private final CityTiles tiles;
@@ -29,7 +33,11 @@ public final class CitySource {
     /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
     public record Building(long id, List<double[]> rings, int height, int base, String colour) {}
     public record Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
-                       boolean bridge, boolean oneWay, int layer, double before, double after) {}
+                       boolean bridge, boolean oneWay, int layer, double before, double after) {
+        private Road distances(double from, double to) {
+            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,from,to);
+        }
+    }
     public record Features(List<Building> buildings, List<Road> roads) {}
 
     public CitySource(Path world, GlobeProjection projection, boolean online) {
@@ -45,12 +53,15 @@ public final class CitySource {
     public Features query(int x, int z, int width) {
         if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
         Map<Long, Building> buildings = new LinkedHashMap<>();
-        Set<Road> roads = new LinkedHashSet<>();
+        Map<Road, Road> roads = new LinkedHashMap<>();
         Set<Long> seen = new HashSet<>();
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
         // rectangle between their geographic positions (which may be continents apart).
-        for (int j = 0; j < width + 64; j += 64) for (int i = 0; i < width + 64; i += 64) {
-            double bx = x + Math.min(i, width - 1) + .5, bz = z + Math.min(j, width - 1) + .5;
+        // The tile's own overlap can be narrower than half a road near the poles.
+        int span = width + 2 * ROAD_MARGIN;
+        for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
+            double bx = x - ROAD_MARGIN + Math.min(i, span - 1) + .5;
+            double bz = z - ROAD_MARGIN + Math.min(j, span - 1) + .5;
             GeoPoint p = projection.tryGeographic(bx, bz);
             if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
             int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
@@ -70,7 +81,7 @@ public final class CitySource {
             });
             index.collect(x, z, width, buildings, roads);
         }
-        return new Features(List.copyOf(buildings.values()), List.copyOf(roads));
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()));
     }
 
     private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
@@ -103,7 +114,8 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    private record Lot(Building building, Rectangle2D bounds, int dx, int dz) {}
+    private record Lot(Building building, Rectangle2D bounds, int edges) {}
+    private record Piece(int x, int z, Lot lot) {}
 
     private final class Index {
         final int tx, ty;
@@ -158,14 +170,14 @@ public final class CitySource {
                 }
         }
 
-        void collect(int x, int z, int width, Map<Long, Building> buildings, Set<Road> roads) {
+        void collect(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads) {
             for (int i = cell(x); i <= cell(x + width - 1); i++) for (int j = cell(z); j <= cell(z + width - 1); j++) {
                 Bin bin = bins.get(key(i, j));
                 if (bin == null) continue;
                 for (Lot lot : bin.lots) {
                     if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
                     Building b = lot.building;
-                    if (lot.dx != 0 || lot.dz != 0) {
+                    if (lot.edges != 0) {
                         b = stitched.get(lot);
                         if (b == null) {
                             b = join(lot);
@@ -177,7 +189,9 @@ public final class CitySource {
                 for (Road r : bin.roads) {
                     if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
                             Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
-                    roads.add(r);
+                    if (!r.bridge) roads.putIfAbsent(r, r);
+                    else roads.merge(r.distances(0,0), r, (a,b) ->
+                            a.distances(Math.min(a.before, b.before), Math.min(a.after, b.after)));
                 }
             }
         }
@@ -188,25 +202,44 @@ public final class CitySource {
             Building house = lot.building;
             Area merged = area(house.rings);
             boolean changed = false;
-            for (int i = 0; i <= Math.abs(lot.dx); i++) for (int j = 0; j <= Math.abs(lot.dz); j++) {
-                if (i + j == 0) continue;
-                int u = tx + i * lot.dx, v = ty + j * lot.dz;
-                if (v < 0 || v >= SIDE) continue;
-                CityTiles.Snapshot neighbour = tiles.at(u, v);
-                if (!edition.equals(neighbour.edition())) continue;
-                for (var other : neighbour.tile().buildings) {
-                    if (other.height() != house.height || other.base() != house.base) continue;
-                    int[] exterior = other.rings().getFirst();
-                    if (!touches(exterior, u - tx, v - ty)) continue;
-                    Lot part = lot(u, v, other);
-                    if (part == null || !lot.bounds.intersects(part.bounds)) continue;
-                    if (Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
-                    Area next = area(part.building.rings);
-                    Area same = new Area(next);
-                    same.intersect(merged);
-                    if (same.isEmpty()) continue;
-                    merged.add(next);
-                    changed = true;
+            // A corner lot can turn south only after crossing east. Follow each overlapping
+            // fragment's own edges, bounded even for a malformed, world-spanning polygon.
+            ArrayDeque<Piece> queue = new ArrayDeque<>();
+            queue.add(new Piece(tx, ty, lot));
+            Map<Long, BitSet> matched = new HashMap<>();
+            int remaining = 64;
+            while (!queue.isEmpty() && remaining-- > 0) {
+                Piece piece = queue.remove();
+                for (int edge = WEST; edge <= SOUTH; edge <<= 1) {
+                    if ((piece.lot.edges & edge) == 0) continue;
+                    int dx = edge == WEST ? -1 : edge == EAST ? 1 : 0;
+                    int dz = edge == NORTH ? -1 : edge == SOUTH ? 1 : 0;
+                    int u = piece.x + dx, v = piece.z + dz;
+                    if (v < 0 || v >= SIDE || Math.abs(u-tx) > 2 || Math.abs(v-ty) > 2) continue;
+                    CityTiles.Snapshot neighbour = tiles.at(u, v);
+                    if (!edition.equals(neighbour.edition())) continue;
+                    BitSet seen = matched.computeIfAbsent(key(u,v), k -> new BitSet());
+                    var candidates = neighbour.tile().buildings;
+                    for (int i = 0; i < candidates.size(); i++) {
+                        if (seen.get(i)) continue;
+                        var other = candidates.get(i);
+                        if (other.height() != house.height || other.base() != house.base ||
+                                !Objects.equals(other.colour(), house.colour)) continue;
+                        if (!touches(other.rings().getFirst(), dx, dz)) continue;
+                        Lot part = lot(u, v, other);
+                        if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
+                        if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
+                        Area next = area(part.building.rings);
+                        Area same = new Area(next);
+                        same.intersect(merged);
+                        if (same.isEmpty()) continue;
+                        seen.set(i);
+                        queue.add(new Piece(u, v, part));
+                        if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
+                            merged.add(next);
+                            changed = true;
+                        }
+                    }
                 }
             }
             if (!changed) return house;
@@ -217,14 +250,15 @@ public final class CitySource {
     }
 
     private static boolean clipped(int[] line, int i) {
-        return line[i] <= 0 || line[i] >= EXTENT || line[i+1] <= 0 || line[i+1] >= EXTENT;
+        return line[i] <= -BUFFER || line[i] >= EXTENT + BUFFER ||
+                line[i+1] <= -BUFFER || line[i+1] >= EXTENT + BUFFER;
     }
 
     private static boolean touches(int[] ring, int dx, int dz) {
         boolean x = dx == 0, z = dz == 0;
         for (int i = 0; i < ring.length; i += 2) {
-            x |= dx > 0 ? ring[i] <= 64 : ring[i] >= EXTENT - 64;
-            z |= dz > 0 ? ring[i+1] <= 64 : ring[i+1] >= EXTENT - 64;
+            x |= dx > 0 ? ring[i] <= BUFFER : ring[i] >= EXTENT - BUFFER;
+            z |= dz > 0 ? ring[i+1] <= BUFFER : ring[i+1] >= EXTENT - BUFFER;
         }
         return x && z;
     }
@@ -233,7 +267,7 @@ public final class CitySource {
 
     private Lot lot(int tx, int ty, CityTile.Building b) {
         List<double[]> rings = new ArrayList<>(b.rings().size());
-        int dx = 0, dz = 0;
+        int edges = 0;
         Rectangle2D box = null;
         for (int[] line : b.rings()) {
             double[] p = project(tx, ty, line);
@@ -241,16 +275,16 @@ public final class CitySource {
                 if (jump(p, i, j, line)) return null;
                 if (box == null) box = new Rectangle2D.Double(p[i], p[i+1], 0, 0);
                 else box.add(p[i], p[i+1]);
-                if (line[i] < 0) dx = -1;
-                if (line[i] > EXTENT) dx = 1;
-                if (line[i+1] < 0) dz = -1;
-                if (line[i+1] > EXTENT) dz = 1;
+                if (line[i] < 0) edges |= WEST;
+                if (line[i] > EXTENT) edges |= EAST;
+                if (line[i+1] < 0) edges |= NORTH;
+                if (line[i+1] > EXTENT) edges |= SOUTH;
             }
             rings.add(p);
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, dx, dz);
+        return new Lot(house, box, edges);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

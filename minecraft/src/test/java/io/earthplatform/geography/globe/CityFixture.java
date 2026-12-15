@@ -53,7 +53,11 @@ public final class CityFixture {
     }
 
     static byte[] road(String brunnel, String kind) {
-        Message line = new Message().number(9).delta(70).delta(64).number(10).delta(-120).delta(40);
+        return road(brunnel, kind, 70,64,-50,104);
+    }
+
+    static byte[] road(String brunnel, String kind, int x, int z, int endX, int endZ) {
+        Message line = new Message().number(9).delta(x).delta(z).number(10).delta(endX-x).delta(endZ-z);
         Message feature = new Message().field(18, new byte[]{0,0,1,1}).number(24).number(2).field(34,line);
         Message layer = new Message().text(10,"transportation").field(18,feature).text(26,"class").text(26,"brunnel")
                 .field(34,new Message().text(10,kind)).field(34,new Message().text(10,brunnel));

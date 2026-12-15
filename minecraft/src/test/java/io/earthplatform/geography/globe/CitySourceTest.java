@@ -77,6 +77,103 @@ class CitySourceTest {
         }
     }
 
+    @Test void globeWrapIsLocalAndDymaxionCutDoesNotDrawASpanningRoad(@TempDir Path world) throws Exception {
+        // Both copies of a street crossing the antimeridian should be locally continuous.
+        CityFixture.write(world,16383,8192, CityFixture.road("","minor",4048,200,4144,200));
+        CityFixture.write(world,0,8192, CityFixture.road("","minor",-48,200,48,200));
+        int edge = (int)(MercatorGrid.UNIT.worldWidthBlocks()/2);
+        var mercator = new CitySource(world,MercatorGrid.UNIT,false);
+        for (int x : new int[]{edge,-edge}) {
+            var roads = mercator.query(x-8,115,16).roads();
+            assertEquals(1,roads.size());
+            assertTrue(Math.abs(roads.getFirst().x()-x) < 31);
+            assertTrue(Math.abs(roads.getFirst().endX()-x) < 31);
+        }
+        // Tile 31/7800 straddles a cut through the Pacific in the BTE net.
+        CityFixture.write(world,31,7800, CityFixture.road("","primary",410,2048,3686,2048));
+        var grid = new BteDymaxionProjection(1);
+        double[] west = grid.toBlock(8.570157714682571,31.1*360/16384-180);
+        double[] east = grid.toBlock(8.570157714682571,31.9*360/16384-180);
+        assertTrue(Math.hypot(east[0]-west[0],east[1]-west[1]) > 100000);
+        var dymaxion = new CitySource(world,grid,false);
+        assertTrue(dymaxion.query((int)west[0]-8,(int)west[1]-8,16).roads().isEmpty());
+    }
+
+    @Test void bentBuildingStitchesThroughTheMiddleTile(@TempDir Path world) throws Exception {
+        CityFixture.write(world,8191,8191,CityFixture.building(28,
+                new int[]{3896,3896, 4160,3896, 4160,3956, 3896,3956}));
+        CityFixture.write(world,8192,8191,CityFixture.building(28,
+                new int[]{-64,3896, 200,3896, 200,4160, 140,4160, 140,3956, -64,3956}));
+        CityFixture.write(world,8192,8192,CityFixture.building(28,
+                new int[]{140,-64, 200,-64, 200,200, 140,200}));
+        var source = new CitySource(world, MercatorGrid.UNIT, false);
+        long id = source.query(-100,-100,8).buildings().getFirst().id();
+        assertEquals(id, source.query(92,-100,8).buildings().getFirst().id());
+        assertEquals(id, source.query(92,92,8).buildings().getFirst().id());
+    }
+
+    @Test void bridgeInOverlapKeepsOneRealAbutment(@TempDir Path world) throws Exception {
+        for (int dx : new int[]{0,4096}) {
+            CityFixture.write(world,8192-dx/4096,8192, CityFixture.road("bridge","primary",dx-10,200,dx+48,200));
+        }
+        var source = new CitySource(world, MercatorGrid.UNIT, false);
+        var roads = source.query(-5,115,16).roads();
+        assertEquals(1,roads.size());
+        assertEquals(0,roads.getFirst().before());
+        assertEquals(0,roads.getFirst().after());
+        assertEquals(roads,source.query(20,115,4).roads());
+    }
+
+    @Test void narrowPolarOverlapIncludesRoadAcrossSeam(@TempDir Path world) throws Exception {
+        var grid = new MercatorGrid(6);
+        int ty = 2300;
+        int z = (int)Math.floor((ty + .5 - 8192) * grid.worldWidthBlocks() / CityTiles.SIDE);
+        CityFixture.write(world,8191,ty, CityFixture.road("","motorway",4026,1600,4026,2400));
+        CityFixture.write(world,8192,ty, new byte[0]);
+        var roads = new CitySource(world,grid,false).query(1,z,4).roads();
+        assertEquals(1,roads.size());
+        assertTrue(roads.getFirst().x() < -6);
+    }
+
+    @Test void retiredEditionRefreshesOnceAndSlowdownsDoNotPoisonTheHost(@TempDir Path cache) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
+        var versions = new AtomicInteger();
+        var replies = new AtomicInteger();
+        server.createContext("/planet/", request -> {
+            String path = request.getRequestURI().getPath();
+            int status = 200;
+            byte[] answer = {};
+            if (path.endsWith("latest")) {
+                answer = ("/planet/2026010" + versions.incrementAndGet() + "_000000_pt/").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            } else if (path.contains("20260101")) status = 410;
+            else if (path.endsWith("2.pbf")) status = 500;
+            else if (path.endsWith("3.pbf")) status = 404;
+            else {
+                status = switch (replies.incrementAndGet()) { case 1 -> 429; case 2 -> 503; default -> 200; };
+                request.getResponseHeaders().add("Retry-After", "1");
+                if (status == 200) answer = CityFixture.road("", "primary");
+            }
+            request.sendResponseHeaders(status, answer.length);
+            try (var out = request.getResponseBody()) { out.write(answer); }
+        });
+        server.start();
+        try {
+            var tiles = new CityTiles(cache,uri,true);
+            assertEquals("20260102_000000_pt", tiles.at(1,1).edition());
+            assertEquals(3, replies.get());
+            for (int y : new int[]{2,3}) for (int i=0; i<4; i++) {
+                assertThrows(MissingTerrainException.class, () -> tiles.at(1,y));
+                assertFalse(HostBackoff.isDown(uri));
+            }
+            assertEquals(2, versions.get());
+            assertFalse(java.nio.file.Files.exists(cache.resolve("1/3.mvt.gz")));
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(uri);
+        }
+    }
+
     @Test void corruptResponseIsRetriedAndOnlyGoodDataIsFrozen(@TempDir Path cache) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var count = new AtomicInteger();
@@ -94,6 +191,12 @@ class CitySourceTest {
             assertThrows(MissingTerrainException.class, () -> tiles.at(5,7));
             assertEquals(1, tiles.at(5,7).tile().roads.size());
             assertEquals(2, count.get());
+            Path file = cache.resolve("5/7.mvt.gz");
+            var bytes = java.nio.file.Files.readAllBytes(file);
+            java.nio.file.Files.write(file,Arrays.copyOf(bytes, bytes.length - 6));
+            assertThrows(MissingTerrainException.class, () -> new CityTiles(cache,uri,false).at(5,7));
+            assertEquals(1,new CityTiles(cache,uri,true).at(5,7).tile().roads.size());
+            assertEquals(3,count.get());
         } finally {
             server.stop(0);
         }
