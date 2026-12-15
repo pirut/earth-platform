@@ -174,6 +174,34 @@ class CitySourceTest {
         }
     }
 
+    @Test void failedEditionLookupDoesNotSuppressTheNextRetry(@TempDir Path cache) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
+        var versions = new AtomicInteger();
+        server.createContext("/planet/", request -> {
+            String path = request.getRequestURI().getPath();
+            int code = path.contains("20260101") ? 404 : 200;
+            byte[] data = {};
+            if (path.endsWith("latest")) {
+                int n = versions.incrementAndGet();
+                if (n == 2) code = 500;
+                else data = ("/planet/2026010" + n + "_000000_pt/").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            } else if (code == 200) data = CityFixture.road("", "minor");
+            request.sendResponseHeaders(code,data.length);
+            try (var out = request.getResponseBody()) { out.write(data); }
+        });
+        server.start();
+        try {
+            var tiles = new CityTiles(cache,uri,true);
+            assertThrows(MissingTerrainException.class, () -> tiles.at(1,1));
+            assertEquals("20260103_000000_pt",tiles.at(1,1).edition());
+            assertEquals(3,versions.get());
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(uri);
+        }
+    }
+
     @Test void corruptResponseIsRetriedAndOnlyGoodDataIsFrozen(@TempDir Path cache) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var count = new AtomicInteger();

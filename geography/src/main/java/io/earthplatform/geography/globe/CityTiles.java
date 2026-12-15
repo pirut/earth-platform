@@ -110,7 +110,7 @@ final class CityTiles {
                 out.write(data);
             }
             if (savedEdition == null) DiskCache.moveNew(temp, file);
-            else DiskCache.moveIntoPlace(temp, file);
+            else DiskCache.moveReplacing(temp, file);
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -122,11 +122,11 @@ final class CityTiles {
     private synchronized String version(String expired) throws IOException, InterruptedException {
         long now = System.nanoTime();
         if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
-            if (expired != null) lastRefresh = now;
             String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
             var match = VERSION.matcher(json);
             if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
             edition = match.group(1);
+            if (expired != null) lastRefresh = System.nanoTime();
         }
         return edition;
     }
