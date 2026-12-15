@@ -38,7 +38,15 @@ public final class CitySource {
             return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,from,to);
         }
     }
-    public record Features(List<Building> buildings, List<Road> roads) {}
+    public record Features(List<Building> buildings, List<Road> roads, CityWaterfront waterfront) {
+        public Features {
+            waterfront = waterfront == null ? CityWaterfront.EMPTY : waterfront;
+        }
+
+        public Features(List<Building> buildings, List<Road> roads) {
+            this(buildings, roads, CityWaterfront.EMPTY);
+        }
+    }
 
     public CitySource(Path world, GlobeProjection projection, boolean online) {
         this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online), projection);
@@ -51,10 +59,20 @@ public final class CitySource {
 
     /** Read only tiles intersecting a near or zoomed view. Never called by a coarse preview. */
     public Features query(int x, int z, int width) {
+        return query(x, z, width, false);
+    }
+
+    /**
+     * Read only tiles intersecting the view, optionally populating {@link Features#waterfront()}
+     * over {@code [x - 12, x + width + 12) × [z - 12, z + width + 12)} without extra tile downloads.
+     */
+    public Features query(int x, int z, int width, boolean detailed) {
         if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
         Map<Long, Building> buildings = new LinkedHashMap<>();
         Map<Road, Road> roads = new LinkedHashMap<>();
         Set<Long> seen = new HashSet<>();
+        List<CityWaterfront.TileSlice> waterfrontTiles = detailed ? new ArrayList<>(4) : null;
+        boolean anyWaterfront = false;
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
         // rectangle between their geographic positions (which may be continents apart).
         // The tile's own overlap can be narrower than half a road near the poles.
@@ -80,8 +98,16 @@ public final class CitySource {
                 return result;
             });
             index.collect(x, z, width, buildings, roads);
+            if (detailed) {
+                CityWaterfront.TileData data = index.waterfront();
+                waterfrontTiles.add(new CityWaterfront.TileSlice(tx, ty, data));
+                if (!data.isEmpty()) anyWaterfront = true;
+            }
         }
-        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()));
+        CityWaterfront waterfront = detailed && anyWaterfront
+                ? CityWaterfront.of(x, z, width, projection, waterfrontTiles)
+                : CityWaterfront.EMPTY;
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()), waterfront);
     }
 
     private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
@@ -110,6 +136,27 @@ public final class CitySource {
         return Math.hypot(points[i] - points[j], points[i+1] - points[j+1]) > 3 * metres + 4;
     }
 
+    private CityWaterfront.TileData buildWaterfront(int tx, int ty, CityTile tile) {
+        if (tile == null || (tile.areas.isEmpty() && tile.strokes.isEmpty())) return CityWaterfront.TileData.EMPTY;
+        List<CityWaterfront.Segment> segments = tile.strokes.isEmpty() ? List.of() : new ArrayList<>(tile.strokes.size());
+        for (CityTile.Stroke stroke : tile.strokes) {
+            double[] p = project(tx, ty, stroke.line());
+            boolean pier = (stroke.flags() & CityWaterfront.PIER) != 0;
+            double groundMetres = pier ? 1.5 : 4.0;
+            double minRadius = pier ? 1.0 : 2.0;
+            double maxRadius = pier ? 3.0 : 6.0;
+            for (int i = 2; i < p.length; i += 2) {
+                if (jump(p, i - 2, i, stroke.line())) continue;
+                double x0 = p[i - 2], z0 = p[i - 1], x1 = p[i], z1 = p[i + 1];
+                if (x0 == x1 && z0 == z1) continue;
+                double scale = Math.clamp(projection.groundMetresPerBlock(0.5 * (x0 + x1), 0.5 * (z0 + z1)), 0.25, 4.0);
+                double radius = Math.clamp(groundMetres / scale, minRadius, maxRadius);
+                segments.add(new CityWaterfront.Segment(x0, z0, x1, z1, radius, stroke.flags()));
+            }
+        }
+        return CityWaterfront.TileData.of(tile.areas, segments);
+    }
+
     private static class Bin {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
@@ -122,17 +169,22 @@ public final class CitySource {
         final String edition;
         final Map<Long, Bin> bins = new HashMap<>();
         final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
+        private CityTile rawTile;
+        private volatile CityWaterfront.TileData waterfrontData;
 
         Index(int tx, int ty) {
             this.tx = tx;
             this.ty = ty;
             CityTiles.Snapshot snapshot = tiles.at(tx, ty);
             edition = snapshot.edition();
-            for (var b : snapshot.tile().buildings) {
+            CityTile tile = snapshot.tile();
+            if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
+            else waterfrontData = CityWaterfront.TileData.EMPTY;
+            for (var b : tile.buildings) {
                 Lot lot = lot(tx, ty, b);
                 if (lot != null) insert(lot.bounds, lot, null);
             }
-            for (var r : snapshot.tile().roads) {
+            for (var r : tile.roads) {
                 double[] p = project(tx, ty, r.line());
                 // Distance from a bridge's abutments, across bends. A clip edge is not an
                 // abutment. Keep the full deck height through the tile's overlap.
@@ -158,6 +210,18 @@ public final class CitySource {
                                 Math.abs(px-qx)+36, Math.abs(pz-qz)+36), null, road);
                     }
                 }
+            }
+        }
+
+        CityWaterfront.TileData waterfront() {
+            CityWaterfront.TileData cached = waterfrontData;
+            if (cached != null) return cached;
+            synchronized (this) {
+                if (waterfrontData != null) return waterfrontData;
+                CityWaterfront.TileData built = buildWaterfront(tx, ty, rawTile);
+                waterfrontData = built;
+                rawTile = null;
+                return built;
             }
         }
 

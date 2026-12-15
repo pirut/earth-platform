@@ -6,6 +6,10 @@
    "thanks": "Thank you to © OpenStreetMap contributors for mapping streets and buildings, to © OpenMapTiles for the vector tiles and to OpenFreeMap for hosting them."
   },
   {
+   "name": "West Palm Beach building heights",
+   "thanks": "A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida."
+  },
+  {
    "name": "Elevation: AWS Terrain Tiles",
    "thanks": "Thank you to Mapzen and the Tilezen community for assembling these tiles from dozens of national surveys, to Amazon Web Services for hosting them openly, and to every agency listed below."
   },

@@ -12,6 +12,12 @@ The same credits appear in game under Mods → Earth Platform, on the Credits pa
 
 [OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles only in worlds with Cities & Roads enabled. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
 
+## West Palm Beach building heights (bundled)
+
+A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. It fills missing building height attributes. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing.
+
+[Source lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json). No OpenStreetMap data is bundled.
+
 ## Elevation: AWS Terrain Tiles
 
 **What it gives Earth Platform:** The shape of the whole planet: every mountain, valley and sea floor starts here.

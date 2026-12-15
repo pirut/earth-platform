@@ -53,16 +53,38 @@ final class CityBuilding {
     private static final Palette BLUE_GLASS = new Palette(CYAN_TERRACOTTA, LIGHT_GRAY_CONCRETE, POLISHED_ANDESITE,
             CYAN_STAINED_GLASS, STONE_BRICKS, SMOOTH_STONE);
 
+    // Warm-coast forms in detailed worlds. Zero keeps the original styles.
+    private static final int BALCONY = 1, GLASS = 2, MEDITERRANEAN = 3, MODERN = 4, COTTAGE = 5;
+    // Rooftop kit: a stair and lift housing, or a small group of plant units.
+    private static final int CORE = 1, PLANT = 2;
+    // Stucco in the proportions seen along warm, sunny waterfronts: white, cream, peach.
+    private static final Block[] STUCCO = {WHITE_CONCRETE, SMOOTH_SANDSTONE, CALCITE, WHITE_TERRACOTTA,
+            SMOOTH_SANDSTONE, WHITE_CONCRETE, SMOOTH_QUARTZ, WHITE_TERRACOTTA};
+    private static final Block[] MEMBRANES = {CALCITE, POLISHED_DIORITE, CALCITE, SMOOTH_QUARTZ};
+    private static final Block[] METAL_ROOFS = {SMOOTH_STONE, POLISHED_DIORITE, WHITE_CONCRETE};
+    // Average texture colours, for matching a mapped colour to a facade material.
+    private static final Block[] CLADDING = {WHITE_CONCRETE, SMOOTH_QUARTZ, CALCITE, POLISHED_DIORITE, SMOOTH_SANDSTONE,
+            SANDSTONE, WHITE_TERRACOTTA, PINK_TERRACOTTA, TERRACOTTA, ORANGE_TERRACOTTA, RED_TERRACOTTA, BRICKS,
+            YELLOW_TERRACOTTA, BROWN_TERRACOTTA, LIGHT_GRAY_TERRACOTTA, LIGHT_GRAY_CONCRETE, CLAY, LIGHT_BLUE_TERRACOTTA,
+            CYAN_TERRACOTTA, GREEN_TERRACOTTA, LIME_TERRACOTTA, GRAY_CONCRETE, POLISHED_BLACKSTONE, MUD_BRICKS};
+    private static final int[] CLADDING_RGB = {0xcfd5d6, 0xece6df, 0xdfe0dc, 0xc1c1c3, 0xe0d6aa,
+            0xd8cb9b, 0xd2b2a1, 0xa24e4f, 0x985e43, 0xa25426, 0x8f3d2e, 0x976253,
+            0xba8523, 0x4d3324, 0x876b62, 0x7d7d73, 0xa0a6b3, 0x716d8a,
+            0x575b5b, 0x4c532a, 0x677535, 0x36393d, 0x35303a, 0x89684f};
+
     private final List<double[]> rings;
     final double minX, maxX, minZ, maxZ;
     final int ground, bottom, height, top;
     final long id;
-    private final double ax, az, mid, across, depth;
-    private final int front, storey, bay, rise, style;
+    private final double ax, az, mid, across, depth, reach;
+    private final int front, storey, bay, rise, style, form;
     private final Palette palette;
     private final Block wall;
-    private final boolean tower, house, hipped, parapet, mansard;
+    private final boolean tower, house, hipped, parapet, mansard, coastal, terraced, solidRail;
     private final Block roofMaterial;
+    // Warm coast only: the opaque stand-in for glass in distant voxels, and the flat deck inside a tiled rim.
+    private final Block proxy, deck;
+    private final long look;
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -102,6 +124,7 @@ final class CityBuilding {
         mid = (lo + hi) / 2;
         across = (from + to) / 2;
         depth = Math.max(1, (to - from) / 2);
+        reach = Math.max(1, (hi - lo) / 2);
         int x = (int) Math.floor((left + right) / 2), z = (int) Math.floor((north + south) / 2);
         double scale = terrain.scale(x, z);
         double area = (hi - lo) * depth * 2 * scale * scale;
@@ -109,9 +132,14 @@ final class CityBuilding {
         int realm = terrain.realm(x, z);
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
+        boolean detailed = terrain.detailedCities();
         // OpenMapTiles gives unmeasured buildings a nominal five metres. Preserve mapped parts.
         int h = feature.height();
-        if (h == 5 && feature.base() == 0) {
+        boolean nominal = h == 5 && feature.base() == 0;
+        // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
+        int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
+        if (surveyed > 0) h = Math.max(3, surveyed);
+        else if (nominal) {
             int floors = area < 46 ? 1 : area < 240 ? 1 + (int)(hash & 1)
                     : area > 1800 ? 2 + (int)(hash & 1) : 2 + Math.floorMod(hash, 4);
             int neighbourhood = area > 75 ? terrain.typicalHeight(x, z) : 0;
@@ -127,22 +155,185 @@ final class CityBuilding {
         top = ground + h;
         tower = h >= 36;
         house = h <= 12 && area <= 420 && feature.base() == 0;
-        // Mapped setbacks and the spire often come as independent polygons. A named
-        // finish governs the whole facade, including mullions, glass and horizontal bands.
-        Palette finish = finish(feature.colour());
-        style = finish == LIMESTONE ? 3 : finish == STEEL ? 1 : finish == BLUE_GLASS ? 2 : (int)(hash >>> 9) & 7;
-        Palette[] set = tower ? TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
-        palette = finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
-        wall = colour(feature.colour(), palette.wall);
-        storey = tower || !house && (style & 1) == 0 ? 4 : 3;
-        bay = tower ? 4 + style % 3 : 3 + (style & 1);
-        boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
-        boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
-        rise = pitched || attic ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(height-3, attic ? 3 : 6)) : 0;
-        mansard = stone && attic;
-        roofMaterial = stone && !tower && !house ? STONE_BRICKS : palette.roof;
-        hipped = attic || (style & 1) == 0;
-        parapet = rise == 0 && height > 4 && (style & 2) == 0;
+        // Asked once per building, so a footprint never straddles two looks.
+        coastal = detailed && terrain.warmCoast(x, z);
+        if (!coastal) {
+            look = 0;
+            form = 0;
+            proxy = null;
+            deck = null;
+            solidRail = false;
+            // Mapped setbacks and the spire often come as independent polygons. A named
+            // finish governs the whole facade, including mullions, glass and horizontal bands.
+            Palette finish = finish(feature.colour());
+            style = finish == LIMESTONE ? 3 : finish == STEEL ? 1 : finish == BLUE_GLASS ? 2 : (int)(hash >>> 9) & 7;
+            Palette[] set = tower ? TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
+            palette = finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
+            wall = colour(feature.colour(), palette.wall);
+            storey = tower || !house && (style & 1) == 0 ? 4 : 3;
+            bay = tower ? 4 + style % 3 : 3 + (style & 1);
+            boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
+            boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
+            rise = pitched || attic ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(height-3, attic ? 3 : 6)) : 0;
+            mansard = stone && attic;
+            roofMaterial = stone && !tower && !house ? STONE_BRICKS : palette.roof;
+            hipped = attic || (style & 1) == 0;
+            parapet = rise == 0 && height > 4 && (style & 2) == 0;
+            terraced = tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
+            return;
+        }
+        // Tower parts and raised parts share a look with the rest of their block, so a podium,
+        // its setbacks and its crown read as one building. Houses and low lots vary one by one.
+        boolean part = tower || feature.base() > 0;
+        long key = part ? ((long) Math.floorDiv(x, 48) << 32) ^ (Math.floorDiv(z, 48) & 0xffffffffL) : id;
+        look = mix(key ^ mix(seed ^ 0x57a7c0a5e1L));
+        String named = feature.colour();
+        int rgb = rgb(named);
+        boolean metal = metal(named);
+        boolean glassy = metal || named.equalsIgnoreCase("glass") || rgb >= 0 && blue(rgb);
+        Block tinted = colour(named, null);
+        if (tinted == null && rgb >= 0) tinted = nearest(rgb);
+        int roll = (int) Math.floorMod(look >>> 20, 100);
+        // Tiled revival styles suit villas, hotels and shopfronts, not big-box lots.
+        boolean villa = area < 3000;
+        int f;
+        if (house) f = roll < 55 ? MEDITERRANEAN : roll < 78 ? MODERN : COTTAGE;
+        else if (glassy) f = GLASS;
+        else if (tower) f = roll < 42 ? BALCONY : roll < 68 ? MEDITERRANEAN : roll < 86 && tinted == null ? GLASS : MODERN;
+        else if (height >= 15) f = roll < 40 ? BALCONY : roll < 72 && villa ? MEDITERRANEAN : MODERN;
+        else f = roll < 45 && villa ? MEDITERRANEAN : MODERN;
+        form = f;
+        style = (int)(look >>> 9) & 7;
+        Block skin = f == GLASS ? ((look >>> 26 & 1) == 0 ? SMOOTH_QUARTZ : POLISHED_DIORITE)
+                : tinted != null ? tinted : STUCCO[(int)(look >>> 24) & 7];
+        Block trim = f == MEDITERRANEAN && !house ? (skin == SMOOTH_SANDSTONE ? CUT_SANDSTONE : SMOOTH_SANDSTONE)
+                : skin == SMOOTH_QUARTZ ? WHITE_CONCRETE : SMOOTH_QUARTZ;
+        Block frame = f == GLASS ? skin : f == MODERN && !house ? POLISHED_DIORITE : trim;
+        Block glazing;
+        if (f == GLASS) {
+            glazing = metal ? LIGHT_GRAY_STAINED_GLASS
+                    : rgb >= 0 && glassy ? (luma(rgb) < 90 ? GRAY_STAINED_GLASS
+                        : (rgb >> 8 & 255) + 16 >= (rgb & 255) ? CYAN_STAINED_GLASS : LIGHT_BLUE_STAINED_GLASS)
+                    : (look >>> 28 & 1) == 0 ? CYAN_STAINED_GLASS : LIGHT_BLUE_STAINED_GLASS;
+        } else if (f == BALCONY) {
+            Block[] tints = {CYAN_STAINED_GLASS, LIGHT_BLUE_STAINED_GLASS, LIGHT_GRAY_STAINED_GLASS};
+            glazing = tints[(int) Math.floorMod(look >>> 28, 3)];
+        } else if (f == MODERN && !house) {
+            glazing = (look >>> 28 & 1) == 0 ? LIGHT_BLUE_STAINED_GLASS : GRAY_STAINED_GLASS;
+        } else {
+            glazing = (look >>> 28 & 1) == 0 ? GRAY_STAINED_GLASS : LIGHT_GRAY_STAINED_GLASS;
+        }
+        Block tile = (look >>> 32 & 3) == 0 ? TERRACOTTA : ORANGE_TERRACOTTA;
+        Block membrane = MEMBRANES[(int)(look >>> 34) & 3];
+        Block cover = f == MEDITERRANEAN ? tile : f == COTTAGE ? METAL_ROOFS[(int) Math.floorMod(look >>> 34, 3)] : membrane;
+        palette = new Palette(skin, trim, frame, glazing, cover, house ? BIRCH_PLANKS : SMOOTH_STONE);
+        wall = skin;
+        // Sunlit glass reads as pale blue-grey from afar. A mapped glass colour keeps its own match.
+        proxy = f == GLASS && glassy && tinted != null ? tinted : CLAY;
+        storey = !house && (f == GLASS || f == MODERN) ? 4 : 3;
+        int pair = (int)(look >>> 36 & 1);
+        bay = house ? 3 + pair : f == BALCONY ? 4 + pair : f == MODERN ? 4 + 2*pair : 3;
+        int r = 0;
+        if (house) {
+            if (f != MODERN && h >= 5) r = Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, 6));
+        } else if (f == MEDITERRANEAN && height >= 8 && (tower || feature.base() == 0)) {
+            // A tiled pyramid crowns a tower; a lower block gets a tiled rim round a flat deck.
+            r = Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, tower ? 6 : 3));
+        }
+        rise = r;
+        deck = f == MEDITERRANEAN && !house && !tower ? membrane : cover;
+        mansard = false;
+        roofMaterial = cover;
+        hipped = true;
+        parapet = rise == 0 && height > 4;
+        solidRail = (look >>> 48 & 1) == 0;
+        terraced = tower && height > 50 && bottom == ground && depth > 6 && (f == BALCONY || f == MODERN)
+                && (look >>> 44 & 1) == 0;
+    }
+
+    private static int luma(int rgb) {
+        return ((rgb >> 16) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114) / 1000;
+    }
+
+    private static boolean blue(int rgb) {
+        int r = rgb >> 16, g = rgb >> 8 & 255, b = rgb & 255;
+        return b > r + 24 && g > r;
+    }
+
+    private static boolean metal(String name) {
+        String value = name.toLowerCase(java.util.Locale.ROOT);
+        return value.equals("silver") || value.equals("metal") || value.equals("steel") || value.equals("aluminium");
+    }
+
+    /** A mapped colour as RGB, or -1. Covers hex and the common names mappers use. */
+    static int rgb(String name) {
+        String value = name.toLowerCase(java.util.Locale.ROOT).trim();
+        if (value.startsWith("#") && (value.length() == 7 || value.length() == 4)) {
+            for (int i = 1; i < value.length(); i++) if (Character.digit(value.charAt(i), 16) < 0) return -1;
+            if (value.length() == 4) value = "#" + value.charAt(1) + value.charAt(1) + value.charAt(2) + value.charAt(2)
+                    + value.charAt(3) + value.charAt(3);
+            return Integer.parseInt(value.substring(1), 16);
+        }
+        return switch (value) {
+            case "white" -> 0xffffff;
+            case "ivory" -> 0xfffff0;
+            case "beige" -> 0xf5f5dc;
+            case "cream" -> 0xfffdd0;
+            case "tan" -> 0xd2b48c;
+            case "sandstone" -> 0xd8cb9b;
+            case "yellow" -> 0xf0dc82;
+            case "orange" -> 0xe59866;
+            case "peach" -> 0xffdab9;
+            case "pink" -> 0xf4c2c2;
+            case "salmon" -> 0xfa8072;
+            case "red", "brick" -> 0xa0503c;
+            case "brown" -> 0x8b5a2b;
+            case "grey", "gray" -> 0x808080;
+            case "lightgrey", "lightgray", "light_grey", "light_gray" -> 0xd3d3d3;
+            case "darkgrey", "darkgray", "dark_grey", "dark_gray" -> 0x505050;
+            case "silver", "steel", "aluminium" -> 0xc0c0c0;
+            case "black" -> 0x000000;
+            case "blue" -> 0x4f81bd;
+            case "lightblue", "light_blue", "skyblue" -> 0xa8cce0;
+            case "navy" -> 0x1f3a5f;
+            case "teal", "cyan" -> 0x3f8f99;
+            case "green" -> 0x6b8e5a;
+            default -> -1;
+        };
+    }
+
+    /** The cladding closest to a colour in CIELAB, so a pale pink stays pink rather than cream. */
+    static Block nearest(int rgb) {
+        double[] want = lab(rgb);
+        Block best = CLADDING[0];
+        double closest = Double.MAX_VALUE;
+        for (int i = 0; i < CLADDING.length; i++) {
+            double[] have = lab(CLADDING_RGB[i]);
+            double dl = want[0] - have[0], da = want[1] - have[1], db = want[2] - have[2];
+            double d = dl*dl + da*da + db*db;
+            if (d < closest) {
+                closest = d;
+                best = CLADDING[i];
+            }
+        }
+        return best;
+    }
+
+    private static double[] lab(int rgb) {
+        double r = linear(rgb >> 16), g = linear(rgb >> 8 & 255), b = linear(rgb & 255);
+        double x = lab((.4124*r + .3576*g + .1805*b) / .95047);
+        double y = lab(.2126*r + .7152*g + .0722*b);
+        double z = lab((.0193*r + .1192*g + .9505*b) / 1.08883);
+        return new double[]{116*y - 16, 500*(x - y), 200*(y - z)};
+    }
+
+    private static double linear(int channel) {
+        double c = channel / 255.0;
+        return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4);
+    }
+
+    private static double lab(double t) {
+        return t > .008856 ? Math.cbrt(t) : 7.787*t + 16/116.0;
     }
 
     private static Palette finish(String name) {
@@ -173,7 +364,8 @@ final class CityBuilding {
 
     /** A single stack in a footprint. Depth, door and window positions use the nearest facade. */
     record Slice(CityBuilding building, int roof, int eave, int along, int u, int v,
-                 boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset) {
+                 boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
+                 double end, int kit) {
         int bottom() { return building.bottom; }
         BlockState state(int y, int voxel) { return building.block(this, y, voxel).defaultBlockState(); }
     }
@@ -208,30 +400,51 @@ final class CityBuilding {
         boolean chimney = false, dormer = false;
         if (rise > 0) {
             double run = hipped ? distance : depth - Math.abs(v);
-            double span = house ? depth : Math.min(depth, 4);
+            // A warm-coast tower's tiles rise to a single hip at the measured high point.
+            double span = house || coastal && tower ? depth : Math.min(depth, 4);
             // A steep outer slope gives way to a near-flat zinc deck on perimeter blocks.
             roof = mansard ? top - (distance < 1.1 ? 2 : distance < 2.1 ? 1 : 0)
                     : eave + Math.clamp((int) Math.floor(run * (rise+1) / span), 0, rise);
-            dormer = !house && longFace && distance < 2.1 && end > 2 && Math.floorMod((int)along, 6) < 2;
+            dormer = !coastal && !house && longFace && distance < 2.1 && end > 2 && Math.floorMod((int)along, 6) < 2;
             if (dormer) roof = Math.max(roof, eave + 2);
-            chimney = house && style >= 4 && Math.abs(u - 2.5) < .75 && Math.abs(v - 1) < .75;
+            chimney = !coastal && house && style >= 4 && Math.abs(u - 2.5) < .75 && Math.abs(v - 1) < .75;
             if (chimney) roof = top;
         } else if (parapet && !edge) {
             roof = top - 1;
         }
-        if (rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
+        int kit = 0;
+        if (coastal) {
+            // One housing at the core and a few plant units placed once per roof, never a grid.
+            if (rise == 0 && !house && depth > 5 && distance > 1.6 && height > 6) {
+                if (depth > 7 && height > 10 && Math.abs(u) < 3 && Math.abs(v) < 2) kit = CORE;
+                else if (plant(u, v)) kit = PLANT;
+                if (kit != 0) roof = top;
+            }
+        } else if (rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
             // Keep lifts and ventilation below the surveyed roofline on parapeted roofs.
             if (Math.abs(u) < 3 && Math.abs(v) < 2) roof = top;
             else if (style >= 3 && Math.abs(v+4) < 1 && Math.floorMod((int)Math.floor(u), 11) < 2)
                 roof = top;
         }
-        if (tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0) {
+        if (terraced) {
             // Leave terraces below the crown without moving the measured high point.
             if (distance < 1.6) roof = top - Math.min(12, height / 5);
             else if (distance < 3.2) roof = top - Math.min(6, height / 10);
         }
+        if (roof < top) kit = 0;
         return new Slice(this, roof, eave, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                edge, door, end < 1, chimney, dormer, distance);
+                edge, door, end < 1, chimney, dormer, distance, end, kit);
+    }
+
+    private boolean plant(double u, double v) {
+        int units = Math.min(6, 1 + (int) Math.floorMod(look >>> 40, 3) + (int) (reach * depth / 300));
+        for (int i = 0; i < units; i++) {
+            long r = mix(look + i + 1);
+            double cu = ((r & 0xffff) / 32767.5 - 1) * Math.max(0, reach - 3);
+            double cv = ((r >>> 16 & 0xffff) / 32767.5 - 1) * Math.max(0, depth - 3);
+            if (Math.abs(u - cu) < 1.5 && Math.abs(v - cv) < 1) return true;
+        }
+        return false;
     }
 
     private boolean roofVent(Slice s) {
@@ -244,6 +457,7 @@ final class CityBuilding {
         if (floor <= 0) return floor == 0 ? palette.floor : STONE_BRICKS;
         if (s.chimney && y >= s.eave) return BRICKS;
         if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
+        if (coastal) return coast(s, y, voxel, floor);
         if (rise == 0 && roofVent(s) && y == s.roof) return POLISHED_TUFF;
         if (y >= s.roof) {
             if (rise > 0) return roofMaterial;
@@ -272,9 +486,7 @@ final class CityBuilding {
             return palette.glazing == GRAY_STAINED_GLASS ? GRAY_CONCRETE : LIGHT_GRAY_CONCRETE;
         }
         int row = Math.floorMod(floor, storey), col = Math.floorMod(s.along, bay);
-        boolean terraceWall = tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0
-                && ((y > top - Math.min(12, height / 5) && s.inset < 2.65)
-                    || (y > top - Math.min(6, height / 10) && s.inset < 4.25));
+        boolean terraceWall = terraceWall(s, y);
         if (!s.edge && !terraceWall) {
             if (floor % storey == 0 || y == s.roof - 1) return palette.floor;
             if (Math.abs(s.u) <= 1 && Math.abs(s.v) <= 1 && !house) return palette.frame;
@@ -295,5 +507,77 @@ final class CityBuilding {
         if (col == 0 || row == 1 && storey == 4) return wall;
         if (house && col == bay-1) return style % 2 == 0 ? palette.frame : wall;
         return palette.glazing;
+    }
+
+    private boolean terraceWall(Slice s, int y) {
+        return terraced && ((y > top - Math.min(12, height / 5) && s.inset < 2.65)
+                || (y > top - Math.min(6, height / 10) && s.inset < 4.25));
+    }
+
+    /** Warm-coast masonry: stucco, restrained tinted glass, shaded balcony recesses and light roofs. */
+    private Block coast(Slice s, int y, int voxel, int floor) {
+        if (y >= s.roof) {
+            if (rise > 0) return s.roof == top && s.inset >= 4 && deck != roofMaterial ? deck : roofMaterial;
+            if (s.edge) return palette.trim;
+            if (s.kit == CORE) return wall;
+            if (s.kit == PLANT) return LIGHT_GRAY_CONCRETE;
+            return roofMaterial;
+        }
+        if (rise > 0 && y >= s.eave) return y >= s.roof - 1 ? roofMaterial : wall;
+        if (voxel > 1) {
+            // Distant facades keep their light masonry and read glass as a pale, sky-toned band.
+            // Slab lines keep the same share of the facade at every voxel size.
+            if (house) return wall;
+            boolean glass = form == GLASS;
+            if (voxel >= 8) return glass ? proxy : wall;
+            if (s.end < voxel * .75) return glass ? palette.frame : wall;
+            if (!glass && Math.floorMod(Math.floorDiv(s.along, voxel), form == BALCONY ? 4 : 3) == 0) return wall;
+            int period = storey * (glass ? voxel : Math.max(1, voxel / 2));
+            int first = Math.floorMod(floor - voxel / 2, period);
+            if (first == 0 || first + voxel > period) return form == BALCONY || glass ? palette.trim : wall;
+            return proxy;
+        }
+        int row = Math.floorMod(floor, storey), col = Math.floorMod(s.along, bay);
+        boolean terrace = terraceWall(s, y);
+        boolean upper = floor > storey || bottom != ground;
+        boolean recessed = form == BALCONY && depth > 5 && upper;
+        if (!s.edge && !terrace) {
+            // The glass line sits one block behind the balcony edge, in shade.
+            if (recessed && s.inset < 2.1 && y < s.roof - 1) return row == 0 ? palette.floor : palette.glazing;
+            if (floor % storey == 0 || y == s.roof - 1) return palette.floor;
+            if (Math.abs(s.u) <= 1 && Math.abs(s.v) <= 1 && !house) return palette.frame;
+            if (tower && Math.floorMod(s.u, 8) == 0 && Math.floorMod(s.v, 8) == 0) return palette.trim;
+            return AIR;
+        }
+        if (s.entry && bottom == ground && floor <= 2) return AIR;
+        if (s.entry && floor == 3) return palette.trim;
+        if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
+        if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
+        if (house) return row == 0 || col == 0 || col == bay - 1 ? wall : palette.glazing;
+        if (terrace && !s.edge) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
+        boolean lobby = !upper;
+        return switch (form) {
+            // Curtain wall with slab edges, frameless across the top two storeys.
+            case GLASS -> col == 0 ? palette.frame
+                    : row == 0 && !(tower && y >= s.roof - 1 - 2*storey) ? palette.trim : palette.glazing;
+            case MEDITERRANEAN -> {
+                if (lobby) yield col == 0 ? palette.trim : row == storey - 1 ? wall : palette.glazing;
+                if (floor == storey) yield palette.trim;
+                // An open-looking loggia under the tiled crown.
+                if (tower && rise > 0 && y >= s.eave - storey) yield col == 0 ? palette.trim : palette.glazing;
+                if (row == 0) yield col == 1 ? palette.trim : wall;
+                yield col == 1 ? palette.glazing : wall;
+            }
+            case BALCONY -> {
+                if (lobby) yield col == 0 ? wall : palette.glazing;
+                if (col == 0) yield wall;
+                if (row == 0) yield palette.trim;
+                if (row == 1) yield solidRail ? palette.trim : LIGHT_GRAY_STAINED_GLASS;
+                yield depth > 5 ? AIR : palette.glazing;
+            }
+            // Ribbon windows over stucco spandrels, with aluminium mullions.
+            default -> lobby ? (col == 0 ? palette.frame : palette.glazing)
+                    : row <= storey / 4 ? wall : col == 0 ? palette.frame : palette.glazing;
+        };
     }
 }

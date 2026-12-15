@@ -146,6 +146,9 @@ public final class CubicSettings {
                 String cities = properties.getProperty("earth.cities", "");
                 if (!cities.isEmpty() && !CitySource.ID.equals(cities))
                     throw new IllegalStateException("Unsupported city data '" + cities + "' in " + file);
+                String cityStyle = properties.getProperty("earth.cityStyle", "");
+                if (!cityStyle.isEmpty() && !"waterfront-v2".equals(cityStyle))
+                    throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file);
                 TerrariumTileSource elevation = tiles(elevationId);
                 WorldCoverSource land = coverId.isEmpty() ? null : cover();
                 ClimateSource weather = land == null ? null : climate();
@@ -156,7 +159,7 @@ public final class CubicSettings {
                 EarthGenerator earth = cities.isEmpty()
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
                         : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
-                                folder, !Boolean.getBoolean("earthplatform.earth.offline"));
+                                folder, !Boolean.getBoolean("earthplatform.earth.offline"), "waterfront-v2".equals(cityStyle));
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 String faces = properties.getProperty("earth.alpineFaces", "");
                 if (!faces.isEmpty()) {
@@ -223,7 +226,10 @@ public final class CubicSettings {
         if (Files.isRegularFile(folder.resolve(FILE))) return;
         Properties properties = new Properties();
         earth(properties, earth, name);
-        if (cities) properties.setProperty("earth.cities", CitySource.ID);
+        if (cities) {
+            properties.setProperty("earth.cities", CitySource.ID);
+            properties.setProperty("earth.cityStyle", "waterfront-v2");
+        }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }
     }

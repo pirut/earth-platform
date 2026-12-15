@@ -6,17 +6,24 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The two layers of an OpenMapTiles vector tile used by the city generator. Coordinates stay in
- * the tile's integer grid until adjacent pieces have been joined. Clockwise exterior rings start
- * a new building, even when a tile encoder combines a whole district into one feature.
+ * OpenMapTiles vector-tile layers used by the city generator (buildings, transportation, water,
+ * landcover and landuse). Coordinates stay in the tile's integer grid until adjacent pieces have
+ * been joined. Clockwise exterior rings start a new polygon, even when a tile encoder combines a
+ * whole district into one feature.
  */
 final class CityTile {
     static final int EXTENT = 4096;
     record Building(List<int[]> rings, int height, int base, String colour) {}
     record Road(int[] line, String kind, boolean dirt, boolean bridge, boolean oneWay, int layer) {}
+    record Area(List<int[]> rings, int flags) {}
+    record Stroke(int[] line, int flags) {}
     final List<Building> buildings = new ArrayList<>();
     final List<Road> roads = new ArrayList<>();
+    final List<Area> areas = new ArrayList<>();
+    final List<Stroke> strokes = new ArrayList<>();
     private int points, paths;
+
+    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE }
 
     static CityTile read(byte[] data) throws IOException {
         CityTile tile = new CityTile();
@@ -39,8 +46,15 @@ final class CityTile {
             else if (tag == 40) extent = layer.integer();
             else layer.skip(tag);
         }
-        boolean building = name.equals("building");
-        if (!building && !name.equals("transportation")) return;
+        Layer kind = switch (name) {
+            case "building" -> Layer.BUILDING;
+            case "transportation" -> Layer.TRANSPORTATION;
+            case "water" -> Layer.WATER;
+            case "landcover" -> Layer.LANDCOVER;
+            case "landuse" -> Layer.LANDUSE;
+            default -> null;
+        };
+        if (kind == null) return;
         if (extent != EXTENT) throw new IOException("Unknown city tile extent");
         List<String> keys = new ArrayList<>();
         List<Object> values = new ArrayList<>();
@@ -54,7 +68,7 @@ final class CityTile {
         }
         while (features.more()) {
             int tag = features.integer();
-            if (tag == 18) feature(features.message(), building, keys, values);
+            if (tag == 18) feature(features.message(), kind, keys, values);
             else features.skip(tag);
         }
     }
@@ -74,7 +88,7 @@ final class CityTile {
         return "";
     }
 
-    private void feature(Reader f, boolean building, List<String> keys, List<Object> values) throws IOException {
+    private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values) throws IOException {
         Reader tags = null, geometry = null;
         int type = 0;
         while (f.more()) {
@@ -86,10 +100,15 @@ final class CityTile {
                 default -> f.skip(tag);
             }
         }
-        if (geometry == null || type != (building ? 3 : 2)) return;
-        String kind = "", colour = "", surface = "", bridge = "", sub = "";
+        if (geometry == null) return;
+        if (layerKind == Layer.TRANSPORTATION) {
+            if (type != 2 && type != 3) return;
+        } else if (type != 3) {
+            return;
+        }
+        String kind = "", colour = "", surface = "", bridge = "", sub = "", service = "";
         int height = 5, base = 0, level = 0;
-        boolean oneWay = false;
+        boolean oneWay = false, intermittent = false;
         while (tags != null && tags.more()) {
             int k = tags.integer(), v = tags.integer();
             if (k >= keys.size() || v >= values.size()) throw new IOException("Invalid city attribute");
@@ -102,21 +121,74 @@ final class CityTile {
                 case "colour" -> colour = item.toString();
                 case "class" -> kind = item.toString();
                 case "subclass" -> sub = item.toString();
+                case "service" -> service = item.toString();
                 case "brunnel" -> bridge = item.toString();
                 case "layer" -> level = Math.clamp(n, -5, 5);
                 case "surface" -> surface = item.toString();
                 case "oneway" -> oneWay = n != 0;
+                case "intermittent" -> intermittent = n != 0;
             }
         }
-        if (building && base >= height) return;
-        if (!building) {
-            if (bridge.equals("tunnel") || level < 0 || sub.equals("steps") || sub.equals("construction")) return;
-            switch (kind) {
-                case "motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service",
-                        "track", "path", "pedestrian", "living_street", "residential", "unclassified" -> {}
-                default -> { return; }
+        boolean isBuilding = false;
+        boolean isRoad = false;
+        int areaFlags = 0;
+        int strokeFlags = 0;
+        switch (layerKind) {
+            case BUILDING -> {
+                if (base >= height) return;
+                isBuilding = true;
+            }
+            case TRANSPORTATION -> {
+                if (bridge.equals("tunnel") || level < 0) return;
+                if (type == 3) {
+                    if (kind.equals("pier")) areaFlags = CityWaterfront.PIER;
+                    else if (kind.equals("parking")) areaFlags = CityWaterfront.PARKING;
+                    else return;
+                } else if (kind.equals("pier")) {
+                    strokeFlags = CityWaterfront.PIER;
+                } else {
+                    if (sub.equals("steps") || sub.equals("construction")) return;
+                    switch (kind) {
+                        case "motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service",
+                                "track", "path", "pedestrian", "living_street", "residential", "unclassified" -> isRoad = true;
+                        default -> { return; }
+                    }
+                    if (kind.equals("service") && service.equals("parking_aisle")) {
+                        strokeFlags = CityWaterfront.PARKING;
+                    }
+                }
+            }
+            case WATER -> {
+                if (bridge.equals("tunnel") || intermittent) return;
+                areaFlags = switch (kind) {
+                    case "ocean" -> CityWaterfront.OCEAN;
+                    case "swimming_pool" -> CityWaterfront.POOL;
+                    case "lake", "pond", "river", "dock", "canal", "reservoir", "basin" -> CityWaterfront.LAKE;
+                    default -> 0;
+                };
+                if (areaFlags == 0) return;
+            }
+            case LANDCOVER -> {
+                areaFlags = switch (kind) {
+                    case "grass" -> CityWaterfront.GRASS;
+                    case "sand" -> CityWaterfront.SAND;
+                    default -> 0;
+                };
+                if (areaFlags == 0) return;
+            }
+            case LANDUSE -> {
+                areaFlags = switch (kind) {
+                    case "park", "grass", "recreation_ground", "village_green", "meadow", "garden",
+                            "cemetery", "golf_course" -> CityWaterfront.GRASS;
+                    case "sand", "beach" -> CityWaterfront.SAND;
+                    case "pitch", "track" -> CityWaterfront.PITCH;
+                    case "parking" -> CityWaterfront.PARKING;
+                    default -> 0;
+                };
+                if (areaFlags == 0) return;
             }
         }
+        boolean polygon = type == 3;
         int x = 0, y = 0;
         List<int[]> rings = null;
         while (geometry.more()) {
@@ -124,7 +196,7 @@ final class CityTile {
             x = coord(x, geometry.signed());
             y = coord(y, geometry.signed());
             int command = geometry.integer(), count = command >>> 3;
-            if ((command & 7) != 2 || count < (building ? 2 : 1) || count > 65535 || (points += count + 1) > 750000)
+            if ((command & 7) != 2 || count < (polygon ? 2 : 1) || count > 65535 || (points += count + 1) > 750000)
                 throw new IOException("Invalid city line length");
             int[] line = new int[2 + count * 2];
             line[0] = x;
@@ -133,19 +205,23 @@ final class CityTile {
                 line[i] = x = coord(x, geometry.signed());
                 line[i + 1] = y = coord(y, geometry.signed());
             }
-            if (building) {
+            if (polygon) {
                 if (geometry.integer() != 15) throw new IOException("Open city polygon");
                 long area = 0;
                 for (int i = 0, j = line.length - 2; i < line.length; j = i, i += 2)
-                    area += (long) line[j] * line[i+1] - (long) line[i] * line[j+1];
+                    area += (long) line[j] * line[i + 1] - (long) line[i] * line[j + 1];
                 if (area > 0) {
                     rings = new ArrayList<>(1);
-                    buildings.add(new Building(rings, height, base, colour));
+                    if (isBuilding) buildings.add(new Building(rings, height, base, colour));
+                    else areas.add(new Area(rings, areaFlags));
                 }
                 if (rings != null && area != 0) rings.add(line);
             } else {
-                boolean dirt = surface.equals("unpaved") || kind.equals("track") && !surface.equals("paved");
-                roads.add(new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level));
+                if (isRoad) {
+                    boolean dirt = surface.equals("unpaved") || kind.equals("track") && !surface.equals("paved");
+                    roads.add(new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level));
+                }
+                if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
     }

@@ -6,7 +6,11 @@ import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.IntBinaryOperator;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CompletableFuture;
@@ -27,30 +31,162 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.material.Fluid;
 
 /** Only an opted-in Earth constructs this generator. Wilderness retains the batched sky-top path. */
-public final class CityEarthGenerator extends EarthGenerator implements CityPlan.Terrain {
+public final class CityEarthGenerator extends EarthGenerator implements CityPlan.Terrain, CityShore.Urban {
     private static final int LAST_CITY_LEVEL = 3;
     private final CitySource source;
+    private final boolean detailed;
+    private final CityBridges bridges;
+    @Nullable private final ClimateSource cityClimate;
+    @Nullable private final WorldCoverSource cityCover;
+    private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
+    private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
+    private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
+    private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
+    private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
-    private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> { plans.shed(); buildings.shed(); districts.shed(); });
+    private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
+        plans.shed();
+        buildings.shed();
+        massings.shed();
+        districts.shed();
+        warmCoasts.clear();
+        shoreContext.shed();
+        shoreEvidence.shed();
+        urbanMarkers.shed();
+    });
     private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
     private volatile MinecraftServer server;
 
     public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
                               @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online) {
+        this(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth, world, online, false);
+    }
+
+    public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
+                              @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
+                              @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, boolean detailed) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         source = new CitySource(world, grid(), online);
+        this.detailed = detailed;
+        this.bridges = detailed ? new CityBridges(source) : null;
+        this.cityClimate = climate;
+        this.cityCover = cover;
     }
 
     @Override protected boolean cities() { return true; }
-    @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT; }
-    @Override public String farFingerprint() { return super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2"; }
+    @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT
+            + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : ""); }
+    @Override public String farFingerprint() { return super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2" + (detailed ? ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1" : ""); }
     @Override public void attach(ServerLevel level) {
         server = level.getServer();
         super.attach(level);
+    }
+
+    @Override public boolean detailedCities() { return detailed; }
+    @Override public CityBridges bridges() { return bridges; }
+    @Override public CitySource.Features surroundings(int x0, int z0, int width) {
+        if (!detailed) return null;
+        // Fixed shoreline evidence windows are shared by nearby chunks and their far levels.
+        if (width != 512) return source.query(x0, z0, width);
+        long key = ((long) x0 << 32) ^ (z0 & 0xffffffffL);
+        var context = shoreContext.get(key);
+        if (context != null) return context;
+        var made = source.query(x0, z0, width, true);
+        var raced = shoreContext.putIfAbsent(key, made);
+        return raced == null ? made : raced;
+    }
+    @Override public int surveyedHeight(CitySource.Building feature) { return detailed ? CityHeights.height(feature, grid()) : 0; }
+
+    @Override public boolean warmCoast(int x, int z) {
+        if (!detailed || cityClimate == null) return false;
+        int cx = (x & ~127) + 64, cz = (z & ~127) + 64;
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        Boolean cached = warmCoasts.get(key);
+        if (cached != null) return cached;
+        boolean warm = false;
+        var point = grid().tryBlockCentre(cx, cz);
+        if (point != null && Math.abs(point.latitude()) <= 35) {
+            int y = surfaceY(cx, cz);
+            if (y >= SEA - 2 && y <= SEA + 30) {
+                var climate = cityClimate.at(point.latitude(), point.longitude(), Math.max(0, y - SEA));
+                if (climate != null && climate.meanTemperature() >= 20 && climate.precipitation() >= 800) {
+                    ClimateZone zone = ClimateZone.of(climate.koppen(), climate.meanTemperature(), climate.warmestQuarter());
+                    if (zone == ClimateZone.RAINFOREST || zone == ClimateZone.TROPICAL_DRY || zone == ClimateZone.SUBTROPICAL) {
+                        int[] water=new int[2];
+                        warm = coastalWater(cx,cz,(wx,wz) -> {
+                            farGround(3,wx,wz,water);
+                            return water[1];
+                        });
+                    }
+                }
+            }
+        }
+        warmCoasts.put(key, warm);
+        return warm;
+    }
+
+    /** Sparse sea-level probes reach the inland side of a coastal downtown, at most 1.28 km. */
+    static boolean coastalWater(int x,int z,IntBinaryOperator water) {
+        for (int d : new int[]{64,128,256,512,768,1024,1280})
+            if (water.applyAsInt(x+d,z) == SEA || water.applyAsInt(x-d,z) == SEA
+                    || water.applyAsInt(x,z+d) == SEA || water.applyAsInt(x,z-d) == SEA) return true;
+        for (int dx : new int[]{-768,768}) for (int dz : new int[]{-768,768})
+            if (water.applyAsInt(x+dx,z+dz) == SEA) return true;
+        return false;
+    }
+
+    @Override public boolean builtUp(int x,int z) {
+        if (!detailed || cityCover == null) return false;
+        long key=((long)x << 32) ^ (z & 0xffffffffL);
+        Boolean cached=urbanMarkers.get(key);
+        if (cached != null) return cached;
+        var point=grid().tryBlockCentre(x,z);
+        boolean built=point != null && cityCover.code(point.latitude(),point.longitude(),3) == WorldCoverSource.BUILT_UP;
+        urbanMarkers.put(key,built);
+        return built;
+    }
+
+    CityShore.WaterEvidence shoreEvidence(int x,int z,CitySource.Features central) {
+        long key=((long)x << 32) ^ (z & 0xffffffffL);
+        var cached=shoreEvidence.get(key);
+        if (cached != null) return cached;
+        var made=new CityShore.WaterEvidence(this,x,z,central);
+        var raced=shoreEvidence.putIfAbsent(key,made);
+        return raced == null ? made : raced;
+    }
+
+    /** Only shoreline sampling uses the matching far level. Building/road/bridge grades retain
+     * the generator's original full-precision Terrain, with no thread-local mode changes.
+     */
+    CityPlan.Terrain shoreTerrain(int step) {
+        return step == 1 ? this : new ShoreTerrain(Integer.numberOfTrailingZeros(step));
+    }
+    private final class ShoreTerrain implements CityPlan.Terrain, CityShore.Urban {
+        final int level;
+        final Map<Long,int[]> samples=new HashMap<>();
+        ShoreTerrain(int level) { this.level=level; }
+        private int[] sample(int x,int z) {
+            long key=((long)x << 32) ^ (z & 0xffffffffL);
+            return samples.computeIfAbsent(key,k -> {
+                int[] height=new int[2];
+                farGround(level,x,z,height);
+                return height;
+            });
+        }
+        @Override public int land(int x,int z) { return sample(x,z)[0]; }
+        @Override public int water(int x,int z) { return sample(x,z)[1]; }
+        @Override public double latitude(int x,int z) { return CityEarthGenerator.this.latitude(x,z); }
+        @Override public double scale(int x,int z) { return CityEarthGenerator.this.scale(x,z); }
+        @Override public boolean detailedCities() { return detailed; }
+        @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
+        @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
+        @Override public CitySource.Features surroundings(int x,int z,int width) {
+            return CityEarthGenerator.this.surroundings(x,z,width);
+        }
     }
 
     @Override public int land(int x, int z) { return surfaceY(x, z); }
@@ -90,9 +226,38 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return other == null ? made : other;
     }
 
+    private CitySource.Features refine(CitySource.Features features) {
+        if (!detailed || features.buildings().isEmpty()) return features;
+        List<CitySource.Building> raw = features.buildings();
+        List<CitySource.Building> expanded = null;
+        for (int i = 0; i < raw.size(); i++) {
+            CitySource.Building f = raw.get(i);
+            List<CitySource.Building> parts = List.of();
+            if (f.base() == 0 && f.height() >= CityMassing.MIN_HEIGHT) {
+                parts = massings.get(f.id());
+                if (parts == null) {
+                    parts = CityHeights.parts(f, grid());
+                    List<CitySource.Building> raced = massings.putIfAbsent(f.id(), parts);
+                    if (raced != null) parts = raced;
+                }
+            }
+            if (!parts.isEmpty()) {
+                if (expanded == null) {
+                    expanded = new ArrayList<>(raw.size() + parts.size());
+                    for (int j = 0; j < i; j++) expanded.add(raw.get(j));
+                }
+                expanded.addAll(parts);
+            } else if (expanded != null) {
+                expanded.add(f);
+            }
+        }
+        return expanded == null ? features : new CitySource.Features(expanded, features.roads(), features.waterfront());
+    }
+
     private CityPlan make(int cx, int cz, int level) {
         int step = 1 << level, width = 16 * step, x = cx*width, z = cz*width;
-        return CityPlan.build(x, z, step, this, source.query(x, z, width), this::building);
+        CitySource.Features features = detailed ? refine(source.query(x, z, width, true)) : source.query(x, z, width);
+        return CityPlan.build(x, z, step, this, features, this::building);
     }
 
     private CityPlan plan(int cx, int cz) {
@@ -225,7 +390,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy) {
         int y0 = cy << 4;
-        if (plan == CityPlan.EMPTY || y0 > plan.highest + 34 || y0 + 15 < plan.lowest) return false;
+        if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return false;
         boolean changed = false;
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell cell = plan.cells[i];
@@ -274,16 +439,22 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         if (biome == null) biome = holder(biomeRegistry, net.minecraft.world.level.biome.Biomes.PLAINS);
         fitRoof(out, level, layout.highest);
         int step = 1 << level, base = out.bottom << (level + 4);
-        int last = Math.min(Far.MAX_SECTIONS*16-1, (layout.highest + 34 - base) >> level);
+        int last = Math.min(Far.MAX_SECTIONS*16-1, (layout.highest + layout.clearance - base) >> level);
         boolean[] changed = new boolean[Far.MAX_SECTIONS];
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell c = layout.cells[i];
             if (c == null) continue;
             int roof = c.top(), high = (roof - base) >> level;
             if (high < 0) continue;
-            // The drop applies to the whole stack, including the river under a bridge.
-            if (!c.overWater()) out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
-            for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (34 >> level)); row++) {
+            // On a corrected bank the original drop describes land. Align newly flooded
+            // voxels with the surrounding water, even under a dock or elevated roadway.
+            int water = c.mappedWater();
+            if (water != Integer.MIN_VALUE) {
+                out.drops[i] = (short) Math.round((step - Math.floorMod(water, step) - Far.WATER_SURFACE) * Far.DROP_UNIT);
+            } else if (!c.overWater()) {
+                out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
+            }
+            for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (layout.clearance >> level)); row++) {
                 int y0 = base + row*step;
                 int y = row == high ? roof : y0 + (step>>1);
                 BlockState state = c.state(y, step);

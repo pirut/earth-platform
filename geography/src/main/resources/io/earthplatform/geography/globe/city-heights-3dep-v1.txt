@@ -1,0 +1,26 @@
+City roof heights, coverage v1
+Source: https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/
+Edition: FL_Peninsular_FDEM_PalmBeach_2019 (2019 survey), EPT levels 0..8.
+USGS 3DEP public-domain lidar only. No map geometry or OSM-derived data.
+Coverage window EPSG:3857: -8913027.876983136, 3085742.7328653466, -8910657.876983136, 3089382.7328653466.
+Area: central West Palm Beach, Florida; this first coverage is intentionally limited.
+Resolution: 4 projected metres (about 3.57 ground metres at 26.7 N).
+Dimensions: 593 columns by 910 rows, southwest origin, rows increase north.
+Format: gzip; big-endian CHV1 magic (4 bytes), southwest X/Y and cell size
+(three float64), width/height (two int32), then row-major unsigned int16
+height decimetres above nearby surveyed ground. Zero means unknown.
+Only class 6 building returns minus the median of eight class 2 ground
+returns within 50 projected metres; heights outside 2..350 m are discarded.
+Cells need two returns, a 10th..90th percentile spread <=8 m, and two adjacent
+cells within 4 m. Cell height is the 60th percentile rounded to decimetres.
+No hole filling, extrapolation, vegetation or unclassified returns.
+Runtime samples polygon interiors (excluding courtyards) and uses the 75th
+percentile of supported cells; this estimates a roof, not an architectural spire.
+Unknown coverage retains the generator's existing fallback. Survey age, roof
+setbacks, sparse sampling and map alignment can limit individual estimates.
+Rebuild (pinned script dependencies): uv run scripts/build-city-heights.py
+--cache /path/to/FL_Peninsular_FDEM_PalmBeach_2019
+The cache uses EPT paths with '/' replaced by '_'; missing selected files fail.
+Input nodes: 115; points in window: 2468745.
+SHA-256 of sorted 'EPT-relative-path SHA-256\n' input manifest: 98e43a8c00b636e4ce5a05b6f5a9a2568080df05ba387d7bee26f1933e28443e
+Packed SHA-256: 8d31d611de160517bfbbf547c56a4500da53d71d589de4138f68f38f4d1bd4ab

@@ -23,21 +23,33 @@ final class CityPlan {
         default int realm(int x, int z) { return Ecoregions.NO_REALM; }
         default int typicalHeight(int x, int z) { return 0; }
         double scale(int x, int z);
+        default CityBridges bridges() { return null; }
+        default boolean detailedCities() { return false; }
+        default boolean warmCoast(int x, int z) { return false; }
+        default int surveyedHeight(CitySource.Building feature) { return 0; }
+        default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
 
     static final CityPlan EMPTY = new CityPlan();
     final Cell[] cells = new Cell[256];
     int highest = Integer.MIN_VALUE;
     int lowest = Integer.MAX_VALUE;
+    int clearance = 34;
 
     private CityPlan() {}
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
-        if (features.buildings().isEmpty() && features.roads().isEmpty()) return EMPTY;
+        CityBridges bridges = terrain.bridges();
+        List<CityBridges.Span> spans = bridges == null || !CityBridges.candidate(features) ? List.of() : bridges.spans(x0, z0, step*16, terrain);
+        CityShore.Column[] shore = terrain.detailedCities() ? CityShore.plan(x0, z0, step, terrain, features) : null;
+        if (features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null) return EMPTY;
         CityPlan plan = new CityPlan();
+        // A corrected water surface can sit six blocks below the old false shore.
+        if (shore != null) plan.clearance = 40;
         double half = (step >> 1) + .5;
         for (var f : features.buildings()) {
+            if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
@@ -85,13 +97,24 @@ final class CityPlan {
                 else c.road = c.better(c.road, s);
             }
         }
+        for (CityBridges.Span span : spans) for (int z=0; z<16; z++) for (int x=0; x<16; x++) {
+            CityBridges.Slice sample = span.sample(x0+x*step, z0+z*step, step);
+            if (sample != null) plan.cell(x,z).suspension = sample;
+        }
         for (int cell = 0; cell < 256; cell++) {
+            if (shore != null && shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
             Cell c = plan.cells[cell];
             if (c == null) continue;
             int x = x0 + (cell & 15)*step + (step>>1), z = z0 + (cell >> 4)*step + (step>>1);
             if (!c.finish(terrain, x, z, step)) {
                 plan.cells[cell] = null;
                 continue;
+            }
+            c.structureLow = c.low;
+            if (c.shore != null) {
+                c.low = Math.min(c.low, c.shore.low());
+                if (c.road == null && c.parts == null && c.bridge == null && c.suspension == null)
+                    c.top = c.shore.top();
             }
             plan.highest = Math.max(plan.highest, c.top);
             plan.lowest = Math.min(plan.lowest, c.low);
@@ -169,12 +192,15 @@ final class CityPlan {
     static final class Cell {
         private List<CityBuilding.Slice> parts;
         private Street road, bridge;
-        private int ground, roadY, deck, bed, low, top;
+        private CityBridges.Slice suspension;
+        private CityShore.Column shore;
+        private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet;
         private int nodeX, nodeZ;
         int top() { return top; }
-        boolean overWater() { return wet && bridge != null; }
-        boolean open() { return !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
+        int mappedWater() { return shore == null ? Integer.MIN_VALUE : shore.waterLevel(); }
+        boolean overWater() { return shore != null ? shore.overWater() : wet && (bridge != null || suspension != null); }
+        boolean open() { return (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
 
         private void add(CityBuilding.Slice slice) {
             if (parts == null) parts = new ArrayList<>(1);
@@ -206,15 +232,26 @@ final class CityPlan {
         }
 
         private boolean finish(Terrain t, int x, int z, int step) {
+            // A footpath reaching the promenade must not punch through the face of the seawall.
+            if (shore != null && shore.quayEdge() && road != null && (road.rank <= 2 || road.verge())) road = null;
+            if (shore != null && road == null && parts == null && bridge == null && suspension == null) {
+                ground = top = shore.top();
+                low = shore.low();
+                return true;
+            }
             ground = t.land(x, z);
-            int water = t.water(x, z);
+            int water = waterTop = t.water(x, z);
             wet = water > ground;
+            // The span takes the place of the generic elevated deck. An independent
+            // street or a low building beneath an approach still needs its own grade.
+            if (suspension != null) bridge = null;
             if (parts != null) {
                 // No solid plinth across a mapped river or bay. Small shoreline discrepancies
                 // are left to the foundation, as are steep-sided lots on sloping streets.
                 if (wet && water - ground > 2) parts = null;
                 else {
-                    parts.removeIf(p -> p.roof() <= ground - 1);
+                    parts.removeIf(p -> p.roof() <= ground - 1 ||
+                            suspension != null && p.roof() >= suspension.deck - 2);
                     if (parts.isEmpty()) parts = null;
                 }
             }
@@ -230,14 +267,20 @@ final class CityPlan {
                 int dx = (int)Math.round(road.dx*4), dz = (int)Math.round(road.dz*4);
                 if (water-ground > 3 || t.land(x-dx,z-dz) < water || t.land(x+dx,z+dz) < water) road = null;
             }
-            if (road == null && parts == null && bridge == null) return false;
+            if (road == null && parts == null && bridge == null && suspension == null) {
+                if (shore == null) return false;
+                low = shore.low();
+                top = shore.top();
+                return true;
+            }
             low = Integer.MAX_VALUE;
             top = ground;
             if (road != null) {
                 int centre = intersection ? t.land(nodeX, nodeZ) : road.grade(t);
                 roadY = wet ? water + 1 : Math.clamp(centre, ground-2, ground+2);
-                low = wet ? roadY : Math.min(roadY - 1, ground);
-                lamp = step == 1 && road.light() && !junction && bridge == null && parts == null;
+                low = roadBed = wet ? roadY : Math.min(roadY - 1, ground);
+                lamp = step == 1 && road.light() && !junction && bridge == null && parts == null
+                        && (suspension == null || suspension.low > roadY+5);
                 top = roadY + (lamp ? 5 : 0);
             }
             if (bridge != null) {
@@ -254,6 +297,10 @@ final class CityPlan {
                 low = Math.min(low, base == p.building().ground ? Math.min(base, ground) : base);
                 top = Math.max(top, p.roof());
             }
+            if (suspension != null) {
+                low = Math.min(low, suspension.low);
+                top = Math.max(top, suspension.top);
+            }
             return true;
         }
 
@@ -261,7 +308,22 @@ final class CityPlan {
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel) {
-            if (!replaced(y)) return null;
+            if (shore != null && road == null && parts == null && bridge == null && suspension == null)
+                return shore.state(y, voxel);
+            if (shore != null && y < structureLow) return shoreState(y, voxel);
+            if (!replaced(y)) {
+                if (shore == null || y > top) return null;
+                return shoreState(y, voxel);
+            }
+            if (suspension != null) {
+                BlockState state = suspension.state(y, voxel);
+                if (state != null) return state;
+                if (road == null && parts == null) return shoreState(y, voxel);
+                // The lower road is no longer the highest surface in its column.
+                // A coarse sample at the centre of its voxel can miss its one-block top.
+                if (road != null && voxel > 1 && Math.floorDiv(roadY,voxel) == Math.floorDiv(y,voxel))
+                    return road.paving(junction, voxel).defaultBlockState();
+            }
             if (bridge != null) {
                 if (bridge.post() && y == deck+1) return STONE_BRICK_WALL.defaultBlockState();
                 if (y == deck) return bridge.paving(junction, voxel).defaultBlockState();
@@ -283,10 +345,20 @@ final class CityPlan {
                     };
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction, voxel).defaultBlockState();
-                if (y < roadY && y >= low) return STONE.defaultBlockState();
+                if (y < roadY && y >= (shore == null ? low : roadBed)) return STONE.defaultBlockState();
             }
-            if (road == null && ((bridge != null && y < deck) || (y <= ground && parts == null))) return null;
+            if (road == null && ((bridge != null && y < deck) || (y <= ground && parts == null)))
+                return shoreState(y, voxel);
+            if (shore != null && road != null && parts == null && y < roadBed) return shoreState(y, voxel);
             return AIR.defaultBlockState();
+        }
+
+        private BlockState shoreState(int y, int voxel) {
+            if (shore == null) return null;
+            BlockState state = shore.state(y, voxel);
+            // A shore's vegetation cleanup must not drain existing water under a structure.
+            if (state != null && state.isAir() && wet && y <= waterTop) return null;
+            return state;
         }
     }
 }

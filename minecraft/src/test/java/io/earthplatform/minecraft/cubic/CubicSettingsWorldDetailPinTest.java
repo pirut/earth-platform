@@ -137,6 +137,7 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinEarth(wild, EarthSettings.defaults(), "");
         CubicSettings.pinEarth(wild, EarthSettings.defaults(), "", true);
         assertNull(loadProps(wild).getProperty("earth.cities"));
+        assertNull(loadProps(wild).getProperty("earth.cityStyle"));
         assertEquals(EarthGenerator.class, open(wild).getClass());
         assertFalse(Files.exists(wild.resolve("cities")));
 
@@ -144,10 +145,22 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
         CubicSettings.pinEarth(city, EarthSettings.defaults(), "", false);
         assertEquals("openfreemap-v1", loadProps(city).getProperty("earth.cities"));
+        assertEquals("waterfront-v2", loadProps(city).getProperty("earth.cityStyle"));
         EarthGenerator generator = open(city);
         assertTrue(generator.credits().contains("OpenStreetMap"));
         assertTrue(generator.farFingerprint().contains("cities=openfreemap-v1"));
         assertNotEquals(open(wild).farFingerprint(), generator.farFingerprint());
+        assertTrue(generator.farFingerprint().contains("cityStyle=waterfront-v2"));
+        Path legacy = tempDir.resolve("legacy-city");
+        writeEarthProperties(legacy, Map.of("earth.cities", "openfreemap-v1"));
+        EarthGenerator old = open(legacy);
+        assertFalse(old.farFingerprint().contains("cityStyle="));
+        assertNotEquals(old.farFingerprint(), generator.farFingerprint());
+        CubicSettings.pinEarth(legacy, EarthSettings.defaults(), "", true);
+        assertNull(loadProps(legacy).getProperty("earth.cityStyle"));
+        Path unknownStyle = tempDir.resolve("unknown-style");
+        writeEarthProperties(unknownStyle, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "unknown"));
+        assertThrows(IllegalStateException.class, () -> open(unknownStyle));
         assertFalse(Files.exists(city.resolve("cities")), "opening a save should not request tiles");
         writeEarthProperties(city, Map.of("earth.cities", "not-supported"));
         assertThrows(IllegalStateException.class, () -> open(city));

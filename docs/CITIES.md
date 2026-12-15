@@ -8,6 +8,8 @@
 2. For a trip across continents, choose **BTE Dymaxion**. For identical before and after shots, make two Web Mercator worlds with the same home latitude, longitude and seed. Change only **Cities & Roads**. Web Mercator is true to scale at the home latitude.
 3. Use stock Photon with Iris and Sodium, or play without shaders. Give the game at least 6 GB with shaders. Start at 12 chunks and low far detail. Fly the route once and let nearby buildings and the distant skyline finish loading before recording. Press **F1** to hide the HUD.
 
+New city saves use `earth.cityStyle=waterfront-v2`; older saves retain their existing style. The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
+
 ## Camera stops
 
 | Area | Travel command | Shot |
@@ -19,6 +21,14 @@
 | West Palm Beach | `/earth goto 26.7135 -80.0520` | Fly low above the lane markings and planted lots. |
 | Sydney | `/earth goto -33.8680 151.2100` | Follow the grid north to the harbour. |
 
+For these Photon views, create a new city world for each row using Web Mercator and seed `1234`. In Creative flight in the Earth dimension, run the command, set the listed FOV, and use noon and clear weather. The coordinates apply to the specified home latitude and longitude.
+
+| View | Home latitude, longitude | Start command | FOV |
+| --- | --- | --- | --- |
+| Golden Gate Bridge from Battery | 37.808838, -122.47525 | `/tp @s -10771591.461 114 -3596715.579 157 -5` | 32 |
+| West Palm Beach lake | 26.7154, -80.04625 | `/tp @s -7959494.971 231 -2758321.651 74 22` | 70 |
+| West Palm Beach harbor | 26.712111, -80.048242 | `/tp @s -7959922.994 67 -2758035.201 33 -4` | 70 |
+
 For the Manhattan comparison, use Web Mercator with home **40.7458, -73.9891** in both worlds. From the Earth dimension run `/tp @s -6240024.253 335 -3769062.637 -136 7` in Creative flight. Set noon and clear weather. These block coordinates apply only to that projection and home latitude.
 
 For a longer Midtown flyover, make a separate Web Mercator world with home **40.7391, -73.9898**. Start in Creative flight and run `/tp @s -6240711.900 439 -3768696.446 -151 23`. Fly straight ahead at a fixed altitude to pass the Empire State Building on your left. A 1.67 km take ends near X −6239900, Z −3770160. For a bridge shot, try `/earth goto 48.8579 2.3393`, climb to Y 156 and look northeast toward the Île de la Cité.
@@ -26,6 +36,8 @@ For a longer Midtown flyover, make a separate Web Mercator world with home **40.
 ## What comes from the map
 
 OpenStreetMap supplies footprints, available heights, streets and bridge tags through OpenFreeMap. The generator fills gaps in heights, chooses materials and builds the windows, entrances, floors and roofs. The streets follow the game terrain. A mapped tunnel is omitted at the surface. Building interiors are shells with floors. Some streets and buildings are missing from the source, and terrain and maps can disagree, especially along shorelines. The finest detail appears close to the camera. Distant towers use simpler materials and eventually give way to terrain.
+
+A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. It fills missing building height attributes. Where the 2019 survey shows distinct roof levels within a mapped footprint, the generator may infer a shared podium and towers while preserving the mapped maximum height. These shapes are approximations and may not reflect later construction or the exact building. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing. [Source lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json). No OpenStreetMap data is bundled.
 
 The first visit needs internet access. Each visited area keeps its own copy of the city tiles in `dimensions/earthplatform/cubic/cities/openfreemap-v1/` inside the save. Keep these files and the accompanying `NOTICE.txt` when backing it up. They are separate from the normal terrain cache. Unvisited areas may use a newer map edition. If downloads fail, let the game retry. To fly offline, first cover the whole route online and keep the terrain cache as well as the world. If a saved city file is damaged and its original edition is still available, the game can fetch that edition again. Otherwise restore the file from a backup.
 
