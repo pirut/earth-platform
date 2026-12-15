@@ -30,6 +30,29 @@ class CityPlanTest {
                 f -> new CityBuilding(f, 1234, terrain));
     }
 
+    @Test void stoneDistrictKeepsTheRooflineAndMappedSetbacksUseOneFinish() {
+        Plain temperate = new Plain() {
+            @Override public int realm(int x,int z) { return Ecoregions.PALEARCTIC; }
+        };
+        var rings = List.of(new double[]{0,0,30,0,30,16,0,16});
+        for (int id = 1; id <= 20; id++) {
+            var block = new CityBuilding(new Building(id,rings,20,0,""), 1234, temperate);
+            var centre = block.sample(15.5,8.5,1);
+            assertTrue(centre.roof() <= 84);
+            var roof = block.sample(8.5,6.5,1);
+            assertTrue(roof.state(roof.roof(),1).is(Blocks.STONE_BRICKS));
+            assertEquals(roof.state(roof.roof(),1), roof.state(roof.roof(),4));
+        }
+        var lower = new CityBuilding(new Building(1,rings,90,0,"beige"),1234,temperate);
+        var upper = new CityBuilding(new Building(2,rings,210,90,"beige"),1234,temperate);
+        for (int x=2; x<28; x++) {
+            var a = lower.sample(x+.5,.5,1);
+            var b = upper.sample(x+.5,.5,1);
+            assertEquals(a.state(64+19,1),b.state(64+90+19,1));
+        }
+        assertNull(plan(0,temperate,List.of(new Building(2,rings,210,90,"beige"))).cells[0].state(100,1));
+    }
+
     @Test void bridgeKeepsWaterAndGradesItsApproachesAcrossChunks() {
         Plain river = new Plain() {
             @Override public int land(int x, int z) { return x >= 12 && x < 36 ? 55 : 64; }
@@ -69,6 +92,25 @@ class CityPlanTest {
         for (int i=0; i<256; i++) for (int y=64; y<=140; y++)
             assertEquals(a.cells[i] == null ? null : a.cells[i].state(y,1),
                     b.cells[i] == null ? null : b.cells[i].state(y,1));
+    }
+
+    @Test void narrowRaisedPartHasNoAtticBelowItsBase() {
+        var rings = List.of(new double[]{0,0,30,0,30,16,0,16});
+        for (int id=1; id<=16; id++) {
+            var part = new CityBuilding(new Building(id,rings,14,12,""),1234,new Plain());
+            var edge = part.sample(4.5,.5,1);
+            assertEquals(78, edge.roof());
+            assertTrue(edge.eave() >= edge.bottom());
+        }
+    }
+
+    @Test void roadGradeFiltersIsolatedSteps() {
+        Plain bump = new Plain() {
+            @Override public int land(int x,int z) { return x==8 ? 65 : 64; }
+        };
+        var street = new Road(-16,8.5,32,8.5,"primary",false,false,false,0,0,0);
+        var p = plan(0,bump,List.of(),street);
+        for (int i=0; i<16; i++) assertEquals(64,p.cells[128+i].top());
     }
 
     @Test void junctionAndSlopedStreetKeepContinuousPaving() {

@@ -132,6 +132,12 @@ final class CityPlan {
 
     private record Street(Road road, int rank, double distance, double radius, double side, int along,
                           double dx, double dz, int centreX, int centreZ, double run) {
+        // Median along the centre line removes isolated bumps without flattening a slope.
+        int grade(Terrain terrain) {
+            int x = (int)Math.round(5*dx), z = (int)Math.round(5*dz);
+            int a = terrain.land(centreX-x, centreZ-z), b = terrain.land(centreX+x, centreZ+z);
+            return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
+        }
         boolean verge() { return distance > radius; }
         boolean post() { return road.bridge() && verge() && distance >= radius + .4; }
         boolean light() {
@@ -227,7 +233,7 @@ final class CityPlan {
             low = Integer.MAX_VALUE;
             top = ground;
             if (road != null) {
-                int centre = intersection ? t.land(nodeX, nodeZ) : t.land(road.centreX, road.centreZ);
+                int centre = intersection ? t.land(nodeX, nodeZ) : road.grade(t);
                 roadY = wet ? water + 1 : Math.clamp(centre, ground-2, ground+2);
                 low = wet ? roadY : Math.min(roadY - 1, ground);
                 lamp = step == 1 && road.light() && !junction && bridge == null && parts == null;

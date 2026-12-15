@@ -5777,6 +5777,10 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean built = code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, voxel);
             if (built && cities()) {
                 // Leave mapped green spaces alone. Break up developed ground with planted verges and paving.
+                if (voxel >= 8) {
+                    BlockState ground = (local.rain() < 300 ? Blocks.SMOOTH_SANDSTONE : Blocks.ANDESITE).defaultBlockState();
+                    return new Surface(plains, ground, STONE, 0, 0, 0, 0, 0, false);
+                }
                 double green = patches.getValue(x / 38.0, z / 38.0)
                         + .32 * patches.getValue(x / 10.0, z / 10.0);
                 if (green > (local.rain() < 300 ? .25 : -.08)) {

@@ -35,7 +35,8 @@ final class CityBuilding {
         new Palette(WHITE_TERRACOTTA, POLISHED_DIORITE, WHITE_CONCRETE, GRAY_STAINED_GLASS, POLISHED_TUFF, OAK_PLANKS),
         new Palette(CALCITE, SMOOTH_QUARTZ, STRIPPED_BIRCH_WOOD, LIGHT_GRAY_STAINED_GLASS, DEEPSLATE_TILES, BIRCH_PLANKS),
         new Palette(CUT_SANDSTONE, SMOOTH_SANDSTONE, LIGHT_GRAY_CONCRETE, GRAY_STAINED_GLASS, STONE_BRICKS, BIRCH_PLANKS),
-        BLOCKS[0], BLOCKS[1], BLOCKS[2], BLOCKS[3]
+        new Palette(SMOOTH_SANDSTONE, BONE_BLOCK, POLISHED_DIORITE, GRAY_STAINED_GLASS, STONE_BRICKS, BIRCH_PLANKS),
+        new Palette(CALCITE, SMOOTH_SANDSTONE, POLISHED_ANDESITE, LIGHT_GRAY_STAINED_GLASS, STONE_BRICKS, BIRCH_PLANKS)
     };
     private static final Palette[] TOWERS = {
         new Palette(CYAN_TERRACOTTA, POLISHED_DEEPSLATE, LIGHT_GRAY_CONCRETE, CYAN_STAINED_GLASS, SMOOTH_STONE, SMOOTH_STONE),
@@ -60,7 +61,8 @@ final class CityBuilding {
     private final int front, storey, bay, rise, style;
     private final Palette palette;
     private final Block wall;
-    private final boolean tower, house, hipped, parapet;
+    private final boolean tower, house, hipped, parapet, mansard;
+    private final Block roofMaterial;
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -135,8 +137,10 @@ final class CityBuilding {
         storey = tower || !house && (style & 1) == 0 ? 4 : 3;
         bay = tower ? 4 + style % 3 : 3 + (style & 1);
         boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
-        boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && h > 10 && style < (stone ? 7 : 4);
-        rise = pitched || attic ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(h-3, attic ? 3 : 6)) : 0;
+        boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
+        rise = pitched || attic ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(height-3, attic ? 3 : 6)) : 0;
+        mansard = stone && attic;
+        roofMaterial = stone && !tower && !house ? STONE_BRICKS : palette.roof;
         hipped = attic || (style & 1) == 0;
         parapet = rise == 0 && height > 4 && (style & 2) == 0;
     }
@@ -169,14 +173,14 @@ final class CityBuilding {
 
     /** A single stack in a footprint. Depth, door and window positions use the nearest facade. */
     record Slice(CityBuilding building, int roof, int eave, int along, int u, int v,
-                 boolean edge, boolean entry, boolean corner, boolean chimney, double inset) {
+                 boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset) {
         int bottom() { return building.bottom; }
         BlockState state(int y, int voxel) { return building.block(this, y, voxel).defaultBlockState(); }
     }
 
     Slice sample(double x, double z, int voxel) {
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
-        boolean inside = false, door = false;
+        boolean inside = false, door = false, longFace = false;
         double closest = Double.MAX_VALUE, along = 0, end = 0;
         for (double[] ring : rings) {
             for (int i = 0, j = ring.length - 2; i < ring.length; j=i, i+=2) {
@@ -191,6 +195,7 @@ final class CityBuilding {
                     double length = Math.sqrt(len2);
                     along = t * length;
                     end = Math.min(along, length - along);
+                    longFace = length >= 8;
                     door = ring == rings.getFirst() && i == front && length >= 4 && Math.abs(along - length/2) <= (house ? .75 : 1.45);
                 }
             }
@@ -200,13 +205,15 @@ final class CityBuilding {
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
         boolean edge = distance < 1.05;
         int eave = top - rise, roof = top;
-        boolean chimney = false;
+        boolean chimney = false, dormer = false;
         if (rise > 0) {
             double run = hipped ? distance : depth - Math.abs(v);
             double span = house ? depth : Math.min(depth, 4);
-            roof = eave + Math.clamp((int) Math.floor(run * (rise+1) / span), 0, rise);
-            if (!house && distance < 3 && end > 2 && Math.floorMod((int)along, 6) < 2)
-                roof = Math.max(roof, eave + 2);
+            // A steep outer slope gives way to a near-flat zinc deck on perimeter blocks.
+            roof = mansard ? top - (distance < 1.1 ? 2 : distance < 2.1 ? 1 : 0)
+                    : eave + Math.clamp((int) Math.floor(run * (rise+1) / span), 0, rise);
+            dormer = !house && longFace && distance < 2.1 && end > 2 && Math.floorMod((int)along, 6) < 2;
+            if (dormer) roof = Math.max(roof, eave + 2);
             chimney = house && style >= 4 && Math.abs(u - 2.5) < .75 && Math.abs(v - 1) < .75;
             if (chimney) roof = top;
         } else if (parapet && !edge) {
@@ -224,7 +231,7 @@ final class CityBuilding {
             else if (distance < 3.2) roof = top - Math.min(6, height / 10);
         }
         return new Slice(this, roof, eave, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                edge, door, end < 1, chimney, distance);
+                edge, door, end < 1, chimney, dormer, distance);
     }
 
     private boolean roofVent(Slice s) {
@@ -239,18 +246,18 @@ final class CityBuilding {
         if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
         if (rise == 0 && roofVent(s) && y == s.roof) return POLISHED_TUFF;
         if (y >= s.roof) {
-            if (rise > 0) return palette.roof;
+            if (rise > 0) return roofMaterial;
             if (s.edge) return palette.trim;
             // Raised service housings and glazed skylights on broad flat roofs.
             if (depth > 6 && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
             if (!tower && depth > 8 && Math.floorMod(s.u, 9) < 2 && Math.floorMod(s.v, 15) < 6)
                 return LIGHT_BLUE_STAINED_GLASS;
-            return palette.roof;
+            return roofMaterial;
         }
         if (rise > 0 && y >= s.eave) {
-            if (!house && s.edge && !s.corner && Math.floorMod(s.along, 6) < 2 && y == s.eave + 1)
+            if (s.dormer && s.edge && y == s.eave + 1)
                 return palette.glazing;
-            return y >= s.roof - 1 ? palette.roof : palette.frame;
+            return y >= s.roof - 1 ? roofMaterial : palette.frame;
         }
         if (voxel > 1) {
             // Do not turn every distant tower into the same dark slab with white stripes.

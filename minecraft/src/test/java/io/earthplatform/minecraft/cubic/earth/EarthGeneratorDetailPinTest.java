@@ -87,12 +87,21 @@ class EarthGeneratorDetailPinTest {
     void cityTowerSpansNormalZoomAndBothFarFormats(@TempDir Path save) throws Exception {
         CityFixture.write(save, 8192, 8192, CityFixture.building(165,
                 new int[]{30,30, 190,30, 190,190, 30,190}));
+        for (int i=-1; i<=0; i++) for (int j=-1; j<=0; j++)
+            if (i+j < 0) CityFixture.write(save,8192+i,8192+j,new byte[0]);
         EarthSettings settings = EarthSettings.at(0,0);
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 0, 0,
                 (dx,dz) -> 23, (dx,dz) -> WorldCoverSource.BUILT_UP)) {
             CityEarthGenerator city = new CityEarthGenerator(1234L, biomes, settings, map.tiles,
                     null, null, null, null, null, save, false);
             int x = 64, z = 64, ground = city.surfaceY(x,z);
+            var requests = new java.util.ArrayDeque<Runnable>();
+            for (int tick=0; tick<3; tick++)
+                assertThrowsExactly(MissingTerrainException.class, () -> city.landingIfReady(x,z,requests::add));
+            assertEquals(1, requests.size());
+            requests.remove().run();
+            assertFalse(city.landingIfReady(x,z,requests::add));
+            assertTrue(requests.isEmpty());
             int top = city.skyTopY(x,z);
             assertTrue(top >= ground + 163 && top <= ground + 165);
             assertFalse(city.allowsLanding(x,z));
@@ -132,7 +141,7 @@ class EarthGeneratorDetailPinTest {
             }
             // Far previews and coarse levels never need a vector tile, even far from the saved test tile.
             city.farColumnCompact(4, -3, -3, new FarColumn());
-            assertThrowsExactly(MissingTerrainException.class, () -> city.skyTopY(-40,-40));
+            assertThrowsExactly(MissingTerrainException.class, () -> city.skyTopY(-2540,-2540));
         }
     }
 

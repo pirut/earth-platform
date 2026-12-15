@@ -7,6 +7,8 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
@@ -33,6 +35,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> { plans.shed(); buildings.shed(); districts.shed(); });
+    private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
     private volatile MinecraftServer server;
 
     public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
@@ -108,17 +111,51 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         });
     }
 
+    // With no canopy data the base generator can also draw individual giant trees at
+    // 16-block resolution. Those trees sample near surfaces, so keep them in the fine rings.
+    @Override protected boolean farGiants(int x, int z, int voxel) {
+        return voxel <= (1 << LAST_CITY_LEVEL) && super.farGiants(x, z, voxel);
+    }
+
     // Suppressing the root avoids leaving fragments of the canopy hanging outside a
     // stamped lot. The near surface is also used to choose individual trees at fine LODs.
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface surface(int x, int z, int y, int water, int slope) {
         Surface s = super.surface(x, z, y, water, slope);
-        if (s.trees() == 0 || plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)] == null) return s;
+        if (s.trees() == 0) return s;
+        // Biome lookups on the tick thread need no new plan. Tree suppression changes
+        // neither the biome nor the substrate, and generation always runs on workers.
+        MinecraftServer current = server;
+        if (current != null && current.isSameThread()) return s;
+        if (plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)] == null) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
     }
 
     @Override public boolean allowsLanding(int x, int z) {
-        CityPlan.Cell c = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
+        MinecraftServer current = server;
+        if (current != null && current.isSameThread()) return landingIfReady(x, z, net.minecraft.Util.ioPool());
+        return open(plan(x >> 4, z >> 4), x, z);
+    }
+
+    // A saved cube can load without running generation. Ask a worker to recover its plan
+    // once, then let the normal arrival retry check it. Never read map files on a tick.
+    boolean landingIfReady(int x, int z, Executor workers) {
+        int cx = x >> 4, cz = z >> 4;
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        CityPlan ready = plans.get(key);
+        if (ready != null) return open(ready, x, z);
+        if (landingRequests.size() < 16 && landingRequests.add(key)) {
+            workers.execute(() -> {
+                try { plan(cx, cz); }
+                catch (MissingTerrainException pending) { /* A later arrival tick can retry. */ }
+                finally { landingRequests.remove(key); }
+            });
+        }
+        throw new MissingTerrainException("Awaiting city landing plan at " + cx + ", " + cz);
+    }
+
+    private static boolean open(CityPlan plan, int x, int z) {
+        CityPlan.Cell c = plan.cells[(z & 15)*16 + (x & 15)];
         return c == null || c.open();
     }
 

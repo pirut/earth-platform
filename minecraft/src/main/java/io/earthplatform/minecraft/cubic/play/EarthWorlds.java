@@ -11,6 +11,7 @@ import io.earthplatform.minecraft.cubic.CubicEvents;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
+import io.earthplatform.minecraft.cubic.earth.CityEarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthSettings;
 import io.earthplatform.minecraft.platform.Loader;
@@ -560,7 +561,9 @@ public final class EarthWorlds {
         EarthTowns.Town town = towns.get(0);
         EarthRules.Fare fare = EarthRules.quote(source, source.getPlayerOrException(), town.latitude(), town.longitude());
         if (fare == null) return 0;
-        source.sendSuccess(() -> Component.literal(town.natural() ? "Traveling to " + town.label() + "."
+        ServerCubeWorld cubes = session == null ? null : session.cubes();
+        boolean cities = cubes != null && cubes.generator() instanceof CityEarthGenerator;
+        source.sendSuccess(() -> Component.literal(town.natural() || cities ? "Traveling to " + town.label() + "."
                         : "Traveling to where " + town.label() + " is. The Earth here is wild land, so there is no town.")
                 .withStyle(ChatFormatting.GREEN), false);
         return CubicEvents.travel(source, source.getPlayerOrException(), town.latitude(), town.longitude(), Double.NaN, Double.NaN, fare, null);
