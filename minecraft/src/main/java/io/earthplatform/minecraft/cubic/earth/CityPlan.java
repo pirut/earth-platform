@@ -116,6 +116,10 @@ final class CityPlan {
                 if (c.road == null && c.parts == null && c.bridge == null && c.suspension == null)
                     c.top = c.shore.top();
             }
+            // Keep overhanging park branches beyond the clearance of a nearby
+            // path, lot or roof. Use the map halo so chunk edges behave identically.
+            if (terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
+                c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
             plan.highest = Math.max(plan.highest, c.top);
             plan.lowest = Math.min(plan.lowest, c.low);
         }
@@ -195,7 +199,7 @@ final class CityPlan {
         private CityBridges.Slice suspension;
         private CityShore.Column shore;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
-        private boolean junction, crossing, lamp, intersection, wet;
+        private boolean junction, crossing, lamp, intersection, wet, parkEdge;
         private int nodeX, nodeZ;
         int top() { return top; }
         boolean keepsVegetation() {
@@ -312,6 +316,7 @@ final class CityPlan {
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel) {
+            if (parkEdge && y > Math.max(top,ground)+4) return null;
             if (shore != null && road == null && parts == null && bridge == null && suspension == null)
                 return shore.state(y, voxel);
             if (shore != null && y < structureLow) return shoreState(y, voxel);

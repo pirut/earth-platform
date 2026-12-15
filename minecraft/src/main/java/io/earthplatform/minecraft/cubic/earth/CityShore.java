@@ -72,12 +72,12 @@ final class CityShore {
         for (int i = 0; i < 256; i++) {
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = flags[i];
-            if ((f & SAND) != 0) continue;
+            if ((f & SAND) != 0 && (f & PIER) == 0) continue;
             if ((f & (OCEAN | LAKE | PIER | MANAGED)) == 0 && distance(map,x,z,OCEAN,6) > 6
                     && distance(map,x,z,GRASS,8) > 8) continue;
             candidate[i] = true;
             any = true;
-            waterCandidate |= (f & OCEAN) != 0 && (f & PIER) == 0;
+            waterCandidate |= (f & OCEAN) != 0 && (f & SAND) == 0;
         }
         if (!any) return null;
         int anchorX = x0 & ~127, anchorZ = z0 & ~127;
@@ -102,6 +102,13 @@ final class CityShore {
             if ((f & OCEAN) != 0 && (f & PIER) == 0 && influence <= 0) continue;
             int y = terrain.land(x,z);
             if ((f & OCEAN) != 0 && (f & PIER) == 0 && (y < SEA-12 || y > SEA+6)) continue;
+            // Wet piers and adjacent water use one bed profile, even when an entire
+            // voxel is covered by the deck. Posts never excavate their own channel.
+            boolean shelf = (f & (OCEAN | SAND)) == OCEAN && influence > 0 && y >= SEA-12 && y <= SEA+6;
+            int sand = shelf ? beachDistance(rootMap,x,z) : 49;
+            int depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
+            int bed = shelf ? (int)Math.round(y+Math.min(0,SEA-depth-y)*influence) : y;
+            Block sediment = sand <= 48 || (f & SAND) != 0 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
             Column c = null;
             if ((f & PIER) != 0) {
                 int water = (f & OCEAN) != 0 ? SEA : terrain.water(x,z);
@@ -113,24 +120,16 @@ final class CityShore {
                 if (water <= y) {
                     c = new Column(y,y,Math.max(y+1,water+2),Integer.MIN_VALUE,Kind.BOARDWALK,post,STONE);
                 } else {
-                    int bed = (f & OCEAN) != 0 ? Math.min(y,water-7) : y;
-                    c = new Column(y,bed,water+2,water,Kind.PIER,post,COARSE_DIRT);
+                    c = new Column(y,bed,water+2,water,Kind.PIER,post,sediment);
                 }
             } else if ((f & OCEAN) != 0) {
                 // The map wins over low false sand bars, only within a developed waterfront.
                 // Existing deeper beds retain their elevation; wilderness and cliffs are untouched.
-                // Beach polygons often overlap the water polygon by tens of metres. Start
-                // the shelf at the seaward edge of the sand, not at the inland water edge.
-                int sand = beachDistance(rootMap,x,z);
-                int depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
-                int target = Math.min(y,SEA-depth);
-                int bed = (int)Math.round(y+(target-y)*influence);
                 if (bed == y) {
                     // Leave existing deep water at its original depth. Blend the sediment
                     // and removal of reef plants over the same transition as the depth.
                     if (y >= SEA || influence < 1 && (seed(x,z) >>> 11)*0x1.0p-53 >= influence) continue;
                 }
-                Block sediment = sand <= 48 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
                 c = new Column(y,bed,SEA,SEA,Kind.WATER,false,sediment);
             } else if (wetLake) {
                 // Tidal rivers and low reservoirs can be mapped as lakes. Only deepen
@@ -221,6 +220,18 @@ final class CityShore {
         return arms >= 3;
     }
 
+    static boolean nearPark(CityWaterfront map,int x,int z) {
+        if (map.isEmpty()) return false;
+        if (distance(map,x,z,GRASS | PITCH,8) <= 8) return true;
+        // A diagonal corner can lie within a crown even when the cardinal rays miss.
+        for (int d=1; d<=6; d++) {
+            if (((map.flags(x-d,z-d) | map.flags(x+d,z-d) | map.flags(x-d,z+d)
+                    | map.flags(x+d,z+d)) & (GRASS | PITCH)) != 0) return true;
+        }
+        return false;
+    }
+
+    // Beach polygons can overlap the ocean by tens of metres. Start at the seaward sand edge.
     // Probe at most twelve rings in the broad context, then refine the first hit.
     private static int beachDistance(CityWaterfront map,int x,int z) {
         for (int d=4; d<=48; d+=4) {
@@ -337,7 +348,9 @@ final class CityShore {
                 // Narrow fronds with air between them and a connected central crown.
                 boolean ray = Math.min(dx,dz) <= half || Math.abs(dx-dz) <= half;
                 if (!trunk && (r > 5+half || r > 2+half && !ray)) continue;
-                int top = p.base+p.height+2-(int)Math.round(Math.max(0,r-half)*Math.max(0,r-half)/6);
+                int drop = (int)Math.round(Math.max(0,r-half)*Math.max(0,r-half)/6);
+                // Keep consecutive two-block frond sections overlapping on the diagonals.
+                int top = p.base+p.height+2-Math.min(drop,Math.max(0,Math.max(dx,dz)-1));
                 PalmPart part = new PalmPart(trunk ? p.base+1 : top-1,top,trunk ? p.base+p.height : Integer.MIN_VALUE);
                 if (found == null || part.top > found.top) found = part;
             }
@@ -387,6 +400,8 @@ final class CityShore {
             if (palm != null && y >= palm.bottom && y <= palm.top)
                 return (y <= palm.trunkTop ? STRIPPED_BIRCH_LOG.defaultBlockState() : FROND);
             if (keepsVegetation() && y != surface) return null;
+            // A palm owns only its trunk and fronds above the pedestrian clearance.
+            if (palm != null && !overWater() && y > Math.max(original,surface)+4) return null;
             if (kind == Kind.BOARDWALK) {
                 if (y <= original) return null;
                 if (y == surface) return SPRUCE_PLANKS.defaultBlockState();

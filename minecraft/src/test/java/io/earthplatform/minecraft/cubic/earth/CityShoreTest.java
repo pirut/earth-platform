@@ -422,6 +422,8 @@ class CityShoreTest {
         assertNull(fine[5*16+11].state(SEA+15,1),"the crown fits within a five-block radius");
         assertNull(fine[6*16+9].state(SEA+15,1),"air between fronds");
         assertTrue(tip.top() < root.top()-2,"outer fronds must droop below the crown");
+        assertNull(tip.state(SEA+11,1),"keep neighboring canopy beneath overhanging fronds");
+        assertTrue(fine[7*16+7].top()-fine[8*16+8].top() <= 1,"diagonal fronds stay connected");
         for (int step : new int[]{2,4,8}) {
             var coarse=CityShore.plan(0,0,step,terrain,grass);
             int index=(5/step)*16+5/step;
@@ -444,7 +446,7 @@ class CityShoreTest {
         assertArrayEquals(new int[]{-64,-192,512},terrain.requests.getLast());
     }
 
-    @Test void parkTreatmentKeepsUnderstoryAndCanopyWhileParkingClearsBoth() {
+    @Test void parkTreatmentKeepsUnderstoryAndCanopyWhileParkingClearsHeadroom() {
         var terrain = new Terrain();
         var areas = features(map((x,z) -> x < 5 ? GRASS : x < 10 ? PITCH : PARKING));
         var plan = CityPlan.build(0,0,1,terrain,areas,b -> new CityBuilding(b,1234,terrain));
@@ -457,7 +459,19 @@ class CityShoreTest {
         }
         assertFalse(plan.cells[12].keepsVegetation());
         assertTrue(plan.cells[12].state(SEA+4,1).isAir());
-        assertTrue(plan.cells[12].state(SEA+15,1).isAir());
+        assertNull(plan.cells[12].state(SEA+15,1),"branches may extend over the lot");
+        var path = new CitySource.Road(-32,8.5,48,8.5,"path",true,false,false,0,0,0);
+        var park = CityPlan.build(0,0,1,terrain,features(map((x,z) -> GRASS),path),
+                b -> new CityBuilding(b,1234,terrain));
+        var crossing = park.cells[8*16+8];
+        assertFalse(crossing.keepsVegetation());
+        assertTrue(crossing.state(SEA+7,1).isAir(),"four clear blocks above the pavement");
+        assertNull(crossing.state(SEA+8,1),"path must not shear off higher branches");
+        var beside = CityPlan.build(0,0,1,terrain,features(map((x,z) -> x<0 ? GRASS : PARKING)),
+                b -> new CityBuilding(b,1234,terrain));
+        assertNull(beside.cells[0].state(SEA+12,1),"park across a chunk edge");
+        assertTrue(beside.cells[15].state(SEA+12,1).isAir(),"isolated parking still clears");
+        assertTrue(CityShore.nearPark(map((x,z) -> x<0 && z<0 ? GRASS : PARKING),3,3));
     }
 
     @Test void dryBoardwalksDoNotDigCanalsEvenOnRaisedBanks() {
@@ -486,6 +500,24 @@ class CityShoreTest {
                 int bed = SEA-Math.min(7,1+Math.round((x-8)/6f));
                 assertTrue(beach[x-x0].state(bed,1).is(Blocks.SAND));
                 assertTrue(beach[x-x0].state(bed+1,1).is(Blocks.WATER));
+            }
+        }
+    }
+
+    @Test void beachPierFollowsTheSameShelfAsAdjacentWaterAtEveryZoom() {
+        for (int step : new int[]{1,2,4,8}) {
+            var terrain = new Terrain();
+            terrain.height = (x,z) -> x < 8 ? SEA+1 : SEA-1;
+            var map = map((x,z) -> OCEAN | (x<8 ? SAND : 0) | (z==0 ? PIER : 0));
+            var plan = CityShore.plan(0,0,step,terrain,features(map,STREET));
+            assertNull(plan[0].state(SEA+1,step),"boardwalk leaves the beach intact");
+            assertTrue(plan[0].state(plan[0].top(),step).is(Blocks.SPRUCE_PLANKS));
+            for (int i=8/step; i<16; i++) {
+                var pier=plan[i];
+                var water=plan[i+16];
+                assertTrue(pier.state(pier.top(),step).is(Blocks.SPRUCE_PLANKS));
+                assertEquals(water.low(),pier.low(),"pier cannot cut a slot in the shelf");
+                assertSame(water.state(water.low()+1,step),pier.state(pier.low()+1,step));
             }
         }
     }
