@@ -29,6 +29,8 @@ For these Photon views, create a new city world for each row using Web Mercator 
 | West Palm Beach lake | 26.7154, -80.04625 | `/tp @s -7959494.971 231 -2758321.651 74 22` | 70 |
 | West Palm Beach harbor | 26.712111, -80.048242 | `/tp @s -7959922.994 67 -2758035.201 33 -4` | 70 |
 
+![West Palm Beach waterfront and Golden Gate Bridge before and after the shoreline and bridge changes, using the same cameras with Photon](images/cities-waterfront-photon.jpg)
+
 For the Manhattan comparison, use Web Mercator with home **40.7458, -73.9891** in both worlds. From the Earth dimension run `/tp @s -6240024.253 335 -3769062.637 -136 7` in Creative flight. Set noon and clear weather. These block coordinates apply only to that projection and home latitude.
 
 For a longer Midtown flyover, make a separate Web Mercator world with home **40.7391, -73.9898**. Start in Creative flight and run `/tp @s -6240711.900 439 -3768696.446 -151 23`. Fly straight ahead at a fixed altitude to pass the Empire State Building on your left. A 1.67 km take ends near X −6239900, Z −3770160. For a bridge shot, try `/earth goto 48.8579 2.3393`, climb to Y 156 and look northeast toward the Île de la Cité.
@@ -45,7 +47,7 @@ The first visit needs internet access. Each visited area keeps its own copy of t
 
 ## Benchmark a saved city world
 
-First visit the area online and make a separate copy of the game's `earthplatform/cache` directory. Use absolute paths to that isolated cache copy and the save's `dimensions/earthplatform/cubic/generator.properties`:
+First visit the area online and make a separate copy of the game's `earthplatform/cache` directory. Run the benchmark from the repository's `minecraft/` directory. Use absolute paths to the cache copy and the save's `dimensions/earthplatform/cubic/generator.properties`.
 
 ```sh
 EARTH_BENCH="/absolute/path/to/cache-copy" \

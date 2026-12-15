@@ -1,6 +1,6 @@
 Earth Platform build 99 adds optional Cities & Roads to new Earth worlds. Explore mapped streets and building footprints, with generated buildings and distant city views.
 
-Requires Minecraft 1.21.1 on NeoForge 21.1.256 or newer, or Fabric Loader 0.16.14 or newer with Fabric API 0.116 or newer and **Forge Config API Port 21.1.6 or newer**. Optional mods may require newer loader versions.
+Requires Minecraft 1.21.1 on NeoForge 21.1.256 or newer, or Fabric Loader 0.16.14 or newer with Fabric API 0.116 or newer and **Forge Config API Port 21.1.6 or newer**. The Fabric pack selects Loader 0.19.5 and includes both required dependencies. Optional mods may require newer loader versions.
 
 ### Create a city world
 
