@@ -291,7 +291,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
         if (current != null && current.isSameThread()) return s;
-        if (plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)] == null) return s;
+        CityPlan.Cell cell = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
+        if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
     }
 

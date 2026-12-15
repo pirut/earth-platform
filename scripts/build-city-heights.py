@@ -78,8 +78,8 @@ def extract(cache):
     for key in sorted(nodes):
         cloud = laspy.read(io.BytesIO(read(f"ept-data/{key}.laz")))
         x, y = np.asarray(cloud.x), np.asarray(cloud.y)
-        keep = ((x >= WINDOW[0]) & (x <= WINDOW[2])
-                & (y >= WINDOW[1]) & (y <= WINDOW[3]))
+        keep = ((x >= WINDOW[0]) & (x < WINDOW[2])
+                & (y >= WINDOW[1]) & (y < WINDOW[3]))
         pieces.append(np.column_stack((x[keep], y[keep], np.asarray(cloud.z)[keep],
                                        np.asarray(cloud.classification)[keep])))
     for relative, sha in sorted(inputs):
@@ -164,8 +164,10 @@ returns within 50 projected metres; heights outside 2..350 m are discarded.
 Cells need two returns, a 10th..90th percentile spread <=8 m, and two adjacent
 cells within 4 m. Cell height is the 60th percentile rounded to decimetres.
 No hole filling, extrapolation, vegetation or unclassified returns.
-Runtime samples polygon interiors (excluding courtyards) and uses the 75th
-percentile of supported cells; this estimates a roof, not an architectural spire.
+For missing heights, the generator takes the 75th percentile of supported
+cells inside the footprint, excluding courtyards. Distinct groups of roof
+heights can also separate upper towers from a shared podium while keeping
+the maximum mapped height.
 Unknown coverage retains the generator's existing fallback. Survey age, roof
 setbacks, sparse sampling and map alignment can limit individual estimates.
 Rebuild (pinned script dependencies): uv run scripts/build-city-heights.py

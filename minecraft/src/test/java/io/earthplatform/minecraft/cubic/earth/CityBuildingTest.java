@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.MercatorGrid;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -159,6 +160,98 @@ class CityBuildingTest {
             var a = lower.sample(x + .5, .5, 1);
             var b = upper.sample(x + .5, .5, 1);
             assertSame(a.state(64 + 19, 1), b.state(64 + 90 + 19, 1));
+        }
+    }
+
+    @Test void legacyIgnoresSurveyParentContext() {
+        var parent = new Building(77, box(0, 0, 160, 80), 86, 0, "blue");
+        var plain = new Building(91, box(120, 0, 24, 20), 6, 0, "");
+        var split = new Building(plain.id(), plain.rings(), plain.height(), plain.base(), plain.colour(), parent);
+        var terrain = new Coast(48, Ecoregions.PALEARCTIC, false, true, 0);
+        var a = new CityBuilding(plain, 1234, terrain);
+        var b = new CityBuilding(split, 1234, terrain);
+        assertEquals(a.top, b.top);
+        for (double x = a.minX + .5; x < a.maxX; x++) for (double z = a.minZ + .5; z < a.maxZ; z++) {
+            var p = a.sample(x, z, 1);
+            var q = b.sample(x, z, 1);
+            assertEquals(p.roof(), q.roof());
+            assertEquals(p.eave(), q.eave());
+            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, 1), q.state(y, 1));
+        }
+    }
+
+    @Test void surveyedPartsShareTerrainAndMaterialsAndHaveContinuousFlatBearings() {
+        int width = 44, rows = 24;
+        short[] survey = new short[width * rows];
+        for (int r = 2; r < 22; r++) for (int c = 2; c < 42; c++) {
+            // A six-metre podium, with widely separated towers flush with its north edge.
+            survey[r * width + c] = (short) (r < 10 && c < 10 ? 800
+                    : r < 10 && c >= 30 && c < 38 ? 560 : 60);
+        }
+        var raster = new CityHeights.Raster(0, 0, 4, width, rows, survey);
+        for (boolean warm : new boolean[]{false, true}) for (String colour : new String[]{"", "#4f81bd"}) {
+            var lot = new Building(4242, box(8, -88, 160, 80), 86, 0, colour);
+            CityPlan.Terrain slope = new CityPlan.Terrain() {
+                @Override public int land(int x, int z) { return 64 + (x - 88) / 8; }
+                @Override public int water(int x, int z) { return 66 + (x - 88) / 16; }
+                @Override public double latitude(int x, int z) { return x < 96 ? (warm ? 27 : 48) : 10; }
+                @Override public int realm(int x, int z) { return x < 96 ? Ecoregions.PALEARCTIC : 0; }
+                @Override public double scale(int x, int z) { return x < 96 ? 1 : 2; }
+                @Override public boolean detailedCities() { return true; }
+                @Override public boolean warmCoast(int x, int z) { return x < 96 ? warm : !warm; }
+            };
+            List<Building> parts = CityMassing.parts(lot, MercatorGrid.UNIT, raster);
+            assertEquals(3, parts.size());
+            var whole = new CityBuilding(lot, 1234, slope);
+            var podium = new CityBuilding(parts.getFirst(), 1234, slope);
+            assertEquals(6, parts.getFirst().height());
+            assertEquals(66, whole.ground, "parent anchor includes water");
+            assertEquals(whole.ground, podium.ground);
+            assertEquals(whole.ground + 6, podium.top);
+            BlockState distant = whole.sample(whole.minX + 4.5, whole.minZ + .5, 8)
+                    .state(whole.ground + 2, 8);
+            for (Building part : parts) {
+                assertSame(lot, part.parent());
+                var b = new CityBuilding(part, 1234, slope);
+                assertEquals(part.id(), b.id);
+                assertEquals(whole.ground, b.ground);
+                assertEquals(whole.ground + part.height(), b.top);
+                assertNull(b.sample(b.maxX + 1, b.minZ + .5, 1));
+                boolean glazing = false;
+                for (double x = b.minX + .5; x < b.maxX; x++) {
+                    var face = b.sample(x, b.minZ + .5, 1);
+                    if (face == null) continue;
+                    assertSame(distant, face.state(b.bottom + 2, 8), "shared distant facade");
+                    if (colour.equals("#4f81bd")) {
+                        Block glass = warm ? Blocks.LIGHT_BLUE_STAINED_GLASS : Blocks.CYAN_STAINED_GLASS;
+                        for (int y = b.bottom + 1; y <= b.bottom + 4; y++) glazing |= face.state(y, 1).is(glass);
+                    }
+                    if (part.base() > 0) {
+                        var support = podium.sample(x, b.minZ + .5, 1);
+                        assertNotNull(support);
+                        assertEquals(podium.top, b.bottom);
+                        for (int y = podium.top - 1; y <= b.bottom + 1; y++) {
+                            var stack = y <= podium.top ? support : face;
+                            assertFalse(stack.state(y, 1).isAir(), "continuous bearing at " + x + "," + y);
+                        }
+                    }
+                }
+                if (colour.equals("#4f81bd")) assertTrue(glazing, "the whole building's glazing survives every split, warm=" + warm + " base=" + part.base());
+            }
+            assertTrue(Math.abs(new CityBuilding(parts.get(1), 1234, slope).minX
+                    - new CityBuilding(parts.get(2), 1234, slope).minX) > 48);
+            // The bearing deck stays occupied at its exact mapped height across the whole lot.
+            for (double x = podium.minX + .5; x < podium.maxX; x++) {
+                for (double z = podium.minZ + .5; z < podium.maxZ; z++) {
+                    var deck = podium.sample(x, z, 1);
+                    assertNotNull(deck);
+                    assertEquals(podium.top, deck.roof());
+                    assertEquals(podium.top, deck.eave());
+                    assertEquals(0, deck.kit());
+                    assertFalse(deck.state(podium.top, 1).isAir());
+                    assertFalse(deck.state(podium.top, 1).is(Blocks.LIGHT_BLUE_STAINED_GLASS));
+                }
+            }
         }
     }
 

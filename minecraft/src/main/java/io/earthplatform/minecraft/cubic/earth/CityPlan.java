@@ -198,6 +198,10 @@ final class CityPlan {
         private boolean junction, crossing, lamp, intersection, wet;
         private int nodeX, nodeZ;
         int top() { return top; }
+        boolean keepsVegetation() {
+            return shore != null && shore.keepsVegetation() && road == null && bridge == null
+                    && parts == null && suspension == null;
+        }
         int mappedWater() { return shore == null ? Integer.MIN_VALUE : shore.waterLevel(); }
         boolean overWater() { return shore != null ? shore.overWater() : wet && (bridge != null || suspension != null); }
         boolean open() { return (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }

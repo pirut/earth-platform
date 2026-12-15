@@ -105,20 +105,33 @@ final class CityShore {
             Column c = null;
             if ((f & PIER) != 0) {
                 int water = (f & OCEAN) != 0 ? SEA : terrain.water(x,z);
-                if (water < y && y > SEA+6) continue;
-                if (water < SEA-32) water = SEA;
-                int bed = Math.min(y, water-7);
                 boolean sideX = (map.flags(x-1,z) & PIER) == 0 || (map.flags(x+1,z) & PIER) == 0;
                 boolean sideZ = (map.flags(x,z-1) & PIER) == 0 || (map.flags(x,z+1) & PIER) == 0;
                 boolean post = sideX && Math.floorMod(z,6) == 0 || sideZ && Math.floorMod(x,6) == 0;
-                c = new Column(y,bed,water+2,water,Kind.PIER,post,COARSE_DIRT);
+                // A mapped pier can start on a dry bank. The walkway must not
+                // excavate a canal on the way out to the water.
+                if (water <= y) {
+                    c = new Column(y,y,Math.max(y+1,water+2),Integer.MIN_VALUE,Kind.BOARDWALK,post,STONE);
+                } else {
+                    int bed = (f & OCEAN) != 0 ? Math.min(y,water-7) : y;
+                    c = new Column(y,bed,water+2,water,Kind.PIER,post,COARSE_DIRT);
+                }
             } else if ((f & OCEAN) != 0) {
                 // The map wins over low false sand bars, only within a developed waterfront.
                 // Existing deeper beds retain their elevation; wilderness and cliffs are untouched.
-                int target = Math.min(y,SEA-7);
+                // Beach polygons often overlap the water polygon by tens of metres. Start
+                // the shelf at the seaward edge of the sand, not at the inland water edge.
+                int sand = beachDistance(rootMap,x,z);
+                int depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
+                int target = Math.min(y,SEA-depth);
                 int bed = (int)Math.round(y+(target-y)*influence);
-                if (bed >= y && y > SEA-7) continue;
-                c = new Column(y,bed,SEA,SEA,Kind.WATER,false,COARSE_DIRT);
+                if (bed == y) {
+                    // Leave existing deep water at its original depth. Blend the sediment
+                    // and removal of reef plants over the same transition as the depth.
+                    if (y >= SEA || influence < 1 && (seed(x,z) >>> 11)*0x1.0p-53 >= influence) continue;
+                }
+                Block sediment = sand <= 48 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
+                c = new Column(y,bed,SEA,SEA,Kind.WATER,false,sediment);
             } else if (wetLake) {
                 // Tidal rivers and low reservoirs can be mapped as lakes. Only deepen
                 // existing shallow sea-level water; never flood their mapped dry ground.
@@ -206,6 +219,20 @@ final class CityShore {
                     && (map.flags(x+dx*64,z+dz*64) & (LAKE | OCEAN)) != 0) arms++;
         }
         return arms >= 3;
+    }
+
+    // Probe at most twelve rings in the broad context, then refine the first hit.
+    private static int beachDistance(CityWaterfront map,int x,int z) {
+        for (int d=4; d<=48; d+=4) {
+            if (!sandAt(map,x,z,d)) continue;
+            for (int near=d-3; near<d; near++) if (sandAt(map,x,z,near)) return near;
+            return d;
+        }
+        return 49;
+    }
+
+    private static boolean sandAt(CityWaterfront map,int x,int z,int d) {
+        return ((map.flags(x-d,z) | map.flags(x+d,z) | map.flags(x,z-d) | map.flags(x,z+d)) & SAND) != 0;
     }
 
     private static int distance(CityWaterfront map,int x,int z,int mask,int radius) {
@@ -296,7 +323,7 @@ final class CityShore {
                 int cx = i*PALM_SPACING+5+(int)Math.floorMod(s,10L);
                 int cz = j*PALM_SPACING+5+(int)Math.floorMod(s >>> 12,10L);
                 int dx = Math.abs(x-cx), dz = Math.abs(z-cz), half = step >> 1;
-                if (dx > 7+half || dz > 7+half) continue;
+                if (dx > 5+half || dz > 5+half) continue;
                 long key = ((long)i << 32) ^ (j & 0xffffffffL);
                 Palm p;
                 if (cache.containsKey(key)) p = cache.get(key);
@@ -307,11 +334,10 @@ final class CityShore {
                 if (p == null) continue;
                 boolean trunk = cx >= x-half && cx < x-half+step && cz >= z-half && cz < z-half+step;
                 double r = Math.hypot(dx,dz);
-                // Eight broad fronds arch up at the crown and droop four blocks at the tips.
-                // The core joins all fronds. Coarse trunks stay present under their crown.
-                boolean ray = Math.min(dx,dz) <= 1+half || Math.abs(dx-dz) <= 1+half;
-                if (!trunk && (r > 7+half || r > 2+half && !ray)) continue;
-                int top = p.base+p.height+2-(int)Math.round(Math.max(0,r-half)*Math.max(0,r-half)/10);
+                // Narrow fronds with air between them and a connected central crown.
+                boolean ray = Math.min(dx,dz) <= half || Math.abs(dx-dz) <= half;
+                if (!trunk && (r > 5+half || r > 2+half && !ray)) continue;
+                int top = p.base+p.height+2-(int)Math.round(Math.max(0,r-half)*Math.max(0,r-half)/6);
                 PalmPart part = new PalmPart(trunk ? p.base+1 : top-1,top,trunk ? p.base+p.height : Integer.MIN_VALUE);
                 if (found == null || part.top > found.top) found = part;
             }
@@ -332,7 +358,7 @@ final class CityShore {
         }
     }
 
-    private enum Kind { NONE, WATER, WET_BED, PIER, CAP, PLAZA, LAWN, PITCH, LOT, POOL, POOL_EDGE }
+    private enum Kind { NONE, WATER, WET_BED, PIER, BOARDWALK, CAP, PLAZA, LAWN, PITCH, LOT, POOL, POOL_EDGE }
 
     static final class Column {
         private final int original,bed,surface,water;
@@ -353,12 +379,19 @@ final class CityShore {
         int waterLevel() { return overWater() ? water : Integer.MIN_VALUE; }
         boolean open() { return palm == null && !overWater() && kind != Kind.POOL_EDGE; }
         boolean quayEdge() { return kind == Kind.CAP; }
+        boolean keepsVegetation() { return palm == null && (kind == Kind.LAWN || kind == Kind.PITCH); }
 
         /** Null keeps the base terrain. Every carved water column has a continuous solid bed. */
         BlockState state(int y,int step) {
             if (y < low() || y > Math.max(original+32,top()+32)) return null;
             if (palm != null && y >= palm.bottom && y <= palm.top)
                 return (y <= palm.trunkTop ? STRIPPED_BIRCH_LOG.defaultBlockState() : FROND);
+            if (keepsVegetation() && y != surface) return null;
+            if (kind == Kind.BOARDWALK) {
+                if (y <= original) return null;
+                if (y == surface) return SPRUCE_PLANKS.defaultBlockState();
+                return (post && y < surface ? STRIPPED_SPRUCE_LOG : AIR).defaultBlockState();
+            }
             if (kind == Kind.NONE) return y <= original ? null : AIR.defaultBlockState();
             if (kind == Kind.WET_BED && y > water) return null;
             if (kind == Kind.WATER || kind == Kind.WET_BED || kind == Kind.PIER) {

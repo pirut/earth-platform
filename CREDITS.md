@@ -14,7 +14,9 @@ The same credits appear in game under Mods → Earth Platform, on the Credits pa
 
 ## West Palm Beach building heights (bundled)
 
-A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. It fills missing building height attributes. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing.
+**Thank you** to the U.S. Geological Survey for the public-domain 2019 USGS 3DEP lidar used to estimate building heights and distinguish towers from their podiums.
+
+A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. The survey fills gaps in building heights and helps distinguish towers from their shared podium. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing.
 
 [Source lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json). No OpenStreetMap data is bundled.
 

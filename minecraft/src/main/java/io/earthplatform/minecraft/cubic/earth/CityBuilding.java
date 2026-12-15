@@ -85,6 +85,7 @@ final class CityBuilding {
     // Warm coast only: the opaque stand-in for glass in distant voxels, and the flat deck inside a tiled rim.
     private final Block proxy, deck;
     private final long look;
+    private final boolean bearing;
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -125,6 +126,37 @@ final class CityBuilding {
         across = (from + to) / 2;
         depth = Math.max(1, (to - from) / 2);
         reach = Math.max(1, (hi - lo) / 2);
+        // A surveyed split retains the whole building's terrain anchor and facade choices.
+        // Its own outline still controls orientation, windows, and footprint containment.
+        boolean detailed = terrain.detailedCities();
+        bearing = detailed && feature.parent() != null && feature.base() == 0;
+        if (detailed && feature.parent() != null) {
+            CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
+            ground = parent.ground;
+            bottom = ground + feature.base();
+            height = feature.height() - feature.base();
+            top = ground + feature.height();
+            tower = parent.tower;
+            house = parent.house;
+            coastal = parent.coastal;
+            look = parent.look;
+            form = parent.form;
+            style = parent.style;
+            palette = parent.palette;
+            wall = parent.wall;
+            proxy = parent.proxy;
+            deck = parent.deck;
+            storey = parent.storey;
+            bay = parent.bay;
+            rise = bearing ? 0 : Math.min(parent.rise, Math.max(0, height - 3));
+            mansard = !bearing && parent.mansard;
+            roofMaterial = parent.roofMaterial;
+            hipped = parent.hipped;
+            parapet = !bearing && parent.parapet;
+            solidRail = parent.solidRail;
+            terraced = false;
+            return;
+        }
         int x = (int) Math.floor((left + right) / 2), z = (int) Math.floor((north + south) / 2);
         double scale = terrain.scale(x, z);
         double area = (hi - lo) * depth * 2 * scale * scale;
@@ -132,7 +164,6 @@ final class CityBuilding {
         int realm = terrain.realm(x, z);
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
-        boolean detailed = terrain.detailedCities();
         // OpenMapTiles gives unmeasured buildings a nominal five metres. Preserve mapped parts.
         int h = feature.height();
         boolean nominal = h == 5 && feature.base() == 0;
@@ -413,14 +444,14 @@ final class CityBuilding {
             roof = top - 1;
         }
         int kit = 0;
-        if (coastal) {
+        if (coastal && !bearing) {
             // One housing at the core and a few plant units placed once per roof, never a grid.
             if (rise == 0 && !house && depth > 5 && distance > 1.6 && height > 6) {
                 if (depth > 7 && height > 10 && Math.abs(u) < 3 && Math.abs(v) < 2) kit = CORE;
                 else if (plant(u, v)) kit = PLANT;
                 if (kit != 0) roof = top;
             }
-        } else if (rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
+        } else if (!bearing && rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
             // Keep lifts and ventilation below the surveyed roofline on parapeted roofs.
             if (Math.abs(u) < 3 && Math.abs(v) < 2) roof = top;
             else if (style >= 3 && Math.abs(v+4) < 1 && Math.floorMod((int)Math.floor(u), 11) < 2)
@@ -455,6 +486,7 @@ final class CityBuilding {
     private Block block(Slice s, int y, int voxel) {
         int floor = y - bottom;
         if (floor <= 0) return floor == 0 ? palette.floor : STONE_BRICKS;
+        if (bearing && y >= top) return roofMaterial;
         if (s.chimney && y >= s.eave) return BRICKS;
         if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
         if (coastal) return coast(s, y, voxel, floor);

@@ -31,7 +31,11 @@ public final class CitySource {
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
 
     /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
-    public record Building(long id, List<double[]> rings, int height, int base, String colour) {}
+    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
+        public Building(long id, List<double[]> rings, int height, int base, String colour) {
+            this(id, rings, height, base, colour, null);
+        }
+    }
     public record Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
                        boolean bridge, boolean oneWay, int layer, double before, double after) {
         private Road distances(double from, double to) {

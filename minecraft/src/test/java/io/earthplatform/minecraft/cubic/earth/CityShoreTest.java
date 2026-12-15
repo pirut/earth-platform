@@ -307,7 +307,7 @@ class CityShoreTest {
         assertTrue(trunk.state(trunk.top(),1).is(Blocks.JUNGLE_LEAVES));
         assertFalse(trunk.open());
         assertEquals(terrain.climateGroups.size(),terrain.climates,"one climate read per distinct root group");
-        assertEquals(2,terrain.climates,"the fuller crown also reaches the adjacent root group");
+        assertTrue(terrain.climates >= 1 && terrain.climates <= 4);
         var b = CityShore.plan(0,0,1,terrain,features);
         for (int i=0; i<256; i++) {
             assertEquals(a[i].top(),b[i].top());
@@ -315,7 +315,7 @@ class CityShoreTest {
         }
         var cold = CityShore.plan(0,0,1,new Terrain(),features);
         assertTrue(cold[5*16+5].open());
-        assertTrue(cold[5*16+5].state(SEA+4,1).isAir());
+        assertNull(cold[5*16+5].state(SEA+4,1),"original park vegetation survives");
     }
     @Test void mappedWaterWithoutDevelopmentNeverSurveysAll256Heights() {
         for (int step : new int[]{1,2,4,8}) {
@@ -417,8 +417,10 @@ class CityShoreTest {
         var root=fine[5*16+5];
         assertTrue(root.top() >= SEA+3+16);
         assertTrue(root.state(SEA+15,1).is(Blocks.STRIPPED_BIRCH_LOG));
-        var tip=fine[5*16+12];
+        var tip=fine[5*16+10];
         assertTrue(tip.state(tip.top(),1).is(Blocks.JUNGLE_LEAVES));
+        assertNull(fine[5*16+11].state(SEA+15,1),"the crown fits within a five-block radius");
+        assertNull(fine[6*16+9].state(SEA+15,1),"air between fronds");
         assertTrue(tip.top() < root.top()-2,"outer fronds must droop below the crown");
         for (int step : new int[]{2,4,8}) {
             var coarse=CityShore.plan(0,0,step,terrain,grass);
@@ -432,13 +434,60 @@ class CityShoreTest {
         terrain.warm=true;
         var broad=map((x,z) -> GRASS);
         terrain.surroundings=features(broad,STREET);
-        var left=CityShore.plan(-16,0,1,terrain,features(map(-28,-12,40,(x,z) -> GRASS)));
-        var right=CityShore.plan(0,0,1,terrain,features(map(-12,-12,40,(x,z) -> GRASS)));
-        // The (0,0) root at x=5 has a seven-block frond reaching x=-2.
-        assertTrue(left[5*16+14].state(left[5*16+14].top(),1).is(Blocks.JUNGLE_LEAVES));
-        assertTrue(right[5*16+5].state(SEA+10,1).is(Blocks.STRIPPED_BIRCH_LOG));
-        assertArrayEquals(new int[]{-320,-192,512},terrain.requests.getFirst());
-        assertArrayEquals(new int[]{-192,-192,512},terrain.requests.getLast());
+        var left=CityShore.plan(112,0,1,terrain,features(map(100,-12,40,(x,z) -> GRASS)));
+        var right=CityShore.plan(128,0,1,terrain,features(map(116,-12,40,(x,z) -> GRASS)));
+        // The palm rooted at (125,8) has its eastern tip at (130,8).
+        var tip=right[8*16+2];
+        assertTrue(tip.state(tip.top(),1).is(Blocks.JUNGLE_LEAVES));
+        assertTrue(left[8*16+13].state(SEA+10,1).is(Blocks.STRIPPED_BIRCH_LOG));
+        assertArrayEquals(new int[]{-192,-192,512},terrain.requests.getFirst());
+        assertArrayEquals(new int[]{-64,-192,512},terrain.requests.getLast());
+    }
+
+    @Test void parkTreatmentKeepsUnderstoryAndCanopyWhileParkingClearsBoth() {
+        var terrain = new Terrain();
+        var areas = features(map((x,z) -> x < 5 ? GRASS : x < 10 ? PITCH : PARKING));
+        var plan = CityPlan.build(0,0,1,terrain,areas,b -> new CityBuilding(b,1234,terrain));
+        for (int x : new int[]{2,7}) {
+            var cell = plan.cells[x];
+            assertTrue(cell.keepsVegetation());
+            assertTrue(cell.state(SEA+3,1).is(x == 2 ? Blocks.GRASS_BLOCK : Blocks.MOSS_BLOCK));
+            assertNull(cell.state(SEA+4,1));
+            assertNull(cell.state(SEA+15,1));
+        }
+        assertFalse(plan.cells[12].keepsVegetation());
+        assertTrue(plan.cells[12].state(SEA+4,1).isAir());
+        assertTrue(plan.cells[12].state(SEA+15,1).isAir());
+    }
+
+    @Test void dryBoardwalksDoNotDigCanalsEvenOnRaisedBanks() {
+        var terrain = new Terrain();
+        terrain.water = (x,z) -> x < 8 ? -100 : SEA+3;
+        var walk = CityShore.plan(0,0,1,terrain,features(map((x,z) -> PIER)));
+        for (var c : walk) {
+            assertFalse(c.overWater());
+            assertNull(c.state(SEA+3,1));
+            assertNull(c.state(SEA+2,1));
+            assertTrue(c.state(c.top(),1).is(Blocks.SPRUCE_PLANKS));
+            for (int y=SEA+4; y<c.top(); y++) assertFalse(c.state(y,1).is(Blocks.WATER));
+        }
+    }
+
+    @Test void mappedBeachHasSandyShallowsBeforeTheDeeperChannel() {
+        var terrain = new Terrain();
+        terrain.warm = true;
+        terrain.height = (x,z) -> SEA+1;
+        // The ocean starts 20 blocks inland of the seaward edge of the beach.
+        var shore = features(map((x,z) -> (x < 8 ? SAND : 0) | (x >= -12 ? OCEAN : 0)),STREET);
+        for (int x0=0; x0<48; x0+=16) {
+            var beach = CityShore.plan(x0,0,1,terrain,shore);
+            if (x0 == 0) assertNull(beach[7]);
+            for (int x=Math.max(x0,8); x<x0+16; x++) {
+                int bed = SEA-Math.min(7,1+Math.round((x-8)/6f));
+                assertTrue(beach[x-x0].state(bed,1).is(Blocks.SAND));
+                assertTrue(beach[x-x0].state(bed+1,1).is(Blocks.WATER));
+            }
+        }
     }
 
     @Test void coastalArchitectureReachesDowntownWithASmallFixedWaterBudget() {

@@ -263,13 +263,13 @@ final class CityMassing {
         List<CitySource.Building> result = new ArrayList<>(1 + finalTowers.size());
         String colour = feature.colour();
         long parentId = feature.id();
-        result.add(new CitySource.Building(childId(parentId, 0, result), feature.rings(), podiumHeight, 0, colour));
+        result.add(new CitySource.Building(childId(parentId, 0, result), feature.rings(), podiumHeight, 0, colour, feature));
         for (int i = 0; i < finalTowers.size(); i++) {
             FinalTower tower = finalTowers.get(i);
             List<double[]> blockRings = toBlockRings(tower.rings, grid);
             if (blockRings == null) return List.of();
             result.add(new CitySource.Building(childId(parentId, i + 1, result), blockRings,
-                    tower.height, podiumHeight, colour));
+                    tower.height, podiumHeight, colour, feature));
         }
         return List.copyOf(result);
     }

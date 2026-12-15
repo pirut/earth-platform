@@ -133,6 +133,7 @@ class CityMassingTest {
             Set<Long> ids = new HashSet<>();
             ids.add(lot.id());
             for (Building part : parts) {
+                assertSame(lot, part.parent(), grid.id());
                 assertEquals("salmon", part.colour(), grid.id());
                 assertTrue(ids.add(part.id()), "child id must be distinct: " + part.id());
             }

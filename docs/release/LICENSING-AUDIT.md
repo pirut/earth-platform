@@ -7,7 +7,7 @@ First checked on 2026-10-13 against the cubic engine branch (PR #2) and the feat
 | Item | Status | What's needed before a public release |
 | --- | --- | --- |
 | Cities & Roads | Optional runtime source | OpenFreeMap, © OpenMapTiles and © OpenStreetMap contributors. The world keeps local tiles under the ODbL. No tile ships in the jar. See [credits and filming guidance](../CITIES.md). |
-| West Palm Beach building heights | Bundled | Edition 1 is derived only from [USGS 3DEP lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json), which is public domain. Courtesy of the U.S. Geological Survey. Roof and local ground elevation differences fill missing building heights. No runtime lidar downloads or bundled OpenStreetMap data. |
+| West Palm Beach building heights | Bundled | Edition 1 is derived only from [USGS 3DEP lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json), which is public domain. Courtesy of the U.S. Geological Survey. Roof and local ground elevation differences fill missing building heights and help distinguish towers from shared podiums. No runtime lidar downloads or bundled OpenStreetMap data. |
 | EOX Sentinel-2 cloudless (ground colors, PR #4) | Mitigated | Imagery is off by default (JR, 2026-10-13); players opt in. Emailing EOX is an optional follow-up |
 | Photon on Macs | Resolved | No modified pack is distributed (JR: stock Photon only). The mod adapts Photon on the player's machine, which the license allows; since PR #3 5d8f139 the jar carries no Photon text |
 | Public name ("Minecraft Earth") | Resolved | JR chose Earth Platform (2026-10-13); PR #8's offline hint now says Earth Platform (179686a) |

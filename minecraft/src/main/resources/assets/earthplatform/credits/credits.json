@@ -7,7 +7,7 @@
   },
   {
    "name": "West Palm Beach building heights",
-   "thanks": "A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida."
+   "thanks": "Thank you to the U.S. Geological Survey for the public-domain 2019 USGS 3DEP lidar used to estimate building heights and distinguish towers from their podiums."
   },
   {
    "name": "Elevation: AWS Terrain Tiles",
