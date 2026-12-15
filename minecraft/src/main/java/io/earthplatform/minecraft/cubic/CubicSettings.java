@@ -24,6 +24,8 @@ import io.earthplatform.geography.globe.Dgm5Elevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
+import io.earthplatform.geography.globe.CitySource;
+import io.earthplatform.minecraft.cubic.earth.CityEarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthMaps;
 import io.earthplatform.minecraft.cubic.earth.ForestTypes;
@@ -141,9 +143,26 @@ public final class CubicSettings {
                 String cavesId = properties.getProperty("earth.caves", "");
                 if (!cavesId.isEmpty() && !SurfaceGenerator.VANILLA_CAVES.equals(cavesId))
                     throw new IllegalStateException("Unsupported caves '" + cavesId + "' in " + file);
-                EarthGenerator earth = new EarthGenerator(seed, biomes, settings, tiles(elevationId), coverId.isEmpty() ? null : cover(), coverId.isEmpty() ? null : climate(),
-                        coverId.isEmpty() || imageryId.isEmpty() ? null : imagery(), coverId.isEmpty() || riversId.isEmpty() ? null : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId),
-                        coverId.isEmpty() || groundId.isEmpty() ? null : bareEarth(elevationId));
+                String cities = properties.getProperty("earth.cities", "");
+                if (!cities.isEmpty() && !CitySource.ID.equals(cities))
+                    throw new IllegalStateException("Unsupported city data '" + cities + "' in " + file);
+                String cityStyle = properties.getProperty("earth.cityStyle", "");
+                CityEarthGenerator.Style style;
+                try { style = CityEarthGenerator.Style.parse(cityStyle); }
+                catch (IllegalArgumentException failure) {
+                    throw new IllegalStateException("Unsupported city style '" + cityStyle + "' in " + file, failure);
+                }
+                TerrariumTileSource elevation = tiles(elevationId);
+                WorldCoverSource land = coverId.isEmpty() ? null : cover();
+                ClimateSource weather = land == null ? null : climate();
+                ImagerySource colour = land == null || imageryId.isEmpty() ? null : imagery();
+                RiverMap channels = land == null || riversId.isEmpty() ? null
+                        : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId);
+                BareEarth ground = land == null || groundId.isEmpty() ? null : bareEarth(elevationId);
+                EarthGenerator earth = cities.isEmpty()
+                        ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
+                        : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
+                                folder, !Boolean.getBoolean("earthplatform.earth.offline"), style);
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 String faces = properties.getProperty("earth.alpineFaces", "");
                 if (!faces.isEmpty()) {
@@ -203,9 +222,17 @@ public final class CubicSettings {
      * players; does nothing when the world already has a generator.
      */
     public static void pinEarth(Path folder, EarthSettings earth, String name) {
+        pinEarth(folder, earth, name, false);
+    }
+
+    public static void pinEarth(Path folder, EarthSettings earth, String name, boolean cities) {
         if (Files.isRegularFile(folder.resolve(FILE))) return;
         Properties properties = new Properties();
         earth(properties, earth, name);
+        if (cities) {
+            properties.setProperty("earth.cities", CitySource.ID);
+            properties.setProperty("earth.cityStyle", CityEarthGenerator.Style.HORIZON_V3.pin());
+        }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }
     }

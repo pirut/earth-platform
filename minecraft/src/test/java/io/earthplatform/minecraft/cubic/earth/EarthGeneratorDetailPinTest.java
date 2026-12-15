@@ -11,6 +11,10 @@ import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ImagerySource;
+import io.earthplatform.geography.globe.CityFixture;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import java.nio.file.Path;
+import org.junit.jupiter.api.io.TempDir;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -77,6 +81,84 @@ class EarthGeneratorDetailPinTest {
         EarthGenerator earth = new EarthGenerator(1234L, biomes, EarthSettings.defaults(), tiles, null, null, null);
         earth.customTrees(true);
         return earth;
+    }
+
+    @Test
+    void cityTowerSpansNormalZoomAndBothFarFormats(@TempDir Path save) throws Exception {
+        CityFixture.write(save, 8192, 8192, CityFixture.building(165,
+                new int[]{30,30, 190,30, 190,190, 30,190}));
+        for (int i=-1; i<=0; i++) for (int j=-1; j<=0; j++)
+            if (i+j < 0) CityFixture.write(save,8192+i,8192+j,new byte[0]);
+        EarthSettings settings = EarthSettings.at(0,0);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 0, 0,
+                (dx,dz) -> 23, (dx,dz) -> WorldCoverSource.BUILT_UP)) {
+            CityEarthGenerator city = new CityEarthGenerator(1234L, biomes, settings, map.tiles,
+                    null, null, null, null, null, save, false);
+            int x = 64, z = 64, ground = city.surfaceY(x,z);
+            // March through 400 km of unsaved map tiles. Aiming cannot demand any of them.
+            for (int distance = 0; distance <= 400_000; distance += 100)
+                assertEquals(CityEarthGenerator.UNKNOWN_Y, city.zoomRayTopY(x-distance, z));
+            var requests = new java.util.ArrayDeque<Runnable>();
+            for (int tick=0; tick<3; tick++)
+                assertThrowsExactly(MissingTerrainException.class, () -> city.landingIfReady(x,z,requests::add));
+            assertEquals(1, requests.size());
+            requests.remove().run();
+            assertFalse(city.landingIfReady(x,z,requests::add));
+            assertTrue(requests.isEmpty());
+            int top = city.skyTopY(x,z);
+            assertTrue(top >= ground + 163 && top <= ground + 165);
+            assertFalse(city.allowsLanding(x,z));
+            assertEquals(top, city.landingY(x,z));
+            assertEquals(top, city.zoomRayTopY(x,z));
+            assertTrue(city.allowsLanding(8,8));
+            assertEquals(city.surfaceY(8,8), city.landingY(8,8));
+            assertEquals(top, city.skyTopsColumn(4,4)[0]);
+            assertTrue(city.highestSurface(4,4) >= top);
+            assertFalse(city.isPureSky(4,top >> 4,4));
+            assertTrue(city.isPureSky(4,(top >> 4)+2,4));
+            for (int cy : new int[]{top >> 4, ground >> 4, (ground+75) >> 4}) {
+                var zoom = city.generateZoom(4,cy,4);
+                var near = city.generate(4,cy,4);
+                for (int i=0; i<4096; i++)
+                    assertEquals(zoom.getBlockState(i&15,i>>8,(i>>4)&15), near.getBlockState(i&15,i>>8,(i>>4)&15));
+                if (cy == top >> 4) assertFalse(near.getBlockState(0,top&15,0).isAir());
+            }
+            var hanging = new net.minecraft.nbt.CompoundTag();
+            hanging.putInt("TileX", x);
+            hanging.putInt("TileY", top);
+            hanging.putInt("TileZ", z);
+            var neighbour = hanging.copy();
+            neighbour.putInt("TileX", x-1);
+            var entities = new java.util.ArrayList<>(java.util.List.of(hanging, neighbour));
+            city.generate(4, top >> 4, 4, new java.util.ArrayList<>(), entities);
+            assertEquals(java.util.List.of(neighbour), entities);
+
+            for (int level=0; level<=3; level++) {
+                FarColumn dense = new FarColumn(), compact = new FarColumn();
+                int c = 4 >> level;
+                city.farColumnCompact(level,c,c,compact);
+                city.farColumn(level,c,c,dense);
+                assertEquals(dense.bottom, compact.bottom);
+                assertEquals(dense.sections.size(), compact.sections.size());
+                assertTrue(compact.packet == null, "do not transmit stale terrain-only runs");
+                assertTrue(java.util.Arrays.equals(dense.drops,compact.drops));
+                int local = (64 >> level) & 15;
+                int row = (top >> level) - 16*dense.bottom;
+                assertFalse(dense.sections.get(row>>4).getBlockState(local,row&15,local).isAir());
+                for (int i=0; i<dense.sections.size(); i++) {
+                    var a = dense.sections.get(i);
+                    var b = compact.sections.get(i);
+                    for (int k=0; k<4096; k++) {
+                        int u = k&15, v = (k>>4)&15, y = k>>8;
+                        assertEquals(a == null ? Blocks.AIR.defaultBlockState() : a.getBlockState(u,y,v),
+                                b == null ? Blocks.AIR.defaultBlockState() : b.getBlockState(u,y,v));
+                    }
+                }
+            }
+            // Far previews and coarse levels never need a vector tile, even far from the saved test tile.
+            city.farColumnCompact(4, -3, -3, new FarColumn());
+            assertThrowsExactly(MissingTerrainException.class, () -> city.skyTopY(-2540,-2540));
+        }
     }
 
     @Test

@@ -18,14 +18,20 @@ import io.earthplatform.minecraft.cubic.earth.EarthSettings;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -58,7 +64,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * and forest switches to both synthetic generators; this is not a production world preset. Unset
  * keeps legacy synthetic generation. Alternatively, {@code EARTH_BENCH_WORLD=/absolute/path/to/generator.properties}
  * loads all saved Earth pins via {@link CubicSettings#open} from a temporary copy, offline, using
- * {@code EARTH_BENCH} as an isolated cache copy. It benchmarks the pinned home and cannot be combined
+ * {@code EARTH_BENCH} as an isolated cache copy. A pinned city world also copies its sibling
+ * {@code cities} directory, if present, without following links. It benchmarks the pinned home and cannot be combined
  * with synthetic world options (DETAIL, AT, PLACE, BARE, BARE_CACHE, STREAMS, 3DEP) or NEAR's background
  * prefetch. Both modes print near-cube p95. Results go to standard output.
  */
@@ -95,6 +102,14 @@ class CubicBench {
         Path copy = temporary.resolve("world");
         Files.createDirectory(copy);
         Files.copy(pin, copy.resolve("generator.properties"));
+        Properties pins = new Properties();
+        try (var input = Files.newInputStream(copy.resolve("generator.properties"))) {
+            pins.load(input);
+        }
+        Path cities = pin.getParent().resolve("cities");
+        if (!pins.getProperty("earth.cities", "").isEmpty() && Files.exists(cities, LinkOption.NOFOLLOW_LINKS)) {
+            copyCities(cities, copy.resolve("cities"));
+        }
         Path previousCache = CubicSettings.cacheFolderOverride;
         String previousOffline = System.getProperty("earthplatform.earth.offline");
         CubicSettings.resetForTests();
@@ -109,6 +124,28 @@ class CubicBench {
             if (previousOffline == null) System.clearProperty("earthplatform.earth.offline");
             else System.setProperty("earthplatform.earth.offline", previousOffline);
         }
+    }
+
+    private static void copyCities(Path source, Path destination) throws IOException {
+        if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("City cache must be a directory, not a link or file: " + source);
+        }
+        Files.walkFileTree(source, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                Files.createDirectory(destination.resolve(source.relativize(dir)));
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                if (!attrs.isRegularFile() || attrs.isSymbolicLink()) {
+                    throw new IOException("City cache contains a link or non-regular file: " + file);
+                }
+                Files.copy(file, destination.resolve(source.relativize(file)), LinkOption.NOFOLLOW_LINKS);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     private void run(Path world) throws Exception {

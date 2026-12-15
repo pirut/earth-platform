@@ -2,9 +2,23 @@
 
 **Earth Platform would not be possible without the people and organizations below.** Every mountain, coastline, forest and river in the game comes from data that scientists, space agencies and mapping agencies spent years collecting and then chose to share openly. We are deeply grateful to each of them. If you enjoy exploring the Earth in Minecraft, they deserve the thanks.
 
-Earth Platform builds its world from this open data. Apart from the few small files marked bundled below, none of it ships in the mod: the mod downloads each area while you play and keeps it in `earthplatform/cache` in your game folder. Earth Platform changes these data to make a Minecraft world (resampling, block and biome choices, procedural detail), so the result is not the original data, not a survey, and not for navigation.
+Earth Platform builds its world from this open data. Apart from the few small files marked bundled below, none of it ships in the mod: the mod downloads each area while you play and keeps it in `earthplatform/cache` in your game folder. Cities & Roads keeps its tiles with the save so rebuilding an untouched block uses the same source data. Earth Platform changes these data to make a Minecraft world (resampling, block and biome choices, procedural detail), so the result is not the original data, not a survey, and not for navigation.
 
 The same credits appear in game under Mods → Earth Platform, on the Credits page of Earth Platform's settings (Mods → Earth Platform → Config → Credits, which also thanks everyone who reported an issue or had a pull request merged), and as a short line when you arrive on the Earth. The Credits page is made from this file and the GitHub issue tracker by `scripts/update_credits.py`, which every release runs before it builds.
+
+## Cities & Roads • OpenStreetMap
+
+**Thank you** to © OpenStreetMap contributors for mapping streets and buildings, to © OpenMapTiles for the vector tiles and to OpenFreeMap for hosting them.
+
+[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles only in worlds with Cities & Roads enabled. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
+
+## West Palm Beach building heights (bundled)
+
+**Thank you** to the U.S. Geological Survey for the public-domain 2019 USGS 3DEP lidar used to estimate building heights and distinguish towers from their podiums.
+
+A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. The survey fills gaps in building heights and helps distinguish towers from their shared podium. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing.
+
+[Source lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json). No OpenStreetMap data is bundled.
 
 ## Elevation: AWS Terrain Tiles
 
@@ -114,7 +128,7 @@ License: [Public Data License 1.0](https://www.digital.go.jp/resources/open_data
 
 © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.
 Zanaga, D., Van De Kerchove, R., Daems, D., et al. (2022). ESA WorldCover 10 m 2021 v200. https://doi.org/10.5281/zenodo.7254221
-License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land.
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3.
 
 ## Climate: CHELSA
 
@@ -251,7 +265,7 @@ The globe on the Customize screen shows NASA's Blue Marble: NASA Earth Observato
 
 ## Country borders (bundled)
 
-**What it gives Earth Platform:** The country names shown as you cross a border, `/earth border country`, and the country in `/earth where`, Where on Earth reveals and the web map.
+**What it gives Earth Platform:** The country names shown as you cross a border, `/earth border country`, the country in `/earth where`, Where on Earth reveals and the web map, and regional traffic rules for mapped roads. Coasts and borders are approximate.
 
 **Thank you** to Natural Earth and its volunteers for free, public domain map data.
 

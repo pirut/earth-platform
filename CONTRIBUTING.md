@@ -33,5 +33,5 @@ CI checks pull requests touching engine paths (`scripts/check_engine_upstream.py
 Earth Platform is licensed **LGPL-3.0-only** (see [LICENSE](LICENSE) and [COPYING](COPYING)). By opening a pull request you agree that your contribution is licensed the same way.
 
 - Only submit code you wrote yourself. Don't copy code from other mods, even with changes, unless its license is compatible and you name the source in the pull request. In particular, nothing may come from Voxy, whose code is all rights reserved.
-- New data sources need a license that allows redistribution in an open-source mod, and a credit in [CREDITS.md](CREDITS.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the mods list (`credits` in `minecraft/src/main/templates/META-INF/neoforge.mods.toml`). No OpenStreetMap or HydroSHEDS data.
-- No real-world cities or roads: built-up land becomes the wild land around it.
+- New data sources need a license that allows redistribution in an open-source mod, and a credit in [CREDITS.md](CREDITS.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the mods list (`credits` in `minecraft/src/main/templates/META-INF/neoforge.mods.toml`). Keep HydroSHEDS out of the project.
+- Cities & Roads may stream OpenStreetMap data at runtime through OpenFreeMap. Keep the data outside the mod, with its attribution and ODbL terms. Keep wilderness the default. Changes must work across the map and preserve existing worlds.

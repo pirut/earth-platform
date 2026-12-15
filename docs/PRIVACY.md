@@ -2,6 +2,8 @@
 
 Earth Platform downloads map data (elevation, climate, land cover, rivers and, if you turn it on, satellite imagery) from the hosts listed in [CREDITS.md](../CREDITS.md). Those requests ask for map tiles by area, as any map viewer does; they carry no account or player data.
 
+When you enable Cities & Roads, the computer running the world requests a map edition and nearby vector tiles from `tiles.openfreemap.org`. The host receives the requesting IP address and the tile coordinates of areas you view, including distant zoom targets. Each tile stays in the world's `cities/openfreemap-v1` folder under the cubic dimension. Sharing a save can reveal those areas. The normal cache limit does not remove these files.
+
 Nothing else leaves your computer. The mod sends no reports, analytics or crash data anywhere.
 
 ## Performance log and export

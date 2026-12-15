@@ -381,7 +381,7 @@ public final class ZoomServer {
         ZoomSource.World sourceWorld = ZoomSource.of(world);
         ZoomRay.SurfaceLookup surface = new ZoomRay.SurfaceLookup() {
             @Override public int topAt(int x, int z) {
-                return Math.max(Math.max(generator.surfaceY(x, z), generator.waterY(x, z)), generator.skyTopY(x, z));
+                return Math.max(Math.max(generator.surfaceY(x, z), generator.waterY(x, z)), generator.zoomRayTopY(x, z));
             }
             @Override public int canopyAt(int x, int z, int baseTop) {
                 if (generator.waterY(x, z) >= baseTop) return baseTop;

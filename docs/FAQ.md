@@ -11,8 +11,8 @@ Yes. One block is one meter in every direction around the place your world start
 **Can I go to the poles?**
 Not on the default Web Mercator map. It stops at about 85.05° north and south, so there is no ground past that line. For polar exploration, pick **BTE Dymaxion (1:1)** from the **Projection** button in Create World, Earth, Customize. That projection covers both poles at about 1:1 scale worldwide. Existing worlds are not changed. On a server, set `defaultProjection = "bte-dymaxion-v1"` in `config/earthplatform-common.toml` before the world is created.
 
-**Why are there no cities, roads or buildings?**
-On purpose. Built-up land becomes the wild land around it, so the world is yours to build. Vanilla villages, temples, strongholds and other structures still generate.
+**How do I turn on cities and roads?**
+Choose Earth → Customize → **Cities & Roads** when creating a world. On a dedicated server, set `cities = true` in `config/earthplatform-common.toml` before creating the world. Old saves keep their original settings. OpenStreetMap coverage varies, and roof shapes, façades and missing heights are generated. See [Cities & Roads](CITIES.md).
 
 **How accurate is it?**
 Mountains, valleys, coasts and lakes come from measured elevation (about 30 m apart in most places, finer in some countries). Forests, deserts, ice and wetlands come from 10 m satellite land cover. Smaller bumps, caves, ores, individual trees and plants are procedural. Use it for fun, not for navigation or route planning.
