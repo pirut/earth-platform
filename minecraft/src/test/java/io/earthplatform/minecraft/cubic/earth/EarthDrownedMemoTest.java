@@ -1,7 +1,9 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -9,19 +11,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import it.unimi.dsi.fastutil.HashCommon;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-/** Exercises the real support walk with in-memory hydrology, without fetching source tiles. */
+/** Exercises drowned support and its far-ground caller with local synthetic terrain and hydrology. */
 class EarthDrownedMemoTest {
     private static final float NAN = Float.NaN;
     private static final Class<?> MEMO = nested("DrownedMemo");
@@ -102,6 +107,93 @@ class EarthDrownedMemoTest {
     }
 
     @Test
+    void failedCollisionPreservesTheOccupiedAnswer() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> 8, (x, z) -> WorldCoverSource.GRASSLAND)) {
+            CountingGenerator generator = new CountingGenerator(world);
+            Object memo = newMemo();
+            generator.support(-1, -1, new float[] {40, 40, 40, 40}, new float[] {NAN, NAN, NAN, NAN});
+            assertAnswer(generator, memo, -32, -32, 40, true);
+            int collision = 20;
+            while (slot(collision, -7) != slot(-1, -1)) collision++;
+            generator.support(collision, -7, new float[] {80, 80, 80, 80}, new float[] {NAN, NAN, NAN, NAN});
+            int x = block(collision);
+            generator.failAt = generator.lookups + 3;
+            InvocationTargetException failure = assertThrows(InvocationTargetException.class,
+                    () -> lookup(generator, memo, x, block(-7)));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            generator.failAt = -1;
+            assertAnswer(generator, memo, -32, -32, 40, true);
+            assertEquals(8, generator.lookups, "failed collision must leave the previous answer usable without a walk");
+            assertAnswer(generator, memo, x, block(-7), 80, true);
+            assertEquals(13, generator.lookups, "retry must compute the colliding answer in full");
+        }
+    }
+
+    @Test
+    void farGroundAllocatesAndReusesDrownedMemoOnlyForV3(@TempDir Path save) throws Exception {
+        for (boolean under : new boolean[] {true, false}) {
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> 8, (x, z) -> WorldCoverSource.GRASSLAND)) {
+                EarthGenerator[] generators = new EarthGenerator[4];
+                generators[0] = world.generator;
+                for (var style : CityEarthGenerator.Style.values()) {
+                    generators[style.ordinal() + 1] = new CityEarthGenerator(1234, EarthShorelineTest.biomes,
+                            world.generator.settings(), world.tiles, world.cover, null, null, null, null,
+                            save.resolve(under + "-" + style.name()), false, style);
+                }
+                // Stay inside one hydrology cell, away from the support-square boundaries.
+                int sx = Math.floorDiv(world.homeX, 1024) * 16 + 4;
+                int sz = Math.floorDiv(world.homeZ, 1024) * 16 + 4;
+                int x = block(sx) + 16, z = block(sz) + 16;
+                float level = under ? 40 : 12;
+                float[] ground = under ? new float[] {NAN, NAN, NAN, NAN} : new float[] {NAN, 8, 8, 8};
+                for (EarthGenerator generator : generators) {
+                    assertNull(read(coverMemo(generator), "drowned"), "storage starts absent");
+                    seedSupport(generator, new HashMap<>(), sx, sz,
+                            new float[] {level, under ? level : NAN, under ? level : NAN, under ? level : NAN}, ground);
+                }
+                int[] expected = {EarthGenerator.SEA + (under ? 8 : 12),
+                        under ? EarthGenerator.SEA + 40 : SurfaceGenerator.DRY};
+                for (int i = 0; i < generators.length; i++) {
+                    EarthGenerator generator = generators[i];
+                    int[] actual = new int[2];
+                    generator.farGround(1, x, z, actual);
+                    assertArrayEquals(expected, actual, "initial terrain: style=" + i + ", under=" + under);
+                    Object memo = read(coverMemo(generator), "drowned");
+                    if (i == generators.length - 1) {
+                        assertNotNull(memo, "v3 allocates through farGround");
+                        assertEquals(256, ((long[]) read(memo, "keys")).length);
+                        int slot = slot(sx, sz);
+                        assertTrue(((boolean[]) read(memo, "valid"))[slot]);
+                        assertEquals(pack(sx, sz), ((long[]) read(memo, "keys"))[slot]);
+                        assertEquals(level, ((double[]) read(memo, "levels"))[slot]);
+                        assertEquals(under, ((boolean[]) read(memo, "submerged"))[slot]);
+                    } else assertNull(memo, "off/v1/v2 must keep storage absent");
+                }
+                // Change only source hydrology. A neighbouring column must reuse v3's original support answer.
+                float changed = under ? 60 : 18;
+                for (int i = 0; i < generators.length; i++) {
+                    EarthGenerator generator = generators[i];
+                    seedSupport(generator, new HashMap<>(), sx, sz,
+                            new float[] {changed, under ? changed : NAN, under ? changed : NAN, under ? changed : NAN}, ground);
+                    int[] actual = new int[2];
+                    generator.farGround(1, x + 2, z + 2, actual);
+                    int[] recomputed = {EarthGenerator.SEA + (under ? 8 : 18),
+                            under ? EarthGenerator.SEA + 60 : SurfaceGenerator.DRY};
+                    assertArrayEquals(i == generators.length - 1 ? expected : recomputed, actual,
+                            "neighbour after source change: style=" + i + ", under=" + under);
+                    if (i < generators.length - 1) assertNull(read(coverMemo(generator), "drowned"));
+                }
+            }
+        }
+    }
+
+    private static Object coverMemo(EarthGenerator generator) throws Exception {
+        Field field = EarthGenerator.class.getDeclaredField("coverMemo");
+        field.setAccessible(true);
+        return ((ThreadLocal<?>) field.get(generator)).get();
+    }
+
+    @Test
     void earlyDryAndMissingDrownedLandAreCachedWithoutStaleUnderFlags() throws Exception {
         try (SyntheticWorld world = new SyntheticWorld((x, z) -> 8, (x, z) -> WorldCoverSource.GRASSLAND)) {
             CountingGenerator generator = new CountingGenerator(world);
@@ -124,7 +216,7 @@ class EarthDrownedMemoTest {
     }
 
     @Test
-    void coverMemosAreSeparateForGeneratorsAndThreadsAndAllocateDrownedStorageLazily() throws Exception {
+    void coverMemosAreSeparateForGeneratorsAndThreadsAndStartWithoutDrownedStorage() throws Exception {
         try (SyntheticWorld world = new SyntheticWorld((x, z) -> 8, (x, z) -> WorldCoverSource.GRASSLAND)) {
             CountingGenerator first = new CountingGenerator(world), second = new CountingGenerator(world);
             Field field = EarthGenerator.class.getDeclaredField("coverMemo");
@@ -141,11 +233,7 @@ class EarthDrownedMemoTest {
             drowned.setAccessible(true);
             assertNull(drowned.get(firstMemo));
             assertNull(drowned.get(other.get()));
-            Object cache = newMemo();
-            drowned.set(firstMemo, cache);
-            assertNull(drowned.get(other.get()));
             assertNull(drowned.get(((ThreadLocal<?>) field.get(second)).get()));
-            assertEquals(256, ((long[]) read(cache, "keys")).length);
         }
     }
 
@@ -162,38 +250,46 @@ class EarthDrownedMemoTest {
             return java.util.Objects.requireNonNull(fixtures.get(pack(cx, cz)), "unexpected reach query");
         }
 
-        @SuppressWarnings("unchecked")
         void support(int sx, int sz, float[] water, float[] ground) throws Exception {
-            Field field = EarthGenerator.class.getDeclaredField("surveys");
-            field.setAccessible(true);
-            HydroCache<Object> surveys = (HydroCache<Object>) field.get(this);
-            Constructor<?> constructor = SURVEY.getDeclaredConstructor(float[].class, byte[].class, double.class, long[].class);
-            constructor.setAccessible(true);
-            for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
-                int cx = Math.floorDiv(sx + dx, 16), cz = Math.floorDiv(sz + dz, 16);
-                long key = HashCommon.mix(pack(cx, cz));
-                float[] samples = new float[256], land = new float[256], heights = new float[256];
-                Arrays.fill(samples, NAN);
-                Arrays.fill(land, NAN);
-                Arrays.fill(heights, 1000);
-                byte[] kinds = new byte[256];
-                long[] drowned = new long[4];
-                for (int c = 0; c < 4; c++) {
-                    int nx = sx + (c & 1), nz = sz + (c >> 1);
-                    if (Math.floorDiv(nx, 16) != cx || Math.floorDiv(nz, 16) != cz) continue;
-                    int n = Math.floorMod(nz, 16) * 16 + Math.floorMod(nx, 16);
-                    samples[n] = water[c];
-                    if (!Float.isNaN(water[c])) drowned[n >> 6] |= 1L << (n & 63);
-                    heights[n] = ground[c];
-                    kinds[n] = Float.isNaN(ground[c]) ? (byte) 1 : 0;
-                }
-                fixtures.put(pack(cx, cz), new Reaches(new double[0], new boolean[0], samples, drowned,
-                        new long[4], new long[4], new long[4], land));
-                surveys.put(key, constructor.newInstance(heights, kinds, 0.0, new long[4]));
-                mayDrown.put(key, true);
-                // The cheap cover predicate permits the walk; the reaches decide the actual result.
-                coverWater.put(key, new long[] {-1L, -1L, -1L, -1L, 0, 0, 0, 0});
+            seedSupport(this, fixtures, sx, sz, water, ground);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void seedSupport(EarthGenerator generator, Map<Long, EarthGenerator.Reaches> fixtures,
+                                    int sx, int sz, float[] water, float[] ground) throws Exception {
+        Field field = EarthGenerator.class.getDeclaredField("surveys");
+        field.setAccessible(true);
+        EarthGenerator.HydroCache<Object> surveys = (EarthGenerator.HydroCache<Object>) field.get(generator);
+        Constructor<?> constructor = SURVEY.getDeclaredConstructor(float[].class, byte[].class, double.class, long[].class);
+        constructor.setAccessible(true);
+        for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
+            int cx = Math.floorDiv(sx + dx, 16), cz = Math.floorDiv(sz + dz, 16);
+            long key = HashCommon.mix(pack(cx, cz));
+            float[] samples = new float[256], land = new float[256], heights = new float[256];
+            Arrays.fill(samples, NAN);
+            Arrays.fill(land, NAN);
+            Arrays.fill(heights, 1000);
+            byte[] kinds = new byte[256];
+            long[] drowned = new long[4];
+            for (int c = 0; c < 4; c++) {
+                int nx = sx + (c & 1), nz = sz + (c >> 1);
+                if (Math.floorDiv(nx, 16) != cx || Math.floorDiv(nz, 16) != cz) continue;
+                int n = Math.floorMod(nz, 16) * 16 + Math.floorMod(nx, 16);
+                samples[n] = water[c];
+                if (!Float.isNaN(water[c])) drowned[n >> 6] |= 1L << (n & 63);
+                heights[n] = ground[c];
+                kinds[n] = Float.isNaN(ground[c]) ? (byte) 1 : 0;
             }
+            fixtures.put(pack(cx, cz), new EarthGenerator.Reaches(new double[0], new boolean[0], samples, drowned,
+                    new long[4], new long[4], new long[4], land));
+            // Replace seeded hydrology when the test changes its source data.
+            generator.reaches.putOrReplace(key, fixtures.get(pack(cx, cz)));
+            generator.waterCells.put(key, new EarthGenerator.WaterCell(0, 0, 0, new long[4]));
+            surveys.putOrReplace(key, constructor.newInstance(heights, kinds, 0.0, new long[4]));
+            generator.mayDrown.put(key, true);
+            // The cheap cover predicate permits the walk; the reaches decide the actual result.
+            generator.coverWater.put(key, new long[] {-1L, -1L, -1L, -1L, 0, 0, 0, 0});
         }
     }
 
