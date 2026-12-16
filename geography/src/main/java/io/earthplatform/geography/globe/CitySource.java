@@ -360,7 +360,7 @@ public final class CitySource {
             Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
             // As in CityStructures.classify, measure in the source tile, independent of projection.
             double metres = 0;
-            if (urban && v5 && !tile.shops.isEmpty()) {
+            if (urban && v5 && (!tile.shops.isEmpty() || !tile.passages.isEmpty())) {
                 double mercator = (1 - 2 * (ty + .5) / SIDE) * Math.PI;
                 metres = 2 * Math.PI * MercatorGrid.RADIUS / WORLD / Math.cosh(mercator);
             }
@@ -375,32 +375,49 @@ public final class CitySource {
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
                 }
             }
-            for (var r : tile.roads) {
-                double[] p = project(tx, ty, r.line());
-                // Distance from a bridge's abutments, across bends. A clip edge is not an
-                // abutment. Keep the full deck height through the tile's overlap.
-                double before = r.bridge() && clipped(r.line(), 0) ? 100 : 0;
-                double after = r.bridge() && clipped(r.line(), p.length-2) ? 100 : 0;
-                if (r.bridge()) for (int i = 2; i < p.length; i += 2)
-                    if (!jump(p, i-2, i, r.line())) after += Math.hypot(p[i]-p[i-2], p[i+1]-p[i-1]);
-                for (int i = 2; i < p.length; i += 2) {
-                    if (jump(p, i - 2, i, r.line())) continue;
-                    double x = p[i-2], z = p[i-1], u = p[i], v = p[i+1];
-                    if (x == u && z == v) continue;
-                    double span = r.bridge() ? Math.hypot(u-x, v-z) : 0;
-                    after -= span;
-                    RoadInfo info = rich ? info(tx, ty, r, p, i) : null;
-                    Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer(),
-                            Math.min(100, before), Math.clamp(after, 0, 100), info);
-                    before += span;
-                    // Divide long diagonals for indexing, but preserve the original geometry for markings.
-                    int steps = (int) Math.ceil(Math.max(Math.abs(x-u), Math.abs(z-v)) / 64);
-                    for (int a = 0; a < steps; a++) {
-                        double px = x + (u-x) * a / steps, pz = z + (v-z) * a / steps;
-                        double qx = x + (u-x) * (a+1) / steps, qz = z + (v-z) * (a+1) / steps;
-                        insert(new Rectangle2D.Double(Math.min(px,qx)-18, Math.min(pz,qz)-18,
-                                Math.abs(px-qx)+36, Math.abs(pz-qz)+36), null, road);
-                    }
+            for (var r : tile.roads) indexRoad(r, project(tx, ty, r.line()));
+            if (urban && v5) for (var passage : tile.passages) {
+                var road = passage.road();
+                double[] p = segment(road.line(), metres, 3, 16);
+                if (p != null && segment(passage.approach(), metres, 6, Double.POSITIVE_INFINITY) != null
+                        && segment(passage.departure(), metres, 6, Double.POSITIVE_INFINITY) != null)
+                    indexRoad(road, p);
+            }
+        }
+
+        // Every link must survive projection. A cut or sub-block arm can leave a false abutment.
+        private double[] segment(int[] line, double metres, double min, double max) {
+            double length = Math.hypot(line[2] - line[0], line[3] - line[1]) * metres;
+            if (length < min || length > max) return null;
+            double[] p = project(tx, ty, line);
+            double span = Math.hypot(p[2] - p[0], p[3] - p[1]);
+            return Double.isFinite(span) && span >= 1 && !jump(p, 0, 2, line) ? p : null;
+        }
+
+        private void indexRoad(CityTile.Road r, double[] p) {
+            // Distance from a bridge's abutments, across bends. A clip edge is not an
+            // abutment. Keep the full deck height through the tile's overlap.
+            double before = r.bridge() && clipped(r.line(), 0) ? 100 : 0;
+            double after = r.bridge() && clipped(r.line(), p.length-2) ? 100 : 0;
+            if (r.bridge()) for (int i = 2; i < p.length; i += 2)
+                if (!jump(p, i-2, i, r.line())) after += Math.hypot(p[i]-p[i-2], p[i+1]-p[i-1]);
+            for (int i = 2; i < p.length; i += 2) {
+                if (jump(p, i - 2, i, r.line())) continue;
+                double x = p[i-2], z = p[i-1], u = p[i], v = p[i+1];
+                if (x == u && z == v) continue;
+                double span = r.bridge() ? Math.hypot(u-x, v-z) : 0;
+                after -= span;
+                RoadInfo info = rich ? info(tx, ty, r, p, i) : null;
+                Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer(),
+                        Math.min(100, before), Math.clamp(after, 0, 100), info);
+                before += span;
+                // Divide long diagonals for indexing, but preserve the original geometry for markings.
+                int steps = (int) Math.ceil(Math.max(Math.abs(x-u), Math.abs(z-v)) / 64);
+                for (int a = 0; a < steps; a++) {
+                    double px = x + (u-x) * a / steps, pz = z + (v-z) * a / steps;
+                    double qx = x + (u-x) * (a+1) / steps, qz = z + (v-z) * (a+1) / steps;
+                    insert(new Rectangle2D.Double(Math.min(px,qx)-18, Math.min(pz,qz)-18,
+                            Math.abs(px-qx)+36, Math.abs(pz-qz)+36), null, road);
                 }
             }
         }

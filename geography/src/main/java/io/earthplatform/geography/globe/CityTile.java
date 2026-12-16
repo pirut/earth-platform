@@ -40,6 +40,7 @@ final class CityTile {
     final Map<Long, CitySource.Use> uses = new HashMap<>();
     final List<List<int[]>> industrial = new ArrayList<>();
     final List<Road> roads = new ArrayList<>();
+    List<CityPassages.Passage> passages = List.of();
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
     private int points, paths;
@@ -70,12 +71,14 @@ final class CityTile {
         CityTile tile = new CityTile();
         tile.urban = urban;
         CityPoints labels = urban ? new CityPoints(v5) : null;
+        CityPassages passages = urban && v5 ? new CityPassages() : null;
         Reader input = new Reader(data, 0, data.length);
         while (input.more()) {
             int tag = input.integer();
-            if (tag == 26) tile.layer(input.message(), labels);
+            if (tag == 26) tile.layer(input.message(), labels, passages);
             else input.skip(tag);
         }
+        if (passages != null) tile.passages = passages.resolve(tile.roads);
         // Layers may arrive in either order. Geometry is unchanged; this is evidence, not a colour.
         if (urban && !tile.pyramids.isEmpty()) tile.buildings.replaceAll(b -> new Building(
                 b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
@@ -115,7 +118,7 @@ final class CityTile {
         return (y << 8) | x;
     }
 
-    private void layer(Reader layer, CityPoints labels) throws IOException {
+    private void layer(Reader layer, CityPoints labels, CityPassages passages) throws IOException {
         String name = "";
         int extent = EXTENT;
         Reader records = layer.copy();
@@ -140,6 +143,8 @@ final class CityTile {
         if (extent != EXTENT) throw new IOException("Unknown city tile extent");
         List<String> keys = new ArrayList<>();
         List<Object> values = new ArrayList<>();
+        CityPassages evidence = kind == Layer.TRANSPORTATION && passages != null ? passages.transportation() : null;
+        BitSet invalid = evidence == null ? null : evidence.invalidValues;
         boolean shopLayer = kind == Layer.POI && labels.v5;
         Reader features = records.copy();
         while (records.more()) {
@@ -147,19 +152,23 @@ final class CityTile {
             if (tag == 26) keys.add(records.string());
             else if (tag == 34) {
                 Reader entry = records.message();
-                values.add(value(entry, shopLayer));
+                int index = values.size();
+                values.add(value(entry, shopLayer, invalid, index));
+                // Even a truncated trailing field disqualifies this value. Never parse past
+                // the legacy reader's first recognized field.
+                if (invalid != null && entry.more()) invalid.set(index);
                 if (shopLayer && entry.more()) labels.ambiguousPoints = true;
             } else records.skip(tag);
             if (keys.size() > 65536 || values.size() > 131072) throw new IOException("City tile dictionary too large");
         }
         while (features.more()) {
             int tag = features.integer();
-            if (tag == 18) feature(features.message(), kind, keys, values, labels);
+            if (tag == 18) feature(features.message(), kind, keys, values, labels, evidence);
             else features.skip(tag);
         }
     }
 
-    private static Object value(Reader in, boolean shopLayer) throws IOException {
+    private static Object value(Reader in, boolean shopLayer, BitSet invalid, int index) throws IOException {
         while (in.more()) {
             int tag = in.integer();
             switch (tag) {
@@ -168,21 +177,27 @@ final class CityTile {
                 case 25: return Double.longBitsToDouble(in.fixed(8));
                 case 32, 40: return in.varint();
                 case 56: {
+                    if (invalid != null) invalid.set(index);
                     long flag = in.varint();
                     // A boolean false is not an explicit floor zero.
                     if (shopLayer && (flag == 0 || flag == 1)) return flag == 1;
                     return flag;
                 }
                 case 48: return in.signed();
-                default: in.skip(tag);
+                default:
+                    if (invalid != null) invalid.set(index);
+                    in.skip(tag);
             }
         }
+        if (invalid != null) invalid.set(index);
         return "";
     }
 
-    private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values, CityPoints labels) throws IOException {
+    private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values,
+                         CityPoints labels, CityPassages evidence) throws IOException {
         Reader tags = null, geometry = null;
         int shopTags = layerKind == Layer.POI && labels.v5 ? 0 : -1;
+        boolean seenType = false;
         int type = 0;
         long sourceId = 0;
         while (f.more()) {
@@ -190,15 +205,28 @@ final class CityTile {
             switch (tag) {
                 case 8 -> sourceId = f.varint();
                 case 18 -> {
-                    if (tags != null) shopTags = -1;
+                    if (tags != null) {
+                        shopTags = -1;
+                        if (evidence != null) evidence.disable();
+                    }
                     tags = f.message();
                 }
-                case 24 -> type = f.integer();
+                case 24 -> {
+                    if (seenType && evidence != null) evidence.disable();
+                    seenType = true;
+                    type = f.integer();
+                }
                 case 34 -> {
+                    if (geometry != null && evidence != null) evidence.disable();
                     if (geometry != null && layerKind == Layer.POI && labels.v5) labels.ambiguousPoints = true;
                     geometry = f.message();
                 }
-                default -> f.skip(tag);
+                default -> {
+                    // Unpacked or mistyped fields can hide extra tags, types or geometry.
+                    int field = tag >>> 3;
+                    if (evidence != null && field >= 2 && field <= 4) evidence.disable();
+                    f.skip(tag);
+                }
             }
         }
         if (geometry == null) {
@@ -219,6 +247,8 @@ final class CityTile {
         boolean hiddenWaterway = false, hidden = false, industry = false;
         boolean tenant = false, indoor = false, floorLabel = false;
         boolean plaza = layerKind == Layer.TRANSPORTATION && type == 3 && urban && labels.v5;
+        int passageTags = evidence != null && type == 2 ? 0 : -1;
+        String network = null;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -226,6 +256,10 @@ final class CityTile {
             if (k >= keys.size() || v >= values.size()) throw new IOException("Invalid city attribute");
             Object item = values.get(v);
             String key = keys.get(k);
+            if (passageTags >= 0) {
+                passageTags = evidence.tag(passageTags, key, v, item);
+                if (passageTags >= 0 && key.equals("network")) network = (String) item;
+            }
             if (shopTags >= 0) shopTags = shopTag(shopTags, key, item);
             // Preserve the existing numeric interpretation of MVT booleans everywhere else.
             if (item instanceof Boolean flag) item = flag ? 1L : 0L;
@@ -297,7 +331,11 @@ final class CityTile {
                 isBuilding = true;
             }
             case TRANSPORTATION -> {
-                if (bridge.equals("tunnel") || level < 0) return;
+                if (bridge.equals("tunnel") || level < 0) {
+                    if (evidence != null && type == 2 && level > 0)
+                        evidence.tunnel(geometry, passageTags, kind, level, network);
+                    return;
+                }
                 if (type == 3) {
                     if (kind.equals("pier")) areaFlags = CityWaterfront.PIER;
                     else if (kind.equals("parking")) areaFlags = CityWaterfront.PARKING;
@@ -393,7 +431,9 @@ final class CityTile {
                     boolean dirt = surface.equals("unpaved") || kind.equals("track") && !surface.equals("paved");
                     Tags roadTags = new Tags(direction, ramp || kind.endsWith("_link") || sub.endsWith("_link"), expressway,
                             lanes, width, speed, sub, service);
-                    roads.add(new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level, roadTags));
+                    Road road = new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level, roadTags);
+                    roads.add(road);
+                    if (evidence != null && CityPassages.complete(passageTags)) evidence.anchor(road, network);
                 }
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
@@ -510,7 +550,7 @@ final class CityTile {
         return best;
     }
 
-    private static int coord(int a, long delta) throws IOException {
+    static int coord(int a, long delta) throws IOException {
         long b = a + delta;
         if (b < -EXTENT || b > 2 * EXTENT) throw new IOException("Invalid city coordinate");
         return (int) b;
