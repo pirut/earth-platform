@@ -165,4 +165,102 @@ class CityColonnadeTest {
         var door = new Features(List.of(hall(FACE,Use.NAVE,0,9),SPAN,shaft(-18.5,-15.5,.5,26)),List.of());
         assertTrue(plan(-19,-16,1,flat,door).cells[0].state(92,1).isAir());
     }
+
+    // A bent strip with an open court and a level middle bay across the chunk seam.
+    private static final double[] CURVE = {-50,0, -38,-8, -22,-14, -10,-16, 10,-16, 22,-14, 38,-8, 50,0,
+            50,6, 38,-2, 22,-8, 10,-10, -10,-10, -22,-8, -38,-2, -50,6};
+    private static final Building ARCADE = painted(CURVE,17,15);
+    private static final Building PIER = post(-5.05,-14.2,.2,15);
+    private static final Building PLINTH = post(-5.05,-14.2,.8,2);
+
+    private static Building painted(double[] ring, int height, int base) {
+        return new Building(2,List.of(ring),height,base,"cream",null,new BuildingShape(2,false,true));
+    }
+
+    private static Building post(double x, double z, double r, int height) {
+        return painted(shaft(x,z,r,height).rings().getFirst(),height,0);
+    }
+
+    @Test void paintedArcadeKeepsItsRoofAndOrnamentAndUsesOneLocalShaft() {
+        var ornament = painted(new double[]{-7,-16, 7,-16, 7,-12, -7,-12},22,18);
+        var stone = new BuildingDetails("part","parent",false,"","",15,0,"","stone","","","",0,List.of());
+        var matched = new Building(3,PIER.rings(),15,0,"cream",null,new BuildingShape(3,false,true,null,stone));
+        var bare = plan(-16,-16,1,HILL,new Features(List.of(ARCADE,ornament),List.of()));
+        int cell = 16+10;
+        assertEquals(105,new CityBuilding(ARCADE,42,HILL).bottom);
+        for (var pier : List.of(PIER,matched)) {
+            var list = List.of(PLINTH,ornament,pier,ARCADE);
+            for (var order : List.of(list,list.reversed())) {
+                var f = new Features(order,List.of());
+                var plan = plan(-16,-16,1,HILL,f);
+                for (int i = 0; i < 256; i++) assertEquals(i != cell,open(plan.cells[i],96,1));
+                for (int y = 85; y < 105; y++) assertTrue(plan.cells[cell].state(y,1)
+                        .is(y <= 86 || y == 104 ? CUT_SANDSTONE : SMOOTH_QUARTZ));
+                for (int y = 105; y <= 110; y++) assertSame(bare.cells[cell].state(y,1),plan.cells[cell].state(y,1));
+                var probe = CityPlan.placementCell(-6,-15,HILL,f,b -> new CityBuilding(b,42,HILL));
+                assertSame(plan.cells[cell].state(104,1),probe.state(104,1));
+            }
+        }
+    }
+
+    @Test void sharedPierChoosesOneChunkAndDisappearsBeforeItCanBecomeAWall() {
+        var pier = post(-.1,-14.5,.7,15);
+        var pieces = List.of(ARCADE,pier,post(-.1,-14.5,.9,2));
+        for (int step : new int[]{1,2,4,8}) {
+            var west = plan(-16*step,-16,step,HILL,new Features(pieces,List.of()));
+            var expanded = List.of(post(90,90,.8,2),pieces.getLast(),pier,ARCADE);
+            var east = plan(0,-16,step,HILL,new Features(expanded,List.of()));
+            int shafts = 0;
+            for (int i = 0; i < 256; i++) {
+                if (!open(west.cells[i],96,step)) shafts++;
+                assertTrue(open(east.cells[i],96,step));
+            }
+            assertEquals(step <= 2 ? 1 : 0,shafts);
+            if (step >= 4) {
+                // Force a coarse sample inside the footprint so a generic wall would show.
+                assertNotNull(new CityBuilding(pier,42,HILL).sample(-.5,-14.5,step));
+                var hit = plan(-1-step/2,-15-step/2,step,HILL,new Features(pieces,List.of()));
+                assertTrue(open(hit.cells[0],96,step));
+            }
+        }
+    }
+
+    @Test void stopsAtAnOverlappingUpperSliceAndLeavesUnrelatedGroundPartsAlone() {
+        var upper = painted(new double[]{-7,-16, -3,-16, -3,-12, -7,-12},22,18);
+        var plain = plan(-16,-16,1,HILL,new Features(List.of(ARCADE,upper),List.of())).cells[26];
+        var parts = new Features(List.of(ARCADE,upper,PIER,PLINTH),List.of());
+        var cell = plan(-16,-16,1,HILL,parts).cells[26];
+        int bottom = new CityBuilding(upper,42,HILL).bottom;
+        assertEquals(102,bottom);
+        assertTrue(cell.state(bottom-1,1).is(CUT_SANDSTONE));
+        for (int y = bottom; y <= 107; y++) assertSame(plain.state(y,1),cell.state(y,1));
+
+        var other = post(-6,-14.5,.7,2);
+        for (var list : List.of(List.of(ARCADE,PIER,PLINTH,other), List.of(other,PLINTH,PIER,ARCADE))) {
+            var blocked = plan(-16,-16,1,HILL,new Features(list,List.of())).cells[26];
+            assertTrue(open(blocked,96,1));
+            assertFalse(open(blocked,85,1));
+        }
+    }
+
+    @Test void arcadeRequiresUniqueCompleteOverheadAndMatchingGroundEvidence() {
+        var offCentre = post(-4.55,-13.7,.8,2); // Bounds overlap but the diamond misses the centre.
+        var clipped = new Building(4,PIER.rings(),15,0,"cream",null,new BuildingShape(4,false,false));
+        var other = new Building(5,PIER.rings(),15,0,"red",null,PIER.shape());
+        var wood = new BuildingDetails("part","parent",false,"","",15,0,"","wood","","","",0,List.of());
+        var clash = new Building(6,PIER.rings(),15,0,"cream",null,new BuildingShape(6,false,true,null,wood));
+        for (var pieces : List.of(List.of(PIER,ARCADE),List.of(PIER,ARCADE,offCentre),
+                List.of(PIER,PLINTH,painted(CURVE,18,16)),List.of(PIER,PLINTH,painted(CURVE,24,15)),
+                List.of(PIER,PLINTH,painted(FACE,17,15)),List.of(PIER,PLINTH,ARCADE,painted(CURVE.clone(),17,15)),
+                List.of(clipped,PLINTH,ARCADE),List.of(other,PLINTH,ARCADE),List.of(clash,PLINTH,ARCADE)))
+            assertTrue(open(plan(-16,-16,1,HILL,new Features(pieces,List.of())).cells[26],94,1),pieces::toString);
+        var old = new Hill() { public boolean overtureCities() { return false; } };
+        var wet = new Hill() { public int water(int x,int z) { return 85; } };
+        var f = new Features(List.of(ARCADE,PIER,PLINTH),List.of());
+        for (var terrain : List.of(old,wet))
+            assertTrue(open(plan(-16,-16,1,terrain,f).cells[26],96,1));
+        var road = new Road(-40,-14.5,10,-14.5,"residential",false,false,false,0,50,50);
+        var street = plan(-16,-16,1,HILL,new Features(f.buildings(),List.of(road))).cells[26];
+        assertTrue(open(street,96,1));
+    }
 }

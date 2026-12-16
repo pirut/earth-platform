@@ -121,7 +121,7 @@ final class CityPlan {
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
         Map<CityBuilding.RoofBand, Cell> mappedRoofs = null;
-        var porticos = terrain.overtureCities() ? CityColonnade.find(features.buildings()) : null;
+        var porticos = terrain.overtureCities() ? CityColonnade.find(features.buildings(), x0, z0, step*16) : null;
         for (var f : features.buildings()) {
             // The halo still supplies ground and shore evidence above. Resolving a tower
             // outside this column would query its neighbours just for that context.
@@ -130,11 +130,7 @@ final class CityPlan {
             CityBuilding b = resolve.apply(f);
             if (porticos != null) {
                 var portico = CityColonnade.match(porticos, f, b);
-                if (portico != null) {
-                    // One shaft per mapped centre. Wider voxels would turn the row into a wall.
-                    if (step <= 2) portico.place(f, b, x0, z0, step);
-                    continue;
-                }
+                if (portico != null && portico.place(f, b, x0, z0, step)) continue;
             }
             if (mappedRoofs == null && b.cap != null && b.roofBand != null) mappedRoofs = new HashMap<>();
             // A compact mast gets one voxel. Test its centre even in neighbouring plans so
@@ -271,7 +267,7 @@ final class CityPlan {
                 c.ruin = (features.waterfront().flags(x, z) & CityWaterfront.SAND) != 0 ? SANDSTONE : STONE_BRICKS;
             if (porticos != null && c.parts != null) for (var portico : porticos) {
                 CityBuilding span = portico.support(cell);
-                if (span != null) c.support(span, CityGround.protectedVoxel(features.waterfront(),
+                if (span != null) c.support(span, portico, cell, CityGround.protectedVoxel(features.waterfront(),
                         x - (step>>1), z - (step>>1), step));
             }
             if (!c.finish(groundView != null ? groundView : terrain, x, z, step, mappedRoofs)) {
@@ -503,14 +499,21 @@ final class CityPlan {
             return a.distance <= b.distance ? a : b;
         }
 
-        private void support(CityBuilding span, boolean protectedWater) {
+        private void support(CityBuilding span, CityColonnade portico, int cell, boolean protectedWater) {
             // Require a real overhead slice on this lattice. Other structures (including
             // doors) keep their space. A co-located mapped plinth is part of the pier.
             if (parts.stream().noneMatch(p -> p.building() == span)) return;
-            if (parts.stream().anyMatch(p -> p.building() != span && !p.building().tinyPlinth())) return;
-            parts.removeIf(p -> p.building() != span);
+            int underside = span.bottom;
+            for (var p : parts) {
+                if (p.building() == span || portico.ownsPlinth(p.building(), cell)) continue;
+                // Raised ornament can overlap the arcade roof on uneven ground.
+                // Stop at its underside, leaving every mapped upper slice intact.
+                if (!portico.arcade() || p.bottom() == p.building().ground || p.roof() < span.bottom) return;
+                underside = Math.min(underside, p.bottom());
+            }
+            parts.removeIf(p -> p.building().tinyPlinth());
             if (!protectedWater && road == null && bridge == null && suspension == null
-                    && (shore == null || !shore.overWater())) pierTop = span.bottom;
+                    && (shore == null || !shore.overWater())) pierTop = underside;
         }
 
         private boolean finish(Terrain t, int x, int z, int step, Map<CityBuilding.RoofBand, Cell> mappedRoofs) {
