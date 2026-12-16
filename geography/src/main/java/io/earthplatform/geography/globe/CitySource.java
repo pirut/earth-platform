@@ -183,14 +183,36 @@ public final class CitySource {
                 return result;
             });
             if (urban) queried.put(key, index);
-            else index.collect(x, z, width, buildings, roads, null);
+            else index.collect(x, z, width, buildings, roads, null, null);
             if (detailed) {
                 CityWaterfront.TileData data = index.waterfront();
                 waterfrontTiles.add(new CityWaterfront.TileSlice(tx, ty, data));
                 if (!data.isEmpty()) anyWaterfront = true;
             }
         }
-        if (urban) for (Index index : queried.values()) index.collect(x, z, width, buildings, roads, queried);
+        if (urban) {
+            Set<Fragment> visible = new HashSet<>();
+            List<HaloLot> halo = new ArrayList<>();
+            for (Index index : queried.values()) index.collect(x, z, width, buildings, roads, visible, halo);
+            if (!halo.isEmpty()) {
+                Set<Fragment> haloDone = new HashSet<>();
+                for (HaloLot candidate : halo) {
+                    Fragment frag = candidate.index.fragment(candidate.lot.index);
+                    if (visible.contains(frag) || !haloDone.add(frag)) continue;
+                    if (candidate.lot.edges == 0) {
+                        buildings.putIfAbsent(candidate.lot.building.id, candidate.lot.building);
+                        continue;
+                    }
+                    Joined restricted = candidate.index.join(candidate.lot, queried);
+                    boolean overlapsVisible = false;
+                    for (Fragment member : restricted.fragments) {
+                        haloDone.add(member);
+                        if (visible.contains(member)) overlapsVisible = true;
+                    }
+                    if (!overlapsVisible) buildings.putIfAbsent(restricted.building.id, restricted.building);
+                }
+            }
+        }
         CityWaterfront waterfront = detailed && anyWaterfront
                 ? CityWaterfront.of(x, z, width, projection, waterfrontTiles)
                 : CityWaterfront.EMPTY;
@@ -198,6 +220,8 @@ public final class CitySource {
     }
 
     private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
+
+    private int tileX(int u) { return projection.isWebMercator() ? u : Math.floorMod(u, SIDE); }
 
     private double[] project(int tx, int ty, int[] line) {
         double[] result = new double[line.length];
@@ -249,7 +273,10 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    private record Lot(Building building, Rectangle2D bounds, int edges) {}
+    private record Lot(int index, Building building, Rectangle2D bounds, int edges) {}
+    private record Fragment(int tx, int ty, int index) {}
+    private record Joined(Building building, List<Fragment> fragments) {}
+    private record HaloLot(Index index, Lot lot) {}
     private static final double URBAN_RADIUS = 64;
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
@@ -260,7 +287,7 @@ public final class CitySource {
         final Map<Long, Bin> bins = new HashMap<>();
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
         final Map<Long, double[]> centres = new HashMap<>();
-        final ConcurrentHashMap<Lot, Building> stitched = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Lot, Joined> stitched = new ConcurrentHashMap<>();
         private CityTile rawTile;
         private volatile CityWaterfront.TileData waterfrontData;
 
@@ -272,8 +299,8 @@ public final class CitySource {
             CityTile tile = snapshot.tile();
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
-            for (var b : tile.buildings) {
-                Lot lot = lot(tx, ty, b);
+            for (int i = 0; i < tile.buildings.size(); i++) {
+                Lot lot = lot(tx, ty, i, tile.buildings.get(i));
                 if (lot != null) {
                     insert(lot.bounds, lot, null);
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
@@ -368,28 +395,46 @@ public final class CitySource {
                 }
         }
 
-        void collect(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads, Map<Long, Index> queried) {
+        Fragment fragment(int index) { return new Fragment(tileX(tx), ty, index); }
+
+        private Joined stitch(Lot lot) {
+            Joined cached = stitched.get(lot);
+            if (cached != null) return cached;
+            Joined made = join(lot, null);
+            Joined raced = stitched.putIfAbsent(lot, made);
+            return raced == null ? made : raced;
+        }
+
+        void collect(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads,
+                     Set<Fragment> visible, List<HaloLot> halo) {
+            int minBinX = cell(x), maxBinX = cell(x + width - 1);
+            int minBinZ = cell(z), maxBinZ = cell(z + width - 1);
             int margin = urban ? CityWaterfront.HALO : 0;
-            Map<Lot, Building> joined = urban ? new HashMap<>() : stitched;
             for (int i = cell(x - margin); i <= cell(x + width - 1 + margin); i++)
                 for (int j = cell(z - margin); j <= cell(z + width - 1 + margin); j++) {
                 Bin bin = bins.get(key(i, j));
                 if (bin == null) continue;
+                boolean coreBin = i >= minBinX && i <= maxBinX && j >= minBinZ && j <= maxBinZ;
                 for (Lot lot : bin.lots) {
                     int reach = urban ? CityWaterfront.HALO : 1;
                     if (!lot.bounds.intersects(x-reach, z-reach, width+2*reach, width+2*reach)) continue;
+                    boolean actual = coreBin && lot.bounds.intersects(x-1, z-1, width+2, width+2);
+                    if (urban && !actual) {
+                        halo.add(new HaloLot(this, lot));
+                        continue;
+                    }
                     Building b = lot.building;
                     if (lot.edges != 0) {
-                        b = joined.get(lot);
-                        if (b == null) {
-                            b = join(lot, queried);
-                            joined.putIfAbsent(lot, b);
-                        }
+                        Joined joined = stitch(lot);
+                        b = joined.building;
+                        if (visible != null) visible.addAll(joined.fragments);
+                    } else if (visible != null) {
+                        visible.add(fragment(lot.index));
                     }
                     buildings.putIfAbsent(b.id, b);
                 }
                 // Enlarged building bins must not enlarge or reorder the original road query.
-                if (i < cell(x) || i > cell(x + width - 1) || j < cell(z) || j > cell(z + width - 1)) continue;
+                if (!coreBin) continue;
                 for (Road r : bin.roads) {
                     if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
                             Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
@@ -402,10 +447,12 @@ public final class CitySource {
 
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
         // the same building share positive area, unlike adjoining houses along a party wall.
-        Building join(Lot lot, Map<Long, Index> queried) {
+        Joined join(Lot lot, Map<Long, Index> queried) {
             Building house = lot.building;
             Area merged = area(house.rings);
             boolean changed = false;
+            List<Fragment> fragments = new ArrayList<>(4);
+            fragments.add(fragment(lot.index));
             // A corner lot can turn south only after crossing east. Follow each overlapping
             // fragment's own edges, bounded even for a malformed, world-spanning polygon.
             ArrayDeque<Piece> queue = new ArrayDeque<>();
@@ -421,7 +468,7 @@ public final class CitySource {
                     int u = piece.x + dx, v = piece.z + dz;
                     if (v < 0 || v >= SIDE || Math.abs(u-tx) > 2 || Math.abs(v-ty) > 2) continue;
                     // V4 context never fetches a neighbour solely to complete a halo footprint.
-                    if (urban && !queried.containsKey(key(u, v))) continue;
+                    if (queried != null && !queried.containsKey(key(tileX(u), v))) continue;
                     CityTiles.Snapshot neighbour = tiles.at(u, v);
                     if (!edition.equals(neighbour.edition())) continue;
                     BitSet seen = matched.computeIfAbsent(key(u,v), k -> new BitSet());
@@ -432,7 +479,7 @@ public final class CitySource {
                         if (other.height() != house.height || other.base() != house.base ||
                                 !Objects.equals(other.colour(), house.colour)) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
-                        Lot part = lot(u, v, other);
+                        Lot part = lot(u, v, i, other);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
                         if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
                         Area next = area(part.building.rings);
@@ -440,6 +487,7 @@ public final class CitySource {
                         same.intersect(merged);
                         if (same.isEmpty()) continue;
                         seen.set(i);
+                        fragments.add(new Fragment(tileX(u), v, i));
                         queue.add(new Piece(u, v, part));
                         if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
                             merged.add(next);
@@ -448,10 +496,12 @@ public final class CitySource {
                     }
                 }
             }
-            if (!changed) return house;
+            List<Fragment> members = List.copyOf(fragments);
+            if (!changed) return new Joined(house, members);
             List<double[]> rings = outlines(merged);
-            return rings.isEmpty() ? house : new Building(identity(merged.getBounds2D(), house.height, house.base),
+            Building result = rings.isEmpty() ? house : new Building(identity(merged.getBounds2D(), house.height, house.base),
                     rings, house.height, house.base, house.colour);
+            return new Joined(result, members);
         }
     }
 
@@ -471,7 +521,7 @@ public final class CitySource {
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }
 
-    private Lot lot(int tx, int ty, CityTile.Building b) {
+    private Lot lot(int tx, int ty, int index, CityTile.Building b) {
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
         Rectangle2D box = null;
@@ -490,7 +540,7 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, edges);
+        return new Lot(index, house, box, edges);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

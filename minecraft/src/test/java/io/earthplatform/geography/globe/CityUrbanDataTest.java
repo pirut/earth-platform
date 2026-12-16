@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.GeoPoint;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -116,6 +118,93 @@ class CityUrbanDataTest {
         for (int width : new int[]{1, 2, 4, 8, 16, 32, 64, 128, 256, 512})
             assertEquals(2, source.query(2, 100, width).buildings().size(), "Tile seam context at " + width);
         assertTrue(new CitySource(world, MercatorGrid.UNIT, false, null).query(2, 100, 1).buildings().isEmpty());
+    }
+
+    @Test void visibleSeamLotStitchesWithoutDuplicatingHaloFragment(@TempDir Path world) throws Exception {
+        for (int x = -1; x <= 0; x++) for (int z = -1; z <= 0; z++) {
+            int left = x < 0 ? 4016 : -8, right = x < 0 ? 4104 : 80;
+            int north = z < 0 ? 4016 : -8, south = z < 0 ? 4104 : 80;
+            CityFixture.write(world, 8192 + x, 8192 + z, CityFixture.building(85,
+                    rect(left, north, right, south)));
+        }
+        var legacy = new CitySource(world, MercatorGrid.UNIT, false, null, false);
+        long expected = legacy.query(-36, -36, 72).buildings().getFirst().id();
+        var urban = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        // Query loads both southern tiles (road margin crosses x=0) while staying south of z=0.
+        // The SW fragment ends at ~+4.78 (halo-only for x=10) while the SE fragment is visible.
+        for (int[] box : new int[][]{{10, 20, 16}, {20, 10, 16}, {-26, 20, 16}, {10, -26, 16}}) {
+            var list = urban.query(box[0], box[1], box[2]).buildings();
+            assertEquals(1, list.size(), "No duplicated halo fragment at " + Arrays.toString(box));
+            assertEquals(expected, list.getFirst().id());
+        }
+        // Repeat on a cold source to verify cache-independent deduplication when halo tile is visited first.
+        var cold = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var fromCold = cold.query(10, 20, 16).buildings();
+        assertEquals(1, fromCold.size());
+        assertEquals(expected, fromCold.getFirst().id());
+    }
+
+    @Test void uShapedBuildingConnectedOutsideQueriedTilesDoesNotDuplicateHaloArm(@TempDir Path world) throws Exception {
+        // West and east arms in z=8192 are connected only through the northern tiles z=8191.
+        CityFixture.write(world, 8191, 8192, CityFixture.building(60, rect(4046, -8, 4088, 60)));
+        CityFixture.write(world, 8191, 8191, CityFixture.building(60, rect(4046, 4046, 4104, 4104)));
+        CityFixture.write(world, 8192, 8191, CityFixture.building(60, rect(-8, 4046, 70, 4104)));
+        CityFixture.write(world, 8192, 8192, CityFixture.building(60, rect(28, -8, 70, 60)));
+        var urban = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        long fullId = urban.query(-40, -40, 96).buildings().getFirst().id();
+        // Query at x=6, z=20, width=16: road margin crosses x=0 (loads 8191/8192 and 8192/8192)
+        // while staying south of z=0 (8191/8191 and 8192/8191 are not queried).
+        // West arm (~[-30, -4.8]) is halo-only; east arm (~[16.7, 41.8]) is visible.
+        var cold = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var list = cold.query(6, 20, 16).buildings();
+        assertEquals(1, list.size());
+        assertEquals(fullId, list.getFirst().id());
+    }
+
+    @Test void haloOnlyClippedLotDoesNotFetchNeighbourOrContaminateStitchedCache(@TempDir Path world) throws Exception {
+        // East fragment spans ~[-38.2, +29.9] in X and ~[107.5, 125.4] in Z; clipped west into 8191/8192.
+        CityFixture.write(world, 8192, 8192, CityFixture.building(48, rect(-64, 180, 50, 210)));
+        var source = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        // Halo-only query: x=38 stays well east of x=0 (road margin x-18=20) and >1 block east of +29.9.
+        var haloCold = source.query(38, 100, 16).buildings();
+        assertEquals(1, haloCold.size());
+        long partialId = haloCold.getFirst().id();
+
+        // Now supply the west neighbour tile and query the same source where the building is visible.
+        CityFixture.write(world, 8191, 8192, CityFixture.building(48, rect(3950, 180, 4146, 210)));
+        long expectedFullId = new CitySource(world, MercatorGrid.UNIT, false, null, false)
+                .query(-30, 100, 72).buildings().getFirst().id();
+        assertNotEquals(partialId, expectedFullId);
+        // Visible query at x=22 stays inside 8192/8192 (road margin x-18=4 > 0) yet touches +29.9.
+        var visible = source.query(22, 108, 16).buildings();
+        assertEquals(1, visible.size());
+        assertEquals(expectedFullId, visible.getFirst().id(), "Halo query must not contaminate stitched cache");
+        // Re-running the halo-only query with a warm stitched cache stays deterministic.
+        var haloWarm = source.query(38, 100, 16).buildings();
+        assertEquals(1, haloWarm.size());
+        assertEquals(partialId, haloWarm.getFirst().id());
+    }
+
+    @Test void visibleUrbanStitchRespectsTileEditionMatch(@TempDir Path world) throws Exception {
+        CityFixture.write(world, 8192, 8192, CityFixture.building(48, rect(-64, 180, 50, 210)));
+        writeWithEdition(world, 8191, 8192, "20260102_000000_pt",
+                CityFixture.building(48, rect(3950, 180, 4146, 210)));
+        var legacy = new CitySource(world, MercatorGrid.UNIT, false, null, false);
+        var urban = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var oldList = legacy.query(22, 108, 16).buildings();
+        var newList = urban.query(22, 108, 16).buildings();
+        assertEquals(1, oldList.size());
+        assertEquals(1, newList.size());
+        assertEquals(oldList.getFirst().id(), newList.getFirst().id());
+    }
+
+    private static void writeWithEdition(Path world, int x, int y, String edition, byte[] bytes) throws Exception {
+        Path dir = Files.createDirectories(world.resolve("cities").resolve(CitySource.ID).resolve(Integer.toString(x)));
+        try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
+            out.writeUTF(edition);
+            out.writeInt(bytes.length);
+            out.write(bytes);
+        }
     }
 
     private static int[] rect(int x0, int y0, int x1, int y1) {

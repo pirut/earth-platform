@@ -65,15 +65,21 @@ class CitySourceTest {
             CityFixture.write(world, 8192+x, 8192+z, CityFixture.building(85,
                     new int[]{left,north, right,north, right,south, left,south}));
         }
-        var source = new CitySource(world, MercatorGrid.UNIT, false);
-        var joined = source.query(-36,-36,72).buildings();
-        assertEquals(1, joined.size());
-        for (int x : new int[]{-25,20}) for (int z : new int[]{-25,20}) {
-            var part = source.query(x,z,4).buildings().getFirst();
-            assertEquals(joined.getFirst().id(), part.id());
-            assertEquals(85, part.height());
-            assertTrue(Arrays.stream(part.rings().getFirst()).min().orElseThrow() < -45);
-            assertTrue(Arrays.stream(part.rings().getFirst()).max().orElseThrow() > 45);
+        var legacy = new CitySource(world, MercatorGrid.UNIT, false);
+        long expected = legacy.query(-36,-36,72).buildings().getFirst().id();
+        for (CitySource source : List.of(legacy, new CitySource(world, MercatorGrid.UNIT, false, null, true))) {
+            var joined = source.query(-36,-36,72).buildings();
+            assertEquals(1, joined.size());
+            assertEquals(expected, joined.getFirst().id());
+            for (int x : new int[]{-25,20}) for (int z : new int[]{-25,20}) {
+                var sub = source.query(x,z,4).buildings();
+                assertEquals(1, sub.size());
+                var part = sub.getFirst();
+                assertEquals(expected, part.id());
+                assertEquals(85, part.height());
+                assertTrue(Arrays.stream(part.rings().getFirst()).min().orElseThrow() < -45);
+                assertTrue(Arrays.stream(part.rings().getFirst()).max().orElseThrow() > 45);
+            }
         }
     }
 
@@ -106,10 +112,13 @@ class CitySourceTest {
                 new int[]{-64,3896, 200,3896, 200,4160, 140,4160, 140,3956, -64,3956}));
         CityFixture.write(world,8192,8192,CityFixture.building(28,
                 new int[]{140,-64, 200,-64, 200,200, 140,200}));
-        var source = new CitySource(world, MercatorGrid.UNIT, false);
-        long id = source.query(-100,-100,8).buildings().getFirst().id();
-        assertEquals(id, source.query(92,-100,8).buildings().getFirst().id());
-        assertEquals(id, source.query(92,92,8).buildings().getFirst().id());
+        var legacy = new CitySource(world, MercatorGrid.UNIT, false);
+        long id = legacy.query(-100,-100,8).buildings().getFirst().id();
+        for (CitySource source : List.of(legacy, new CitySource(world, MercatorGrid.UNIT, false, null, true))) {
+            assertEquals(id, source.query(-100,-100,8).buildings().getFirst().id());
+            assertEquals(id, source.query(92,-100,8).buildings().getFirst().id());
+            assertEquals(id, source.query(92,92,8).buildings().getFirst().id());
+        }
     }
 
     @Test void bridgeInOverlapKeepsOneRealAbutment(@TempDir Path world) throws Exception {
