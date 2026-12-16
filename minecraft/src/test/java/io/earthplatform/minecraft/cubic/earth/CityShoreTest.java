@@ -70,6 +70,110 @@ class CityShoreTest {
         return new CitySource.Features(List.of(),List.of(roads),map);
     }
 
+    private static class V4 extends Terrain {
+        @Override public boolean urbanCities() { return true; }
+        @Override public boolean horizonCities() { return true; }
+    }
+
+    private static class V5 extends V4 {
+        @Override public boolean overtureCities() { return true; }
+        @Override public boolean warmCoast(int x,int z) { climates++; return false; }
+    }
+
+    @Test void squareFollowsTheExistingGradeAcrossChunksAndZoomWithoutAContextQuery() {
+        var terrain = new V5();
+        terrain.height = (x,z) -> 150 + Math.floorDiv(x, 7);
+        var square = features(map((x,z) -> PEDESTRIAN | PEDESTRIAN_FRONTAGE));
+        for (int step : new int[]{1,2,4,8}) {
+            for (int origin : new int[]{128-16*step,128}) {
+                var plan = CityPlan.build(origin,0,step,terrain,square,b -> fail());
+                for (int i : new int[]{0,15}) {
+                    int x = origin + i*step + step/2;
+                    var cell = plan.cells[i];
+                    int y = terrain.land(x,step/2);
+                    assertEquals(y,cell.top());
+                    assertTrue(cell.state(y,step).is(Blocks.SMOOTH_STONE));
+                    assertNull(cell.state(y-1,step));
+                    assertTrue(cell.state(y+1,step).isAir());
+                    assertFalse(cell.keepsVegetation());
+                    if (step == 1) {
+                        var tree = CityPlan.placementCell(x,0,terrain,square,b -> fail());
+                        assertFalse(tree.keepsVegetation());
+                        assertSame(cell.state(y,1),tree.state(y,1));
+                    }
+                }
+            }
+        }
+        assertEquals(0,terrain.contexts);
+        assertEquals(0,terrain.climates);
+        assertNull(CityShore.plan(0,0,1,new V4(),square));
+        assertNull(CityShore.plan(0,0,1,terrain,features(map((x,z) -> PEDESTRIAN))));
+        assertNotNull(CityShore.plan(0,0,1,terrain,features(map((x,z) -> PEDESTRIAN),STREET)));
+        assertEquals(0,terrain.contexts);
+    }
+
+    @Test void pedestrianAreasYieldToWaterGreeneryLotsAndShore() {
+        var terrain = new V5();
+        terrain.water = (x,z) -> x == 1 ? SEA+4 : -100;
+        int[] overlap = {0,0,GRASS,PITCH,PARKING,PARK,WOOD,SAND,WATERWAY,LAKE,POOL,PIER,0,0,0,OCEAN};
+        var square = map((x,z) -> PEDESTRIAN | PEDESTRIAN_FRONTAGE | overlap[Math.clamp(x,0,15)]);
+        var cells = CityShore.plan(0,0,1,terrain,features(square,STREET));
+        assertTrue(cells[0].state(SEA+3,1).is(Blocks.SMOOTH_STONE));
+        for (int i : new int[]{1,5,6,7,8,9}) assertNull(cells[i],"protected column " + i);
+        assertTrue(cells[2].state(SEA+3,1).is(Blocks.GRASS_BLOCK));
+        assertTrue(cells[3].state(SEA+3,1).is(Blocks.MOSS_BLOCK));
+        assertTrue(cells[4].state(SEA+3,1).is(Blocks.ANDESITE));
+        assertTrue(cells[10].state(SEA+3,1).is(Blocks.WHITE_CONCRETE));
+        assertTrue(cells[11].state(SEA+4,1).is(Blocks.SPRUCE_PLANKS));
+        assertTrue(cells[14].quayEdge());
+        assertTrue(cells[15].overWater());
+        var stream = features(map((x,z) -> PEDESTRIAN | PEDESTRIAN_FRONTAGE | (x == 0 ? WATERWAY : 0)));
+        for (int step : new int[]{2,4,8}) assertNull(CityShore.plan(0,0,step,terrain,stream)[0]);
+    }
+
+    @Test void squareCannotUndoAnExistingGradeRepairBesideWater() {
+        var terrain = new V5();
+        terrain.height = (x,z) -> x == -1 ? 62 : x == 0 ? 66 : 70;
+        terrain.water = (x,z) -> x == -1 ? 68 : -100;
+        var lots = List.of(
+                new CitySource.Building(1,List.of(new double[]{-12,-12, 24,-12, 24,3, -12,3}),16,0,""),
+                new CitySource.Building(2,List.of(new double[]{-12,12, 24,12, 24,28, -12,28}),16,0,""));
+        var square = new CitySource.Features(lots,List.of(),map((x,z) -> PEDESTRIAN | PEDESTRIAN_FRONTAGE));
+        var grade = CityGround.survey(0,0,1,terrain,square).fix(128);
+        assertEquals(70,grade.grade());
+        var cell = CityPlan.placementCell(0,8,terrain,square,b -> new CityBuilding(b,12,terrain));
+        assertEquals(grade.grade(),cell.top());
+        for (int y = grade.floor(); y <= grade.grade(); y++) assertSame(grade.bare(y,1),cell.state(y,1));
+    }
+
+    @Test void existingRunoffCleanupKeepsItsSurfaceAndVegetation() {
+        var terrain = new V5();
+        terrain.height = (x,z) -> x == -1 && z == 8 ? 62 : 70;
+        terrain.water = (x,z) -> x == -1 && z == 8 ? 76 : -100;
+        var road = new CitySource.Road(-40,2.5,40,2.5,"secondary",false,false,false,0,0,0);
+        var square = features(map((x,z) -> PEDESTRIAN),road);
+        var cell = CityPlan.placementCell(0,8,terrain,square,b -> fail());
+        assertTrue(cell.keepsVegetation());
+        assertNull(cell.state(70,1));
+        assertTrue(cell.state(76,1).isAir());
+        assertNull(cell.state(77,1));
+    }
+
+    @Test void squareLeavesBuildingsAndStreetsInChargeOfTheirColumns() {
+        var terrain = new V5();
+        var lot = new CitySource.Building(9,List.of(new double[]{0,0, 8,0, 8,6, 0,6}),16,0,"");
+        var base = new CitySource.Features(List.of(lot),List.of(STREET));
+        var square = new CitySource.Features(base.buildings(),base.roads(),map((x,z) -> PEDESTRIAN | PEDESTRIAN_FRONTAGE));
+        var building = new CityBuilding(lot,12,terrain);
+        var original = CityPlan.build(0,0,1,terrain,base,b -> building);
+        var paved = CityPlan.build(0,0,1,terrain,square,b -> building);
+        for (int i : new int[]{2,8*16+12}) {
+            int y = original.cells[i].top();
+            assertEquals(y,paved.cells[i].top());
+            assertSame(original.cells[i].state(y,1),paved.cells[i].state(y,1));
+        }
+    }
+
     @Test void mappedOceanRemovesLowFalseSandIslandsAndHasAContinuousBedAndWaterStack() {
         var terrain = new Terrain();
         terrain.height = (x,z) -> x < 8 ? SEA+3 : SEA-1;

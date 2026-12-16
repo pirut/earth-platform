@@ -25,6 +25,9 @@ public final class CityWaterfront {
     public static final int WATERWAY = 256;
     public static final int WOOD = 512;
     public static final int PARK = 1024;
+    public static final int PEDESTRIAN = 2048;
+    /** A pedestrian polygon with mapped buildings along its perimeter. */
+    public static final int PEDESTRIAN_FRONTAGE = 4096;
 
     public static final CityWaterfront EMPTY = new CityWaterfront();
 

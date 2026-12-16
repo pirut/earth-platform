@@ -3,6 +3,7 @@ package io.earthplatform.geography.globe;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -78,11 +79,39 @@ final class CityTile {
         if (urban && !tile.pyramids.isEmpty()) tile.buildings.replaceAll(b -> new Building(
                 b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
         if (urban) {
+            if (v5) tile.markFrontage();
             tile.matches = labels.match(tile);
             tile.outlines.removeIf(b -> tile.uses.get(b.sourceId()) != CitySource.Use.WORSHIP);
             if (tile.industrial.isEmpty() && tile.outlines.isEmpty()) tile.uses.values().removeIf(u -> u == CitySource.Use.OTHER);
         }
         return tile;
+    }
+
+    // A square's centre can be much farther from buildings than the 12-block query halo.
+    // Record frontage on each exterior ring before slicing the tile into near or far queries.
+    private void markFrontage() {
+        if (buildings.isEmpty() || areas.stream().noneMatch(a -> a.flags == CityWaterfront.PEDESTRIAN)) return;
+        BitSet lots = new BitSet();
+        for (Building building : buildings) {
+            int[] ring = building.rings.getFirst();
+            for (int i = 0; i < ring.length; i += 2) lots.set(frontageBin(ring, i));
+        }
+        for (int n = 0; n < areas.size(); n++) {
+            Area a = areas.get(n);
+            if (a.flags != CityWaterfront.PEDESTRIAN) continue;
+            int[] ring = a.rings.getFirst();
+            for (int i = 0; i < ring.length; i += 2) {
+                if (!lots.get(frontageBin(ring, i))) continue;
+                areas.set(n, new Area(a.rings, a.flags | CityWaterfront.PEDESTRIAN_FRONTAGE));
+                break;
+            }
+        }
+    }
+
+    // 64-unit bins. coord() limits both axes to [-EXTENT, 2*EXTENT], or bins 0..192.
+    private static int frontageBin(int[] ring, int i) {
+        int x = (ring[i] + EXTENT) >> 6, y = (ring[i+1] + EXTENT) >> 6;
+        return (y << 8) | x;
     }
 
     private void layer(Reader layer, CityPoints labels) throws IOException {
@@ -168,6 +197,7 @@ final class CityTile {
         boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
         boolean hiddenWaterway = false, hidden = false, industry = false;
         boolean tenant = false, indoor = false, floorLabel = false;
+        boolean plaza = layerKind == Layer.TRANSPORTATION && type == 3 && urban && labels.v5;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -175,7 +205,9 @@ final class CityTile {
             if (k >= keys.size() || v >= values.size()) throw new IOException("Invalid city attribute");
             Object item = values.get(v);
             int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
-            switch (keys.get(k)) {
+            String key = keys.get(k);
+            if (plaza && !squareTag(key, item)) plaza = false;
+            switch (key) {
                 case "indoor" -> {
                     if (n != 0 && layerKind != Layer.POI) return;
                     indoor |= n != 0;
@@ -245,6 +277,8 @@ final class CityTile {
                 if (type == 3) {
                     if (kind.equals("pier")) areaFlags = CityWaterfront.PIER;
                     else if (kind.equals("parking")) areaFlags = CityWaterfront.PARKING;
+                    else if (plaza && kind.equals("path") && sub.equals("pedestrian"))
+                        areaFlags = CityWaterfront.PEDESTRIAN;
                     else return;
                 } else if (kind.equals("pier")) {
                     strokeFlags = CityWaterfront.PIER;
@@ -340,6 +374,23 @@ final class CityTile {
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+    }
+
+    // OFM often omits surface. Explicit grades can be strings or fractional numbers.
+    private static boolean squareTag(String key, Object item) {
+        return switch (key) {
+            case "layer" -> false;
+            case "level" -> item instanceof Number n ? n.doubleValue() == 0
+                    : item.equals("0") || item.equals("0.0");
+            case "indoor", "bridge", "tunnel", "covered", "culvert", "brunnel" ->
+                    item instanceof Number n ? n.doubleValue() == 0
+                            : item.equals("no") || item.equals("false") || item.equals("0") || item.equals("");
+            case "surface" -> switch (item.toString()) {
+                case "", "paved", "paving_stones", "asphalt", "concrete", "sett", "cobblestone", "stone" -> true;
+                default -> false;
+            };
+            default -> true;
+        };
     }
 
     private static boolean pyramidName(String name) {

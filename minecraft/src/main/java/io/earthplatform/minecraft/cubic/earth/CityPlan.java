@@ -242,10 +242,12 @@ final class CityPlan {
         }
         CityGround.View groundView = terrain.urbanCities() ? CityGround.view(terrain, features.waterfront(), x0, z0, step) : null;
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
-            if (shore != null && shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
-            if (ground != null && ground.fix(cell) != null) plan.cell(cell & 15, cell >> 4).fix = ground.fix(cell);
-            Cell c = plan.cells[cell];
             CityGround.Spill spill = ground == null ? null : ground.spill(cell);
+            if (ground != null && ground.fix(cell) != null) plan.cell(cell & 15, cell >> 4).fix = ground.fix(cell);
+            // Square paving can only replace bare ground. Keep structures, repaired grades and runoff.
+            if (shore != null && shore[cell] != null && (!shore[cell].square() || plan.cells[cell] == null && spill == null))
+                plan.cell(cell & 15, cell >> 4).shore = shore[cell];
+            Cell c = plan.cells[cell];
             if (spill != null && (c == null || c.shore != null && c.keepsVegetation())) {
                 if (c == null) c = plan.cell(cell & 15, cell >> 4);
                 c.spill = spill;

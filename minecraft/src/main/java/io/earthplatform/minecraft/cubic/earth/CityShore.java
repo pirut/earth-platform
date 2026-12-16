@@ -16,6 +16,8 @@ import static io.earthplatform.geography.globe.CityWaterfront.SAND;
 import static io.earthplatform.geography.globe.CityWaterfront.POOL;
 import static io.earthplatform.geography.globe.CityWaterfront.PITCH;
 import static io.earthplatform.geography.globe.CityWaterfront.PARKING;
+import static io.earthplatform.geography.globe.CityWaterfront.PEDESTRIAN;
+import static io.earthplatform.geography.globe.CityWaterfront.PEDESTRIAN_FRONTAGE;
 import static net.minecraft.world.level.block.Blocks.*;
 
 /** Mapped urban ground and water, shared by near cubes and the first four zoom levels. */
@@ -57,7 +59,7 @@ final class CityShore {
             this.x0=x0; this.z0=z0; this.step=step; this.terrain=terrain;
             this.map=map; this.rootMap=rootMap; this.flags=flags; this.candidate=candidate;
             this.developed=developed; this.waterEvidence=waterEvidence;
-            palms = new Palms(terrain,rootMap,developed);
+            palms = developed == null ? null : new Palms(terrain,rootMap,developed);
         }
     }
 
@@ -69,7 +71,8 @@ final class CityShore {
         boolean searchPiers = step > 1 && map.mayHavePiers();
         int[] flags = new int[256];
         boolean[] candidate = new boolean[256];
-        boolean allOcean = true;
+        boolean allOcean = true, squares = false;
+        Development local = null;
         for (int i = 0; i < 256; i++) {
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = map.flags(x,z);
@@ -82,6 +85,19 @@ final class CityShore {
                         if (map.has(x+dx,z+dz,PIER)) { f |= PIER; break search; }
                     }
                 }
+            }
+            // Only unclaimed ground. A narrow waterway still owns its coarse voxel.
+            if ((f & PEDESTRIAN) != 0) {
+                boolean frontage = (f & PEDESTRIAN_FRONTAGE) != 0;
+                f &= ~(PEDESTRIAN | PEDESTRIAN_FRONTAGE);
+                boolean paved = terrain.overtureCities() && f == 0
+                        && (step == 1 || !CityGround.protectedVoxel(map,x-step/2,z-step/2,step));
+                if (paved && !frontage) {
+                    if (local == null) local = new Development(features);
+                    paved = local.near(x,z,CityGround.REACH,false);
+                }
+                if (paved) f = PEDESTRIAN;
+                squares |= paved;
             }
             flags[i] = f;
             allOcean &= flags[i] == OCEAN;
@@ -112,7 +128,8 @@ final class CityShore {
             any = true;
             waterCandidate |= (f & OCEAN) != 0 && (f & SAND) == 0;
         }
-        if (!any) return null;
+        // Paving alone needs neither the broad shore window nor palm probes.
+        if (!any) return squares ? new Input(x0,z0,step,terrain,map,map,flags,candidate,null,null) : null;
         int anchorX = x0 & ~127, anchorZ = z0 & ~127;
         CitySource.Features context = terrain.surroundings(anchorX-192,anchorZ-192,512);
         if (context == null) context = features;
@@ -138,7 +155,7 @@ final class CityShore {
         Column[] result = new Column[256];
         boolean changed = false;
         for (int i = target < 0 ? 0 : target; i < (target < 0 ? 256 : target+1); i++) {
-            if (!candidate[i]) continue;
+            if (!candidate[i] && flags[i] != PEDESTRIAN) continue;
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = flags[i];
             boolean wetLake = (f & LAKE) != 0 && (f & (OCEAN | PIER | POOL)) == 0;
@@ -198,11 +215,13 @@ final class CityShore {
                     c = new Column(y,y-2,y,Integer.MIN_VALUE,Kind.PITCH,false,DIRT);
                 } else if ((f & GRASS) != 0) {
                     c = new Column(y,y-3,y,Integer.MIN_VALUE,Kind.LAWN,false,DIRT);
+                } else if (f == PEDESTRIAN) {
+                    c = new Column(y,y,y,Integer.MIN_VALUE,Kind.SQUARE,false,SMOOTH_STONE);
                 }
             }
             // Palm crowns may project over the promenade or water; their roots must be on
             // mapped lawn or a developed, non-sandy shore. Climate is cached by root-128 group.
-            PalmPart palm = wetLake ? null : palms.at(x,z,step);
+            PalmPart palm = wetLake || !candidate[i] ? null : palms.at(x,z,step);
             if (palm != null) {
                 if (c == null) c = new Column(y,y,y,Integer.MIN_VALUE,Kind.NONE,false,DIRT);
                 c.palm = palm;
@@ -421,7 +440,7 @@ final class CityShore {
         }
     }
 
-    private enum Kind { NONE, WATER, WET_BED, PIER, BOARDWALK, CAP, PLAZA, LAWN, PITCH, LOT, POOL, POOL_EDGE }
+    private enum Kind { NONE, WATER, WET_BED, PIER, BOARDWALK, CAP, PLAZA, SQUARE, LAWN, PITCH, LOT, POOL, POOL_EDGE }
 
     static final class Column {
         private final int original,bed,surface,water;
@@ -433,7 +452,8 @@ final class CityShore {
             this.original=original; this.bed=bed; this.surface=surface; this.water=water;
             this.kind=kind; this.post=post; this.sediment=sediment;
         }
-        int low() { return bed-1; }
+        boolean square() { return kind == Kind.SQUARE; }
+        int low() { return square() ? surface : bed-1; }
         int top() {
             int top = kind == Kind.POOL ? water : surface;
             return palm == null ? top : Math.max(top,palm.top);

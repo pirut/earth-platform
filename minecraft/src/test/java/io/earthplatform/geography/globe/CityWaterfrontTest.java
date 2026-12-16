@@ -15,6 +15,49 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class CityWaterfrontTest {
+    @Test void v5PedestrianAreasKeepHolesAndFrontageAcrossNearAndFarQueries() throws Exception {
+        byte[] bytes = new Mvt().layer("transportation")
+                .polygon(Map.of("class", "path", "subclass", "pedestrian"),
+                        rect(600, 600, 1200, 1200), ccwRect(880, 880, 920, 920), rect(1400, 600, 1500, 700))
+                .layer("building").polygon(Map.of(), rect(570, 596, 599, 620)).build();
+        assertTrue(CityTile.read(bytes).areas.isEmpty());
+        assertTrue(CityTile.read(bytes, true).areas.isEmpty());
+        var tile = CityTile.read(bytes, true, true);
+        assertEquals(2, tile.areas.size());
+        assertEquals(PEDESTRIAN, tile.areas.getLast().flags(), "separate exterior across open ground");
+        assertTrue(tile.roads.isEmpty());
+        var source = new CitySource((x,z) -> new CityTiles.Snapshot("test", tile), MercatorGrid.UNIT, true, null, true);
+        double unit = MercatorGrid.UNIT.worldWidthBlocks() / (CityTiles.SIDE * (double) CityTile.EXTENT);
+        int mid = (int) (900 * unit);
+        for (int width : new int[]{16, 32, 64, 128}) {
+            var area = source.query(mid - 16, mid - 8, width, true);
+            assertTrue(area.buildings().isEmpty(), "frontage lies outside the local query");
+            assertEquals(PEDESTRIAN | PEDESTRIAN_FRONTAGE, area.waterfront().flags(mid - 15, mid));
+            assertEquals(0, area.waterfront().flags(mid, mid));
+            assertFalse(area.waterfront().has(mid, mid, PEDESTRIAN));
+        }
+    }
+
+    @Test void onlyOutdoorGroundLevelPedestrianPolygonsQualify() throws Exception {
+        var tags = Map.<String,Object>of("class", "path", "subclass", "pedestrian");
+        var layer = new Mvt().layer("transportation").line(tags, new int[]{0,0, 100,100});
+        for (var extra : List.of(Map.of("subclass", "footway"), Map.of("subclass", "platform"),
+                Map.of("class", "platform"), Map.of("brunnel", "bridge"), Map.of("brunnel", "tunnel"),
+                Map.of("bridge", 1), Map.of("tunnel", "yes"), Map.of("indoor", "room"), Map.of("covered", "yes"),
+                Map.of("level", 1), Map.of("level", "-1"), Map.of("level", "0.5"), Map.of("layer", "1"),
+                Map.of("layer", 1), Map.of("layer", 0), Map.of("surface", "unpaved"), Map.of("surface", "dirt"), Map.of("surface", "gravel"))) {
+            var rejected = new LinkedHashMap<>(tags);
+            rejected.putAll(extra);
+            layer.polygon(rejected, rect(0, 0, 40, 40));
+        }
+        layer.polygon(Map.of("class", "path", "subclass", "pedestrian", "level", 0,
+                "indoor", "no", "surface", "paved"), rect(100, 100, 200, 200));
+        var tile = CityTile.read(layer.build(), true, true);
+        assertEquals(1, tile.roads.size(), "the pedestrian line stays a road");
+        assertEquals(1, tile.areas.size());
+        assertArrayEquals(rect(100, 100, 200, 200), tile.areas.getFirst().rings().getFirst());
+    }
+
     @Test void rasterFactoryValidatesBoundsAndCopiesImmutably() {
         assertTrue(EMPTY.isEmpty());
         assertEquals(0, EMPTY.flags(0, 0));
