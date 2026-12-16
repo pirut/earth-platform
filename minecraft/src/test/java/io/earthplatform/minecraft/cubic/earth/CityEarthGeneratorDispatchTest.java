@@ -569,4 +569,28 @@ class CityEarthGeneratorDispatchTest {
             }
         }
     }
+
+    @Test void urbanFootprintBlocksRootsInBothTreePlacementPaths() throws Exception {
+        writeMappedBuilding(12);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
+                (x,z) -> 23, (x,z) -> WorldCoverSource.TREE_COVER)) {
+            var city = city(map, EarthSettings.at(0,0), CityEarthGenerator.Style.URBAN_V4, true);
+            int x = 80, z = 80, ground = city.land(x,z), water = city.water(x,z);
+            assertTrue(city.surface(x,z,ground,water,0).trees() > 0);
+            Object job = begin(city, 2, 0, 0, false);
+            try {
+                completeSampling(job);
+                assertEquals(0, city.placementSurface(x,z,ground,water,0).trees());
+                assertEquals(0, plans(city).size());
+            } finally { jobs(city).remove(); }
+            assertEquals(0, city.placementSurface(x,z,ground,water,0).trees());
+            int roof = city.skyTopY(x,z);
+            assertTrue(roof > ground);
+            for (int cy = (roof + 1) >> 4; cy <= (roof + 40) >> 4; cy++) {
+                var section = city.generateZoom(x >> 4, cy, z >> 4);
+                for (int y = Math.max(roof + 1, cy * 16); y <= Math.min(roof + 40, cy * 16 + 15); y++)
+                    assertTrue(section.getBlockState(x & 15, y & 15, z & 15).isAir(), "above roof at " + y);
+            }
+        }
+    }
 }

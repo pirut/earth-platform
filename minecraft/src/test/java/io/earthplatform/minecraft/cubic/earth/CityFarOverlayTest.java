@@ -236,4 +236,34 @@ class CityFarOverlayTest {
         edited.packet = edited.packet.withEdits(0, 1, List.of(new FarSurfacePacket.Edit(0, 20, 0, Blocks.GLASS.defaultBlockState())));
         unchangedFailure(1, p, edited);
     }
+
+    @Test void omittedPavedPathsClearStandingCanopyInBothOverlays() throws Exception {
+        var t = new Terrain(65, Integer.MIN_VALUE) {
+            public boolean detailedCities() { return true; }
+            public boolean horizonCities() { return true; }
+            public boolean urbanCities() { return true; }
+        };
+        for (int level = 1; level <= 3; level++) {
+            int step = 1 << level;
+            double z = 2 * step + (step >> 1) + .5;
+            var road = new CitySource.Road(-16, z, 160, z, "path", false, false, false, 0, 0, 0);
+            var p = plan(level, t, List.of(), road);
+            var compact = column(level, 0, 96, 65, -1000, false, false);
+            var biome = compact.packet.biome(0, 0);
+            int base = (65 >> level) + 1, end = (98 >> level) + 1;
+            var trees = List.of(new FarSurfacePacket.Run(base, Blocks.STONE.defaultBlockState()),
+                    new FarSurfacePacket.Run(base + 1, Blocks.OAK_LOG.defaultBlockState()),
+                    new FarSurfacePacket.Run(end, Blocks.OAK_LEAVES.defaultBlockState()),
+                    new FarSurfacePacket.Run(96, Blocks.AIR.defaultBlockState()));
+            compact.packet = new FarSurfacePacket(level, 0, 96, compact.drops, biome,
+                    Collections.nCopies(16, biome), Collections.nCopies(256, trees));
+            parity(level, p, compact);
+            for (int x = 0; x < 16; x++) {
+                assertFalse(compact.packet.block(x, base - 1, 2).isAir());
+                for (int row = base; row < end; row++)
+                    assertTrue(compact.packet.block(x, row, 2).isAir(), "path L" + level + " row " + row);
+                assertTrue(compact.packet.block(x, end - 1, 3).is(Blocks.OAK_LEAVES));
+            }
+        }
+    }
 }

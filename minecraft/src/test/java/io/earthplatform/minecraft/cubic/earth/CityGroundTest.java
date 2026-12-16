@@ -205,4 +205,78 @@ class CityGroundTest {
         }
         assertTrue(fixed > 50, "placement covered rebuilt ground: " + fixed);
     }
+
+    @Test void urbanPavementAndRoofClipBranchesAtAParkCornerButKeepTheNextTree() {
+        Ground t = channel(100, 101);
+        var lawn = map(-12, -12, 40, (x, z) -> x < 0 && z < 0 || x >= 5 ? PARK | GRASS : 0);
+        var f = new Features(List.of(box(7, 9, 6, 6, 7, 9)),
+                List.of(road(-30, 2.5, 48, 2.5, "path")), lawn);
+        var p = plan(0, 0, 1, t, f);
+        var input = new CityPlan.PlacementInput(0, 0, f);
+        for (int[] pos : new int[][]{{1, 2}, {15, 2}, {11, 9}}) {
+            int x = pos[0], z = pos[1];
+            CityPlan.Cell c = cell(p, x, z);
+            var root = CityPlan.placementCell(x, z, t, input, b -> new CityBuilding(b, 1234, t));
+            assertFalse(c.keepsVegetation());
+            assertFalse(root.keepsVegetation());
+            assertEquals(c.top(), root.top());
+            for (int y = c.top() + 1; y <= c.top() + 40; y++) {
+                assertSame(Blocks.AIR.defaultBlockState(), c.state(y, 1), "overhead at " + x + "," + y + "," + z);
+                assertSame(c.state(y, 1), root.state(y, 1));
+            }
+            assertNull(c.state(c.top() + 41, 1));
+        }
+        assertTrue(cell(p, 15, 4).keepsVegetation());
+        assertNull(cell(p, 15, 4).state(BANK + 7, 1));
+        assertNull(cell(p, 3, 8));
+        t.urban = false;
+        var previous = plan(0, 0, 1, t, f);
+        assertNull(cell(previous, 1, 2).state(BANK + 5, 1));
+        assertNull(cell(previous, 11, 9).state(cell(previous, 11, 9).top() + 5, 1));
+        assertSame(CityPlan.EMPTY, plan(0, 0, 8, t, new Features(List.of(),
+                List.of(road(-30, 4.5, 160, 4.5, "path")))));
+    }
+
+    @Test void aDenseYardLosesFalseBeachAndRunoffAcrossTheChunkEdge() {
+        var lots = List.of(box(1, -12, -12, 36, 15, 16), box(2, -12, 12, 36, 16, 16));
+        var f = new Features(lots, List.of());
+        int sea = EarthGenerator.SEA;
+        Ground sand = new Ground((x, z) -> x == -6 ? sea - 3 : sea + 1, (x, z) -> x == -6 ? sea : DRY);
+        var p = plan(0, 0, 1, sand, f);
+        assertNotNull(cell(p, 0, 8), "false beach reaches six blocks into the yard");
+        assertTrue(cell(p, 0, 8).state(sea + 1, 1).is(Blocks.GRASS_BLOCK));
+        assertNull(cell(p, 1, 8), "outside the beach reach");
+        var coast = map(-12, -12, 40, (x, z) -> x == -6 ? OCEAN : 0);
+        assertNull(cell(plan(0, 0, 1, sand, new Features(lots, List.of(), coast)), 0, 8));
+        var beach = map(-12, -12, 40, (x, z) -> x >= 0 ? SAND : 0);
+        assertNull(cell(plan(0, 0, 1, sand, new Features(lots, List.of(), beach)), 0, 8));
+
+        Ground runoff = new Ground((x, z) -> x == -1 ? BED : BANK, (x, z) -> x == -1 ? BANK + 4 : DRY);
+        var yard = cell(plan(0, 0, 1, runoff, f), 0, 8);
+        assertEquals(BANK, yard.top(), "the adjacent waterline must not raise dry land");
+        for (int y = BANK + 1; y <= BANK + 4; y++) assertTrue(yard.state(y, 1).isAir());
+        assertNull(yard.state(BANK + 6, 1));
+        assertSame(CityPlan.EMPTY, plan(0, 0, 1, runoff, new Features(List.of(), List.of())));
+        Ground wet = new Ground((x, z) -> x <= 0 ? BED : BANK, (x, z) -> x < 0 ? BANK + 4 : x == 0 ? LINE : DRY);
+        var lower = cell(plan(0, 0, 1, wet, f), 0, 8);
+        assertEquals(BANK, lower.top());
+        assertSame(Blocks.AIR.defaultBlockState(), lower.state(BANK + 4, 1));
+        var pond = map(-12, -12, 40, (x, z) -> x == -1 ? LAKE : 0);
+        assertNull(cell(plan(0, 0, 1, runoff, new Features(lots, List.of(), pond)), 0, 8));
+    }
+
+    @Test void farRunoffCrossesAPlanBoundaryButMappedWaterKeepsItsVoxel() {
+        var t = channel(200, 220);
+        t.lattice = new Ground((x, z) -> x < 0 ? BED : BANK, (x, z) -> x < 0 ? 80 : DRY);
+        var lots = List.of(box(1, -12, -12, 40, 16, 12), box(2, -12, 12, 40, 12, 12));
+        var f = new Features(lots, List.of());
+        var p = plan(0, 0, 4, t, f);
+        assertSame(Blocks.AIR.defaultBlockState(), cell(p, 0, 2).state(82, 4),
+                "an unprotected spill at y=80 occupies the entire far voxel");
+        var stream = map(-12, -12, 152, (x, z) -> x == 0 ? WATERWAY : 0);
+        var path = road(-20, 12.5, 160, 12.5, "path");
+        var skipped = plan(0, 0, 8, t, new Features(List.of(), List.of(path), stream));
+        assertNull(cell(skipped, 0, 1), "the mapped stream misses the centre but shares the voxel");
+        assertFalse(cell(skipped, 1, 1).keepsVegetation());
+    }
 }

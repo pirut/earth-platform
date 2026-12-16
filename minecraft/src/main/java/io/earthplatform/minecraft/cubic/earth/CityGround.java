@@ -39,6 +39,8 @@ final class CityGround {
     static final int REACH = 12;
     /** Dry columns this close to false water lose its sand and gullies. */
     private static final int RIM = 4;
+    /** EarthGenerator.nearSea can paint a beach up to six blocks inland at full detail. */
+    private static final int BEACH_REACH = 6;
     /** Natural bank kept beside mapped water. */
     private static final int BANK = 2;
     /** Never raise ground further than this above its old ground or water. */
@@ -54,7 +56,7 @@ final class CityGround {
 
     private CityGround() {}
 
-    /** One rebuilt column. {@code water} is the highest old water top, or MIN_VALUE when it was dry. */
+    /** The old water top includes falling water from neighbours, independent of the new grade. */
     record Fix(int grade, int floor, int water, boolean natural, Block cover) {
         private BlockState solid(int y) {
             if (y == grade) return cover.defaultBlockState();
@@ -63,10 +65,11 @@ final class CityGround {
         }
 
         /** A column with no structure: solid ground, then air through the old water and its plants. */
-        BlockState bare(int y) {
+        BlockState bare(int y, int voxel) {
             if (y < floor) return null;
             if (y <= grade) return solid(y);
-            return water != Integer.MIN_VALUE && y <= water + 1 ? AIR.defaultBlockState() : null;
+            // A coarse voxel is sampled at its centre, even if only its bottom was wet.
+            return water != Integer.MIN_VALUE && y <= water + Math.max(1, voxel >> 1) ? AIR.defaultBlockState() : null;
         }
 
         /** Below a road, lot, building or bridge: fill what the structure leaves to the old terrain. */
@@ -182,6 +185,14 @@ final class CityGround {
         @Override public CitySource.Features surroundings(int x0, int z0, int width) { return terrain.surroundings(x0, z0, width); }
     }
 
+    /** A narrow stream or pier inside a coarse voxel still protects it. */
+    static boolean protectedVoxel(CityWaterfront map, int x, int z, int step) {
+        if (map.isEmpty() || !map.mayHave(x, z, x + step, z + step, PROTECTED)) return false;
+        for (int dz = 0; dz < step; dz++) for (int dx = 0; dx < step; dx++)
+            if (map.has(x + dx, z + dz, PROTECTED)) return true;
+        return false;
+    }
+
     /** Voxel-centre lattice over the plan plus the evidence halo, anchored to world coordinates. */
     private static final class Grid {
         final int x0, z0, step, h, n, ox, oz, gx, gz;
@@ -217,10 +228,10 @@ final class CityGround {
 
         Survey survey() {
             if (!mark()) return null;
-            int rim = (RIM + step - 1) / step;
+            int rim = step == 1 ? BEACH_REACH : (RIM + step - 1) / step;
             boolean candidate = false;
             for (int j = h - rim; j < h + 16 + rim && !candidate; j++)
-                for (int i = h - rim; i < h + 16 + rim && !candidate; i++) candidate = falseWater(i, j);
+                for (int i = h - rim; i < h + 16 + rim && !candidate; i++) candidate = unmappedWater(i, j, true) != Integer.MIN_VALUE;
             if (!candidate) return null;
             buildTables();
             Fix[] fixes = new Fix[256];
@@ -236,13 +247,8 @@ final class CityGround {
                 int half = step >> 1;
                 for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
                     int x = wx(i), z = wz(j), f = map.flags(x, z);
-                    // A narrow stream or pier inside a coarse voxel still protects it.
-                    if (step > 1 && (f & PROTECTED) == 0 && map.mayHave(x - half, z - half, x - half + step, z - half + step, PROTECTED)) {
-                        search: for (int dz = -half; dz < step - half; dz++) for (int dx = -half; dx < step - half; dx++)
-                            if (map.has(x + dx, z + dz, PROTECTED)) { f |= WATERWAY; break search; }
-                    }
                     int m = 0;
-                    if ((f & PROTECTED) != 0) m |= WATER;
+                    if ((f & PROTECTED) != 0 || step > 1 && protectedVoxel(map, x - half, z - half, step)) m |= WATER;
                     if ((f & SAND) != 0) m |= BEACH;
                     if ((f & NATURE) != 0) m |= GREEN;
                     if ((f & PARK) != 0) m |= PARKLAND;
@@ -300,27 +306,32 @@ final class CityGround {
         private int land(int i, int j) { int k = j * n + i; sample(k); return land[k]; }
         private int water(int i, int j) { int k = j * n + i; sample(k); return water[k]; }
 
-        private boolean core(int i, int j) { return i >= h && j >= h && i < h + 16 && j < h + 16; }
-
         private void lattice() {
             if (latLand != null || lattice == null) return;
-            latLand = new int[256];
-            latWater = new int[256];
-            for (int cell = 0; cell < 256; cell++) {
-                int x = x0 + (cell & 15) * step + (step >> 1), z = z0 + (cell >> 4) * step + (step >> 1);
-                latLand[cell] = lattice.land(x, z);
-                latWater[cell] = lattice.water(x, z);
+            // SurfaceGenerator already sampled the cardinal neighbours of the
+            // outside rows. They can pour water across a far-column boundary.
+            latLand = new int[18 * 18];
+            latWater = new int[18 * 18];
+            for (int j = 0; j < 18; j++) for (int i = 0; i < 18; i++) {
+                int x = wx(i + h - 1), z = wz(j + h - 1);
+                latLand[j * 18 + i] = lattice.land(x, z);
+                latWater[j * 18 + i] = lattice.water(x, z);
             }
         }
 
-        /** Wet in either the exact or the far-level hydrology, with no mapped water to say so. */
-        private boolean falseWater(int i, int j) {
-            if ((marks[j * n + i] & WATER) != 0) return false;
-            if (water(i, j) > land(i, j)) return true;
-            if (lattice == null || !core(i, j)) return false;
+        private int farIndex(int i, int j) {
+            return (j - h + 1) * 18 + (i - h + 1);
+        }
+
+        /** Highest unmapped water surface in the exact or far terrain. */
+        private int unmappedWater(int i, int j, boolean includeFar) {
+            if ((marks[j * n + i] & WATER) != 0) return Integer.MIN_VALUE;
+            int line = water(i, j);
+            if (line <= land(i, j)) line = Integer.MIN_VALUE;
+            if (!includeFar || lattice == null || i < h - 1 || j < h - 1 || i > h + 16 || j > h + 16) return line;
             lattice();
-            int cell = (j - h) * 16 + (i - h);
-            return latWater[cell] > latLand[cell];
+            int k = farIndex(i, j);
+            return latWater[k] > latLand[k] ? Math.max(line, latWater[k]) : line;
         }
 
         private boolean near(int i, int j, int radius, java.util.function.IntPredicate test) {
@@ -332,8 +343,30 @@ final class CityGround {
 
         private boolean nearFalseWater(int i, int j, int radius) {
             for (int b = Math.max(0, j - radius); b <= Math.min(n - 1, j + radius); b++)
-                for (int a = Math.max(0, i - radius); a <= Math.min(n - 1, i + radius); a++)
-                    if (falseWater(a, b)) return true;
+                for (int a = Math.max(0, i - radius); a <= Math.min(n - 1, i + radius); a++) {
+                    // Only the first ring has coarse samples on both sides of every seam.
+                    boolean firstRing = Math.abs(a - i) <= 1 && Math.abs(b - j) <= 1;
+                    if (unmappedWater(a, b, firstRing) != Integer.MIN_VALUE) return true;
+                }
+            return false;
+        }
+
+        /** A falling sheet can stand higher than the water assigned to this column,
+         * even on dry land. Only erase spills from unmapped water. */
+        private int spill(int i, int j) {
+            int line = Integer.MIN_VALUE;
+            for (int d = -1; d <= 1; d += 2) {
+                line = Math.max(line, unmappedWater(i + d, j, true));
+                line = Math.max(line, unmappedWater(i, j + d, true));
+            }
+            return line;
+        }
+
+        private boolean falseBeach(int i, int j) {
+            for (int d = RIM + 1; d <= BEACH_REACH; d++)
+                if (unmappedWater(i - d, j, false) == EarthGenerator.SEA || unmappedWater(i + d, j, false) == EarthGenerator.SEA
+                        || unmappedWater(i, j - d, false) == EarthGenerator.SEA || unmappedWater(i, j + d, false) == EarthGenerator.SEA)
+                    return true;
             return false;
         }
 
@@ -409,25 +442,31 @@ final class CityGround {
             int floor = fullLand, top = fullWater, high = fullLand;
             if (lattice != null) {
                 lattice();
-                floor = Math.min(floor, latLand[cell]);
-                high = Math.max(high, latLand[cell]);
-                top = Math.max(top, latWater[cell]);
+                int k = farIndex(i, j);
+                floor = Math.min(floor, latLand[k]);
+                high = Math.max(high, latLand[k]);
+                top = Math.max(top, latWater[k]);
             }
-            if (falseWater(i, j)) {
+            if (unmappedWater(i, j, true) != Integer.MIN_VALUE) {
                 if (!evidence && (bank || beach || !urban)) return null;
                 int dry = dryGrade(i, j);
                 int line = Math.max(high, top);
                 int grade = Math.min(Math.max(line, dry), line + LIFT);
-                return new Fix(grade, Math.min(floor, grade), top, !evidence, cover);
+                return new Fix(grade, Math.min(floor, grade), Math.max(top, spill(i, j)), !evidence, cover);
             }
             // Street grades belong to the road profiles; only lots, footprints and open ground are refilled here.
             if ((m & ROAD) != 0 || bank || beach || !(evidence || urban)) return null;
-            if (!nearFalseWater(i, j, (RIM + step - 1) / step)) return null;
+            if (!nearFalseWater(i, j, (RIM + step - 1) / step)) {
+                // Extend only the sandy surface, never the grading radius.
+                if (step != 1 || evidence || (m & (BEACH | GREEN)) != 0
+                        || high > EarthGenerator.SEA + 2 || !falseBeach(i, j)) return null;
+                return new Fix(high, high, Integer.MIN_VALUE, true, cover);
+            }
             int dry = dryGrade(i, j);
             int grade = dry > high + 1 ? Math.min(dry, high + LIFT) : high;
             // A footprint or lot on its own grade already covers any false sand.
             if (grade == high && evidence) return null;
-            return new Fix(grade, Math.min(floor, grade) - 3, Integer.MIN_VALUE, !evidence, cover);
+            return new Fix(grade, Math.min(floor, grade) - 3, spill(i, j), !evidence, cover);
         }
     }
 

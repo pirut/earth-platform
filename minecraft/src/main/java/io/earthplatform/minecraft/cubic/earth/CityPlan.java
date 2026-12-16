@@ -41,6 +41,9 @@ final class CityPlan {
     final Cell[] cells = new Cell[256];
     int highest = Integer.MIN_VALUE;
     int lowest = Integer.MAX_VALUE;
+    // Ordinary trees reach 34 blocks above their roots. Allow for a neighbouring
+    // root on higher ground and for the centre of an eight-block canopy voxel.
+    private static final int CANOPY_CLEARANCE = 40;
     int clearance = 34;
 
     private CityPlan() {}
@@ -110,7 +113,7 @@ final class CityPlan {
         if (features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null && ground == null) return EMPTY;
         CityPlan plan = new CityPlan();
         // A corrected water surface can sit six blocks below the old false shore.
-        if (shore != null || ground != null) plan.clearance = 40;
+        if (terrain.urbanCities() || shore != null || ground != null) plan.clearance = CANOPY_CLEARANCE;
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
         for (var f : features.buildings()) {
@@ -171,7 +174,8 @@ final class CityPlan {
         }
         for (Road r : roads) {
             int rank = rank(r.kind());
-            if (step >= 4 && rank < 3 || step >= 8 && rank < 5) continue;
+            boolean omitted = step >= 4 && rank < 3 || step >= 8 && rank < 5;
+            if (omitted && (!urban || r.dirt() || r.bridge() || r.layer() > 0)) continue;
             CityRoads design = profiles != null ? profiles.get(r)
                     : terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
@@ -191,12 +195,20 @@ final class CityPlan {
                 if (dist > extent) continue;
                 double signed = ((bx-r.x())*dz - (bz-r.z())*dx)/length;
                 if (design != null && !design.contains(dist, signed)) continue;
+                // Keep the exact pavement mask even where zoom omits the street.
+                // No grade tile or widened road is needed to clip the coarse canopy.
+                if (omitted) {
+                    if (!CityGround.protectedVoxel(features.waterfront(), x0 + x*step, z0 + z*step, step))
+                        plan.cell(x,z).clearCanopy = true;
+                    continue;
+                }
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
                         (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),
                         design, design == null ? along : CityRoads.phase(bx, bz, dx/length, dz/length), length,
                         grades == null ? null : grades.profile(r, bx, bz, features));
                 Cell c = plan.cell(x,z);
+                if (urban && !r.dirt()) c.clearCanopy = true;
                 if (terrain.urbanCities() && (r.bridge() || r.layer() > 0)) c.capture(s, nodes);
                 else if (r.bridge()) c.bridge = c.better(c.bridge, s, nodes);
                 else c.road = c.better(c.road, s, nodes);
@@ -214,6 +226,9 @@ final class CityPlan {
             if (c == null) continue;
             int x = x0 + (cell & 15)*step + (step>>1), z = z0 + (cell >> 4)*step + (step>>1);
             if (groundView != null) groundView.focus(x, z);
+            // A low roof can be culled against an uphill grade. The mapped
+            // footprint still excludes tree roots, including in a park.
+            if (urban && (c.parts != null || c.suspension != null)) c.clearCanopy = true;
             if (!c.finish(groundView != null ? groundView : terrain, x, z, step)) {
                 plan.cells[cell] = null;
                 continue;
@@ -224,9 +239,8 @@ final class CityPlan {
                 if (c.road == null && c.parts == null && c.bridge == null && c.suspension == null)
                     c.top = c.shore.top();
             }
-            // Keep overhanging park branches beyond the clearance of a nearby
-            // path, lot or roof. Use the map halo so chunk edges behave identically.
-            if (terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
+            // Older styles and soft paths still allow branches from nearby parks.
+            if (!c.clearCanopy && terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
                 c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
             plan.highest = Math.max(plan.highest, c.top);
             plan.lowest = Math.min(plan.lowest, c.low);
@@ -356,10 +370,11 @@ final class CityPlan {
         private CityShore.Column shore;
         private CityGround.Fix fix;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
-        private boolean junction, crossing, lamp, intersection, wet, parkEdge;
+        private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
         private int nodeX, nodeZ;
         int top() { return top; }
         boolean keepsVegetation() {
+            if (clearCanopy) return false;
             if (fix != null && fix.natural() && bare()) return true;
             return shore != null && shore.keepsVegetation() && road == null && bridge == null
                     && parts == null && suspension == null;
@@ -475,7 +490,11 @@ final class CityPlan {
                     top = ground;
                     return true;
                 }
-                if (shore == null) return false;
+                if (shore == null) {
+                    if (!clearCanopy || wet) return false;
+                    low = top = ground;
+                    return true;
+                }
                 low = shore.low();
                 top = shore.top();
                 return true;
@@ -567,12 +586,19 @@ final class CityPlan {
             return false;
         }
 
-        boolean replaced(int y) { return y >= low && y <= Math.max(ground + 32, top + (decks == null ? 2 : 4)); }
+        boolean replaced(int y) {
+            return y >= low && y <= (clearCanopy ? top + CANOPY_CLEARANCE
+                    : Math.max(ground + 32, top + (decks == null ? 2 : 4)));
+        }
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel) {
+            if (clearCanopy && y > top && y <= top + CANOPY_CLEARANCE
+                    && (voxel == 1 || Math.floorDiv(y, voxel) > Math.floorDiv(top, voxel))) return AIR.defaultBlockState();
+            if (clearCanopy && bare() && fix == null)
+                return voxel > 1 && y == top ? ANDESITE.defaultBlockState() : null;
             if (fix == null) return planned(y, voxel);
-            return bare() ? fix.bare(y) : fix.under(y, planned(y, voxel));
+            return bare() ? fix.bare(y, voxel) : fix.under(y, planned(y, voxel));
         }
 
         private BlockState planned(int y, int voxel) {
