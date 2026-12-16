@@ -70,6 +70,10 @@ A closed pedestrian loop can become a paved square when it lines up with buildin
 
 On dry streets, some raised floors can leave four blocks of headroom for traffic or two for pedestrians. Terrain and overlapping structures can still block a route. Dry leaves can hang over narrow paved footways above four blocks of clearance. In developed yards, grass can replace stray water or mud textures on dry ground with nearby buildings and suitable land cover. The yard rule skips beaches, mapped woods and the edges of mapped water.
 
+You may find an open ground floor beneath a raised platform, or podium. V5 looks for a ground-level outline that shares several edges with the platform and a tower that sits inside both outlines. It skips ambiguous matches and platforms with a mapped building underneath. Even a close match can miss an open courtyard.
+
+On dry ground, stone columns support a pale masonry ceiling. You may see warm lights set flush with the stone. The smooth stone floor follows the ground at the edges, with steps inside where the slope and headroom allow. The floor and supports leave mapped streets, shores and water clear.
+
 OpenFreeMap often lacks lane counts and widths. V5 estimates them and uses regional markings. A slow one-way secondary street can have two narrow lanes with a dashed divider and no edge stripes beside the curb. See [road design](ROAD-DESIGN.md) for the rules. The bundled Natural Earth 1:10m country map has approximate borders and coasts. No DOT or OpenStreetMap data is bundled.
 
 ## Local heights and saved data
