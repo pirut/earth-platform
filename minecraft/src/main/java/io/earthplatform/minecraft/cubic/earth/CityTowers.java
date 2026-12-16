@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.RotatingCache;
+import io.earthplatform.geography.globe.TowerFacets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -121,16 +122,47 @@ final class CityTowers {
         var key = CityBuildingKey.of(feature, v5);
         Member cached = members.get(key);
         if (cached != null) return cached == NONE ? null : cached;
-        Part own = part(feature);
-        Member made = own == null ? null : resolve(own);
+        TowerFacets facets = v5 ? CityTowerSkin.active(feature) : null;
+        Member made;
+        if (facets != null) {
+            made = new Member(Role.JOINED, facets.key(), facets.datumX(), facets.datumZ(),
+                    facets.area(), 1, 0, null, facets.colour());
+        } else {
+            Part own = part(feature);
+            made = own == null ? null : resolve(own);
+        }
         members.put(key, made == null ? NONE : made);
         return made;
     }
 
     private Member resolve(Part own) {
-        Part whole = canonical(own);
+        Match match = match(own, v5 && own.b.base() >= 100);
+        Part whole = match.whole;
         // Absent from its own map windows: a footprint the generator replaces with surveyed parts.
         if (whole == null) return null;
+        Member normal = ordinary(own, whole);
+        // An equipment ring can be nearly as large as the core, or the old box test
+        // may have missed a join. Only change the datum of parts standing on this roof.
+        TowerFacets roof = supportingRoof(own, match.support);
+        if (roof == null) return normal;
+        if (normal == null) return new Member(own.depth <= SLENDER ? Role.SPIRE : Role.NESTED,
+                own.id(), roof.datumX(), roof.datumZ(), own.area, own.axisX, own.axisZ, null);
+        return new Member(normal.role, normal.key, roof.datumX(), roof.datumZ(), normal.area,
+                normal.axisX, normal.axisZ, normal.shared, normal.facadeColor);
+    }
+
+    private static TowerFacets supportingRoof(Part own, Part support) {
+        if (support == null) return null;
+        TowerFacets roof = CityTowerSkin.active(support.b);
+        if (roof == null) return null;
+        // The core is convex. Vertices touching the perimeter still have support.
+        double[] ring = own.b.rings().getFirst();
+        for (int i = 0; i < ring.length; i += 2)
+            if (!roof.covers(ring[i], ring[i+1])) return null;
+        return roof;
+    }
+
+    private Member ordinary(Part own, Part whole) {
         Part host = host(whole);
         if (host != null) {
             Component group = component(host);
@@ -162,15 +194,29 @@ final class CityTowers {
 
     /** The complete footprint behind a piece clipped at a source tile edge: the largest matching one, or null. */
     private Part canonical(Part piece) {
-        Part best = null;
+        return match(piece, false).whole;
+    }
+
+    private record Match(Part whole, Part support) {}
+
+    // Reuse the canonical search. Check the full equipment outline only once, against
+    // a unique candidate. No new window lookups or pairwise polygon comparisons.
+    private Match match(Part piece, boolean equipment) {
+        Part best = null, support = null;
+        boolean ambiguous = false;
         for (Part p : context(piece.minX, piece.minZ, piece.maxX, piece.maxZ)) {
             Building a = p.b, b = piece.b;
+            if (equipment && a.shape() != null && a.shape().facets() != null && a.height() <= b.base()
+                    && a.shape().facets().core().id() == p.id() && within(piece, p)) {
+                ambiguous |= support != null;
+                support = p;
+            }
             if (a.height() != b.height() || a.base() != b.base() || !p.colour.equals(piece.colour)
                     || !p.parentId.equals(piece.parentId)) continue;
             if (!within(piece, p)) continue;
             if (best == null || p.area > best.area || p.area == best.area && p.id() < best.id()) best = p;
         }
-        return best;
+        return new Match(best, ambiguous ? null : support);
     }
 
     /** The largest tower whose footprint holds this part, or null. */

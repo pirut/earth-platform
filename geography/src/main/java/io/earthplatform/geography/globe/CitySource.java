@@ -52,7 +52,12 @@ public final class CitySource {
 
     /** A complete outline has no surviving vector-tile cut edge. Full details require an interior match. */
     public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
-                                BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront, Podium podium) {
+                                BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront, Podium podium,
+                                TowerFacets facets) {
+        public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
+                             BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront, Podium podium) {
+            this(sourceId, pyramid, complete, architecture, details, landmarkRoof, shopfront, podium, null);
+        }
         public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
                              BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront) {
             this(sourceId, pyramid, complete, architecture, details, landmarkRoof, shopfront, null);
@@ -395,10 +400,10 @@ public final class CitySource {
     }
     private record Lot(int index, Building building, Rectangle2D bounds, int edges, List<double[]> cuts,
                        LandmarkRoof candidate, boolean hasEdgeRecord) {
-        Lot withPodium(Podium podium) {
+        Lot marked(Podium podium, TowerFacets facets) {
             BuildingShape s = building.shape;
             BuildingShape shape = new BuildingShape(s.sourceId, s.pyramid, s.complete, s.architecture, s.details,
-                    s.landmarkRoof, s.shopfront, podium);
+                    s.landmarkRoof, s.shopfront, podium, facets);
             Building marked = new Building(building.id, building.rings, building.height, building.base,
                     building.colour, building.parent, shape);
             return new Lot(index, marked, bounds, edges, cuts, candidate, hasEdgeRecord);
@@ -432,8 +437,9 @@ public final class CitySource {
             Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
             // As in CityStructures.classify, measure in the source tile, independent of projection.
             double metres = 0;
-            // Only a tile with paired evidence needs to hold lots until both projections succeed.
-            Lot[] pending = urban && v5 && !tile.podiums.isEmpty() ? new Lot[tile.buildings.size()] : null;
+            // Classify complete sets before spatial partitioning or render-ID deduplication.
+            boolean grouped = !tile.podiums.isEmpty() || !tile.towerStarts.isEmpty();
+            Lot[] pending = urban && v5 && grouped ? new Lot[tile.buildings.size()] : null;
             if (urban && v5 && (!tile.shops.isEmpty() || !tile.passages.isEmpty() || pending != null)) {
                 double mercator = (1 - 2 * (ty + .5) / SIDE) * Math.PI;
                 metres = 2 * Math.PI * MercatorGrid.RADIUS / WORLD / Math.cosh(mercator);
@@ -456,9 +462,10 @@ public final class CitySource {
                     if (!eligible(platform) || !eligible(tower)
                             || !CityPodiums.compatible(platform.building.details(), tower.building.details())) continue;
                     long id = platform.building.shape.sourceId;
-                    pending[p] = platform.withPodium(new Podium(id, true));
-                    pending[t] = tower.withPodium(new Podium(id, false));
+                    pending[p] = platform.marked(new Podium(id, true), null);
+                    pending[t] = tower.marked(new Podium(id, false), null);
                 }
+                if (!tile.towerStarts.isEmpty()) markFacets(tile, pending, parts, metres);
                 for (Lot lot : pending) indexLot(lot);
             }
             for (var r : tile.roads) indexRoad(r, project(tx, ty, r.line()));
@@ -468,6 +475,26 @@ public final class CitySource {
                 if (p != null && segment(passage.approach(), metres, 6, Double.POSITIVE_INFINITY) != null
                         && segment(passage.departure(), metres, 6, Double.POSITIVE_INFINITY) != null)
                     indexRoad(road, p);
+            }
+        }
+
+        private static void markFacets(CityTile tile, Lot[] lots, Map<CityTile.Building, CityStructures.Part> parts,
+                                       double metres) {
+            Set<Long> seen = new HashSet<>(), collisions = new HashSet<>();
+            for (Lot lot : lots) if (lot != null && !seen.add(lot.building.id)) collisions.add(lot.building.id);
+            groups:
+            for (int start : tile.towerStarts) {
+                List<Building> projected = new ArrayList<>(5);
+                for (int i = start; i < start + 5; i++) {
+                    Lot lot = lots[i];
+                    var original = tile.buildings.get(i);
+                    if (!eligible(lot) || collisions.contains(lot.building.id) || parts.containsKey(original)
+                            || tile.shops.containsKey(original) || lot.building.shape.podium != null) continue groups;
+                    projected.add(lot.building);
+                }
+                TowerFacets facets = TowerFacets.fit(tile.buildings.subList(start, start + 5), projected, metres);
+                if (facets != null)
+                    for (int i = start; i < start + 5; i++) lots[i] = lots[i].marked(null, facets);
             }
         }
 

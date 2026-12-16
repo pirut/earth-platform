@@ -97,6 +97,7 @@ final class CityBuilding {
     private final CityLowRise lowRise;
     private final CityHalls hall;
     final CityPyramid pyramid;
+    final CityTowerSkin facets;
     final CityMappedRoof cap;
     final CityBridgeFrame frame;
     final Podium podium;
@@ -113,6 +114,7 @@ final class CityBuilding {
     /** A solid gallery course keeps the original footprint and any fitted pitch. Never cache this copy. */
     CityBuilding(CityBuilding part, Building feature, CityBuilding span) {
         gallery = true;
+        facets = null;
         podium = null;
         frame = null;
         urban = true;
@@ -205,6 +207,7 @@ final class CityBuilding {
             frame = null;
             roofBand = null;
             lowRise = null;
+            facets = null;
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
             ground = parent.ground;
             bottom = ground + feature.base();
@@ -279,6 +282,7 @@ final class CityBuilding {
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;
+        facets = terrain.overtureCities() && joined ? CityTowerSkin.prepare(feature, ground) : null;
         cap = terrain.overtureCities() && hall == null && pyramid == null && !joined && spire == null
                 ? CityMappedRoof.prepare(feature, height, scale, lowRise != null) : null;
         frame = terrain.overtureCities() && member == null && hall == null && pyramid == null
@@ -330,7 +334,7 @@ final class CityBuilding {
         String named = mapped;
         int rgb = rgb(named);
         boolean metal = metal(named);
-        boolean glassy = metal || named.equalsIgnoreCase("glass") || rgb >= 0 && blue(rgb);
+        boolean glassy = metal || named.equalsIgnoreCase("glass") || rgb >= 0 && CityFacadeColour.blue(rgb);
         Block tinted = colour(named, null);
         if (tinted == null && rgb >= 0) tinted = nearest(rgb);
         int roll = (int) Math.floorMod(look >>> 20, 100);
@@ -395,52 +399,12 @@ final class CityBuilding {
         return ((rgb >> 16) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114) / 1000;
     }
 
-    private static boolean blue(int rgb) {
-        int r = rgb >> 16, g = rgb >> 8 & 255, b = rgb & 255;
-        return b > r + 24 && g > r;
-    }
-
     private static boolean metal(String name) {
         String value = name.toLowerCase(java.util.Locale.ROOT);
         return value.equals("silver") || value.equals("metal") || value.equals("steel") || value.equals("aluminium");
     }
 
-    /** A mapped colour as RGB, or -1. Covers hex and the common names mappers use. */
-    static int rgb(String name) {
-        String value = name.toLowerCase(java.util.Locale.ROOT).trim();
-        if (value.startsWith("#") && (value.length() == 7 || value.length() == 4)) {
-            for (int i = 1; i < value.length(); i++) if (Character.digit(value.charAt(i), 16) < 0) return -1;
-            if (value.length() == 4) value = "#" + value.charAt(1) + value.charAt(1) + value.charAt(2) + value.charAt(2)
-                    + value.charAt(3) + value.charAt(3);
-            return Integer.parseInt(value.substring(1), 16);
-        }
-        return switch (value) {
-            case "white" -> 0xffffff;
-            case "ivory" -> 0xfffff0;
-            case "beige" -> 0xf5f5dc;
-            case "cream" -> 0xfffdd0;
-            case "tan" -> 0xd2b48c;
-            case "sandstone" -> 0xd8cb9b;
-            case "yellow" -> 0xf0dc82;
-            case "orange" -> 0xe59866;
-            case "peach" -> 0xffdab9;
-            case "pink" -> 0xf4c2c2;
-            case "salmon" -> 0xfa8072;
-            case "red", "brick" -> 0xa0503c;
-            case "brown" -> 0x8b5a2b;
-            case "grey", "gray" -> 0x808080;
-            case "lightgrey", "lightgray", "light_grey", "light_gray" -> 0xd3d3d3;
-            case "darkgrey", "darkgray", "dark_grey", "dark_gray" -> 0x505050;
-            case "silver", "steel", "aluminium" -> 0xc0c0c0;
-            case "black" -> 0x000000;
-            case "blue" -> 0x4f81bd;
-            case "lightblue", "light_blue", "skyblue" -> 0xa8cce0;
-            case "navy" -> 0x1f3a5f;
-            case "teal", "cyan" -> 0x3f8f99;
-            case "green" -> 0x6b8e5a;
-            default -> -1;
-        };
-    }
+    static int rgb(String name) { return CityFacadeColour.rgb(name); }
 
     /** The cladding closest to a colour in CIELAB, so a pale pink stays pink rather than cream. */
     static Block nearest(int rgb) {
@@ -523,15 +487,16 @@ final class CityBuilding {
     /** A single stack in a footprint. Depth, door and window positions use the nearest facade. */
     record Slice(CityBuilding building, int roof, int eave, int along, int u, int v,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
-                 double end, int kit, int hidden) {
+                 double end, int kit, int hidden, CityTowerSkin.Column skin) {
         /** {@code hidden}: up to this level the slice's edge stands against another joined part. */
         Slice(CityBuilding building, int roof, int eave, int along, int u, int v, boolean edge, boolean entry,
               boolean corner, boolean chimney, boolean dormer, double inset, double end, int kit) {
-            this(building, roof, eave, along, u, v, edge, entry, corner, chimney, dormer, inset, end, kit, Integer.MIN_VALUE);
+            this(building, roof, eave, along, u, v, edge, entry, corner, chimney, dormer, inset, end, kit, Integer.MIN_VALUE, null);
         }
         int bottom() { return building.bottom; }
         boolean portal() { return building.frame != null && !edge; }
         BlockState state(int y, int voxel) {
+            if (skin != null) return skin.block(this, y, voxel).defaultBlockState();
             if (building.frame != null) return building.frame.block(this, y, voxel).defaultBlockState();
             if (building.pyramid != null) return building.pyramid.state(this, y, voxel);
             return building.lowRise != null && y > building.bottom ? building.lowRise.state(this, y, voxel)
@@ -571,6 +536,7 @@ final class CityBuilding {
     Slice sample(double x, double z, int voxel, boolean spireTip) {
         // Retain the DEM until the existing query supplies a complete landmark outline.
         if (clippedPyramid) return null;
+        if (facets != null) return facets.sample(this, x, z, voxel);
         if (frame != null) return frame.sample(this, x, z, voxel);
         if (pyramid != null) return pyramid.sample(this, x, z, voxel);
         if (lowRise != null) return lowRise.sample(this, x, z, voxel);
@@ -671,11 +637,12 @@ final class CityBuilding {
         }
         if (roof < top) kit = 0;
         return new Slice(this, roof, eave, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                edge, door, end < 1, chimney, dormer, distance, end, kit, hidden);
+                edge, door, end < 1, chimney, dormer, distance, end, kit, hidden, null);
     }
 
     /** True when this footprint is thin enough along at least one axis (including rotated/diagonal) to miss coarse centres. */
     boolean isThinFor(int step) {
+        if (facets != null) return false;
         double threshold = step * 1.5;
         return (maxX - minX) < threshold || (maxZ - minZ) < threshold || depth * 2.0 < threshold;
     }
@@ -690,6 +657,7 @@ final class CityBuilding {
      */
     Slice sampleThinCell(double cellMinX, double cellMinZ, int step, boolean centreMissed) {
         if (frame != null) return frame.sample(this, cellMinX + step*.5, cellMinZ + step*.5, step);
+        if (facets != null) return null;
         double cellMaxX = cellMinX + step, cellMaxZ = cellMinZ + step;
         if (maxX < cellMinX || minX > cellMaxX || maxZ < cellMinZ || minZ > cellMaxZ) return null;
 

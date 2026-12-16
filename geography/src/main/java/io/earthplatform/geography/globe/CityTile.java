@@ -37,6 +37,10 @@ final class CityTile {
     record Stroke(int[] line, int flags) {}
     final List<Building> buildings = new ArrayList<>();
     final List<Building> outlines = new ArrayList<>();
+    // First visible ordinal of a single five-polygon feature. During decode -1 also
+    // records rejected and hidden features so a reused source ID always vetoes the set.
+    private Map<Long, Integer> towerFeatures;
+    List<Integer> towerStarts = List.of();
     List<CityPodiums.Match> podiums = List.of();
     final Map<Long, CitySource.Use> uses = new HashMap<>();
     final List<List<int[]>> industrial = new ArrayList<>();
@@ -71,6 +75,7 @@ final class CityTile {
     static CityTile read(byte[] data, boolean urban, boolean v5) throws IOException {
         CityTile tile = new CityTile();
         tile.urban = urban;
+        if (urban && v5) tile.towerFeatures = new HashMap<>();
         CityPoints labels = urban ? new CityPoints(v5) : null;
         CityPassages passages = urban && v5 ? new CityPassages() : null;
         Reader input = new Reader(data, 0, data.length);
@@ -85,6 +90,10 @@ final class CityTile {
                 b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
         if (urban) {
             if (v5) {
+                if (tile.towerFeatures != null) {
+                    tile.towerStarts = tile.towerFeatures.values().stream().filter(i -> i >= 0).toList();
+                    tile.towerFeatures = null;
+                }
                 // Passage incidence needs every original road, including possible squares.
                 passages.convertSquares(tile);
                 tile.markFrontage();
@@ -203,26 +212,41 @@ final class CityTile {
                          CityPoints labels, CityPassages evidence) throws IOException {
         Reader tags = null, geometry = null;
         int shopTags = layerKind == Layer.POI && labels.v5 ? 0 : -1;
-        boolean seenType = false;
+        boolean seenType = false, seenId = false, ambiguous = false;
+        boolean track = towerFeatures != null && layerKind == Layer.BUILDING;
         int type = 0;
         long sourceId = 0;
         while (f.more()) {
             int tag = f.integer();
             switch (tag) {
-                case 8 -> sourceId = f.varint();
+                case 8 -> {
+                    sourceId = f.varint();
+                    if (track) {
+                        ambiguous |= towerFeatures.put(sourceId, -1) != null || seenId;
+                        seenId = true;
+                        // Malformed features without geometry need the same bound as decoded paths.
+                        if (towerFeatures.size() > 100000) {
+                            towerFeatures = null;
+                            track = false;
+                        }
+                    }
+                }
                 case 18 -> {
                     if (tags != null) {
+                        ambiguous = true;
                         shopTags = -1;
                         if (evidence != null) evidence.disable();
                     }
                     tags = f.message();
                 }
                 case 24 -> {
+                    ambiguous |= seenType;
                     if (seenType && evidence != null) evidence.disable();
                     seenType = true;
                     type = f.integer();
                 }
                 case 34 -> {
+                    ambiguous |= geometry != null;
                     if (geometry != null && evidence != null) evidence.disable();
                     if (geometry != null && layerKind == Layer.POI && labels.v5) labels.ambiguousPoints = true;
                     geometry = f.message();
@@ -230,6 +254,7 @@ final class CityTile {
                 default -> {
                     // Unpacked or mistyped fields can hide extra tags, types or geometry.
                     int field = tag >>> 3;
+                    ambiguous |= field >= 1 && field <= 4;
                     if (evidence != null && field >= 2 && field <= 4) evidence.disable();
                     f.skip(tag);
                 }
@@ -256,7 +281,7 @@ final class CityTile {
         int passageTags = evidence != null && type == 2 ? 0 : -1;
         int squareTags = passageTags;
         String network = null;
-        int direction = 0, lanes = 0, speed = 0;
+        int direction = 0, lanes = 0, speed = 0, measured = 0;
         double width = 0;
         while (tags != null && tags.more()) {
             int k = tags.integer(), v = tags.integer();
@@ -273,6 +298,18 @@ final class CityTile {
             // Preserve the existing numeric interpretation of MVT booleans everywhere else.
             if (item instanceof Boolean flag) item = flag ? 1L : 0L;
             int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
+            if (track) {
+                int field = switch (key) {
+                    case "render_height" -> 1;
+                    case "render_min_height" -> 2;
+                    case "colour" -> 4;
+                    default -> 0;
+                };
+                ambiguous |= (measured & field) != 0;
+                measured |= field;
+                if (field == 1 || field == 2)
+                    ambiguous |= !(item instanceof Number number) || !(number.doubleValue() > 0 && number.doubleValue() <= 900);
+            }
             if (plaza && !squareTag(key, item)) plaza = false;
             switch (key) {
                 case "indoor" -> {
@@ -405,7 +442,7 @@ final class CityTile {
                 if (areaFlags == 0 && !industry) return;
             }
         }
-        int firstRoad = roads.size();
+        int firstRoad = roads.size(), firstLot = buildings.size(), firstPath = paths;
         boolean polygon = type == 3;
         int x = 0, y = 0;
         List<int[]> rings = null;
@@ -449,6 +486,8 @@ final class CityTile {
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+        if (track && !ambiguous && (measured & 3) == 3 && sourceId != 0 && paths - firstPath == 5 && buildings.size() - firstLot == 5
+                && base > 0 && height - base >= 100) towerFeatures.put(sourceId, firstLot);
         if (squareTags == CitySquares.SQUARE && roads.size() == firstRoad + 1)
             evidence.squares.candidate(roads.get(firstRoad));
     }

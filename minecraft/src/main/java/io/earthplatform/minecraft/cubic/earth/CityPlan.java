@@ -222,7 +222,7 @@ final class CityPlan {
                 CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
                 if (sample != null) plan.cell(x, z).add(sample);
             }
-            if (f.height() >= 36 && (b.maxX-b.minX < step || b.maxZ-b.minZ < step)) {
+            if (b.facets == null && f.height() >= 36 && (b.maxX-b.minX < step || b.maxZ-b.minZ < step)) {
                 double cx = (b.minX+b.maxX)*.5, cz = (b.minZ+b.maxZ)*.5;
                 int x = (int)Math.floor((cx-x0)/step), z = (int)Math.floor((cz-z0)/step);
                 if (x >= minX && z >= minZ && x <= maxX && z <= maxZ) {

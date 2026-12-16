@@ -242,6 +242,29 @@ class CityFarOverlayTest {
         assertArrayEquals(drops, column.drops); assertTrue(column.sections.isEmpty());
     }
 
+    @Test void facetedShellAndRoofEquipmentMatchDenseAndRespectThePacketBudget() throws Exception {
+        var map = new ArrayList<>(io.earthplatform.geography.globe.TowerFixture.parts(144,144,42,16,.25,"glass"));
+        map.add(new CitySource.Building(8,List.of(new double[]{35,35,37,35,37,37,35,37}),255,212,"gray"));
+        var t = CityTowerSkinTest.town(map,false,65,false);
+        for (int level = 1; level <= 3; level++) {
+            int step = 1 << level;
+            int origin = level == 1 ? 32 : 0;
+            var layout = CityTowerSkinTest.plan(t,map,origin,origin,step);
+            assertEquals(320,layout.highest);
+            parity(level,layout,column(level,0,64,65,-1000,false,false));
+            // Keep the alternating terrain runs below the tower at every scale.
+            var out = column(level,-2,64,65,-1000,false,false);
+            var biome = out.packet.biome(0,0);
+            List<FarSurfacePacket.Run> runs = new ArrayList<>();
+            for (int i = 1; i < FarSurfacePacket.MAX_RUNS/256; i++)
+                runs.add(new FarSurfacePacket.Run(i, (i%2 == 0 ? Blocks.DIRT : Blocks.STONE).defaultBlockState()));
+            runs.add(new FarSurfacePacket.Run(64,Blocks.AIR.defaultBlockState()));
+            out.packet = new FarSurfacePacket(level,-2,64,out.drops,biome,
+                    Collections.nCopies(16,biome),Collections.nCopies(256,runs));
+            unchangedFailure(level,layout,out);
+        }
+    }
+
     @Test void runBudgetAndMismatchedInputsLeaveTheOutputUntouched() {
         var t = new Terrain(140, -1000);
         var p = plan(1, t, List.of(building(3, 8, 0)));

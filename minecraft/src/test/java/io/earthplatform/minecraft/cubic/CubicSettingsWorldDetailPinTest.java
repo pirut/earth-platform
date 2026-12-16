@@ -164,7 +164,7 @@ class CubicSettingsWorldDetailPinTest {
         assertFalse(generator.farFingerprint().contains("|"));
         assertEquals(wilderness.farFingerprint() + ",cities=openfreemap-v1,cityLod=2,cityStyle=urban-v5,"
                 + "cityHeights=city-heights-3dep-v1,roadRules=v7,countries=EPC3,skyline=v2,urbanGround=v2,"
-                + "urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1,podiums=v1", generator.farFingerprint());
+                + "urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1,podiums=v1,towerFacets=v1", generator.farFingerprint());
         Path legacy = tempDir.resolve("legacy-city");
         writeEarthProperties(legacy, Map.of("earth.cities", "openfreemap-v1"));
         EarthGenerator old = open(legacy);
