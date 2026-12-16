@@ -209,6 +209,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     CityPlan.Terrain shoreTerrain(int step) {
         return step == 1 ? this : new ShoreTerrain(Integer.numberOfTrailingZeros(step));
     }
+    /** Urban ground repairs what the far level drew, so it reads the same lattice as the shore. */
+    @Override public CityPlan.Terrain groundLattice(int step) { return shoreTerrain(step); }
     private final class ShoreTerrain implements CityPlan.Terrain, CityShore.Urban {
         final int level;
         final FarJob job;

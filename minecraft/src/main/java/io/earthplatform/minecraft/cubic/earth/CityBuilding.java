@@ -187,7 +187,8 @@ final class CityBuilding {
             h = floors * 3 + 2;
         }
         lowRise = h <= 24 ? design : null;
-        ground = Math.max(terrain.land(x, z), terrain.water(x, z));
+        // On unmapped false water an urban footprint stands on the street grade, not the channel.
+        ground = CityGround.anchor(terrain, x, z);
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;

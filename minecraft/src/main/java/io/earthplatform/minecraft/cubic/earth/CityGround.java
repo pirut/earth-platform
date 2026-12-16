@@ -1,0 +1,463 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import io.earthplatform.geography.globe.CitySource;
+import io.earthplatform.geography.globe.CityWaterfront;
+import java.util.Arrays;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+
+import static io.earthplatform.geography.globe.CityWaterfront.GRASS;
+import static io.earthplatform.geography.globe.CityWaterfront.LAKE;
+import static io.earthplatform.geography.globe.CityWaterfront.OCEAN;
+import static io.earthplatform.geography.globe.CityWaterfront.PARK;
+import static io.earthplatform.geography.globe.CityWaterfront.PARKING;
+import static io.earthplatform.geography.globe.CityWaterfront.PIER;
+import static io.earthplatform.geography.globe.CityWaterfront.PITCH;
+import static io.earthplatform.geography.globe.CityWaterfront.POOL;
+import static io.earthplatform.geography.globe.CityWaterfront.SAND;
+import static io.earthplatform.geography.globe.CityWaterfront.WATERWAY;
+import static io.earthplatform.geography.globe.CityWaterfront.WOOD;
+import static net.minecraft.world.level.block.Blocks.*;
+
+/**
+ * Urban ground (V4 only). Earth's hydrology can flood mapped city ground that the map keeps
+ * dry: streets, lots and plazas become shallow lakes, sand bars and gullies full of plants.
+ *
+ * <p>Order of evidence, all from inside a 12-block halo, so every chunk, the tree placement
+ * probe and the first three zoom levels reach the same answer for a column:
+ * <ol>
+ * <li>Exposed water polygons, open waterway lines and piers keep Earth's water (bridges stay above).
+ * <li>Mapped paved roads, building footprints and parking lots are dry, even in a park.
+ * <li>A two-block bank, corroborated beach or wilderness keeps its natural ground. Elsewhere
+ *     a dense block or a corroborated park drops false water to dry ground and keeps it green.
+ * </ol>
+ * A fixed column is rebuilt solid from the lowest carved bed to the local dry grade (never
+ * below the old waterline) and cleared of water and water plants up to the old surface.
+ */
+final class CityGround {
+    /** Evidence and grade window. Equal to the waterfront halo and the V4 building bounds. */
+    static final int REACH = 12;
+    /** Dry columns this close to false water lose its sand and gullies. */
+    private static final int RIM = 4;
+    /** Natural bank kept beside mapped water. */
+    private static final int BANK = 2;
+    /** Never raise ground further than this above its old ground or water. */
+    private static final int LIFT = 8;
+
+    static final int PROTECTED = OCEAN | LAKE | POOL | PIER | WATERWAY;
+    private static final int NATURE = GRASS | PITCH | WOOD | PARK;
+
+    // Evidence raster bits.
+    private static final int ROAD = 1, FOOT = 2, LOT = 4, WATER = 8, BEACH = 16, GREEN = 32, PARKLAND = 64;
+    private static final int DEVELOPED = ROAD | FOOT | LOT;
+    private static final int[][] DIRECTIONS = {{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1}};
+
+    private CityGround() {}
+
+    /** One rebuilt column. {@code water} is the highest old water top, or MIN_VALUE when it was dry. */
+    record Fix(int grade, int floor, int water, boolean natural, Block cover) {
+        private BlockState solid(int y) {
+            if (y == grade) return cover.defaultBlockState();
+            if (y >= grade - 3) return (cover == ANDESITE ? STONE : DIRT).defaultBlockState();
+            return STONE.defaultBlockState();
+        }
+
+        /** A column with no structure: solid ground, then air through the old water and its plants. */
+        BlockState bare(int y) {
+            if (y < floor) return null;
+            if (y <= grade) return solid(y);
+            return water != Integer.MIN_VALUE && y <= water + 1 ? AIR.defaultBlockState() : null;
+        }
+
+        /** Below a road, lot, building or bridge: fill what the structure leaves to the old terrain. */
+        BlockState under(int y, BlockState planned) {
+            if (y < floor) return planned;
+            boolean fluid = planned != null && !planned.getFluidState().isEmpty();
+            if (y <= grade) return planned == null || fluid ? solid(y) : planned;
+            if ((planned == null || fluid) && water != Integer.MIN_VALUE && y <= water + 1) return AIR.defaultBlockState();
+            return planned;
+        }
+    }
+
+    /** Chunk evidence and decisions. Immutable once made; one per plan or placement input. */
+    static final class Survey {
+        private final Fix[] fixes;
+        private final boolean any;
+
+        private Survey(Fix[] fixes) {
+            this.fixes = fixes;
+            boolean found = false;
+            for (Fix f : fixes) found |= f != null;
+            any = found;
+        }
+
+        Fix fix(int cell) { return fixes[cell]; }
+        boolean any() { return any; }
+    }
+
+    static Survey survey(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
+        if (!terrain.urbanCities() || step < 1 || step > 8) return null;
+        return new Grid(x0, z0, step, terrain, features).survey();
+    }
+
+    /**
+     * Grades seen by streets and bridges. The column being finished reads the raw terrain
+     * (its fix is applied by {@code Cell.finish}, which also lets road profiles see that it
+     * was reclaimed); any other probe treats unmapped Earth water as its surface, so a road
+     * grade never dips into a false channel and never depends on which chunk or level asks.
+     */
+    static View view(CityPlan.Terrain terrain, CityWaterfront map, int x0, int z0, int step) {
+        return new View(terrain, map, x0, z0, step);
+    }
+
+    /** A footprint's anchor on false water: the same dry street grade its columns are rebuilt to. */
+    static int anchor(CityPlan.Terrain terrain, int x, int z) {
+        int land = terrain.land(x, z), water = terrain.water(x, z);
+        if (!terrain.urbanCities() || water <= land) return Math.max(land, water);
+        int[] dry = new int[16];
+        int count = 0;
+        for (int r : new int[]{6, REACH}) for (int[] d : DIRECTIONS) {
+            int l = terrain.land(x + d[0]*r, z + d[1]*r), w = terrain.water(x + d[0]*r, z + d[1]*r);
+            if (w <= l) dry[count++] = l;
+        }
+        int grade = water;
+        if (count >= 3) {
+            Arrays.sort(dry, 0, count);
+            grade = Math.max(water, dry[count / 2]);
+        }
+        return Math.min(Math.max(land, grade), Math.max(land, water) + LIFT);
+    }
+
+    static final class View implements CityPlan.Terrain {
+        private final CityPlan.Terrain terrain;
+        private final CityWaterfront map;
+        private final int x0, z0, step;
+        private int focusX, focusZ, focus = -1;
+
+        View(CityPlan.Terrain terrain, CityWaterfront map, int x0, int z0, int step) {
+            this.terrain = terrain; this.map = map;
+            this.x0 = x0; this.z0 = z0; this.step = step;
+        }
+
+        /** The column about to be finished. Plans are built on one thread. */
+        void focus(int x, int z) {
+            focusX = x; focusZ = z;
+            focus = cell(x, z);
+        }
+
+        private int cell(int x, int z) {
+            int dx = x - x0 - (step >> 1), dz = z - z0 - (step >> 1);
+            if (dx < 0 || dz < 0 || dx % step != 0 || dz % step != 0) return -1;
+            int i = dx / step, j = dz / step;
+            return i < 16 && j < 16 ? j * 16 + i : -1;
+        }
+
+        private boolean falseWater(int x, int z, int land, int water) {
+            return water > land && (map.isEmpty() || !map.has(x, z, PROTECTED));
+        }
+
+        @Override public int land(int x, int z) {
+            if (focus >= 0 && x == focusX && z == focusZ) return terrain.land(x, z);
+            int land = terrain.land(x, z), water = terrain.water(x, z);
+            return falseWater(x, z, land, water) ? water : land;
+        }
+
+        @Override public int water(int x, int z) {
+            if (focus >= 0 && x == focusX && z == focusZ) return terrain.water(x, z);
+            int land = terrain.land(x, z), water = terrain.water(x, z);
+            return falseWater(x, z, land, water) ? Integer.MIN_VALUE : water;
+        }
+
+        @Override public double latitude(int x, int z) { return terrain.latitude(x, z); }
+        @Override public int realm(int x, int z) { return terrain.realm(x, z); }
+        @Override public int typicalHeight(int x, int z) { return terrain.typicalHeight(x, z); }
+        @Override public double scale(int x, int z) { return terrain.scale(x, z); }
+        @Override public CityBridges bridges() { return terrain.bridges(); }
+        @Override public CityRoadProfiles roadProfiles() { return terrain.roadProfiles(); }
+        @Override public boolean detailedCities() { return terrain.detailedCities(); }
+        @Override public boolean horizonCities() { return terrain.horizonCities(); }
+        @Override public boolean urbanCities() { return terrain.urbanCities(); }
+        @Override public boolean warmCoast(int x, int z) { return terrain.warmCoast(x, z); }
+        @Override public int surveyedHeight(CitySource.Building feature) { return terrain.surveyedHeight(feature); }
+        @Override public CitySource.Features surroundings(int x0, int z0, int width) { return terrain.surroundings(x0, z0, width); }
+    }
+
+    /** Voxel-centre lattice over the plan plus the evidence halo, anchored to world coordinates. */
+    private static final class Grid {
+        final int x0, z0, step, h, n, ox, oz, gx, gz;
+        final CityPlan.Terrain terrain, lattice;
+        final CitySource.Features features;
+        final CityWaterfront map;
+        final int[] marks;
+        final int[] land, water;
+        int[] latLand, latWater;
+        int[] dev, built;
+
+        Grid(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
+            this.x0 = x0; this.z0 = z0; this.step = step;
+            this.terrain = terrain;
+            this.features = features;
+            map = features.waterfront();
+            h = Math.max(1, REACH / step);
+            n = 16 + 2 * h;
+            ox = x0 - h * step;
+            oz = z0 - h * step;
+            gx = Math.floorDiv(x0, step) - h;
+            gz = Math.floorDiv(z0, step) - h;
+            marks = new int[n * n];
+            land = new int[n * n];
+            water = new int[n * n];
+            Arrays.fill(land, Integer.MIN_VALUE);
+            CityPlan.Terrain coarse = step == 1 ? terrain : terrain.groundLattice(step);
+            lattice = coarse == terrain ? null : coarse;
+        }
+
+        int wx(int i) { return ox + i * step + (step >> 1); }
+        int wz(int j) { return oz + j * step + (step >> 1); }
+
+        Survey survey() {
+            if (!mark()) return null;
+            int rim = (RIM + step - 1) / step;
+            boolean candidate = false;
+            for (int j = h - rim; j < h + 16 + rim && !candidate; j++)
+                for (int i = h - rim; i < h + 16 + rim && !candidate; i++) candidate = falseWater(i, j);
+            if (!candidate) return null;
+            buildTables();
+            Fix[] fixes = new Fix[256];
+            for (int cell = 0; cell < 256; cell++) fixes[cell] = decide(cell);
+            Survey survey = new Survey(fixes);
+            return survey.any() ? survey : null;
+        }
+
+        /** Mapped evidence only, before any terrain probe. False when nothing nearby is developed. */
+        private boolean mark() {
+            boolean developed = false;
+            if (!map.isEmpty() && map.mayHave(PROTECTED | SAND | NATURE | PARKING)) {
+                int half = step >> 1;
+                for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+                    int x = wx(i), z = wz(j), f = map.flags(x, z);
+                    // A narrow stream or pier inside a coarse voxel still protects it.
+                    if (step > 1 && (f & PROTECTED) == 0 && map.mayHave(x - half, z - half, x - half + step, z - half + step, PROTECTED)) {
+                        search: for (int dz = -half; dz < step - half; dz++) for (int dx = -half; dx < step - half; dx++)
+                            if (map.has(x + dx, z + dz, PROTECTED)) { f |= WATERWAY; break search; }
+                    }
+                    int m = 0;
+                    if ((f & PROTECTED) != 0) m |= WATER;
+                    if ((f & SAND) != 0) m |= BEACH;
+                    if ((f & NATURE) != 0) m |= GREEN;
+                    if ((f & PARK) != 0) m |= PARKLAND;
+                    if ((f & PARKING) != 0) m |= LOT;
+                    marks[j * n + i] = m;
+                    developed |= (m & LOT) != 0;
+                }
+            }
+            double half = (step >> 1) + .5;
+            for (CitySource.Road r : features.roads()) {
+                if (r.dirt() || r.bridge()) continue;
+                double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), length2 = dx * dx + dz * dz;
+                double mx = (r.x() + r.endX()) * .5, mz = (r.z() + r.endZ()) * .5;
+                double width = paved(r.kind(), terrain.scale((int) Math.floor(mx), (int) Math.floor(mz)));
+                int i1 = Math.max(0, (int) Math.ceil((Math.min(r.x(), r.endX()) - width - ox - half) / step));
+                int i2 = Math.min(n - 1, (int) Math.floor((Math.max(r.x(), r.endX()) + width - ox - half) / step));
+                int j1 = Math.max(0, (int) Math.ceil((Math.min(r.z(), r.endZ()) - width - oz - half) / step));
+                int j2 = Math.min(n - 1, (int) Math.floor((Math.max(r.z(), r.endZ()) + width - oz - half) / step));
+                for (int j = j1; j <= j2; j++) for (int i = i1; i <= i2; i++) {
+                    double px = ox + i * step + half, pz = oz + j * step + half;
+                    double t = length2 < 1e-9 ? 0 : Math.clamp(((px - r.x()) * dx + (pz - r.z()) * dz) / length2, 0, 1);
+                    if (Math.hypot(px - r.x() - t * dx, pz - r.z() - t * dz) > width) continue;
+                    marks[j * n + i] |= ROAD;
+                    developed = true;
+                }
+            }
+            for (CitySource.Building b : features.buildings()) {
+                if (b.base() > 2) continue;
+                double minX = Double.POSITIVE_INFINITY, minZ = minX, maxX = Double.NEGATIVE_INFINITY, maxZ = maxX;
+                for (double[] ring : b.rings()) for (int k = 0; k + 1 < ring.length; k += 2) {
+                    minX = Math.min(minX, ring[k]); maxX = Math.max(maxX, ring[k]);
+                    minZ = Math.min(minZ, ring[k + 1]); maxZ = Math.max(maxZ, ring[k + 1]);
+                }
+                int i1 = Math.max(0, (int) Math.ceil((minX - ox - half) / step));
+                int i2 = Math.min(n - 1, (int) Math.floor((maxX - ox - half) / step));
+                int j1 = Math.max(0, (int) Math.ceil((minZ - oz - half) / step));
+                int j2 = Math.min(n - 1, (int) Math.floor((maxZ - oz - half) / step));
+                for (int j = j1; j <= j2; j++) for (int i = i1; i <= i2; i++) {
+                    if ((marks[j * n + i] & FOOT) != 0 || !inside(b, ox + i * step + half, oz + j * step + half)) continue;
+                    marks[j * n + i] |= FOOT;
+                    developed = true;
+                }
+            }
+            return developed;
+        }
+
+        private void sample(int k) {
+            if (land[k] != Integer.MIN_VALUE) return;
+            int i = k % n, j = k / n;
+            int l = terrain.land(wx(i), wz(j));
+            water[k] = terrain.water(wx(i), wz(j));
+            land[k] = l;
+        }
+
+        private int land(int i, int j) { int k = j * n + i; sample(k); return land[k]; }
+        private int water(int i, int j) { int k = j * n + i; sample(k); return water[k]; }
+
+        private boolean core(int i, int j) { return i >= h && j >= h && i < h + 16 && j < h + 16; }
+
+        private void lattice() {
+            if (latLand != null || lattice == null) return;
+            latLand = new int[256];
+            latWater = new int[256];
+            for (int cell = 0; cell < 256; cell++) {
+                int x = x0 + (cell & 15) * step + (step >> 1), z = z0 + (cell >> 4) * step + (step >> 1);
+                latLand[cell] = lattice.land(x, z);
+                latWater[cell] = lattice.water(x, z);
+            }
+        }
+
+        /** Wet in either the exact or the far-level hydrology, with no mapped water to say so. */
+        private boolean falseWater(int i, int j) {
+            if ((marks[j * n + i] & WATER) != 0) return false;
+            if (water(i, j) > land(i, j)) return true;
+            if (lattice == null || !core(i, j)) return false;
+            lattice();
+            int cell = (j - h) * 16 + (i - h);
+            return latWater[cell] > latLand[cell];
+        }
+
+        private boolean near(int i, int j, int radius, java.util.function.IntPredicate test) {
+            for (int b = Math.max(0, j - radius); b <= Math.min(n - 1, j + radius); b++)
+                for (int a = Math.max(0, i - radius); a <= Math.min(n - 1, i + radius); a++)
+                    if (test.test(b * n + a)) return true;
+            return false;
+        }
+
+        private boolean nearFalseWater(int i, int j, int radius) {
+            for (int b = Math.max(0, j - radius); b <= Math.min(n - 1, j + radius); b++)
+                for (int a = Math.max(0, i - radius); a <= Math.min(n - 1, i + radius); a++)
+                    if (falseWater(a, b)) return true;
+            return false;
+        }
+
+        /** A class is corroborated when it also holds two blocks away on at least three sides. */
+        private boolean corroborated(int i, int j, int bit) {
+            if ((marks[j * n + i] & bit) == 0) return false;
+            int r = (BANK + step - 1) / step, sides = 0;
+            if ((marks[j * n + Math.max(0, i - r)] & bit) != 0) sides++;
+            if ((marks[j * n + Math.min(n - 1, i + r)] & bit) != 0) sides++;
+            if ((marks[Math.max(0, j - r) * n + i] & bit) != 0) sides++;
+            if ((marks[Math.min(n - 1, j + r) * n + i] & bit) != 0) sides++;
+            return sides >= 3;
+        }
+
+        private void buildTables() {
+            dev = new int[(n + 1) * (n + 1)];
+            built = new int[(n + 1) * (n + 1)];
+            for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+                int m = marks[j * n + i], k = (j + 1) * (n + 1) + i + 1;
+                dev[k] = ((m & DEVELOPED) != 0 ? 1 : 0) + dev[k - 1] + dev[k - n - 1] - dev[k - n - 2];
+                built[k] = ((m & (FOOT | LOT)) != 0 ? 1 : 0) + built[k - 1] + built[k - n - 1] - built[k - n - 2];
+            }
+        }
+
+        private static int sum(int[] table, int n, int i1, int j1, int i2, int j2) {
+            if (i1 > i2 || j1 > j2) return 0;
+            int w = n + 1;
+            return table[(j2 + 1) * w + i2 + 1] - table[j1 * w + i2 + 1] - table[(j2 + 1) * w + i1] + table[j1 * w + i1];
+        }
+
+        /** Development on three sides, a fifth of the window, and at least one lot or footprint. */
+        private boolean dense(int i, int j) {
+            int r = h, total = (2 * r + 1) * (2 * r + 1);
+            int all = sum(dev, n, i - r, j - r, i + r, j + r);
+            if (all * 5 < total || sum(built, n, i - r, j - r, i + r, j + r) == 0) return false;
+            int sides = 0;
+            if (sum(dev, n, i - r, j - r, i - 1, j - 1) > 0) sides++;
+            if (sum(dev, n, i + 1, j - r, i + r, j - 1) > 0) sides++;
+            if (sum(dev, n, i - r, j + 1, i - 1, j + r) > 0) sides++;
+            if (sum(dev, n, i + 1, j + 1, i + r, j + r) > 0) sides++;
+            return sides >= 3;
+        }
+
+        /** Median dry ground in the window, on a world-anchored stride, or MIN_VALUE when too little is dry. */
+        private int dryGrade(int i, int j) {
+            int r = h, stride = Math.max(1, r / 6);
+            int[] values = new int[(2 * r + 1) * (2 * r + 1)];
+            int count = 0;
+            for (int b = j - r; b <= j + r; b++) {
+                if (Math.floorMod(gz + b, stride) != 0) continue;
+                for (int a = i - r; a <= i + r; a++) {
+                    if (Math.floorMod(gx + a, stride) != 0 || (marks[b * n + a] & WATER) != 0) continue;
+                    int l = land(a, b);
+                    if (water(a, b) <= l) values[count++] = l;
+                }
+            }
+            if (count < 3) return Integer.MIN_VALUE;
+            Arrays.sort(values, 0, count);
+            return values[count / 2];
+        }
+
+        private Fix decide(int cell) {
+            int i = (cell & 15) + h, j = (cell >> 4) + h, m = marks[j * n + i];
+            if ((m & WATER) != 0) return null;
+            boolean evidence = (m & DEVELOPED) != 0;
+            int bankRadius = (BANK + step - 1) / step;
+            boolean bank = near(i, j, bankRadius, k -> (marks[k] & WATER) != 0);
+            boolean beach = corroborated(i, j, BEACH);
+            boolean park = corroborated(i, j, PARKLAND) && sum(dev, n, i - h, j - h, i + h, j + h) > 0;
+            boolean urban = dense(i, j) || park;
+            Block cover = (m & LOT) != 0 && (m & GREEN) == 0 ? ANDESITE : GRASS_BLOCK;
+            int fullLand = land(i, j), fullWater = water(i, j);
+            int floor = fullLand, top = fullWater, high = fullLand;
+            if (lattice != null) {
+                lattice();
+                floor = Math.min(floor, latLand[cell]);
+                high = Math.max(high, latLand[cell]);
+                top = Math.max(top, latWater[cell]);
+            }
+            if (falseWater(i, j)) {
+                if (!evidence && (bank || beach || !urban)) return null;
+                int dry = dryGrade(i, j);
+                int line = Math.max(high, top);
+                int grade = Math.min(Math.max(line, dry), line + LIFT);
+                return new Fix(grade, Math.min(floor, grade), top, !evidence, cover);
+            }
+            // Street grades belong to the road profiles; only lots, footprints and open ground are refilled here.
+            if ((m & ROAD) != 0 || bank || beach || !(evidence || urban)) return null;
+            if (!nearFalseWater(i, j, (RIM + step - 1) / step)) return null;
+            int dry = dryGrade(i, j);
+            int grade = dry > high + 1 ? Math.min(dry, high + LIFT) : high;
+            // A footprint or lot on its own grade already covers any false sand.
+            if (grade == high && evidence) return null;
+            return new Fix(grade, Math.min(floor, grade) - 3, Integer.MIN_VALUE, !evidence, cover);
+        }
+    }
+
+    /** Paved half-width in blocks, from the mapped class alone so every level marks the same street. */
+    static double paved(String kind, double scale) {
+        double metres = switch (kind) {
+            case "motorway" -> 7.5;
+            case "trunk", "primary" -> 6;
+            case "secondary" -> 5;
+            case "tertiary" -> 4;
+            case "minor", "residential", "living_street", "unclassified" -> 3;
+            case "service", "track" -> 2;
+            default -> 1.15;
+        };
+        boolean kerb = switch (kind) {
+            case "primary", "secondary", "tertiary", "minor", "residential", "living_street", "unclassified" -> true;
+            default -> false;
+        };
+        return Math.clamp(metres / Math.clamp(scale, .55, 2.5), 1, 13) + (kerb ? 2 : 0);
+    }
+
+    private static boolean inside(CitySource.Building b, double x, double z) {
+        boolean in = false;
+        for (double[] ring : b.rings()) {
+            int count = ring.length / 2;
+            for (int a = 0, c = count - 1; a < count; c = a++) {
+                double ax = ring[2 * a], az = ring[2 * a + 1], cx = ring[2 * c], cz = ring[2 * c + 1];
+                if ((az > z) != (cz > z) && x < (cx - ax) * (z - az) / (cz - az) + ax) in = !in;
+            }
+        }
+        return in;
+    }
+}
