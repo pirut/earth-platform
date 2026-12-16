@@ -200,6 +200,34 @@ class CityRoadProfilesTest {
         assertEquals(104,t.y(r,32,8.5));
     }
 
+    @Test void junctionUsesBothCentreVotesAndTheUpperMiddleOfFourteenSamples() {
+        Road east=road(0,0,1,0,false,0),south=road(0,0,0,1,false,0);
+        // One-block arms keep the other nodes' windows off the junction's eight-block grid.
+        // Start with six high samples, including either both centre votes or neither.
+        for (boolean highCentre : new boolean[]{false,true}) for (boolean tie : new boolean[]{false,true}) {
+            Terrain t=new Terrain(east,south) {
+                public int land(int x,int z) {
+                    if (z==0 && (Math.abs(x)==8 || Math.abs(x)==16)) return 72;
+                    if (z==0 && (highCentre ? x==0 : Math.abs(x)==24)) return 72;
+                    return tie && x==0 && z==8 ? 72 : 64;
+                }
+            };
+            assertEquals(tie?72:64,t.y(east,0,0));
+        }
+    }
+
+    @Test void smoothingReadsTheLastOffsetWhenItCanStillDecideTheMedian() {
+        Road r=road(0,0,1,0,false,0);
+        for (boolean high : new boolean[]{false,true}) {
+            Terrain t=new Terrain(r) {
+                public int land(int x,int z) {
+                    return x==0 || x==-8 || x==8 || high && x==24 ? 72 : 64;
+                }
+            };
+            assertEquals(high?72:64,t.y(r,0,0));
+        }
+    }
+
     @Test void adjacentCoresShareExactBlockPairsUntilShed() {
         Road r=road(-1024,-7.5,1024,-7.5,false,0);
         AtomicInteger land=new AtomicInteger(),water=new AtomicInteger();
@@ -211,14 +239,15 @@ class CityRoadProfilesTest {
             }
             public int water(int x,int z) { water.incrementAndGet();return Integer.MIN_VALUE; }
         };
-        // 512 blocks plus 24 each side, probed every eight blocks including both ends.
+        // All 65 centres are needed for water. The slope needs three more probes
+        // at the high end, while the low end already has four equal samples.
         assertEquals(60,t.y(r,-128,-7.5));
-        assertEquals(71,land.get());assertEquals(71,water.get());
+        assertEquals(68,land.get());assertEquals(68,water.get());
         assertEquals(64,t.y(r,0,-7.5));
-        assertEquals(87,land.get());assertEquals(87,water.get());
+        assertEquals(84,land.get());assertEquals(84,water.get());
         t.profiles.shed();
         assertEquals(68,t.y(r,128,-7.5));
-        assertEquals(158,land.get());assertEquals(158,water.get());
+        assertEquals(152,land.get());assertEquals(152,water.get());
     }
 
     @Test void concurrentCoresShareOneProbePerBlockAcrossTheOrigin() throws Exception {
@@ -241,8 +270,9 @@ class CityRoadProfilesTest {
                 results.add(workers.submit(() -> t.y(r,x+.5,z+.5)));
             for (Future<Integer> result : results) assertEquals(70,result.get(10,TimeUnit.SECONDS));
         }
-        // All four contexts contain the entire span and both abutments, from -64 to +64 with smoothing.
-        assertEquals(17,land.get());assertEquals(17,water.get());
+        // Four equal samples already fix each median, including at either end.
+        // All four cores share just the eleven mandatory centres from -40 to +40.
+        assertEquals(11,land.get());assertEquals(11,water.get());
     }
 
     @Test void failedWaterReadNeverPublishesAPartialPair() {
@@ -257,7 +287,7 @@ class CityRoadProfilesTest {
         assertThrows(IllegalStateException.class,() -> t.y(r,0,-.5));
         assertEquals(76,t.y(r,0,-.5));
         assertEquals(76,t.y(r,-1,-.5));
-        assertEquals(18,water.get());
+        assertEquals(12,water.get());
     }
 
     @Test void concurrentWorkersShareOneContextConstruction() throws Exception {

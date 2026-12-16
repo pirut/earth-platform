@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 final class CityRoadProfiles {
     private static final int CORE = 128, HALO = 192, WIDTH = 512, REACH = 128;
     private static final double STEP = 8, GRADE = 1.0 / 8, JOIN = .8;
+    private static final int[] SMOOTH_OFFSETS = {-8,8,-16,16,-24,24};
     private final CityPlan.Terrain terrain;
     private final RotatingCache<Long, Tile> tiles = new RotatingCache<>(64);
     private final ConcurrentHashMap<Long, CompletableFuture<Tile>> inflight = new ConcurrentHashMap<>();
@@ -149,19 +150,24 @@ final class CityRoadProfiles {
                     if(d<next.anchor) {next.anchor=d;anchors.add(new Visit(next,d));}
                 }
             }
+            // Every centre is needed for its water check. Read them first so overlapping
+            // smoothing windows can use even the centres of nodes we haven't graded yet.
+            int maxSegments=0;
             for (Node n : nodes) {
-                List<Integer> smooth = new ArrayList<>();
-                for (Segment s : n.segments) for (int d=-24;d<=24;d+=8)
-                    smooth.add(cachedDatum(datums,n.x+d*s.dx,n.z+d*s.dz).surface());
-                smooth.sort(Integer::compare);
-                n.base=smooth.get(smooth.size()/2);
+                cachedDatum(datums,n.x,n.z);
+                maxSegments=Math.max(maxSegments,n.segments.size());
+            }
+            int[] values=new int[(1+SMOOTH_OFFSETS.length)*maxSegments];
+            long[] pending=new long[SMOOTH_OFFSETS.length*maxSegments];
+            for (Node n : nodes) {
+                Datum ground=cachedDatum(datums,n.x,n.z);
+                n.base=median(n,ground.surface(),datums,values,pending);
                 double lift=0;
                 for (Segment s : n.segments) if (elevated(s.road)) {
                     lift=Math.max(lift,Math.min(Math.max(1,s.road.layer())*6,n.anchor*GRADE));
                 }
                 n.required=n.base+lift;
                 // Water is a surface datum, not the submerged elevation bed.
-                Datum ground=cachedDatum(datums,n.x,n.z);
                 if (ground.water>ground.land)
                     n.required=Math.max(n.required,ground.water+(lift>0?lift:1));
             }
@@ -197,12 +203,38 @@ final class CityRoadProfiles {
             return nearby.getOrDefault(key((int)Math.floor(x/32),(int)Math.floor(z/32)),List.of());
         }
 
+        private int median(Node n,int centre,Long2ObjectOpenHashMap<Datum> datums,int[] values,long[] pending) {
+            // Keep one centre vote per segment, even where several samples floor to the same block.
+            int centres=n.segments.size(), known=centres, missing=0;
+            for (Segment s : n.segments) for (int d : SMOOTH_OFFSETS) {
+                long block=key((int)Math.floor(n.x+d*s.dx),(int)Math.floor(n.z+d*s.dz));
+                Datum value=datums.get(block);
+                if (value==null) pending[missing++]=block;
+                else values[known++]=value.surface();
+            }
+            // Upper median at zero-based rank k needs k+1 values <= centre and
+            // total-k values >= centre. Unread samples cannot undo either bound.
+            int total=known+missing, middle=total/2;
+            int atMost=centres, atLeast=centres;
+            for (int i=centres;i<total;i++) {
+                if (i>=known) values[i]=cachedDatum(datums,pending[i-known]).surface();
+                if (values[i]<=centre) atMost++;
+                if (values[i]>=centre) atLeast++;
+                if (atMost>middle && atLeast>=total-middle) return centre;
+            }
+            Arrays.fill(values,0,centres,centre);
+            Arrays.sort(values,0,total);
+            return values[middle];
+        }
+
         private Datum cachedDatum(Long2ObjectOpenHashMap<Datum> cache,double x,double z) {
-            int ix=(int)Math.floor(x),iz=(int)Math.floor(z);
-            long block=key(ix,iz);
+            return cachedDatum(cache,key((int)Math.floor(x),(int)Math.floor(z)));
+        }
+
+        private Datum cachedDatum(Long2ObjectOpenHashMap<Datum> cache,long block) {
             Datum value=cache.get(block);
             if (value==null) {
-                value=probe(ix,iz);
+                value=probe((int)(block>>32),(int)block);
                 cache.put(block,value);
             }
             return value;
