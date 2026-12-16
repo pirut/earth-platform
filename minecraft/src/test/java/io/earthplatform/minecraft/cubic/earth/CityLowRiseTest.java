@@ -5,7 +5,11 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Road;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
@@ -21,13 +25,13 @@ class CityLowRiseTest {
     private static final class Terrain implements CityPlan.Terrain {
         final CitySource.Features context;
         boolean urban=true, warm=true;
-        int survey, typical=9, queries;
+        int survey, typical=9, queries, realm=Ecoregions.PALEARCTIC;
         int queryX,queryZ,queryWidth;
         Terrain(List<Building> buildings,List<Road> roads) { context=new CitySource.Features(buildings,roads); }
         @Override public int land(int x,int z) { return 64; }
         @Override public int water(int x,int z) { return -100; }
         @Override public double latitude(int x,int z) { return warm?27:49; }
-        @Override public int realm(int x,int z) { return Ecoregions.PALEARCTIC; }
+        @Override public int realm(int x,int z) { return realm; }
         @Override public double scale(int x,int z) { return 1; }
         @Override public boolean detailedCities() { return true; }
         @Override public boolean urbanCities() { return urban; }
@@ -45,7 +49,9 @@ class CityLowRiseTest {
         return new Road(x,z,ex,ez,"residential",false,false,false,0,0,0);
     }
     private static Terrain terrain(Building building,Road road) { return new Terrain(List.of(building),List.of(road)); }
-    private static boolean glass(Block block) { return block==Blocks.LIGHT_GRAY_STAINED_GLASS; }
+    private static boolean glass(Block block) {
+        return block==Blocks.LIGHT_GRAY_STAINED_GLASS || block==Blocks.GRAY_STAINED_GLASS;
+    }
 
     @Test void shorterFacadeFacesItsStreetAndDoorHasFrameThresholdAndHeadroom() {
         Building f=box(1,0,0,8,20,9);
@@ -201,6 +207,138 @@ class CityLowRiseTest {
         }
         assertEquals(1,a.queries);assertEquals(1,c.queries);
         assertEquals(-320,a.queryX);assertEquals(-192,a.queryZ);
+    }
+
+
+    private static Block wall(CityBuilding b,double x,double z) { return b.sample(x,z,1).state(b.bottom+1,1).getBlock(); }
+
+    @Test void rowRoofsKeepDarkSeamsAtPartyWallsAndOneBlockOfMutedCopingOnlyOnExposedEdges() {
+        Building row=box(10,0,0,6,20,9),left=box(11,-6,0,6,20,9),right=box(12,6,0,6,20,9);
+        Terrain t=new Terrain(List.of(right,row,left),List.of(road(-40,-6,40,-6)));t.warm=false;
+        CityBuilding b=new CityBuilding(row,1234,t);
+        var seam=b.sample(.5,10.5,1);
+        assertEquals(b.top-1,seam.roof(),"a shared wall is flush with the roof, not ringed");
+        assertTrue(seam.state(seam.roof(),1).is(Blocks.COBBLED_DEEPSLATE),"dark join between neighbouring roofs");
+        var edge=b.sample(2.5,.5,1);
+        assertEquals(b.top,edge.roof(),"exposed edge keeps a low parapet");
+        Block coping=edge.state(edge.roof(),1).getBlock();
+        assertNotEquals(Blocks.SMOOTH_STONE,coping,"coping is muted stone, not a white ring");
+        assertNotEquals(Blocks.COBBLED_DEEPSLATE,coping);
+        var field=b.sample(2.5,1.5,1);
+        assertEquals(b.top-1,field.roof(),"the parapet is a single block thick");
+        assertNotEquals(coping,field.state(field.roof(),1).getBlock());
+        assertNotEquals(Blocks.COBBLED_DEEPSLATE,field.state(field.roof(),1).getBlock());
+        assertNotEquals(Blocks.GRAY_TERRACOTTA,field.state(field.roof(),1).getBlock(),"no solid brown roof");
+    }
+
+    @Test void upperStoreysWindowStraightAboveTheDoorAndWindowsAreTwoBlocksTall() {
+        Building row=box(13,0,0,6,20,9),left=box(14,-6,0,6,20,9),right=box(15,6,0,6,20,9);
+        Terrain t=new Terrain(List.of(left,row,right),List.of(road(-40,-6,40,-6)));
+        assertEquals(CityLowRise.Kind.ROW,CityLowRise.prepare(row,1234,t).kind);
+        CityBuilding b=new CityBuilding(row,1234,t);
+        int doors=0;
+        for(double x=.5;x<6;x++) {
+            var s=b.sample(x,.5,1);
+            if(s.entry()) {
+                doors++;
+                assertTrue(s.state(b.bottom+1,1).isAir());assertTrue(s.state(b.bottom+2,1).isAir());
+                assertTrue(glass(s.state(b.bottom+6,1).getBlock()),"first floor window over the entrance");
+                assertTrue(glass(s.state(b.bottom+7,1).getBlock()));
+            }
+        }
+        assertEquals(1,doors);
+        int tall=0;
+        for(double x=.5;x<6;x++) {
+            var s=b.sample(x,.5,1);
+            if(glass(s.state(b.bottom+2,1).getBlock()) && glass(s.state(b.bottom+3,1).getBlock())) tall++;
+        }
+        assertTrue(tall>=1,"ground floor window beside the door is two blocks tall");
+    }
+
+    @Test void shortCollinearSurveySegmentsStillMakeOneRegularFacade() {
+        double c=Math.cos(Math.toRadians(30)),s=Math.sin(Math.toRadians(30));
+        // 16 x 10 lot, street on its first long face. The other two faces are optionally surveyed
+        // as many 2 metre pieces, as mapped buildings often are.
+        double[] plain={0,0,16,0,16,10,0,10},chain=new double[2*(2+1+8+1+5)];
+        int n=0;
+        double[][] corners={{0,0},{16,0},{16,10},{0,10}};
+        for(int i=0;i<4;i++) {
+            double[] a=corners[i],e=corners[(i+1)%4];
+            int pieces=i>=2 ? (int)Math.round(Math.hypot(e[0]-a[0],e[1]-a[1])/2) : 1;
+            for(int k=0;k<pieces;k++) { chain[n++]=a[0]+(e[0]-a[0])*k/pieces;chain[n++]=a[1]+(e[1]-a[1])*k/pieces; }
+        }
+        double[] rotatedPlain=rotate(plain,c,s),rotatedChain=rotate(java.util.Arrays.copyOf(chain,n),c,s);
+        double[] end=rotate(new double[]{-30,-8,40,-8},c,s);
+        Road street=road(end[0],end[1],end[2],end[3]);
+        Building a=new Building(90,List.of(rotatedPlain),9,0,""),b=new Building(90,List.of(rotatedChain),9,0,"");
+        CityBuilding whole=new CityBuilding(a,1234,terrain(a,street)),pieces=new CityBuilding(b,1234,terrain(b,street));
+        int glass=0;
+        for(double x=whole.minX+.5;x<whole.maxX;x++) for(double z=whole.minZ+.5;z<whole.maxZ;z++) {
+            var p=whole.sample(x,z,1);var q=pieces.sample(x,z,1);
+            assertEquals(p==null,q==null);if(p==null)continue;
+            assertEquals(p.roof(),q.roof());
+            for(int y=p.bottom()+1;y<=p.roof();y++) {
+                assertSame(p.state(y,1),q.state(y,1),"surveying a wall as short pieces never changes it");
+                if(glass(q.state(y,1).getBlock())) glass++;
+            }
+        }
+        assertTrue(glass>=24,"every face is glazed, including the oblique long ones: "+glass);
+        double[] shifted=new double[rotatedChain.length],reversed=new double[rotatedChain.length];
+        int m=rotatedChain.length/2;
+        for(int i=0;i<m;i++) { int j=(i+3)%m;shifted[2*i]=rotatedChain[2*j];shifted[2*i+1]=rotatedChain[2*j+1];
+            j=m-1-i;reversed[2*i]=rotatedChain[2*j];reversed[2*i+1]=rotatedChain[2*j+1]; }
+        for(double[] ring:List.of(shifted,reversed)) {
+            Building o=new Building(90,List.of(ring),9,0,"");
+            CityBuilding other=new CityBuilding(o,1234,terrain(o,street));
+            for(double x=whole.minX+.5;x<whole.maxX;x++) for(double z=whole.minZ+.5;z<whole.maxZ;z++) {
+                var p=pieces.sample(x,z,1);var q=other.sample(x,z,1);
+                assertEquals(p==null,q==null);if(p==null)continue;
+                for(int y=p.bottom();y<=p.roof();y++) assertSame(p.state(y,1),q.state(y,1));
+            }
+        }
+    }
+    private static double[] rotate(double[] ring,double c,double s) {
+        double[] r=new double[ring.length];
+        for(int i=0;i<ring.length;i+=2) { r[i]=ring[i]*c-ring[i+1]*s+20;r[i+1]=ring[i]*s+ring[i+1]*c+20; }
+        return r;
+    }
+
+    @Test void aNeighbourThatOnlyPartlyTouchesAWallLeavesTheRestOpen() {
+        Building house=box(95,0,0,10,12,9),neighbour=box(96,10.3,-6,8,13,9);
+        Terrain t=new Terrain(List.of(house,neighbour),List.of(road(-30,-6,40,-6)));
+        CityBuilding b=new CityBuilding(house,1234,t);
+        for(int y=b.bottom+1;y<b.bottom+8;y++) {
+            assertFalse(b.sample(9.5,3.5,1).state(y,1).isAir());assertFalse(glass(b.sample(9.5,3.5,1).state(y,1).getBlock()),
+                    "the stretch that abuts the neighbour stays solid");
+        }
+        boolean open=false;
+        for(double z=7.5;z<12;z++) for(int y=b.bottom+1;y<b.bottom+9;y++) open|=glass(b.sample(9.5,z,1).state(y,1).getBlock());
+        assertTrue(open,"the free end of the wall has windows");
+    }
+
+    @Test void aNeighbourhoodSharesFamiliesButNoLotIsBrownTimberOrRainbow() {
+        for(boolean warm:new boolean[]{true,false}) {
+            List<Building> lots=new ArrayList<>();
+            for(int i=0;i<40;i++) lots.add(box(200+i,(i%8)*14,(i/8)*14,9,9,5));
+            Terrain t=new Terrain(lots,List.of(road(-30,-8,130,-8)));t.warm=warm;
+            Map<Block,Integer> walls=new HashMap<>();
+            Set<Block> roofs=new HashSet<>();
+            int pitched=0;
+            for(Building lot:lots) {
+                CityBuilding b=new CityBuilding(lot,1234,t);
+                var s=b.sample(lot.rings().getFirst()[0]+.5,lot.rings().getFirst()[1]+.5,1);
+                walls.merge(s.state(b.bottom+1,1).getBlock(),1,Integer::sum);
+                var ridge=b.sample(lot.rings().getFirst()[0]+4.5,lot.rings().getFirst()[1]+4.5,1);
+                if(ridge.eave()<b.top) pitched++;
+                roofs.add(ridge.state(ridge.roof(),1).getBlock());
+            }
+            assertFalse(walls.containsKey(Blocks.STRIPPED_SPRUCE_WOOD));
+            assertFalse(walls.containsKey(Blocks.PINK_TERRACOTTA));
+            assertTrue(walls.size()>=2 && walls.size()<=3,"a family of 2 or 3 materials: "+walls);
+            assertTrue(walls.values().stream().mapToInt(Integer::intValue).max().orElse(0)>=14,"one dominant: "+walls);
+            assertTrue(roofs.size()>=3,"roofs vary lot to lot: "+roofs);
+            if(warm) assertTrue(pitched>=8 && pitched<=34,"both flat and pitched houses: "+pitched);
+        }
     }
 
     @Test void v1ThroughV3TowersAndMappedPartsStayOnExistingArchitecturePath() {

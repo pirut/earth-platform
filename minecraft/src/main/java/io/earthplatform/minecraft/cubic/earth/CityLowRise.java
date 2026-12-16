@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.StairBlock;
@@ -24,22 +25,48 @@ final class CityLowRise {
         double z() { return (minZ + maxZ) * .5; }
     }
     private record Neighbor(Building building, Bounds bounds, double distance) {}
+    /** One surveyed segment. A run is a chain of near-collinear segments that reads as one facade:
+     * start is the canonical start's arc position inside its run, sign the direction along it. */
     private record Edge(double x, double z, double dx, double dz, double length,
-                        double nx, double nz, boolean party) {}
+                        double nx, double nz, boolean party, double run, double start, double sign,
+                        boolean[] touch) {
+        Edge party(boolean value) { return new Edge(x,z,dx,dz,length,nx,nz,value,run,start,sign,touch); }
+        /** Whether a neighbour actually abuts this segment at distance t along it. */
+        boolean touched(double t) {
+            return touch!=null && touch[Math.min(touch.length-1,(int)(t/length*touch.length))];
+        }
+    }
     private record Street(double score, double distance, boolean urban) {}
     private static final Comparator<Edge> EDGE_ORDER = Comparator.comparingDouble(Edge::x)
             .thenComparingDouble(Edge::z).thenComparingDouble(Edge::dx).thenComparingDouble(Edge::dz);
+    // Neighbourhood palettes, most common first. A lot draws mostly the first, sometimes the others.
+    private static final Block[][] WARM_WALLS = {
+            {SMOOTH_SANDSTONE,CALCITE,POLISHED_DIORITE}, {CALCITE,SMOOTH_SANDSTONE,WHITE_TERRACOTTA},
+            {SMOOTH_SANDSTONE,WHITE_TERRACOTTA,END_STONE_BRICKS}, {POLISHED_DIORITE,CALCITE,SMOOTH_SANDSTONE}};
+    private static final Block[][] STONE_WALLS = {
+            {SMOOTH_SANDSTONE,BRICKS,STONE_BRICKS}, {STONE_BRICKS,SMOOTH_SANDSTONE,BRICKS},
+            {BRICKS,SMOOTH_SANDSTONE,WHITE_TERRACOTTA}, {SMOOTH_SANDSTONE,WHITE_TERRACOTTA,BRICKS}};
+    private static final Block[][] TEMPERATE_WALLS = {
+            {BRICKS,STONE_BRICKS,MUD_BRICKS}, {BRICKS,WHITE_TERRACOTTA,STONE_BRICKS},
+            {BRICKS,SMOOTH_SANDSTONE,STONE_BRICKS}, {BRICKS,MUD_BRICKS,TERRACOTTA}};
+    // Mapped colours stay, unless they would turn a street into a rainbow. Mapped pale walls are
+    // the stucco family: a neighbourhood tagged one pale colour is still varied by lot.
+    private static final Set<Block> GARISH = Set.of(PINK_TERRACOTTA,YELLOW_TERRACOTTA,ORANGE_TERRACOTTA,
+            LIGHT_BLUE_TERRACOTTA,CYAN_TERRACOTTA,GREEN_TERRACOTTA,LIME_TERRACOTTA,POLISHED_BLACKSTONE,CLAY);
+    private static final Set<Block> PALE = Set.of(SMOOTH_SANDSTONE,CALCITE,POLISHED_DIORITE,WHITE_TERRACOTTA,
+            END_STONE_BRICKS,WHITE_CONCRETE,SMOOTH_QUARTZ,SANDSTONE,LIGHT_GRAY_CONCRETE);
 
     final Kind kind;
     final int front;
     final double width, depth;
     private final List<double[]> rings;
     private final List<Edge> edges;
+    private final Edge[] seg;
     private final Bounds bounds;
-    private final double ridgeX, ridgeZ, ridgeMid, ridgeHalf;
+    private final double ridgeX, ridgeZ, ridgeMid, ridgeHalf, riseFactor;
     private final boolean pitched;
     private final long hash;
-    private final Block wall, trim, frame, glass, roof, stair, floor;
+    private final Block wall, trim, frame, glass, roof, stair, floor, coping, join;
 
     static CityLowRise prepare(Building feature, long seed, CityPlan.Terrain terrain) {
         // Parts retain their parent's architecture and surveyed bearings. A compact piece of a
@@ -65,6 +92,7 @@ final class CityLowRise {
         List<Neighbor> neighbors = neighbors(feature, bounds, context, Math.min(96,48/scale));
         List<Road> roads = context == null ? List.of() : context.roads();
         edges = edges(rings.getFirst(), neighbors);
+        seg = edges.toArray(new Edge[0]);
         int selected = -1, fallback = -1;
         double best = Double.POSITIVE_INFINITY;
         double setback = Double.POSITIVE_INFINITY;
@@ -94,7 +122,8 @@ final class CityLowRise {
         else kind=Kind.BLOCK;
 
         // Ridge follows the long footprint axis, independently of which face meets the street.
-        Edge longest=edges.stream().max(Comparator.comparingDouble(Edge::length).thenComparing(EDGE_ORDER)).orElseThrow();
+        Edge longest=edges.stream().max(Comparator.comparingDouble(Edge::run).thenComparingDouble(Edge::length)
+                .thenComparing(EDGE_ORDER)).orElseThrow();
         double[] roofSpan=spans(rings.getFirst(),longest.dx,longest.dz);
         ridgeX=-longest.dz; ridgeZ=longest.dx;
         ridgeMid=(roofSpan[2]+roofSpan[3])*.5;
@@ -104,23 +133,46 @@ final class CityLowRise {
         boolean stone=terrain.realm(x,z)==Ecoregions.PALEARCTIC && Math.abs(terrain.latitude(x,z))>=42;
         long district=CityBuilding.mix(seed ^ ((long)(x & ~127)<<32) ^ (z & ~127));
         int choice=(int)Math.floorMod(district,4);
-        // Neighbors share a restrained material family rather than rolling unrelated colours.
-        Block skin = warm ? new Block[]{SMOOTH_SANDSTONE,WHITE_CONCRETE,WHITE_TERRACOTTA,SMOOTH_SANDSTONE}[choice]
-                : stone ? new Block[]{BRICKS,SMOOTH_SANDSTONE,STONE_BRICKS,BRICKS}[choice]
-                : new Block[]{BRICKS,WHITE_TERRACOTTA,STRIPPED_SPRUCE_WOOD,BRICKS}[choice];
+        // A neighbourhood shares one masonry family. Each lot draws from it, so a street has a
+        // dominant material with a few different neighbours rather than one colour or a rainbow.
+        Block[] family=(warm ? WARM_WALLS : stone ? STONE_WALLS : TEMPERATE_WALLS)[choice];
+        Block skin=pick(family,roll(1));
         int rgb=CityBuilding.rgb(feature.colour());
-        wall=feature.colour().equalsIgnoreCase("red") || feature.colour().equalsIgnoreCase("brick") ? BRICKS
-                : rgb>=0 ? CityBuilding.nearest(rgb) : skin;
-        trim=warm ? SMOOTH_SANDSTONE : stone ? CUT_SANDSTONE : SMOOTH_STONE;
-        frame=warm ? DARK_OAK_PLANKS : SPRUCE_PLANKS;
-        glass=LIGHT_GRAY_STAINED_GLASS;
+        Block mapped=feature.colour().equalsIgnoreCase("red") || feature.colour().equalsIgnoreCase("brick") ? BRICKS
+                : rgb>=0 ? CityBuilding.nearest(rgb) : null;
+        // Half of the pale mapped lots follow their neighbourhood instead, so a district tagged all
+        // "peach" or all "white" still reads as many buildings. Brick, stone and dark ones keep their tag.
+        wall=mapped!=null && !GARISH.contains(mapped) && (!PALE.contains(mapped) || roll(7)<50) ? mapped : skin;
+        trim=warm ? PALE.contains(wall) && wall!=CALCITE && wall!=POLISHED_DIORITE ? CALCITE : SMOOTH_SANDSTONE
+                : wall==STONE_BRICKS ? POLISHED_ANDESITE : STONE_BRICKS;
+        frame=roll(2)<50 ? warm ? DARK_OAK_PLANKS : SPRUCE_PLANKS : roll(3)<50 ? DARK_OAK_PLANKS : JUNGLE_PLANKS;
+        // Pale facades need a dark pane to read at all; masonry reads against a light one.
+        glass=PALE.contains(wall) ? GRAY_STAINED_GLASS : LIGHT_GRAY_STAINED_GLASS;
+        // Stucco parapets match their wall. Masonry ones take a muted stone cap.
+        coping=warm ? wall : trim;
+        join=COBBLED_DEEPSLATE;
+        riseFactor=.45+.0025*roll(4);
         pitched=(kind==Kind.HOME || kind==Kind.OUTBUILDING) && Math.min(width,depth)>=4
                 && rings.size()==1 && rectangular(rings.getFirst(),roofSpan)
-                && (!warm || (district & 3)!=0);
-        roof=pitched ? (warm ? BRICKS : DEEPSLATE_TILES) : warm ? SMOOTH_STONE : GRAY_TERRACOTTA;
-        stair=warm ? BRICK_STAIRS : DEEPSLATE_TILE_STAIRS;
+                && (!warm || roll(5) < 55+8*((int)district & 3));
+        int tile=roll(6);
+        if (pitched) {
+            if (warm) { boolean red=tile<60,mud=tile<88;
+                roof=red ? BRICKS : mud ? MUD_BRICKS : STONE_BRICKS;
+                stair=red ? BRICK_STAIRS : mud ? MUD_BRICK_STAIRS : STONE_BRICK_STAIRS; }
+            else { boolean slate=tile<45,grey=tile<72,red=tile<88;
+                roof=slate ? DEEPSLATE_TILES : grey ? STONE_BRICKS : red ? BRICKS : COBBLED_DEEPSLATE;
+                stair=slate ? DEEPSLATE_TILE_STAIRS : grey ? STONE_BRICK_STAIRS : red ? BRICK_STAIRS
+                        : COBBLED_DEEPSLATE_STAIRS; }
+        } else {
+            roof=new Block[]{TUFF,STONE,ANDESITE}[tile%3];
+            stair=DEEPSLATE_TILE_STAIRS;
+        }
         floor=kind==Kind.SHOP || kind==Kind.BLOCK ? SMOOTH_STONE : OAK_PLANKS;
     }
+
+    private int roll(int salt) { return (int)Math.floorMod(CityBuilding.mix(hash ^ salt*0x9E3779B97F4A7C15L),100); }
+    private static Block pick(Block[] family,int roll) { return roll<55 ? family[0] : roll<85 ? family[1] : family[2]; }
 
     int nominalHeight(int neighborhood) {
         return switch (kind) {
@@ -134,18 +186,18 @@ final class CityLowRise {
 
     private int rise(int height) {
         // Leave real headroom below the eaves; a tiny explicit height never acquires an attic.
-        return pitched ? Math.clamp((int)Math.round(ridgeHalf*.55),0,Math.min(4,Math.max(0,height-4))) : 0;
+        return pitched ? Math.clamp((int)Math.round(ridgeHalf*riseFactor),0,Math.min(4,Math.max(0,height-4))) : 0;
     }
 
     CityBuilding.Slice sample(CityBuilding building, double x, double z, int voxel) {
         if (x<bounds.minX || x>bounds.maxX || z<bounds.minZ || z>bounds.maxZ || !inside(rings,x,z)) return null;
         int nearest=0;
-        double distance=Double.POSITIVE_INFINITY, along=0, end=0;
-        for(int i=0;i<edges.size();i++) {
-            Edge e=edges.get(i);
+        double best=Double.POSITIVE_INFINITY, along=0, courtyard=0, thr=1;
+        for(int i=0;i<seg.length;i++) {
+            Edge e=seg[i];
             double t=Math.clamp((x-e.x)*e.dx+(z-e.z)*e.dz,0,e.length);
-            double d=Math.hypot(x-e.x-t*e.dx,z-e.z-t*e.dz);
-            if(d<distance) { distance=d; nearest=i; along=t; end=Math.min(t,e.length-t); }
+            double ox=x-e.x-t*e.dx,oz=z-e.z-t*e.dz,d=ox*ox+oz*oz;
+            if(d<best) { best=d; nearest=i; along=t; }
         }
         // Courtyards remain open and their walls have windows, but never a guessed front door.
         for(int r=1;r<rings.size();r++) {
@@ -154,33 +206,55 @@ final class CityLowRise {
                 double dx=ring[i]-ring[j],dz=ring[i+1]-ring[j+1],len=Math.hypot(dx,dz);
                 if(len==0) continue;
                 double t=Math.clamp(((x-ring[j])*dx+(z-ring[j+1])*dz)/(len*len),0,1);
-                double d=Math.hypot(x-ring[j]-t*dx,z-ring[j+1]-t*dz);
-                if(d<distance) { distance=d; nearest=-1; along=t*len; end=Math.min(along,len-along); }
+                double ox=x-ring[j]-t*dx,oz=z-ring[j+1]-t*dz,d=ox*ox+oz*oz;
+                if(d<best) { best=d; nearest=-1; along=t*len; courtyard=len;
+                    thr=Math.max(Math.abs(dx),Math.abs(dz))/len; }
             }
         }
+        double distance=Math.sqrt(best);
+        Edge edge=nearest>=0 ? seg[nearest] : null;
+        boolean frontage=nearest==front && front>=0;
+        // The street face keeps its own rhythm so its door and bays agree. Every other face
+        // measures along its whole run, so a wall surveyed as many short collinear pieces is
+        // still one wall with one set of windows.
+        double pos=along, span=courtyard;
+        if(edge!=null) {
+            thr=Math.max(Math.abs(edge.dx),Math.abs(edge.dz));
+            span=frontage ? edge.length : edge.run;
+            pos=frontage ? along : edge.start+edge.sign*along;
+        }
+        double end=Math.min(pos,span-pos);
+        boolean shell=distance<1.05;
+        boolean party=edge!=null && (edge.party || edge.touched(along));
         int rise=rise(building.height), eave=building.top-rise;
         int top=building.top;
+        boolean coped=false;
         if(rise>0) {
             double slope=Math.clamp(Math.abs(x*ridgeX+z*ridgeZ-ridgeMid)/ridgeHalf,0,1);
             top=building.top-(int)Math.round(slope*rise);
-        } else if(building.height>=5 && distance>1.05) top--;
-        Edge edge=nearest>=0 ? edges.get(nearest) : null;
+        } else if(building.height>=5) {
+            // One block of coping on exposed edges only. A shared wall is flush and takes a dark seam.
+            // The ring is a single block however the wall runs; the shell below it stays watertight.
+            coped=shell && distance<thr+.02;
+            if(!coped || party) top--;
+        }
         double door=edge==null ? 0 : door(edge);
-        // Quarter-block facade coordinates retain diagonal spacing while reusing Slice's
-        // compact decoration fields. These fields are private to this architecture path.
-        boolean entry=nearest==front && front>=0 && Math.abs(along-door)<.8;
-        int position=(int)Math.floor(along*4);
+        // Slice's compact decoration fields are private to this architecture path: along is the
+        // window column flag, chimney the parapet or seam ring, dormer a solid party wall.
+        boolean entry=frontage && Math.abs(along-door)<.8;
+        boolean column=shell && !party && (edge!=null ? window(pos,span,edge,frontage)
+                : end>=1.25 && Math.floorMod((int)Math.floor(along),4)==1);
         double side=x*ridgeX+z*ridgeZ-ridgeMid;
-        // u is the facade index, v is door offset in quarters, kit is the signed roof slope.
-        return new CityBuilding.Slice(building,top,eave,position,nearest,(int)Math.round((along-door)*4),
-                distance<1.05,entry,end<1,false,false,distance,end,Math.abs(side)<.5 ? 0 : side>0 ? 1 : -1);
+        // v is the door offset in quarters, kit the signed roof slope.
+        return new CityBuilding.Slice(building,top,eave,column ? 1 : 0,nearest,
+                frontage ? (int)Math.round((along-door)*4) : 0,
+                shell,entry,end<1,coped,party,distance,end,Math.abs(side)<.5 ? 0 : side>0 ? 1 : -1);
     }
 
     BlockState state(CityBuilding.Slice s, int y, int voxel) {
         CityBuilding b=s.building();
         int level=y-b.bottom, rise=rise(b.height);
-        Edge edge=s.u()>=0 ? edges.get(s.u()) : null;
-        boolean party=edge!=null && edge.party;
+        boolean party=s.dormer();
         boolean frontage=s.u()==front && front>=0;
         int storey=storey(b.height-rise);
         int row=Math.floorMod(level,storey);
@@ -199,14 +273,19 @@ final class CityLowRise {
                 }
                 return roof.defaultBlockState();
             }
-            return (s.edge() && b.height>=5 ? trim : roof).defaultBlockState();
+            return (s.chimney() && b.height>=5 ? party ? join : coping : roof).defaultBlockState();
         }
         if(rise>0 && y>=s.eave()) return wall.defaultBlockState();
+        // Windows are 2 blocks tall above a sill, 3 in a tall storey, and a shopfront's display glass
+        // runs to the fascia. A pitched house glazes up to its eaves.
+        int glassTop=Math.min(storey-1,storey>=6 ? storey-2 : 3),glassBottom=Math.max(2,glassTop-2);
+        if(kind==Kind.SHOP && frontage && level<storey) { glassTop=storey-1;glassBottom=2; }
+        boolean door=frontage && b.height-rise>=4 && Math.abs(s.v())<=6 && level<=3;
         if(voxel>1) {
             // Coarse samples keep exactly the same massing, but never transparent roof or
             // facade holes. Windows remain occasional small grey accents at the first far level.
-            if(voxel<=2 && s.edge() && !party && !s.corner() && row==2
-                    && window(s,edge,frontage) && !(frontage && Math.abs(s.v())<=6))
+            if(voxel<=2 && s.edge() && !party && !s.corner() && s.along()==1
+                    && row>=glassBottom && row<=glassTop && !door)
                 return CLAY.defaultBlockState();
             return wall.defaultBlockState();
         }
@@ -214,43 +293,48 @@ final class CityLowRise {
         if(party) return wall.defaultBlockState();
         // A shallow open threshold is deliberately one opening with solid jambs and lintel.
         // It is passable immediately and does not rely on a door's second block or updates.
-        if(frontage && b.height-rise>=4 && Math.abs(s.v())<=6 && level<=3) {
+        // Only the ground storey is reserved: upper floors window straight above the door.
+        if(door) {
             if(s.entry() && level<=2) return AIR.defaultBlockState();
             return frame.defaultBlockState();
         }
         if(s.corner()) return wall.defaultBlockState();
-        if(y==s.eave()-1) return trim.defaultBlockState();
-        boolean reserve=frontage && Math.abs(s.v())<=6;
-        boolean shop=kind==Kind.SHOP && frontage && level<storey;
-        boolean window=!reserve && s.end()>=1.25 && window(s,edge,frontage);
-        if(window) {
-            if(row==1) return trim.defaultBlockState(); // continuous masonry below the glazing
-            if(row==2 || shop && row==3 && y<s.eave()-1) return glass.defaultBlockState();
-            if(row==3) return trim.defaultBlockState();
+        if(s.along()==1) {
+            if(row>=glassBottom && row<=glassTop) return glass.defaultBlockState();
+            if(row==glassBottom-1) return trim.defaultBlockState(); // continuous masonry below the glazing
         }
+        if(rise>0 && y==s.eave()-1) return trim.defaultBlockState();
         if(kind==Kind.ROW && row==0 && frontage || kind==Kind.SHOP && y==b.bottom+storey)
             return trim.defaultBlockState();
         return wall.defaultBlockState();
     }
 
     private int storey(int height) {
-        int floors=Math.max(1,Math.round((height-1)/4f));
-        return Math.max(3,(height-1)/floors);
+        int floors=Math.max(1,Math.round((height-1)/4.5f));
+        return Math.max(4,(height-1)/floors);
     }
-    private boolean window(CityBuilding.Slice s,Edge edge,boolean frontage) {
-        double along=(s.along()+.5)/4;
-        if(edge==null) return Math.floorMod(s.along()/4,4)==1;
-        if(frontage && edge.length>=6 && (kind==Kind.ROW || edge.length<10))
-            return Math.abs(along-(edge.length-1.8))<.7;
-        int bays=Math.max(1,(int)Math.floor((edge.length-2)/(kind==Kind.SHOP && frontage ? 5 : 4)));
-        double pitch=(edge.length-2)/bays;
-        double phase=(along-1)/pitch;
-        double offset=Math.abs((phase-Math.floor(phase)-.5)*pitch);
-        return offset<(kind==Kind.SHOP && frontage ? 1.1 : .65);
+    private static int bays(double length,double target) { return Math.max(1,(int)Math.round(length/target)); }
+    /** Whether a point pos along a facade of the given length falls inside a window. Windows sit at
+     * the centre of evenly spaced bays and keep a metre of wall at each end. One metre of facade is
+     * one cell on an axis-aligned wall and 1.4 on a diagonal, so the width scales and no wall
+     * steps past its windows. */
+    private boolean window(double pos,double length,Edge e,boolean frontage) {
+        if(length<3 || pos<1 || pos>length-1) return false;
+        boolean shop=kind==Kind.SHOP && frontage;
+        int bays=bays(length,shop ? 5 : 4);
+        double pitch=length/bays;
+        int cells=shop ? pitch>=4.8 ? 3 : 2 : pitch>=3.9 ? 2 : 1;
+        double half=cells*.5/Math.max(Math.abs(e.dx),Math.abs(e.dz));
+        double centre=(Math.min(bays-1,Math.floor(pos/pitch))+.5)*pitch;
+        return pos>=centre-half && pos<centre+half;
     }
     private double door(Edge edge) {
-        // Rows traditionally put the narrow entrance to one side, leaving one full window bay.
-        return edge.length>=6 && (kind==Kind.ROW || edge.length<10) ? 1.8 : edge.length*.5;
+        // Rows traditionally put the narrow entrance to one side, in the first bay, leaving the
+        // rest of the facade to windows. Windows on the floors above stand over the door.
+        return doorAt(edge.length,kind==Kind.ROW);
+    }
+    private static double doorAt(double length,boolean row) {
+        return length>=6 && (row || length<10) ? length/(2*bays(length,4)) : length*.5;
     }
 
     private static List<Neighbor> neighbors(Building feature,Bounds centre,CitySource.Features context,double radius) {
@@ -270,27 +354,74 @@ final class CityLowRise {
     }
 
     private static List<Edge> edges(double[] ring,List<Neighbor> neighbors) {
-        List<Edge> result=new ArrayList<>();
+        // Surveyed segments in ring order: x, z, ex, ez, length, unit dx, unit dz.
+        List<double[]> raw=new ArrayList<>();
         for(int i=0,j=ring.length-2;i<ring.length;j=i,i+=2) {
-            double x=ring[j],z=ring[j+1],ex=ring[i],ez=ring[i+1];
-            // Normalize endpoint order. Winding and cyclic rotation cannot change architecture.
-            if(x>ex || x==ex && z>ez) { double t=x;x=ex;ex=t;t=z;z=ez;ez=t; }
-            double len=Math.hypot(ex-x,ez-z);
-            if(len<.01) continue;
-            double dx=(ex-x)/len,dz=(ez-z)/len,nx=-dz,nz=dx;
-            if(inside(ring,x+dx*len*.5+nx*.2,z+dz*len*.5+nz*.2)) { nx=-nx;nz=-nz; }
-            int touching=0;
-            for(double t:new double[]{.2,.5,.8}) if(occupied(neighbors,x+dx*len*t+nx*.6,z+dz*len*t+nz*.6)) touching++;
-            result.add(new Edge(x,z,dx,dz,len,nx,nz,touching>=2));
+            double len=Math.hypot(ring[i]-ring[j],ring[i+1]-ring[j+1]);
+            if(len>=.01) raw.add(new double[]{ring[j],ring[j+1],ring[i],ring[i+1],len,
+                    (ring[i]-ring[j])/len,(ring[i+1]-ring[j+1])/len});
+        }
+        int m=raw.size(),first=0;
+        // Runs start at a real corner (a turn of more than ~10 degrees), so rotating the ring or
+        // reversing its winding cannot change which pieces belong together.
+        for(int k=0;k<m;k++) if(!straight(raw.get((k+m-1)%m),raw.get(k))) { first=k;break; }
+        List<Edge> result=new ArrayList<>();
+        for(int from=0;from<m;) {
+            int to=from;
+            while(to+1<m && straight(raw.get((first+to)%m),raw.get((first+to+1)%m))) to++;
+            double total=0;
+            for(int k=from;k<=to;k++) total+=raw.get((first+k)%m)[4];
+            double[] a=raw.get((first+from)%m),b=raw.get((first+to)%m);
+            boolean reverse=a[0]>b[2] || a[0]==b[2] && a[1]>b[3];
+            List<Edge> run=new ArrayList<>();
+            double arc=0;
+            int touching=0,samples=0;
+            for(int k=from;k<=to;k++) {
+                double[] r=raw.get((first+k)%m);
+                // Normalize endpoint order. Winding and cyclic rotation cannot change architecture.
+                boolean swap=r[0]>r[2] || r[0]==r[2] && r[1]>r[3];
+                double x=swap?r[2]:r[0],z=swap?r[3]:r[1],ex=swap?r[0]:r[2],ez=swap?r[1]:r[3],len=r[4];
+                double dx=(ex-x)/len,dz=(ez-z)/len,nx=-dz,nz=dx;
+                if(inside(ring,x+dx*len*.5+nx*.2,z+dz*len*.5+nz*.2)) { nx=-nx;nz=-nz; }
+                double pa=reverse ? total-arc : arc,pb=reverse ? total-arc-len : arc+len;
+                double start=swap ? pb : pa,finish=swap ? pa : pb;
+                boolean[] touch=touches(x,z,dx,dz,len,nx,nz,neighbors);
+                if(touch!=null) for(boolean t:touch) if(t) touching++;
+                samples+=Math.max(2,(int)Math.ceil(len*2));
+                run.add(new Edge(x,z,dx,dz,len,nx,nz,false,total,start,finish>start ? 1 : -1,touch));
+                arc+=len;
+            }
+            // A wall is shared when most of its run abuts a neighbour. A neighbour that only grazes
+            // it leaves the rest of the wall open, and only the abutting stretch stays solid.
+            boolean party=touching>=.75*samples;
+            for(Edge e:run) result.add(e.party(party));
+            from=to+1;
         }
         result.sort(EDGE_ORDER);
         return List.copyOf(result);
     }
 
+    private static boolean straight(double[] a,double[] b) { return a[5]*b[5]+a[6]*b[6]>=.985; }
+
+    /** Which half-metre stretches of an edge have a neighbouring footprint right against them, or null. */
+    private static boolean[] touches(double x,double z,double dx,double dz,double len,double nx,double nz,
+                                     List<Neighbor> neighbors) {
+        if(neighbors.isEmpty()) return null;
+        int count=Math.max(2,(int)Math.ceil(len*2));
+        boolean[] hit=new boolean[count];
+        boolean any=false;
+        for(int i=0;i<count;i++) {
+            double t=(i+.5)*len/count;
+            hit[i]=occupied(neighbors,x+dx*t+nx*.6,z+dz*t+nz*.6);
+            any|=hit[i];
+        }
+        return any ? hit : null;
+    }
+
     private static boolean clearEntry(Edge e,List<Neighbor> neighbors) {
         // Both possible entrance positions must have breathing room. Partial shared walls
         // are handled conservatively instead of cutting an opening into a neighbor's wing.
-        for(double along:new double[]{e.length*.5,Math.min(1.8,e.length*.5)})
+        for(double along:new double[]{e.length*.5,doorAt(e.length,true)})
             for(double offset:new double[]{.5,1.5})
                 if(occupied(neighbors,e.x+e.dx*along+e.nx*offset,e.z+e.dz*along+e.nz*offset)) return false;
         return true;
