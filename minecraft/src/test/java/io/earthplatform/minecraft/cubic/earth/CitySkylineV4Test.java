@@ -616,7 +616,22 @@ class CitySkylineV4Test {
         var house = new Building(200L, box(0, 0, 10, 8), 9, 0, "");
         var v3House = new CityBuilding(house, 1234L, v3Standard);
         var v4House = new CityBuilding(house, 1234L, v4Standard);
-        assertSame(v3House.sample(5.5, 0.5, 8).state(68, 8), v4House.sample(5.5, 0.5, 8).state(68, 8));
+        for (var building : List.of(v3House, v4House)) {
+            String version = building == v3House ? "V3" : "V4";
+            Set<BlockState> walls = new HashSet<>();
+            for (double x : new double[]{2.5, 5.5, 7.5}) {
+                var slice = building.sample(x, 0.5, 8);
+                assertNotNull(slice, version);
+                assertTrue(slice.edge(), version);
+                assertTrue(slice.eave() > building.bottom + 2, version + " needs multiple wall rows");
+                for (int y = building.bottom + 1; y < slice.eave(); y++) {
+                    BlockState state = slice.state(y, 8);
+                    assertTrue(state.canOcclude(), version + " expected opaque house wall at " + x + ", " + y);
+                    walls.add(state);
+                }
+            }
+            assertEquals(1, walls.size(), version + " house wall has bands at voxel 8: " + walls);
+        }
 
         // Warm-coast towers at voxel 8 retain accents AND stay light with zero dark proxies!
         int coastAccented = 0;
