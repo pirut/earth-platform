@@ -81,17 +81,60 @@ class OrbitRendererTest {
         int[] grid = new int[65536];
         for (int i=0;i<grid.length;i++) grid[i]=0xFF000000 | i;
         try (var r = new OrbitRenderer(new int[]{0},1,1)) {
+            for (int zoom : new int[]{13,19})
             for (double lat : new double[]{26.7153, -47.12, 79.9356, -79.9712, 67.234, 37.741}) {
                 double lon = 179.9678;
-                double x = (lon/360 + .5)*8192;
+                double x = (lon/360 + .5)*(1<<zoom);
                 double s = Math.sin(Math.toRadians(lat));
-                double y = (.5 - Math.log((1+s)/(1-s))/(4*Math.PI))*8192;
-                var cells = List.of(GlobeImagery.key(13,(int)x,(int)y));
-                r.draw(target,SIZE,SIZE,lat,lon,500000,13,cells,(z,tx,ty) -> grid);
+                double y = (.5 - Math.log((1+s)/(1-s))/(4*Math.PI))*(1<<zoom);
+                var cells = List.of(GlobeImagery.key(zoom,(int)x,(int)y));
+                r.draw(target,SIZE,SIZE,lat,lon,500000,zoom,cells,(z,tx,ty) -> grid);
                 int at = pixels()[64*SIZE+64];
                 assertEquals((x-(int)x)*256-.5,at & 255,1,"longitude at "+lat);
                 assertEquals((y-(int)y)*256-.5,(at>>8) & 255,1,"latitude at "+lat);
             }
+        }
+    }
+
+    @Test void buildingZoomMatchesCpuProjectionOffCentreAcrossTheDateLine() {
+        int[] grid = new int[65536];
+        for (int i=0;i<grid.length;i++) grid[i]=0xFF000000 | i;
+        double radius = 25_000_000, longitude = 179.9999;
+        int zoom = 19;
+        try (var r = new OrbitRenderer(new int[]{0},1,1)) {
+            for (double latitude : new double[]{0,26.7153,79.9356,-79.9712}) {
+                var cells = List.copyOf(OrbitCoverage.visible(SIZE,SIZE,radius,latitude,longitude,zoom));
+                for (int frame=0;frame<30;frame++)
+                    if (!r.draw(target,SIZE,SIZE,latitude,longitude,radius,zoom,cells,(z,x,y)->grid)) break;
+                var image = pixels();
+                double sin = Math.sin(Math.toRadians(latitude)), cos = Math.cos(Math.toRadians(latitude));
+                for (int py : new int[]{50,64,78}) for (int px : new int[]{50,64,78}) {
+                    double x = (px-64)/radius, y = (64-py)/radius, front = Math.sqrt(1-x*x-y*y);
+                    double lat = Math.toDegrees(Math.asin(front*sin+y*cos));
+                    double lon = longitude+Math.toDegrees(Math.atan2(x,front*cos-y*sin));
+                    double mx = io.earthplatform.geography.globe.MapPixels.x(lon,zoom);
+                    double my = io.earthplatform.geography.globe.MapPixels.y(lat,zoom);
+                    int at = image[py*SIZE+px];
+                    assertEquals(Math.clamp((mx-Math.floor(mx))*256-.5,0,255),at&255,1.1,"east at "+latitude);
+                    assertEquals(Math.clamp((my-Math.floor(my))*256-.5,0,255),(at>>8)&255,1.1,"north at "+latitude);
+                }
+            }
+        }
+    }
+
+    @Test void switchingLayerInvalidatesResidentPixelsAndReplacedTilesUploadAgain() {
+        int[] first = new int[65536], second = new int[65536];
+        Arrays.fill(first,0xABEE3311); // Alpha is an elevation residual, not opacity.
+        Arrays.fill(second,0xCD0033FF);
+        try (var r = new OrbitRenderer(new int[]{0xFF113355},1,1)) {
+            var cells = List.of(GlobeImagery.key(19,262144,262144));
+            r.draw(target,SIZE,SIZE,0,0,25_000_000,19,cells,(z,x,y)->first);
+            assertEquals(0xFFEE3311,pixels()[64*SIZE+64]);
+            r.draw(target,SIZE,SIZE,0,0,25_000_000,19,cells,(z,x,y)->second);
+            assertEquals(0xFF0033FF,pixels()[64*SIZE+64]);
+            r.invalidate();
+            r.draw(target,SIZE,SIZE,0,0,25_000_000,19,cells,(z,x,y)->null);
+            assertEquals(0xFF113355,pixels()[64*SIZE+64]);
         }
     }
 

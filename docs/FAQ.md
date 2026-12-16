@@ -26,6 +26,11 @@ Ride the jet stream: fly an elytra up above about Y 9,200 and the wind carries y
 **What does the satellite imagery option do?**
 When turned on with the **Satellite imagery** toggle on the Customize screen or `satelliteImagery = true` in `config/earthplatform-common.toml` (see [the install guide](INSTALL.md#satellite-ground-colours-optional)), Sentinel-2 cloudless imagery nudges the choice of ground blocks, such as sand, gravel, stone and dry soil, and how dense trees are, to match each place's real colors. Biomes and tree kinds don't change. It's off by default.
 
+**How do I see real cities on the globe?**
+Open **Choose on a globe...** in world setup, or press **N** in a world, then turn on **Satellite** at the upper left. It shows the real 2016 EOX Sentinel-2 cloudless mosaic. Zoom in for subtle OpenFreeMap streets and building footprints without labels. Satellite detail stops at about 10 m (z14); further zooms up to z19 enlarge it and show mapped geometry, so individual roofs are not new high-resolution aerial imagery. Coverage and dates vary. Missing tiles and open ocean keep the NASA/terrain fallback.
+
+This map control is off each time you open a map. It does not change ground blocks or enable city generation; **Satellite imagery** and **Cities & Roads** on Customize remain separate world options. Cached map tiles work offline, under `earthplatform/cache/map-satellite-v1` outside your save.
+
 **Can I use an old world?**
 New Earth worlds need the Earth world type when they are created. Worlds made with the Default type stay ordinary Minecraft worlds.
 
@@ -38,7 +43,7 @@ Only the first time you visit a place. The mod downloads that area's elevation, 
 It depends how much of the planet you explore. Downloaded data lives in `earthplatform/cache` inside your game folder. It is limited to 8 GB by default: the files you used least recently are removed when the game starts and as the cache grows. Change the limit in Mods → Earth Platform → Config (or `cacheLimitGb` in `config/earthplatform-common.toml`). Deleting the folder is safe: it downloads again when needed.
 
 **Stuck on "Preparing your Earth"?**
-The starting place has not finished downloading. Check your connection; the screen keeps retrying and enters the world as soon as the ground has arrived. Behind a firewall, allow `s3.amazonaws.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`, `dataforgood-fb-data.s3.amazonaws.com` and `os.zhdk.cloud.switch.ch` (plus `tiles.maps.eox.at` if you turned satellite imagery on).
+The starting place has not finished downloading. Check your connection; the screen keeps retrying and enters the world as soon as the ground has arrived. Behind a firewall, allow `s3.amazonaws.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`, `dataforgood-fb-data.s3.amazonaws.com` and `os.zhdk.cloud.switch.ch` (plus `tiles.maps.eox.at` for either satellite opt-in and `tiles.openfreemap.org` for the Satellite map or Cities & Roads).
 
 ## Performance
 

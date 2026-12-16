@@ -16,7 +16,8 @@ final class OrbitRenderer implements AutoCloseable {
     interface Tiles { int[] get(int level, int x, int y); }
 
     private static final int LAYERS = 96, UPLOAD_BUDGET = 4;
-    private final LinkedHashMap<Long, Integer> resident = new LinkedHashMap<>(128, .75f, true);
+    private record Resident(int layer, int[] pixels) {}
+    private final LinkedHashMap<Long, Resident> resident = new LinkedHashMap<>(128, .75f, true);
     private final int[] pages = new int[256 * 4];
     private int program, vao, target, base, atlas, table;
 
@@ -33,22 +34,31 @@ final class OrbitRenderer implements AutoCloseable {
             uniform vec3 view; // width, height, radius
             uniform vec3 origin; // sin latitude, cos latitude, longitude in turns + 0.5
             uniform float tiles;
+            uniform ivec2 centreCell;
+            uniform vec2 centreFraction;
             uniform sampler2D marble;
             uniform sampler2DArray relief;
             uniform isampler2D pages;
             out vec4 color;
             const float PI = 3.14159265359;
 
-            vec3 surface(vec2 uv, float s) {
+            vec3 surface(vec2 uv, float s, vec2 q, float front, float longitude) {
                 if (tiles > 0.0 && abs(s) < 0.9961947) {
-                    vec2 merc = vec2(uv.x, 0.5 - 0.25 * log((1.0+s)/(1.0-s)) / PI) * tiles;
-                    ivec2 cell = ivec2(floor(merc));
+                    // Work relative to the centre cell. Adding a small building-scale offset to
+                    // a global float coordinate loses texels by z17, especially at high latitudes.
+                    float ds = -dot(q,q)/(1.0+front)*origin.x + q.y*origin.y;
+                    float t = clamp(ds/(1.0-s*origin.x),-0.999999,0.999999);
+                    float delta = abs(t)<0.001 ? t*(1.0+t*t/3.0) : 0.5*log((1.0+t)/(1.0-t));
+                    vec2 merc = centreFraction + vec2(longitude,-delta)*tiles/(2.0*PI);
+                    ivec2 cell = centreCell + ivec2(floor(merc));
+                    cell.x = cell.x & (int(tiles)-1);
                     int key = (cell.x*31 + cell.y*131) & 255;
                     for (int i=0; i<96; ++i) {
                         ivec4 p = texelFetch(pages, ivec2((key+i)&255, 0), 0);
                         if (p.w == 0) break;
                         if (all(equal(cell, p.xy))) {
-                            vec2 local = fract(merc * exp2(-float(p.z)));
+                            int scale = 1 << p.z;
+                            vec2 local = (vec2(cell & ivec2(scale-1)) + fract(merc))/float(scale);
                             return textureLod(relief, vec3(local, float(p.w-1)), 0.0).rgb;
                         }
                     }
@@ -74,7 +84,7 @@ final class OrbitRenderer implements AutoCloseable {
                 float east = z*origin.y - q.y*origin.x;
                 float lon = east == 0.0 && q.x == 0.0 ? 0.0 : atan(q.x,east);
                 vec2 uv = vec2(fract(origin.z + lon/(2.0*PI)), 0.5 - asin(s)/PI);
-                vec3 albedo = surface(uv,s);
+                vec3 albedo = surface(uv,s,q,z,lon);
                 float light = 0.61 + 0.39*sqrt(z) + 0.13*dot(q,vec2(-0.7,0.7));
                 // Ease into the out-of-bounds polar cap without drawing a hard disk.
                 light *= 1.0 - 0.35*smoothstep(0.98480775, 1.0, abs(s));
@@ -165,6 +175,10 @@ final class OrbitRenderer implements AutoCloseable {
             double phi = Math.toRadians(lat);
             glUniform3f(uniform("origin"), (float) Math.sin(phi), (float) Math.cos(phi), (float) (lon/360 + .5));
             glUniform1f(uniform("tiles"), visible.isEmpty() ? 0 : 1 << level);
+            double mx = io.earthplatform.geography.globe.MapPixels.x(lon,level);
+            double my = io.earthplatform.geography.globe.MapPixels.y(lat,level);
+            glUniform2i(uniform("centreCell"),(int) Math.floor(mx),(int) Math.floor(my));
+            glUniform2f(uniform("centreFraction"),(float) (mx-Math.floor(mx)),(float) (my-Math.floor(my)));
             glBindVertexArray(vao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             return more;
@@ -185,20 +199,22 @@ final class OrbitRenderer implements AutoCloseable {
                 int shift = level - z;
                 int tx = x >> shift, ty = y >> shift;
                 long key = GlobeImagery.key(z, tx, ty);
-                Integer layer = resident.get(key);
-                if (layer == null) {
-                    int[] pixels = tiles.get(z, tx, ty);
-                    if (pixels == null) continue;
+                int[] pixels = tiles.get(z, tx, ty);
+                if (pixels == null) continue;
+                Resident found = resident.get(key);
+                int layer;
+                if (found == null || found.pixels != pixels) {
                     if (remaining == 0) {
                         more = true;
                         continue;
                     }
                     remaining--;
-                    layer = resident.size() < LAYERS ? resident.size() : resident.pollFirstEntry().getValue();
+                    layer = found != null ? found.layer : resident.size() < LAYERS ? resident.size()
+                            : resident.pollFirstEntry().getValue().layer;
                     glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, 256, 256, 1,
                             GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
-                    resident.put(key, layer);
-                }
+                    resident.put(key, new Resident(layer,pixels));
+                } else layer = found.layer;
                 int index = (x*31 + y*131) & 255;
                 while (pages[4*index+3] != 0) index = (index+1) & 255;
                 pages[4*index] = x;
@@ -212,6 +228,9 @@ final class OrbitRenderer implements AutoCloseable {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA_INTEGER, GL_INT, pages);
         return more;
     }
+
+    /** Detach all previous layer pixels without GL work; call on the render thread when toggling. */
+    void invalidate() { resident.clear(); }
 
     @Override public void close() {
         glDeleteTextures(base);

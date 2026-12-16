@@ -4,6 +4,10 @@ Earth Platform downloads map data (elevation, climate, land cover, rivers and, i
 
 When you enable Cities & Roads, the computer running the world requests a map edition and nearby vector tiles from `tiles.openfreemap.org`. The host receives the requesting IP address and the tile coordinates of areas you view, including distant zoom targets. Each tile stays in the world's `cities/openfreemap-v1` folder under the cubic dimension. Sharing a save can reveal those areas. The normal cache limit does not remove these files.
 
+The **Satellite** button on the world setup globe and N map is a separate client-only opt-in, off when each map opens. While enabled it requests area tiles from `tiles.maps.eox.at` (only the 2016 `s2cloudless_3857` mosaic), and at fine zoom a map edition and vector tiles from `tiles.openfreemap.org`. Those hosts receive your IP address and the coordinates of areas you look at, even without creating a world or travelling. These requests contain no player, account, world or server information. Turning the layer off or closing the map cancels queued work and discards late display results; a transfer already in progress may finish. Neither world-generation option turns this map layer on.
+
+The client map keeps imagery and source street tiles under `earthplatform/cache/map-satellite-v1`, outside saves. The normal cache limit covers that folder, and its raw street cache also trims to 48 MiB. Deleting it is safe. Offline mode reads cached data only; missing imagery, open ocean and failed downloads fall back to the bundled NASA globe or terrain colors. No EOX or OpenFreeMap map requests are made while the map layer is off. Separately enabled world layers retain their existing download behavior.
+
 Nothing else leaves your computer. The mod sends no reports, analytics or crash data anywhere.
 
 ## Performance log and export

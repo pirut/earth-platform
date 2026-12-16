@@ -4,7 +4,7 @@
 
 1. Install the mod (NeoForge 21.1 for Minecraft 1.21.1).
 2. Singleplayer → Create New World. The **World Type** is already **Earth** (World tab).
-3. Press **Customize** to choose where you start: a famous place from the list, **Surprise me**, any latitude and longitude, or **Choose on a globe...**: spin and zoom a globe of the real Earth (drag, scroll, arrow keys) and click where you want to begin. Close up it loads the real terrain and land cover; offline it shows the built-in NASA Blue Marble map. Without a choice you start in Yosemite Valley.
+3. Press **Customize** to choose where you start: a famous place from the list, **Surprise me**, any latitude and longitude, or **Choose on a globe...**: spin and zoom a globe of the real Earth (drag, scroll, arrow keys) and click where you want to begin. Close up it loads real terrain and land cover with a natural urban tint. The **Satellite: OFF** button at the upper left of the globe is a separate map option: turn it on for real EOX 2016 imagery (about 10 m pixels at z14), then zoom further for mapped OpenFreeMap streets and individual building footprints. Higher zooms up to z19 reveal geometry, not finer satellite photos. The same button is on the **N** map. It is off each time a map opens, changes only that map and does not enable Cities & Roads or ground coloring. Offline it uses cached tiles and the built-in NASA Blue Marble map. Without a choice you start in Yosemite Valley.
 4. Create the world. The first visit to a place downloads its terrain, land cover and climate; a "Preparing your Earth" screen shows while that happens. It is kept on disk, so later visits are instant and work offline.
 
 ## Travel

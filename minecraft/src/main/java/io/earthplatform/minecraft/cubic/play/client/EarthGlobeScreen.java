@@ -19,6 +19,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
@@ -36,7 +37,7 @@ import org.lwjgl.glfw.GLFW;
 public final class EarthGlobeScreen extends Screen {
     /** The generator only covers latitudes up to this far from the equator. */
     private static final double LIMIT = 80;
-    private static final double MAX_ZOOM = 12.5;
+    private static final double MAX_ZOOM = 17.5;
     private static final int TOP = 24, BOTTOM = 56;
     private static final ResourceLocation TEXTURE = ResourceLocation.fromNamespaceAndPath("earthplatform", "dynamic/globe_picker");
     /** Translation keys of the survival map. */
@@ -79,6 +80,7 @@ public final class EarthGlobeScreen extends Screen {
     /** Where the survival map's player's compass points now, or NaN. */
     private double targetLat = Double.NaN, targetLon = Double.NaN;
     @Nullable private Button done;
+    @Nullable private Button satelliteControl;
     /** The search box, and the places its text could mean, best first. */
     @Nullable private EditBox search;
     private List<EarthTowns.Town> results = List.of();
@@ -191,6 +193,14 @@ public final class EarthGlobeScreen extends Screen {
             ahead = List.of();
             return;
         }
+        satelliteControl = addRenderableWidget(Button.builder(satelliteLabel(), b -> {
+            imagery.satellite(!imagery.satellite());
+            b.setMessage(satelliteLabel());
+            if (orbit != null) orbit.invalidate();
+            profile = null;
+            changed();
+        }).bounds(6, top + 6, 112, 20).tooltip(Tooltip.create(
+                Component.translatable("earthplatform.globe.satellite.tooltip"))).build());
         int y = height - 28;
         addRenderableWidget(Button.builder(Component.literal("-"), b -> zoomBy(-1, width / 2.0, centreY())).bounds(width / 2 - 155, y, 20, 20).build());
         addRenderableWidget(Button.builder(Component.literal("+"), b -> zoomBy(1, width / 2.0, centreY())).bounds(width / 2 - 133, y, 20, 20).build());
@@ -203,6 +213,11 @@ public final class EarthGlobeScreen extends Screen {
         search.setResponder(text -> results = searchFor(text));
         addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), b -> onClose()).bounds(width / 2 + 27, y, 128, 20).build());
         dirty = true;
+    }
+
+    private Component satelliteLabel() {
+        return Component.translatable("earthplatform.globe.satellite", Component.translatable(
+                imagery.satellite() ? "options.on" : "options.off"));
     }
 
     private int globeHeight() { return height - top - bottom; }
@@ -268,7 +283,7 @@ public final class EarthGlobeScreen extends Screen {
             gui.fill(px - 2, py - 2, px + 2, py + 2, 0xFF000000);
             gui.fill(px - 1, py - 1, px + 1, py + 1, over ? 0xFFFFFFFF : 0xFFFFD34D);
             if (over) hover = new Hover(place, mouseX, mouseY);
-            else if (zoom >= 3) gui.drawString(font, place.name(), px + 4, py - 4, 0xFFFFE9A8);
+            else if (zoom >= 3 && (!imagery.satellite() || zoom < 9)) gui.drawString(font, place.name(), px + 4, py - 4, 0xFFFFE9A8);
         }
         if (keys == null || !keys.endsWith("guess")) for (EarthMap.Other other : others) {
             double[] at = project(other.latitude(), other.longitude(), cx, cy, r);
@@ -418,7 +433,11 @@ public final class EarthGlobeScreen extends Screen {
     private void drawCorners(GuiGraphics gui, long now) {
         int bottom = top + globeHeight();
         Component credit = Component.translatable("earthplatform.globe.credit");
-        gui.drawString(font, credit, width - font.width(credit) - 4, top + 4, 0x80FFFFFF);
+        int creditY = drawCredit(gui, credit, top + 4);
+        if (imagery.satellite()) {
+            creditY = drawCredit(gui, Component.translatable("earthplatform.globe.satellite.credit"), creditY);
+            drawCredit(gui, Component.translatable("earthplatform.globe.satellite.streetsCredit"), creditY);
+        }
         Component note = null;
         if (imagery.unreachable()) note = Component.translatable("earthplatform.globe.offline");
         else if (imagery.pending() > 0) note = Component.translatable("earthplatform.globe.loading", ".".repeat((int) (now / 400 % 3) + 1));
@@ -431,6 +450,17 @@ public final class EarthGlobeScreen extends Screen {
             gui.fill(x-3,y-2,width-2,y+9,0xB006101B);
             gui.drawString(font, hint, x, y, 0xFF99E6DD);
         }
+    }
+
+    private int drawCredit(GuiGraphics gui, Component credit, int y) {
+        // Wrap at normal text size rather than shrinking attribution to unreadable pixels.
+        for (var line : font.split(credit,Math.max(80,width-132))) {
+            int x = width-font.width(line)-5;
+            gui.fill(x-2,y-1,width-3,y+9,0x90000000);
+            gui.drawString(font,line,x,y,0xDFFFFFFF);
+            y += 10;
+        }
+        return y+2;
     }
 
     private boolean canInspect() {
@@ -545,7 +575,7 @@ public final class EarthGlobeScreen extends Screen {
         double sinC = Math.sin(Math.toRadians(centreLat)), cosC = Math.cos(Math.toRadians(centreLat));
         // Detail zoom: the tile level whose pixels are about one texel at the centre.
         int requestedLevel = (int) Math.ceil(Math.log(2 * Math.PI * Math.max(0.05, cosC) * r / 256) / Math.log(2));
-        int detail = Math.min(GlobeImagery.MAX_DETAIL, requestedLevel);
+        int detail = Math.min(imagery.maxDetail(), requestedLevel);
         if (gpu) {
             try {
                 if (orbit == null) {
@@ -553,7 +583,7 @@ public final class EarthGlobeScreen extends Screen {
                     orbit = new OrbitRenderer(world.argb(), world.width(), world.height());
                 }
                 // Keep native pixel density during motion. Fetch coarser pages until settled.
-                int level = Math.min(GlobeImagery.MAX_DETAIL, full ? requestedLevel : requestedLevel - 1);
+                int level = Math.min(imagery.maxDetail(), full ? requestedLevel : requestedLevel - 1);
                 List<Long> visible = level < GlobeImagery.MIN_DETAIL ? List.of()
                         : nearestFirst(OrbitCoverage.visible(w, h, r, centreLat, centreLon, level), level);
                 request(visible);
@@ -609,7 +639,8 @@ public final class EarthGlobeScreen extends Screen {
                     }
                     if (lastTile != null) {
                         int shift = detail - lastLevel;
-                        colour = lastTile[((py >> shift) & 255) * 256 + ((px >> shift) & 255)] & 0xFFFFFF;
+                        colour = io.earthplatform.geography.globe.MapPixels.sample(lastTile,
+                                mx / (1 << shift) % 256 - .5, my / (1 << shift) % 256 - .5);
                     }
                 }
                 if (colour == -1) colour = imagery.base(lat, lon);
@@ -661,7 +692,7 @@ public final class EarthGlobeScreen extends Screen {
         for (double share : new double[]{0.5, 1}) {
             double perGui = Math.min(guiScale, (gpu ? 1600.0 : 1280.0) / width) * share;
             double r = Math.min(width, globeHeight()) * 0.46 * Math.pow(2, atZoom) * perGui;
-            int detail = Math.min(GlobeImagery.MAX_DETAIL, (int) Math.ceil(Math.log(2 * Math.PI * cosLat * r / 256) / Math.log(2)));
+            int detail = Math.min(imagery.maxDetail(), (int) Math.ceil(Math.log(2 * Math.PI * cosLat * r / 256) / Math.log(2)));
             if (detail < GlobeImagery.MIN_DETAIL) continue;
             int n = 1 << detail;
             int cx = (int) Math.floor((lon + 180) / 360 * n);
@@ -848,6 +879,9 @@ public final class EarthGlobeScreen extends Screen {
             }
             return super.keyPressed(keyCode, scanCode, modifiers);
         }
+        if (getFocused() == satelliteControl && (keyCode == GLFW.GLFW_KEY_ENTER
+                || keyCode == GLFW.GLFW_KEY_KP_ENTER || keyCode == GLFW.GLFW_KEY_SPACE))
+            return super.keyPressed(keyCode,scanCode,modifiers);
         double step = Math.toDegrees(40 / radius());
         switch (keyCode) {
             case GLFW.GLFW_KEY_LEFT -> centreLon -= step / Math.max(0.2, Math.cos(Math.toRadians(centreLat)));

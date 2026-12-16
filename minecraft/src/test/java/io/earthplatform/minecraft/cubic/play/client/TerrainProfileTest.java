@@ -57,7 +57,8 @@ class TerrainProfileTest {
     @Test void useSharpestAvailableGridAndRespectPole() {
         var fine = flat(123);
         var coarse = flat(456);
-        TerrainProfile.Source data = key -> key == GlobeImagery.key(13,4096,4096) ? fine : coarse;
+        TerrainProfile.Source data = key -> key == GlobeImagery.key(13,4096,4096) ? fine
+                : key == GlobeImagery.key(3,4,4) ? coarse : null;
         assertEquals(123,TerrainProfile.sample(0,0,data));
         fine.colour()[0] = 0xFF000000;
         assertEquals(456,TerrainProfile.sample(0,0,data));

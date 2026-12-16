@@ -33,6 +33,20 @@ First checked on 2026-10-13 against the cubic engine branch (PR #2) and the feat
 | Older-engine archive (`recovery/`) | Removed | Taken out of the repository tree in the README refresh (2026-10-14); it remains only in git history, with its DH LGPL notice |
 | Third-party code in the jar | OK | None. Only `io/earthplatform` classes and our own data |
 
+## Client Satellite map: sources and host exceptions (2026-12-15)
+
+The setup globe and N map use the same client-only control, **Satellite**, off when each map opens. The bundled NASA Blue Marble remains the overview; land-cover detail now uses a muted urban color for built-up land. Neither change enables imagery downloads. World Cities & Roads and satellite ground colors remain separate opt-ins. No world settings, city generation, saved source snapshots or bundled datasets change.
+
+| Runtime host | Map request condition | Data/cache and terms |
+| --- | --- | --- |
+| `tiles.maps.eox.at` | Only with the client Satellite layer on | Existing `ImagerySource`, only `/wmts/1.0.0/s2cloudless_3857/default/g/`, 2016 mosaic, CC BY 4.0 release; about 10 m at z14. Later non-commercial mosaics remain excluded. Higher zooms enlarge these pixels; no new source is substituted. Existing service-terms caveat below still applies. |
+| `tiles.openfreemap.org` | Only with Satellite on and fine map zoom (z15+) | `planet/latest` and edition-specific z14 vector tiles; © OpenMapTiles, © OpenStreetMap contributors, ODbL. Real streets and footprints rasterized subtly, without labels. No region prefetch; at most four client map workers and one street transfer; raw street cache capped at 48 MiB. |
+| Existing elevation/land-cover hosts | Terrain fallback/detail and profile, as before | `s3.amazonaws.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`, `copernicus-dem-30m.s3.amazonaws.com`, `prd-tnm.s3.amazonaws.com`, `pgc-opendata-dems.s3.us-west-2.amazonaws.com`, `canelevation-dem.s3.ca-central-1.amazonaws.com`, `data.geo.admin.ch`, `data.geopf.fr`, `cyberjapandata.gsi.go.jp`; existing layer rules and licenses apply. |
+
+Host-list exceptions: a client may contact EOX/OpenFreeMap for the map even when the world has neither optional generation layer. Conversely, those world layers may contact the same hosts independently while the map layer is off. Offline mode suppresses all map network access, including edition lookup. Bundled NASA overview pixels require no request. The historical eight-host count below describes the 2026-10-13 audit, not the current source inventory; CHELSA, canopy and river hosts remain documented in their own sections.
+
+The map's cache is `earthplatform/cache/map-satellite-v1`, outside saves and under the normal cache budget. Source tiles and an ODbL notice stay together; no imagery or map tiles ship in the jar. Display changes are resampling and street/footprint rasterization. On-screen credits name NASA, EOX/2016 Copernicus, OpenFreeMap, OpenMapTiles and OpenStreetMap/ODbL. Full EOX wording, data licenses and changes are in CREDITS, THIRD_PARTY_NOTICES and both loaders' credits. Map privacy is documented in [PRIVACY](../PRIVACY.md).
+
 ## Release check before the build 33 playtest (2026-10-13)
 
 What was checked, on PR #2 at 33470c6 and the combined-31 jar:
@@ -101,7 +115,7 @@ Needs a decision or a code change (handed to the engine work, not changed here):
 ### EOX Sentinel-2 cloudless 2016 (ground colors) — mitigated
 - Code (PR #4): `ImagerySource`, tiles from `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/`, cached under `earthplatform/cache/s2cloudless-2016-v1`.
 - What we know: EOX released the 2016 mosaic under CC BY 4.0 ("free to use for commercial and non-commercial purposes, as long as you provide proper attribution"); later years are CC BY-NC-SA 4.0. EOX's current license pages describe one EOxCloudless license for all years: non-commercial use unrestricted with attribution, commercial use only with a paid "EOX Commercial Attribution-RestrictedUse 1.2" license, and no sub-licensing or redistribution. They no longer state the 2016 terms separately, and they publish no usage terms for the hosted tile service.
-- Decision (JR, 2026-10-13): imagery ships **off by default**. New worlds are made without it, so a normal install never contacts EOX. Players opt in with the **Satellite imagery** toggle on the Customize screen or `satelliteImagery = true` in `earthplatform-common.toml` (PR #8); `-Dearthplatform.earth.imagery` still overrides both; worlds made that way pin `earth.imagery` and keep it. The install guide and FAQ describe the opt-in.
+- Decision (JR, 2026-10-13): imagery ships **off by default**. New worlds are made without it, so a normal install never contacts EOX unless the client map is separately opted in. Players opt in with the **Satellite imagery** toggle on the Customize screen or `satelliteImagery = true` in `earthplatform-common.toml` (PR #8); `-Dearthplatform.earth.imagery` still overrides both; worlds made that way pin `earth.imagery` and keep it. The install guide and FAQ describe the generation opt-in. The setup/travel globe also has an independent **Satellite** button, off on each map, which displays the same 2016 source and does not alter world settings.
 - Attribution: PR #4 now uses EOX's current form, "EOxCloudless - https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)", and so do the mods-list credits, CREDITS.md and the store draft.
 - Optional follow-ups:
   1. Email EOX (cloudless.eox.at, contact or sales) describing the mod, the 2016 layer, the request volume and the caching, and ask for written OK. With it, imagery could be on by default.

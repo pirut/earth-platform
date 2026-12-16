@@ -10,7 +10,7 @@ The same credits appear in game under Mods → Earth Platform, on the Credits pa
 
 **Thank you** to © OpenStreetMap contributors for mapping streets and buildings, to © OpenMapTiles for the vector tiles and to OpenFreeMap for hosting them.
 
-[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles only in worlds with Cities & Roads enabled. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
+[OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles for worlds with Cities & Roads enabled, or for the separate client globe when its **Satellite** control is on and the map is zoomed in. The globe rasterizes real streets and footprints without labels; it stores source tiles in the shared client map cache, outside world saves. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
 
 ## West Palm Beach building heights (bundled)
 
@@ -243,7 +243,7 @@ NASA imagery is not subject to copyright in the United States. Changes: the land
 Soil: ISRIC SoilGrids 2.0, Poggio, L. et al. (2021), SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty, SOIL 7, 217-240, doi:10.5194/soil-7-217-2021 (CC BY 4.0).
 License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: organic carbon in the top 5 cm of the 5 km aggregated product is averaged to a 0.2 degree grid in sixteen steps (`earthplatform/soilcarbon.png`).
 
-## Ground colors (optional): Sentinel-2 cloudless
+## Ground colors and satellite maps (separate opt-ins): Sentinel-2 cloudless
 
 **What it gives Earth Platform:** When you turn it on, ground blocks that match what each place looks like from space.
 
@@ -251,7 +251,7 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: org
 
 **Attribution and license:**
 
-EOxCloudless - https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016). Off by default; used only when a player turns satellite imagery on, and then only to choose between ground blocks. No imagery is shown in game.
+EOxCloudless - https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016). The 2016 mosaic is CC BY 4.0; later non-commercial mosaics are not used. Ground coloring and the client map are separate opt-ins, both off by default. The globe on the world setup and N maps displays the photographs when **Satellite** is on. Changes: resampling onto globe detail tiles and, at fine zoom, subtle OpenFreeMap street and footprint overlays. Sentinel pixels are about 10 m at z14; zooms up to z19 enlarge that image and reveal mapped geometry, not finer satellite photographs. No satellite or street tiles are bundled.
 
 ## Spawn picker globe (bundled)
 
@@ -261,7 +261,7 @@ EOxCloudless - https://cloudless.eox.at by EOX IT Services GmbH (Contains modifi
 
 **Attribution and license:**
 
-The globe on the Customize screen shows NASA's Blue Marble: NASA Earth Observatory, Reto Stöckli, *Blue Marble Next Generation* (July 2004, topography and bathymetry), https://visibleearth.nasa.gov/collection/1484/blue-marble. Public domain in the United States; credited as NASA asks. Close up, the globe also shows the elevation and land cover data credited above.
+The globe on the Customize screen shows NASA's Blue Marble: NASA Earth Observatory, Reto Stöckli, *Blue Marble Next Generation* (July 2004, topography and bathymetry), https://visibleearth.nasa.gov/collection/1484/blue-marble. Public domain in the United States; credited as NASA asks. Close up, both globes also show the elevation and land cover data credited above, with a muted urban tint for built-up land. Their independent **Satellite** control adds the optional 2016 imagery and mapped streets/footprints credited above.
 
 ## Country borders (bundled)
 
