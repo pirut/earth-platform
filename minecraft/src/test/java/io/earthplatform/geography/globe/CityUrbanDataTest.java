@@ -120,6 +120,65 @@ class CityUrbanDataTest {
         assertTrue(new CitySource(world, MercatorGrid.UNIT, false, null).query(2, 100, 1).buildings().isEmpty());
     }
 
+    private static void savedTower(Path world, int y, int[] ring) throws Exception {
+        byte[] bytes = new Mvt().layer("building").polygon(7, Map.of("render_height", 42), ring).build();
+        CityFixture.write(world, 8192, y, bytes);
+        OvertureFixture.empty(world, 8192, y, bytes);
+    }
+
+    @Test void v5UsesTheUncutTowerFromEitherCoreAndTheHaloInEitherOrder(@TempDir Path world) throws Exception {
+        // The north tile cuts the two sloping walls at x=283.65 and 250.32, rounding outwards.
+        savedTower(world, 8191, new int[]{200,4120, 215,4104, 284,4160, 250,4160});
+        savedTower(world, 8192, new int[]{200,24, 215,8, 291,70, 278,86});
+        var legacy = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var whole = legacy.query(130, 32, 16).buildings().getFirst();
+        var union = legacy.query(130, 0, 16).buildings().getFirst();
+        assertEquals(whole.id(), union.id());
+        assertFalse(union.shape().complete(), "V4 retains the rounded cut");
+        assertTrue(union.rings().getFirst().length > whole.rings().getFirst().length);
+        for (int[] order : new int[][]{{56, 32, 0}, {0, 32, 56}}) {
+            var source = new CitySource(world, MercatorGrid.UNIT, false, null, true, true);
+            for (int z : order) {
+                var lots = source.query(130, z, 16).buildings();
+                assertEquals(1, lots.size());
+                var tower = lots.getFirst();
+                assertEquals(whole.id(), tower.id());
+                assertEquals(whole.shape(), tower.shape());
+                assertArrayEquals(whole.rings().getFirst(), tower.rings().getFirst());
+            }
+        }
+    }
+
+    @Test void v5KeepsRealExtensionsEvenWithinTheSameBounds(@TempDir Path world) throws Exception {
+        savedTower(world, 8191, new int[]{200,4120, 215,4104, 268,4130, 284,4160, 250,4160});
+        savedTower(world, 8192, new int[]{200,24, 215,8, 291,70, 278,86});
+        var source = new CitySource(world, MercatorGrid.UNIT, false, null, true, true);
+        var joined = source.query(130, 0, 16).buildings();
+        assertEquals(1, joined.size());
+        assertTrue(Arrays.stream(joined.getFirst().rings().getFirst()).anyMatch(x -> x == 268 * UNIT));
+
+        Path split = world.resolve("split");
+        savedTower(split, 8191, rect(200, 3976, 280, 4160));
+        savedTower(split, 8192, rect(200, -64, 280, 120));
+        var across = new CitySource(split, MercatorGrid.UNIT, false, null, true, true);
+        for (int z : new int[]{-64, 48}) {
+            var lots = across.query(130, z, 16).buildings();
+            assertEquals(1, lots.size());
+            double[] ring = lots.getFirst().rings().getFirst();
+            assertTrue(Arrays.stream(ring).anyMatch(v -> v == -120 * UNIT));
+            assertTrue(Arrays.stream(ring).anyMatch(v -> v == 120 * UNIT));
+            assertTrue(lots.getFirst().shape().complete());
+        }
+    }
+
+    @Test void v5HaloCannotRequireAMissingTile(@TempDir Path world) throws Exception {
+        savedTower(world, 8192, rect(200, -64, 280, 20));
+        var source = new CitySource(world, MercatorGrid.UNIT, false, null, true, true);
+        var halo = source.query(130, 20, 16).buildings();
+        assertEquals(1, halo.size());
+        assertFalse(halo.getFirst().shape().complete());
+    }
+
     @Test void groupedBuildingIdsChangeAcrossTilesButNotTheJoinedFootprint(@TempDir Path world) throws Exception {
         // Each tile groups two neighbouring buildings under one local feature ID.
         // Their shared wall must not count as overlap.

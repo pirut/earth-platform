@@ -32,6 +32,18 @@ class CityPlanTest {
                 f -> new CityBuilding(f, 1234, terrain));
     }
 
+    @Test void v5HaloSuppliesContextWithoutResolvingItsTower() {
+        Plain terrain = new Plain() {
+            @Override public boolean urbanCities() { return true; }
+            @Override public boolean overtureCities() { return true; }
+        };
+        var halo = new Building(8, List.of(new double[]{20,0, 40,0, 40,12, 20,12}), 42, 0, "");
+        var features = new Features(List.of(halo), List.of());
+        CityPlan.build(0, 0, 1, terrain, features, f -> fail("halo-only tower resolved"));
+        CityPlan.placementCell(13, 3, terrain, features, f -> fail("tree probe resolved halo-only tower"));
+        assertNotNull(plan(16, terrain, features.buildings()).cells[8]);
+    }
+
     @Test void stoneDistrictKeepsTheRooflineAndMappedSetbacksUseOneFinish() {
         Plain temperate = new Plain() {
             @Override public int realm(int x,int z) { return Ecoregions.PALEARCTIC; }

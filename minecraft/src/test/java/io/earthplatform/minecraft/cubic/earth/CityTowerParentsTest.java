@@ -22,6 +22,44 @@ class CityTowerParentsTest {
         return part(id, x, 0, 24, 24, height, 0, mapped, parent, "", "");
     }
 
+    @Test void v5SurveyedPartsOnlyReuseTheSameParentAndCourtyards() {
+        var parent = tube(1, 0, 200, "a", "");
+        var other = tube(1, 0, 200, "b", "");
+        var court = new double[]{3,3, 3,8, 8,8, 8,3};
+        var rings = List.of(parent.rings().getFirst(), court);
+        var part = new Building(3, rings, 40, 0, "", parent);
+        var copy = new Building(3, List.of(rings.getFirst().clone(), court.clone()), 40, 0, "", parent);
+        var differentParent = new Building(3, rings, 40, 0, "", other);
+        var filled = new Building(3, parent.rings(), 40, 0, "", parent);
+        assertEquals(CityBuildingKey.of(part, true), CityBuildingKey.of(copy, true));
+        for (var variant : List.of(differentParent, filled)) {
+            assertNotEquals(CityBuildingKey.of(part, true), CityBuildingKey.of(variant, true));
+            assertEquals(CityBuildingKey.of(part, false), CityBuildingKey.of(variant, false));
+        }
+    }
+
+    @Test void v5SharedWallsFollowTheRequestedVerticesAndParentInEitherOrder() {
+        var left = tube(1, 0, 200, "a", "");
+        var right = tube(2, 24, 355, "a", "");
+        var split = new Building(1, List.of(new double[]{0,0, 24,0, 24,10, 24,24, 0,24}),
+                200, 0, "", null, left.shape());
+        var unrelated = tube(1, 0, 200, "b", "");
+        for (var order : List.of(List.of(left, split, unrelated), List.of(unrelated, split, left))) {
+            var towers = new CityTowers((x, z, width) -> List.of(left, right), true);
+            for (var part : order) {
+                var member = towers.member(part);
+                if (part == unrelated) {
+                    assertNull(member);
+                    continue;
+                }
+                var walls = member.shared()[0];
+                assertEquals(part == left ? 4 : 5, walls.length);
+                assertArrayEquals(new double[]{0, part == left ? 24 : 10, 355}, walls[2]);
+                if (part == split) assertArrayEquals(new double[]{0, 14, 355}, walls[3]);
+            }
+        }
+    }
+
     @Test void willisPartsKeepTheirOwnHeightsAndMastsOnlyBorrowGround() {
         // The parent estimate is 31.1 m, rounded to the metre in BuildingDetails.
         var outline = new BuildingDetails("willis", "", true, "", "", 31, 0,

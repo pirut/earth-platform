@@ -165,6 +165,29 @@ class CityEarthGeneratorDispatchTest {
         return tile;
     }
 
+    @Test void v5OppositeChunkOrdersKeepTheSameRoofAtATileSeam() throws Exception {
+        // The north tile shows an extra corner. Both views have the same bounds and ID,
+        // so an ID-only cache loses the corner when the south chunk is visited first.
+        byte[] north = CityFixture.building(12, new int[]{200,4120, 215,4104, 268,4130, 284,4160, 250,4160});
+        byte[] south = CityFixture.building(12, new int[]{200,24, 215,8, 291,70, 278,86});
+        for (int y : new int[]{8191, 8192}) {
+            byte[] bytes = y == 8191 ? north : south;
+            CityFixture.write(save, 8192, y, bytes);
+            OvertureFixture.empty(save, 8192, y, bytes);
+            CityFixture.write(save, 8191, y, new byte[0]);
+        }
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 0, 0,
+                (x,z) -> 23, (x,z) -> WorldCoverSource.BUILT_UP)) {
+            var forward = city(map, EarthSettings.at(0,0), CityEarthGenerator.Style.URBAN_V5, false);
+            var reverse = city(map, EarthSettings.at(0,0), CityEarthGenerator.Style.URBAN_V5, false);
+            int corner = forward.skyTopY(148, 15);
+            assertTrue(corner > forward.land(148, 15));
+            int roof = forward.skyTopY(148, 32);
+            assertEquals(roof, reverse.skyTopY(148, 32));
+            assertEquals(corner, reverse.skyTopY(148, 15));
+        }
+    }
+
     @Test void tallMappedV3FallsBackWhenNewSectionsCannotPreserveMixedBiomes() throws Exception {
         writeMappedBuilding(165);
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 0, 0,

@@ -64,12 +64,16 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, BitSet> yards = new RotatingCache<>(512);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
-    private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
-    private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
+    private final RotatingCache<CityBuildingKey, CityBuilding> buildings = new RotatingCache<>(32768);
+    private final RotatingCache<CityBuildingKey, List<CitySource.Building>> massings = new RotatingCache<>(4096);
     // Tower parts read their neighbours from fixed windows of the same saved map tiles.
-    private final CityTowers towers = new CityTowers(this::towerContext);
+    private final CityTowers towers;
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
-    private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
+    private final MemoryPressure.Hook pressure;
+    private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
+    private volatile MinecraftServer server;
+
+    private void shedCityCaches() {
         plans.shed();
         yards.shed();
         roadProfiles.shed();
@@ -81,9 +85,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         shoreContext.shed();
         shoreEvidence.shed();
         urbanMarkers.shed();
-    });
-    private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
-    private volatile MinecraftServer server;
+    }
 
     public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
                               @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
@@ -103,6 +105,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
+        towers = new CityTowers(this::towerContext, overtureCities());
+        pressure = MemoryPressure.keep(this::shedCityCaches);
         source = horizonCities() ? new CitySource(world, grid(), online, CityRegions::at, urbanCities(), overtureCities())
                 : new CitySource(world, grid(), online);
         this.detailed = style != Style.V1;
@@ -294,10 +298,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
 
     private CityBuilding building(CitySource.Building feature) {
-        CityBuilding old = buildings.get(feature.id());
+        var key = CityBuildingKey.of(feature, overtureCities());
+        CityBuilding old = buildings.get(key);
         if (old != null) return old;
         CityBuilding made = new CityBuilding(feature, seed, this);
-        CityBuilding other = buildings.putIfAbsent(feature.id(), made);
+        CityBuilding other = buildings.putIfAbsent(key, made);
         return other == null ? made : other;
     }
 
@@ -323,10 +328,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private List<CitySource.Building> massed(CitySource.Building f) {
         if (f.base() != 0 || f.height() < CityMassing.MIN_HEIGHT) return List.of();
-        List<CitySource.Building> parts = massings.get(f.id());
+        var key = CityBuildingKey.of(f, overtureCities());
+        List<CitySource.Building> parts = massings.get(key);
         if (parts == null) {
             parts = CityHeights.parts(f, grid());
-            List<CitySource.Building> raced = massings.putIfAbsent(f.id(), parts);
+            List<CitySource.Building> raced = massings.putIfAbsent(key, parts);
             if (raced != null) parts = raced;
         }
         return parts;

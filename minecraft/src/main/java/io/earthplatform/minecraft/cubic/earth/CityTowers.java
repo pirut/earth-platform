@@ -88,12 +88,18 @@ final class CityTowers {
     private static final Component CONFLICT = new Component(null, List.of(), 0, "", "", true);
 
     private final Lookup source;
+    private final boolean v5;
     private final RotatingCache<Long, List<Part>> windows = new RotatingCache<>(64);
-    private final RotatingCache<Long, Component> components = new RotatingCache<>(4096);
-    private final RotatingCache<Long, Member> members = new RotatingCache<>(8192);
+    private final RotatingCache<CityBuildingKey, Component> components = new RotatingCache<>(4096);
+    private final RotatingCache<CityBuildingKey, Member> members = new RotatingCache<>(8192);
 
     CityTowers(Lookup source) {
+        this(source, true);
+    }
+
+    CityTowers(Lookup source, boolean v5) {
         this.source = source;
+        this.v5 = v5;
     }
 
     void shed() {
@@ -112,11 +118,12 @@ final class CityTowers {
     /** Null for a part that stands alone, keeping its original look. */
     Member member(Building feature) {
         if (!eligible(feature)) return null;
-        Member cached = members.get(feature.id());
+        var key = CityBuildingKey.of(feature, v5);
+        Member cached = members.get(key);
         if (cached != null) return cached == NONE ? null : cached;
         Part own = part(feature);
         Member made = own == null ? null : resolve(own);
-        members.put(feature.id(), made == null ? NONE : made);
+        members.put(key, made == null ? NONE : made);
         return made;
     }
 
@@ -185,7 +192,8 @@ final class CityTowers {
      * Every member reaches the same set of parts.
      */
     private Component component(Part start) {
-        Component cached = components.get(start.id());
+        var key = CityBuildingKey.of(start.b, v5);
+        Component cached = components.get(key);
         if (cached != null) return cached;
         Map<Long, Part> found = new TreeMap<>();
         found.put(start.id(), start);
@@ -211,8 +219,10 @@ final class CityTowers {
             }
         }
         Component made = bounded && found.size() > 1 ? group(found) : SINGLE;
-        if (bounded) for (long id : found.keySet()) components.put(id, made);
-        else components.put(start.id(), SINGLE);
+        // A different starting window may see a different copy of a neighbour with the
+        // same ID. Only publish the component we actually searched for in V5.
+        if (v5 || !bounded) components.put(key, made);
+        else for (Part part : found.values()) components.put(CityBuildingKey.of(part.b, false), made);
         return made;
     }
 

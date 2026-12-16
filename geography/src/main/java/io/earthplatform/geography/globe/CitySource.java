@@ -34,6 +34,7 @@ public final class CitySource {
     private final GlobeProjection projection;
     private final boolean rich;
     private final boolean urban;
+    private final boolean v5;
     private final RegionLookup regions;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
@@ -156,7 +157,8 @@ public final class CitySource {
     public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions,
                       boolean urban, boolean overture) {
         this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, urban,
-                urban && overture ? new OvertureSnapshots(world, online) : null), projection, true, regions, urban);
+                urban && overture ? new OvertureSnapshots(world, online) : null)::at,
+                projection, true, regions, urban, urban && overture);
     }
 
     CitySource(CityTiles tiles, GlobeProjection projection) {
@@ -172,6 +174,12 @@ public final class CitySource {
     }
 
     CitySource(Snapshots tiles, GlobeProjection projection, boolean rich, RegionLookup regions, boolean urban) {
+        this(tiles, projection, rich, regions, urban, false);
+    }
+
+    private CitySource(Snapshots tiles, GlobeProjection projection, boolean rich, RegionLookup regions,
+                       boolean urban, boolean v5) {
+        this.v5 = v5;
         this.urban = urban;
         this.tiles = tiles;
         this.projection = projection;
@@ -503,6 +511,7 @@ public final class CitySource {
             boolean pyramid = shape != null && shape.pyramid();
             Architecture architecture = house.architecture();
             Lot whole = shape != null && shape.complete() ? lot : null;
+            Lot neighbourLot = lot;
             List<double[]> cuts = new ArrayList<>(lot.cuts);
             boolean changed = false;
             List<Fragment> fragments = new ArrayList<>(4);
@@ -557,6 +566,7 @@ public final class CitySource {
                         queue.add(new Piece(u, v, part));
                         if (part.building.shape != null && part.building.shape.complete()
                                 && (whole == null || Arrays.compare(part.building.rings.getFirst(),whole.building.rings.getFirst()) < 0)) whole=part;
+                        neighbourLot = part;
                         cuts.addAll(part.cuts);
                         pyramid |= other.pyramid();
                         if (evidence != null && (architecture == null || evidence.radius() > architecture.radius()))
@@ -580,14 +590,61 @@ public final class CitySource {
             }
             if (!changed && !mixed && (shape == null || pyramid == shape.pyramid())
                     && Objects.equals(architecture, house.architecture())) return new Joined(house, members);
-            List<double[]> rings = outlines(merged);
+            // A single buffered duplicate can add a sliver at each rounded clip endpoint.
+            // Keep the original vertices only if re-clipping them explains the entire copy.
+            // Real joins, including courtyards and multi-tile cuts, keep the full union.
+            Lot original = lot.cuts.isEmpty() ? lot : neighbourLot;
+            boolean exact = v5 && members.size() == 2 && original.cuts.isEmpty()
+                    && original.bounds.equals(merged.getBounds2D())
+                    && clippedCopy(original, original == lot ? neighbourLot : lot);
+            List<double[]> rings = exact ? original.building.rings : outlines(merged);
             // Mixed groups have no single source ID, regardless of the starting tile.
             BuildingShape joinedShape = shape == null && !mixed ? null : new BuildingShape(mixed ? 0 : sourceId,
-                    pyramid, complete(rings, cuts), pyramid ? null : architecture);
+                    pyramid, exact || complete(rings, cuts), pyramid ? null : architecture);
             long id = landmarkIdentity(identity(merged.getBounds2D(), house.height, house.base), joinedShape);
             Building result = rings.isEmpty() ? house : new Building(id, rings, house.height, house.base, house.colour, null, joinedShape);
             return new Joined(result, members);
         }
+    }
+
+    private boolean clippedCopy(Lot whole, Lot piece) {
+        if (!projection.isWebMercator() || piece.cuts.size() != 1
+                || whole.building.rings.size() != 1 || piece.building.rings.size() != 1) return false;
+        double[] ring = whole.building.rings.getFirst(), copy = piece.building.rings.getFirst();
+        double[] cut = piece.cuts.getFirst();
+        int axis = cut[0] == cut[2] ? 0 : 1;
+        double boundary = cut[axis];
+        // Walk both rings from the first original vertex after the cut.
+        int i = 0;
+        while (i < copy.length && (copy[i] != cut[0] || copy[i+1] != cut[1])) i += 2;
+        if (i == copy.length) return false;
+        i = (i + 2) % copy.length;
+        if (copy[i] != cut[2] || copy[i+1] != cut[3]) return false;
+        i = (i + 2) % copy.length;
+        int first = 0;
+        while (first < ring.length && (ring[first] != copy[i] || ring[first+1] != copy[i+1])) first += 2;
+        if (first == ring.length || copy.length - 4 >= ring.length) return false;
+        double side = Math.signum(ring[first+axis] - boundary);
+        int j = first;
+        for (int n = 0; n < copy.length - 4; n += 2) {
+            if (copy[i] != ring[j] || copy[i+1] != ring[j+1] || (ring[j+axis] - boundary) * side <= 0) return false;
+            i = (i + 2) % copy.length;
+            j = (j + 2) % ring.length;
+        }
+        // The entire missing arc must lie beyond the clip. Only the two newly encoded
+        // intersections may move, by at most one unit of the z14 integer grid.
+        for (int k = j; k != first; k = (k + 2) % ring.length)
+            if ((ring[k+axis] - boundary) * side >= 0) return false;
+        double unit = projection.worldWidthBlocks() / WORLD;
+        return matchesCut(ring, j, axis, cut, 0, unit) && matchesCut(ring, first, axis, cut, 2, unit);
+    }
+
+    private static boolean matchesCut(double[] ring, int end, int axis, double[] cut, int offset, double unit) {
+        int start = end == 0 ? ring.length - 2 : end - 2;
+        double t = (cut[axis] - ring[start+axis]) / (ring[end+axis] - ring[start+axis]);
+        int along = 1 - axis;
+        double crossing = ring[start+along] + t * (ring[end+along] - ring[start+along]);
+        return Math.abs(crossing - cut[offset+along]) <= unit;
     }
 
     private static boolean clipped(int[] line, int i) {

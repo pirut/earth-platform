@@ -120,6 +120,9 @@ final class CityPlan {
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
         for (var f : features.buildings()) {
+            // The halo still supplies ground and shore evidence above. Resolving a tower
+            // outside this column would query its neighbours just for that context.
+            if (terrain.overtureCities() && outside(f, x0, z0, step * 16)) continue;
             if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
             // Thin parts of taller buildings should not vanish just because the coarser grid
@@ -256,6 +259,19 @@ final class CityPlan {
             if (c.fix != null) plan.lowest = Math.min(plan.lowest, c.fix.floor());
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
+    }
+
+    private static boolean outside(CitySource.Building feature, int x, int z, int width) {
+        double[] ring = feature.rings().getFirst();
+        boolean west = true, east = true, north = true, south = true;
+        for (int i = 0; i < ring.length; i += 2) {
+            west &= ring[i] < x;
+            east &= ring[i] >= x + width;
+            north &= ring[i + 1] < z;
+            south &= ring[i + 1] >= z + width;
+            if (!(west || east || north || south)) return false;
+        }
+        return true;
     }
 
     private Cell cell(int x, int z) {
