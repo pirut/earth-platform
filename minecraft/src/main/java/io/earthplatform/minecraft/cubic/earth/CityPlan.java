@@ -52,14 +52,24 @@ final class CityPlan {
     // root on higher ground and for the centre of an eight-block canopy voxel.
     private static final int CANOPY_CLEARANCE = 40;
     int clearance = 34;
+    boolean hasFloor;
 
     private CityPlan() {}
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
         CityPlan plan = layout(x0, z0, step, terrain, features, resolve, -1, null);
-        if (step == 1 && terrain.overtureCities() && plan != EMPTY && plan.needsTrim())
-            plan.trim(CityGradeTrim.solve(plan, x0, z0, terrain, features, resolve));
+        if (step != 1 || !terrain.overtureCities() || plan == EMPTY) return plan;
+        boolean trim = plan.needsTrim();
+        if (!trim && !plan.hasFloor) return plan;
+        var inputs = CityGradeTrim.inputs(plan, x0, z0, terrain, features, resolve);
+        var streets = trim ? CityGradeTrim.solve(inputs) : null;
+        var floor = plan.hasFloor ? new CityPodiumGrade(inputs) : null;
+        if (trim) plan.trim(streets);
+        if (floor != null) for (int i = 0; i < plan.cells.length; i++) {
+            Cell c = plan.cells[i];
+            if (c != null && c.podium != null && c.podium.floor) c.podium.pave(floor, i);
+        }
         return plan;
     }
 
@@ -129,6 +139,9 @@ final class CityPlan {
         if (terrain.overtureCities()) resolve = CityGalleryRoof.bind(features.buildings(), resolve, x0, z0, step*16);
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
+        boolean overture = terrain.overtureCities();
+        boolean fullNearV5 = target < 0 && step == 1 && overture;
+        boolean platform = false;
         Map<CityBuilding.RoofBand, Cell> mappedRoofs = null;
         var porticos = terrain.overtureCities() ? CityColonnade.find(features.buildings(), x0, z0, step*16) : null;
         for (var f : features.buildings()) {
@@ -137,6 +150,7 @@ final class CityPlan {
             if (terrain.overtureCities() && outside(f, x0, z0, step * 16)) continue;
             if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
+            if (fullNearV5 && b.podium != null && b.podium.platform()) platform = true;
             if (porticos != null) {
                 var portico = CityColonnade.match(porticos, f, b);
                 if (portico != null && portico.place(f, b, x0, z0, step)) continue;
@@ -191,7 +205,6 @@ final class CityPlan {
         }
         double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
-        boolean overture = terrain.overtureCities();
         List<Road> roads = terrain.urbanCities() ? features.roads().stream().map(CityRoads::canonical).toList() : features.roads();
         CityRoadProfiles grades = terrain.urbanCities() ? terrain.roadProfiles() : null;
         if (terrain.urbanCities() && grades == null) grades = new CityRoadProfiles(terrain);
@@ -212,7 +225,6 @@ final class CityPlan {
                 nodes.computeIfAbsent(new Node(r.endX(),r.endZ(),r.layer()), n -> new Arms()).add(-dx/length,-dz/length);
             }
         }
-        boolean fullNearV5 = target < 0 && step == 1 && overture;
         CityRoadProfiles.Sampler sampler = fullNearV5 && grades != null ? grades.sampler(x0, z0) : null;
         for (Road r : roads) {
             int rank = rank(r.kind());
@@ -293,6 +305,9 @@ final class CityPlan {
                 if (span != null) c.support(span, portico, cell, CityGround.protectedVoxel(features.waterfront(),
                         x - (step>>1), z - (step>>1), step));
             }
+            // Finish can suppress a street or discard a frame. Both still own their footprint.
+            boolean candidate = platform && spill == null && (shore == null || shore[cell] == null)
+                    && c.availableForPodium();
             if (!c.finish(groundView != null ? groundView : terrain, x, z, step, mappedRoofs)) {
                 plan.cells[cell] = null;
                 continue;
@@ -310,6 +325,15 @@ final class CityPlan {
             if (!c.clearCanopy && terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
                 c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
             if (fullNearV5 && c.road != null) c.dryMoves = c.resolveDryMoves(features.waterfront(), x, z, sampler);
+            if (candidate && c.parts != null && c.parts.getLast().building().podium != null
+                    && (long)c.top + CANOPY_CLEARANCE <= Integer.MAX_VALUE
+                    && !features.waterfront().has(x, z, CityGround.PROTECTED)) {
+                c.podium = CityPodium.prepare(c.parts, c.ground, c.wet ? c.waterTop : Integer.MIN_VALUE);
+                if (c.podium != null && c.podium.floor) {
+                    c.low = c.structureLow = Math.min(c.low, c.ground);
+                    plan.hasFloor = true;
+                }
+            }
             plan.include(c);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
@@ -508,6 +532,7 @@ final class CityPlan {
 
         private List<CityBuilding.Slice> parts;
         private CityBuilding.Slice pyramid;
+        private CityPodium podium;
         private Block ruin;
         private int clearTop = Integer.MIN_VALUE;
         private int roadCeiling = Integer.MIN_VALUE;
@@ -621,6 +646,21 @@ final class CityPlan {
             parts.removeIf(p -> p.building().tinyPlinth());
             if (!protectedWater && road == null && bridge == null && suspension == null
                     && (shore == null || !shore.overWater())) pierTop = underside;
+        }
+
+        private boolean availableForPodium() {
+            if (parts == null || road != null || bridge != null || elevated != null || decks != null
+                    || suspension != null || shore != null || spill != null || pierTop != Integer.MIN_VALUE
+                    || ruin != null || lamp || pyramid != null) return false;
+            for (var part : parts) {
+                var b = part.building();
+                if (b.frame != null || b.ruins() || b.pyramid != null) return false;
+            }
+            return true;
+        }
+
+        void summarizeFloor(CityPodiumGrade.Sites sites, int i) {
+            if (podium != null && podium.floor) sites.add(i, podium.source, podium.target, podium.shaft);
         }
 
         private boolean finish(Terrain t, int x, int z, int step, Map<CityBuilding.RoofBand, Cell> mappedRoofs) {
@@ -1064,6 +1104,10 @@ final class CityPlan {
             if (y > ground && y < pierTop)
                 return (voxel == 1 && (y <= ground + 2 || y == pierTop - 1)
                         ? CUT_SANDSTONE : SMOOTH_QUARTZ).defaultBlockState();
+            if (podium != null && podium.floor && y <= podium.bottom) {
+                if (voxel == 1) return podium.state(y);
+                if (y < podium.bottom) return null; // Keep the old replacement bound for coarse samples.
+            }
             if (parts != null) {
                 if (voxel == 1 && y > roadY && y < roadCeiling) return AIR.defaultBlockState();
                 for (var p : parts) {
@@ -1080,6 +1124,7 @@ final class CityPlan {
                     if (p.bottom() == p.building().ground && y < p.bottom() && y >= ground)
                         return p.state(y, voxel);
                 }
+                if (voxel == 1 && podium != null && y == podium.seat) return POLISHED_DEEPSLATE.defaultBlockState();
             }
             if (road != null) {
                 if (lamp && voxel == 1 && y > roadY && y <= roadY + 5)

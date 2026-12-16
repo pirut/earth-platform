@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.CitySource.Podium;
 import io.earthplatform.geography.globe.CitySource.Use;
 import java.util.List;
 import net.minecraft.world.level.block.Block;
@@ -98,6 +99,7 @@ final class CityBuilding {
     final CityPyramid pyramid;
     final CityMappedRoof cap;
     final CityBridgeFrame frame;
+    final Podium podium;
     record RoofBand(long sourceId, int ground, int base, int height) {}
     final RoofBand roofBand;
     private final boolean clippedPyramid, gallery;
@@ -111,6 +113,7 @@ final class CityBuilding {
     /** A solid gallery course keeps the original footprint and any fitted pitch. Never cache this copy. */
     CityBuilding(CityBuilding part, Building feature, CityBuilding span) {
         gallery = true;
+        podium = null;
         frame = null;
         urban = true;
         id = part.id;
@@ -138,6 +141,9 @@ final class CityBuilding {
 
     CityBuilding(Building feature, long seed, CityPlan.Terrain terrain) {
         gallery = false;
+        var clue = feature.shape() == null ? null : feature.shape().podium();
+        podium = clue != null && terrain.overtureCities() && feature.parent() == null && feature.shape().complete()
+                ? clue : null;
         rings = feature.rings();
         id = feature.id();
         urban = terrain.urbanCities();
@@ -536,6 +542,12 @@ final class CityBuilding {
     boolean ordinaryRaisedFloor() {
         return bottom > ground && !gallery && hall == null && member == null && spire == null
                 && pyramid == null && cap == null && frame == null && lowRise == null;
+    }
+
+    // Tower membership can change the datum and facade without replacing the original floor.
+    boolean podiumTower() {
+        return bottom > ground && !gallery && hall == null && pyramid == null
+                && cap == null && frame == null && lowRise == null;
     }
 
     boolean galleryPitch() { return gallery && cap != null; }

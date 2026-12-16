@@ -28,6 +28,7 @@ final class CityGradeTrim {
     static final class Input {
         final int[] height = new int[256], floor = new int[256], water = new int[256];
         final byte[] kind = new byte[256], role = new byte[256], moves = new byte[256];
+        final CityPodiumGrade.Sites sites;
         private int[] deck;
         private byte[] decks;
 
@@ -41,6 +42,7 @@ final class CityGradeTrim {
         }
 
         Input(int x0, int z0, CityPlan plan, CityPlan.Terrain terrain) {
+            sites = plan.hasFloor ? new CityPodiumGrade.Sites() : null;
             for (int i = 0; i < 256; i++) {
                 int x = x0 + (i & 15), z = z0 + (i >> 4);
                 CityPlan.Cell cell = plan.cells[i];
@@ -55,6 +57,7 @@ final class CityGradeTrim {
                     floor[i] = cell.trimFloor(height[i]);
                     kind[i] = cell.gradeKind();
                     cell.summarizeStreet(this, i);
+                    if (sites != null) cell.summarizeFloor(sites, i);
                 }
             }
         }
@@ -62,10 +65,36 @@ final class CityGradeTrim {
 
     static CityGradeTrim solve(CityPlan plan, int x0, int z0, CityPlan.Terrain terrain, CitySource.Features features,
                                Function<CitySource.Building, CityBuilding> resolve) {
+        return solve(inputs(plan, x0, z0, terrain, features, resolve));
+    }
+
+    static Inputs inputs(CityPlan plan, int x0, int z0, CityPlan.Terrain terrain, CitySource.Features features,
+                         Function<CitySource.Building, CityBuilding> resolve) {
         Cache cache = terrain.gradeInputs();
         Input center = input(x0, z0, plan, terrain, cache, features, resolve);
+        return new Inputs(center, (dx, dz) -> input(x0 + dx * 16, z0 + dz * 16, null, terrain, cache, features, resolve));
+    }
+
+    /** Keep one unadjusted neighborhood alive across both solves, even if the shared cache is shed. */
+    static final class Inputs {
+        private final Input[] chunks = new Input[9];
+        private final Neighbors neighbors;
+
+        Inputs(Input center, Neighbors neighbors) {
+            chunks[4] = center;
+            this.neighbors = neighbors;
+        }
+
+        Input at(int dx, int dz) {
+            int slot = 4 + dz * 3 + dx;
+            if (chunks[slot] == null) chunks[slot] = neighbors.at(dx, dz);
+            return chunks[slot];
+        }
+    }
+
+    static CityGradeTrim solve(Inputs inputs) {
         CityGradeTrim grid = new CityGradeTrim();
-        grid.solve(center, (dx, dz) -> input(x0 + dx * 16, z0 + dz * 16, null, terrain, cache, features, resolve));
+        grid.run(inputs);
         return grid;
     }
 
@@ -119,12 +148,10 @@ final class CityGradeTrim {
         }
     }
 
-    private void touch(int q, Input[] chunks, Neighbors neighbors) {
+    private void touch(int q, Inputs inputs) {
         if (kind[q] != 0) return;
         int x = q % WIDTH - REACH, z = q / WIDTH - REACH;
-        int dx = x >> 4, dz = z >> 4, slot = 4 + dz * 3 + dx;
-        if (chunks[slot] == null) chunks[slot] = neighbors.at(dx, dz);
-        load(q, chunks[slot], (z & 15) * 16 + (x & 15));
+        load(q, inputs.at(x >> 4, z >> 4), (z & 15) * 16 + (x & 15));
     }
 
     private void enqueue(int p) {
@@ -133,8 +160,8 @@ final class CityGradeTrim {
         active[count++] = p;
     }
 
-    private int[] expand(Input center, Neighbors neighbors) {
-        Input[] chunks = new Input[9];
+    private int[] expand(Inputs inputs) {
+        Input center = inputs.at(0, 0);
         for (int i = 0; i < 256; i++) {
             int p = index(i);
             load(p, center, i);
@@ -144,30 +171,30 @@ final class CityGradeTrim {
         int start = 0;
         for (int d = 0; d < REACH; d++) {
             int end = limit[d] = count;
-            if (d == 0) seedLifts(chunks, neighbors);
-            for (; start < end; start++) expandFrom(active[start], d, chunks, neighbors);
+            if (d == 0) seedLifts(inputs);
+            for (; start < end; start++) expandFrom(active[start], d, inputs);
         }
         return limit;
     }
 
     // Called with the distance-zero limit already frozen. Every lift needs its
     // neighbours' seventh pass, even when the centre has no dry lowerers.
-    private void seedLifts(Input[] chunks, Neighbors neighbors) {
+    private void seedLifts(Inputs inputs) {
         for (int i = 0; i < 256; i++) {
             int p = index(i);
             if (!lifts(p)) continue;
             for (int edge : EDGES) {
                 int q = p + edge;
-                touch(q, chunks, neighbors);
+                touch(q, inputs);
                 if (lowers(q)) enqueue(q);
             }
         }
     }
 
-    private void expandFrom(int p, int d, Input[] chunks, Neighbors neighbors) {
+    private void expandFrom(int p, int d, Inputs inputs) {
         for (int edge : EDGES) {
             int q = p + edge;
-            touch(q, chunks, neighbors);
+            touch(q, inputs);
             if (lowers(p) ? lowers(q) : moves[q] == REPAIR) enqueue(q);
             floor[p] = Math.max(floor[p], water[q]);
             if (!lowers(p)) continue;
@@ -176,7 +203,7 @@ final class CityGradeTrim {
             // will load r at d + 2. Across any other q we need r's static
             // summary only. Touching it must not shorten a later BFS path.
             if (d <= REACH - 2 && role[p] == DRIVER && role[q] == DRIVER && !lowers(q))
-                touch(q + edge, chunks, neighbors);
+                touch(q + edge, inputs);
         }
     }
 
@@ -187,7 +214,11 @@ final class CityGradeTrim {
     }
 
     void solve(Input center, Neighbors neighbors) {
-        int[] limit = expand(center, neighbors);
+        run(new Inputs(center, neighbors));
+    }
+
+    private void run(Inputs inputs) {
+        int[] limit = expand(inputs);
         long[] nextDesired = desired.clone();
         int[] previous = actual.clone(), next = actual.clone();
         // A cell at distance d needs only 8-d passes. The second neighbour is
