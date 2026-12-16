@@ -23,13 +23,12 @@ import static net.minecraft.world.level.block.Blocks.*;
  * Urban ground (V4 only). Earth's hydrology can flood mapped city ground that the map keeps
  * dry: streets, lots and plazas become shallow lakes, sand bars and gullies full of plants.
  *
- * <p>Order of evidence, all from inside a 12-block halo, so every chunk, the tree placement
- * probe and the first three zoom levels reach the same answer for a column:
+ * <p>Order of evidence for near chunks, tree placement and the first three zoom levels:
  * <ol>
  * <li>Exposed water polygons, open waterway lines and piers keep Earth's water (bridges stay above).
  * <li>Mapped paved roads, building footprints and parking lots are dry, even in a park.
  * <li>A two-block bank, corroborated beach or wilderness keeps its natural ground. Elsewhere
- *     a dense block or a corroborated park drops false water to dry ground and keeps it green.
+ *     use the local 12-block halo first, then the street grid around open plazas and lawns.
  * </ol>
  * A fixed column is rebuilt solid from the lowest carved bed to the local dry grade (never
  * below the old waterline) and cleared of water and water plants up to the old surface.
@@ -50,7 +49,7 @@ final class CityGround {
     private static final int NATURE = GRASS | PITCH | WOOD | PARK;
 
     // Evidence raster bits.
-    private static final int ROAD = 1, FOOT = 2, LOT = 4, WATER = 8, BEACH = 16, GREEN = 32, PARKLAND = 64;
+    private static final int ROAD = 1, FOOT = 2, LOT = 4, WATER = 8, BEACH = 16, GREEN = 32, PARKLAND = 64, FOREST = 128;
     private static final int DEVELOPED = ROAD | FOOT | LOT;
     private static final int[][] DIRECTIONS = {{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1}};
 
@@ -193,6 +192,79 @@ final class CityGround {
         return false;
     }
 
+    /**
+     * Open plazas and park edges can be wider than the local halo. Count occupied 32-block
+     * squares, so a subdivided building or many short segments of one road cannot pass for
+     * a city. The same 128-block core and 192-block halo serve shore and road profiles.
+     */
+    private static final class District {
+        private static final int MIN_LOTS = 12;
+        private static final int LOTS = 1, EAST_WEST = 2, NORTH_SOUTH = 4;
+        private static final byte RURAL = 1, EDGE = 2, INTERIOR = 3;
+        private final int left, north;
+        private final byte[] use = new byte[16 * 16], result = new byte[16 * 16];
+
+        District(CityPlan.Terrain terrain, int x, int z) {
+            left = (x & ~127) - 192;
+            north = (z & ~127) - 192;
+            CitySource.Features context = terrain.surroundings(left, north, 512);
+            if (context == null || context.buildings().size() < MIN_LOTS || context.roads().size() < 2) return;
+            for (var b : context.buildings()) {
+                if (b.base() > 2 || b.rings().isEmpty() || b.rings().getFirst().length < 6) continue;
+                double[] ring = b.rings().getFirst();
+                double minX = Double.POSITIVE_INFINITY, minZ = minX, maxX = -minX, maxZ = -minZ;
+                for (int k = 0; k + 1 < ring.length; k += 2) {
+                    minX = Math.min(minX, ring[k]); maxX = Math.max(maxX, ring[k]);
+                    minZ = Math.min(minZ, ring[k+1]); maxZ = Math.max(maxZ, ring[k+1]);
+                }
+                mark((minX + maxX) * .5, (minZ + maxZ) * .5, LOTS);
+            }
+            for (var r : context.roads()) {
+                if (r.dirt() || r.bridge() || r.layer() != 0) continue;
+                switch (r.kind()) {
+                    case "primary", "secondary", "tertiary", "minor", "residential", "living_street", "unclassified" -> {}
+                    default -> { continue; }
+                }
+                double dx = r.endX() - r.x(), dz = r.endZ() - r.z();
+                if (dx == 0 && dz == 0) continue;
+                int direction = Math.abs(dx) >= Math.abs(dz) ? EAST_WEST : NORTH_SOUTH;
+                int steps = Math.clamp((int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / 16), 1, 64);
+                for (int k = 0; k <= steps; k++)
+                    mark(r.x() + dx * k / steps, r.z() + dz * k / steps, direction);
+            }
+        }
+
+        private void mark(double x, double z, int bit) {
+            int i = (int) Math.floor((x - left) / 32), j = (int) Math.floor((z - north) / 32);
+            if (i >= 0 && j >= 0 && i < 16 && j < 16) use[j * 16 + i] |= bit;
+        }
+
+        boolean developed(int x, int z, boolean lawn) {
+            int i = (x - left) >> 5, j = (z - north) >> 5, k = j * 16 + i;
+            if (result[k] == 0) result[k] = classify(i, j);
+            return result[k] >= (lawn ? EDGE : INTERIOR);
+        }
+
+        // Once per occupied square (at most 16 per plan). Only mapped lawns may extend
+        // beyond the street grid. An unmarked gap needs buildings on three sides.
+        private byte classify(int i, int j) {
+            int lots = 0, sides = 0, along = 0, across = 0, nearest = 6;
+            for (int dz = -5; dz <= Math.min(5, 15 - j); dz++) for (int dx = -5; dx <= Math.min(5, 15 - i); dx++) {
+                int bits = use[(j + dz) * 16 + i + dx];
+                if ((bits & LOTS) != 0) {
+                    lots++;
+                    if (dx != 0 && dz != 0) sides |= 1 << ((dx > 0 ? 1 : 0) + (dz > 0 ? 2 : 0));
+                }
+                if ((bits & EAST_WEST) != 0) along++;
+                if ((bits & NORTH_SOUTH) != 0) across++;
+                if ((bits & (EAST_WEST | NORTH_SOUTH)) != 0)
+                    nearest = Math.min(nearest, Math.max(Math.abs(dx), Math.abs(dz)));
+            }
+            if (lots < MIN_LOTS || along < 3 || across < 3 || along + across < 12 || nearest > 3) return RURAL;
+            return nearest <= 2 && Integer.bitCount(sides) >= 3 ? INTERIOR : EDGE;
+        }
+    }
+
     /** Voxel-centre lattice over the plan plus the evidence halo, anchored to world coordinates. */
     private static final class Grid {
         final int x0, z0, step, h, n, ox, oz, gx, gz;
@@ -203,6 +275,7 @@ final class CityGround {
         final int[] land, water;
         int[] latLand, latWater;
         int[] dev, built;
+        District district;
 
         Grid(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
             this.x0 = x0; this.z0 = z0; this.step = step;
@@ -240,7 +313,7 @@ final class CityGround {
             return survey.any() ? survey : null;
         }
 
-        /** Mapped evidence only, before any terrain probe. False when nothing nearby is developed. */
+        /** Mapped evidence only, before any terrain probe. Include mapped lawns even without a nearby road. */
         private boolean mark() {
             boolean developed = false;
             if (!map.isEmpty() && map.mayHave(PROTECTED | SAND | NATURE | PARKING)) {
@@ -252,9 +325,10 @@ final class CityGround {
                     if ((f & SAND) != 0) m |= BEACH;
                     if ((f & NATURE) != 0) m |= GREEN;
                     if ((f & PARK) != 0) m |= PARKLAND;
+                    if ((f & WOOD) != 0) m |= FOREST;
                     if ((f & PARKING) != 0) m |= LOT;
                     marks[j * n + i] = m;
-                    developed |= (m & LOT) != 0;
+                    developed |= (m & LOT) != 0 || (m & (GREEN | WATER | BEACH | FOREST)) == GREEN;
                 }
             }
             double half = (step >> 1) + .5;
@@ -434,10 +508,31 @@ final class CityGround {
             boolean evidence = (m & DEVELOPED) != 0;
             int bankRadius = (BANK + step - 1) / step;
             boolean bank = near(i, j, bankRadius, k -> (marks[k] & WATER) != 0);
-            boolean beach = corroborated(i, j, BEACH);
+            if (!evidence && (bank || (m & (BEACH | FOREST)) != 0)) return null;
             boolean park = corroborated(i, j, PARKLAND) && sum(dev, n, i - h, j - h, i + h, j + h) > 0;
-            boolean urban = dense(i, j) || park;
-            Block cover = (m & LOT) != 0 && (m & GREEN) == 0 ? ANDESITE : GRASS_BLOCK;
+            boolean wet = unmappedWater(i, j, true) != Integer.MIN_VALUE;
+            if (!wet && ((m & ROAD) != 0 || bank || corroborated(i, j, BEACH))) return null;
+            boolean rim = !wet && nearFalseWater(i, j, (RIM + step - 1) / step);
+            if (!wet && !rim && (step != 1 || evidence || (m & (BEACH | GREEN)) != 0
+                    || land(i, j) > EarthGenerator.SEA + 2 || !falseBeach(i, j))) return null;
+
+            boolean plaza = false;
+            if (!evidence && !park && !dense(i, j)) {
+                boolean lawn = (m & GREEN) != 0;
+                // Far plans span several near chunks. A street at the opposite end of a
+                // far plan cannot establish local evidence for an otherwise blank chunk.
+                if (!lawn) {
+                    int size = 16 / step;
+                    int a = (i - h) / size * size, b = (j - h) / size * size;
+                    int span = size + 2 * h - 1;
+                    if (sum(dev, n, a, b, Math.min(n - 1, a + span), Math.min(n - 1, b + span)) == 0) return null;
+                }
+                if (district == null) district = new District(terrain, x0, z0);
+                if (!district.developed(wx(i), wz(j), lawn)) return null;
+                plaza = !lawn;
+            }
+            Block cover = plaza || (m & LOT) != 0 && (m & GREEN) == 0 ? ANDESITE : GRASS_BLOCK;
+            boolean natural = !evidence && !plaza;
             int fullLand = land(i, j), fullWater = water(i, j);
             int floor = fullLand, top = fullWater, high = fullLand;
             if (lattice != null) {
@@ -447,26 +542,19 @@ final class CityGround {
                 high = Math.max(high, latLand[k]);
                 top = Math.max(top, latWater[k]);
             }
-            if (unmappedWater(i, j, true) != Integer.MIN_VALUE) {
-                if (!evidence && (bank || beach || !urban)) return null;
+            if (wet) {
                 int dry = dryGrade(i, j);
                 int line = Math.max(high, top);
                 int grade = Math.min(Math.max(line, dry), line + LIFT);
-                return new Fix(grade, Math.min(floor, grade), Math.max(top, spill(i, j)), !evidence, cover);
+                return new Fix(grade, Math.min(floor, grade), Math.max(top, spill(i, j)), natural, cover);
             }
-            // Street grades belong to the road profiles; only lots, footprints and open ground are refilled here.
-            if ((m & ROAD) != 0 || bank || beach || !(evidence || urban)) return null;
-            if (!nearFalseWater(i, j, (RIM + step - 1) / step)) {
-                // Extend only the sandy surface, never the grading radius.
-                if (step != 1 || evidence || (m & (BEACH | GREEN)) != 0
-                        || high > EarthGenerator.SEA + 2 || !falseBeach(i, j)) return null;
-                return new Fix(high, high, Integer.MIN_VALUE, true, cover);
-            }
+            // Extend only the sandy surface, never the grading radius.
+            if (!rim) return new Fix(high, high, Integer.MIN_VALUE, natural, cover);
             int dry = dryGrade(i, j);
             int grade = dry > high + 1 ? Math.min(dry, high + LIFT) : high;
             // A footprint or lot on its own grade already covers any false sand.
             if (grade == high && evidence) return null;
-            return new Fix(grade, Math.min(floor, grade) - 3, spill(i, j), !evidence, cover);
+            return new Fix(grade, Math.min(floor, grade) - 3, spill(i, j), natural, cover);
         }
     }
 

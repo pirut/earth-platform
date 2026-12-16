@@ -78,6 +78,124 @@ class CityGroundTest {
         }
     }
 
+    private static final class DistrictGround extends Ground {
+        Features context;
+        int queries;
+
+        DistrictGround(Ground terrain, Features context) {
+            super(terrain.height, terrain.water);
+            this.context = context;
+        }
+
+        @Override public Features surroundings(int x, int z, int width) {
+            assertEquals(512, width);
+            assertEquals(0, (x + 192) & 127);
+            assertEquals(0, (z + 192) & 127);
+            queries++;
+            return context;
+        }
+    }
+
+    /** A street grid enclosing a square much wider than the local evidence halo. */
+    private static Features district() {
+        List<Building> lots = new ArrayList<>();
+        for (int x : new int[]{-108, -44, 44, 108}) for (int z : new int[]{-108, -44, 44, 108})
+            lots.add(box(lots.size(), x, z, 12, 12, 24));
+        List<Road> streets = new ArrayList<>();
+        for (int offset : new int[]{-64, 64}) {
+            streets.add(road(offset, -160, offset, 160, "minor"));
+            streets.add(road(-160, offset, 160, offset, "secondary"));
+        }
+        return new Features(lots, streets);
+    }
+
+    @Test void lawnWithoutLocalStreetsSurvivesTheEmptyPlanCheckAndKeepsItsTrees() {
+        var t = new DistrictGround(channel(-16, -4), district());
+        var lawn = new Features(List.of(), List.of(), map(-140, -140, 280, (x, z) -> x < -8 ? GRASS : PARK));
+        CityPlan full = plan(-16, -16, 1, t, lawn);
+        var input = new CityPlan.PlacementInput(-16, -16, lawn);
+        for (int x = -16; x < -4; x++) {
+            var c = cell(full, x + 16, 8);
+            assertDry(c, BED, BANK, "lawn x=" + x);
+            assertEquals(BANK, c.top());
+            assertTrue(c.keepsVegetation());
+            assertTrue(c.state(BANK, 1).is(Blocks.GRASS_BLOCK));
+            for (int y = BED; y <= BANK; y++) assertFalse(c.state(y, 1).isAir());
+            assertNull(c.state(BANK + 6, 1));
+            var root = CityPlan.placementCell(x, -8, t, input, b -> fail("no buildings on the lawn"));
+            assertEquals(c.top(), root.top());
+            assertTrue(root.keepsVegetation());
+            for (int y = BED; y <= BANK + 6; y++) assertSame(c.state(y, 1), root.state(y, 1));
+        }
+        // One shore window and one ground window each for the full plan and all roots together.
+        assertEquals(4, t.queries);
+        t.urban = false;
+        assertSame(CityPlan.EMPTY, plan(-16, -16, 1, t, lawn));
+    }
+
+    @Test void openStreetGapAndMappedGrassAgreeAtNearAndFarLevels() {
+        var t = new DistrictGround(channel(-160, 160), district());
+        var streets = new Features(List.of(), List.of(road(-160, 0.5, 160, 0.5, "minor")));
+        var grass = new Features(List.of(), List.of(), map(-12, -12, 152, (x, z) -> GRASS));
+        for (int step : new int[]{1, 2, 4, 8}) {
+            int i = 12 / step;
+            var plaza = cell(plan(0, 0, step, t, streets), i, i);
+            assertDry(plaza, BED, LINE, "plaza at step " + step);
+            assertTrue(plaza.state(LINE, step).is(Blocks.ANDESITE));
+            assertFalse(plaza.keepsVegetation());
+            var lawn = cell(plan(0, 0, step, t, grass), i, i);
+            assertDry(lawn, BED, LINE, "grass at step " + step);
+            assertTrue(lawn.state(LINE, step).is(Blocks.GRASS_BLOCK));
+            assertTrue(lawn.keepsVegetation());
+        }
+        var dry = new DistrictGround(channel(200, 208), t.context);
+        dry.lattice = t;
+        var far = plan(0, 0, 4, dry, streets);
+        assertDry(cell(far, 3, 3), BED, BANK, "far lattice only");
+        assertNull(cell(far, 3, 14), "the street is outside this near chunk and halo");
+    }
+
+    @Test void buildingsOnOneSideSupportALawnButDoNotDrainUnmarkedWater() {
+        var lots = new ArrayList<Building>();
+        for (int x : new int[]{44, 76, 108}) for (int z : new int[]{-108, -44, 44, 108})
+            lots.add(box(lots.size(), x, z, 12, 12, 18));
+        var t = new DistrictGround(channel(-20, 40), new Features(lots, district().roads()));
+        var f = new Features(List.of(), List.of(road(-40, 1.5, 40, 1.5, "minor")),
+                map(-12, -12, 40, (x, z) -> x < 8 ? GRASS : 0));
+        var p = plan(0, 0, 1, t, f);
+        assertDry(cell(p, 5, 13), BED, LINE, "park edge");
+        assertNull(cell(p, 10, 13), "open water on the same side of the road");
+    }
+
+    @Test void onlyWetLocalCandidatesConsultTheDistrictAndKeepWaterBanksAndNaturalCover() {
+        var t = new DistrictGround(channel(-60, 60), district());
+        var empty = new Features(List.of(), List.of());
+        var grass = new Features(List.of(), List.of(), map(-12, -12, 40, (x, z) -> GRASS));
+        assertNull(CityGround.survey(0, 0, 1, t, empty));
+        assertEquals(0, t.queries);
+        var dry = new DistrictGround(channel(60, 80), t.context);
+        assertNull(CityGround.survey(0, 0, 1, dry, grass));
+        assertEquals(0, dry.queries);
+        for (int flag : new int[]{LAKE, OCEAN, WATERWAY, POOL, PIER, WOOD, SAND}) {
+            var f = new Features(List.of(), List.of(), map(-12, -12, 40, (x, z) -> GRASS | (x == 7 ? flag : 0)));
+            var survey = CityGround.survey(0, 0, 1, t, f);
+            assertNull(survey.fix(7), "protected feature " + flag);
+            if ((flag & CityGround.PROTECTED) != 0)
+                for (int x = 5; x <= 9; x++) assertNull(survey.fix(x), "bank at " + x);
+            assertNotNull(survey.fix(10));
+        }
+        assertEquals(7, t.queries);
+        t.context = null;
+        assertNull(CityGround.survey(0, 0, 1, t, grass));
+        var city = district();
+        t.context = new Features(List.of(), city.roads());
+        assertNull(CityGround.survey(0, 0, 1, t, grass));
+        var oneRoad = new ArrayList<Road>();
+        for (int z = -160; z < 160; z += 8) oneRoad.add(road(12, z, 12, z + 8, "primary"));
+        t.context = new Features(city.buildings(), oneRoad);
+        assertNull(CityGround.survey(0, 0, 1, t, grass));
+    }
+
     @Test void noWaterfrontWetStreetAndLotAreRebuiltDryInV4Only() {
         Ground t = channel(20, 40);
         var features = new Features(List.of(box(1, 22, 11, 8, 4, 20)),
