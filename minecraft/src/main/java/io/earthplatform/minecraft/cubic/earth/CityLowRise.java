@@ -22,6 +22,8 @@ import static net.minecraft.world.level.block.Blocks.*;
  */
 final class CityLowRise {
     enum Kind { OUTBUILDING, HOME, ROW, SHOP, BLOCK }
+    private enum Windows { ORDINARY, SHOP, SASH, DISPLAY }
+    private static final int WINDOW=1, DISPLAY=2;
     private record Bounds(double minX, double minZ, double maxX, double maxZ) {
         double x() { return (minX + maxX) * .5; }
         double z() { return (minZ + maxZ) * .5; }
@@ -73,7 +75,8 @@ final class CityLowRise {
     private final double ridgeX, ridgeZ, ridgeMid, ridgeHalf;
     private final Roof shape;
     private final int rise, floors;
-    private final boolean enriched, garage, shed;
+    private final boolean enriched, garage, shed, display, cornice;
+    private final Block casing;
     private final Block opaqueWall, opaqueRoof;
     private final long hash;
     private final Block wall, trim, frame, glass, roof, stair, floor, coping, join;
@@ -161,8 +164,9 @@ final class CityLowRise {
                 && (nearby >= 6 || urbanRoad && nearby >= 3)) baseline=Kind.SHOP;
         else if (small && shared == 0) baseline=Kind.HOME;
         else baseline=Kind.BLOCK;
-        Kind home = measuredV5 && small && !tiny && measured>=3 && measured<=18
-                ? homeKind(feature, use, measured, shared>0, selected, setback, neighbors, scale) : null;
+        boolean homeEligible = measuredV5 && small && !tiny && measured>=3 && measured<=18
+                && homeLot(feature,neighbors);
+        Kind home = homeEligible ? homeKind(feature, use, measured, shared>0, selected, setback, neighbors, scale) : null;
         kind = home == null ? baseline : home;
         garage = kind == Kind.OUTBUILDING && use == Use.GARAGE;
         shed = kind == Kind.OUTBUILDING && use == Use.SHED;
@@ -196,10 +200,28 @@ final class CityLowRise {
         coping=warm ? wall : trim;
         join=COBBLED_DEEPSLATE;
         boolean regular = Math.min(width,depth)>=4 && rings.size()==1 && rectangular(rings.getFirst(),roofSpan);
-        // Reclassifying a lot must not add a gable to its mapped or previously flat roof.
+        // A fallback can still have a door, but carries no evidence of a street frontage.
+        boolean street=terrain.overtureCities() && selected>=0 && front==selected;
+        var d=feature.details();
+        display=street && regular && kind!=Kind.SHOP && kind!=Kind.OUTBUILDING
+                && feature.shape()!=null && feature.shape().shopfront()
+                && (d==null || d.kind().isEmpty() && d.subtype().isEmpty());
+        boolean attached=street && homeEligible && kind==Kind.ROW
+                && (home==Kind.ROW || use==Use.ATTACHED || use==Use.HOME && shared>0);
+        casing=attached ? (PALE.contains(wall) ? POLISHED_DEEPSLATE : SMOOTH_SANDSTONE) : null;
+        boolean bareRoof=d!=null && d.roofColor().isEmpty() && d.roofMaterial().isEmpty() && evidence.roof()==null;
+        cornice=attached && bareRoof;
+
+        // Preserve the old pitch decision outside a proven detached home with no mapped finishes.
+        boolean detached=street && home==Kind.HOME && enriched && regular && height>=4
+                && bareRoof && d.roofShape().isEmpty() && d.roofHeight()==0
+                && evidence.shape()==Roof.UNKNOWN && evidence.rise()==0 && evidence.wall()==null
+                && feature.colour().isBlank() && d.facadeColor().isEmpty() && d.facadeMaterial().isEmpty()
+                && edges.stream().noneMatch(e->e.touch!=null);
         boolean localPitch = (baseline==Kind.HOME || baseline==Kind.OUTBUILDING)
                 && (!warm || roll(5) < 55+8*((int)district & 3));
         shape = !regular ? Roof.FLAT : evidence.shape()!=Roof.UNKNOWN ? evidence.shape()
+                : detached ? (warm ? Roof.HIP : Roof.GABLE)
                 : localPitch || evidence.rise()>0 ? Roof.GABLE : Roof.FLAT;
         // Reserve at least a floor slab and two blocks of air per plausible storey.
         int count = evidence.floors();
@@ -230,16 +252,21 @@ final class CityLowRise {
                 && d!=null && !d.id().isBlank() && d.parentId().isEmpty() && !d.hasParts();
     }
 
-    private Kind homeKind(Building f,Use use,int measured,boolean shared,int selected,double setback,
-                          List<Neighbor> neighbors,double scale) {
-        if(!whole(f) || f.shape().shopfront() || neighbors.size()==NEIGHBOR_LIMIT) return null;
+    private boolean homeLot(Building f,List<Neighbor> neighbors) {
+        if(!whole(f) || f.shape().shopfront() || neighbors.size()==NEIGHBOR_LIMIT) return false;
         var d=f.details();
-        if(!d.subtype().isEmpty() && !d.subtype().equals("residential")) return null;
+        if(!d.subtype().isEmpty() && !d.subtype().equals("residential")) return false;
         for(Neighbor n:neighbors) {
             Bounds b=n.bounds;
             if(n.building.base()>0 && b.minX<bounds.maxX && b.maxX>bounds.minX
-                    && b.minZ<bounds.maxZ && b.maxZ>bounds.minZ) return null;
+                    && b.minZ<bounds.maxZ && b.maxZ>bounds.minZ) return false;
         }
+        return true;
+    }
+
+    private Kind homeKind(Building f,Use use,int measured,boolean shared,int selected,double setback,
+                          List<Neighbor> neighbors,double scale) {
+        var d=f.details();
         if(measured>12 && (use==Use.HOME || use==Use.ATTACHED))
             return use==Use.ATTACHED || shared ? Kind.ROW : Kind.HOME;
         if(selected<0 || !d.kind().isEmpty() && !d.kind().equals("residential")) return null;
@@ -382,13 +409,19 @@ final class CityLowRise {
             if(!coped || party) top--;
         }
         double door=edge==null ? 0 : door(edge);
-        // Slice's compact decoration fields are private to this architecture path: along is the
-        // window column flag, chimney the parapet or seam ring, dormer a solid party wall.
+        // Keep the ordinary window bit for every upper storey, even above a display bay.
+        // Chimney marks the parapet or seam ring, dormer a solid party wall.
         boolean entry=frontage && Math.abs(along-door)<(garage ? 1.55 : .8) && (!enriched || !party);
-        boolean column=shell && !party && !garage && !shed && (edge!=null ? window(pos,span,edge,frontage)
-                : end>=1.25 && Math.floorMod((int)Math.floor(along),4)==1);
+        int columns=0;
+        if(shell && !party && !garage && !shed) {
+            Windows windows=frontage && casing!=null ? Windows.SASH
+                    : frontage && kind==Kind.SHOP ? Windows.SHOP : Windows.ORDINARY;
+            if(edge!=null ? window(pos,span,edge,windows) : end>=1.25 && Math.floorMod((int)Math.floor(along),4)==1)
+                columns|=WINDOW;
+            if(display && frontage && window(pos,span,edge,Windows.DISPLAY)) columns|=DISPLAY;
+        }
         // v is the door offset in quarters, kit the signed roof slope.
-        return new CityBuilding.Slice(building,top,eave,column ? 1 : 0,nearest,
+        return new CityBuilding.Slice(building,top,eave,columns,nearest,
                 frontage ? (int)Math.round((along-door)*4) : 0,
                 shell,entry,end<1,coped,party,distance,end,slope);
     }
@@ -402,7 +435,10 @@ final class CityLowRise {
         int walls=s.eave()-b.bottom;
         int storey=storey(walls);
         int row=Math.floorMod(level,storey);
-        if(floors>0 && level<walls && (b.cap==null || 3*floors<=walls)) {
+        boolean divided=floors>0 && (b.cap==null || 3*floors<=walls);
+        // The first span can be longer than the current storey when floors divide unevenly.
+        int firstSpan=display && frontage ? (divided ? Math.ceilDiv(walls,floors) : storey) : 0;
+        if(divided && level<walls) {
             // Divide any spare metres across storeys, keeping the last window below the roof.
             int index=level*floors/walls;
             int start=Math.ceilDiv(index*walls,floors);
@@ -425,6 +461,7 @@ final class CityLowRise {
                 return (voxel>1 ? opaqueRoof : roof).defaultBlockState();
             }
             Block cap=s.chimney() && b.height>=5 ? party ? join : coping : roof;
+            if(cornice && frontage && s.chimney() && !party && !s.corner()) cap=casing;
             return (voxel>1 ? opaque(cap) : cap).defaultBlockState();
         }
         if(rise>0 && y>=s.eave()) return (voxel>1 || party ? opaqueWall : wall).defaultBlockState();
@@ -432,11 +469,21 @@ final class CityLowRise {
         // runs to the fascia. A pitched house glazes up to its eaves.
         int glassTop=Math.min(storey-1,storey>=6 ? storey-2 : 3),glassBottom=Math.max(2,glassTop-2);
         if(kind==Kind.SHOP && frontage && level<storey) { glassTop=storey-1;glassBottom=2; }
+        boolean sash=frontage && casing!=null;
+        if(sash && (storey==3 || walls==3)) glassBottom=1;
+        boolean shopfront=level<firstSpan;
+        // Leave two courses of glazing where possible. Never borrow an upper floor for a lintel.
+        int lintel=firstSpan>=5 ? firstSpan-1 : -1;
+        if(shopfront) {
+            glassBottom=2;
+            glassTop=lintel>0 ? lintel-1 : firstSpan-1;
+        }
+        boolean window=(s.along() & (shopfront ? DISPLAY : WINDOW))!=0;
         boolean door=frontage && walls>=(enriched ? 3 : 4) && Math.abs(s.v())<=(garage ? 10 : 6) && level<=3;
         if(voxel>1) {
             // Coarse samples keep exactly the same massing, but never transparent roof or
             // facade holes. Windows remain occasional small grey accents at the first far level.
-            if(voxel<=2 && s.edge() && !party && !s.corner() && s.along()==1
+            if(voxel<=2 && s.edge() && !party && !s.corner() && window
                     && row>=glassBottom && row<=glassTop && !door)
                 return CLAY.defaultBlockState();
             return opaqueWall.defaultBlockState();
@@ -451,10 +498,13 @@ final class CityLowRise {
         // Only the ground storey is reserved: upper floors window straight above the door.
         if(door) {
             if(s.entry() && level<=2) return AIR.defaultBlockState();
-            return frame.defaultBlockState();
+            if(!sash) return frame.defaultBlockState();
+            if(!s.corner()) return casing.defaultBlockState();
         }
         if(s.corner()) return wall.defaultBlockState();
-        if(s.along()==1) {
+        if(sash && row==0) return casing.defaultBlockState();
+        if(level==lintel) return trim.defaultBlockState();
+        if(window) {
             if(row>=glassBottom && row<=glassTop) return glass.defaultBlockState();
             if(row==glassBottom-1) return trim.defaultBlockState(); // continuous masonry below the glazing
         }
@@ -473,12 +523,16 @@ final class CityLowRise {
      * the centre of evenly spaced bays and keep a metre of wall at each end. One metre of facade is
      * one cell on an axis-aligned wall and 1.4 on a diagonal, so the width scales and no wall
      * steps past its windows. */
-    private boolean window(double pos,double length,Edge e,boolean frontage) {
+    private static boolean window(double pos,double length,Edge e,Windows windows) {
         if(length<3 || pos<1 || pos>length-1) return false;
-        boolean shop=kind==Kind.SHOP && frontage;
-        int bays=bays(length,shop ? 5 : 4);
+        int bays=bays(length,windows==Windows.SHOP || windows==Windows.DISPLAY ? 5 : 4);
         double pitch=length/bays;
-        int cells=shop ? pitch>=4.8 ? 3 : 2 : pitch>=3.9 ? 2 : 1;
+        int cells=switch(windows) {
+            case ORDINARY -> pitch>=3.9 ? 2 : 1;
+            case SHOP -> pitch>=4.8 ? 3 : 2;
+            case SASH -> 1; // The first four-metre bay shares its centre with doorAt.
+            case DISPLAY -> pitch>=5.5 ? 4 : pitch>=4 ? 3 : 2;
+        };
         double half=cells*.5/Math.max(Math.abs(e.dx),Math.abs(e.dz));
         double centre=(Math.min(bays-1,Math.floor(pos/pitch))+.5)*pitch;
         return pos>=centre-half && pos<centre+half;

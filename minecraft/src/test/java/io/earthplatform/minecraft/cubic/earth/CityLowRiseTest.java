@@ -408,7 +408,7 @@ class CityLowRiseTest {
 
     private static Kind kind(Building b,Terrain t) { return CityLowRise.prepare(b,1234,t).kind; }
 
-    @Test void measuredDetachedHomesKeepTheirHeightAndRoofAcrossClimates() {
+    @Test void measuredDetachedHomesKeepTheirHeightAcrossClimates() {
         for(boolean warm:new boolean[]{true,false}) for(int h:new int[]{3,4,5,6,9,10}) {
             Terrain t=dense(8);
             t.warm=warm;
@@ -422,7 +422,7 @@ class CityLowRiseTest {
                 assertEquals(h<=9 ? Kind.HOME : prior,kind(f,t));
                 CityBuilding b=new CityBuilding(f,1234,t);
                 assertEquals(h,b.height);
-                if(prior!=Kind.HOME) assertEquals(b.top,b.sample(2.5,2.5,1).eave());
+                if(prior!=Kind.HOME) assertEquals(h==3 || h>9,b.top==b.sample(2.5,2.5,1).eave());
             }
         }
     }
@@ -508,10 +508,12 @@ class CityLowRiseTest {
         assertEquals(Kind.HOME,kind(house,street(flush)));
     }
 
-    @Test void reclassificationPreservesMappedRoofsAndDoesNotInventAGable() {
+    @Test void reclassificationPreservesMappedAndUnsupportedRoofShapes() {
         Terrain t=street();
         t.warm=false;
-        for(String roof:List.of("","unknown-shape","flat","gabled","hipped","mansard")) {
+        CityBuilding plain=new CityBuilding(lot(8,16,14,"house",""),1234,t);
+        assertTrue(plain.sample(3.5,7.5,1).eave()<plain.top);
+        for(String roof:List.of("unknown-shape","flat","gabled","hipped","mansard")) {
             int rise=switch(roof) { case "gabled","hipped","mansard" -> 3; default -> 0; };
             var d=new BuildingDetails("id","",false,"house","",14,0,"","",roof,"","",rise,List.of());
             Building f=matched(box(1,0,0,8,16,14),d,false);
@@ -615,6 +617,271 @@ class CityLowRiseTest {
                 assertEquals(1,t.queries);
                 assertEquals(0,t.surveys);
             }
+        }
+    }
+
+    private static Building storeys(int width,int height,int floors,String kind,String material) {
+        return matched(box(1,0,0,width,14,height),new BuildingDetails("id","",false,kind,"",height,floors,
+                "","brick","flat","",material,0,List.of()),false);
+    }
+
+    // Compare every column outside the exposed ground frontage, including all L1 window accents.
+    private static void compareFaces(CityBuilding before,CityBuilding after,int firstSpan) {
+        assertEquals(before.height,after.height);
+        int wider=0,doors=0;
+        for(int step:new int[]{1,2,4,8}) for(double x=before.minX+.5;x<before.maxX;x++)
+            for(double z=before.minZ+.5;z<before.maxZ;z++) {
+                var a=before.sample(x,z,step);
+                var b=after.sample(x,z,step);
+                assertEquals(a==null,b==null);
+                if(a==null) continue;
+                assertEquals(a.entry(),b.entry());
+                assertEquals(a.roof(),b.roof());
+                assertEquals(a.eave(),b.eave());
+                assertEquals(a.along(),firstSpan==0 ? b.along() : b.along()&1);
+                if(b.entry() && b.edge() && step==1) doors++;
+                for(int y=b.bottom();y<=b.roof();y++) {
+                    int level=y-b.bottom();
+                    var old=a.state(y,step);
+                    var state=b.state(y,step);
+                    if(step>1) {
+                        assertFalse(state.isAir());
+                        assertFalse(glass(state.getBlock()));
+                    }
+                    if(z!=.5 || !b.edge() || b.corner() || b.dormer() || level==0 || level>=firstSpan
+                            || y>=b.eave() || b.entry() && level<=3 || step>2) assertSame(old,state);
+                    else if(level==2 && glass(state.getBlock()) && !glass(old.getBlock())) {
+                        wider++;
+                        assertEquals(2,b.along());
+                        assertTrue(after.sample(x,z,2).state(y,2).is(Blocks.CLAY));
+                    }
+                }
+            }
+        if(firstSpan>0) {
+            assertTrue(wider>0);
+            assertTrue(doors>0);
+        }
+    }
+
+    @Test void tenantsChangeOnlyTheExposedGroundBaysEvenWithUnevenFloors() {
+        Terrain t=street(box(2,-8,0,8,14,9),box(3,12,-3,3,3,8));
+        for(int h:new int[]{9,10,11,13,16}) {
+            Building lot=storeys(20,h,3,"","");
+            var plain=new CityBuilding(lot,1234,t);
+            var display=new CityBuilding(matched(lot,lot.details(),true),1234,t);
+            int span=Math.ceilDiv(h,3);
+            compareFaces(plain,display,span);
+            var bay=display.sample(3.5,.5,1);
+            assertTrue(glass(bay.state(66,1).getBlock()));
+            assertNotEquals(Blocks.BRICKS,bay.state(65,1).getBlock());
+            if(span>=5) assertSame(bay.state(65,1),bay.state(64+span-1,1));
+            if(span==4) assertTrue(glass(bay.state(67,1).getBlock()));
+        }
+        Building plain=matched(box(1,0,0,20,14,14),null,false);
+        compareFaces(new CityBuilding(plain,1234,t),new CityBuilding(matched(plain,null,true),1234,t),4);
+    }
+
+    @Test void aTenantCannotReplaceAnEstablishedShopOrUseAFallbackOrIrregularFace() {
+        Building neutral=storeys(20,10,3,"","");
+        Terrain fallback=new Terrain(List.of(),List.of());
+        fallback.overture=true;
+        Terrain old=street();
+        old.overture=false;
+        Terrain explicit=street();
+        for(Terrain t:List.of(old,fallback,dense(8),explicit)) {
+            Building f=t==explicit ? storeys(20,10,3,"retail","") : neutral;
+            if(t!=old && t!=fallback) assertEquals(Kind.SHOP,kind(matched(f,f.details(),true),t));
+            compareFaces(new CityBuilding(f,1234,t),new CityBuilding(matched(f,f.details(),true),1234,t),0);
+        }
+        Terrain t=street();
+        for(Building f:List.of(storeys(20,10,3,"commercial",""),storeys(20,10,3,"apartments",""),
+                lot(4,10,4,"",""),lot(12,3,8,"",""),
+                matched(new Building(1,List.of(new double[]{0,0,20,0,20,6,8,6,8,14,0,14}),10,0,""),
+                        neutral.details(),false)))
+            compareFaces(new CityBuilding(f,1234,t),new CityBuilding(matched(f,f.details(),true),1234,t),0);
+    }
+
+    @Test void provenRowsCaseTheSideDoorAndAlignSingleSashesAtThreeMetresPerFloor() {
+        Building left=box(2,-8,0,8,14,9),right=box(3,8,0,8,14,9);
+        for(String use:List.of("townhouse","house","residential","")) {
+            Terrain t=use.equals("townhouse") ? street() : street(left,right);
+            int h=use.equals("house") || use.equals("townhouse") ? 9 : 15;
+            Building f=storeys(8,h,h/3,use,"");
+            assertEquals(Kind.ROW,kind(f,t));
+            CityBuilding b=new CityBuilding(f,1234,t);
+            for(int story=0;story<h/3;story++) {
+                int y=b.bottom+3*story;
+                for(int level=1;level<=2;level++) {
+                    int count=0;
+                    for(double x=.5;x<8;x++) {
+                        var s=b.sample(x,.5,1);
+                        if(glass(s.state(y+level,1).getBlock())) count++;
+                        if(story==0 && s.entry()) {
+                            assertTrue(s.state(y+level,1).isAir());
+                            assertTrue(b.sample(x,1.5,1).state(y+level,1).isAir());
+                        }
+                    }
+                    assertEquals(story==0 ? 1 : 2,count);
+                }
+                if(story>0) assertTrue(b.sample(3.5,4.5,1).state(y,1).is(Blocks.OAK_PLANKS));
+            }
+            var door=b.sample(1.5,.5,1);
+            assertTrue(door.entry());
+            assertTrue(glass(door.state(69,1).getBlock()));
+            assertTrue(b.sample(.5,.5,1).state(65,1).is(Blocks.BRICKS));
+            assertSame(door.state(67,1),b.sample(3.5,.5,1).state(65,1));
+            assertFalse(door.state(67,1).is(Blocks.BRICKS));
+            assertFalse(door.chimney());
+        }
+    }
+
+    @Test void rotatedRowsKeepTheSelectedDoorAndPartyWallAtEveryLevel() {
+        Building row=storeys(8,10,3,"townhouse","");
+        for(double angle:new double[]{.42,2.8}) for(boolean rear:new boolean[]{true,false}) {
+            double c=Math.cos(angle),s=Math.sin(angle),z=rear ? 22 : -8;
+            double[] ring=rotate(row.rings().getFirst(),c,s),r=rotate(new double[]{-20,z,30,z},c,s);
+            Building f=new Building(1,List.of(ring),10,0,"",null,row.shape());
+            Building neighbor=new Building(2,List.of(rotate(box(2,-8,0,8,14,9).rings().getFirst(),c,s)),9,0,"");
+            Terrain t=terrain(neighbor,road(r[0],r[1],r[2],r[3]));
+            CityBuilding old=new CityBuilding(f,1234,t);
+            t.overture=true;
+            CityBuilding b=new CityBuilding(f,1234,t);
+            double[] door=rotate(new double[]{c>0 ? 2 : 6,rear ? 13.5 : .5},c,s);
+            assertTrue(b.sample(door[0],door[1],1).entry());
+            assertTrue(b.sample(door[0],door[1],1).state(67,1).is(Blocks.SMOOTH_SANDSTONE));
+            for(int step:new int[]{1,2,4,8}) for(double x=b.minX+.5;x<b.maxX;x++)
+                for(double depth=b.minZ+.5;depth<b.maxZ;depth++) {
+                    var a=old.sample(x,depth,step);
+                    var p=b.sample(x,depth,step);
+                    if(a==null) { assertNull(p); continue; }
+                    assertEquals(a.entry(),p.entry());
+                    if(step==1 && p.edge() && p.entry()) {
+                        assertTrue(p.state(65,1).isAir());
+                        assertTrue(p.state(66,1).isAir());
+                    }
+                    if(p.dormer()) for(int h=b.bottom;h<=p.roof();h++) assertSame(a.state(h,step),p.state(h,step));
+                }
+        }
+    }
+
+    @Test void corniceRequiresAnExposedUnmappedParapetAndProvenResidentialUse() {
+        Building f=storeys(8,10,3,"townhouse","");
+        Building left=box(2,-8,0,8,14,9);
+        Terrain t=street(left);
+        CityBuilding b=new CityBuilding(f,1234,t);
+        var front=b.sample(4.5,.5,1);
+        assertTrue(front.chimney());
+        for(int step:new int[]{1,2,4,8}) {
+            assertTrue(front.state(b.top,step).is(Blocks.SMOOTH_SANDSTONE));
+            assertTrue(b.sample(4.5,13.5,step).state(b.top,step).is(Blocks.BRICKS));
+            assertTrue(b.sample(.5,5.5,step).state(b.top-1,step).is(Blocks.COBBLED_DEEPSLATE));
+            for(int y=65;y<b.top-1;y++) assertTrue(b.sample(.5,5.5,step).state(y,step).is(Blocks.BRICKS));
+        }
+        Building wing=new Building(4,box(4,3,3,2,2,18).rings(),18,8,"");
+        for(Building lot:List.of(storeys(8,10,3,"townhouse","metal"),matched(f,f.details(),true),
+                storeys(8,10,3,"",""),new Building(1,f.rings(),10,0,"",null,
+                        new BuildingShape(1,false,false,null,f.details())))) {
+            assertEquals(Kind.ROW,kind(lot,t));
+            assertTrue(new CityBuilding(lot,1234,t).sample(4.5,.5,1).state(b.top,1).is(Blocks.BRICKS));
+        }
+        assertTrue(new CityBuilding(f,1234,street(wing)).sample(4.5,.5,1).state(b.top,1).is(Blocks.BRICKS));
+    }
+
+    @Test void detachedPitchesKeepThePeakClearanceAndLongAxisFromEitherStreet() {
+        for(boolean warm:new boolean[]{false,true}) for(int h:new int[]{3,4,5,9}) for(int side:new int[]{0,1}) {
+            Building f=lot(16,14,h,"","");
+            Terrain t=dense(8);
+            if(side==1) {
+                f=lot(14,16,h,"","");
+                t=new Terrain(List.of(),List.of(road(-40,24,40,24)));
+                t.overture=true;
+            }
+            t.warm=warm;
+            CityBuilding b=new CityBuilding(f,1234,t);
+            int width=side==0 ? 16 : 14,depth=side==0 ? 14 : 16;
+            for(int step:new int[]{1,2,4,8}) {
+                var middle=b.sample(width/2-.5,depth/2-.5,step);
+                var end=b.sample(side==0 ? .5 : 6.5,side==0 ? 6.5 : .5,step);
+                assertEquals(b.top,middle.roof());
+                assertEquals(h==3,b.top==middle.eave());
+                assertTrue(middle.eave()>=b.bottom+3);
+                assertEquals(warm ? middle.eave() : b.top,end.roof());
+                assertNull(b.sample(-.5,1.5,step));
+                assertEquals(middle.eave(),b.sample(.5,.5,step).roof());
+                if(step>1) for(int y=65;y<=b.top;y++) assertFalse(middle.state(y,step).isAir());
+            }
+            int doors=0;
+            for(double x=.5;x<width;x++) if(b.sample(x,side==0 ? .5 : depth-.5,1).entry()) {
+                doors++;
+                for(double inset:new double[]{.5,1.5,2.5}) {
+                    var s=b.sample(x,side==0 ? inset : depth-inset,1);
+                    assertFalse(s.state(64,1).isAir());
+                    assertTrue(s.state(65,1).isAir());
+                    assertTrue(s.state(66,1).isAir());
+                }
+            }
+            assertEquals(2,doors);
+        }
+    }
+
+    @Test void fallbackAndV4KeepOrdinaryRowsAndHomesEvenWithCompleteDetails() {
+        Terrain fallback=new Terrain(List.of(),List.of());
+        fallback.overture=true;
+        Terrain v4=street();
+        v4.overture=false;
+        // The fallback and real street select the same long edge.
+        for(Building lot:List.of(storeys(16,10,3,"townhouse",""),lot(16,14,6,"",""))) {
+            assertEquals(CityLowRise.prepare(lot,1234,v4).front,CityLowRise.prepare(lot,1234,fallback).front);
+            compareFaces(new CityBuilding(lot,1234,v4),new CityBuilding(lot,1234,fallback),0);
+        }
+    }
+
+    @Test void aRowNeedsMoreThanDensityOrAnUnverifiedResidentialTag() {
+        Terrain t=dense(7);
+        for(Building lot:List.of(storeys(8,9,3,"",""),storeys(8,9,3,"residential",""),
+                lot(8,14,9,"townhouse","commercial"),lot(4,10,9,"townhouse",""),
+                matched(box(1,0,0,8,14,5),details("townhouse","",0),false),
+                pier(1,0,9,"townhouse",null,null))) {
+            assertEquals(Kind.ROW,kind(lot,t));
+            Terrain old=dense(7);
+            old.overture=false;
+            compareFaces(new CityBuilding(lot,1234,old),new CityBuilding(lot,1234,t),0);
+        }
+    }
+
+    private static BuildingDetails finish(String color,String wall,String shape,String roofColor,String roof,int rise) {
+        return new BuildingDetails("id","",false,"","",9,0,color,wall,shape,roofColor,roof,rise,List.of());
+    }
+
+    @Test void detachedPitchesRequireEnrichmentAndYieldToRawFinishesAndFloorCounts() {
+        Building nominal=matched(box(1,0,0,16,14,5),details("","",0),false);
+        for(boolean warm:new boolean[]{false,true}) for(int h:new int[]{3,4,5}) {
+            Terrain t=dense(8);
+            t.warm=warm;
+            t.survey=h;
+            var b=new CityBuilding(nominal,1234,t);
+            assertEquals(h,b.height);
+            assertEquals(b.top,b.sample(7.5,6.5,1).eave());
+        }
+        Terrain t=dense(8);
+        Building lot=lot(16,14,9,"","");
+        // Even an unrecognised raw material or rejected rise is a mandate.
+        for(BuildingDetails d:List.of(finish("#fefefe","","","","",0),finish("","brick","","","",0),
+                finish("","","sawtooth","","",0),finish("","","","#abcdff","",0),
+                finish("","","","","unknown",0),finish("","","","","",13))) {
+            Building f=matched(lot,d,false);
+            assertEquals(Kind.HOME,kind(f,t));
+            var b=new CityBuilding(f,1234,t);
+            assertEquals(b.top,b.sample(7.5,6.5,1).eave());
+        }
+        var red=new CityBuilding(new Building(1,lot.rings(),9,0,"red",null,lot.shape()),1234,t);
+        assertEquals(red.top,red.sample(7.5,6.5,1).eave());
+        for(int count:new int[]{2,3}) {
+            var d=new BuildingDetails("id","",false,"","",9,count,"","","","","",0,List.of());
+            var b=new CityBuilding(matched(lot,d,false),1234,t);
+            var s=b.sample(7.5,6.5,1);
+            assertEquals(3*count,s.eave()-b.bottom);
+            for(int y=b.bottom+1;y<s.eave();y++) assertEquals((y-b.bottom)%3!=0,s.state(y,1).isAir());
         }
     }
 
