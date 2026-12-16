@@ -146,6 +146,15 @@ final class CityBuilding {
         joined = member != null && member.joined();
         quiet = member != null;
         String mapped = member == null ? feature.colour() : feature.colour().trim();
+        CityBuildingStyle evidence = urban ? CityBuildingStyle.resolve(feature) : CityBuildingStyle.NONE;
+        // Resolve a joined facade through the same palette as its explicitly painted neighbour.
+        if (mapped.isBlank() && joined) mapped = member.facadeColor();
+        Block cladding = null;
+        if (mapped.isBlank() && !joined && evidence != CityBuildingStyle.NONE) {
+            mapped = evidence.color();
+            cladding = evidence.wall();
+        }
+        Block coverOverride = quiet ? null : evidence.roof();
         spire = member != null && member.role() == CityTowers.Role.SPIRE ? mast(mapped) : null;
         // Keep the source id for overlap ordering. Only the facade seed is shared.
         long hash = mix((member == null ? id : member.key()) ^ seed);
@@ -196,15 +205,18 @@ final class CityBuilding {
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
         // OpenMapTiles gives unmeasured buildings a nominal five metres. Preserve mapped parts.
-        CityLowRise design = pyramid == null && hall == null ? CityLowRise.prepare(feature, seed, terrain) : null;
         int h = pyramid == null ? feature.height() : pyramid.height;
         boolean nominal = h == 5 && feature.base() == 0;
         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
         if (surveyed > 0) h = Math.max(3, surveyed);
         else if (nominal && hall != null) h = hall.nominalHeight(scale);
-        else if (nominal && design != null) h = design.nominalHeight(terrain.typicalHeight(x, z));
-        else if (nominal) {
+        else if (nominal && evidence.height() > 0) h = evidence.height();
+        boolean estimate = nominal && surveyed <= 0 && hall == null && evidence.height() == 0;
+        CityLowRise design = pyramid == null && hall == null
+                ? CityLowRise.prepare(feature, seed, terrain, evidence, h, estimate) : null;
+        if (design != null) h = design.height;
+        else if (estimate) {
             int floors = area < 46 ? 1 : area < 240 ? 1 + (int)(hash & 1)
                     : area > 1800 ? 2 + (int)(hash & 1) : 2 + Math.floorMod(hash, 4);
             int neighbourhood = area > 75 ? terrain.typicalHeight(x, z) : 0;
@@ -237,14 +249,14 @@ final class CityBuilding {
             Palette[] set = tower ? TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
             Palette dark = joined ? restrained(mapped) : null;
             palette = dark != null ? dark : finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
-            wall = colour(mapped, palette.wall);
+            wall = cladding != null ? cladding : colour(mapped, palette.wall);
             storey = tower || !house && (style & 1) == 0 ? 4 : 3;
             bay = tower ? 4 + style % 3 : 3 + (style & 1);
             boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
             boolean attic = !house && !tower && area < (stone ? 2200 : 1000) && height > 10 && feature.base() == 0 && style < (stone ? 7 : 4);
             rise = pitched || attic ? Math.clamp((int) Math.round(depth * (warm ? .45 : .68)), 2, Math.min(height-3, attic ? 3 : 6)) : 0;
             mansard = stone && attic;
-            roofMaterial = stone && !tower && !house ? STONE_BRICKS : palette.roof;
+            roofMaterial = coverOverride != null ? coverOverride : stone && !tower && !house ? STONE_BRICKS : palette.roof;
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (style & 2) == 0;
             terraced = !quiet && tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
@@ -272,7 +284,7 @@ final class CityBuilding {
         else f = roll < 45 && villa ? MEDITERRANEAN : MODERN;
         form = f;
         style = (int)(look >>> 9) & 7;
-        Block skin = f == GLASS ? ((look >>> 26 & 1) == 0 ? SMOOTH_QUARTZ : POLISHED_DIORITE)
+        Block skin = cladding != null ? cladding : f == GLASS ? ((look >>> 26 & 1) == 0 ? SMOOTH_QUARTZ : POLISHED_DIORITE)
                 : tinted != null ? tinted : STUCCO[(int)(look >>> 24) & 7];
         Block trim = f == MEDITERRANEAN && !house ? (skin == SMOOTH_SANDSTONE ? CUT_SANDSTONE : SMOOTH_SANDSTONE)
                 : skin == SMOOTH_QUARTZ ? WHITE_CONCRETE : SMOOTH_QUARTZ;
@@ -293,7 +305,7 @@ final class CityBuilding {
         }
         Block tile = (look >>> 32 & 3) == 0 ? TERRACOTTA : ORANGE_TERRACOTTA;
         Block membrane = MEMBRANES[(int)(look >>> 34) & 3];
-        Block cover = f == MEDITERRANEAN ? tile : f == COTTAGE ? METAL_ROOFS[(int) Math.floorMod(look >>> 34, 3)] : membrane;
+        Block cover = coverOverride != null ? coverOverride : f == MEDITERRANEAN ? tile : f == COTTAGE ? METAL_ROOFS[(int) Math.floorMod(look >>> 34, 3)] : membrane;
         palette = new Palette(skin, trim, frame, glazing, cover, house ? BIRCH_PLANKS : SMOOTH_STONE);
         wall = skin;
         // Sunlit glass reads as pale blue-grey from afar. A mapped glass colour keeps its own match.
