@@ -3,6 +3,7 @@ package io.earthplatform.geography.globe;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.HashMap;
@@ -43,12 +44,13 @@ final class CityTile {
     private int points, paths;
     private boolean urban;
     private final Set<Long> pyramids = new HashSet<>();
+    Map<Building, CityPoints.Match> matches = Map.of();
     private volatile Map<Building, CityStructures.Part> structures;
 
     // The same immutable tile can supply a direct index and fragments of a neighbouring index.
     Map<Building, CityStructures.Part> structures(int ty) {
         var saved = structures;
-        if (saved == null) structures = saved = CityStructures.classify(this, ty);
+        if (saved == null) structures = saved = Collections.unmodifiableMap(CityStructures.classify(this, ty));
         return saved;
     }
 
@@ -61,23 +63,25 @@ final class CityTile {
     static CityTile read(byte[] data, boolean urban) throws IOException {
         CityTile tile = new CityTile();
         tile.urban = urban;
+        CityPoints labels = urban ? new CityPoints() : null;
         Reader input = new Reader(data, 0, data.length);
         while (input.more()) {
             int tag = input.integer();
-            if (tag == 26) tile.layer(input.message());
+            if (tag == 26) tile.layer(input.message(), labels);
             else input.skip(tag);
         }
         // Layers may arrive in either order. Geometry is unchanged; this is evidence, not a colour.
         if (urban && !tile.pyramids.isEmpty()) tile.buildings.replaceAll(b -> new Building(
                 b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
         if (urban) {
+            tile.matches = labels.match(tile);
             tile.outlines.removeIf(b -> tile.uses.get(b.sourceId()) != CitySource.Use.WORSHIP);
             if (tile.industrial.isEmpty() && tile.outlines.isEmpty()) tile.uses.values().removeIf(u -> u == CitySource.Use.OTHER);
         }
         return tile;
     }
 
-    private void layer(Reader layer) throws IOException {
+    private void layer(Reader layer, CityPoints labels) throws IOException {
         String name = "";
         int extent = EXTENT;
         Reader records = layer.copy();
@@ -112,7 +116,7 @@ final class CityTile {
         }
         while (features.more()) {
             int tag = features.integer();
-            if (tag == 18) feature(features.message(), kind, keys, values);
+            if (tag == 18) feature(features.message(), kind, keys, values, labels);
             else features.skip(tag);
         }
     }
@@ -132,7 +136,7 @@ final class CityTile {
         return "";
     }
 
-    private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values) throws IOException {
+    private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values, CityPoints labels) throws IOException {
         Reader tags = null, geometry = null;
         int type = 0;
         long sourceId = 0;
@@ -148,7 +152,7 @@ final class CityTile {
         }
         if (geometry == null) return;
         if (layerKind == Layer.POI) {
-            if (type != 1 || sourceId == 0) return;
+            if (type != 1) return;
         } else if (layerKind == Layer.TRANSPORTATION) {
             if (type != 2 && type != 3) return;
         } else if (layerKind == Layer.WATERWAY ? type != 2 : type != 3) {
@@ -159,6 +163,7 @@ final class CityTile {
         int height = 5, base = 0, level = 0;
         boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
         boolean hiddenWaterway = false, hidden = false, industry = false;
+        boolean tenant = false, indoor = false;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -167,7 +172,12 @@ final class CityTile {
             Object item = values.get(v);
             int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
             switch (keys.get(k)) {
-                case "indoor" -> { if (n != 0) return; }
+                case "indoor" -> {
+                    if (n != 0 && layerKind != Layer.POI) return;
+                    indoor |= n != 0;
+                    if (layerKind == Layer.POI) tenant |= !Set.of("0", "no", "false").contains(item.toString());
+                }
+                case "level" -> tenant = true; // A floor-specific listing may be a tenant, even on level zero.
                 case "hide_3d" -> {
                     if (n != 0 && (!urban || layerKind != Layer.BUILDING)) return;
                     hidden |= n != 0;
@@ -181,7 +191,10 @@ final class CityTile {
                 case "subclass" -> sub = item.toString();
                 case "service" -> service = item.toString();
                 case "brunnel" -> bridge = item.toString();
-                case "layer" -> level = Math.clamp(n, -5, 5);
+                case "layer" -> {
+                    level = Math.clamp(n, -5, 5);
+                    if (layerKind == Layer.POI && !item.toString().equals("0")) tenant = true;
+                }
                 case "surface" -> surface = item.toString();
                 case "oneway" -> { oneWay = n != 0; direction = direction(item); }
                 case "ramp" -> ramp = truthy(item);
@@ -196,7 +209,11 @@ final class CityTile {
             }
         }
         if (layerKind == Layer.POI) {
-            if (uses.size() < 32768) uses.merge(sourceId, CityStructures.use(kind, sub),
+            CitySource.Use use = CityStructures.use(kind, sub);
+            if (tenant && (use == CitySource.Use.CIVIC || use == CitySource.Use.WORSHIP)) use = CitySource.Use.OTHER;
+            labels.read(geometry, sourceId, use, sub);
+            if (sourceId == 0 || indoor) return;
+            if (uses.size() < 32768) uses.merge(sourceId, use,
                     (a, b) -> a == b ? a : CitySource.Use.OTHER);
             if (kind.equals("attraction") && (sub.equals("attraction") || sub.equals("archaeological_site"))
                     && pyramidName(english.isBlank() ? name : english) && pyramids.size() < 65536) pyramids.add(sourceId);
@@ -376,7 +393,7 @@ final class CityTile {
     }
 
     /** Bounded view of one protobuf message. Lengths are checked before slicing or allocating. */
-    private static final class Reader {
+    static final class Reader {
         final byte[] bytes;
         final int end;
         int at;

@@ -258,6 +258,92 @@ class CityUrbanDataTest {
         assertEquals(oldList.getFirst().id(), newList.getFirst().id());
     }
 
+    @Test void mergedBuildingIdCannotGiveTheWholeBlockOneUse() throws Exception {
+        for (boolean first : List.of(true, false)) {
+            var mvt = new Mvt();
+            var poi = first ? mvt.layer("poi") : null;
+            mvt.layer("building").polygon(7, Map.of("render_height", 10),
+                    rect(100, 100, 180, 180), rect(200, 100, 280, 180), rect(300, 100, 380, 180));
+            if (!first) poi = mvt.layer("poi");
+            poi.point(7, Map.of("class", "place_of_worship", "subclass", "muslim"), 140, 140)
+                    .point(9, Map.of("class", "library", "subclass", "library"), 240, 140);
+            var tile = CityTile.read(mvt.build(), true);
+            var parts = tile.structures(8192);
+            assertEquals(2, parts.size());
+            assertEquals(CitySource.Use.WORSHIP, parts.get(tile.buildings.get(0)).use());
+            assertEquals(CitySource.Use.CIVIC, parts.get(tile.buildings.get(1)).use());
+            assertFalse(parts.containsKey(tile.buildings.get(2)));
+            assertSame(parts, tile.structures(8192));
+            assertThrows(UnsupportedOperationException.class, parts::clear);
+            assertTrue(CityTile.read(mvt.build(), false).structures(8192).isEmpty());
+        }
+    }
+
+    @Test void oneExactIdTakesPriorityEvenIfItsLabelFallsInAnotherBuilding() throws Exception {
+        var tile = CityTile.read(new Mvt().layer("building")
+                .polygon(7, Map.of(), rect(100, 100, 180, 180))
+                .polygon(8, Map.of(), rect(200, 100, 280, 180))
+                .layer("poi").point(7, Map.of("class", "church"), 240, 140).build(), true);
+        assertEquals(1, tile.structures(8192).size());
+        assertEquals(CitySource.Use.WORSHIP, tile.structures(8192).get(tile.buildings.getFirst()).use());
+    }
+
+    @Test void pointNeedsOneCompleteGroundFloorAndRoomInsideItsWalls() throws Exception {
+        int[] box = rect(100, 100, 180, 180);
+        int[] court = {120, 120, 120, 160, 160, 160, 160, 120};
+        for (var buildings : List.of(
+                new Mvt().layer("building").polygon(Map.of(), box, court),
+                new Mvt().layer("building").polygon(Map.of(), box, rect(130, 130, 190, 190)),
+                new Mvt().layer("building").polygon(Map.of(), box)
+                        .polygon(Map.of("render_min_height", 6, "render_height", 100), box),
+                new Mvt().layer("building").polygon(Map.of("render_height", 60), box),
+                new Mvt().layer("building").polygon(Map.of("render_min_height", 1), box),
+                new Mvt().layer("building").polygon(Map.of(), rect(-64, 100, 180, 180)),
+                new Mvt().layer("building").polygon(Map.of(), rect(130, 130, 150, 150)),
+                new Mvt().layer("building").polygon(Map.of(), rect(139, 100, 210, 180)))) {
+            var bytes = buildings.layer("poi").point(1, Map.of("class", "church"), 140, 140).build();
+            assertTrue(CityTile.read(bytes, true).structures(8192).isEmpty());
+        }
+    }
+
+    @Test void tenantsAndWeakClassesCannotIdentifyAHall() throws Exception {
+        for (var tags : List.<Map<String, Object>>of(Map.of("class", "shop"), Map.of("class", "attraction"),
+                Map.of("class", "library", "subclass", "books"), Map.of("class", "town_hall", "subclass", "community_centre"),
+                Map.of("class", "library", "level", 1), Map.of("class", "church", "indoor", "yes"))) {
+            var poi = new Mvt().layer("building").polygon(Map.of(), rect(100, 100, 180, 180))
+                    .layer("poi").point(1, tags, 140, 140);
+            assertTrue(CityTile.read(poi.build(), true).structures(8192).isEmpty(), tags.toString());
+            poi.point(2, Map.of("class", "church"), 160, 160);
+            assertTrue(CityTile.read(poi.build(), true).structures(8192).isEmpty(), tags.toString());
+        }
+        var exactShop = new Mvt().layer("building").polygon(1, Map.of(), rect(100, 100, 180, 180))
+                .layer("poi").point(1, Map.of("class", "library", "subclass", "books"), 140, 140);
+        assertTrue(CityTile.read(exactShop.build(), true).structures(8192).isEmpty());
+    }
+
+    @Test void budgetExhaustionCannotLeaveAPartialMatch() throws Exception {
+        var buildings = new Mvt().layer("building").polygon(Map.of(), rect(100, 100, 180, 180));
+        // Exhaust the bin budget away from the label after its first apparent match.
+        for (int i = 0; i < 600; i++) buildings.polygon(Map.of(), rect(200, 200, 4000, 4000));
+        var bytes = buildings.layer("poi").point(1, Map.of("class", "church"), 140, 140).build();
+        assertTrue(CityTile.read(bytes, true).structures(8192).isEmpty());
+    }
+
+    @Test void floorLabelsCannotDisplaceAnExactPyramidOrHiddenWorshipOutline() throws Exception {
+        int[] hall = rect(100, 100, 180, 180);
+        var bytes = new Mvt().layer("building")
+                .polygon(1, Map.of("hide_3d", 1), hall)
+                .polygon(2, Map.of("render_height", 14), hall)
+                .polygon(3, Map.of("render_height", 20), rect(200, 100, 280, 180))
+                .layer("poi").point(1, Map.of("class", "place_of_worship"), 140, 140)
+                .point(4, Map.of("class", "shop"), 150, 150)
+                .point(3, Map.of("class", "attraction", "subclass", "attraction", "level", 0,
+                        "name", "Glass Pyramid"), 240, 140).build();
+        var tile = CityTile.read(bytes, true);
+        assertEquals(CitySource.Use.WORSHIP, tile.structures(8192).get(tile.buildings.getFirst()).use());
+        assertTrue(tile.buildings.getLast().pyramid());
+    }
+
     private static void writeWithEdition(Path world, int x, int y, String edition, byte[] bytes) throws Exception {
         Path dir = Files.createDirectories(world.resolve("cities").resolve(CitySource.ID).resolve(Integer.toString(x)));
         try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
@@ -317,6 +403,11 @@ class CityUrbanDataTest {
             }
 
             LayerBuilder layer(String next) { return parent.layer(next); }
+
+            LayerBuilder point(int id, Map<String, Object> tags, int x, int y) {
+                addFeature(id, 1, tags, new Msg().number(9).delta(x).delta(y));
+                return this;
+            }
 
             LayerBuilder polygon(Map<String, Object> tags, int[]... rings) {
                 return polygon(0, tags, rings);

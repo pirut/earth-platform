@@ -1,0 +1,125 @@
+package io.earthplatform.geography.globe;
+
+import io.earthplatform.geography.globe.CitySource.Use;
+import io.earthplatform.geography.globe.CityTile.Building;
+
+import java.awt.geom.Path2D;
+import java.io.IOException;
+import java.util.*;
+
+/** Temporary POI bins for one V4 tile. Only unambiguous, individual footprint matches survive decoding. */
+final class CityPoints {
+    private static final int SHIFT = 6, SIDE = CityTile.EXTENT >> SHIFT;
+    private static final int LIMIT = 32768;
+    // OpenFreeMap also uses town_hall for community centres and library for bookshops.
+    private static final Set<String> CIVIC_SUBCLASSES = Set.of("", "townhall", "town_hall", "courthouse",
+            "library", "museum", "theatre", "opera_house");
+    private final Point[] bins = new Point[SIDE * SIDE];
+    private int count;
+    private boolean hasCandidate;
+
+    private static final class Point {
+        final long id;
+        final int x, z;
+        final Use use;
+        final Point next;
+        int hits;
+        Building alone;
+
+        Point(long id, int x, int z, Use use, Point next) {
+            this.id = id;
+            this.x = x;
+            this.z = z;
+            this.use = use;
+            this.next = next;
+        }
+    }
+
+    void read(CityTile.Reader geometry, long id, Use use, String sub) {
+        if (++count > LIMIT) return;
+        // Only a single MoveTo is a label. An unreadable listing could hide a second occupant.
+        long x, z;
+        try {
+            if (geometry.integer() != 9) { count = LIMIT + 1; return; }
+            x = geometry.signed();
+            z = geometry.signed();
+            if (geometry.more()) { count = LIMIT + 1; return; }
+        } catch (IOException malformed) {
+            count = LIMIT + 1;
+            return;
+        }
+        if (x < 0 || z < 0 || x >= CityTile.EXTENT || z >= CityTile.EXTENT) return;
+        if (use == Use.CIVIC && !CIVIC_SUBCLASSES.contains(sub)) use = Use.OTHER;
+        hasCandidate |= use == Use.WORSHIP || use == Use.CIVIC;
+        int bin = ((int) z >> SHIFT) * SIDE + ((int) x >> SHIFT);
+        bins[bin] = new Point(id, (int) x, (int) z, use, bins[bin]);
+    }
+
+    record Match(Use use, int x, int z) {
+        // Implicit use needs a hall-sized floor and a label well inside it, at the local map scale.
+        Use fit(Building building, double metres) {
+            double area = 0;
+            for (int[] ring : building.rings()) {
+                for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+                    area += (double) ring[j] * ring[i+1] - (double) ring[i] * ring[j+1];
+            }
+            area *= .5 * metres * metres;
+            if (area < (use == Use.WORSHIP ? 200 : 500) || area > 12000) return null;
+            double inset = 3 / metres;
+            return CityStructures.path(building.rings()).contains(x - inset, z - inset, 2 * inset, 2 * inset)
+                    ? use : null;
+        }
+    }
+
+    Map<Building, Match> match(CityTile tile) {
+        // A merged MVT ID identifies no single building. Keep exact IDs (including hidden outlines)
+        // authoritative even when their label lies outside the polygon.
+        Set<Long> seen = new HashSet<>();
+        for (var group : List.of(tile.buildings, tile.outlines)) for (Building b : group) {
+            long id = b.sourceId();
+            if (tile.uses.containsKey(id) && !seen.add(id)) tile.uses.remove(id);
+        }
+        if (!hasCandidate || count > LIMIT) return Map.of();
+
+        // Include clipped lots and upper floors so a tower over a podium vetoes the match. A partial scan cannot
+        // establish uniqueness, so discard all spatial matches on budget exhaustion.
+        int budget = 2_000_000;
+        for (Building b : tile.buildings) {
+            int left = CityTile.EXTENT, top = left, right = 0, bottom = 0, vertices = 0;
+            for (int[] ring : b.rings()) {
+                vertices += ring.length / 2;
+                for (int i = 0; i < ring.length; i += 2) {
+                    left = Math.min(left, ring[i]); right = Math.max(right, ring[i]);
+                    top = Math.min(top, ring[i+1]); bottom = Math.max(bottom, ring[i+1]);
+                }
+            }
+            Path2D floor = null;
+            Point only = null;
+            int occupants = 0;
+            for (int z = Math.max(0, top >> SHIFT); z <= Math.min(SIDE - 1, bottom >> SHIFT); z++) {
+                for (int x = Math.max(0, left >> SHIFT); x <= Math.min(SIDE - 1, right >> SHIFT); x++) {
+                    if (--budget < 0) return Map.of();
+                    for (Point p = bins[z * SIDE + x]; p != null; p = p.next) {
+                        if (--budget < 0) return Map.of();
+                        if (p.x < left || p.x > right || p.z < top || p.z > bottom) continue;
+                        if ((budget -= vertices) < 0) return Map.of();
+                        if (floor == null) floor = CityStructures.path(b.rings());
+                        if (!floor.contains(p.x, p.z)) continue;
+                        p.hits++;
+                        only = p;
+                        occupants++;
+                    }
+                }
+            }
+            if (b.base() == 0 && occupants == 1 && (only.use == Use.WORSHIP || only.use == Use.CIVIC)
+                    && (!seen.contains(only.id) || only.id == b.sourceId())
+                    && !tile.uses.containsKey(b.sourceId()) && !b.pyramid()
+                    && left > 0 && top > 0 && right < CityTile.EXTENT && bottom < CityTile.EXTENT
+                    && b.height() >= 5 && b.height() <= 24) only.alone = b;
+        }
+        Map<Building, Match> result = new IdentityHashMap<>();
+        for (Point head : bins) for (Point p = head; p != null; p = p.next)
+            if (p.hits == 1 && p.alone != null) result.put(p.alone, new Match(p.use, p.x, p.z));
+        return Collections.unmodifiableMap(result);
+    }
+}

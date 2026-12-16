@@ -15,6 +15,7 @@ final class CityStructures {
     }
 
     static Use use(String kind, String sub) {
+        if (kind.equals("library") && sub.equals("books")) return Use.OTHER;
         return switch (kind) {
             case "place_of_worship", "church", "cathedral", "mosque", "synagogue", "temple" -> Use.WORSHIP;
             case "town_hall", "townhall", "courthouse", "library", "museum", "theatre", "opera_house" -> Use.CIVIC;
@@ -78,7 +79,7 @@ final class CityStructures {
     }
 
     static Map<Building, Part> classify(CityTile tile, int ty) {
-        if (tile.uses.isEmpty() && tile.industrial.isEmpty()) return Map.of();
+        if (tile.uses.isEmpty() && tile.industrial.isEmpty() && tile.matches.isEmpty()) return Map.of();
         double mercator = (1 - 2 * (ty + .5) / CityTiles.SIDE) * Math.PI;
         double metres = 2 * Math.PI * MercatorGrid.RADIUS / (CityTiles.SIDE * CityTile.EXTENT) / Math.cosh(mercator);
         Map<Building, Part> result = new IdentityHashMap<>();
@@ -130,6 +131,10 @@ final class CityStructures {
             if (use == Use.WORSHIP && b.height() >= 12 && b.height() <= 64
                     && ring.length <= 1024 && b.rings().size() <= 16 && halls.size() < 32) halls.add(b);
             if (b.height() < 5) continue;
+            if (use == null && !tile.matches.isEmpty()) {
+                CityPoints.Match match = tile.matches.get(b);
+                if (match != null) use = match.fit(b, metres);
+            }
             if (use == Use.WORSHIP && b.height() <= 64 || use == Use.CIVIC && b.height() <= 34) {
                 result.put(b, new Part(use));
             } else if (b.height() <= 16 && b.rings().size() == 1 && ring.length <= 48
@@ -279,7 +284,7 @@ final class CityStructures {
         }
     }
 
-    private static Path2D path(List<int[]> rings) {
+    static Path2D path(List<int[]> rings) {
         Path2D path = new Path2D.Double(Path2D.WIND_EVEN_ODD);
         for (int[] ring : rings) {
             path.moveTo(ring[0], ring[1]);
