@@ -52,6 +52,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final ThreadLocal<FarJob> farJob = new ThreadLocal<>();
     private final boolean detailed;
     private final CityBridges bridges;
+    private final CityRoadProfiles roadProfiles = new CityRoadProfiles(this);
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
@@ -65,6 +66,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         plans.shed();
+        roadProfiles.shed();
         buildings.shed();
         massings.shed();
         districts.shed();
@@ -124,6 +126,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean horizonCities() { return style == Style.HORIZON_V3 || style == Style.URBAN_V4; }
     @Override public boolean urbanCities() { return style == Style.URBAN_V4; }
     @Override public CityBridges bridges() { return bridges; }
+    @Override public CityRoadProfiles roadProfiles() { return urbanCities() ? roadProfiles : null; }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
         if (!detailed) return null;
         // Fixed shoreline evidence windows are shared by nearby chunks and their far levels.

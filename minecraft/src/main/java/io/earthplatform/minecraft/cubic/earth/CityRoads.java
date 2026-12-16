@@ -80,6 +80,16 @@ final class CityRoads {
         lanePeriod = standard == Standard.UK ? speed > 64 ? 9 : 6 : period;
     }
 
+    /** V4 uses one orientation for height, half-open paint ties and duplicate folding. */
+    static Road canonical(Road road) {
+        if (road.x()<road.endX() || road.x()==road.endX() && road.z()<=road.endZ()) return road;
+        RoadInfo i=road.info();
+        if (i!=null) i=new RoadInfo(-i.direction(),i.ramp(),i.expressway(),i.lanes(),i.width(),i.speedKph(),
+                i.subclass(),i.service(),i.country(),i.urban());
+        return new Road(road.endX(),road.endZ(),road.x(),road.z(),road.kind(),road.dirt(),road.bridge(),
+                road.oneWay(),road.layer(),road.after(),road.before(),i);
+    }
+
     static CityRoads design(Road road, int rank, double metresPerBlock) {
         return new CityRoads(road, rank, metresPerBlock);
     }
@@ -122,6 +132,16 @@ final class CityRoads {
         // Keep the lane centre on the mapped line; driving side and actual one-way direction
         // decide which side receives the outer shoulder, independently of paint colour.
         return distance <= travelRadius + (side * innerSign > 0 ? innerShoulder : outerShoulder);
+    }
+
+    /** V4 barriers and piers are lateral details, never round endpoint caps. */
+    boolean lateralRail(double distance, double side) {
+        return distance > radius && Math.abs(side) >= radius + .4;
+    }
+
+    boolean lateralPier(double side, double along) {
+        return Math.abs(Math.abs(side)-(radius+.25)) <= .6
+                && Math.floorMod((int)Math.floor(along),32)<2;
     }
 
     boolean crossings() {

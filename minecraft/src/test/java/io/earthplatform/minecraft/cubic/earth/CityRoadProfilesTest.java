@@ -1,0 +1,165 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import io.earthplatform.geography.globe.CitySource.Features;
+import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.CitySource.RoadInfo;
+import java.util.*;
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.state.BlockState;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import static net.minecraft.world.level.block.Blocks.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class CityRoadProfilesTest {
+    @BeforeAll static void bootstrap() { SharedConstants.tryDetectVersion(); Bootstrap.bootStrap(); }
+    private static class Terrain implements CityPlan.Terrain {
+        final Features features;
+        final CityRoadProfiles profiles=new CityRoadProfiles(this);
+        final Set<String> probes=new HashSet<>();
+        boolean urban=true;
+        Terrain(Road... roads) { features=new Features(List.of(),List.of(roads)); }
+        public int land(int x,int z) { return 64; }
+        public int water(int x,int z) { return -100; }
+        public double scale(int x,int z) { return 1; }
+        public double latitude(int x,int z) { throw new AssertionError("No geographic per-column lookup"); }
+        public boolean horizonCities() { return true; }
+        public boolean urbanCities() { return urban; }
+        public CityRoadProfiles roadProfiles() { return profiles; }
+        public Features surroundings(int x,int z,int width) {
+            assertEquals(512,width);assertEquals(0,Math.floorMod(x+192,128));assertEquals(0,Math.floorMod(z+192,128));
+            probes.add(x+":"+z);return features;
+        }
+        int y(Road road,double x,double z) { return profiles.profile(road,x,z,features).y(); }
+    }
+    private static Road road(double x,double z,double u,double v,boolean bridge,int layer) {
+        return new Road(x,z,u,v,"primary",false,bridge,false,layer,0,0,
+                new RoadInfo(0,false,false,2,7,50,"","","United States of America",true));
+    }
+    private static Road reverse(Road r) { return new Road(r.endX(),r.endZ(),r.x(),r.z(),r.kind(),r.dirt(),r.bridge(),r.oneWay(),r.layer(),r.after(),r.before(),r.info()); }
+    private static CityPlan plan(Terrain t,int x,int z,int step) {
+        return CityPlan.build(x,z,step,t,t.features,b->{throw new AssertionError("No buildings");});
+    }
+    private static BlockState state(CityPlan plan,int x,int z,int y,int step) {
+        CityPlan.Cell c=plan.cells[z*16+x];return c==null?null:c.state(y,step);
+    }
+
+    @Test void splitAndCoincidentWaterSpansNeverRestartAnApproach() {
+        Road a=road(-200,8.5,-32,8.5,true,1),b=road(-32,8.5,32,8.5,true,1),c=road(32,8.5,200,8.5,true,1);
+        Terrain t=new Terrain(a,b,c,reverse(b),road(-80,8.7,80,8.7,true,1)) {
+            public int land(int x,int z){return 50;}public int water(int x,int z){return 64;}
+        };
+        for(int x=-96;x<=96;x++) assertEquals(70,t.y(x< -32?a:x<32?b:c,x+.5,8.5),"split x="+x);
+        CityPlan p=plan(t,-16,0,1);
+        for(int x=0;x<16;x++) {
+            assertFalse(state(p,x,8,70,1).isAir());assertTrue(state(p,x,8,71,1).isAir());
+            assertNull(state(p,x,8,60,1),"Water beneath the deck survives");
+        }
+    }
+
+    @Test void curvedBridgeJoinsStayFlatAndOrderIndependent() {
+        Road a=road(-100,-20,0,8.5,true,1),b=road(0,8.5,80,50,true,1),c=road(80,50,160,50,true,1);
+        Terrain t=new Terrain(a,b,c){public int water(int x,int z){return 70;}};
+        Terrain reversed=new Terrain(reverse(c),reverse(b),reverse(a)){public int water(int x,int z){return 70;}};
+        for(Road r:List.of(a,b,c))for(int i=0;i<=20;i++) {
+            double x=r.x()+(r.endX()-r.x())*i/20,z=r.z()+(r.endZ()-r.z())*i/20;
+            assertEquals(76,t.y(r,x,z));assertEquals(t.y(r,x,z),reversed.y(reverse(r),x,z));
+        }
+    }
+
+    @Test void bridgesAndMappedLayerTransitionsHaveTraversableGroundApproaches() {
+        Road before=road(-240,8.5,-64,8.5,false,0),a=road(-64,8.5,0,8.5,true,1),b=road(0,8.5,64,8.5,true,1),after=road(64,8.5,240,8.5,false,0);
+        Terrain t=new Terrain(before,a,b,after);
+        int previous=t.y(before,-160,8.5);
+        for(int x=-159;x<=160;x++) {
+            Road r=x< -64?before:x<0?a:x<64?b:after;
+            int y=t.y(r,x,8.5);assertTrue(Math.abs(y-previous)<=1,"ramp step x="+x);previous=y;
+            if(Math.floorMod(x,8)==0) assertTrue(Math.abs(y-t.y(r,x-8,8.5))<=1,"1 in 8 grade x="+x);
+        }
+        assertEquals(64,t.y(before,-160,8.5));assertEquals(70,t.y(a,0,8.5));assertEquals(64,t.y(after,160,8.5));
+        assertEquals(t.y(before,-64,8.5),t.y(a,-64,8.5));
+        assertEquals(t.y(after,64,8.5),t.y(b,64,8.5));
+    }
+
+    @Test void isolatedDryAbutmentsAreIndependentOfWaySplits() {
+        Road whole=road(-96,8.5,96,8.5,true,1),a=road(-96,8.5,-72,8.5,true,1),b=road(-72,8.5,0,8.5,true,1),c=road(0,8.5,96,8.5,true,1);
+        Terrain one=new Terrain(whole),split=new Terrain(a,b,c);
+        for(int x=-96;x<=96;x++) assertEquals(one.y(whole,x,8.5),split.y(x< -72?a:x<0?b:c,x,8.5),"dry split x="+x);
+        assertEquals(64,split.y(a,-96,8.5));assertEquals(64,split.y(c,96,8.5));
+    }
+
+    @Test void everyCrossingLayerAndLowerRoadAreEmittedWithHeadroom() {
+        Road ground=road(8.5,-200,8.5,200,false,0),a=road(-200,8.5,200,8.5,true,1),b=road(8.5,-200,8.5,200,true,2),c=road(-200,8.5,200,8.5,true,3);
+        Terrain t=new Terrain(ground,a,b,c);
+        CityPlan p=plan(t,0,0,1);
+        for(int y:new int[]{64,70,76,82}) assertFalse(state(p,8,8,y,1).isAir(),"surface y="+y);
+        for(int y:new int[]{65,66,67,68,71,72,73,74,77,78,79,80}) assertTrue(state(p,8,8,y,1).isAir(),"headroom y="+y);
+        assertTrue(p.cells[8*16+8].top()>=82);
+    }
+
+    @Test void roundEndcapsAndOverlappingTravelHaveNoBarrier() {
+        Road a=road(0,8.5,64,8.5,true,1),b=road(64,8.5,120,8.5,true,1),duplicate=road(0,9,120,9,true,1);
+        Terrain t=new Terrain(a,b,duplicate){public int water(int x,int z){return 70;}};
+        CityPlan p=plan(t,0,0,1);
+        for(int z=6;z<=10;z++)for(int x=0;x<16;x++) assertFalse(state(p,x,z,77,1).is(STONE_BRICK_WALL));
+        CityPlan cap=plan(t,-16,0,1);
+        assertFalse(state(cap,15,8,77,1).is(STONE_BRICK_WALL),"No wall across an endcap");
+        CityPlan join=plan(t,48,0,1);
+        for(int z=6;z<=10;z++)assertFalse(state(join,15,z,77,1).is(STONE_BRICK_WALL));
+    }
+
+    @Test void pavementUsesSmoothedLongitudinalGradeAndAFlatCrossSection() {
+        Road r=road(-256,8.5,256,8.5,false,0);
+        Terrain t=new Terrain(r){public int land(int x,int z){return 64+Math.floorDiv(x,32)+(z==8 && x==0?20:0)+Math.abs(z-8)*2;}};
+        CityPlan p=plan(t,0,0,1);
+        int y=t.y(r,.5,8.5);
+        assertTrue(y<70,"Reject the single terrain spike");
+        for(int z=6;z<=10;z++) assertFalse(state(p,0,z,y,1).isAir(),"flat cross section z="+z);
+        for(int x=-96;x<=96;x+=8) assertTrue(Math.abs(t.y(r,x,8.5)-t.y(r,x+8,8.5))<=1);
+    }
+
+    @Test void fixedWindowsNegativeCoordinatesAndFarPlansHaveTheSameDeck() {
+        Road r=road(-1024,-7.5,1024,-7.5,true,1);
+        // before/after describe clipped continuation; neither end is an invented abutment.
+        r=new Road(r.x(),r.z(),r.endX(),r.endZ(),r.kind(),false,true,false,1,100,100,r.info());
+        Terrain t=new Terrain(r){public int land(int x,int z){return 50;}public int water(int x,int z){return 64;}};
+        for(int x:new int[]{-129,-128,-127,-1,0,1,127,128,129})assertEquals(70,t.y(r,x+.5,-7.5));
+        assertEquals(4,t.probes.size(),"Nearby queries reuse their fixed context");
+        CityPlan near=plan(t,-128,-16,1),far=plan(t,-128,-32,2);
+        assertFalse(state(near,0,8,70,1).isAir());assertFalse(state(far,0,12,70,2).isAir());
+    }
+
+    @Test void narrowCrossingsBetweenGridSamplesUseTheActualLowerDeck() {
+        Road lower=new Road(4.25,-160,4.25,160,"path",false,false,false,0,0,0);
+        Road upper=new Road(-160,8.5,160,8.5,"path",false,true,false,1,100,100);
+        Terrain t=new Terrain(lower,upper) {
+            public int land(int x,int z){return x==4?76:64;}
+        };
+        int low=t.y(lower,4.25,8.5),high=t.y(upper,4.25,8.5);
+        assertTrue(high-low>=6,"Crossings may fall between the eight-block profile samples");
+        CityPlan p=plan(t,0,0,1);
+        assertFalse(state(p,4,8,low,1).isAir());assertFalse(state(p,4,8,high,1).isAir());
+        for(int y=low+1;y<high-1;y++)assertTrue(state(p,4,8,y,1).isAir());
+    }
+
+    @Test void sourceReversalPreservesEveryRenderedStateAcrossWindowEdges() {
+        Road a=road(-200,-20,-128,-7.5,true,1),b=road(-128,-7.5,120,-7.5,true,1),c=road(-8,-200,-8,200,true,2);
+        Terrain t=new Terrain(a,b,c){public int water(int x,int z){return 70;}};
+        Terrain reversed=new Terrain(reverse(c),reverse(b),reverse(a)){public int water(int x,int z){return 70;}};
+        for(int x0:new int[]{-144,-128,-16,0}) {
+            CityPlan p=plan(t,x0,-16,1),q=plan(reversed,x0,-16,1);
+            for(int z=0;z<16;z++)for(int x=0;x<16;x++)for(int y=64;y<88;y++)
+                assertEquals(state(p,x,z,y,1),state(q,x,z,y,1),"state order at "+x0+":"+x+":"+z+":"+y);
+        }
+    }
+
+    @Test void oldStylesRetainTheirOriginalBridgeRampAndNeverQueryProfiles() {
+        Road r=road(0,8.5,128,8.5,true,1);
+        Terrain t=new Terrain(r){public Features surroundings(int x,int z,int w){throw new AssertionError("old style queried V4 context");}};
+        t.urban=false;
+        CityPlan p=plan(t,0,0,1);
+        assertFalse(state(p,0,8,65,1).isAir());assertTrue(state(p,0,8,66,1).isAir());
+        assertFalse(state(p,15,8,69,1).isAir());
+    }
+}
