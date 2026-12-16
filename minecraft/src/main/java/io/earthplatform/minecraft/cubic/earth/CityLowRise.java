@@ -211,7 +211,7 @@ final class CityLowRise {
         };
     }
 
-    private static Block opaque(Block block) {
+    static Block opaque(Block block) {
         return block == LIGHT_BLUE_STAINED_GLASS ? CLAY : block;
     }
 
@@ -257,7 +257,11 @@ final class CityLowRise {
         boolean coped=false;
         double side=x*ridgeX+z*ridgeZ-ridgeMid;
         int slope=Math.abs(side)<.5 ? 0 : side>0 ? 1 : -1;
-        if(rise>0) {
+        if(building.cap!=null) {
+            eave=building.top-building.cap.rise();
+            top=building.cap.roof(building.top,x,z,voxel);
+            slope=0;
+        } else if(rise>0) {
             // Sample the same planes at every zoom. Allow half a cell at the ridge and eaves
             // so both extremes survive a raster whose centres straddle the ridge.
             double drop = Math.abs(side)/ridgeHalf;
@@ -297,10 +301,11 @@ final class CityLowRise {
         int level=y-b.bottom;
         boolean party=s.dormer();
         boolean frontage=s.u()==front && front>=0;
-        int walls=height-rise;
+        if(b.cap!=null && y>=s.eave()) return (voxel>1 ? opaqueRoof : roof).defaultBlockState();
+        int walls=s.eave()-b.bottom;
         int storey=storey(walls);
         int row=Math.floorMod(level,storey);
-        if(floors>0 && level<walls) {
+        if(floors>0 && level<walls && (b.cap==null || 3*floors<=walls)) {
             // Divide any spare metres across storeys, keeping the last window below the roof.
             int index=level*floors/walls;
             int start=Math.ceilDiv(index*walls,floors);

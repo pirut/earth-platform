@@ -8,7 +8,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import static net.minecraft.world.level.block.Blocks.*;
 
-/** V4 stone pyramids, inferred from named attraction evidence and a complete mapped footprint. */
+/** Stone pyramids from named attractions or explicit full-height V5 roofs. */
 final class CityPyramid {
     final int ground, height;
     private final List<double[]> rings;
@@ -24,7 +24,14 @@ final class CityPyramid {
 
     static CityPyramid prepare(Building f, CityPlan.Terrain terrain) {
         if (!terrain.urbanCities() || f.parent() != null || f.base() != 0 || f.shape() == null
-                || !f.shape().pyramid() || !f.shape().complete() || f.rings().size() != 1) return null;
+                || !f.shape().complete() || f.rings().size() != 1) return null;
+        var d = f.details();
+        // The two sources round heights independently. A small pyramid needs an explicit
+        // full-height roof on a single building, even when the attraction is named.
+        boolean whole = terrain.overtureCities() && d != null && f.architecture() == null
+                && d.parentId().isEmpty() && !d.hasParts() && d.roofShape().equals("pyramidal")
+                && d.roofHeight() > 0 && Math.abs(d.roofHeight() - f.height()) <= 1;
+        if (!f.shape().pyramid() && !whole) return null;
         double[] ring = f.rings().getFirst();
         if (ring.length < 8) return null;
         double ax = 1, az = 0, longest = 0, signedArea = 0;
@@ -43,11 +50,12 @@ final class CityPyramid {
         double cx=ax*mid-az*across, cz=az*mid+ax*across;
         double scale=terrain.scale((int)Math.floor(cx),(int)Math.floor(cz));
         if (!Double.isFinite(scale) || scale <= 0 || width <= 0 || depth <= 0) return null;
-        double side=Math.min(width,depth)*scale;
+        double side=Math.min(width,depth)*scale, ratio=f.height()/side;
         // A square label alone is insufficient: reject narrow, small, irregular and box-height lots.
-        if (side < 60 || Math.max(width,depth)*scale > 450 || Math.min(width,depth)/Math.max(width,depth) < .85
+        boolean named = f.shape().pyramid() && side >= 60;
+        if (!named && (!whole || side < 35 || ratio < .5)) return null;
+        if (Math.max(width,depth)*scale > 450 || Math.min(width,depth)/Math.max(width,depth) < .85
                 || Math.abs(signedArea)/(2*width*depth) < .94) return null;
-        double ratio=f.height()/side;
         // CityTile already decodes protobuf signed heights. Keep the mapped rise exactly.
         if (ratio < .35 || ratio > .8) return null;
         int height=f.height();

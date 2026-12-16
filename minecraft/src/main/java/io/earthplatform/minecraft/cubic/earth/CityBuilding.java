@@ -95,6 +95,7 @@ final class CityBuilding {
     private final CityLowRise lowRise;
     private final CityHalls hall;
     final CityPyramid pyramid;
+    final CityMappedRoof cap;
     private final boolean clippedPyramid;
 
     static long mix(long value) {
@@ -138,11 +139,11 @@ final class CityBuilding {
         reach = Math.max(1, (hi - lo) / 2);
         // A surveyed split retains the whole building's terrain anchor and facade choices.
         // Its own outline still controls orientation, windows, and footprint containment.
-        pyramid = CityPyramid.prepare(feature, terrain);
         clippedPyramid = terrain.urbanCities() && feature.shape() != null
                 && feature.shape().pyramid() && !feature.shape().complete();
         boolean detailed = terrain.detailedCities();
         member = detailed && urban && CityTowers.eligible(feature) ? terrain.tower(feature) : null;
+        pyramid = member == null ? CityPyramid.prepare(feature, terrain) : null;
         joined = member != null && member.joined();
         quiet = member != null;
         String mapped = member == null ? feature.colour() : feature.colour().trim();
@@ -161,6 +162,7 @@ final class CityBuilding {
         bearing = detailed && feature.parent() != null && feature.base() == 0;
         if (detailed && feature.parent() != null) {
             hall = null;
+            cap = null;
             lowRise = null;
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
             ground = parent.ground;
@@ -233,6 +235,10 @@ final class CityBuilding {
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;
+        cap = terrain.overtureCities() && hall == null && pyramid == null && !joined && spire == null
+                ? CityMappedRoof.prepare(feature, height, scale, ax, az, mid, across, reach, depth) : null;
+        // A nested tower part borrows its ground, but its mapped cap has its own finish.
+        if (cap != null) coverOverride = evidence.roof();
         tower = h >= 36;
         house = h <= 12 && area <= 420 && feature.base() == 0;
         // Asked once per building, so a footprint never straddles two looks.
@@ -260,7 +266,7 @@ final class CityBuilding {
             roofMaterial = coverOverride != null ? coverOverride : stone && !tower && !house ? STONE_BRICKS : palette.roof;
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (style & 2) == 0;
-            terraced = !quiet && tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
+            terraced = cap == null && !quiet && tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
             return;
         }
         // Tower parts and raised parts share a look with the rest of their block, so a podium,
@@ -328,7 +334,7 @@ final class CityBuilding {
         hipped = true;
         parapet = rise == 0 && height > 4;
         solidRail = (look >>> 48 & 1) == 0;
-        terraced = !quiet && tower && height > 50 && bottom == ground && depth > 6 && (f == BALCONY || f == MODERN)
+        terraced = cap == null && !quiet && tower && height > 50 && bottom == ground && depth > 6 && (f == BALCONY || f == MODERN)
                 && (look >>> 44 & 1) == 0;
     }
 
@@ -536,6 +542,9 @@ final class CityBuilding {
         int hidden = exposed || cover == Integer.MAX_VALUE ? Integer.MIN_VALUE : ground + cover - 2;
         if (joined) along = exposed ? rhythm(x, z, openX, openZ) : rhythm(x, z, faceX, faceZ);
         boolean edge = distance < 1.05, rim = edge && top > hidden;
+        if (cap != null)
+            return new Slice(this, cap.roof(top, x, z, voxel), top - cap.rise(), (int)Math.floor(along),
+                    (int)Math.floor(u), (int)Math.floor(v), edge, door, end < 1, false, false, distance, end, 0);
         int eave = top - rise, roof = top;
         boolean chimney = false, dormer = false;
         if (rise > 0) {
@@ -668,6 +677,7 @@ final class CityBuilding {
 
     private Block block(Slice s, int y, int voxel) {
         if (hall != null) return hall.block(s, y, voxel);
+        if (cap != null && y >= s.eave) return voxel > 1 ? CityLowRise.opaque(roofMaterial) : roofMaterial;
         int floor = y - bottom;
         if (floor <= 0) return floor == 0 ? palette.floor : STONE_BRICKS;
         if (bearing && y >= top) return roofMaterial;
