@@ -16,8 +16,8 @@ import java.util.TreeMap;
  * usually with no parent outline. Taken one by one, each part samples its own ground and rolls its own
  * facade, so a single tower reads as several pasted together.
  *
- * <p>Parts join only on mapped evidence: towers on both sides, the same explicit colour and base, and a
- * real shared wall (parallel faces under a block apart, interiors on opposite sides, a long common run
+ * <p>Towers sharing a base and an Overture parent or explicit colour can join along a real shared
+ * wall (parallel faces under a block apart, interiors on opposite sides, a long common run
  * that covers most of one face). Masts and small parts standing inside a tower's footprint take that
  * tower's ground. Everything is read from fixed 256-block windows of the same map data, so a part
  * resolves the same way from any chunk, far level or source tile, and nothing is fetched per cell.
@@ -53,23 +53,39 @@ final class CityTowers {
      * axis keep window columns continuous across parts. {@code shared} is null or, for each ring and edge
      * (indexed by the edge's end vertex), the runs along the edge that are an interior wall against another
      * joined part: triples of from, to (blocks from the edge's first vertex) and that part's height.
+     * {@code facadeColor} supplies a shared colour when the footprint has none, or "" for no override.
      */
     record Member(Role role, long key, int datumX, int datumZ, double area, double axisX, double axisZ,
-                  double[][][] shared) {
+                  double[][][] shared, String facadeColor) {
+        Member {
+            if (facadeColor == null) facadeColor = "";
+        }
+
+        Member(Role role, long key, int datumX, int datumZ, double area, double axisX, double axisZ,
+               double[][][] shared) {
+            this(role, key, datumX, datumZ, area, axisX, axisZ, shared, "");
+        }
+
         boolean joined() { return role == Role.JOINED; }
     }
 
     private record Part(Building b, double minX, double maxX, double minZ, double maxZ, double area,
-                        double axisX, double axisZ, double depth) {
+                        double axisX, double axisZ, double depth, String parentId, String colour) {
         long id() { return b.id(); }
         int datumX() { return (int) Math.floor((minX + maxX) / 2); }
         int datumZ() { return (int) Math.floor((minZ + maxZ) / 2); }
     }
 
-    private record Component(Part anchor, List<Part> parts, double area) {}
+    private record Component(Part anchor, List<Part> parts, double area, String parentId, String colour,
+                             boolean conflict) {
+        String facadeColor(Part part) {
+            return part.b.colour().isBlank() ? colour : "";
+        }
+    }
 
     private static final Member NONE = new Member(null, 0, 0, 0, 0, 0, 0, null);
-    private static final Component SINGLE = new Component(null, List.of(), 0);
+    private static final Component SINGLE = new Component(null, List.of(), 0, "", "", false);
+    private static final Component CONFLICT = new Component(null, List.of(), 0, "", "", true);
 
     private final Lookup source;
     private final RotatingCache<Long, List<Part>> windows = new RotatingCache<>(64);
@@ -111,25 +127,30 @@ final class CityTowers {
         Part host = host(whole);
         if (host != null) {
             Component group = component(host);
-            boolean joined = group != null && group.parts.size() > 1;
+            boolean joined = group.anchor != null;
             Part anchor = joined ? group.anchor : host;
             if (whole.depth <= SLENDER && whole.b.height() > host.b.height())
                 return new Member(Role.SPIRE, own.id(), anchor.datumX(), anchor.datumZ(), own.area,
                         anchor.axisX, anchor.axisZ, null);
-            boolean same = colour(whole.b).equals(colour(anchor.b));
-            if (joined && same)
+            // A mast only borrows ground. For other nested parts, an untagged host or anchor
+            // cannot hide a conflicting parent elsewhere in the host's group.
+            String parent = joined ? group.parentId : host.parentId;
+            if (group.conflict || conflicts(whole.parentId, parent)) return null;
+            boolean same = whole.colour.equals(joined ? group.colour : host.colour);
+            boolean inherits = whole.colour.isEmpty() && !parent.isEmpty() && parent.equals(whole.parentId);
+            if (joined && (same || inherits))
                 return new Member(Role.JOINED, anchor.id(), anchor.datumX(), anchor.datumZ(), group.area,
-                        anchor.axisX, anchor.axisZ, null);
+                        anchor.axisX, anchor.axisZ, null, group.facadeColor(own));
             // A part in its tower's colour takes the tower's own look; another colour, one look per colour.
-            long key = same ? anchor.id() : mix(anchor.id() ^ colour(whole.b).hashCode());
+            long key = same ? anchor.id() : mix(anchor.id() ^ whole.colour.hashCode());
             return new Member(Role.NESTED, key, anchor.datumX(), anchor.datumZ(), own.area,
                     anchor.axisX, anchor.axisZ, null);
         }
         Component group = component(whole);
-        if (group == null || group.parts.size() < 2) return null;
+        if (group.anchor == null) return null;
         Part anchor = group.anchor;
         return new Member(Role.JOINED, anchor.id(), anchor.datumX(), anchor.datumZ(), group.area,
-                anchor.axisX, anchor.axisZ, shared(own, whole, group));
+                anchor.axisX, anchor.axisZ, shared(own, whole, group), group.facadeColor(own));
     }
 
     /** The complete footprint behind a piece clipped at a source tile edge: the largest matching one, or null. */
@@ -137,7 +158,8 @@ final class CityTowers {
         Part best = null;
         for (Part p : context(piece.minX, piece.minZ, piece.maxX, piece.maxZ)) {
             Building a = p.b, b = piece.b;
-            if (a.height() != b.height() || a.base() != b.base() || !colour(a).equals(colour(b))) continue;
+            if (a.height() != b.height() || a.base() != b.base() || !p.colour.equals(piece.colour)
+                    || !p.parentId.equals(piece.parentId)) continue;
             if (!within(piece, p)) continue;
             if (best == null || p.area > best.area || p.area == best.area && p.id() < best.id()) best = p;
         }
@@ -159,12 +181,12 @@ final class CityTowers {
     }
 
     /**
-     * The parts joined to this one through shared walls, or null when the group is implausibly large.
+     * The parts joined through shared walls. Implausibly large groups stay separate.
      * Every member reaches the same set of parts.
      */
     private Component component(Part start) {
         Component cached = components.get(start.id());
-        if (cached != null) return cached == SINGLE ? null : cached;
+        if (cached != null) return cached;
         Map<Long, Part> found = new TreeMap<>();
         found.put(start.id(), start);
         ArrayDeque<Part> queue = new ArrayDeque<>();
@@ -188,26 +210,38 @@ final class CityTowers {
                 }
             }
         }
-        Component made = SINGLE;
-        if (bounded && found.size() > 1) {
-            Part anchor = null;
-            double area = 0;
-            for (Part p : found.values()) {
-                area += p.area;
-                if (anchor == null || p.b.height() > anchor.b.height()) anchor = p;
-            }
-            made = new Component(anchor, List.copyOf(found.values()), area);
-        }
+        Component made = bounded && found.size() > 1 ? group(found) : SINGLE;
         if (bounded) for (long id : found.keySet()) components.put(id, made);
         else components.put(start.id(), SINGLE);
-        return made == SINGLE ? null : made;
+        return made;
     }
 
-    /** Explicit matching colour and base, neither inside the other, and a real shared wall. */
+    // Check the entire connected component before caching any join. Otherwise a part with a
+    // missing ID or colour could connect two contradictory ends, and the first lookup would win.
+    private static Component group(Map<Long, Part> found) {
+        Part anchor = null;
+        double area = 0;
+        String parent = "", colour = "";
+        for (Part p : found.values()) {
+            if (conflicts(parent, p.parentId) || conflicts(colour, p.colour)) return CONFLICT;
+            if (!p.parentId.isEmpty()) parent = p.parentId;
+            if (!p.colour.isEmpty()) colour = p.colour;
+            area += p.area;
+            if (anchor == null || p.b.height() > anchor.b.height()) anchor = p;
+        }
+        return new Component(anchor, List.copyOf(found.values()), area, parent, colour, false);
+    }
+
+    private static boolean conflicts(String a, String b) {
+        return !a.isEmpty() && !b.isEmpty() && !a.equals(b);
+    }
+
+    /** A matching parent or colour, compatible evidence, the same base and a real shared wall. */
     private static boolean joins(Part a, Part b) {
         if (a.id() > b.id()) return joins(b, a);
-        String colour = colour(a.b);
-        if (colour.isEmpty() || !colour.equals(colour(b.b)) || a.b.base() != b.b.base()) return false;
+        if (a.b.base() != b.b.base() || conflicts(a.parentId, b.parentId) || conflicts(a.colour, b.colour)) return false;
+        boolean siblings = !a.parentId.isEmpty() && a.parentId.equals(b.parentId);
+        if (!siblings && (a.colour.isEmpty() || !a.colour.equals(b.colour))) return false;
         if (within(a, b) || within(b, a)) return false;
         double run = 0, fit = 0;
         for (double[] ring : a.b.rings()) for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
@@ -283,10 +317,6 @@ final class CityTowers {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
         value = (value ^ (value >>> 27)) * 0x94d049bb133111ebL;
         return value ^ (value >>> 31);
-    }
-
-    private static String colour(Building b) {
-        return b.colour().trim().toLowerCase(Locale.ROOT);
     }
 
     /** Whether {@code inner}'s box lies in {@code outer}'s, give or take a block. */
@@ -367,6 +397,11 @@ final class CityTowers {
             for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) twice += ring[j] * ring[i+1] - ring[i] * ring[j+1];
             area += ring == outline ? Math.abs(twice) / 2 : -Math.abs(twice) / 2;
         }
-        return new Part(b, minX, maxX, minZ, maxZ, Math.max(0, area), ax, az, Math.max(1, (to - from) / 2));
+        var details = b.details();
+        String parent = details == null ? "" : details.parentId().trim();
+        String colour = b.colour().trim();
+        if (colour.isEmpty() && details != null) colour = details.facadeColor().trim();
+        return new Part(b, minX, maxX, minZ, maxZ, Math.max(0, area), ax, az, Math.max(1, (to - from) / 2),
+                parent, colour.toLowerCase(Locale.ROOT));
     }
 }
