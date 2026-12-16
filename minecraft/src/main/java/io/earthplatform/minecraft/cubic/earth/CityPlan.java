@@ -200,6 +200,7 @@ final class CityPlan {
                 nodes.computeIfAbsent(new Node(r.endX(),r.endZ(),r.layer()), n -> new Arms()).add(-dx/length,-dz/length);
             }
         }
+        boolean allowCrowns = target < 0 && step == 1 && terrain.overtureCities();
         for (Road r : roads) {
             int rank = rank(r.kind());
             boolean omitted = step >= 4 && rank < 3 || step >= 8 && rank < 5;
@@ -211,6 +212,7 @@ final class CityPlan {
                     : design.extent;
             double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), length = Math.hypot(dx, dz);
             if (length < .01) continue;
+            boolean footway = allowCrowns && narrowFootway(r);
             int x1 = Math.max(minX, (int)Math.ceil((Math.min(r.x(),r.endX())-extent-x0-half)/step));
             int x2 = Math.min(maxX, (int)Math.floor((Math.max(r.x(),r.endX())+extent-x0-half)/step));
             int z1 = Math.max(minZ, (int)Math.ceil((Math.min(r.z(),r.endZ())-extent-z0-half)/step));
@@ -236,6 +238,8 @@ final class CityPlan {
                         design, design == null ? along : CityRoads.phase(bx, bz, dx/length, dz/length), length,
                         grades == null ? null : grades.profile(r, bx, bz, features));
                 Cell c = plan.cell(x,z);
+                // A losing road still owns its whole footprint, including sidewalks and raised lanes.
+                c.footwayOnly &= footway;
                 if (urban && !r.dirt()) c.clearCanopy = true;
                 if (terrain.urbanCities() && (r.bridge() || r.layer() > 0)) c.capture(s, nodes);
                 else if (r.bridge()) c.bridge = c.better(c.bridge, s, nodes);
@@ -264,6 +268,10 @@ final class CityPlan {
             // A low roof can be culled against an uphill grade. The mapped
             // footprint still excludes tree roots, including in a park.
             if (urban && (c.parts != null || c.suspension != null)) c.clearCanopy = true;
+            // Test the original footprint before finish can discard a low roof or reclaim water.
+            c.footwayOnly = c.footwayOnly && c.road != null && c.parts == null && c.suspension == null
+                    && spill == null && (c.fix == null || c.fix.water() == Integer.MIN_VALUE)
+                    && (shore == null || shore[cell] == null || shore[cell].keepsVegetation());
             if (c.parts != null && c.parts.size() == 1 && c.parts.getFirst().building().ruins())
                 c.ruin = (features.waterfront().flags(x, z) & CityWaterfront.SAND) != 0 ? SANDSTONE : STONE_BRICKS;
             if (porticos != null && c.parts != null) for (var portico : porticos.supports) {
@@ -309,6 +317,15 @@ final class CityPlan {
         int i = (z << 4) + x;
         if (cells[i] == null) cells[i] = new Cell();
         return cells[i];
+    }
+
+    private static boolean narrowFootway(Road r) {
+        var info = r.info();
+        return "path".equals(r.kind()) && r.layer() == 0 && !r.bridge() && !r.oneWay() && !r.dirt()
+                && info != null && ("footway".equals(info.subclass()) || "pedestrian".equals(info.subclass()))
+                && info.service().isEmpty() && !info.ramp() && !info.expressway() && info.direction() == 0
+                && info.lanes() >= 0 && info.lanes() <= 1 && info.speedKph() == 0
+                && info.width() >= 0 && info.width() <= 4;
     }
 
     static int rank(String kind) {
@@ -439,8 +456,17 @@ final class CityPlan {
         private CityGround.Spill spill;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
+        private boolean footwayOnly = true;
         private int nodeX, nodeZ;
         int top() { return top; }
+
+        /** Keep existing leaves above this height. Roots and replacement bounds stay unchanged. */
+        int crownClearanceY() {
+            if (!footwayOnly || road == null || wet || bridge != null || elevated != null || decks != null
+                    || pierTop != Integer.MIN_VALUE || lamp || ruin != null) return Integer.MAX_VALUE;
+            return Math.max(top, Math.max(ground, roadY)) + 4;
+        }
+
         boolean keepsVegetation() {
             if (clearCanopy) return false;
             if (spill != null || fix != null && fix.natural() && bare()) return true;

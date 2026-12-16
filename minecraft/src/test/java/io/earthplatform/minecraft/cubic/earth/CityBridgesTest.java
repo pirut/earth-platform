@@ -306,6 +306,29 @@ class CityBridgesTest {
         }
     }
 
+    @Test void suspensionApproachVetoesCrownsEvenWithoutAnOverlappingRoadSegment() {
+        Bay bay = new Bay() {
+            @Override public int land(int x, int z) { return x < -400 && x > -500 ? 40 : super.land(x, z); }
+            @Override public int water(int x, int z) { return x < -400 ? -100 : super.water(x, z); }
+            @Override public boolean detailedCities() { return true; }
+            @Override public boolean horizonCities() { return true; }
+            @Override public boolean urbanCities() { return true; }
+            @Override public boolean overtureCities() { return true; }
+        };
+        var info = new CitySource.RoadInfo(0, false, false, 0, 0, 0, "footway", "", "", true);
+        var path = new Road(-447.5, -100, -447.5, 200, "path", false, false, false, 0, 0, 0, info);
+        // A remote bridge segment triggers the span resolver without touching the path.
+        var seed = new Road(-343, 4.5, -1, 4.5, "motorway", false, true, true, 2, 100, 100);
+        var features = new Features(List.of(), List.of(path, seed));
+        var plain = CityPlan.build(-448, 0, 1, bay, features, b -> new CityBuilding(b, 1234, bay));
+        assertEquals(44, plain.cells[0].crownClearanceY());
+        bay.bridges = resolver(5, new AtomicInteger());
+        var crossing = CityPlan.build(-448, 0, 1, bay, features, b -> new CityBuilding(b, 1234, bay)).cells[0];
+        assertTrue(crossing.state(40, 1).is(STONE_BRICKS));
+        assertTrue(crossing.top() > 60);
+        assertEquals(Integer.MAX_VALUE, crossing.crownClearanceY());
+    }
+
     @Test void unrelatedStreetsDoNotProbeAndMissingInputsRetryWithoutCachingAPartialBridge() {
         AtomicInteger reads=new AtomicInteger();Bay bay=new Bay();bay.bridges=resolver(1,reads);
         var street=new Road(0,8,32,8,"minor",false,false,false,0,0,0);

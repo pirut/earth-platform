@@ -27,6 +27,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -548,6 +549,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return c != null && c.state(y, 1) != null;
     }
 
+    private static boolean dryLeaves(BlockState state) {
+        return state.getBlock() instanceof LeavesBlock && state.getFluidState().isEmpty()
+                && !state.hasBlockEntity() && !state.isRandomlyTicking();
+    }
+
     private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy) {
         int y0 = cy << 4;
         if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return false;
@@ -555,11 +561,13 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell cell = plan.cells[i];
             if (cell == null) continue;
+            int clearThrough = cell.crownClearanceY();
             for (int y = 0; y < 16; y++) {
                 BlockState target = cell.state(y0+y, 1);
                 if (target == null) continue;
+                changed = true; // The stamp still owns this position for entity and tick filtering.
+                if (y0 + y > clearThrough && target == AIR && dryLeaves(section.getBlockState(i & 15, y, i >> 4))) continue;
                 section.setBlockState(i & 15, y, i >> 4, target, false);
-                changed = true;
             }
         }
         if (changed) section.recalcBlockCounts();
@@ -803,6 +811,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             } else if (!c.overWater()) {
                 out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
             }
+            int clearThrough = level == 0 ? c.crownClearanceY() : Integer.MAX_VALUE;
             for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (layout.clearance >> level)); row++) {
                 int y0 = base + row*step;
                 int y = row == high ? roof : y0 + (step>>1);
@@ -818,6 +827,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                             new PalettedContainer<>(biomeIds, biome, PalettedContainer.Strategy.SECTION_BIOMES));
                     out.sections.set(sy, section);
                 }
+                if (y > clearThrough && state == AIR && dryLeaves(section.getBlockState(i & 15, row & 15, i >> 4))) continue;
                 section.setBlockState(i & 15, row & 15, i >> 4, state, false);
                 changed[sy] = true;
             }
