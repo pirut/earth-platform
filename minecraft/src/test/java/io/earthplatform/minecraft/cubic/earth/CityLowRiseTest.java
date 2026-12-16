@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.BuildingDetails;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Road;
@@ -24,7 +25,7 @@ class CityLowRiseTest {
 
     private static final class Terrain implements CityPlan.Terrain {
         final CitySource.Features context;
-        boolean urban=true, warm=true;
+        boolean urban=true, warm=true, overture;
         int survey, typical=9, queries, realm=Ecoregions.PALEARCTIC;
         int queryX,queryZ,queryWidth;
         Terrain(List<Building> buildings,List<Road> roads) { context=new CitySource.Features(buildings,roads); }
@@ -35,6 +36,7 @@ class CityLowRiseTest {
         @Override public double scale(int x,int z) { return 1; }
         @Override public boolean detailedCities() { return true; }
         @Override public boolean urbanCities() { return urban; }
+        @Override public boolean overtureCities() { return overture; }
         @Override public boolean warmCoast(int x,int z) { return warm; }
         @Override public int typicalHeight(int x,int z) { return typical; }
         @Override public int surveyedHeight(Building b) { return survey; }
@@ -372,5 +374,55 @@ class CityLowRiseTest {
             var p=old.sample(x,z,voxel);var q=next.sample(x,z,voxel);assertEquals(p.roof(),q.roof());
             for(int y=p.bottom();y<=p.roof();y++) assertSame(p.state(y,voxel),q.state(y,voxel));
         }
+    }
+
+    private static Building pier(long id,int x,int height,String kind,String wall,String roof) {
+        var details=new BuildingDetails("part-"+id,"parent",false,kind,null,height,0,
+                wall,null,null,roof,null,0,List.of());
+        return new Building(id,box(id,x,0,5,7,height).rings(),height,0,"",null,
+                new CitySource.BuildingShape(id,false,true,null,details));
+    }
+
+    @Test void tallLotsUseMeasuredHeightEvenWithoutStyle() {
+        Building part=pier(1,0,18,null,null,null);
+        Terrain t=new Terrain(List.of(),List.of());
+        t.warm=false;
+        assertSame(CityBuildingStyle.NONE,CityBuildingStyle.resolve(part));
+        assertEquals(CityLowRise.Kind.OUTBUILDING,CityLowRise.prepare(part,1,t).kind);
+        t.overture=true;
+        assertEquals(CityLowRise.Kind.BLOCK,CityLowRise.prepare(part,1,t).kind);
+        assertEquals(CityLowRise.Kind.BLOCK,CityLowRise.prepare(box(2,0,0,3,20,12),1,t).kind);
+        assertEquals(CityLowRise.Kind.BLOCK,CityLowRise.prepare(box(3,0,0,8,10,18),1,t).kind);
+        assertEquals(CityLowRise.Kind.ROW,CityLowRise.prepare(pier(4,0,12,"townhouse",null,null),1,t).kind);
+        assertEquals(CityLowRise.Kind.OUTBUILDING,CityLowRise.prepare(box(5,0,0,5,7,4),1,t).kind);
+        assertEquals(CityLowRise.Kind.HOME,CityLowRise.prepare(box(6,0,0,8,10,9),1,t).kind);
+        t.survey=12;
+        CityBuilding surveyed=new CityBuilding(box(7,0,0,5,7,5),1,t);
+        assertEquals(12,surveyed.height);
+        assertEquals(surveyed.top,surveyed.sample(.5,.5,1).eave());
+        assertFalse(surveyed.sample(.5,3.5,1).entry());
+    }
+
+    @Test void siblingPiersShareDefaultsAcrossDistrictsButKeepMappedColours() {
+        Terrain t=new Terrain(List.of(),List.of());
+        t.overture=true;
+        t.warm=false;
+        CityBuilding a=new CityBuilding(pier(1,120,18,null,null,null),1,t);
+        CityBuilding b=new CityBuilding(pier(2,130,18,null,null,null),1,t);
+        assertEquals(18,a.height);
+        for(double x=.5;x<5;x++) for(double z=.5;z<7;z++) {
+            var p=a.sample(120+x,z,1);
+            var q=b.sample(130+x,z,1);
+            assertFalse(p.entry());
+            assertFalse(q.entry());
+            assertEquals(a.top,p.eave());
+            assertEquals(p.roof(),q.roof());
+            for(int y=a.bottom+1;y<=p.roof();y++) assertSame(p.state(y,1),q.state(y,1));
+        }
+        assertEquals(2,t.queries);
+        CityBuilding red=new CityBuilding(pier(3,0,18,null,"#ff0000","#000000"),1,t);
+        assertTrue(red.sample(.5,.5,1).state(red.bottom+1,1).is(CityBuilding.nearest(0xff0000)));
+        var roof=red.sample(2.5,3.5,1);
+        assertTrue(roof.state(roof.roof(),1).is(CityBuilding.nearest(0)));
     }
 }

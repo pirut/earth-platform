@@ -99,7 +99,6 @@ final class CityLowRise {
                         double scale, double area, CitySource.Features context,
                         CityBuildingStyle evidence, int measured, boolean estimate) {
         this.rings = feature.rings(); this.bounds = bounds;
-        hash = CityBuilding.mix(feature.id() ^ seed);
         List<Neighbor> neighbors = neighbors(feature, bounds, context, Math.min(96,48/scale));
         List<Road> roads = context == null ? List.of() : context.roads();
         edges = edges(rings.getFirst(), neighbors);
@@ -118,8 +117,8 @@ final class CityLowRise {
                 selected=i; best=street.score; setback=street.distance; urbanRoad=street.urban;
             }
         }
-        front = selected >= 0 ? selected : fallback;
-        Edge facade = edges.get(front >= 0 ? front : 0);
+        int facing = selected >= 0 ? selected : fallback;
+        Edge facade = edges.get(facing >= 0 ? facing : 0);
         double[] span = spans(rings.getFirst(), facade.dx, facade.dz);
         width = (span[1]-span[0])*scale; depth = (span[3]-span[2])*scale;
         long nearby = neighbors.stream().filter(n -> n.distance*scale <= 32).count();
@@ -130,14 +129,23 @@ final class CityLowRise {
         boolean row = width <= 11 && depth >= Math.max(9,width*1.35) && h >= 5
                 && (shared > 0 || nearby >= 6 && setback < 12);
         boolean small = area <= 420 && Math.max(width,depth) <= 34;
-        // A narrow slice of a tall apartment block is common. Only short lots can be sheds.
+        boolean tiny = area < 45 || Math.min(width,depth) < 3.5;
+        // A survey can supply the only evidence that a small footprint is part of a tall building.
+        boolean tall = terrain.overtureCities() && !estimate && measured >= 12;
+        boolean pier = tall && tiny && use == Use.UNKNOWN;
+        front = pier ? -1 : facing;
+        String parent = pier && feature.details()!=null ? feature.details().parentId() : "";
+        boolean familyFinish = !parent.isBlank();
+        hash = CityBuilding.mix((familyFinish ? parent.hashCode() : feature.id()) ^ seed);
+
         if (enriched && h > 12 || use == Use.APARTMENTS || use == Use.COMMERCIAL) kind=Kind.BLOCK;
         else if (use == Use.GARAGE || use == Use.SHED) kind=Kind.OUTBUILDING;
         else if (use == Use.ATTACHED || use == Use.HOME && shared > 0) kind=Kind.ROW;
         else if (use == Use.HOME) kind=Kind.HOME;
         else if (use == Use.RESIDENTIAL) kind=row || small && shared > 0 ? Kind.ROW : small ? Kind.HOME : Kind.BLOCK;
         else if (use == Use.SHOP) kind=Kind.SHOP;
-        else if ((!enriched || h <= 6) && (area < 45 || Math.min(width,depth) < 3.5)) kind=Kind.OUTBUILDING;
+        else if (tall && (small || tiny)) kind=Kind.BLOCK;
+        else if ((!enriched || h <= 6) && tiny) kind=Kind.OUTBUILDING;
         else if (row) kind=Kind.ROW;
         else if (width >= 12 && depth <= width*1.2 && h <= 12 && setback < 12
                 && (nearby >= 6 || urbanRoad && nearby >= 3)) kind=Kind.SHOP;
@@ -158,7 +166,8 @@ final class CityLowRise {
         boolean warm=terrain.warmCoast(x,z) || Math.abs(terrain.latitude(x,z)) < 36;
         boolean stone=terrain.realm(x,z)==Ecoregions.PALEARCTIC && Math.abs(terrain.latitude(x,z))>=42;
         long district=CityBuilding.mix(seed ^ ((long)(x & ~127)<<32) ^ (z & ~127));
-        int choice=(int)Math.floorMod(district,4);
+        // Sibling piers can straddle a district boundary. Keep their default palette together.
+        int choice=(int)Math.floorMod(familyFinish ? hash : district,4);
         // Only lots without a usable mapped colour draw from the neighbourhood palette.
         Block[] family=(warm ? WARM_WALLS : stone ? STONE_WALLS : TEMPERATE_WALLS)[choice];
         int rgb=CityBuilding.rgb(feature.colour());
