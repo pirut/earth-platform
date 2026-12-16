@@ -200,6 +200,66 @@ class CityRoadProfilesTest {
         assertEquals(104,t.y(r,32,8.5));
     }
 
+    @Test void adjacentCoresShareExactBlockPairsUntilShed() {
+        Road r=road(-1024,-7.5,1024,-7.5,false,0);
+        AtomicInteger land=new AtomicInteger(),water=new AtomicInteger();
+        Terrain t=new Terrain(r) {
+            public int land(int x,int z) {
+                land.incrementAndGet();
+                assertEquals(-8,z);
+                return 64+Math.floorDiv(x,32);
+            }
+            public int water(int x,int z) { water.incrementAndGet();return Integer.MIN_VALUE; }
+        };
+        // 512 blocks plus 24 each side, probed every eight blocks including both ends.
+        assertEquals(60,t.y(r,-128,-7.5));
+        assertEquals(71,land.get());assertEquals(71,water.get());
+        assertEquals(64,t.y(r,0,-7.5));
+        assertEquals(87,land.get());assertEquals(87,water.get());
+        t.profiles.shed();
+        assertEquals(68,t.y(r,128,-7.5));
+        assertEquals(158,land.get());assertEquals(158,water.get());
+    }
+
+    @Test void concurrentCoresShareOneProbePerBlockAcrossTheOrigin() throws Exception {
+        Road r=road(-40,-.5,40,-.5,true,1);
+        CountDownLatch ready=new CountDownLatch(4);
+        AtomicInteger land=new AtomicInteger(),water=new AtomicInteger();
+        Terrain t=new Terrain(r) {
+            public Features surroundings(int x,int z,int width) {
+                ready.countDown();
+                try { assertTrue(ready.await(10,TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                return features;
+            }
+            public int land(int x,int z) { land.incrementAndGet();return 50; }
+            public int water(int x,int z) { water.incrementAndGet();return 64; }
+        };
+        try (ExecutorService workers=Executors.newFixedThreadPool(4)) {
+            List<Future<Integer>> results=new ArrayList<>();
+            for (int x : new int[]{-1,0}) for (int z : new int[]{-1,0})
+                results.add(workers.submit(() -> t.y(r,x+.5,z+.5)));
+            for (Future<Integer> result : results) assertEquals(70,result.get(10,TimeUnit.SECONDS));
+        }
+        // All four contexts contain the entire span and both abutments, from -64 to +64 with smoothing.
+        assertEquals(17,land.get());assertEquals(17,water.get());
+    }
+
+    @Test void failedWaterReadNeverPublishesAPartialPair() {
+        Road r=road(-40,-.5,40,-.5,true,1);
+        AtomicInteger water=new AtomicInteger();
+        Terrain t=new Terrain(r) {
+            public int water(int x,int z) {
+                if (water.incrementAndGet()==1) throw new IllegalStateException("missing water");
+                return 70;
+            }
+        };
+        assertThrows(IllegalStateException.class,() -> t.y(r,0,-.5));
+        assertEquals(76,t.y(r,0,-.5));
+        assertEquals(76,t.y(r,-1,-.5));
+        assertEquals(18,water.get());
+    }
+
     @Test void concurrentWorkersShareOneContextConstruction() throws Exception {
         AtomicInteger contexts=new AtomicInteger();
         CountDownLatch ready=new CountDownLatch(8),start=new CountDownLatch(1);
