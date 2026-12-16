@@ -16,7 +16,17 @@ A positive mapped width or lane count takes precedence over its inferred value. 
 
 Urban-v4 and urban-v5 use terrain and mapped road geometry to build connected street and bridge approach profiles. A bounded local grade calculation uses one block of rise per eight blocks of horizontal distance, before block rounding. Same-layer connections share grades. Crossings on different layers remain separate, including stacked decks. The profiles are approximations, and terrain or missing map data can still produce imperfect results. Suspension bridges retain their dedicated geometry. Horizon-v3 and older styles keep their existing elevation rules.
 
+In V5, two endpoints clipped at the same map edge can coincide without forming a ramp. This exception applies only to a layer-zero road without a bridge tag and a positive-layer road. Both segments must run at least eight blocks in nearly the same direction into the tile. A separate endpoint connection still joins them.
+
 At full detail, urban-v5 trims excess fill over former water after it chooses the street at each block. Eight passes spread a lower street grade along adjoining pavement, including sidewalks and paved paths, at one block per eight before rounding. Bare fill can step down toward streets or dry ground by one block per block. The old waterline and the street profile set lower limits. Nearby water, building bases and other ground can limit a cut. Dry banks and bridge decks keep their heights.
+
+On dry ground at full detail, V5 can lower raised layer-zero paving toward a lower street, even across a junction. A driving lane can drop by one block at most, and only another driving lane can pull it down. Paths and verges can drop by up to four blocks. The cut stops at ground level. A narrow paved footway can rise one block if an adjoining street is at least two blocks higher and no adjoining surface is lower.
+
+The dry adjustment leaves terrain, tagged ramps, direct bridge approaches and decks in place. It follows unbranched approaches for up to 128 blocks. Water, overhead clearance and adjoining deck joints can limit or prevent a change. These rules affect newly generated terrain only. Steps can remain where roads branch or paving meets a lot.
+
+## V5 pedestrian squares
+
+A closed layer-one pedestrian line wholly inside a tile can outline a ground-level square. Building outlines at street level must match at least three vertices and share a full edge with the square. A paved footway must meet one of the square’s vertices. V5 rejects the square if an elevated route crosses it or comes too close. Nearby mapped water and piers also block the conversion. If the evidence is missing or ambiguous, V5 keeps the line.
 
 ## V5 passages and bridge towers
 
