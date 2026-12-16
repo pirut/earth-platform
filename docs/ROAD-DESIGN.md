@@ -24,6 +24,38 @@ On dry ground at full detail, V5 can lower raised layer-zero paving toward a low
 
 The dry adjustment leaves terrain, tagged ramps, direct bridge approaches and decks in place. It follows unbranched approaches for up to 128 blocks. Water, overhead clearance and adjoining deck joints can limit or prevent a change. These rules affect newly generated terrain only. Steps can remain where roads branch or paving meets a lot.
 
+## V5 curbs and sidewalk corners
+
+Consider a road built on fill above an old waterline at height 69. The road profile calls for 70, but the fill raises it to 72. Even after trimming, a target of 70⅛ rounds up to 71. That last block can stop a player walking diagonally onto the sidewalk.
+
+At full detail, V5 checks for this rounding error on the fifth pass over repaired fill. The higher of the road profile and the old waterline sets the local minimum. The target must be exactly one eighth above the local minimum, and the rounded grade must be one block above it. The minimum must clear the old waterline and satisfy nearby water and ground limits. At least two of the four sides must touch driving lanes, all at that minimum.
+
+A higher neighbour can only be a sidewalk under repair, one block up with the same minimum. Its other three sides must touch street paving at the minimum or one block above it, with every driving lane at the minimum. A higher diagonal must also be a repaired sidewalk one block up with the same minimum, connected to the lane through two such sidewalks.
+
+At that outside corner, both neighbours beyond the corner must be between the minimum and two blocks above it. Only one can be bare repaired fill. Any driving lane must be at the minimum, and at most one paved neighbour can be two blocks up. That neighbour must itself be a sidewalk under repair with the same minimum.
+
+V5 makes the cut on the final pass. It removes at most one block without pulling down other streets. The lane keeps its full paving block and paint.
+
+### Fixed and repaired sidewalks
+
+- **Fixed corners** have no room to lower the paving under either grade rule. They need exactly two lower sides meeting at a right angle. Both must be one block down, with the other two level. All four neighbours must be fixed street paving. The sidewalk’s own road profile must match at the centre and at both lower block centres. A missing or conflicting grade rules out the step. Checking the profile first avoids loading neighbouring layouts for every slope.
+- **Repaired sidewalks** must hold the same height through the last two passes and stay above their local minimum. Normally all four neighbours must be street paving, level or one block lower, with at least one lower side. A sidewalk that has reached its minimum keeps its full block.
+
+In both cases, any adjoining driving lanes must be on the low sides. On repaired fill the local minimum must clear the old waterline. Only paved streets on layer zero qualify. V5 skips end caps, junctions, crossings, ramps, bridge approaches, decks and paving eligible for the dry adjustments above. Water, protected shorelines, lamps, buildings and overhead roads can also rule out a change.
+
+### When a slab would leave a high bank
+
+A bottom slab splits a full step into two half steps. If any diagonal landing could be higher than the original sidewalk, V5 looks for a stair instead. Its high half must face a level neighbour and reach every high diagonal. Its low half must meet lower paving. A driving lane on the low side takes priority over a sidewalk. If no direction works or two tie, the full tile stays.
+
+Two cases next to a lane that qualified for the final cut have their own landing rules.
+
+- **Beside the lane**, a repaired sidewalk one block up gets a stair facing away from the lane if either far diagonal is high, even with low ground straight ahead.
+- **Across the corner**, a repaired sidewalk still one block up can qualify through the two repaired sides even beside a bare bank. The stair faces any outside neighbour above the sidewalk. If both are higher, the stair faces the bare bank. If only the far diagonal is high, the stair faces the higher of the two outside neighbours. Equal heights favour the X axis.
+
+Both cases use a slab when the outside edge needs no stair. Only the sidewalk surface changes. Polished andesite has matching slabs and stairs. Smooth stone has a matching slab. Minecraft has no smooth stone stairs, so the stair uses the slightly different stone texture. Other materials keep their full blocks.
+
+A bank one block above the high half of a stair still takes a jump or a detour. Walls, lamps and vegetation can block a route even when the paving lines up. These rules apply worldwide to newly generated terrain. Changing the road fingerprint alone leaves saved blocks in place.
+
 ## V5 elevated motorway forks
 
 At a shared endpoint, the ramp join still favors the nearer centerline. Farther into a split, two decks can overlap even after the join ends. At full detail, V5 can trim an inferred shoulder between them. Both bridges must carry one-way motorway traffic in nearly the same direction on different positive layers, with their surfaces one to four blocks apart. Exactly one must be a tagged ramp. A mapped width or lane count on either road rules out trimming.

@@ -130,7 +130,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             case URBAN_V4 -> ",cityStyle=urban-v4,cityHeights=city-heights-3dep-v1,roadRules=v2,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v1";
-            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v6,countries=EPC3,skyline=v2,urbanGround=v2,urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1,podiums=v1";
+            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v7,countries=EPC3,skyline=v2,urbanGround=v2,urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1,podiums=v1";
         };
     }
     @Override public void attach(ServerLevel level) {
@@ -568,9 +568,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                 && !state.hasBlockEntity() && !state.isRandomlyTicking();
     }
 
-    private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy) {
-        int y0 = cy << 4;
-        if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return false;
+    static boolean stamp(LevelChunkSection section, CityPlan plan, int cy) {
+        long origin = (long) cy << 4;
+        if (plan == CityPlan.EMPTY || origin < Integer.MIN_VALUE || origin + 15 > Integer.MAX_VALUE
+                || origin > (long) plan.highest + plan.clearance || origin + 15 < plan.lowest) return false;
+        int y0 = (int) origin;
         boolean changed = false;
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell cell = plan.cells[i];
@@ -790,7 +792,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     static void fitRoof(FarColumn out, int level, int top) {
         int bottom = (top >> (level + 4)) - Far.MAX_SECTIONS + 1;
         if (bottom <= out.bottom) return;
-        int skip = Math.min(out.sections.size(), bottom - out.bottom);
+        int skip = (int) Math.min(out.sections.size(), (long) bottom - out.bottom);
         out.sections.subList(0, skip).clear();
         out.bottom = bottom;
     }
@@ -799,6 +801,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private void overlay(int level, int cx, int cz, FarColumn out) {
         if (level > LAST_CITY_LEVEL) return;
         CityPlan layout = level == 0 ? plan(cx, cz) : make(cx, cz, level);
+        overlay(level, layout, out);
+    }
+
+    void overlay(int level, CityPlan layout, FarColumn out) {
         if (layout == CityPlan.EMPTY) return;
         if (horizonCities() && level >= 1 && out.packet != null && out.sections.isEmpty()
                 && CityFarOverlay.apply(level, layout, out)) return;
@@ -809,13 +815,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         for (var section : out.sections) if (section != null) { biome = section.getNoiseBiome(0, 0, 0); break; }
         if (biome == null) biome = holder(biomeRegistry, net.minecraft.world.level.biome.Biomes.PLAINS);
         fitRoof(out, level, layout.highest);
-        int step = 1 << level, base = out.bottom << (level + 4);
-        int last = Math.min(Far.MAX_SECTIONS*16-1, (layout.highest + layout.clearance - base) >> level);
+        // The fitted roof and the lowest street can span more than Integer.MAX_VALUE blocks.
+        int step = 1 << level, rows = 16 * Far.MAX_SECTIONS;
+        long base = (long) out.bottom << (level + 4);
+        int last = Math.clamp(((long) layout.highest + layout.clearance - base) >> level, -1, rows - 1);
+        int start = Math.clamp(((long) layout.lowest - base) >> level, 0, rows);
         boolean[] changed = new boolean[Far.MAX_SECTIONS];
         for (int i = 0; i < 256; i++) {
             CityPlan.Cell c = layout.cells[i];
             if (c == null) continue;
-            int roof = c.top(), high = (roof - base) >> level;
+            int roof = c.top();
+            long high = ((long) roof - base) >> level;
             if (high < 0) continue;
             // On a corrected bank the original drop describes land. Align newly flooded
             // voxels with the surrounding water, even under a dock or elevated roadway.
@@ -826,10 +836,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                 out.drops[i] = (short) ((step - 1 - Math.floorMod(roof, step)) * Far.DROP_UNIT);
             }
             int clearThrough = level == 0 ? c.crownClearanceY() : Integer.MAX_VALUE;
-            for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (layout.clearance >> level)); row++) {
-                int y0 = base + row*step;
-                int y = row == high ? roof : y0 + (step>>1);
-                BlockState state = c.state(y, step);
+            int end = (int) Math.min(last, high + ((long) layout.clearance >> level));
+            for (int row = start; row <= end; row++) {
+                long y = row == high ? roof : base + (long) row * step + (step >> 1);
+                if (y < Integer.MIN_VALUE || y > Integer.MAX_VALUE) continue;
+                BlockState state = c.state((int) y, step);
                 if (state == null) continue;
                 int sy = row >> 4;
                 LevelChunkSection section = sy < out.sections.size() ? out.sections.get(sy) : null;
