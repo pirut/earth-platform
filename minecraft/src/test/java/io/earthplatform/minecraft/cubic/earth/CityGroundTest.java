@@ -4,6 +4,8 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityWaterfront;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
@@ -28,7 +30,7 @@ class CityGroundTest {
 
     private static class Ground implements CityPlan.Terrain {
         IntBinaryOperator height, water;
-        boolean urban = true;
+        boolean urban = true, overture;
         CityPlan.Terrain lattice;
         Ground(IntBinaryOperator height, IntBinaryOperator water) { this.height = height; this.water = water; }
         @Override public int land(int x, int z) { return height.applyAsInt(x, z); }
@@ -38,6 +40,7 @@ class CityGroundTest {
         @Override public boolean detailedCities() { return true; }
         @Override public boolean horizonCities() { return true; }
         @Override public boolean urbanCities() { return urban; }
+        @Override public boolean overtureCities() { return overture; }
         @Override public CityPlan.Terrain groundLattice(int step) { return lattice != null && step > 1 ? lattice : this; }
     }
 
@@ -194,6 +197,55 @@ class CityGroundTest {
         for (int z = -160; z < 160; z += 8) oneRoad.add(road(12, z, 12, z + 8, "primary"));
         t.context = new Features(city.buildings(), oneRoad);
         assertNull(CityGround.survey(0, 0, 1, t, grass));
+    }
+
+    @Test void dryYardsRequireMappedDevelopmentAndKeepTheBankAtEveryFineLevel() {
+        var t = new DistrictGround(channel(200, 220), district());
+        var lots = List.of(box(1, -12, -12, 40, 16, 12), box(2, -12, 12, 40, 12, 12));
+        var f = new Features(lots, List.of());
+        assertTrue(CityGround.yards(0, 0, 1, t, f).isEmpty(), "V4");
+        t.overture = true;
+        assertTrue(CityGround.yards(0, 0, 16, t, f).isEmpty());
+        for (var roads : List.of(List.<Road>of(), List.of(road(-40, 4, 80, 4, "minor"))))
+            assertTrue(CityGround.yards(0, 0, 1, t, new Features(List.of(), roads)).isEmpty());
+        assertEquals(0, t.queries, "an isolated marsh needs no district");
+        for (int step : new int[]{1, 2, 4, 8}) {
+            int cell = (8 / step) * 16 + 8 / step;
+            assertTrue(CityGround.yards(0, 0, step, t, f).get(cell));
+            for (int flag : new int[]{POOL, LAKE, OCEAN, WATERWAY, PIER, WOOD, SAND}) {
+                int edge = (flag & CityGround.PROTECTED) != 0 ? 6 : 8 + step / 2;
+                var bank = map(-12, -12, 152, (x, z) -> x == edge ? flag : 0);
+                assertFalse(CityGround.yards(0, 0, step, t, new Features(lots, List.of(), bank)).get(cell),
+                        "step " + step + " flag " + flag);
+            }
+        }
+        var cabin = new Features(List.of(box(3, 0, 0, 4, 4, 6)), List.of());
+        int before = t.queries;
+        assertTrue(CityGround.yards(0, 0, 1, t, cabin).get(255), "a wide yard inside the grid");
+        assertEquals(before + 1, t.queries, "one district lookup for the whole mask");
+        t.context = null;
+        assertTrue(CityGround.yards(0, 0, 1, t, f).get(8 * 16 + 8), "dense local evidence");
+        assertTrue(CityGround.yards(0, 0, 1, t, cabin).isEmpty());
+    }
+
+    @Test void onlyProceduralWaterOnDryGroundBecomesGrass() {
+        var pool = new Surface(null, Blocks.WATER.defaultBlockState(), Blocks.MUD.defaultBlockState(),
+                0, 0, 0, 0, 0, false);
+        int trees = WorldCoverSource.TREE_COVER;
+        var grass = CityEarthGenerator.landscapePool(pool, DRY, WorldCoverSource.BUILT_UP, trees, () -> true);
+        assertTrue(grass.top().is(Blocks.GRASS_BLOCK));
+        assertTrue(grass.under().is(Blocks.DIRT));
+        var forest = new Surface(null, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                75, 10, 20, 220, 280, true);
+        java.util.function.BooleanSupplier unused = () -> fail("unexpected city query");
+        assertSame(forest, CityEarthGenerator.landscapePool(forest, DRY, trees, trees, unused));
+        assertSame(pool, CityEarthGenerator.landscapePool(pool, LINE, trees, trees, unused));
+        assertSame(pool, CityEarthGenerator.landscapePool(pool, DRY, trees, trees, () -> false));
+        for (int wet : new int[]{WorldCoverSource.WETLAND, WorldCoverSource.MANGROVES, WorldCoverSource.WATER,
+                WorldCoverSource.NO_DATA}) {
+            assertSame(pool, CityEarthGenerator.landscapePool(pool, DRY, wet, trees, unused));
+            assertSame(pool, CityEarthGenerator.landscapePool(pool, DRY, trees, wet, unused));
+        }
     }
 
     @Test void noWaterfrontWetStreetAndLotAreRebuiltDryInV4Only() {

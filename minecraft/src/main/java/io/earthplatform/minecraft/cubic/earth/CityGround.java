@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CityWaterfront;
 import java.util.Arrays;
+import java.util.BitSet;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -20,7 +21,7 @@ import static io.earthplatform.geography.globe.CityWaterfront.WOOD;
 import static net.minecraft.world.level.block.Blocks.*;
 
 /**
- * Urban ground (V4 only). Earth's hydrology can flood mapped city ground that the map keeps
+ * Urban ground (V4 and later). Earth's hydrology can flood mapped city ground that the map keeps
  * dry: streets, lots and plazas become shallow lakes, sand bars and gullies full of plants.
  *
  * <p>Order of evidence for near chunks, tree placement and the first three zoom levels:
@@ -106,6 +107,13 @@ final class CityGround {
     static Survey survey(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
         if (!terrain.urbanCities() || step < 1 || step > 8) return null;
         return new Grid(x0, z0, step, terrain, features).survey();
+    }
+
+    /** Only requested when Earth painted a pool on dry land. Reuse the mapped halo and
+     * density rules without surveying any heights or changing grades or tree clearance. */
+    static BitSet yards(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
+        if (!terrain.overtureCities() || step < 1 || step > 8 || features.buildings().isEmpty()) return new BitSet();
+        return new Grid(x0, z0, step, terrain, features).yards();
     }
 
     /**
@@ -305,6 +313,27 @@ final class CityGround {
 
         int wx(int i) { return ox + i * step + (step >> 1); }
         int wz(int j) { return oz + j * step + (step >> 1); }
+
+        BitSet yards() {
+            BitSet yards = new BitSet(256);
+            if (!mark()) return yards;
+            buildTables();
+            int radius = (BANK + step - 1) / step;
+            for (int cell = 0; cell < 256; cell++) {
+                int i = h + (cell & 15), j = h + (cell >> 4);
+                if ((marks[j * n + i] & (BEACH | FOREST)) != 0
+                        || near(i, j, radius, k -> (marks[k] & WATER) != 0)) continue;
+                // Wide back yards can extend beyond the nearest footprint. Only consult the
+                // district in a near chunk whose own halo contains built ground.
+                if (!local(built, i, j)) continue;
+                if (features.buildings().size() < 2 || !dense(i, j, h)) {
+                    if (district == null) district = new District(terrain, x0, z0);
+                    if (!district.developed(wx(i), wz(j), false)) continue;
+                }
+                yards.set(cell);
+            }
+            return yards;
+        }
 
         Survey survey() {
             if (!mark()) return null;
@@ -528,6 +557,14 @@ final class CityGround {
             return table[(j2 + 1) * w + i2 + 1] - table[j1 * w + i2 + 1] - table[(j2 + 1) * w + i1] + table[j1 * w + i1];
         }
 
+        /** The near chunk and its halo, even when this plan spans several chunks. */
+        private boolean local(int[] table, int i, int j) {
+            int size = 16 / step;
+            int a = (i - h) / size * size, b = (j - h) / size * size;
+            int span = size + 2 * h - 1;
+            return sum(table, n, a, b, Math.min(n - 1, a + span), Math.min(n - 1, b + span)) != 0;
+        }
+
         /** Development on three sides, a fifth of the window, and at least one lot or footprint. */
         private boolean dense(int i, int j, int r) {
             int total = (2 * h + 1) * (2 * h + 1);
@@ -576,14 +613,7 @@ final class CityGround {
             boolean plaza = false;
             if (!evidence && !park && !dense(i, j, h)) {
                 boolean lawn = (m & GREEN) != 0;
-                // Far plans span several near chunks. A street at the opposite end of a
-                // far plan cannot establish local evidence for an otherwise blank chunk.
-                if (!lawn) {
-                    int size = 16 / step;
-                    int a = (i - h) / size * size, b = (j - h) / size * size;
-                    int span = size + 2 * h - 1;
-                    if (sum(dev, n, a, b, Math.min(n - 1, a + span), Math.min(n - 1, b + span)) == 0) return null;
-                }
+                if (!lawn && !local(dev, i, j)) return null;
                 if (district == null) district = new District(terrain, x0, z0);
                 if (!district.developed(wx(i), wz(j), lawn)) return null;
                 plaza = !lawn;

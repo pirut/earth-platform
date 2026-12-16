@@ -7,9 +7,11 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntBinaryOperator;
 import java.util.Set;
 import java.util.concurrent.Executor;
@@ -59,6 +61,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
+    private final RotatingCache<Long, BitSet> yards = new RotatingCache<>(512);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
@@ -68,6 +71,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         plans.shed();
+        yards.shed();
         roadProfiles.shed();
         buildings.shed();
         massings.shed();
@@ -334,7 +338,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private CityPlan make(int cx, int cz, int level) {
         int step = 1 << level, width = 16 * step, x = cx*width, z = cz*width;
-        return CityPlan.build(x, z, step, this, features(x, z, width), this::building);
+        FarJob job = level > 0 && overtureCities() ? farJob.get() : null;
+        CitySource.Features input = job != null && job.features != null ? job.features : features(x, z, width);
+        return CityPlan.build(x, z, step, this, input, this::building);
     }
 
     private CityPlan plan(int cx, int cz) {
@@ -364,6 +370,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
         Surface s = super.surface(x, z, y, water, slope);
+        if (s.top() == WATER && overtureCities()) {
+            FarJob job = farJob.get();
+            // L0 uses the near column. Tree probes from other levels only need tree density.
+            if (job == null || !job.preview && job.level == 0) return yardSurface(x, z, water, s, null);
+        }
         if (s.trees() == 0) return s;
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
@@ -371,6 +382,46 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         CityPlan.Cell cell = placementCell(x, z);
         if (cell == null || cell.keepsVegetation()) return s;
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    // A slough painted by covered() has no waterline. Reject wet cover both at the
+    // column and at the slightly offset sample that supplied its ground texture.
+    private static boolean yardCover(int code) {
+        return code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.BUILT_UP
+                || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.SHRUBLAND;
+    }
+
+    private Surface yardSurface(int x, int z, int water, Surface original, @Nullable FarJob job) {
+        MinecraftServer current = server;
+        if (water != DRY || current != null && current.isSameThread()) return original;
+        int code = cover(x, z, job == null ? 1 : job.step);
+        return landscapePool(original, water, code, job == null ? groundCover(x, z, 1) : code,
+                () -> yard(x, z, job));
+    }
+
+    static Surface landscapePool(Surface original, int water, int code, int sampled, BooleanSupplier yard) {
+        if (original.top() != WATER || water != DRY || !yardCover(code) || !yardCover(sampled) || !yard.getAsBoolean())
+            return original;
+        return new Surface(original.biome(), GRASS, DIRT, original.trees(), original.spruce(), original.birch(),
+                original.grass(), original.flowers(), original.ferns(), original.broadleaf(), original.scrub());
+    }
+
+    private boolean yard(int x, int z, @Nullable FarJob job) {
+        if (job != null) {
+            if (job.yards == null) {
+                job.features = features(job.x0, job.z0, 16 * job.step);
+                job.yards = CityGround.yards(job.x0, job.z0, job.step, this, job.features);
+            }
+            return job.yards.get(job.surfaceCursor);
+        }
+        long key = ((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL);
+        BitSet mask = yards.get(key);
+        if (mask == null) {
+            int x0 = x & ~15, z0 = z & ~15;
+            mask = CityGround.yards(x0, z0, 1, this, features(x0, z0, 16));
+            yards.put(key, mask);
+        }
+        return mask.get((z & 15) * 16 + (x & 15));
     }
 
     private CityPlan.Cell placementCell(int x, int z) {
@@ -584,6 +635,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         final int[] ground, water, naturalGround;
         Map<Long, CitySource.Features> treeFeatures;
         CityPlan.PlacementInput treeInput;
+        CitySource.Features features;
+        BitSet yards;
         CityHorizon horizon;
         int depth, groundCursor, surfaceCursor;
         boolean sampling = true;
@@ -679,6 +732,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             }
             Surface original = super.farSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
+            if (job.ground != null && original.top() == WATER && overtureCities())
+                original = yardSurface(x, z, water, original, job);
             job.surfaceCursor++;
             return job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original);
         } finally { if (job != null) job.depth--; }

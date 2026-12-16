@@ -3068,7 +3068,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * edge of a 10 m pixel. Water and the open sea are never taken from a neighbour: they come only from the column's
      * own reading, so no lone ground column turns into a pond.
      */
-    private int groundCover(int x, int z, int voxel) {
+    int groundCover(int x, int z, int voxel) {
         int code = landCover(x, z, voxel);
         if (voxel > 1) return code;
         int near = landCover(x + grain(x, z, 0x47524EL), z + grain(x, z, 0x47525AL), voxel);
