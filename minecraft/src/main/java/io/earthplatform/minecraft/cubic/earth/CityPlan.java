@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.CityWaterfront;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -240,6 +241,8 @@ final class CityPlan {
             // A low roof can be culled against an uphill grade. The mapped
             // footprint still excludes tree roots, including in a park.
             if (urban && (c.parts != null || c.suspension != null)) c.clearCanopy = true;
+            if (c.parts != null && c.parts.size() == 1 && c.parts.getFirst().building().ruins())
+                c.ruin = (features.waterfront().flags(x, z) & CityWaterfront.SAND) != 0 ? SANDSTONE : STONE_BRICKS;
             if (!c.finish(groundView != null ? groundView : terrain, x, z, step)) {
                 plan.cells[cell] = null;
                 continue;
@@ -388,6 +391,7 @@ final class CityPlan {
     static final class Cell {
         private List<CityBuilding.Slice> parts;
         private CityBuilding.Slice pyramid;
+        private Block ruin;
         private int clearTop;
         private Street road, bridge;
         private List<Street> elevated;
@@ -490,6 +494,17 @@ final class CityPlan {
                 water = waterTop = Integer.MIN_VALUE;
             }
             wet = water > ground;
+            if (ruin != null) {
+                // Seat each short wall on the local grade without levelling a slope or damming water.
+                if (!wet && road == null && bridge == null && suspension == null) {
+                    var wall = parts.getFirst();
+                    low = ground + 1;
+                    top = ground + (wall.roof() - wall.bottom());
+                    return true;
+                }
+                parts = null;
+                ruin = null;
+            }
             if (parts != null) for (CityBuilding.Slice p : parts) if (p.building().pyramid != null) {
                 // The perimeter supplies the monument's datum; an elevated centre DEM is
                 // existing stone, not a new foundation. The mass owns its entire footprint.
@@ -642,6 +657,10 @@ final class CityPlan {
             if (spill != null) {
                 if (y > spill.land() && y <= spill.top()) return AIR.defaultBlockState();
                 return shore == null ? null : shore.state(y, voxel);
+            }
+            if (ruin != null) {
+                if (y <= ground) return fix == null ? null : fix.bare(y, voxel);
+                return y <= top ? ruin.defaultBlockState() : replaced(y) ? AIR.defaultBlockState() : null;
             }
             if (pyramid != null) {
                 if (!replaced(y)) return null;

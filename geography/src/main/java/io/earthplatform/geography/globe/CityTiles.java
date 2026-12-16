@@ -195,7 +195,7 @@ final class CityTiles {
             int size = in.readInt();
             data = bounded(in, MAX_BYTES);
             if (data.length != size) throw new IOException("Incomplete city snapshot");
-            tile = CityTile.read(data, urban);
+            tile = CityTile.read(data, urban, true);
         } catch (IOException corrupt) {
             throw overture.restore(file, corrupt);
         }

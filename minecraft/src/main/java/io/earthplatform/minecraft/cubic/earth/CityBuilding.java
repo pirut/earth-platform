@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.CitySource.Use;
 import java.util.List;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -199,8 +200,6 @@ final class CityBuilding {
             z = (int)Math.floor(architecture.z());
         }
         double scale = terrain.scale(x, z);
-        hall = architecture == null ? null
-                : new CityHalls(architecture, depth, reach, ax, az, mid, across, feature, scale, terrain, front);
         double area = (joined ? member.area() : (hi - lo) * depth * 2) * scale * scale;
         double latitude = Math.abs(terrain.latitude(x, z));
         int realm = terrain.realm(x, z);
@@ -211,6 +210,11 @@ final class CityBuilding {
         boolean nominal = h == 5 && feature.base() == 0;
         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
+        // A surveyed roof overrules a ruin label, even on a nominal five-metre lot.
+        if (architecture != null && architecture.use() == Use.RUINS
+                && (!terrain.overtureCities() || surveyed > 0)) architecture = null;
+        hall = architecture == null ? null
+                : new CityHalls(architecture, depth, reach, ax, az, mid, across, feature, scale, terrain, front);
         if (surveyed > 0) h = Math.max(3, surveyed);
         else if (nominal && hall != null) h = hall.nominalHeight(scale);
         else if (nominal && evidence.height() > 0) h = evidence.height();
@@ -483,6 +487,8 @@ final class CityBuilding {
                     : building.block(this, y, voxel).defaultBlockState();
         }
     }
+
+    boolean ruins() { return hall != null && hall.ruins(); }
 
     Slice sample(double x, double z, int voxel) {
         // Retain the DEM until the existing query supplies a complete landmark outline.

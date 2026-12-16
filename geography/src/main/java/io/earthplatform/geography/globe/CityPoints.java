@@ -3,11 +3,12 @@ package io.earthplatform.geography.globe;
 import io.earthplatform.geography.globe.CitySource.Use;
 import io.earthplatform.geography.globe.CityTile.Building;
 
+import java.awt.Rectangle;
 import java.awt.geom.Path2D;
 import java.io.IOException;
 import java.util.*;
 
-/** Temporary POI bins for one V4 tile. Only unambiguous, individual footprint matches survive decoding. */
+/** Temporary POI bins for one urban tile. Only unambiguous, individual footprint matches survive decoding. */
 final class CityPoints {
     private static final int SHIFT = 6, SIDE = CityTile.EXTENT >> SHIFT;
     private static final int LIMIT = 32768;
@@ -16,7 +17,10 @@ final class CityPoints {
             "library", "museum", "theatre", "opera_house");
     private final Point[] bins = new Point[SIDE * SIDE];
     private int count;
-    private boolean hasCandidate;
+    private boolean hasCandidate, hasRuins;
+    final boolean v5;
+
+    CityPoints(boolean v5) { this.v5 = v5; }
 
     private static final class Point {
         final long id;
@@ -50,13 +54,14 @@ final class CityPoints {
         }
         if (x < 0 || z < 0 || x >= CityTile.EXTENT || z >= CityTile.EXTENT) return;
         if (use == Use.CIVIC && !CIVIC_SUBCLASSES.contains(sub)) use = Use.OTHER;
-        hasCandidate |= use == Use.WORSHIP || use == Use.CIVIC;
+        hasRuins |= use == Use.RUINS;
+        hasCandidate |= use == Use.WORSHIP || use == Use.CIVIC || hasRuins;
         int bin = ((int) z >> SHIFT) * SIDE + ((int) x >> SHIFT);
         bins[bin] = new Point(id, (int) x, (int) z, use, bins[bin]);
     }
 
     record Match(Use use, int x, int z) {
-        // Implicit use needs a hall-sized floor and a label well inside it, at the local map scale.
+        // Require room around the label and a plausible footprint at the local map scale.
         Use fit(Building building, double metres) {
             double area = 0;
             for (int[] ring : building.rings()) {
@@ -64,8 +69,10 @@ final class CityPoints {
                     area += (double) ring[j] * ring[i+1] - (double) ring[i] * ring[j+1];
             }
             area *= .5 * metres * metres;
-            if (area < (use == Use.WORSHIP ? 200 : 500) || area > 12000) return null;
-            double inset = 3 / metres;
+            if (use == Use.RUINS) {
+                if (area < 50 || area > 2000) return null;
+            } else if (area < (use == Use.WORSHIP ? 200 : 500) || area > 12000) return null;
+            double inset = (use == Use.RUINS ? 2 : 3) / metres;
             return CityStructures.path(building.rings()).contains(x - inset, z - inset, 2 * inset, 2 * inset)
                     ? use : null;
         }
@@ -113,6 +120,10 @@ final class CityPoints {
                     }
                 }
             }
+            if (b.base() == 0 && occupants == 1 && only.use == Use.RUINS && b.height() == 5
+                    && !b.pyramid() && !seen.contains(b.sourceId()) && !seen.contains(only.id)
+                    && OvertureBuildings.interior(left, top) && OvertureBuildings.interior(right, bottom))
+                only.alone = b;
             if (b.base() == 0 && occupants == 1 && (only.use == Use.WORSHIP || only.use == Use.CIVIC)
                     && (!seen.contains(only.id) || only.id == b.sourceId())
                     && !tile.uses.containsKey(b.sourceId()) && !b.pyramid()
@@ -122,6 +133,26 @@ final class CityPoints {
         Map<Building, Match> result = new IdentityHashMap<>();
         for (Point head : bins) for (Point p = head; p != null; p = p.next)
             if (p.hits == 1 && p.alone != null) result.put(p.alone, new Match(p.use, p.x, p.z));
+        if (hasRuins) excludeOverlaps(tile, result);
         return Collections.unmodifiableMap(result);
+    }
+
+    // A label may miss an overlapping roof, hidden parent or monument. Even intersecting
+    // bounds are enough to abstain. Bound the extra work independently of hall matching.
+    private static void excludeOverlaps(CityTile tile, Map<Building, Match> result) {
+        Map<Building, Rectangle> ruins = new IdentityHashMap<>();
+        result.forEach((b, match) -> {
+            if (match.use == Use.RUINS) ruins.put(b, CityStructures.path(b.rings()).getBounds());
+        });
+        if (ruins.isEmpty()) return;
+        if ((long) ruins.size() * (tile.buildings.size() + tile.outlines.size()) > 2_000_000) {
+            ruins.keySet().forEach(result::remove);
+            return;
+        }
+        for (var group : List.of(tile.buildings, tile.outlines)) for (Building b : group) {
+            var box = CityStructures.path(b.rings()).getBounds();
+            for (var ruin : ruins.entrySet())
+                if (ruin.getKey() != b && box.intersects(ruin.getValue())) result.remove(ruin.getKey());
+        }
     }
 }

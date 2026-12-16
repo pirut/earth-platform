@@ -135,7 +135,8 @@ final class CityStructures {
                 CityPoints.Match match = tile.matches.get(b);
                 if (match != null) use = match.fit(b, metres);
             }
-            if (use == Use.WORSHIP && b.height() <= 64 || use == Use.CIVIC && b.height() <= 34) {
+            if (use == Use.WORSHIP && b.height() <= 64 || use == Use.CIVIC && b.height() <= 34
+                    || use == Use.RUINS) {
                 result.put(b, new Part(use));
             } else if (b.height() <= 16 && b.rings().size() == 1 && ring.length <= 48
                     && (use == Use.SHED || use == null && !tile.industrial.isEmpty())) {

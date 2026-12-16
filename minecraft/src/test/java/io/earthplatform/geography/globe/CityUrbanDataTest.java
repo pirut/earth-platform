@@ -317,6 +317,78 @@ class CityUrbanDataTest {
         assertEquals(oldList.getFirst().id(), newList.getFirst().id());
     }
 
+    private static final Map<String, Object> RUINS = Map.of("class", "castle", "subclass", "ruins");
+
+    @Test void onlyV5MarksOneInteriorLotWithoutChangingGroupedIds(@TempDir Path world) throws Exception {
+        var bytes = new Mvt().layer("poi").point(1, RUINS, 140, 140)
+                .layer("building").polygon(7, Map.of(), rect(100, 100, 160, 160), rect(200, 100, 260, 160)).build();
+        CityFixture.write(world, 8192, 8192, bytes);
+        OvertureFixture.empty(world, 8192, 8192, bytes);
+        var lots = new CitySource(world, MercatorGrid.UNIT, false, null, true, true).query(60, 60, 120).buildings();
+        assertEquals(2, lots.size());
+        assertEquals(CitySource.Use.RUINS, lots.getFirst().architecture().use());
+        assertNull(lots.getLast().architecture());
+        for (boolean urban : List.of(false, true)) {
+            var old = new CitySource(world, MercatorGrid.UNIT, false, null, urban).query(60, 60, 120).buildings();
+            assertEquals(old.stream().map(CitySource.Building::id).toList(), lots.stream().map(CitySource.Building::id).toList());
+            assertTrue(old.stream().allMatch(b -> b.architecture() == null));
+        }
+    }
+
+    @Test void ruinsNeedExplicitEvidenceAndAnUncontestedGroundLot() throws Exception {
+        int[] lot = rect(100, 100, 160, 160);
+        for (var tags : List.<Map<String, Object>>of(Map.of("class", "castle", "name", "Ruins"),
+                Map.of("class", "castle", "subclass", "castle"), Map.of("class", "shop", "subclass", "ruins"),
+                Map.of("class", "castle", "subclass", "ruins", "level", 0),
+                Map.of("class", "castle", "subclass", "ruins", "indoor", "yes"),
+                Map.of("class", "castle", "subclass", "ruins", "layer", 1))) {
+            noRuins(new Mvt().layer("building").polygon(Map.of(), lot).layer("poi").point(1, tags, 140, 140));
+        }
+        for (var buildings : List.of(
+                new Mvt().layer("building").polygon(Map.of(), lot, new int[]{130,130, 130,150, 150,150, 150,130}),
+                new Mvt().layer("building").polygon(Map.of(), lot, rect(120, 120, 190, 190)),
+                new Mvt().layer("building").polygon(Map.of(), lot)
+                        .polygon(Map.of("render_height", 9, "render_min_height", 5), rect(150, 150, 160, 160)),
+                new Mvt().layer("building").polygon(Map.of(), lot).polygon(Map.of("hide_3d", 1), lot),
+                new Mvt().layer("building").polygon(Map.of("render_height", 7), lot),
+                new Mvt().layer("building").polygon(Map.of("render_min_height", 1), lot),
+                new Mvt().layer("building").polygon(Map.of(), rect(64, 110, 160, 160)),
+                new Mvt().layer("building").polygon(Map.of(), rect(139, 100, 180, 180)),
+                new Mvt().layer("building").polygon(Map.of(), rect(100, 100, 400, 400)),
+                new Mvt().layer("building").polygon(Map.of(), rect(200, 100, 260, 160)))) {
+            noRuins(buildings.layer("poi").point(1, RUINS, 140, 140));
+        }
+        noRuins(new Mvt().layer("building").polygon(Map.of(), lot).layer("poi")
+                .point(1, RUINS, 140, 140).point(2, Map.of("class", "shop"), 150, 150));
+        noRuins(new Mvt().layer("building").polygon(7, Map.of(), lot).layer("poi")
+                .point(1, RUINS, 140, 140).point(7, Map.of("class", "attraction", "subclass", "attraction",
+                        "name:en", "Pyramid of Dawn"), 90, 90));
+        noRuins(new Mvt().layer("building").polygon(7, Map.of(), lot).layer("poi")
+                .point(1, RUINS, 140, 140).point(7, Map.of("class", "church"), 90, 90));
+        noRuins(new Mvt().layer("building").polygon(7, Map.of(), lot, rect(200, 100, 260, 160)).layer("poi")
+                .point(1, RUINS, 140, 140).point(7, Map.of("class", "church"), 240, 140));
+    }
+
+    private static void noRuins(Mvt.LayerBuilder poi) throws Exception {
+        assertTrue(CityTile.read(poi.build(), true, true).structures(8192).values().stream()
+                .noneMatch(p -> p.use() == CitySource.Use.RUINS));
+    }
+
+    @Test void matchedBuildingDetailsOverrideRuins(@TempDir Path world) throws Exception {
+        var bytes = new Mvt().layer("building").polygon(7, Map.of(), rect(100, 100, 160, 160))
+                .layer("poi").point(1, RUINS, 140, 140).build();
+        CityFixture.write(world, 8192, 8192, bytes);
+        var measured = new BuildingDetails("a", "", false, "house", "residential", 8, 2,
+                "", "", "gabled", "", "", 2, List.of());
+        var saves = new OvertureSnapshots(world, true,
+                (x, y) -> new OvertureArchive.Tile("2026-01-01.0", OvertureArchive.Outcome.DATA, new byte[0]),
+                (tile, data) -> Map.of(0, measured));
+        saves.resolve(8192, 8192, "20260101_000000_pt", bytes, CityTile.read(bytes, true), () -> fail());
+        var lot = new CitySource(world, MercatorGrid.UNIT, false, null, true, true).query(60, 60, 32).buildings().getFirst();
+        assertNull(lot.architecture());
+        assertEquals(measured, lot.details());
+    }
+
     @Test void mergedBuildingIdCannotGiveTheWholeBlockOneUse() throws Exception {
         for (boolean first : List.of(true, false)) {
             var mvt = new Mvt();

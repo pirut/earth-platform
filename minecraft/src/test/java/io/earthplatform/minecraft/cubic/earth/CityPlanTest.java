@@ -1,8 +1,10 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.util.List;
@@ -30,6 +32,52 @@ class CityPlanTest {
     private CityPlan plan(int x, Plain terrain, List<Building> buildings, Road... roads) {
         return CityPlan.build(x, 0, 1, terrain, new Features(buildings, List.of(roads)),
                 f -> new CityBuilding(f, 1234, terrain));
+    }
+
+    @Test void ruinsFollowGradeAndLeaveTheCourtAndInteriorOpenAtEveryScale() {
+        var shape = new CitySource.BuildingShape(9, false, true, new CitySource.Architecture(CitySource.Use.RUINS, 0, 0, 0));
+        var lot = new Building(123, List.of(new double[]{0,0, 32,0, 32,24, 0,24},
+                new double[]{12,8, 12,16, 20,16, 20,8}), 5, 0, "", null, shape);
+        class Hill extends Plain {
+            @Override public int land(int x, int z) { return 60 + Math.floorDiv(x, 3); }
+            @Override public boolean urbanCities() { return true; }
+            @Override public boolean overtureCities() { return true; }
+            @Override public boolean detailedCities() { return true; }
+        }
+        Hill hill = new Hill();
+        var b = new CityBuilding(lot, 37, hill);
+        assertEquals(3, b.height);
+        int[] sand = new int[32 * 32];
+        java.util.Arrays.fill(sand, CityWaterfront.SAND);
+        var dry = new Features(List.of(lot), List.of(), CityWaterfront.raster(0, 0, 32, sand));
+        var plain = new Features(List.of(lot), List.of());
+        int gaps = 0, walls = 0;
+        for (int x = 0; x < 32; x++) {
+            var wall = b.sample(x + .5, .5, 1);
+            if (wall == null) { gaps++; continue; }
+            walls++;
+            assertFalse(wall.entry());
+            int ground = hill.land(x, 0);
+            var grey = CityPlan.placementCell(x, 0, hill, plain, f -> b);
+            assertTrue(grey.state(grey.top(), 1).is(Blocks.STONE_BRICKS));
+            for (int step : new int[]{1, 2, 4, 8}) {
+                assertNull(b.sample(12.5, 10.5, step));
+                assertNull(b.sample(6.5, 6.5, step));
+                var cell = CityPlan.build(x - step / 2, -step / 2, step, hill, dry, f -> b).cells[0];
+                assertEquals(ground + wall.roof() - wall.bottom(), cell.top());
+                assertTrue(cell.top() > ground && cell.top() <= ground + 3);
+                assertNull(cell.state(ground, step));
+                for (int y = ground + 1; y <= cell.top(); y++)
+                    assertTrue(cell.state(y, step).is(Blocks.SANDSTONE));
+                assertTrue(cell.state(cell.top() + 1, step).isAir());
+            }
+        }
+        assertTrue(gaps > 0 && walls > gaps);
+        var surveyed = new CityBuilding(lot, 37, new Hill() {
+            @Override public int surveyedHeight(Building f) { return 12; }
+        });
+        assertEquals(12, surveyed.height);
+        assertNotNull(surveyed.sample(6.5, 6.5, 1));
     }
 
     @Test void v5HaloSuppliesContextWithoutResolvingItsTower() {

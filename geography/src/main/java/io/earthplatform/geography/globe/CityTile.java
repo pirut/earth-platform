@@ -61,9 +61,13 @@ final class CityTile {
     }
 
     static CityTile read(byte[] data, boolean urban) throws IOException {
+        return read(data, urban, false);
+    }
+
+    static CityTile read(byte[] data, boolean urban, boolean v5) throws IOException {
         CityTile tile = new CityTile();
         tile.urban = urban;
-        CityPoints labels = urban ? new CityPoints() : null;
+        CityPoints labels = urban ? new CityPoints(v5) : null;
         Reader input = new Reader(data, 0, data.length);
         while (input.more()) {
             int tag = input.integer();
@@ -215,7 +219,11 @@ final class CityTile {
             CitySource.Use use = CityStructures.use(kind, sub);
             if (tenant && (use == CitySource.Use.CIVIC || use == CitySource.Use.WORSHIP)) use = CitySource.Use.OTHER;
             // Level zero may describe a whole building by ID, but a floor label alone only counts as an occupant.
-            labels.read(geometry, sourceId, floorLabel ? CitySource.Use.OTHER : use, sub);
+            // A ruin label can describe only its own lot. Never spread it through a grouped building ID.
+            CitySource.Use label = floorLabel ? CitySource.Use.OTHER : use;
+            if (labels.v5 && !floorLabel && !tenant && kind.equals("castle") && sub.equals("ruins"))
+                label = CitySource.Use.RUINS;
+            labels.read(geometry, sourceId, label, sub);
             if (sourceId == 0 || indoor) return;
             if (uses.size() < 32768) uses.merge(sourceId, use,
                     (a, b) -> a == b ? a : CitySource.Use.OTHER);

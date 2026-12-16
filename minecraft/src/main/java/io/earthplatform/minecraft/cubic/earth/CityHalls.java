@@ -70,9 +70,12 @@ final class CityHalls {
         return Math.min(anchor, Math.max(anchor - 12, Math.max(median, high - 8)));
     }
 
+    boolean ruins() { return use == Use.RUINS; }
+
     int nominalHeight(double scale) {
         int span = (int)Math.round(halfWidth * 2 * scale);
         return switch (use) {
+            case RUINS -> 3;
             case SHED -> Math.clamp(6 + span / 12, 7, 14);
             case CIVIC -> Math.clamp(8 + span / 5, 10, 20);
             default -> Math.clamp(6 + span / 2, 9, 24);
@@ -85,6 +88,14 @@ final class CityHalls {
         double span = Math.abs(transverse);
         int roof = b.top, eave = b.top, detail = 0;
         switch (use) {
+            case RUINS -> {
+                // Leave the ground exposed between surviving stretches of the original perimeter.
+                if (inset >= 1.35) return null;
+                long run = CityBuilding.mix(b.id ^ ((long)Math.floor(x / 3) << 32) ^ (long)Math.floor(z / 3));
+                if ((run & 7) == 0) return null;
+                roof = eave = b.ground + 1 + Math.floorMod(run >>> 3, 3);
+                door = false;
+            }
             case DOME, DRUM, LANTERN -> {
                 double dx = x - (b.minX + b.maxX) * .5, dz = z - (b.minZ + b.maxZ) * .5;
                 double radius = Math.hypot(dx, dz);
@@ -169,6 +180,7 @@ final class CityHalls {
 
     Block block(Slice s, int y, int voxel) {
         CityBuilding b = s.building();
+        if (ruins()) return STONE_BRICKS;
         int h = y - b.bottom;
         if (use == Use.WORSHIP && b.bottom > b.ground)
             return y >= s.roof() ? POLISHED_ANDESITE : y == s.eave() ? CUT_SANDSTONE : stone;

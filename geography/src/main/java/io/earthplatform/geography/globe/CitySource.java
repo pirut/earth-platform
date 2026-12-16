@@ -40,7 +40,7 @@ public final class CitySource {
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
 
-    public enum Use { WORSHIP, CIVIC, SHED, NAVE, DRUM, DOME, LANTERN, ATTRACTION, OTHER }
+    public enum Use { WORSHIP, CIVIC, SHED, NAVE, DRUM, DOME, LANTERN, ATTRACTION, OTHER, RUINS }
     /** A positive use match. A nonzero radius locates the shared crossing in projected blocks. */
     public record Architecture(Use use, double x, double z, double radius) {}
 
@@ -686,6 +686,8 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Architecture architecture = null;
+        // Any matched Overture attributes take priority, including roofs and parent/part links.
+        if (part != null && part.use() == Use.RUINS && (!v5 || details != null)) part = null;
         // Even an uncut buffered copy can have a different group ID from its clipped neighbour.
         // A tile-local shed classification would force an exact ID match and split the lot.
         if (part != null && !b.pyramid() && (edges == 0 || b.sourceId() != 0 && part.use() != Use.SHED)) {
@@ -727,7 +729,8 @@ public final class CitySource {
     private static long landmarkIdentity(long id, BuildingShape shape) {
         // Architecture caches must not reuse an earlier undecorated fragment after evidence
         // arrives from another already-queried tile. Legacy worlds retain their exact IDs.
-        if (shape != null && shape.architecture() != null)
+        // Ruin labels are restricted to whole interior lots. V5 already keys the cache by shape.
+        if (shape != null && shape.architecture() != null && shape.architecture().use() != Use.RUINS)
             return id ^ Long.rotateLeft(shape.sourceId(), 17) ^ shape.architecture().use().name().hashCode();
         return shape == null || !shape.pyramid() ? id : id ^ (shape.complete() ? 0x505952414d49444cL : 0x505952414d494450L);
     }
