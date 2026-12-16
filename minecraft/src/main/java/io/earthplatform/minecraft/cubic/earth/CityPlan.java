@@ -13,6 +13,7 @@ import java.util.function.Function;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
+import static io.earthplatform.minecraft.cubic.earth.CityGradeTrim.*;
 import static net.minecraft.world.level.block.Blocks.*;
 
 /**
@@ -57,12 +58,8 @@ final class CityPlan {
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
         CityPlan plan = layout(x0, z0, step, terrain, features, resolve, -1, null);
-        if (step == 1 && terrain.overtureCities() && plan != EMPTY) {
-            for (Cell c : plan.cells) if (c != null && c.movable()) {
-                plan.trim(CityGradeTrim.solve(plan, x0, z0, terrain, features, resolve));
-                break;
-            }
-        }
+        if (step == 1 && terrain.overtureCities() && plan != EMPTY && plan.needsTrim())
+            plan.trim(CityGradeTrim.solve(plan, x0, z0, terrain, features, resolve));
         return plan;
     }
 
@@ -215,7 +212,8 @@ final class CityPlan {
                 nodes.computeIfAbsent(new Node(r.endX(),r.endZ(),r.layer()), n -> new Arms()).add(-dx/length,-dz/length);
             }
         }
-        boolean allowCrowns = target < 0 && step == 1 && terrain.overtureCities();
+        boolean fullNearV5 = target < 0 && step == 1 && overture;
+        CityRoadProfiles.Sampler sampler = fullNearV5 && grades != null ? grades.sampler(x0, z0) : null;
         for (Road r : roads) {
             int rank = rank(r.kind());
             boolean omitted = step >= 4 && rank < 3 || step >= 8 && rank < 5;
@@ -227,7 +225,7 @@ final class CityPlan {
                     : design.extent;
             double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), length = Math.hypot(dx, dz);
             if (length < .01) continue;
-            boolean footway = allowCrowns && narrowFootway(r);
+            boolean footway = fullNearV5 && narrowFootway(r);
             int x1 = Math.max(minX, (int)Math.ceil((Math.min(r.x(),r.endX())-extent-x0-half)/step));
             int x2 = Math.min(maxX, (int)Math.floor((Math.max(r.x(),r.endX())+extent-x0-half)/step));
             int z1 = Math.max(minZ, (int)Math.ceil((Math.min(r.z(),r.endZ())-extent-z0-half)/step));
@@ -251,7 +249,8 @@ final class CityPlan {
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
                         (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),
                         design, design == null ? along : CityRoads.phase(bx, bz, dx/length, dz/length), length,
-                        grades == null ? null : grades.profile(r, bx, bz, features));
+                        sampler != null ? sampler.sample(r, bx, bz, features)
+                                : grades == null ? null : grades.profile(r, bx, bz, features, fullNearV5));
                 Cell c = plan.cell(x,z);
                 // A losing road still owns its whole footprint, including sidewalks and raised lanes.
                 c.footwayOnly &= footway;
@@ -310,6 +309,7 @@ final class CityPlan {
             // Older styles and soft paths still allow branches from nearby parks.
             if (!c.clearCanopy && terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
                 c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
+            if (fullNearV5 && c.road != null) c.dryMoves = c.resolveDryMoves(features.waterfront(), x, z, sampler);
             plan.include(c);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
@@ -321,6 +321,22 @@ final class CityPlan {
         if (c.fix != null) lowest = Math.min(lowest, c.fix.floor());
     }
 
+    // A pull starts at a two-block drop. It can only enter from outside through
+    // a movable perimeter cell. A final lift also needs an originally high street.
+    // This shortcut is for the centre only. Halo layouts always keep every mover.
+    boolean needsTrim() {
+        for (int i = 0; i < cells.length; i++) {
+            Cell c = cells[i];
+            if (c == null) continue;
+            if (c.movable()) return true;
+            if (c.dryMoves == 0) continue;
+            if ((i & 15) == 0 || (i & 15) == 15 || i < 16 || i >= 240) return true;
+            if (c.canStart(cells[i-1]) || c.canStart(cells[i+1])
+                    || c.canStart(cells[i-16]) || c.canStart(cells[i+16])) return true;
+        }
+        return false;
+    }
+
     private void trim(CityGradeTrim grid) {
         highest = Integer.MIN_VALUE;
         lowest = Integer.MAX_VALUE;
@@ -328,7 +344,10 @@ final class CityPlan {
             Cell c = cells[i];
             if (c == null) continue;
             int y = grid.grade(i);
-            if (y < c.ground && c.movable()) {
+            if (c.dryMoves != 0 && c.roadY != y) {
+                c.trimPaving(y);
+                clearance = Math.max(clearance, c.clearTop - c.top);
+            } else if (y < c.ground && c.movable()) {
                 c.trim(y);
                 clearance = Math.max(clearance, c.clearTop - c.top);
             }
@@ -355,7 +374,7 @@ final class CityPlan {
         return cells[i];
     }
 
-    private static boolean narrowFootway(Road r) {
+    static boolean narrowFootway(Road r) {
         var info = r.info();
         return "path".equals(r.kind()) && r.layer() == 0 && !r.bridge() && !r.oneWay() && !r.dirt()
                 && info != null && ("footway".equals(info.subclass()) || "pedestrian".equals(info.subclass()))
@@ -503,7 +522,8 @@ final class CityPlan {
         private CityGround.Spill spill;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
-        private boolean hasFrame;
+        private boolean hasFrame, dryClosed;
+        private byte dryMoves;
         private boolean footwayOnly = true;
         private int nodeX, nodeZ;
         int top() { return top; }
@@ -512,7 +532,9 @@ final class CityPlan {
         int crownClearanceY() {
             if (!footwayOnly || road == null || wet || bridge != null || elevated != null || decks != null
                     || pierTop != Integer.MIN_VALUE || lamp || ruin != null) return Integer.MAX_VALUE;
-            return Math.max(top, Math.max(ground, roadY)) + 4;
+            int crown = Math.max(top, Math.max(ground, roadY));
+            if (dryClosed) crown = Math.max(crown, clearTop - CANOPY_CLEARANCE);
+            return (int)Math.min(Integer.MAX_VALUE, (long)crown + 4);
         }
 
         boolean keepsVegetation() {
@@ -526,7 +548,10 @@ final class CityPlan {
         }
         int mappedWater() { return shore == null ? Integer.MIN_VALUE : shore.waterLevel(); }
         boolean overWater() { return shore != null ? shore.overWater() : wet && (bridge != null || suspension != null || hasFrame); }
-        boolean open() { return (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
+        boolean open() {
+            return !dryClosed && (shore == null || road != null || parts != null || shore.open())
+                    && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY);
+        }
 
         private void add(CityBuilding.Slice slice) {
             if (parts == null) parts = new ArrayList<>(1);
@@ -830,6 +855,84 @@ final class CityPlan {
                 to = Math.max(to, d.y + 6);
             }
             return y >= from && y <= to;
+        }
+
+        private byte streetRole() {
+            if (road == null) return 0;
+            return road.rank == 1 ? PATH : road.verge() ? VERGE : DRIVER;
+        }
+
+        private boolean canStart(Cell other) {
+            if (other == null || other.road == null) return false;
+            long delta = (long) other.roadY - roadY;
+            if ((dryMoves & LIFT) != 0 && delta >= 2) return true;
+            return (dryMoves & LOWER) != 0 && delta <= -2
+                    && (streetRole() != DRIVER || other.streetRole() == DRIVER);
+        }
+
+        // Only a surviving street that can move needs evidence from nearby grades.
+        private byte resolveDryMoves(CityWaterfront map, int x, int z, CityRoadProfiles.Sampler sampler) {
+            byte moves = dryEligibility(map, x, z);
+            if (moves == 0) return 0;
+            boolean needLower = (moves & LOWER) != 0 && (long)roadY - ground < 4;
+            var profile = road.profile;
+            if (sampler != null) {
+                profile = sampler.evidence(road.road, x + .5, z + .5, profile, needLower, (moves & LIFT) != 0);
+                if (profile.approach()) return 0;
+            }
+            if (needLower && !profile.lower()) moves &= ~LOWER;
+            if (!profile.higher()) moves &= ~LIFT;
+            return moves;
+        }
+
+        private byte dryEligibility(CityWaterfront map, int x, int z) {
+            if (road.profile == null || road.profile.approach() || road.design.ramp
+                    || road.road.layer() != 0 || road.road.bridge() || road.road.dirt()
+                    || wet || fix != null || shore != null || spill != null || pierTop != Integer.MIN_VALUE
+                    || suspension != null || ruin != null || pyramid != null || parts != null
+                    || bridge != null && decks == null) return 0;
+            long fill = (long)roadY - ground;
+            boolean lower = fill > 0;
+            boolean lift = fill <= 1 && (fill != 0 || decks != null && !decks.isEmpty())
+                    && !lamp && narrowFootway(road.road) && !open();
+            if ((!lower && !lift) || map.has(x, z, CityGround.PROTECTED)) return 0;
+            if (decks != null) for (Deck d : decks) {
+                if (d.bed < (long)roadY + 4) return 0;
+                if (d.bed < (long)roadY + 6) lift = false;
+            }
+            // Keep finish's suppression decision. Only a distant cap or shoulder
+            // over a driving lane is safe to leave suppressed while cutting.
+            if (elevated != null) for (Street s : elevated) if (!retained(s)) {
+                if (streetRole() != DRIVER || (!s.verge() && !s.profile.endcap())
+                        || Math.abs((long)s.profile.y() - roadY) < 2) return 0;
+                lift = false;
+            }
+            return (byte)((lower ? LOWER : 0) | (lift ? LIFT : 0));
+        }
+
+        private boolean retained(Street street) {
+            if (decks != null) for (Deck d : decks) if (d.street == street) return true;
+            return false;
+        }
+
+        void summarizeStreet(CityGradeTrim.Input input, int i) {
+            input.role[i] = streetRole();
+            input.moves[i] = dryMoves;
+            if ((dryMoves & LOWER) != 0)
+                input.floor[i] = (int)Math.max(ground, (long)roadY - (input.role[i] == DRIVER ? 1 : 4));
+            if (decks != null) for (Deck d : decks) input.addDeck(i, d.y);
+            if (suspension != null && suspension.deck != Integer.MAX_VALUE) input.addDeck(i, suspension.deck);
+        }
+
+        private void trimPaving(int y) {
+            int oldTop = top;
+            dryClosed = true; // A cut down to ground must not open a new landing.
+            roadY = y;
+            low = structureLow = roadBed = Math.clamp((long)y - 1, Integer.MIN_VALUE, ground);
+            top = lamp ? y + 5 : y;
+            // All retained beds are strictly above both versions of the pavement.
+            if (decks != null) for (Deck d : decks) top = Math.max(top, d.y + (d.rail ? 1 : 0));
+            clearTop = (int)Math.min(Integer.MAX_VALUE, (long)Math.max(oldTop, top) + CANOPY_CLEARANCE);
         }
 
         private boolean movable() {

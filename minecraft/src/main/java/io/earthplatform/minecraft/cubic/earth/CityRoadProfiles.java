@@ -30,6 +30,17 @@ final class CityRoadProfiles {
 
     /** The fallback exists for synthetic sources without surroundings, not for production IO. */
     Profile profile(Road road, double x, double z, CitySource.Features fallback) {
+        return profile(road, x, z, fallback, terrain.overtureCities());
+    }
+
+    Profile profile(Road road, double x, double z, CitySource.Features fallback, boolean nearV5) {
+        Tile tile = tileFor(x, z, fallback);
+        Profile p = tile.sample(road, x, z, nearV5);
+        if (p.segmentId < 0) return p;
+        return tile.evidence(road, x, z, p, true, CityPlan.narrowFootway(road));
+    }
+
+    private Tile tileFor(double x, double z, CitySource.Features fallback) {
         int gx = Math.floorDiv((int)Math.floor(x), CORE), gz = Math.floorDiv((int)Math.floor(z), CORE);
         long key = key(gx,gz);
         Tile tile = tiles.get(key);
@@ -43,10 +54,38 @@ final class CityRoadProfiles {
             tiles.put(key,built);
             return built;
         });
-        return tile.sample(road,x,z);
+        return tile;
     }
 
-    record Profile(int y, boolean endcap) {}
+    // Segment IDs belong to one solved core. Layouts straddling a core boundary
+    // use the eager per-sample API so a winner never refers to another tile.
+    Sampler sampler(int x0, int z0) {
+        if (Math.floorMod(x0, CORE) > CORE - 16 || Math.floorMod(z0, CORE) > CORE - 16) return null;
+        return new Sampler();
+    }
+
+    /** Local to one full near V5 layout. An empty footprint never loads a tile. */
+    final class Sampler {
+        private Tile tile;
+
+        Profile sample(Road road, double x, double z, CitySource.Features fallback) {
+            if (tile == null) tile = tileFor(x, z, fallback);
+            return tile.sample(road, x, z, true);
+        }
+
+        Profile evidence(Road road, double x, double z, Profile p, boolean needLower, boolean needHigher) {
+            if (p.segmentId < 0 || !needLower && !needHigher && !tile.hasApproaches) return p;
+            return tile.evidence(road, x, z, p, needLower, needHigher);
+        }
+    }
+
+    // Only a deferred ground sample needs the winning ID. Never retain its tile or segment.
+    record Profile(int y, boolean endcap, boolean approach, boolean lower, boolean higher, int segmentId) {
+        Profile(int y, boolean endcap, boolean approach, boolean lower, boolean higher) {
+            this(y, endcap, approach, lower, higher, -1);
+        }
+        Profile(int y, boolean endcap) { this(y, endcap, false, false, false); }
+    }
     private static long key(int x,int z) { return ((long)x<<32) ^ (z&0xffffffffL); }
     private static boolean elevated(Road r) { return r.bridge() || r.layer()>0; }
     private static double length(Road r) { return Math.hypot(r.endX()-r.x(),r.endZ()-r.z()); }
@@ -80,6 +119,7 @@ final class CityRoadProfiles {
         final Map<Integer,List<Segment>> spatial = new HashMap<>();
         final Map<Long,List<Segment>> nearby = new HashMap<>();
         double boundSlack;
+        boolean hasApproaches;
 
         Tile(CitySource.Features features,int x0,int z0) {
             List<Segment> segments = new ArrayList<>();
@@ -209,7 +249,80 @@ final class CityRoadProfiles {
             if (changed) bounds(nodes);
             // A solve is reusable until a crossing actually changes a requirement.
             for (Node n : nodes) grade(n,search);
+            if (v5) protectApproaches(segments, nodes, search);
             for (Segment s : segments) s.transitions.clear();
+        }
+
+        // Reuse the solve's scratch for a single multi-source search. Only a bit on each
+        // segment survives. Even a clipped transition still protects its direct approach.
+        private void protectApproaches(List<Segment> segments, List<Node> nodes, GradeSearch search) {
+            search.begin();
+            boolean levelBridge = false;
+            for (Segment s : segments) if (s.road.layer() == 0 && s.road.bridge()) {
+                levelBridge = true;
+                break;
+            }
+            for (Segment s : segments) {
+                if (s.road.layer() != 0 || elevated(s.road)) continue;
+                for (Segment other : s.transitions) if (elevated(other.road)) s.approach = true;
+                if (s.road.info() != null && s.road.info().ramp()) s.approach = true;
+                if (levelBridge || !s.transitions.isEmpty()) seedApproaches(s, nodes, search);
+                hasApproaches |= s.approach;
+            }
+            while (!search.queue.isEmpty()) {
+                Visit v = search.queue.remove();
+                Node n = v.node;
+                if (v.distance > search.distance[n.id] || !unbranched(n)) continue;
+                for (Segment s : n.segments) if (!elevated(s.road)) s.approach = true;
+                for (Node next : n.neighbours) advance(search, n, next, v.distance);
+            }
+        }
+
+        private void seedApproaches(Segment s, List<Node> nodes, GradeSearch search) {
+            Node previous = null;
+            boolean seeded = false;
+            for (Sample sample : s.samples) {
+                Node n = nodes.get(sample.id);
+                if (n == previous) continue;
+                // A joint can have any degree. Charge the first edge in either
+                // direction on this segment, never a different arm of the joint.
+                if (seeded) advance(search, previous, n, 0);
+                seeded = seed(s, n);
+                if (seeded && previous != null) advance(search, n, previous, 0);
+                previous = n;
+            }
+        }
+
+        private boolean seed(Segment ground, Node n) {
+            for (Segment s : n.segments) if (s.road.bridge()) {
+                if (s.driving == ground.driving) {
+                    ground.approach = true;
+                    return true;
+                }
+                if (s.endsAt(n) && ground.endsAt(n)) ground.approach = true;
+            }
+            if (!ground.endsAt(n) || ground.transitions.isEmpty()) return false;
+            for (Node next : n.neighbours) if (next.layer != 0)
+                for (Segment s : next.segments)
+                    if (s.driving == ground.driving && elevated(s.road) && ground.transitions.contains(s))
+                        return true;
+            return false;
+        }
+
+        private boolean unbranched(Node n) {
+            Segment first = null;
+            for (Segment s : n.segments) if (!elevated(s.road)) {
+                if (first != null && first.driving != s.driving) return false;
+                first = s;
+            }
+            return first != null;
+        }
+
+        private void advance(GradeSearch search, Node from, Node to, double distance) {
+            if (to.layer != 0 || to.neighbours.size() != 2) return;
+            double d = distance + Math.hypot(to.x - from.x, to.z - from.z);
+            if (d <= REACH && (search.seen[to.id] != search.epoch || d < search.distance[to.id]))
+                search.offer(to, d);
         }
 
         private List<Segment> candidates(double x,double z) {
@@ -335,7 +448,7 @@ final class CityRoadProfiles {
             heights[origin.id]=result; origin.solved=true;
         }
 
-        Profile sample(Road road,double x,double z) {
+        Profile sample(Road road,double x,double z,boolean nearV5) {
             double len=length(road),ux=(road.endX()-road.x())/len,uz=(road.endZ()-road.z())/len;
             double projection=(x-road.x())*ux+(z-road.z())*uz;
             double px=road.x()+Math.clamp(projection,0,len)*ux,pz=road.z()+Math.clamp(projection,0,len)*uz;
@@ -352,9 +465,32 @@ final class CityRoadProfiles {
                 // A farther segment cannot beat a result within the index halo.
                 if (distance<=32) break;
             }
-            if (best==null) return new Profile(datum(x,z),true);
+            if (best==null) return new Profile(datum(x,z),true,nearV5,false,false);
             double at=best.project(px,pz);
-            return new Profile((int)Math.round(height(best,Math.clamp(at,best.start,best.end))),projection<0 || projection>len);
+            int y = (int)Math.round(height(best,Math.clamp(at,best.start,best.end)));
+            boolean endcap = projection < 0 || projection > len;
+            if (!nearV5 || elevated(road) || road.layer() != 0) return new Profile(y, endcap);
+            if (best.approach) return new Profile(y, endcap, true, false, false);
+            return new Profile(y, endcap, false, false, false, best.id);
+        }
+
+        Profile evidence(Road road, double x, double z, Profile p, boolean needLower, boolean needHigher) {
+            // An overlapping copy can win the grade tie. Protect the exact source too.
+            // Grade evidence uses the block centre, not the projection on the winner.
+            boolean lower = false, higher = false;
+            for (Segment s : candidates(x,z)) {
+                if (s.id == p.segmentId || elevated(s.road)) continue;
+                if (s.approach && s.road.equals(road)) return new Profile(p.y, p.endcap, true, false, false);
+                if ((!needLower || lower) && (!needHigher || higher)) {
+                    if (!hasApproaches) break;
+                    continue;
+                }
+                if (s.distance(x,z) > s.radius + 4) continue;
+                long other = Math.round(height(s, Math.clamp(s.project(x,z), s.start, s.end)));
+                lower |= needLower && other <= (long)p.y - 2;
+                higher |= needHigher && other >= (long)p.y + 2;
+            }
+            return new Profile(p.y, p.endcap, false, lower, higher);
         }
 
         private double height(Segment s,double at) {
@@ -453,8 +589,13 @@ final class CityRoadProfiles {
     private final class Segment {
         final Road road;final int id;final double length,dx,dz,start,end,radius;
         final TreeSet<Double> cuts=new TreeSet<>();final List<Sample> samples=new ArrayList<>();
+        final boolean driving;
+        boolean approach;
+        boolean endsAt(Node n) { return samples.getFirst().id == n.id || samples.getLast().id == n.id; }
         final Set<Segment> transitions=new HashSet<>();
         Segment(Road road,int x0,int z0,int id) {
+            int rank = CityPlan.rank(road.kind());
+            driving = rank >= 2;
             this.road=road;this.id=id;length=length(road);
             dx=(road.endX()-road.x())/Math.max(.001,length);dz=(road.endZ()-road.z())/Math.max(.001,length);
             double lo=0,hi=length;
@@ -466,7 +607,7 @@ final class CityRoadProfiles {
             }
             start=lo;end=hi;cuts.add(lo);cuts.add(hi);
             double scale = terrain.scale((int)x((lo+hi)/2),(int)z((lo+hi)/2));
-            radius = CityRoads.design(road, CityPlan.rank(road.kind()), scale, terrain.overtureCities()).radius;
+            radius = CityRoads.design(road, rank, scale, terrain.overtureCities()).radius;
         }
         double x(double at){return road.x()+at*dx;}double z(double at){return road.z()+at*dz;}
         double project(double x,double z){return (x-road.x())*dx+(z-road.z())*dz;}
