@@ -44,9 +44,16 @@ public final class CitySource {
     /** A positive use match. A nonzero radius locates the shared crossing in projected blocks. */
     public record Architecture(Use use, double x, double z, double radius) {}
 
-    /** A complete outline has no surviving vector-tile cut edge. V5 details require a unique interior match. */
+    /** Roof measurements for a verified V5 landmark crossing a tile boundary. Rise is in metres. */
+    public record LandmarkRoof(String shape, int rise) {}
+
+    /** A complete outline has no surviving vector-tile cut edge. Full details require an interior match. */
     public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
-                                BuildingDetails details) {
+                                BuildingDetails details, LandmarkRoof landmarkRoof) {
+        public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
+                             BuildingDetails details) {
+            this(sourceId, pyramid, complete, architecture, details, null);
+        }
         public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture) {
             this(sourceId, pyramid, complete, architecture, null);
         }
@@ -177,8 +184,8 @@ public final class CitySource {
         this(tiles, projection, rich, regions, urban, false);
     }
 
-    private CitySource(Snapshots tiles, GlobeProjection projection, boolean rich, RegionLookup regions,
-                       boolean urban, boolean v5) {
+    CitySource(Snapshots tiles, GlobeProjection projection, boolean rich, RegionLookup regions,
+               boolean urban, boolean v5) {
         this.v5 = v5;
         this.urban = urban;
         this.tiles = tiles;
@@ -319,7 +326,8 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    private record Lot(int index, Building building, Rectangle2D bounds, int edges, List<double[]> cuts) {}
+    private record Lot(int index, Building building, Rectangle2D bounds, int edges, List<double[]> cuts,
+                       LandmarkRoof candidate, boolean hasEdgeRecord) {}
     private record Fragment(int tx, int ty, int index) {}
     private record Joined(Building building, List<Fragment> fragments) {}
     private record HaloLot(Index index, Lot lot) {}
@@ -348,7 +356,7 @@ public final class CitySource {
             Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
             for (int i = 0; i < tile.buildings.size(); i++) {
                 var b = tile.buildings.get(i);
-                // Only the original tile owns these ordinals. Never pass details into a stitch.
+                // Each snapshot indexes its own building list, including buffered copies.
                 BuildingDetails details = urban ? snapshot.details().get(i) : null;
                 Lot lot = lot(tx, ty, i, b, parts.get(b), details);
                 if (lot != null) {
@@ -530,7 +538,7 @@ public final class CitySource {
                     int dz = edge == NORTH ? -1 : edge == SOUTH ? 1 : 0;
                     int u = piece.x + dx, v = piece.z + dz;
                     if (v < 0 || v >= SIDE || Math.abs(u-tx) > 2 || Math.abs(v-ty) > 2) continue;
-                    // V4 context never fetches a neighbour solely to complete a halo footprint.
+                    // Context never fetches a neighbour solely to complete a halo footprint.
                     if (queried != null && !queried.containsKey(key(tileX(u), v))) continue;
                     CityTiles.Snapshot neighbour = tiles.at(u, v);
                     if (!edition.equals(neighbour.edition())) continue;
@@ -545,7 +553,8 @@ public final class CitySource {
                         boolean different = urban && other.sourceId() != sourceId;
                         if (sameSourceOnly && different) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
-                        Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null, null);
+                        Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null,
+                                v5 ? neighbour.details().get(i) : null);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
                         if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
                         Area next = area(part.building.rings);
@@ -579,32 +588,53 @@ public final class CitySource {
                 }
             }
             List<Fragment> members = List.copyOf(fragments);
+            // Rounded clip endpoints can add slivers. The same exact copy check that
+            // preserves original vertices also gates roof measurements on both paths.
+            Lot original = lot.cuts.isEmpty() ? lot : neighbourLot;
+            Lot copy = original == lot ? neighbourLot : lot;
+            boolean exact = v5 && members.size() == 2 && original.cuts.isEmpty()
+                    && original.bounds.equals(merged.getBounds2D()) && clippedCopy(original, copy);
+            // Only unrestricted joins may carry measurements, even when both tiles are in the halo.
+            boolean checkRoof = exact && queried == null && !mixed && original.candidate != null;
             if (shape != null && pyramid && whole != null) {
                 // Prefer an existing uncut outline to the union of its buffered duplicates.
                 // Quantizing a clipped end can leave a tiny false cut on an otherwise whole
                 // monument. The complete source polygon already supplies every real edge.
-                BuildingShape exact=new BuildingShape(shape.sourceId(),true,true);
-                Building result = new Building(landmarkIdentity(identity(whole.bounds,house.height,house.base),exact),
-                        whole.building.rings,house.height,house.base,house.colour,null,exact);
+                BuildingShape monument = new BuildingShape(shape.sourceId(), true, true);
+                if (checkRoof && whole == original) monument = withLandmarkRoof(monument, original, copy);
+                Building result = new Building(landmarkIdentity(identity(whole.bounds,house.height,house.base),monument),
+                        whole.building.rings,house.height,house.base,house.colour,null,monument);
                 return new Joined(result, members);
             }
             if (!changed && !mixed && (shape == null || pyramid == shape.pyramid())
                     && Objects.equals(architecture, house.architecture())) return new Joined(house, members);
-            // A single buffered duplicate can add a sliver at each rounded clip endpoint.
-            // Keep the original vertices only if re-clipping them explains the entire copy.
             // Real joins, including courtyards and multi-tile cuts, keep the full union.
-            Lot original = lot.cuts.isEmpty() ? lot : neighbourLot;
-            boolean exact = v5 && members.size() == 2 && original.cuts.isEmpty()
-                    && original.bounds.equals(merged.getBounds2D())
-                    && clippedCopy(original, original == lot ? neighbourLot : lot);
             List<double[]> rings = exact ? original.building.rings : outlines(merged);
             // Mixed groups have no single source ID, regardless of the starting tile.
             BuildingShape joinedShape = shape == null && !mixed ? null : new BuildingShape(mixed ? 0 : sourceId,
                     pyramid, exact || complete(rings, cuts), pyramid ? null : architecture);
+            if (checkRoof) joinedShape = withLandmarkRoof(joinedShape, original, copy);
             long id = landmarkIdentity(identity(merged.getBounds2D(), house.height, house.base), joinedShape);
             Building result = rings.isEmpty() ? house : new Building(id, rings, house.height, house.base, house.colour, null, joinedShape);
             return new Joined(result, members);
         }
+    }
+
+    // The join already requires equal editions, heights, bases and colours. A clipped tile may
+    // lack the owner's local role, but must never supply a competing role or its own record.
+    private static BuildingShape withLandmarkRoof(BuildingShape result, Lot original, Lot copy) {
+        BuildingShape owner = original.building.shape, fragment = copy.building.shape;
+        if (result == null || !result.complete || result.sourceId == 0 || copy.hasEdgeRecord) return result;
+        if (owner == null || !owner.complete || owner.sourceId != result.sourceId
+                || fragment == null || fragment.sourceId != result.sourceId) return result;
+        if (owner.pyramid != result.pyramid || !Objects.equals(owner.architecture, result.architecture)
+                || fragment.architecture != null && !fragment.architecture.equals(result.architecture)) return result;
+        if (result.pyramid) {
+            if (result.architecture != null) return result;
+        } else if (fragment.pyramid || result.architecture == null || result.architecture.use != Use.DOME) {
+            return result;
+        }
+        return new BuildingShape(result.sourceId, result.pyramid, true, result.architecture, null, original.candidate);
     }
 
     private boolean clippedCopy(Lot whole, Lot piece) {
@@ -663,7 +693,8 @@ public final class CitySource {
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }
 
-    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part, BuildingDetails details) {
+    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part, BuildingDetails rawDetails) {
+        BuildingDetails details = rawDetails;
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
         Rectangle2D box = null;
@@ -685,8 +716,14 @@ public final class CitySource {
             rings.add(p);
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
+        // Keep edge records private until the join proves ownership. Even an invalid record
+        // on the clipped side must veto the roof, without changing local classification.
+        LandmarkRoof candidate = null;
+        boolean edgeRecord = v5 && edges != 0 && rawDetails != null;
+        if (edgeRecord && OvertureLandmarks.validOwner(b, part, rawDetails))
+            candidate = new LandmarkRoof(rawDetails.roofShape(), rawDetails.roofHeight());
         Architecture architecture = null;
-        // Any matched Overture attributes take priority, including roofs and parent/part links.
+        // Only interior details override a local ruin label.
         if (part != null && part.use() == Use.RUINS && (!v5 || details != null)) part = null;
         // Even an uncut buffered copy can have a different group ID from its clipped neighbour.
         // A tile-local shed classification would force an exact ID match and split the lot.
@@ -700,7 +737,7 @@ public final class CitySource {
         BuildingShape shape = urban && (b.sourceId() != 0 || architecture != null || details != null)
                 ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty(), architecture, details) : null;
         Building house = new Building(landmarkIdentity(identity(box, b.height(), b.base()), shape), rings, b.height(), b.base(), b.colour(), null, shape);
-        return new Lot(index, house, box, edges, cuts);
+        return new Lot(index, house, box, edges, cuts, candidate, edgeRecord);
     }
 
     private static boolean cut(int[] ring, int i, int j) {
