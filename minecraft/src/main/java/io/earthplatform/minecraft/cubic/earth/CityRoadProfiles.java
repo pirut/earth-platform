@@ -4,6 +4,8 @@ import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.RotatingCache;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** V4 road grades. Fixed 128-block cores have a 192-block map halo; only terrain and
  * source geometry are read here, never another plan or a world/lighting lookup. */
@@ -12,6 +14,7 @@ final class CityRoadProfiles {
     private static final double STEP = 8, GRADE = 1.0 / 8, JOIN = .8;
     private final CityPlan.Terrain terrain;
     private final RotatingCache<Long, Tile> tiles = new RotatingCache<>(64);
+    private final ConcurrentHashMap<Long, CompletableFuture<Tile>> inflight = new ConcurrentHashMap<>();
 
     CityRoadProfiles(CityPlan.Terrain terrain) { this.terrain = terrain; }
     void shed() { tiles.shed(); }
@@ -21,14 +24,16 @@ final class CityRoadProfiles {
         int gx = Math.floorDiv((int)Math.floor(x), CORE), gz = Math.floorDiv((int)Math.floor(z), CORE);
         long key = key(gx,gz);
         Tile tile = tiles.get(key);
-        if (tile == null) {
+        if (tile == null) tile = RotatingCache.singleFlight(inflight,key,() -> {
+            Tile cached = tiles.get(key);
+            if (cached != null) return cached;
             int x0 = gx*CORE-HALO, z0 = gz*CORE-HALO;
             CitySource.Features context = terrain.surroundings(x0,z0,WIDTH);
-            tile = new Tile(context == null ? fallback : context, x0,z0);
-            // No single-flight wait: a worker can construct the same immutable input concurrently.
-            Tile raced = tiles.putIfAbsent(key,tile);
-            if (raced != null) tile = raced;
-        }
+            // Inputs are terrain/source geometry only: no plan dependency or worker-pool task.
+            Tile built = new Tile(context == null ? fallback : context, x0,z0);
+            tiles.put(key,built);
+            return built;
+        });
         return tile.sample(road,x,z);
     }
 
@@ -49,12 +54,16 @@ final class CityRoadProfiles {
         final List<Node> nodes = new ArrayList<>();
         final Map<Long,List<Node>> buckets = new HashMap<>();
         final Map<Integer,List<Segment>> spatial = new HashMap<>();
+        final Map<Long,List<Segment>> nearby = new HashMap<>();
         final int x0,z0;
+        double boundSlack;
 
         Tile(CitySource.Features features,int x0,int z0) {
             this.x0=x0; this.z0=z0;
+            // Construction-only memo: neighbouring smoothing windows probe the same block often.
+            Map<Long,Datum> datums = new HashMap<>();
             for (Road road : features.roads().stream().map(CityRoads::canonical).sorted(ORDER).toList()) {
-                Segment s = new Segment(road,x0,z0);
+                Segment s = new Segment(road,x0,z0,segments.size());
                 if (s.end-s.start > .001) segments.add(s);
             }
             // Index candidate pairs; dense city windows must not do a quadratic all-road scan.
@@ -88,6 +97,12 @@ final class CityRoadProfiles {
                     previous=n;
                 }
                 spatial.computeIfAbsent(s.road.layer(),k->new ArrayList<>()).add(s);
+                int ax=(int)Math.floor(s.x(s.start)/32), bx=(int)Math.floor(s.x(s.end)/32);
+                int az=(int)Math.floor(s.z(s.start)/32), bz=(int)Math.floor(s.z(s.end)/32);
+                // One-bin halo contains every segment within 32 blocks, in canonical order.
+                for (int gz=Math.min(az,bz)-1;gz<=Math.max(az,bz)+1;gz++)
+                    for (int gx=Math.min(ax,bx)-1;gx<=Math.max(ax,bx)+1;gx++)
+                        nearby.computeIfAbsent(key(gx,gz),k->new ArrayList<>()).add(s);
             }
             // A change of layer is a connection only at actual shared mapped endpoints.
             // Interior crossings remain separate surfaces, including coincident stacked decks.
@@ -112,7 +127,7 @@ final class CityRoadProfiles {
             for (Node n : nodes) {
                 List<Integer> smooth = new ArrayList<>();
                 for (Segment s : n.segments) for (int d=-24;d<=24;d+=8)
-                    smooth.add(datum(n.x+d*s.dx,n.z+d*s.dz));
+                    smooth.add(cachedDatum(datums,n.x+d*s.dx,n.z+d*s.dz).surface());
                 smooth.sort(Integer::compare);
                 n.base=smooth.get(smooth.size()/2);
                 double lift=0;
@@ -121,26 +136,84 @@ final class CityRoadProfiles {
                 }
                 n.required=n.base+lift;
                 // Water is a surface datum, not the submerged elevation bed.
-                int water=terrain.water((int)Math.floor(n.x),(int)Math.floor(n.z));
-                if (water>terrain.land((int)Math.floor(n.x),(int)Math.floor(n.z)))
-                    n.required=Math.max(n.required,water+(lift>0?lift:1));
+                Datum ground=cachedDatum(datums,n.x,n.z);
+                if (ground.water>ground.land)
+                    n.required=Math.max(n.required,ground.water+(lift>0?lift:1));
             }
             // Resolve lower layers first. Crossing constraints use the complete lower profile,
             // not raw terrain or the deck selected as the visible winner in one cell.
+            GradeSearch search=new GradeSearch(nodes.size());
+            boolean changed=true;
             for (int layer : nodes.stream().map(n->n.layer).distinct().sorted().toList()) {
-                for (Node n : nodes) if (n.layer==layer) n.y=grade(n);
+                if (changed) { bounds(); changed=false; }
+                for (Node n : nodes) if (n.layer==layer) n.y=grade(n,search);
                 for (Node n : nodes) if (n.layer>layer) {
-                    for (Segment lower : spatial.getOrDefault(layer,List.of())) {
+                    boolean upperElevated=n.segments.stream().anyMatch(s->elevated(s.road));
+                    if (!upperElevated) continue;
+                    for (Segment lower : candidates(n.x,n.z)) {
+                        if (lower.road.layer()!=layer) continue;
                         double at=lower.project(n.x,n.z);
                         if (at<lower.start || at>lower.end || lower.distance(n.x,n.z)>lower.radius+1) continue;
-                        boolean upperElevated=n.segments.stream().anyMatch(s->elevated(s.road));
-                        if (!upperElevated || merges(n,lower)) continue;
-                        n.required=Math.max(n.required,height(lower,at)+6);
+                        if (merges(n,lower)) continue;
+                        double required=Math.max(n.required,height(lower,at)+6);
+                        if (required>n.required) { n.required=required; changed=true; }
                     }
                 }
             }
             // Connections at a layer change also share the final approach grade.
-            for (Node n : nodes) n.y=grade(n);
+            if (changed) bounds();
+            // A solve is reusable until a crossing actually changes a requirement.
+            for (Node n : nodes) n.y=grade(n,search);
+        }
+
+        private List<Segment> candidates(double x,double z) {
+            return nearby.getOrDefault(key((int)Math.floor(x/32),(int)Math.floor(z/32)),List.of());
+        }
+
+        private Datum cachedDatum(Map<Long,Datum> cache,double x,double z) {
+            int ix=(int)Math.floor(x),iz=(int)Math.floor(z);
+            return cache.computeIfAbsent(key(ix,iz),k -> new Datum(terrain.land(ix,iz),terrain.water(ix,iz)));
+        }
+
+        /** Unbounded cones are an upper bound on the 128-block solve. Flat and already
+         * traversable streets need no per-origin traversal. This never substitutes an
+         * unbounded grade for the bounded rule. */
+        private void bounds() {
+            PriorityQueue<Bound> queue=new PriorityQueue<>(Comparator.comparingDouble(Bound::value).reversed());
+            for (Node n : nodes) {
+                n.bound=n.required; n.solved=false;
+            }
+            for (Node n : nodes) for (Node next : n.neighbours)
+                if (n.required-Math.hypot(next.x-n.x,next.z-n.z)*GRADE>next.required) {
+                    queue.add(new Bound(n,n.required)); break;
+                }
+            // An exact component maximum also proves the common flat-network shortcut,
+            // without relying on floating-point equality in propagated bounds.
+            boolean[] assigned=new boolean[nodes.size()];
+            List<Node> component=new ArrayList<>();
+            double magnitude=WIDTH;
+            for (Node n : nodes) magnitude=Math.max(magnitude,Math.abs(n.required));
+            // Covers roundoff along any simple graph path, including large terrain datums.
+            boundSlack=Math.ulp(magnitude)*Math.max(1,nodes.size())*16;
+            for (Node root : nodes) if (!assigned[root.id]) {
+                assigned[root.id]=true; component.clear(); component.add(root);
+                double maximum=root.required;
+                for (int i=0;i<component.size();i++) {
+                    Node n=component.get(i); maximum=Math.max(maximum,n.required);
+                    for (Node next : n.neighbours) if (!assigned[next.id]) {
+                        assigned[next.id]=true; component.add(next);
+                    }
+                }
+                for (Node n : component) n.maximum=maximum;
+            }
+            while (!queue.isEmpty()) {
+                Bound v=queue.remove();
+                if (v.value<v.node.bound) continue;
+                for (Node next : v.node.neighbours) {
+                    double value=v.value-Math.hypot(next.x-v.node.x,next.z-v.node.z)*GRADE;
+                    if (value>next.bound) { next.bound=value; queue.add(new Bound(next,value)); }
+                }
+            }
         }
 
         private boolean merges(Node n,Segment lower) {
@@ -163,22 +236,27 @@ final class CityRoadProfiles {
                     >=terrain.water((int)Math.floor(n.x),(int)Math.floor(n.z));
         }
 
-        private double grade(Node origin) {
+        private double grade(Node origin,GradeSearch search) {
+            if (origin.solved) return origin.y;
             double result=origin.required;
-            PriorityQueue<Visit> queue=new PriorityQueue<>(Comparator.comparingDouble(Visit::distance));
-            Map<Node,Double> seen=new HashMap<>();
-            queue.add(new Visit(origin,0));seen.put(origin,0.0);
-            while (!queue.isEmpty()) {
-                Visit v=queue.remove();
-                if (v.distance>seen.get(v.node)) continue;
-                result=Math.max(result,v.node.required-v.distance*GRADE);
-                for (Node next : v.node.neighbours) {
-                    double d=v.distance+Math.hypot(next.x-v.node.x,next.z-v.node.z);
-                    if (d<=REACH && d<seen.getOrDefault(next,Double.POSITIVE_INFINITY)) {
-                        seen.put(next,d);queue.add(new Visit(next,d));
+            if (origin.maximum>result) {
+                search.begin();
+                search.offer(origin,0);
+                while (!search.queue.isEmpty()) {
+                    Visit v=search.queue.remove();
+                    if (v.distance>search.distance[v.node.id]) continue;
+                    result=Math.max(result,v.node.required-v.distance*GRADE);
+                    // Conservatively allow rounding noise in the shared upper bound.
+                    if (v.node.bound-v.distance*GRADE+boundSlack<result) continue;
+                    for (Node next : v.node.neighbours) {
+                        double d=v.distance+Math.hypot(next.x-v.node.x,next.z-v.node.z);
+                        if (d<=REACH && next.bound-d*GRADE+boundSlack>=result
+                                && (search.seen[next.id]!=search.epoch || d<search.distance[next.id]))
+                            search.offer(next,d);
                     }
                 }
             }
+            origin.y=result; origin.solved=true;
             return result;
         }
 
@@ -187,12 +265,17 @@ final class CityRoadProfiles {
             double projection=(x-road.x())*ux+(z-road.z())*uz;
             double px=road.x()+Math.clamp(projection,0,len)*ux,pz=road.z()+Math.clamp(projection,0,len)*uz;
             Segment best=null;double distance=Double.POSITIVE_INFINITY;
-            for (Segment s : spatial.getOrDefault(road.layer(),List.of())) {
-                if (elevated(s.road)!=elevated(road)) continue;
-                // Keep a crossing road's grade off this cross section.
-                if (Math.abs((road.endX()-road.x())*s.dx+(road.endZ()-road.z())*s.dz)<len*.8) continue;
-                double d=s.distance(px,pz);
-                if (d<distance) { best=s;distance=d; }
+            List<Segment> local=candidates(px,pz);
+            for (int pass=0;pass<2;pass++) {
+                for (Segment s : pass==0?local:spatial.getOrDefault(road.layer(),List.of())) {
+                    if (s.road.layer()!=road.layer() || elevated(s.road)!=elevated(road)) continue;
+                    // Keep a crossing road's grade off this cross section.
+                    if (Math.abs((road.endX()-road.x())*s.dx+(road.endZ()-road.z())*s.dz)<len*.8) continue;
+                    double d=s.distance(px,pz);
+                    if (d<distance || d==distance && (best==null || s.id<best.id)) { best=s;distance=d; }
+                }
+                // A farther segment cannot beat a result within the index halo.
+                if (distance<=32) break;
             }
             if (best==null) return new Profile(datum(x,z),true);
             double at=best.project(px,pz);
@@ -259,17 +342,32 @@ final class CityRoadProfiles {
     private static final class Node {
         final int id,layer;final double x,z;
         final List<Node> neighbours=new ArrayList<>();final Set<Segment> segments=new LinkedHashSet<>();
-        double base,required,y,anchor=Double.POSITIVE_INFINITY;
+        double base,required,y,bound,maximum,anchor=Double.POSITIVE_INFINITY;
+        boolean solved;
         Node(int id,double x,double z,int layer){this.id=id;this.x=x;this.z=z;this.layer=layer;}
+    }
+    private record Datum(int land,int water) { int surface() { return Math.max(land,water); } }
+    private record Bound(Node node,double value) {}
+    /** Scratch belongs to a single constructor, never to concurrent readers of the tile. */
+    private static final class GradeSearch {
+        final double[] distance;
+        final int[] seen;
+        final PriorityQueue<Visit> queue=new PriorityQueue<>(Comparator.comparingDouble(Visit::distance));
+        int epoch;
+        GradeSearch(int size) { distance=new double[size]; seen=new int[size]; }
+        void begin() { queue.clear(); if (++epoch==0) { Arrays.fill(seen,0); epoch=1; } }
+        void offer(Node node,double d) {
+            seen[node.id]=epoch; distance[node.id]=d; queue.add(new Visit(node,d));
+        }
     }
     private record Visit(Node node,double distance) {}
     private record Sample(double at,Node node) {}
     private final class Segment {
-        final Road road;final double length,dx,dz,start,end,radius;
+        final Road road;final int id;final double length,dx,dz,start,end,radius;
         final TreeSet<Double> cuts=new TreeSet<>();final List<Sample> samples=new ArrayList<>();
         final Set<Segment> transitions=new HashSet<>();
-        Segment(Road road,int x0,int z0) {
-            this.road=road;length=length(road);
+        Segment(Road road,int x0,int z0,int id) {
+            this.road=road;this.id=id;length=length(road);
             dx=(road.endX()-road.x())/Math.max(.001,length);dz=(road.endZ()-road.z())/Math.max(.001,length);
             double lo=0,hi=length;
             for(int axis=0;axis<2;axis++) {

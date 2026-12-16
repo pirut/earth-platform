@@ -4,6 +4,8 @@ import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.state.BlockState;
@@ -152,6 +154,84 @@ class CityRoadProfilesTest {
             for(int z=0;z<16;z++)for(int x=0;x<16;x++)for(int y=64;y<88;y++)
                 assertEquals(state(p,x,z,y,1),state(q,x,z,y,1),"state order at "+x0+":"+x+":"+z+":"+y);
         }
+    }
+
+    private static Road[] denseGrid() {
+        List<Road> roads=new ArrayList<>();
+        for (int i=-192;i<=320;i+=16) {
+            roads.add(new Road(-200,i+.5,330,i+.5,"path",false,false,false,0,0,0));
+            roads.add(new Road(i+.5,-200,i+.5,330,"primary",false,false,false,0,0,0));
+        }
+        return roads.toArray(Road[]::new);
+    }
+
+    @Test void denseFlatStreetsReuseTerrainProbesAndKeepTheirGrades() {
+        denseGrades(false,3687532828842246144L);
+    }
+
+    @Test void denseSlopingStreetsKeepTheBoundedSolverFingerprint() {
+        denseGrades(true,8832774642097274037L);
+    }
+
+    private static void denseGrades(boolean slope,long expected) {
+        AtomicInteger terrainProbes=new AtomicInteger();
+        Road[] roads=denseGrid();
+        Terrain t=new Terrain(roads) {
+            public int land(int x,int z) {
+                terrainProbes.incrementAndGet();return 64+(slope?Math.floorDiv(x,40)+Math.floorDiv(z,80):0);
+            }
+            public int water(int x,int z) { terrainProbes.incrementAndGet();return -100; }
+        };
+        t.y(roads[0],8,8);
+        long fingerprint=0;
+        for (Road r : roads) for (int i=0;i<=64;i++) {
+            double x=r.x()+(r.endX()-r.x())*i/64,z=r.z()+(r.endZ()-r.z())*i/64;
+            if (x>=0 && x<128 && z>=0 && z<128) fingerprint=31*fingerprint+t.y(r,x,z);
+        }
+        // Captured from the original V4 bounded solver, including all mapped footpaths.
+        assertEquals(expected,fingerprint);
+        assertTrue(terrainProbes.get()<8000,"Terrain work must follow unique blocks, not smoothing-window overlap: "+terrainProbes);
+    }
+
+    @Test void aDistantHighStreetCannotReplaceTheBoundedGradeWithAnUnboundedCone() {
+        Road r=road(-200,8.5,330,8.5,false,0);
+        Terrain t=new Terrain(r) { public int land(int x,int z) { return x>=160?120:64; } };
+        assertEquals(64,t.y(r,0,8.5));
+        assertEquals(104,t.y(r,32,8.5));
+    }
+
+    @Test void concurrentWorkersShareOneContextConstruction() throws Exception {
+        AtomicInteger contexts=new AtomicInteger();
+        CountDownLatch ready=new CountDownLatch(8),start=new CountDownLatch(1);
+        Terrain t=new Terrain(denseGrid()) {
+            public Features surroundings(int x,int z,int width) {
+                contexts.incrementAndGet();return super.surroundings(x,z,width);
+            }
+        };
+        ExecutorService workers=Executors.newFixedThreadPool(8);
+        try {
+            List<Future<Integer>> results=new ArrayList<>();
+            for (int i=0;i<8;i++) results.add(workers.submit(() -> {
+                ready.countDown();assertTrue(start.await(10,TimeUnit.SECONDS));
+                return t.y(t.features.roads().get(0),8,8);
+            }));
+            assertTrue(ready.await(10,TimeUnit.SECONDS));start.countDown();
+            for (Future<Integer> result : results) assertEquals(64,result.get(10,TimeUnit.SECONDS));
+            assertEquals(1,contexts.get());
+        } finally { start.countDown();workers.shutdownNow(); }
+    }
+
+    @Test void failedContextConstructionCanBeRetriedAndThenCached() {
+        AtomicInteger contexts=new AtomicInteger();
+        Road r=road(-200,8.5,330,8.5,false,0);
+        Terrain t=new Terrain(r) {
+            public Features surroundings(int x,int z,int width) {
+                if (contexts.incrementAndGet()==1) throw new IllegalStateException("fixture source failure");
+                return super.surroundings(x,z,width);
+            }
+        };
+        assertEquals("fixture source failure",assertThrows(IllegalStateException.class,() -> t.y(r,8,8)).getMessage());
+        assertEquals(64,t.y(r,8,8));assertEquals(64,t.y(r,16,8));assertEquals(2,contexts.get());
     }
 
     @Test void oldStylesRetainTheirOriginalBridgeRampAndNeverQueryProfiles() {
