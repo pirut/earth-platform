@@ -18,7 +18,9 @@ final class CityPoints {
             "library", "museum", "theatre", "opera_house");
     private final Point[] bins = new Point[SIDE * SIDE];
     private int count;
-    private boolean hasCandidate, hasRuins;
+    private boolean hasCandidate, hasRuins, hasShop;
+    // A missing point or ambiguous dictionary can hide a tenant. Only suppress the new optional clue.
+    boolean ambiguousPoints;
     final boolean v5;
 
     CityPoints(boolean v5) { this.v5 = v5; }
@@ -27,20 +29,22 @@ final class CityPoints {
         final long id;
         final int x, z;
         final Use use;
+        final boolean shop;
         final Point next;
         int hits;
         Building alone;
 
-        Point(long id, int x, int z, Use use, Point next) {
+        Point(long id, int x, int z, Use use, boolean shop, Point next) {
             this.id = id;
             this.x = x;
             this.z = z;
             this.use = use;
+            this.shop = shop;
             this.next = next;
         }
     }
 
-    void read(CityTile.Reader geometry, long id, Use use, String sub) {
+    void read(CityTile.Reader geometry, long id, Use use, String sub, boolean shop) {
         if (++count > LIMIT) return;
         // Only a single MoveTo is a label. An unreadable listing could hide a second occupant.
         long x, z;
@@ -57,19 +61,33 @@ final class CityPoints {
         if (use == Use.CIVIC && !CIVIC_SUBCLASSES.contains(sub)) use = Use.OTHER;
         hasRuins |= use == Use.RUINS;
         hasCandidate |= use == Use.WORSHIP || use == Use.CIVIC || hasRuins;
+        hasShop |= shop;
         int bin = ((int) z >> SHIFT) * SIDE + ((int) x >> SHIFT);
-        bins[bin] = new Point(id, (int) x, (int) z, use, bins[bin]);
+        bins[bin] = new Point(id, (int) x, (int) z, use, shop, bins[bin]);
+    }
+
+    private static double area(Building building, double metres) {
+        double area = 0;
+        for (int[] ring : building.rings()) {
+            for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+                area += (double) ring[j] * ring[i+1] - (double) ring[i] * ring[j+1];
+        }
+        return area * (.5 * metres * metres);
+    }
+
+    record Shop(int x, int z) {
+        boolean fits(Building building, double metres) {
+            double area = area(building, metres);
+            if (area < 38 || area > 500) return false;
+            double inset = .8 / metres;
+            return CityStructures.path(building.rings()).contains(x - inset, z - inset, 2 * inset, 2 * inset);
+        }
     }
 
     record Match(Use use, int x, int z) {
         // Require room around the label and a plausible footprint at the local map scale.
         Use fit(Building building, double metres) {
-            double area = 0;
-            for (int[] ring : building.rings()) {
-                for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
-                    area += (double) ring[j] * ring[i+1] - (double) ring[i] * ring[j+1];
-            }
-            area *= .5 * metres * metres;
+            double area = area(building, metres);
             if (use == Use.RUINS) {
                 if (area < 50 || area > 10000) return null;
             } else if (area < (use == Use.WORSHIP ? 200 : 500) || area > 12000) return null;
@@ -97,7 +115,8 @@ final class CityPoints {
             Use use = tile.uses.get(id);
             if (use != null && !seen.add(id) && use != Use.OTHER) tile.uses.remove(id);
         }
-        if (!hasCandidate || count > LIMIT) return Map.of();
+        boolean checkShops = hasShop && !ambiguousPoints;
+        if ((!hasCandidate && !checkShops) || count > LIMIT) return Map.of();
 
         // Include clipped lots and upper floors so a tower over a podium vetoes the match. A partial scan cannot
         // establish uniqueness, so discard all spatial matches on budget exhaustion.
@@ -138,12 +157,52 @@ final class CityPoints {
                     && !tile.uses.containsKey(b.sourceId()) && !b.pyramid()
                     && left > 0 && top > 0 && right < CityTile.EXTENT && bottom < CityTile.EXTENT
                     && b.height() >= 5 && b.height() <= 24) only.alone = b;
+            if (checkShops && occupants == 1 && only.shop && b.base() == 0 && b.height() <= 24
+                    && !b.pyramid() && b.rings().size() == 1
+                    && OvertureBuildings.interior(left, top) && OvertureBuildings.interior(right, bottom)) {
+                Use use = tile.uses.get(b.sourceId());
+                if (use == null || use == Use.OTHER) only.alone = b;
+            }
         }
-        Map<Building, Match> result = new IdentityHashMap<>();
-        for (Point head : bins) for (Point p = head; p != null; p = p.next)
-            if (p.hits == 1 && p.alone != null) result.put(p.alone, new Match(p.use, p.x, p.z));
+        Map<Building, Match> result = hasCandidate ? new IdentityHashMap<>() : Map.of();
+        Map<Building, Shop> shops = null;
+        for (Point head : bins) for (Point p = head; p != null; p = p.next) {
+            if (p.hits != 1 || p.alone == null) continue;
+            if (p.shop) {
+                if (shops == null) shops = new IdentityHashMap<>();
+                shops.put(p.alone, new Shop(p.x, p.z));
+            } else result.put(p.alone, new Match(p.use, p.x, p.z));
+        }
+        if (shops != null) tile.shops = excludeParents(tile, shops);
+        if (!hasCandidate) return result;
         if (hasRuins) excludeOverlaps(tile, result);
         return Collections.unmodifiableMap(result);
+    }
+
+    // Charge every possible check before the first removal. A hidden parent must veto its tenants
+    // before CityTile prunes outlines, independent of iteration order or the main match budget.
+    private static Map<Building, Shop> excludeParents(CityTile tile, Map<Building, Shop> shops) {
+        long vertices = 0;
+        for (Building parent : tile.outlines)
+            for (int[] ring : parent.rings()) vertices += ring.length / 2;
+        if (vertices * shops.size() > 2_000_000) return Map.of();
+        for (Building parent : tile.outlines) {
+            int left = CityTile.EXTENT, top = left, right = 0, bottom = 0;
+            int[] shell = parent.rings().getFirst();
+            for (int i = 0; i < shell.length; i += 2) {
+                left = Math.min(left, shell[i]); right = Math.max(right, shell[i]);
+                top = Math.min(top, shell[i+1]); bottom = Math.max(bottom, shell[i+1]);
+            }
+            Path2D floor = null;
+            for (var it = shops.values().iterator(); it.hasNext();) {
+                Shop p = it.next();
+                if (p.x < left || p.x > right || p.z < top || p.z > bottom) continue;
+                if (floor == null) floor = CityStructures.path(parent.rings());
+                if (floor.contains(p.x, p.z)) it.remove();
+            }
+            if (shops.isEmpty()) return Map.of();
+        }
+        return Collections.unmodifiableMap(shops);
     }
 
     // A label may miss an overlapping roof, hidden parent or monument. Keep the bounds

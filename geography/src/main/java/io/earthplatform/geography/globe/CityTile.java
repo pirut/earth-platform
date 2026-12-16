@@ -46,6 +46,7 @@ final class CityTile {
     private boolean urban;
     private final Set<Long> pyramids = new HashSet<>();
     Map<Building, CityPoints.Match> matches = Map.of();
+    Map<Building, CityPoints.Shop> shops = Map.of();
     private volatile Map<Building, CityStructures.Part> structures;
 
     // The same immutable tile can supply a direct index and fragments of a neighbouring index.
@@ -139,12 +140,16 @@ final class CityTile {
         if (extent != EXTENT) throw new IOException("Unknown city tile extent");
         List<String> keys = new ArrayList<>();
         List<Object> values = new ArrayList<>();
+        boolean shopLayer = kind == Layer.POI && labels.v5;
         Reader features = records.copy();
         while (records.more()) {
             int tag = records.integer();
             if (tag == 26) keys.add(records.string());
-            else if (tag == 34) values.add(value(records.message()));
-            else records.skip(tag);
+            else if (tag == 34) {
+                Reader entry = records.message();
+                values.add(value(entry, shopLayer));
+                if (shopLayer && entry.more()) labels.ambiguousPoints = true;
+            } else records.skip(tag);
             if (keys.size() > 65536 || values.size() > 131072) throw new IOException("City tile dictionary too large");
         }
         while (features.more()) {
@@ -154,14 +159,20 @@ final class CityTile {
         }
     }
 
-    private static Object value(Reader in) throws IOException {
+    private static Object value(Reader in, boolean shopLayer) throws IOException {
         while (in.more()) {
             int tag = in.integer();
             switch (tag) {
                 case 10: return in.string();
                 case 21: return Float.intBitsToFloat((int) in.fixed(4));
                 case 25: return Double.longBitsToDouble(in.fixed(8));
-                case 32, 40, 56: return in.varint();
+                case 32, 40: return in.varint();
+                case 56: {
+                    long flag = in.varint();
+                    // A boolean false is not an explicit floor zero.
+                    if (shopLayer && (flag == 0 || flag == 1)) return flag == 1;
+                    return flag;
+                }
                 case 48: return in.signed();
                 default: in.skip(tag);
             }
@@ -171,19 +182,29 @@ final class CityTile {
 
     private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values, CityPoints labels) throws IOException {
         Reader tags = null, geometry = null;
+        int shopTags = layerKind == Layer.POI && labels.v5 ? 0 : -1;
         int type = 0;
         long sourceId = 0;
         while (f.more()) {
             int tag = f.integer();
             switch (tag) {
                 case 8 -> sourceId = f.varint();
-                case 18 -> tags = f.message();
+                case 18 -> {
+                    if (tags != null) shopTags = -1;
+                    tags = f.message();
+                }
                 case 24 -> type = f.integer();
-                case 34 -> geometry = f.message();
+                case 34 -> {
+                    if (geometry != null && layerKind == Layer.POI && labels.v5) labels.ambiguousPoints = true;
+                    geometry = f.message();
+                }
                 default -> f.skip(tag);
             }
         }
-        if (geometry == null) return;
+        if (geometry == null) {
+            if (layerKind == Layer.POI && labels.v5 && type == 1) labels.ambiguousPoints = true;
+            return;
+        }
         if (layerKind == Layer.POI) {
             if (type != 1) return;
         } else if (layerKind == Layer.TRANSPORTATION) {
@@ -204,8 +225,11 @@ final class CityTile {
             int k = tags.integer(), v = tags.integer();
             if (k >= keys.size() || v >= values.size()) throw new IOException("Invalid city attribute");
             Object item = values.get(v);
-            int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
             String key = keys.get(k);
+            if (shopTags >= 0) shopTags = shopTag(shopTags, key, item);
+            // Preserve the existing numeric interpretation of MVT booleans everywhere else.
+            if (item instanceof Boolean flag) item = flag ? 1L : 0L;
+            int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
             if (plaza && !squareTag(key, item)) plaza = false;
             switch (key) {
                 case "indoor" -> {
@@ -255,7 +279,7 @@ final class CityTile {
             CitySource.Use label = floorLabel ? CitySource.Use.OTHER : use;
             if (labels.v5 && !floorLabel && !tenant && kind.equals("castle") && sub.equals("ruins"))
                 label = CitySource.Use.RUINS;
-            labels.read(geometry, sourceId, label, sub);
+            labels.read(geometry, sourceId, label, sub, shopTags >= 0 && shopPair(kind, sub));
             if (sourceId == 0 || indoor) return;
             if (uses.size() < 32768) uses.merge(sourceId, use,
                     (a, b) -> a == b ? a : CitySource.Use.OTHER);
@@ -374,6 +398,43 @@ final class CityTile {
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+    }
+
+    // Only observed OFM class/subclass pairs. A tenant says nothing about the use of the whole building.
+    private static boolean shopPair(String kind, String sub) {
+        return switch (kind) {
+            case "restaurant", "cafe", "fast_food", "bakery", "ice_cream", "hairdresser" -> kind.equals(sub);
+            case "shop" -> sub.equals("convenience") || sub.equals("florist");
+            default -> false;
+        };
+    }
+
+    // One bit per key in the existing tag walk. Missing floors are tolerable for a visual clue.
+    // Reject repeated or ambiguous metadata without changing the whole-building POI rules.
+    private static int shopTag(int seen, String key, Object item) {
+        int bit = switch (key) {
+            case "class" -> 1;
+            case "subclass" -> 2;
+            case "floor" -> ground(item) ? 4 : -1;
+            case "level" -> ground(item) ? 8 : -1;
+            case "layer" -> ground(item) ? 16 : -1;
+            case "indoor" -> explicitNo(item) ? 32 : -1;
+            case "brunnel" -> explicitNo(item) ? 64 : -1;
+            case "tunnel" -> explicitNo(item) ? 128 : -1;
+            case "covered" -> explicitNo(item) ? 256 : -1;
+            case "underground" -> explicitNo(item) ? 512 : -1;
+            case "location" -> item.equals("surface") ? 1024 : -1;
+            default -> 0;
+        };
+        return (seen & bit) != 0 ? -1 : seen | bit;
+    }
+
+    private static boolean ground(Object item) {
+        return item instanceof Number n ? n.doubleValue() == 0 : item.equals("0");
+    }
+
+    private static boolean explicitNo(Object item) {
+        return ground(item) || item.equals("no") || item.equals("false") || Boolean.FALSE.equals(item);
     }
 
     // OFM often omits surface. Explicit grades can be strings or fractional numbers.

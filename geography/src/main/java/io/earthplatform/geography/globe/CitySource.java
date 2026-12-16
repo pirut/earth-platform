@@ -49,7 +49,11 @@ public final class CitySource {
 
     /** A complete outline has no surviving vector-tile cut edge. Full details require an interior match. */
     public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
-                                BuildingDetails details, LandmarkRoof landmarkRoof) {
+                                BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront) {
+        public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
+                             BuildingDetails details, LandmarkRoof landmarkRoof) {
+            this(sourceId, pyramid, complete, architecture, details, landmarkRoof, false);
+        }
         public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
                              BuildingDetails details) {
             this(sourceId, pyramid, complete, architecture, details, null);
@@ -354,11 +358,18 @@ public final class CitySource {
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
             Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
+            // As in CityStructures.classify, measure in the source tile, independent of projection.
+            double metres = 0;
+            if (urban && v5 && !tile.shops.isEmpty()) {
+                double mercator = (1 - 2 * (ty + .5) / SIDE) * Math.PI;
+                metres = 2 * Math.PI * MercatorGrid.RADIUS / WORLD / Math.cosh(mercator);
+            }
             for (int i = 0; i < tile.buildings.size(); i++) {
                 var b = tile.buildings.get(i);
                 // Each snapshot indexes its own building list, including buffered copies.
                 BuildingDetails details = urban ? snapshot.details().get(i) : null;
-                Lot lot = lot(tx, ty, i, b, parts.get(b), details);
+                CityPoints.Shop shop = metres == 0 ? null : tile.shops.get(b);
+                Lot lot = lot(tx, ty, i, b, parts.get(b), details, shop != null && shop.fits(b, metres));
                 if (lot != null) {
                     insert(lot.bounds, lot, null);
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
@@ -554,7 +565,7 @@ public final class CitySource {
                         if (sameSourceOnly && different) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
                         Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null,
-                                v5 ? neighbour.details().get(i) : null);
+                                v5 ? neighbour.details().get(i) : null, false);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
                         if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
                         Area next = area(part.building.rings);
@@ -693,7 +704,8 @@ public final class CitySource {
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }
 
-    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part, BuildingDetails rawDetails) {
+    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part,
+                    BuildingDetails rawDetails, boolean shopfront) {
         BuildingDetails details = rawDetails;
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
@@ -703,7 +715,10 @@ public final class CitySource {
             double[] p = project(tx, ty, line);
             for (int i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
                 if (jump(p, i, j, line)) return null;
-                if (details != null && !OvertureBuildings.interior(line[i], line[i+1])) details = null;
+                if ((details != null || shopfront) && !OvertureBuildings.interior(line[i], line[i+1])) {
+                    details = null;
+                    shopfront = false;
+                }
                 if (box == null) box = new Rectangle2D.Double(p[i], p[i+1], 0, 0);
                 else box.add(p[i], p[i+1]);
                 if (urban && cut(line, i, j))
@@ -734,8 +749,12 @@ public final class CitySource {
                 architecture = new Architecture(part.use(), centre[0], centre[1], part.radius() / scale);
             } else architecture = new Architecture(part.use(), 0, 0, 0);
         }
+        // Only an existing whole shape can carry the clue. Joins and landmark roofs start without it.
+        shopfront = shopfront && part == null && !b.pyramid() && b.base() == 0 && cuts.isEmpty()
+                && (details == null || !details.hasParts() && details.parentId().isEmpty()
+                        && details.kind().isEmpty() && details.subtype().isEmpty());
         BuildingShape shape = urban && (b.sourceId() != 0 || architecture != null || details != null)
-                ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty(), architecture, details) : null;
+                ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty(), architecture, details, null, shopfront) : null;
         Building house = new Building(landmarkIdentity(identity(box, b.height(), b.base()), shape), rings, b.height(), b.base(), b.colour(), null, shape);
         return new Lot(index, house, box, edges, cuts, candidate, edgeRecord);
     }
