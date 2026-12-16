@@ -53,6 +53,7 @@ final class CityPlan {
     private static final int CANOPY_CLEARANCE = 40;
     int clearance = 34;
     boolean hasFloor;
+    private boolean hasStackedDecks;
 
     private CityPlan() {}
 
@@ -61,15 +62,18 @@ final class CityPlan {
         CityPlan plan = layout(x0, z0, step, terrain, features, resolve, -1, null);
         if (step != 1 || !terrain.overtureCities() || plan == EMPTY) return plan;
         boolean trim = plan.needsTrim();
-        if (!trim && !plan.hasFloor) return plan;
-        var inputs = CityGradeTrim.inputs(plan, x0, z0, terrain, features, resolve);
-        var streets = trim ? CityGradeTrim.solve(inputs) : null;
-        var floor = plan.hasFloor ? new CityPodiumGrade(inputs) : null;
-        if (trim) plan.trim(streets);
-        if (floor != null) for (int i = 0; i < plan.cells.length; i++) {
-            Cell c = plan.cells[i];
-            if (c != null && c.podium != null && c.podium.floor) c.podium.pave(floor, i);
+        if (trim || plan.hasFloor) {
+            var inputs = CityGradeTrim.inputs(plan, x0, z0, terrain, features, resolve);
+            var streets = trim ? CityGradeTrim.solve(inputs) : null;
+            var floor = plan.hasFloor ? new CityPodiumGrade(inputs) : null;
+            if (trim) plan.trim(streets);
+            if (floor != null) for (int i = 0; i < plan.cells.length; i++) {
+                Cell c = plan.cells[i];
+                if (c != null && c.podium != null && c.podium.floor) c.podium.pave(floor, i);
+            }
         }
+        // Both grade solvers and their cached neighbors need the original pair of decks.
+        if (plan.hasStackedDecks) plan.separateForks();
         return plan;
     }
 
@@ -267,8 +271,10 @@ final class CityPlan {
                 // A losing road still owns its whole footprint, including sidewalks and raised lanes.
                 c.footwayOnly &= footway;
                 if (urban && !r.dirt()) c.clearCanopy = true;
-                if (terrain.urbanCities() && (r.bridge() || r.layer() > 0)) c.capture(s, nodes);
-                else if (r.bridge()) c.bridge = c.better(c.bridge, s, nodes);
+                if (terrain.urbanCities() && (r.bridge() || r.layer() > 0)) {
+                    if (fullNearV5) c.capture(s, nodes, true);
+                    else c.capture(s, nodes);
+                } else if (r.bridge()) c.bridge = c.better(c.bridge, s, nodes);
                 else c.road = c.better(c.road, s, nodes);
             }
         }
@@ -308,6 +314,9 @@ final class CityPlan {
             // Finish can suppress a street or discard a frame. Both still own their footprint.
             boolean candidate = platform && spill == null && (shore == null || shore[cell] == null)
                     && c.availableForPodium();
+            if (fullNearV5 && c.elevated != null && c.elevated.size() == 2 && !c.forkBlocked)
+                c.forkBlocked = c.parts != null || spill != null || shore != null && shore[cell] != null
+                        || features.waterfront().has(x, z, CityGround.PROTECTED);
             if (!c.finish(groundView != null ? groundView : terrain, x, z, step, mappedRoofs)) {
                 plan.cells[cell] = null;
                 continue;
@@ -334,6 +343,7 @@ final class CityPlan {
                     plan.hasFloor = true;
                 }
             }
+            if (fullNearV5 && c.decks != null && c.decks.size() == 2) plan.hasStackedDecks = true;
             plan.include(c);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
@@ -343,6 +353,16 @@ final class CityPlan {
         highest = Math.max(highest, c.top);
         lowest = Math.min(lowest, c.low);
         if (c.fix != null) lowest = Math.min(lowest, c.fix.floor());
+    }
+
+    private void separateForks() {
+        // Keep the pre-fork maximum for every overflow check, regardless of cell order.
+        boolean changed = false;
+        for (Cell c : cells) if (c != null && c.separateFork(this)) changed = true;
+        if (!changed) return;
+        highest = Integer.MIN_VALUE;
+        lowest = Integer.MAX_VALUE;
+        for (Cell c : cells) if (c != null) include(c);
     }
 
     // A pull starts at a two-block drop. It can only enter from outside through
@@ -486,6 +506,18 @@ final class CityPlan {
             return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
         }
         boolean verge() { return distance > radius; }
+        boolean protectsFork() {
+            if (verge()) return design != null && design.sidewalk;
+            // Only the rounded shoulder of a discarded cap can yield its space.
+            return !(profile != null && profile.endcap() && design != null && distance > design.travelRadius);
+        }
+        boolean inferredMotorway() {
+            var info = road.info();
+            return rank == 8 && road.bridge() && road.oneWay() && !road.dirt() && !verge()
+                    && length >= 8 && profile != null && !profile.endcap() && design != null && design.overture
+                    && info != null && (info.direction() == 1 || info.direction() == -1)
+                    && info.lanes() <= 0 && info.width() == 0;
+        }
         int headroom() {
             if (road.layer() != 0 || road.bridge() || road.dirt()) return 0;
             if (verge()) return design != null && design.sidewalk ? 2 : 0;
@@ -547,7 +579,8 @@ final class CityPlan {
         private CityGround.Spill spill;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
-        private boolean hasFrame, dryClosed;
+        private boolean hasFrame, dryClosed, forkBlocked;
+        private int vacatedBed = Integer.MIN_VALUE;
         private byte dryMoves;
         private boolean footwayOnly = true;
         private int nodeX, nodeZ;
@@ -584,14 +617,26 @@ final class CityPlan {
         }
 
         private void capture(Street street, Map<Node, Arms> nodes) {
+            capture(street, nodes, false);
+        }
+
+        private void capture(Street street, Map<Node, Arms> nodes, boolean protectTravel) {
             if (elevated == null) elevated = new ArrayList<>(2);
-            for (int i=0;i<elevated.size();i++) if (elevated.get(i).road.layer()==street.road.layer()) {
-                elevated.set(i,better(elevated.get(i),street,nodes));
-                bridge=better(bridge,street,nodes);
+            for (int i = 0; i < elevated.size(); i++) {
+                Street previous = elevated.get(i);
+                if (previous.road.layer() != street.road.layer()) continue;
+                Street winner = better(previous, street, nodes);
+                elevated.set(i, winner);
+                // The top layer uses this same comparison. A higher layer always stays above it.
+                if (bridge == previous) bridge = winner;
+                if (protectTravel) {
+                    Street loser = winner == previous ? street : previous;
+                    forkBlocked |= loser.protectsFork();
+                }
                 return;
             }
             elevated.add(street);
-            bridge=better(bridge,street,nodes);
+            bridge = better(bridge, street, nodes);
         }
 
         private Street better(Street a, Street b, Map<Node, Arms> nodes) {
@@ -831,6 +876,58 @@ final class CityPlan {
                 low = Math.min(low, suspension.low);
                 top = Math.max(top, suspension.top);
             }
+            return true;
+        }
+
+        private boolean separateFork(CityPlan plan) {
+            if (decks == null || decks.size() != 2 || elevated == null || elevated.size() != 2
+                    || forkBlocked || !clearCanopy || parts != null || podium != null || hasFrame
+                    || pyramid != null || ruin != null || lamp || suspension != null || pierTop != Integer.MIN_VALUE
+                    || wet || shore != null || fix != null || spill != null || dryMoves != 0) return false;
+            Deck a = decks.getFirst(), b = decks.getLast();
+            Street lower = a.street, upper = b.street;
+            if (lower != elevated.getFirst() || upper != elevated.getLast() || bridge != upper
+                    || !lower.inferredMotorway() || !upper.inferredMotorway()
+                    || lower.road.layer() <= 0 || upper.road.layer() <= lower.road.layer()
+                    || lower.profile.y() != a.y || upper.profile.y() != b.y
+                    || a.rail || b.rail || a.bed != (long)a.y - 1 || b.bed != b.y
+                    || top != b.y || deck != b.y || bed != b.bed) return false;
+            long gap = (long)b.y - a.y, height = (long)a.y - ground;
+            if (gap < 1 || gap > 4 || height < 6 || road != null && (long)a.y - roadY < 6) return false;
+            // A lateral support can coincide with a clipped bed. Never edit a support column.
+            if (height <= 48 && (road == null || road.verge()) && lower.design.lateralPier(lower.side, lower.phase))
+                return false;
+
+            var first = lower.road.info();
+            var second = upper.road.info();
+            int flow = first.direction() * second.direction();
+            double alignment = flow * (lower.dx * upper.dx + lower.dz * upper.dz);
+            boolean between = flow * lower.side * upper.side < 0;
+            if (first.ramp() == second.ramp() || !(alignment > .97) || !between) return false;
+            double da = lower.distance - lower.design.travelRadius;
+            double db = upper.distance - upper.design.travelRadius;
+            if (!(Math.max(da, db) > 0)) return false;
+            boolean keepUpper = da > db || da == db && first.ramp();
+            Street loser = keepUpper ? lower : upper;
+            if (!(Math.abs(loser.side) > loser.design.travelRadius) || loser.paving(junction, 1) != GRAY_CONCRETE)
+                return false;
+
+            long through = (long)b.y + CANOPY_CLEARANCE;
+            int winnerY = keepUpper ? b.y : a.y;
+            long clearance = Math.max(plan.clearance, through - winnerY);
+            if (through > Integer.MAX_VALUE || (long)plan.highest + clearance > Integer.MAX_VALUE) return false;
+
+            // Close the lateral opening above the old lower lane, but never extend below its bed.
+            Deck winner = a;
+            if (keepUpper) {
+                vacatedBed = a.bed;
+                winner = new Deck(upper, b.y, (int)Math.min((long)b.y - 1, (long)a.y + 1), false);
+            } else clearTop = Math.max(clearTop, (int)through);
+            decks = List.of(winner);
+            bridge = winner.street;
+            top = deck = winner.y;
+            bed = winner.bed;
+            plan.clearance = (int)clearance;
             return true;
         }
 
@@ -1090,6 +1187,9 @@ final class CityPlan {
                     boolean surface=voxel==1 ? y==d.y : Math.floorDiv(y,voxel)==Math.floorDiv(d.y,voxel);
                     if (surface) return d.street.paving(junction,voxel).defaultBlockState();
                 }
+                // Without a ground street, the terrain fallback would expose the old shoulder.
+                if (voxel == 1 && vacatedBed != Integer.MIN_VALUE && y >= vacatedBed && y < bed)
+                    return AIR.defaultBlockState();
                 // Travel space wins over rails, piers, lamps and mapped building slices.
                 if (travelClearance(y)) return AIR.defaultBlockState();
                 for (Deck d : decks) {
