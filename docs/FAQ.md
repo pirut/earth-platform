@@ -12,7 +12,7 @@ Yes. One block is one meter in every direction around the place your world start
 Not on the default Web Mercator map. It stops at about 85.05° north and south, so there is no ground past that line. For polar exploration, pick **BTE Dymaxion (1:1)** from the **Projection** button in Create World, Earth, Customize. That projection covers both poles at about 1:1 scale worldwide. Existing worlds are not changed. On a server, set `defaultProjection = "bte-dymaxion-v1"` in `config/earthplatform-common.toml` before the world is created.
 
 **How do I turn on cities and roads?**
-Choose Earth → Customize → **Cities & Roads** when creating a world. On a dedicated server, set `cities = true` in `config/earthplatform-common.toml` before creating the world. Old saves keep their original settings. OpenStreetMap coverage varies, and roof shapes, façades and missing heights are generated. See [Cities & Roads](CITIES.md).
+Choose Earth → Customize → **Cities & Roads** when creating a world. On a dedicated server, set `cities = true` in `config/earthplatform-common.toml` before creating the world. Old saves keep their original settings. New city worlds automatically use Overture Maps to fill in details for matching OpenFreeMap buildings. Coverage varies. The game estimates missing details. See [Cities & Roads](CITIES.md).
 
 **How accurate is it?**
 Mountains, valleys, coasts and lakes come from measured elevation (about 30 m apart in most places, finer in some countries). Forests, deserts, ice and wetlands come from 10 m satellite land cover. Smaller bumps, caves, ores, individual trees and plants are procedural. Use it for fun, not for navigation or route planning.
@@ -37,13 +37,13 @@ New Earth worlds need the Earth world type when they are created. Worlds made wi
 ## Internet and disk space
 
 **Do I need the internet?**
-Only the first time you visit a place. The mod downloads that area's elevation, land cover and climate and keeps them on your computer, so later visits are instant and work offline. A note at the top of the screen tells you when the data servers can't be reached; new ground fills in once the connection is back.
+You need a connection until the area finishes downloading. Incomplete city tiles wait while offline. The mod downloads that area's elevation, land cover and climate and keeps them on your computer, so later visits are instant and work offline. A note at the top of the screen tells you when the data servers can't be reached; new ground fills in once the connection is back.
 
 **How much disk space does it use?**
-It depends how much of the planet you explore. Downloaded data lives in `earthplatform/cache` inside your game folder. It is limited to 8 GB by default: the files you used least recently are removed when the game starts and as the cache grows. Change the limit in Mods → Earth Platform → Config (or `cacheLimitGb` in `config/earthplatform-common.toml`). Deleting the folder is safe: it downloads again when needed.
+It depends how much of the planet you explore. Back up the [city folders](CITIES.md) with the save. They sit outside the cache limit. Terrain data lives in `earthplatform/cache` inside your game folder. It is limited to 8 GB by default: the files you used least recently are removed when the game starts and as the cache grows. Change the limit in Mods → Earth Platform → Config (or `cacheLimitGb` in `config/earthplatform-common.toml`). Deleting the folder is safe: it downloads again when needed.
 
 **Stuck on "Preparing your Earth"?**
-The starting place has not finished downloading. Check your connection; the screen keeps retrying and enters the world as soon as the ground has arrived. Behind a firewall, allow `s3.amazonaws.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`, `dataforgood-fb-data.s3.amazonaws.com` and `os.zhdk.cloud.switch.ch` (plus `tiles.maps.eox.at` for either satellite opt-in and `tiles.openfreemap.org` for the Satellite map or Cities & Roads).
+The starting place has not finished downloading. Check your connection; the screen keeps retrying and enters the world as soon as the ground has arrived. Behind a firewall, allow `s3.amazonaws.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`, `dataforgood-fb-data.s3.amazonaws.com` and `os.zhdk.cloud.switch.ch` (plus `tiles.maps.eox.at` for either satellite opt-in and `tiles.openfreemap.org` for the Satellite map or Cities & Roads). For new Cities & Roads worlds, also allow `stac.overturemaps.org` and `overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com`.
 
 ## Performance
 

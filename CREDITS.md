@@ -12,6 +12,19 @@ The same credits appear in game under Mods → Earth Platform, on the Credits pa
 
 [OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). OpenStreetMap data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Earth Platform requests vector tiles for worlds with Cities & Roads enabled, or for the separate client globe when its **Satellite** control is on and the map is zoomed in. The globe rasterizes real streets and footprints without labels; it stores source tiles in the shared client map cache, outside world saves. It projects footprints and street centrelines onto the terrain, estimates missing dimensions and supplies Minecraft materials and details.
 
+## Cities & Roads • Overture Maps Buildings
+
+**Thank you** to © Overture Maps Foundation and its contributors for building heights, floor counts, roof and façade details (ODbL).
+
+[© Overture Maps Foundation](https://docs.overturemaps.org/attribution/#buildings) · Buildings ([ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)). New Cities & Roads worlds download building data at runtime and use selected attributes to model matching OpenFreeMap buildings. No Overture data ships in the mod.
+
+- [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and [Microsoft Global ML Building Footprints](https://github.com/microsoft/GlobalMLBuildingFootprints) ([ODbL](https://opendatacommons.org/licenses/odbl/)).
+- [Esri Community Maps contributors](https://communitymaps.arcgis.com/home/) and [Google Open Buildings](https://arxiv.org/abs/2107.12283) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+- [USGS 3D Elevation Program (3DEP)](https://www.usgs.gov/3d-elevation-program).
+- Qian Shi, et al. A First High-quality Vector Data of Buildings in East Asian Countries Based on a Comprehensive Large-scale Mapping Framework. Zenodo, 22 July 2023, [doi:10.5281/zenodo.8174931](https://doi.org/10.5281/zenodo.8174931) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+- Work derived from BTN 2024 [ign.es](https://www.ign.es/) (IGN Spain, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+- Contains information licensed under the [Open Government Licence – Vancouver](https://opendata.vancouver.ca/pages/licence/) from the [City of Vancouver, BC, Canada](https://opendata.vancouver.ca/pages/home/).
+
 ## West Palm Beach building heights (bundled)
 
 **Thank you** to the U.S. Geological Survey for the public-domain 2019 USGS 3DEP lidar used to estimate building heights and distinguish towers from their podiums.
@@ -128,7 +141,7 @@ License: [Public Data License 1.0](https://www.digital.go.jp/resources/open_data
 
 © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.
 Zanaga, D., Van De Kerchove, R., Daems, D., et al. (2022). ESA WorldCover 10 m 2021 v200. https://doi.org/10.5281/zenodo.7254221
-License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3 and discrete distant city blocks in urban-v4.
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3 and discrete distant city blocks in urban-v4 and urban-v5.
 
 ## Climate: CHELSA
 

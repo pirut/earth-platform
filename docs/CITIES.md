@@ -8,7 +8,7 @@
 2. For a trip across continents, choose **BTE Dymaxion**. For identical before and after shots, make two Web Mercator worlds with the same home latitude, longitude and seed. Change only **Cities & Roads**. Web Mercator is true to scale at the home latitude.
 3. Use stock Photon with Iris and Sodium, or play without shaders. Give the game at least 6 GB with shaders. Start at 12 chunks and low far detail. Fly the route once and let nearby buildings and the distant skyline finish loading before recording. Press **F1** to hide the HUD.
 
-New city saves pin `earth.cityStyle=urban-v4`; older city saves retain their existing style. Worlds with Cities & Roads off remain unchanged. The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
+New city saves pin `earth.cityStyle=urban-v5`. Existing saves keep their original style (v1–v4). Worlds with Cities & Roads off remain unchanged. The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
 
 ## Camera stops
 
@@ -38,7 +38,9 @@ For a longer Midtown flyover, make a separate Web Mercator world with home **40.
 
 ## What comes from the map
 
-OpenStreetMap supplies building footprints, streets and bridge tags through OpenFreeMap. Where available, the tiles also give building heights, colors and uses. In `urban-v4`, the generator treats a height of 5 m at ground level as a placeholder. It uses a local lidar height where available or estimates the height from the building type, footprint and nearby buildings.
+OpenStreetMap supplies building footprints, streets and bridge tags through OpenFreeMap. Where available, the tiles also give building heights, colors and uses. In `urban-v4` and `urban-v5`, the generator treats a height of 5 m at ground level as a placeholder. It uses a local lidar height where available or estimates the height from the building type, footprint and nearby buildings.
+
+In `urban-v5`, OpenFreeMap still supplies the geometry and takes priority for heights. At mapped detail, only tiles with buildings trigger automatic requests for byte ranges of Overture Maps’ official `buildings.pmtiles` archive at zoom 14. The generator checks matches only for complete polygons inside the tile. Where the map gives a placeholder height and there’s no local survey, a compatible Overture height can replace the estimate. Matches can also supply floor counts, roof and façade details and help group parts of one building. No street photos are used.
 
 - **Small buildings.** A compact, detached house may get a pitched roof. A narrow footprint with a shared wall suggests a row house, while a wide frontage close to an urban street suggests a shop. The generator looks for a clear entrance facing the street. Mapped colors and regional palettes guide material choices.
 - **Towers.** Tall sections with the same mapped color and base height can join along a long shared wall. Their windows line up across the facade, but each section keeps its own height. The generator measures roof masts from the same ground level as the tower.
@@ -47,15 +49,17 @@ OpenStreetMap supplies building footprints, streets and bridge tags through Open
 
 The generator places windows and floors where they fit. The map gives no room layouts. Some streets and buildings are missing from the source, and terrain and maps can disagree, especially along shorelines.
 
-In urban-v4, final mapped cities appear at far levels 1–3. Levels 4–8 and temporary previews across levels use discrete distant blocks and street gaps inferred from ESA WorldCover built-up land, without street downloads. These are not mapped individual buildings or streets. Coarse cells do not guarantee small settlements or individual buildings.
+In urban-v4 and urban-v5, final mapped cities appear at far levels 1–3. Levels 4–8 and temporary previews across levels use discrete distant blocks and street gaps inferred from ESA WorldCover built-up land, without street downloads. These are not mapped individual buildings or streets. Coarse cells do not guarantee small settlements or individual buildings.
 
 Streets and bridge approaches use terrain-based profiles with bounded grades. Crossings on different mapped layers can remain stacked. A mapped tunnel is omitted at the surface. Mapped roads use signed one-way directions and ramps where available. Markings and widths follow regional assumptions informed by road-design guidance; OpenFreeMap samples do not provide actual lane counts or widths. The bundled Natural Earth 1:10m country map selects regional road styling, with approximate coasts and borders. See [road design](ROAD-DESIGN.md) for details. No DOT or OpenStreetMap data is bundled.
 
 A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. Where the 2019 survey shows distinct roof levels within a mapped footprint, the generator may infer a shared podium and towers while preserving the mapped maximum height. These shapes are approximations and may not reflect later construction or the exact building. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing. [Source lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json).
 
-The first visit needs internet access. Each visited area keeps its own copy of the city tiles in `dimensions/earthplatform/cubic/cities/openfreemap-v1/` inside the save. Keep these files and the accompanying `NOTICE.txt` when backing it up. They are separate from the normal terrain cache. Unvisited areas may use a newer map edition. If downloads fail, let the game retry. To fly offline, first cover the whole route online and keep the terrain cache as well as the world. If a saved city file is damaged and its original edition is still available, the game can fetch that edition again. Otherwise restore the file from a backup.
+The first visit needs internet access. Back up the entire `dimensions/earthplatform/cubic/cities/` folder with the save, including its notices. It holds OpenFreeMap tiles in `openfreemap-v1/`. In urban-v5, `overture-buildings-v1/` keeps only eligible details and the decisions made for each tile. If city files are corrupt, restore both folders together from the same backup. The game won’t silently replace them.
 
-On the world setup globe and the **N** map, the optional **Satellite** button shows imagery and, when zoomed in, mapped streets and footprints. It is separate from Cities & Roads and resets when the map opens. See [the globe guide](PLAYING.md) and [Satellite privacy details](PRIVACY.md).
+Brief failures retry. If Overture stays down while OpenFreeMap is reachable, the game may log a warning and permanently save new tiles with OpenFreeMap alone. It tries Overture again for future tiles. Before flying offline, cover the route online and keep the terrain cache and save together. Incomplete tiles wait for a connection.
+
+On the world setup globe and the **N** map, the optional **Satellite** button shows imagery and, when zoomed in, mapped streets and footprints. It never requests Overture data. It is separate from Cities & Roads and resets when the map opens. See [the globe guide](PLAYING.md) and [Satellite privacy details](PRIVACY.md).
 
 ## Benchmark a saved city world
 
@@ -75,5 +79,7 @@ The benchmark runs offline at the pinned home and copies the sibling `cities/` d
 Keep this credit legible on screen and include the links in the description.
 
 [OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · © OpenStreetMap contributors (ODbL) · https://www.openstreetmap.org/copyright
+
+For urban-v5 footage, add [© Overture Maps Foundation (ODbL)](https://docs.overturemaps.org/attribution/#buildings) and link the [Buildings source credits](../CREDITS.md#cities--roads--overture-maps-buildings).
 
 See [Earth Platform credits](../CREDITS.md) for terrain sources and [third-party notices](../THIRD_PARTY_NOTICES.md) before redistributing map data.

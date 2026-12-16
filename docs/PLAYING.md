@@ -5,7 +5,8 @@
 1. Install the mod (NeoForge 21.1 for Minecraft 1.21.1).
 2. Singleplayer → Create New World. The **World Type** is already **Earth** (World tab).
 3. Press **Customize** to choose where you start: a famous place from the list, **Surprise me**, any latitude and longitude, or **Choose on a globe...**: spin and zoom a globe of the real Earth (drag, scroll, arrow keys) and click where you want to begin. Close up it loads real terrain and land cover with a natural urban tint. The **Satellite: OFF** button at the upper left of the globe is a separate map option: turn it on for real EOX 2016 imagery (about 10 m pixels at z14), then zoom further for mapped OpenFreeMap streets and individual building footprints. Higher zooms up to z19 reveal geometry, not finer satellite photos. The same button is on the **N** map. It is off each time a map opens, changes only that map and does not enable Cities & Roads or ground coloring. Offline it uses cached tiles and the built-in NASA Blue Marble map. Without a choice you start in Yosemite Valley.
-4. Create the world. The first visit to a place downloads its terrain, land cover and climate; a "Preparing your Earth" screen shows while that happens. It is kept on disk, so later visits are instant and work offline.
+4. For real streets and buildings, enable [Cities & Roads](CITIES.md). New worlds automatically use Overture Maps for details on matching OpenFreeMap buildings. Leave it off for wilderness.
+5. Create the world. The first visit to a place downloads its terrain, land cover and climate; a "Preparing your Earth" screen shows while that happens. It is kept on disk, so later visits are instant and work offline.
 
 ## Travel
 
@@ -93,7 +94,7 @@ Mods → Earth Platform → Config, or the files in `config/`. On NeoForge the M
 | `caveLavaDepth` | common | 118 (16 to 4096) | How many blocks under sea level caves start to fill with lava in new worlds (under the sea floor out at sea). 118 is vanilla's depth, about Y -56; larger leaves more dry caves below. Each world keeps the depth it was made with |
 | `customTrees` | common | on | Earth's own tree shapes: regional palms, rainforest giants, boreal pines, cypresses, baobabs and acacias, and giant sequoias, redwoods and firs in their groves. Off grows vanilla Minecraft trees only, near and far. Applies to land generated after the world reloads; land already saved keeps its trees |
 | `offline` | common | off | Never download; only places already cached generate. Restart to apply |
-| `cacheLimitGb` | common | 8 | Size limit for downloaded data in GB (0 for no limit); the least recently used files go first, when the game starts and as the cache grows |
+| `cacheLimitGb` | common | 8 | Size limit for cached data (excludes saved city files) in GB (0 for no limit); the least recently used files go first, when the game starts and as the cache grows |
 | `anyoneCanTravel` | common | off | Let every player use `/earth goto` on servers |
 
 Command-line `-Dearthplatform.far.detail`, `-Dearthplatform.far.textured`, `-Dearthplatform.clouds.layered`, `-Dearthplatform.clouds.quality`, `-Dearthplatform.clouds.opacity`, `-Dearthplatform.earth.offline`, `-Dearthplatform.earth.imagery` and `-Dearthplatform.earth.caveLavaDepth` still win over the files. The other on/off developer flags are also settings (see [Engine switches](#engine-switches) below), and all of them are listed in [FLAGS.md](FLAGS.md).
@@ -202,7 +203,7 @@ Console commands run in the overworld, but these `/earth` commands always act on
 
 ## Offline
 
-Places you have visited work without a connection. When the data servers can't be reached, a note at the top of the screen says so; new ground fills in once the connection is back. A new world whose starting place was never downloaded waits on the "Preparing your Earth" screen and keeps retrying.
+Fully downloaded areas work offline. Keep the terrain cache and the save’s `cities/openfreemap-v1` and `cities/overture-buildings-v1` folders. Incomplete city tiles wait for a connection. When the data servers can't be reached, a note at the top of the screen says so; new ground fills in once the connection is back. A new world whose starting place was never downloaded waits on the "Preparing your Earth" screen and keeps retrying.
 
 ## How Earth worlds work
 

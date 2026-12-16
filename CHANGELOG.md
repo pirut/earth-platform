@@ -20,7 +20,7 @@ The first release of Earth Platform for Minecraft 1.21.1 and NeoForge 21.1.
 - Every surface block vanilla grows, placed where it would grow on Earth: cacti in the Americas, cherry groves in East Asia, bamboo in South and East Asia, coral reefs in warm seas.
 - Minecraft's own trees chosen by biome, and giant sequoias at real size in the Sierra Nevada's groves.
 - Optional ground colors guided by Sentinel-2 cloudless satellite imagery (off by default).
-- No cities: built-up land becomes the wild land around it.
+- Wilderness remains the default. New Cities & Roads worlds (urban-v5) automatically use Overture Maps Buildings for extra height, floor, roof and façade details on matching OpenFreeMap buildings. Existing saves keep their style.
 
 - Other mods can build into the terrain as it generates (`EarthPlaces.decorateCubes`), and read a column's generated ground height (`EarthPlaces.groundY`).
 
@@ -58,7 +58,7 @@ The first release of Earth Platform for Minecraft 1.21.1 and NeoForge 21.1.
 - The jet stream: glide with an elytra above Y 9,200 and the wind carries you at over 1,000 blocks a second, fast enough to cross a continent in under an hour.
 - A "Preparing your Earth" screen on first arrival, and a quiet note while data downloads or when it can't be reached.
 - A creative travel map: press N (or `/earth map`), click anywhere on the globe, and the camera flies out to the globe and back down at the new place.
-- Offline play in places you have visited. Downloaded data is capped at 8 GB by default, dropping the least recently used files first.
+- Offline play in places you have visited. The terrain cache excludes saved city files and is capped at 8 GB by default, dropping the least recently used files first.
 - Settings in Mods → Earth Platform → Config.
 
 ### Servers

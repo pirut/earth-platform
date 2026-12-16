@@ -123,7 +123,9 @@ public final class EarthConfig {
                         "Singleplayer worlds can pick one on the Create World screen.")
                 .translation(key("defaultProjection")).define("defaultProjection", MercatorGrid.PROJECTION_ID, value -> value instanceof String text && GlobeProjection.supported(text));
         CITIES = common.comment("Generate cities and roads from OpenStreetMap in new dedicated server worlds.",
-                        "The server downloads map tiles from OpenFreeMap and stores them with the save.")
+                        "The save keeps OpenFreeMap tiles and matching Overture Maps building details.",
+                        "Downloads from tiles.openfreemap.org, stac.overturemaps.org",
+                        "and overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com.")
                 .translation(key("cities")).define("cities", false);
         OFFLINE = common.comment("Never download Earth data; only places already in the cache generate.")
                 .translation(key("offline")).gameRestart().define("offline", false);

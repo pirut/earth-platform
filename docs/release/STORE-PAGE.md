@@ -72,7 +72,7 @@ Paste everything between the lines into the description editor (Markdown mode on
 - **Shaders.** Works with Iris and the stock Photon download, which light near blocks and far terrain alike, Macs included.
 - **Servers and other mods.** Runs on a dedicated server where everyone shares the same Earth. Create, Mekanism, Waystones, the Twilight Forest and the popular map mods work in the Earth world.
 
-**Cities & Roads** is optional. In a new Earth world, open **Customize** and turn it on for streets, bridges and buildings from OpenStreetMap. The game fills in missing heights and designs façades and roofs. Coverage varies by area. Leave it off for the original wilderness and vanilla structures.
+**Cities & Roads** is optional. In a new Earth world, open **Customize** and turn it on for streets, bridges and buildings from OpenStreetMap. New city worlds automatically download Overture Maps building details for matching footprints. The game estimates missing heights and designs façades and roofs. Coverage varies by area. Leave it off for the original wilderness and vanilla structures.
 
 ## Get started
 
@@ -80,7 +80,7 @@ Paste everything between the lines into the description editor (Markdown mode on
 2. Give the game at least 4 GB of memory, or at least 6 GB with shaders such as Photon.
 3. Singleplayer → Create New World. The world type is already **Earth**; press **Customize** to choose where you start.
 
-The first visit to a place downloads its terrain, so you need an internet connection. Places you have been stay on your computer and work offline afterwards.
+The first visit to a place downloads its terrain, so you need an internet connection. Fully downloaded areas work offline if you keep the terrain cache and saved city files.
 
 **Shaders (optional):** Sodium 0.8.12 and Iris 1.8.14 or later in the same series, with the stock Photon v1.3b pack. Macs use the same stock Photon; the mod adapts it for Apple's OpenGL on your computer.
 
@@ -90,7 +90,7 @@ You don't need Distant Horizons: Earth Platform has its own far terrain, and Dis
 
 ## Credits
 
-**Cities & Roads** and the separate opt-in **Satellite** map use [OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors (ODbL)](https://www.openstreetmap.org/copyright). Natural Earth boundaries guide regional road markings. A 2019 USGS 3DEP lidar survey helps estimate roof heights in downtown West Palm Beach.
+**Cities & Roads** and the separate opt-in **Satellite** map use [OpenFreeMap](https://openfreemap.org/) · [© OpenMapTiles](https://openmaptiles.org/) · [© OpenStreetMap contributors (ODbL)](https://www.openstreetmap.org/copyright). New Cities & Roads worlds also use Buildings from [© Overture Maps Foundation (ODbL) and contributors](https://docs.overturemaps.org/attribution/#buildings). Natural Earth boundaries guide regional road markings. A 2019 USGS 3DEP lidar survey helps estimate roof heights in downtown West Palm Beach.
 
 Optional map photographs and ground colors: EOxCloudless - https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016), CC BY 4.0. Map changes: resampling and subtle street/footprint overlays. Later EOX mosaics are not used.
 
