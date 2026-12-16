@@ -3,6 +3,7 @@ package io.earthplatform.geography.globe;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.OvertureArchive.Tile;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -10,6 +11,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -172,6 +174,41 @@ class OvertureSnapshotsTest {
         Files.delete(root().resolve("NOTICE.txt"));
         assertEquals(sample("ok"), city.at(5, 7).details().get(1));
         assertEquals(6, calls.get());
+    }
+
+    @Test void pinnedBaseRequiresOneIntactGzipMember() throws Exception {
+        CityFixture.write(world, 5, 7, BASE);
+        OvertureFixture.empty(world, 5, 7, BASE);
+        Path base = maps().resolve("5/7.mvt.gz");
+        byte[] good = Files.readAllBytes(base);
+        byte[] badCrc = good.clone();
+        badCrc[good.length - 8] ^= 1;
+        var joined = new ByteArrayOutputStream();
+        joined.write(good);
+        try (var empty = new GZIPOutputStream(joined)) { empty.finish(); }
+
+        try (var planet = new Planet()) {
+            var city = tiles(planet.uri, true, NO_LOAD, NO_MATCH);
+            for (byte[] bad : List.of(Arrays.copyOf(good, good.length + 1), joined.toByteArray(),
+                    badCrc, Arrays.copyOf(good, good.length - 1))) {
+                Files.write(base, bad);
+                var failure = assertThrows(MissingTerrainException.class, () -> city.at(5, 7));
+                assertTrue(failure.getMessage().contains(base.toString()));
+                assertTrue(failure.getMessage().contains("Restore this file"));
+                assertArrayEquals(bad, Files.readAllBytes(base));
+            }
+            Files.write(base, good);
+            assertEquals(2, city.at(5, 7).tile().buildings.size());
+            assertEquals(0, planet.latest.get() + planet.maps.get());
+        }
+    }
+
+    @Test void emptyPinnedBaseStillHasAnEditionAndNeedsNoDetails() throws Exception {
+        CityFixture.write(world, 5, 7, new byte[0]);
+        var snapshot = offline().at(5, 7);
+        assertEquals("20260101_000000_pt", snapshot.edition());
+        assertTrue(snapshot.tile().buildings.isEmpty());
+        assertTrue(snapshot.details().isEmpty());
     }
 
     @Test void corruptOrMismatchedSnapshotNeverContactsNetworkOrRepairs() throws Exception {

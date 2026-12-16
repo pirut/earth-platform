@@ -25,6 +25,9 @@ import java.util.zip.GZIPOutputStream;
 final class CityTiles {
     static final int SIDE = 1 << 14;
     private static final int MAX_BYTES = 8 << 20;
+    // writeUTF length, ASCII edition and tile length. Allow deflate overhead for incompressible tiles.
+    private static final int MAX_SNAPSHOT = MAX_BYTES + Short.BYTES + "yyyyMMdd_HHmmss_pt".length() + Integer.BYTES;
+    private static final int MAX_COMPRESSED = MAX_SNAPSHOT + (64 << 10);
     private static final Duration TIMEOUT = Duration.ofSeconds(12);
     private static final Semaphore TRANSFERS = new Semaphore(4, true);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
@@ -184,8 +187,9 @@ final class CityTiles {
         String version;
         byte[] data;
         CityTile tile;
-        try (var raw = Files.newInputStream(file);
-             var in = new DataInputStream(new GZIPInputStream(raw))) {
+        try (var raw = Files.newInputStream(file)) {
+            byte[] snapshot = OverturePMTiles.gunzip(bounded(raw, MAX_COMPRESSED), MAX_SNAPSHOT);
+            var in = new DataInputStream(new ByteArrayInputStream(snapshot));
             version = in.readUTF();
             if (!VERSION.matcher("/planet/" + version + "/").matches()) throw new IOException("Invalid city edition");
             int size = in.readInt();

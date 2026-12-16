@@ -59,7 +59,13 @@ final class CityFiles {
                 lock.unlock();
             }
         } finally {
-            Files.deleteIfExists(temp);
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException | SecurityException cleanup) {
+                // Windows may still have the temp open. Preserve the publication result.
+                System.getLogger("earthplatform").log(System.Logger.Level.WARNING,
+                        "Could not remove temporary city file " + temp, cleanup);
+            }
         }
     }
 

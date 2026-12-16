@@ -252,7 +252,7 @@ final class OverturePMTiles {
     }
 
     // One complete gzip member. GZIPInputStream accepts trailing garbage and recurses for empty members.
-    private static byte[] gunzip(byte[] bytes, int limit) throws IOException {
+    static byte[] gunzip(byte[] bytes, int limit) throws IOException {
         if (bytes.length < 18 || bytes[0] != 31 || bytes[1] != (byte) 139 || bytes[2] != 8 || (bytes[3] & 224) != 0)
             throw new IOException("Invalid gzip header");
         ByteBuffer b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
