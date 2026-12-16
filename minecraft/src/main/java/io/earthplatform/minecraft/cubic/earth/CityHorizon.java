@@ -8,15 +8,18 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Deterministic v3 raised city districts for distant far columns (final levels 4–8 and previews 0–8).
+ * Deterministic raised city districts for distant far columns (final levels 4–8 and previews 0–8).
  *
  * <p>Uses only {@link EarthGenerator#isWorldCoverBuiltUp(int, int, int)} at the current {@code 1 << level}
  * overview (matching {@code preparePreview}, with no z14 or extra overviews), accepting only dry
  * ESA {@code BUILT_UP} support. Wilderness columns allocate no scratch arrays; urban candidates
  * lazily share a 19x19 sub-grid corner cache and a bounded macro-grid neighborhood cache (Ring-1 at
- * {@code max(32, v)} and Ring-2 at {@code 2 * max(32, v)}) to reject lone pixels and thin highways
- * while lifting sparse settlements low and dense urban cores taller via anti-aliased world-space
- * skyline noise in {@code [4, 72]} blocks (rendered cleanly at 256-block voxels via engine drops).
+ * {@code max(32, v)} and Ring-2 at {@code 2 * max(32, v)}) to reject lone pixels and thin highways.
+ *
+ * <p>V3 ({@code !urban}) retains its smooth continuous skyline lift and roof palette unchanged.
+ * V4 ({@code urban}) replaces smooth pale lumps with discrete stepped buildings, muted roof variety,
+ * inferred paved street gaps (never growing trees), dense low-rise control, and vertical wall/window
+ * facade palettes applied post-surface by {@link CityHorizonFacade}.
  */
 public final class CityHorizon {
     private static final int LATTICE = 18;
@@ -26,12 +29,28 @@ public final class CityHorizon {
     static final int MIN_LIFT = 4;
     static final int MAX_LIFT = 72;
 
+    // Negative roof ids mark inferred paved street/plaza gaps in V4 (lift == 0, trees suppressed).
+    private static final byte PAVED_AVENUE = -1;
+    private static final byte PAVED_STREET = -2;
+
     private static final long SALT_CLUSTER = 0x517CC1B727220A95L;
     private static final long SALT_PRECINCT = 0x94D049BB133111EBL;
     private static final long SALT_LOT = 0xBF58476D1CE4E5B9L;
     private static final long SALT_MATERIAL = 0x6C62272E07BB0142L;
 
-    // 1-indexed palettes (0 = not raised): 1..4 low/residential, 5..8 mid-rise, 9..12 downtown.
+    // V4 discrete urban layout salts (world coordinates only, order-independent).
+    private static final long SALT_V4_CBD = 0x243F6A8885A308D3L;
+    private static final long SALT_V4_NODE = 0x13198A2E03707344L;
+    private static final long SALT_V4_PRECINCT = 0xA4093822299F31D0L;
+    private static final long SALT_V4_GRID = 0x082EFA98EC4E6C89L;
+    private static final long SALT_V4_BLOCK = 0x452821E638D01377L;
+    private static final long SALT_V4_LOT = 0xBE5466CF34E90C6CL;
+    private static final long SALT_V4_PAIR = 0xC0AC29B7C97C50DDL;
+    private static final long SALT_V4_HEIGHT = 0x3F84D5B5B5470917L;
+    private static final long SALT_V4_SPIKE = 0x9216D5D98979FB1BL;
+    private static final long SALT_V4_STYLE = 0xD1310BA698DFB5ACL;
+
+    // 1-indexed V3 palettes (0 = not raised): 1..4 low/residential, 5..8 mid-rise, 9..12 downtown.
     private static final BlockState[] ROOF_TOP = {
         null,
         Blocks.TERRACOTTA.defaultBlockState(),
@@ -64,6 +83,44 @@ public final class CityHorizon {
         Blocks.POLISHED_ANDESITE.defaultBlockState()
     };
 
+    /** Muted architectural building palettes for V4 (1-indexed: 1..4 low, 5..8 mid, 9..12 high-rise). */
+    private record FacadePalette(BlockState roof, BlockState wall, BlockState window, BlockState base) {}
+
+    private static final FacadePalette[] V4_PALETTES = {
+        null,
+        // Low-rise (1..4)
+        new FacadePalette(Blocks.DEEPSLATE_TILES.defaultBlockState(), Blocks.BRICKS.defaultBlockState(),
+                Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.STONE_BRICKS.defaultBlockState()),
+        new FacadePalette(Blocks.TERRACOTTA.defaultBlockState(), Blocks.SMOOTH_SANDSTONE.defaultBlockState(),
+                Blocks.GRAY_TERRACOTTA.defaultBlockState(), Blocks.MUD_BRICKS.defaultBlockState()),
+        new FacadePalette(Blocks.MUD_BRICKS.defaultBlockState(), Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(),
+                Blocks.DEEPSLATE_BRICKS.defaultBlockState(), Blocks.ANDESITE.defaultBlockState()),
+        new FacadePalette(Blocks.TUFF_BRICKS.defaultBlockState(), Blocks.ANDESITE.defaultBlockState(),
+                Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.STONE_BRICKS.defaultBlockState()),
+        // Mid-rise (5..8)
+        new FacadePalette(Blocks.DEEPSLATE_BRICKS.defaultBlockState(), Blocks.TERRACOTTA.defaultBlockState(),
+                Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.STONE_BRICKS.defaultBlockState()),
+        new FacadePalette(Blocks.POLISHED_ANDESITE.defaultBlockState(), Blocks.SMOOTH_SANDSTONE.defaultBlockState(),
+                Blocks.CYAN_TERRACOTTA.defaultBlockState(), Blocks.TUFF_BRICKS.defaultBlockState()),
+        new FacadePalette(Blocks.TUFF_BRICKS.defaultBlockState(), Blocks.LIGHT_GRAY_CONCRETE.defaultBlockState(),
+                Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.POLISHED_ANDESITE.defaultBlockState()),
+        new FacadePalette(Blocks.GRAY_TERRACOTTA.defaultBlockState(), Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(),
+                Blocks.DEEPSLATE_TILES.defaultBlockState(), Blocks.ANDESITE.defaultBlockState()),
+        // Downtown / High-rise (9..12)
+        new FacadePalette(Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.POLISHED_DEEPSLATE.defaultBlockState(),
+                Blocks.CYAN_TERRACOTTA.defaultBlockState(), Blocks.DEEPSLATE_BRICKS.defaultBlockState()),
+        new FacadePalette(Blocks.POLISHED_ANDESITE.defaultBlockState(), Blocks.CYAN_TERRACOTTA.defaultBlockState(),
+                Blocks.LIGHT_GRAY_CONCRETE.defaultBlockState(), Blocks.GRAY_CONCRETE.defaultBlockState()),
+        new FacadePalette(Blocks.STONE_BRICKS.defaultBlockState(), Blocks.SMOOTH_SANDSTONE.defaultBlockState(),
+                Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState()),
+        new FacadePalette(Blocks.DEEPSLATE_BRICKS.defaultBlockState(), Blocks.GRAY_CONCRETE.defaultBlockState(),
+                Blocks.LIGHT_GRAY_TERRACOTTA.defaultBlockState(), Blocks.POLISHED_ANDESITE.defaultBlockState())
+    };
+
+    private static final BlockState AVENUE_TOP = Blocks.GRAY_CONCRETE.defaultBlockState();
+    private static final BlockState STREET_TOP = Blocks.ANDESITE.defaultBlockState();
+    private static final BlockState STREET_UNDER = Blocks.STONE.defaultBlockState();
+
     private final EarthGenerator generator;
     private final int level;
     private final int voxel;
@@ -71,6 +128,7 @@ public final class CityHorizon {
     private final int x0;
     private final int z0;
     private final boolean active;
+    private final boolean urban;
     private final boolean cutProjection;
 
     private final int macroShift;
@@ -81,12 +139,19 @@ public final class CityHorizon {
     private final int macroSpan;
 
     private byte[] roofs;
+    private byte[] lifts;
+    private int maxInteriorLift;
     private byte[] cornerBuilt;
     private byte[] macroBuilt;
 
     public CityHorizon(EarthGenerator generator, int level, int cx, int cz) {
+        this(generator, level, cx, cz, generator instanceof CityEarthGenerator city && city.urbanCities());
+    }
+
+    CityHorizon(EarthGenerator generator, int level, int cx, int cz, boolean urban) {
         this.generator = generator;
         this.level = level;
+        this.urban = urban;
         boolean valid = generator != null
                 && level >= Far.FINEST_LEVEL && level <= Far.MAX_LEVEL
                 && generator.hasWorldCover();
@@ -126,11 +191,14 @@ public final class CityHorizon {
         }
     }
 
-    /** Raises dry qualifying ESA {@code BUILT_UP} cells in-place and remembers their roof choice. */
+    /** Raises dry qualifying ESA {@code BUILT_UP} cells in-place and remembers their roof/street choice. */
     public void raise(int x, int z, int[] sample) {
         if (!active || sample == null || sample.length < 2) return;
         int slot = latticeSlot(x, z);
-        if (slot >= 0 && roofs != null) roofs[slot] = 0;
+        if (slot >= 0) {
+            if (roofs != null) roofs[slot] = 0;
+            if (lifts != null) lifts[slot] = 0;
+        }
         if (sample[1] != SurfaceGenerator.DRY) return;
 
         int mx = x >> macroShift;
@@ -206,23 +274,92 @@ public final class CityHorizon {
             density = 0.25 * localFrac + 0.45 * nearFrac + 0.30 * broadFrac;
         }
 
-        int lift = computeLift(x, z, density, voxel);
-        sample[0] += lift;
+        if (!urban) {
+            int lift = computeLift(x, z, density, voxel);
+            sample[0] += lift;
+            if (slot >= 0) {
+                if (roofs == null) roofs = new byte[LATTICE * LATTICE];
+                roofs[slot] = chooseRoof(x, z, lift);
+            }
+            return;
+        }
 
+        // V4 discrete urban skyline: packed as (lift << 8) | (styleByte & 0xFF).
+        int packed = evaluateV4(x, z, density, voxel);
+        int lift = packed >> 8;
+        byte styleCode = (byte) packed;
+        sample[0] += lift;
         if (slot >= 0) {
             if (roofs == null) roofs = new byte[LATTICE * LATTICE];
-            roofs[slot] = chooseRoof(x, z, lift);
+            roofs[slot] = styleCode;
+            if (lift > 0) {
+                if (lifts == null) lifts = new byte[LATTICE * LATTICE];
+                lifts[slot] = (byte) lift;
+                int gx = slot % LATTICE;
+                int gz = slot / LATTICE;
+                if (gx >= 1 && gx <= Far.SIZE && gz >= 1 && gz <= Far.SIZE && lift > maxInteriorLift) {
+                    maxInteriorLift = lift;
+                }
+            }
         }
     }
 
-    /** Returns the remembered roof surface (preserving biome, no trees/scrub), or {@code original}. */
+    /** Returns the remembered roof or paved-gap surface (preserving biome, no trees/scrub), or {@code original}. */
     public Surface surface(int x, int z, int ground, int water, int slope, Surface original) {
         if (original == null || !active || roofs == null || water != SurfaceGenerator.DRY) return original;
         int slot = latticeSlot(x, z);
         if (slot < 0) return original;
-        int roofId = roofs[slot];
-        if (roofId <= 0 || roofId >= ROOF_TOP.length) return original;
-        return new Surface(original.biome(), ROOF_TOP[roofId], ROOF_UNDER[roofId], 0, 0, 0, 0, 0, false);
+        int code = roofs[slot];
+        if (!urban) {
+            if (code <= 0 || code >= ROOF_TOP.length) return original;
+            return new Surface(original.biome(), ROOF_TOP[code], ROOF_UNDER[code], 0, 0, 0, 0, 0, false);
+        }
+        if (code == PAVED_AVENUE || code == PAVED_STREET) {
+            BlockState top = code == PAVED_AVENUE ? AVENUE_TOP : STREET_TOP;
+            return new Surface(original.biome(), top, STREET_UNDER, 0, 0, 0, 0, 0, false);
+        }
+        if (code <= 0 || code >= V4_PALETTES.length) return original;
+        FacadePalette p = V4_PALETTES[code];
+        return new Surface(original.biome(), p.roof, p.wall, 0, 0, 0, 0, 0, false);
+    }
+
+    boolean isUrban() { return urban; }
+    boolean hasRaisedBuildings() { return urban && lifts != null && maxInteriorLift > 0; }
+    int maxInteriorLift() { return maxInteriorLift; }
+
+    int cellLift(int cx, int cz) {
+        if (lifts == null) return 0;
+        return lifts[(cz + 1) * LATTICE + (cx + 1)] & 0xFF;
+    }
+
+    int cellStyle(int cx, int cz) {
+        if (roofs == null) return 0;
+        return roofs[(cz + 1) * LATTICE + (cx + 1)];
+    }
+
+    /**
+     * Vertical facade material for a row strictly below the roof voxel and above natural ground,
+     * aligned to natural ground and the column's drop offset.
+     */
+    static BlockState facadeBlock(int styleId, int lift, int voxel, int row, int firstRow, int lastRow,
+                                  long rowBotUnits, long voxelUnits, long groundTopUnits) {
+        if (styleId <= 0 || styleId >= V4_PALETTES.length) return null;
+        FacadePalette p = V4_PALETTES[styleId];
+        // Lowest visible row touching natural ground: podium/base on multi-row facades, wall on 1-row facades.
+        if (rowBotUnits <= groundTopUnits) {
+            if (lastRow > firstRow) return p.base;
+            return lift >= 35 ? p.window : p.wall;
+        }
+        long midAboveUnits = rowBotUnits + (voxelUnits >> 1) - groundTopUnits;
+        if (voxel <= 1) {
+            int above = (int) Math.floorDiv(midAboveUnits, Far.DROP_UNIT);
+            if (above < 3) return p.base;
+            int storey = lift >= 17 ? 4 : 3;
+            return Math.floorMod(above, storey) == 0 ? p.wall : p.window;
+        }
+        int band = (int) Math.floorDiv(midAboveUnits, voxelUnits);
+        if (voxel == 2 && band <= 0) return p.base;
+        return (band & 1) == 1 ? p.window : p.wall;
     }
 
     private void ensureScratch() {
@@ -279,6 +416,8 @@ public final class CityHorizon {
         }
     }
 
+    // V3 skyline (unchanged) ---------------------------------------------------------------------
+
     static int computeLift(int x, int z, double density, int voxel) {
         double t = Math.clamp((density - 0.32) / 0.68, 0.0, 1.0);
         double cluster = smoothNoise(x, z, 9, SALT_CLUSTER);
@@ -303,6 +442,161 @@ public final class CityHorizon {
         return (byte) (1 + tier + variant);
     }
 
+    // V4 discrete urban skyline ------------------------------------------------------------------
+
+    /**
+     * Evaluates a dry qualifying urban cell across LODs by aggregating the same world-aligned 16m lot
+     * grid. Returns {@code (lift << 8) | (styleByte & 0xFF)}.
+     */
+    static int evaluateV4(int x, int z, double density, int voxel) {
+        if (voxel <= 16) {
+            return evaluateLot(x >> 4, z >> 4, density);
+        }
+        if (voxel == 32) {
+            int px = x >> 5, pz = z >> 5;
+            int lx0 = px << 1, lz0 = pz << 1;
+            int nx = lx0 >> 5, nz = lz0 >> 5;
+            long gridHash = hashBits(nx, nz, SALT_V4_GRID);
+            int offX = (int) (gridHash & 7L);
+            int offZ = (int) ((gridHash >>> 3) & 7L);
+            boolean boulevard = (((px + (offX >> 1)) & 7) == 0) || (((pz + (offZ >> 1)) & 7) == 0);
+            int builtCount = 0, sumLift = 0, maxLift = 0, maxStyle = 0, avenueCount = 0;
+            for (int oz = 0; oz < 2; oz++) for (int ox = 0; ox < 2; ox++) {
+                int p = evaluateLot(lx0 + ox, lz0 + oz, density);
+                int l = p >> 8;
+                byte sc = (byte) p;
+                if (l > 0) {
+                    builtCount++;
+                    sumLift += l;
+                    if (l > maxLift) { maxLift = l; maxStyle = sc; }
+                } else if (sc == PAVED_AVENUE) {
+                    avenueCount++;
+                }
+            }
+            if (builtCount <= 1 || (boulevard && builtCount == 2)) {
+                return (avenueCount > 0 || boulevard ? PAVED_AVENUE : PAVED_STREET) & 0xFF;
+            }
+            int avg = (sumLift + (builtCount >> 1)) / builtCount;
+            int lift = Math.clamp((int) Math.round(0.65 * maxLift + 0.35 * avg), MIN_LIFT, MAX_LIFT);
+            if (density < 0.55) lift = Math.min(lift, 14);
+            byte style = alignStyleTier(maxStyle, lift);
+            return (lift << 8) | (style & 0xFF);
+        }
+        // L6 (64), L7 (128), L8 (256): sample 4 quadrant lots with non-resonant offsets to align skylines across LODs.
+        int q = voxel == 64 ? 16 : voxel == 128 ? 24 : 48;
+        int builtCount = 0, sumLift = 0, maxLift = 0, maxStyle = 0, avenueCount = 0;
+        for (int oz = -1; oz <= 1; oz += 2) for (int ox = -1; ox <= 1; ox += 2) {
+            int p = evaluateLot((x + ox * q) >> 4, (z + oz * q) >> 4, density);
+            int l = p >> 8;
+            byte sc = (byte) p;
+            if (l > 0) {
+                builtCount++;
+                sumLift += l;
+                if (l > maxLift) { maxLift = l; maxStyle = sc; }
+            } else if (sc == PAVED_AVENUE) {
+                avenueCount++;
+            }
+        }
+        if (builtCount == 0 || (voxel == 64 && builtCount == 1)) {
+            return (avenueCount > 0 ? PAVED_AVENUE : PAVED_STREET) & 0xFF;
+        }
+        // Subtle staggered low-rise block breaks at L6 so distant districts stay broken up without long trenches.
+        if (voxel == 64 && maxLift < 24 && builtCount <= 2) {
+            if (hash01(x >> 6, z >> 6, SALT_V4_LOT) < 0.22) {
+                return PAVED_STREET & 0xFF;
+            }
+        }
+        int avg = (sumLift + (builtCount >> 1)) / builtCount;
+        double peakWeight = voxel == 64 ? 0.55 : 0.50;
+        int lift = Math.clamp((int) Math.round(peakWeight * maxLift + (1.0 - peakWeight) * avg), MIN_LIFT, MAX_LIFT);
+        if (density < 0.55) lift = Math.min(lift, 14);
+        byte style = alignStyleTier(maxStyle, lift);
+        return (lift << 8) | (style & 0xFF);
+    }
+
+    /**
+     * Evaluates a single 16m × 16m world lot {@code (lx, lz)}.
+     * Returns {@code (lift << 8) | (styleByte & 0xFF)}, where {@code lift == 0} marks a paved street gap.
+     */
+    private static int evaluateLot(int lx, int lz, double density) {
+        // 512m precinct offsets stagger neighborhood street grids so no infinite waffle grid stretches to the horizon.
+        int nx = lx >> 5, nz = lz >> 5;
+        long gridHash = hashBits(nx, nz, SALT_V4_GRID);
+        int offX = (int) (gridHash & 7L);
+        int offZ = (int) ((gridHash >>> 3) & 7L);
+
+        int gx = lx + offX;
+        int gz = lz + offZ;
+        int sx = gx >> 3, sz = gz >> 3;
+        int ux = gx & 7, uz = gz & 7;
+
+        // Primary 16m avenues bounding each 128m superblock.
+        if (ux == 0 || uz == 0) {
+            return PAVED_AVENUE & 0xFF;
+        }
+
+        // Secondary internal cross-streets breaking each 128m superblock into 2..4 varied city blocks.
+        long sbHash = hashBits(sx, sz, SALT_V4_BLOCK);
+        int midX = 3 + (int) Math.floorMod(sbHash, 3L);
+        int midZ = 3 + (int) Math.floorMod(sbHash >>> 4, 3L);
+        boolean hasCrossX = (sbHash & 0x100L) != 0;
+        boolean hasCrossZ = (sbHash & 0x200L) != 0 || !hasCrossX;
+        if ((hasCrossX && ux == midX) || (hasCrossZ && uz == midZ)) {
+            return PAVED_STREET & 0xFF;
+        }
+
+        // Interior courtyard/plaza gaps, more open in sparse settlements.
+        double gapRoll = hash01(lx, lz, SALT_V4_LOT);
+        double gapChance = density < 0.55 ? 0.06 + 0.20 * Math.clamp((0.55 - density) / 0.25, 0.0, 1.0) : 0.06;
+        if (gapRoll < gapChance) {
+            return PAVED_STREET & 0xFF;
+        }
+
+        // Twin-lot grouping (~40%) mixes 32x16m slab buildings with 16x16m discrete towers/lots.
+        boolean horizPair = (sbHash & 0x1000L) != 0;
+        int pairX = horizPair ? (lx >> 1) : lx;
+        int pairZ = horizPair ? lz : (lz >> 1);
+        boolean merged = (hashBits(pairX, pairZ, SALT_V4_PAIR) & 7L) < 3L;
+        int bKeyX = merged ? pairX : lx;
+        int bKeyZ = merged ? pairZ : lz;
+        int wx = (merged && horizPair ? (pairX << 5) + 16 : (lx << 4) + 8);
+        int wz = (merged && !horizPair ? (pairZ << 5) + 16 : (lz << 4) + 8);
+
+        double urbanT = Math.clamp((density - 0.30) / 0.70, 0.0, 1.0);
+        double cbdMacro = smoothNoise(wx, wz, 10, SALT_V4_CBD);
+        double cbdNode = smoothNoise(wx, wz, 8, SALT_V4_NODE);
+        double cbdRaw = 0.62 * cbdMacro + 0.38 * cbdNode;
+        // Dense low-rise control: only focal CBD peaks rise into towers; broad urban areas stay low/mid-rise.
+        double cbdCore = Math.clamp((cbdRaw - 0.54) / 0.24, 0.0, 1.0);
+        double coreSupport = Math.clamp((density - 0.62) / 0.30, 0.0, 1.0);
+        double highRiseFactor = coreSupport * coreSupport * cbdCore;
+
+        double midNoise = smoothNoise(wx, wz, 7, SALT_V4_PRECINCT);
+        double midFactor = urbanT * Math.clamp((midNoise - 0.28) / 0.52, 0.0, 1.0);
+
+        double hRand = hash01(bKeyX, bKeyZ, SALT_V4_HEIGHT);
+        double spikeRand = hash01(bKeyX, bKeyZ, SALT_V4_SPIKE);
+
+        double baseH = 4.0 + 6.0 * urbanT + 6.0 * hRand;
+        double midH = midFactor * (4.0 + 14.0 * Math.pow(hRand, 1.2));
+        double towerSelect = Math.clamp((spikeRand - 0.38) / 0.62, 0.0, 1.0);
+        double towerH = highRiseFactor * 46.0 * Math.pow(towerSelect, 1.25);
+
+        int lift = Math.clamp((int) Math.round(baseH + midH + towerH), MIN_LIFT, MAX_LIFT);
+        if (density < 0.55) lift = Math.min(lift, 14);
+
+        int tier = lift >= 35 ? 8 : lift >= 17 ? 4 : 0;
+        int variant = (int) (hashBits(bKeyX, bKeyZ, SALT_V4_STYLE) & 3L);
+        byte style = (byte) (1 + tier + variant);
+        return (lift << 8) | (style & 0xFF);
+    }
+
+    private static byte alignStyleTier(int styleId, int lift) {
+        int variant = styleId > 0 ? (styleId - 1) & 3 : 0;
+        int tier = lift >= 35 ? 8 : lift >= 17 ? 4 : 0;
+        return (byte) (1 + tier + variant);
+    }
+
     private static double smoothNoise(int x, int z, int shift, long salt) {
         int gx = x >> shift;
         int gz = z >> shift;
@@ -320,11 +614,14 @@ public final class CityHorizon {
         return nx0 + sz * (nx1 - nx0);
     }
 
-    private static double hash01(int gx, int gz, long salt) {
+    private static long hashBits(int gx, int gz, long salt) {
         long h = (gx * 0x9E3779B97F4A7C15L) ^ (gz * 0xBF58476D1CE4E5B9L) ^ salt;
         h = (h ^ (h >>> 30)) * 0xBF58476D1CE4E5B9L;
         h = (h ^ (h >>> 27)) * 0x94D049BB133111EBL;
-        h ^= (h >>> 31);
-        return (h >>> 11) * (1.0 / (1L << 53));
+        return h ^ (h >>> 31);
+    }
+
+    private static double hash01(int gx, int gz, long salt) {
+        return (hashBits(gx, gz, salt) >>> 11) * (1.0 / (1L << 53));
     }
 }

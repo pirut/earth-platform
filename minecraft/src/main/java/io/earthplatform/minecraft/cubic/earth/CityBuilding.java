@@ -76,6 +76,7 @@ final class CityBuilding {
     final double minX, maxX, minZ, maxZ;
     final int ground, bottom, height, top;
     final long id;
+    private final boolean urban;
     private final double ax, az, mid, across, depth, reach;
     private final int front, storey, bay, rise, style, form;
     private final Palette palette;
@@ -97,6 +98,7 @@ final class CityBuilding {
     CityBuilding(Building feature, long seed, CityPlan.Terrain terrain) {
         rings = feature.rings();
         id = feature.id();
+        urban = terrain.urbanCities();
         long hash = mix(id ^ seed);
         double[] outline = rings.getFirst();
         int face = 0;
@@ -476,6 +478,80 @@ final class CityBuilding {
                 edge, door, end < 1, chimney, dormer, distance, end, kit);
     }
 
+    /** True when this footprint is thin enough along at least one axis (including rotated/diagonal) to miss coarse centres. */
+    boolean isThinFor(int step) {
+        double threshold = step * 1.5;
+        return (maxX - minX) < threshold || (maxZ - minZ) < threshold || depth * 2.0 < threshold;
+    }
+
+    // Stratified interior sub-grid fractions (cardinal midpoints first so the closest hit to cell centre wins).
+    private static final double[] THIN_SUB_X = {0.5, 0.5, 1.0 / 6.0, 5.0 / 6.0, 1.0 / 6.0, 5.0 / 6.0, 1.0 / 6.0, 5.0 / 6.0};
+    private static final double[] THIN_SUB_Z = {1.0 / 6.0, 5.0 / 6.0, 0.5, 0.5, 1.0 / 6.0, 1.0 / 6.0, 5.0 / 6.0, 5.0 / 6.0};
+
+    /**
+     * Multi-samples and intersects a coarse cell {@code [cellMinX, cellMinX+step] x [cellMinZ, cellMinZ+step]}
+     * for tall thin/elongated/diagonal footprints so they stay continuous at L1–L3 without bloating into streets.
+     */
+    Slice sampleThinCell(double cellMinX, double cellMinZ, int step) {
+        double cellMaxX = cellMinX + step, cellMaxZ = cellMinZ + step;
+        if (maxX < cellMinX || minX > cellMaxX || maxZ < cellMinZ || minZ > cellMaxZ) return null;
+
+        // 1. Stratified interior sub-grid.
+        for (int i = 0; i < THIN_SUB_X.length; i++) {
+            Slice hit = sample(cellMinX + THIN_SUB_X[i] * step, cellMinZ + THIN_SUB_Z[i] * step, step);
+            if (hit != null) return hit;
+        }
+
+        // 2. Footprint centroid inside this cell (preserves compact sub-voxel spires).
+        double cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
+        if (cx >= cellMinX && cx <= cellMaxX && cz >= cellMinZ && cz <= cellMaxZ) {
+            Slice cap = sample(cx, cz, step);
+            if (cap != null) return cap;
+        }
+
+        // 3. Clipped outline-edge intersection against an inset cell box (retains ultra-thin diagonal blades).
+        double margin = step * 0.125;
+        double boxMinX = cellMinX + margin, boxMaxX = cellMaxX - margin;
+        double boxMinZ = cellMinZ + margin, boxMaxZ = cellMaxZ - margin;
+        double eps = Math.min(0.25, Math.max(0.05, depth * 0.25));
+        double[] outline = rings.getFirst();
+        for (int i = 0, j = outline.length - 2; i < outline.length; j = i, i += 2) {
+            double px = outline[j], pz = outline[j + 1];
+            double dx = outline[i] - px, dz = outline[i + 1] - pz;
+            double len2 = dx * dx + dz * dz;
+            if (len2 == 0) continue;
+            double t0 = 0.0, t1 = 1.0;
+            // Liang-Barsky clip against [boxMinX, boxMaxX] x [boxMinZ, boxMaxZ].
+            if (dx == 0.0) {
+                if (px < boxMinX || px > boxMaxX) continue;
+            } else {
+                double tx1 = (boxMinX - px) / dx, tx2 = (boxMaxX - px) / dx;
+                t0 = Math.max(t0, Math.min(tx1, tx2));
+                t1 = Math.min(t1, Math.max(tx1, tx2));
+                if (t1 < t0) continue;
+            }
+            if (dz == 0.0) {
+                if (pz < boxMinZ || pz > boxMaxZ) continue;
+            } else {
+                double tz1 = (boxMinZ - pz) / dz, tz2 = (boxMaxZ - pz) / dz;
+                t0 = Math.max(t0, Math.min(tz1, tz2));
+                t1 = Math.min(t1, Math.max(tz1, tz2));
+                if (t1 < t0) continue;
+            }
+            double midT = 0.5 * (t0 + t1);
+            double mx = px + midT * dx, mz = pz + midT * dz;
+            double invLen = 1.0 / Math.sqrt(len2);
+            double nx = -dz * invLen, nz = dx * invLen;
+            Slice hit = sample(mx + eps * nx, mz + eps * nz, step);
+            if (hit != null) return hit;
+            hit = sample(mx - eps * nx, mz - eps * nz, step);
+            if (hit != null) return hit;
+            hit = sample(mx, mz, step);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
     private boolean plant(double u, double v) {
         int units = Math.min(6, 1 + (int) Math.floorMod(look >>> 40, 3) + (int) (reach * depth / 300));
         for (int i = 0; i < units; i++) {
@@ -517,7 +593,21 @@ final class CityBuilding {
         if (voxel > 1) {
             // Do not turn every distant tower into the same dark slab with white stripes.
             // Retain facade rhythm down to paired windows, with solid proxy glass for the skyline.
-            if (house || voxel >= 8) return wall;
+            if (house || voxel > 8 || (voxel == 8 && !urban)) return wall;
+            if (voxel == 8) {
+                if (height < 16) return wall;
+                Block glass = palette.glazing == CYAN_STAINED_GLASS || palette.glazing == BLUE_STAINED_GLASS
+                        ? CYAN_TERRACOTTA
+                        : palette.glazing == GRAY_STAINED_GLASS ? GRAY_CONCRETE : LIGHT_GRAY_CONCRETE;
+                Block accent = glass != wall ? glass : palette.trim != wall ? palette.trim : palette.frame;
+                int band = Math.floorDiv(y - ground, 8);
+                if (tower) {
+                    if (style == 3 && (s.end < 6 || Math.floorMod(Math.floorDiv(s.along, 8), 3) == 0)) return wall;
+                    if (band > 0 && Math.floorMod(band, 4) == 0 && palette.trim != accent) return palette.trim;
+                    return (band & 1) == 1 ? accent : wall;
+                }
+                return (band & 1) == 1 && y < s.roof - 4 ? accent : wall;
+            }
             int col = Math.floorMod(s.along, bay);
             if (col < 2 && (style == 3 || voxel <= 2)) return style == 3 ? wall : palette.frame;
             if (Math.floorMod(y-ground, storey*4) < voxel) return palette.trim;
@@ -570,7 +660,15 @@ final class CityBuilding {
             // Slab lines keep the same share of the facade at every voxel size.
             if (house) return wall;
             boolean glass = form == GLASS;
-            if (voxel >= 8) return glass ? proxy : wall;
+            if (voxel > 8 || (voxel == 8 && !urban)) return glass ? proxy : wall;
+            if (voxel == 8) {
+                if (height < 16) return glass ? proxy : wall;
+                if (s.end < 6) return glass ? palette.frame : wall;
+                if (!glass && Math.floorMod(Math.floorDiv(s.along, 8), form == BALCONY ? 4 : 3) == 0) return wall;
+                int band = Math.floorDiv(floor, 8);
+                if (glass) return Math.floorMod(band, 3) == 0 ? palette.trim : proxy;
+                return (band & 1) == 1 ? proxy : form == BALCONY && Math.floorMod(band, 4) == 0 ? palette.trim : wall;
+            }
             if (s.end < voxel * .75) return glass ? palette.frame : wall;
             if (!glass && Math.floorMod(Math.floorDiv(s.along, voxel), form == BALCONY ? 4 : 3) == 0) return wall;
             int period = storey * (glass ? voxel : Math.max(1, voxel / 2));

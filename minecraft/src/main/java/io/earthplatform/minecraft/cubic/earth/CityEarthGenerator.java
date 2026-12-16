@@ -501,6 +501,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         try {
             super.farColumn(level, cx, cz, out);
             job.sampling = false;
+            applyHorizonFacades(job, out);
             overlay(level, cx, cz, out);
         } finally { restoreFarJob(job.previous); }
     }
@@ -515,6 +516,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         try {
             super.farColumnCompact(level, cx, cz, out);
             job.sampling = false;
+            applyHorizonFacades(job, out);
             overlay(level, cx, cz, out);
         } finally { restoreFarJob(job.previous); }
     }
@@ -525,8 +527,16 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             return;
         }
         FarJob job = beginFarJob(level, cx, cz, true);
-        try { super.farPreview(level, cx, cz, out); }
-        finally { restoreFarJob(job.previous); }
+        try {
+            super.farPreview(level, cx, cz, out);
+            job.sampling = false;
+            applyHorizonFacades(job, out);
+        } finally { restoreFarJob(job.previous); }
+    }
+
+    private void applyHorizonFacades(FarJob job, FarColumn out) {
+        if (!urbanCities() || job.horizon == null || job.naturalGround == null) return;
+        CityHorizonFacade.apply(job.level, job.horizon, job.naturalGround, out, biomeIds);
     }
 
     private FarJob beginFarJob(int level, int cx, int cz, boolean preview) {
@@ -535,7 +545,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         try {
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
-            if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz);
+            if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, urbanCities());
             return job;
         } catch (RuntimeException | Error failure) {
             restoreFarJob(job.previous);

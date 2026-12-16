@@ -97,11 +97,24 @@ final class CityPlan {
         // A corrected water surface can sit six blocks below the old false shore.
         if (shore != null) plan.clearance = 40;
         double half = (step >> 1) + .5;
+        boolean urban = terrain.urbanCities();
         for (var f : features.buildings()) {
             if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
+            if (urban && step > 1 && (f.height() >= 36 || b.top - b.ground >= 36) && b.isThinFor(step)) {
+                int x1 = Math.max(minX, Math.floorDiv((int) Math.floor(b.minX) - x0, step));
+                int x2 = Math.min(maxX, Math.floorDiv((int) Math.floor(b.maxX) - x0, step));
+                int z1 = Math.max(minZ, Math.floorDiv((int) Math.floor(b.minZ) - z0, step));
+                int z2 = Math.min(maxZ, Math.floorDiv((int) Math.floor(b.maxZ) - z0, step));
+                for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
+                    CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
+                    if (sample == null) sample = b.sampleThinCell(x0 + x*step, z0 + z*step, step);
+                    if (sample != null) plan.cell(x, z).add(sample);
+                }
+                continue;
+            }
             int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step));
             int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step));
             int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step));
