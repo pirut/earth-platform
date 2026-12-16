@@ -18,6 +18,7 @@ final class CityPassages {
     private final Map<CityTile.Road, Profile> anchors = new IdentityHashMap<>();
     private final Map<Integer, Vertex> vertices = new HashMap<>();
     private final List<Candidate> candidates = new ArrayList<>();
+    final CitySquares squares = new CitySquares();
     final BitSet invalidValues = new BitSet();
     private boolean seenLayer, disabled;
     private int paths, points, feature;
@@ -29,6 +30,10 @@ final class CityPassages {
     }
 
     void disable() { disabled = true; }
+
+    void convertSquares(CityTile tile) {
+        if (!disabled) squares.convert(tile);
+    }
 
     // The ordinary reader rounds and clamps layers and interprets booleans as numbers.
     // Check the original values in the same tag walk, before those conversions.

@@ -83,7 +83,11 @@ final class CityTile {
         if (urban && !tile.pyramids.isEmpty()) tile.buildings.replaceAll(b -> new Building(
                 b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
         if (urban) {
-            if (v5) tile.markFrontage();
+            if (v5) {
+                // Passage incidence needs every original road, including possible squares.
+                passages.convertSquares(tile);
+                tile.markFrontage();
+            }
             tile.matches = labels.match(tile);
             tile.outlines.removeIf(b -> tile.uses.get(b.sourceId()) != CitySource.Use.WORSHIP);
             if (tile.industrial.isEmpty() && tile.outlines.isEmpty()) tile.uses.values().removeIf(u -> u == CitySource.Use.OTHER);
@@ -248,6 +252,7 @@ final class CityTile {
         boolean tenant = false, indoor = false, floorLabel = false;
         boolean plaza = layerKind == Layer.TRANSPORTATION && type == 3 && urban && labels.v5;
         int passageTags = evidence != null && type == 2 ? 0 : -1;
+        int squareTags = passageTags;
         String network = null;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
@@ -260,6 +265,8 @@ final class CityTile {
                 passageTags = evidence.tag(passageTags, key, v, item);
                 if (passageTags >= 0 && key.equals("network")) network = (String) item;
             }
+            if (squareTags >= 0)
+                squareTags = evidence.invalidValues.get(v) ? -1 : CitySquares.tag(squareTags, key, item);
             if (shopTags >= 0) shopTags = shopTag(shopTags, key, item);
             // Preserve the existing numeric interpretation of MVT booleans everywhere else.
             if (item instanceof Boolean flag) item = flag ? 1L : 0L;
@@ -396,6 +403,7 @@ final class CityTile {
                 if (areaFlags == 0 && !industry) return;
             }
         }
+        int firstRoad = roads.size();
         boolean polygon = type == 3;
         int x = 0, y = 0;
         List<int[]> rings = null;
@@ -433,11 +441,14 @@ final class CityTile {
                             lanes, width, speed, sub, service);
                     Road road = new Road(line, kind, dirt, bridge.equals("bridge") || level > 0, oneWay, level, roadTags);
                     roads.add(road);
+                    if (squareTags == CitySquares.FOOTWAY) evidence.squares.footway(road);
                     if (evidence != null && CityPassages.complete(passageTags)) evidence.anchor(road, network);
                 }
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+        if (squareTags == CitySquares.SQUARE && roads.size() == firstRoad + 1)
+            evidence.squares.candidate(roads.get(firstRoad));
     }
 
     // Only observed OFM class/subclass pairs. A tenant says nothing about the use of the whole building.
