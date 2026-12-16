@@ -24,6 +24,14 @@ On dry ground at full detail, V5 can lower raised layer-zero paving toward a low
 
 The dry adjustment leaves terrain, tagged ramps, direct bridge approaches and decks in place. It follows unbranched approaches for up to 128 blocks. Water, overhead clearance and adjoining deck joints can limit or prevent a change. These rules affect newly generated terrain only. Steps can remain where roads branch or paving meets a lot.
 
+## V5 elevated motorway forks
+
+At a shared endpoint, the ramp join still favors the nearer centerline. Farther into a split, two decks can overlap even after the join ends. At full detail, V5 can trim an inferred shoulder between them. Both bridges must carry one-way motorway traffic in nearly the same direction on different positive layers, with their surfaces one to four blocks apart. Exactly one must be a tagged ramp. A mapped width or lane count on either road rules out trimming.
+
+V5 compares each block’s distance from the two travel edges by subtracting half the travel width from each centerline distance. It trims only the shoulder farther outside its lanes. A tie keeps the through road. If the block selected for removal carries paint or lies on or inside its travel edge, both decks stay. Different lane widths or counts can shift the shoulder seam sideways where the rule changes.
+
+Piers and extra elevated levels block trimming. So does a competing lane or sidewalk, even if another road took precedence on that layer. The remaining deck keeps its grade and markings. If the upper deck stays, a stone-brick edge extends one to three blocks below it. Roads underneath stay in place. The rule adds no fences, and drops can remain between the diverging routes.
+
 ## V5 pedestrian squares
 
 A closed layer-one pedestrian line wholly inside a tile can outline a ground-level square. Building outlines at street level must match at least three vertices and share a full edge with the square. A paved footway must meet one of the square’s vertices. V5 rejects the square if an elevated route crosses it or comes too close. Nearby mapped water and piers also block the conversion. If the evidence is missing or ambiguous, V5 keeps the line.
