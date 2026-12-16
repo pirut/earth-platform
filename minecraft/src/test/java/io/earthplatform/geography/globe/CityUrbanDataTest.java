@@ -147,6 +147,27 @@ class CityUrbanDataTest {
                 both.stream().map(CitySource.Building::id).sorted().toList());
     }
 
+    @Test void industrialZoneOnEitherSideOfSeamKeepsOneWarehouse(@TempDir Path world) throws Exception {
+        for (boolean zoneOnWhole : List.of(false, true)) {
+            Path dir = world.resolve(zoneOnWhole ? "whole" : "cut");
+            var west = new Mvt().layer("building").polygon(7, Map.of("render_height", 10),
+                    rect(3956, 180, 4128, 260));
+            var east = new Mvt().layer("building").polygon(9, Map.of("render_height", 10),
+                    rect(-64, 180, 32, 260));
+            // Only one tile has industrial land use. The grouped building IDs differ.
+            (zoneOnWhole ? west : east).layer("landuse").polygon(Map.of("class", "industrial"),
+                    rect(-64, 150, 4160, 300));
+            CityFixture.write(dir, 8191, 8192, west.build());
+            CityFixture.write(dir, 8192, 8192, east.build());
+            var source = new CitySource(dir, MercatorGrid.UNIT, false, null, true);
+            var lots = source.query(-8, 120, 16).buildings();
+            assertEquals(1, lots.size(), dir.toString());
+            var legacy = new CitySource(dir, MercatorGrid.UNIT, false, null);
+            assertEquals(legacy.query(-8, 120, 16).buildings().getFirst().id(), lots.getFirst().id());
+            assertEquals(new CitySource.BuildingShape(0, false, true), lots.getFirst().shape());
+        }
+    }
+
     @Test void mixedHaloJoinKeepsTheUnresolvedCutOnAnIdlessFragment(@TempDir Path world) throws Exception {
         CityFixture.write(world, 8191, 8191, new Mvt().layer("building").polygon(7, Map.of("render_height", 24),
                 rect(3896, 3896, 4160, 3956)).build());

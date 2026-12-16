@@ -603,7 +603,9 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Architecture architecture = null;
-        if (part != null && !b.pyramid() && (edges == 0 || b.sourceId() != 0)) {
+        // Even an uncut buffered copy can have a different group ID from its clipped neighbour.
+        // A tile-local shed classification would force an exact ID match and split the lot.
+        if (part != null && !b.pyramid() && (edges == 0 || b.sourceId() != 0 && part.use() != Use.SHED)) {
             if (part.radius() > 0) {
                 double[] centre = project(tx, ty, new int[]{part.x(), part.z()});
                 double scale = projection.groundMetresPerBlock(centre[0], centre[1]);
