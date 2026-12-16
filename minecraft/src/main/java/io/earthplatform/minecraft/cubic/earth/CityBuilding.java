@@ -99,7 +99,7 @@ final class CityBuilding {
     final CityMappedRoof cap;
     record RoofBand(long sourceId, int ground, int base, int height) {}
     final RoofBand roofBand;
-    private final boolean clippedPyramid;
+    private final boolean clippedPyramid, gallery;
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -107,7 +107,35 @@ final class CityBuilding {
         return value ^ (value >>> 31);
     }
 
+    /** A solid gallery course keeps the original footprint and any fitted pitch. Never cache this copy. */
+    CityBuilding(CityBuilding part, Building feature, CityBuilding span) {
+        gallery = true;
+        urban = true;
+        id = part.id;
+        rings = part.rings;
+        minX = part.minX; maxX = part.maxX; minZ = part.minZ; maxZ = part.maxZ;
+        ground = span.ground;
+        bottom = ground + feature.base();
+        height = part.height;
+        top = bottom + height;
+        cap = part.cap;
+        roofBand = part.roofBand == null ? null : new RoofBand(part.roofBand.sourceId(), ground, feature.base(), feature.height());
+        wall = colour(feature.colour(), SMOOTH_SANDSTONE);
+        Block cover = CityBuildingStyle.resolve(feature).roof();
+        roofMaterial = cover == null ? wall : cover;
+        rise = feature.details() == null ? 0 : feature.details().roofHeight();
+        palette = null;
+        member = null; hall = null; pyramid = null; lowRise = null;
+        spire = proxy = deck = null;
+        ax = az = mid = across = depth = reach = 0;
+        front = storey = bay = style = form = 0;
+        look = 0;
+        joined = quiet = tower = house = hipped = parapet = mansard = coastal = terraced = false;
+        solidRail = bearing = clippedPyramid = false;
+    }
+
     CityBuilding(Building feature, long seed, CityPlan.Terrain terrain) {
+        gallery = false;
         rings = feature.rings();
         id = feature.id();
         urban = terrain.urbanCities();
@@ -498,6 +526,8 @@ final class CityBuilding {
         }
     }
 
+    boolean galleryPitch() { return gallery && cap != null; }
+
     boolean ruins() { return hall != null && hall.ruins(); }
 
     boolean tinyPlinth() {
@@ -566,6 +596,10 @@ final class CityBuilding {
             }
         }
         if (!inside) return null;
+        if (gallery) {
+            int roof = cap == null ? top : cap.roof(top, x, z, voxel);
+            return new Slice(this, roof, top - rise, 0, 0, 0, false, false, false, false, false, 0, 0, 0);
+        }
         double distance = Math.sqrt(closest);
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
         if (hall != null) return hall.sample(this, x, z, u, v, along, end, distance, door);
@@ -706,6 +740,7 @@ final class CityBuilding {
     }
 
     private Block block(Slice s, int y, int voxel) {
+        if (gallery) return y < s.eave ? wall : voxel > 1 ? CityLowRise.opaque(roofMaterial) : roofMaterial;
         if (hall != null) return hall.block(s, y, voxel);
         if (cap != null && y >= s.eave) return voxel > 1 ? CityLowRise.opaque(roofMaterial) : roofMaterial;
         int floor = y - bottom;

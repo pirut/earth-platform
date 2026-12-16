@@ -118,6 +118,7 @@ final class CityPlan {
         CityPlan plan = new CityPlan();
         // A corrected water surface can sit six blocks below the old false shore.
         if (terrain.urbanCities() || shore != null || ground != null) plan.clearance = CANOPY_CLEARANCE;
+        if (terrain.overtureCities()) resolve = CityGalleryRoof.bind(features.buildings(), resolve);
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
         Map<CityBuilding.RoofBand, Cell> mappedRoofs = null;
@@ -416,6 +417,13 @@ final class CityPlan {
     }
 
     static final class Cell {
+        private static final Comparator<CityBuilding.Slice> PART_ORDER =
+                Comparator.comparingInt(CityBuilding.Slice::bottom).reversed()
+                .thenComparing(Comparator.comparingInt(CityBuilding.Slice::roof).reversed())
+                // A fitted eave can coincide exactly with the top course of its gallery.
+                .thenComparingInt(s -> s.building().galleryPitch() ? 0 : 1)
+                .thenComparingLong(s -> s.building().id);
+
         private List<CityBuilding.Slice> parts;
         private CityBuilding.Slice pyramid;
         private Block ruin;
@@ -589,9 +597,7 @@ final class CityPlan {
                 }
             }
             if (parts != null) {
-                parts.sort(Comparator.comparingInt(CityBuilding.Slice::bottom).reversed()
-                        .thenComparing(Comparator.comparingInt(CityBuilding.Slice::roof).reversed())
-                        .thenComparingLong(s -> s.building().id));
+                parts.sort(PART_ORDER);
                 if (parts.getLast().building().ground == parts.getLast().bottom()) road = null;
             }
             if (wet && road != null) {
