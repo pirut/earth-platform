@@ -198,7 +198,7 @@ final class CityBuilding {
         }
         double scale = terrain.scale(x, z);
         hall = architecture == null ? null
-                : new CityHalls(architecture, depth, reach, ax, az, mid, across, feature.colour(), scale);
+                : new CityHalls(architecture, depth, reach, ax, az, mid, across, feature, scale, terrain, front);
         double area = (joined ? member.area() : (hi - lo) * depth * 2) * scale * scale;
         double latitude = Math.abs(terrain.latitude(x, z));
         int realm = terrain.realm(x, z);
@@ -228,7 +228,8 @@ final class CityBuilding {
         }
         lowRise = h <= 24 ? design : null;
         // On unmapped false water an urban footprint stands on the street grade, not the channel.
-        ground = pyramid == null ? CityGround.anchor(terrain, x, z) : pyramid.ground;
+        int anchor = pyramid == null ? CityGround.anchor(terrain, x, z) : pyramid.ground;
+        ground = hall == null ? anchor : hall.ground(terrain, x, z, anchor);
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;

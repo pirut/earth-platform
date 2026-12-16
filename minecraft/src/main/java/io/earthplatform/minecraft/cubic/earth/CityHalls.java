@@ -1,23 +1,26 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Architecture;
+import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Use;
 import io.earthplatform.minecraft.cubic.earth.CityBuilding.Slice;
+import java.util.Arrays;
 import net.minecraft.world.level.block.Block;
 
 import static net.minecraft.world.level.block.Blocks.*;
 
-/** V4 halls have one open volume. Roofs and bays use the same footprint coordinates at every LOD. */
+/** Mapped halls have one open volume. Roofs and bays use the same footprint coordinates at every LOD. */
 final class CityHalls {
     private final Architecture design;
     private final Use use;
     private final double halfWidth, crossing, offset;
-    private final boolean swap, elongated;
+    private final boolean swap, elongated, monument;
+    private final int threshold;
     private final Block stone;
     private final int bay, shellRise;
 
     CityHalls(Architecture design, double depth, double reach, double axisX, double axisZ,
-              double mid, double across, String colour, double scale) {
+              double mid, double across, Building feature, double scale, CityPlan.Terrain terrain, int front) {
         this.design = design;
         use = design.use();
         swap = depth > reach;
@@ -27,11 +30,44 @@ final class CityHalls {
         double b = axisX * design.z() - axisZ * design.x() - across;
         crossing = swap ? b : a;
         offset = swap ? a : b;
-        int rgb = CityBuilding.rgb(colour);
+        int rgb = CityBuilding.rgb(feature.colour());
         stone = rgb >= 0 ? CityBuilding.nearest(rgb) : use == Use.CIVIC ? CALCITE : SMOOTH_SANDSTONE;
         // Seat the shell above the drum. Its rise is about one physical radius.
         shellRise = Math.max(2, (int)Math.round(design.radius() * scale));
-        bay = use == Use.NAVE ? 10 : use == Use.SHED ? 12 : 6;
+        // Only parts of a mapped crossing carry a radius, including detached roof pieces.
+        monument = terrain.overtureCities() && design.radius() > 0 && switch (use) {
+            case NAVE, WORSHIP, DRUM, DOME, LANTERN -> true;
+            default -> false;
+        };
+        bay = monument || use == Use.NAVE ? 10 : use == Use.SHED ? 12 : 6;
+        if (monument && feature.base() == 0 && (use == Use.NAVE || use == Use.WORSHIP)) {
+            // The door is centred on the longest outer face. Never cut an open door over a drop.
+            double[] ring = feature.rings().getFirst();
+            int prev = front == 0 ? ring.length - 2 : front - 2;
+            threshold = terrain.land((int)Math.floor((ring[prev] + ring[front]) / 2),
+                    (int)Math.floor((ring[prev+1] + ring[front+1]) / 2));
+        } else threshold = Integer.MIN_VALUE;
+    }
+
+    int ground(CityPlan.Terrain terrain, int x, int z, int anchor) {
+        // A surface model can include the dome. Read the same ring for every wing, drum and
+        // lantern, even when the source saw only a smaller cupola on the next tile.
+        if (!monument || anchor == Integer.MIN_VALUE || terrain.land(x, z) != anchor) return anchor;
+        int[] rim = new int[16];
+        for (int i = 0; i < rim.length; i++) {
+            double angle = i * Math.PI / 8;
+            int px = x + (int)Math.round(96 * Math.cos(angle));
+            int pz = z + (int)Math.round(96 * Math.sin(angle));
+            int land = terrain.land(px, pz);
+            if (land == Integer.MIN_VALUE || terrain.water(px, pz) > land) return anchor;
+            rim[i] = land;
+        }
+        Arrays.sort(rim);
+        int median = rim[8], high = rim[12];
+        // Leave flat sites, hilltops and steep slopes alone. Limit both the drop beneath
+        // the crossing and how far the floor can cut into the uphill side.
+        if (anchor - median <= 2 || anchor - median > 20 || high - rim[4] > 18) return anchor;
+        return Math.min(anchor, Math.max(anchor - 12, Math.max(median, high - 8)));
     }
 
     int nominalHeight(double scale) {
@@ -136,6 +172,7 @@ final class CityHalls {
         int h = y - b.bottom;
         if (use == Use.WORSHIP && b.bottom > b.ground)
             return y >= s.roof() ? POLISHED_ANDESITE : y == s.eave() ? CUT_SANDSTONE : stone;
+        if (monument && h < 0) return h == -1 || h % 4 == 0 ? CUT_SANDSTONE : SANDSTONE;
         if (h <= 0) return h == 0 ? SMOOTH_STONE : STONE_BRICKS;
         boolean near = voxel == 1;
         if (use == Use.DOME && y >= b.top - shellRise) {
@@ -167,17 +204,42 @@ final class CityHalls {
             return LIGHT_GRAY_CONCRETE;
         }
         boolean round = use == Use.DRUM || use == Use.LANTERN || use == Use.DOME;
-        boolean pier = round ? s.kit() == 1 : col == 0 || col == bay - 1 || s.corner();
         int cornice = (use == Use.DOME ? b.top - shellRise : Math.min(s.eave(), s.roof())) - 1;
         if (near && s.inset() > 2.15) return AIR;
+        if (monument) return arcade(s, h, col, cornice - b.bottom, near, round);
         if (y == cornice || h == 1 && !s.entry()) return CUT_SANDSTONE;
         if (s.entry() && !round && h <= Math.min(6, b.height / 3)) return near ? AIR : DARK_OAK_PLANKS;
+        boolean pier = round ? s.kit() == 1 : col == 0 || col == bay - 1 || s.corner();
         if (pier) return s.edge() ? CUT_SANDSTONE : stone;
         if (near && s.edge()) return AIR;
         int sill = Math.max(2, (cornice - b.bottom) / 4);
         int arch = use == Use.CIVIC ? 0 : Math.abs(col * 2 + 1 - bay) / 2;
         if (h > sill && y <= cornice - 2 - arch)
             return glass(near);
+        return stone;
+    }
+
+    private Block arcade(Slice s, int h, int col, int cornice, boolean near, boolean round) {
+        CityBuilding b = s.building();
+        if (s.entry() && !round && b.bottom == b.ground) {
+            int lintel = Math.min(7, cornice / 3 + 1);
+            if (h < lintel) return near && Math.abs((long)threshold - b.ground) <= 1 ? AIR : DARK_OAK_PLANKS;
+            if (h == lintel) return CUT_SANDSTONE;
+        }
+        // A tall nave has a second tier of lights above a continuous stone string course.
+        int course = cornice >= 20 ? cornice * 3 / 5 : 0;
+        if (h == 1 || h == cornice || h == course) return CUT_SANDSTONE;
+        int side = Math.abs(col * 2 + 1 - bay) / 2;
+        if (side >= 3 || (round ? s.kit() == 1 : s.corner()))
+            return h == 2 || h == cornice - 1 ? CUT_SANDSTONE : SMOOTH_QUARTZ;
+        int base = h > course ? course : 0;
+        int head = base == 0 && course > 0 ? course : cornice;
+        int sill = base + Math.max(2, (head - base) / 4);
+        // Recess only the opening. The stepped arch and its surround stay at the wall face.
+        int arch = head - 2 - side;
+        if (side <= 1 && h > sill && h <= arch)
+            return near && s.edge() && halfWidth >= 2.5 ? AIR : glass(near);
+        if (h == sill || h == arch + 1 || side == 2 && h > sill && h <= arch) return CUT_SANDSTONE;
         return stone;
     }
 

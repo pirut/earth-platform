@@ -682,7 +682,7 @@ final class CityPlan {
                 for (var p : parts) {
                     if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel);
                     if (p.bottom() == p.building().ground && y < p.bottom() && y >= ground)
-                        return STONE_BRICKS.defaultBlockState();
+                        return p.state(y, voxel);
                 }
             }
             if (road != null) {
