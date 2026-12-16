@@ -500,6 +500,11 @@ final class CityBuilding {
 
     boolean ruins() { return hall != null && hall.ruins(); }
 
+    boolean tinyPlinth() {
+        return bottom == ground && height == 2 && hall == null && pyramid == null && cap == null
+                && !bearing && rings.size() == 1 && maxX - minX <= 2 && maxZ - minZ <= 2;
+    }
+
     boolean isCompactSpire(int step) {
         return spire != null && maxX - minX <= 1.5 * step && maxZ - minZ <= 1.5 * step;
     }

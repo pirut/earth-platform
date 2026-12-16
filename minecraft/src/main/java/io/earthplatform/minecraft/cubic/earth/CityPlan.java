@@ -121,12 +121,21 @@ final class CityPlan {
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
         Map<CityBuilding.RoofBand, Cell> mappedRoofs = null;
+        var porticos = terrain.overtureCities() ? CityColonnade.find(features.buildings()) : null;
         for (var f : features.buildings()) {
             // The halo still supplies ground and shore evidence above. Resolving a tower
             // outside this column would query its neighbours just for that context.
             if (terrain.overtureCities() && outside(f, x0, z0, step * 16)) continue;
             if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
+            if (porticos != null) {
+                var portico = CityColonnade.match(porticos, f, b);
+                if (portico != null) {
+                    // One shaft per mapped centre. Wider voxels would turn the row into a wall.
+                    if (step <= 2) portico.place(f, b, x0, z0, step);
+                    continue;
+                }
+            }
             if (mappedRoofs == null && b.cap != null && b.roofBand != null) mappedRoofs = new HashMap<>();
             // A compact mast gets one voxel. Test its centre even in neighbouring plans so
             // they agree on whether to fall back for a hole or a concave outline.
@@ -260,6 +269,11 @@ final class CityPlan {
             if (urban && (c.parts != null || c.suspension != null)) c.clearCanopy = true;
             if (c.parts != null && c.parts.size() == 1 && c.parts.getFirst().building().ruins())
                 c.ruin = (features.waterfront().flags(x, z) & CityWaterfront.SAND) != 0 ? SANDSTONE : STONE_BRICKS;
+            if (porticos != null && c.parts != null) for (var portico : porticos) {
+                CityBuilding span = portico.support(cell);
+                if (span != null) c.support(span, CityGround.protectedVoxel(features.waterfront(),
+                        x - (step>>1), z - (step>>1), step));
+            }
             if (!c.finish(groundView != null ? groundView : terrain, x, z, step, mappedRoofs)) {
                 plan.cells[cell] = null;
                 continue;
@@ -410,6 +424,7 @@ final class CityPlan {
         private CityBuilding.Slice pyramid;
         private Block ruin;
         private int clearTop;
+        private int pierTop = Integer.MIN_VALUE;
         private Street road, bridge;
         private List<Street> elevated;
         private List<Deck> decks;
@@ -488,6 +503,16 @@ final class CityPlan {
             return a.distance <= b.distance ? a : b;
         }
 
+        private void support(CityBuilding span, boolean protectedWater) {
+            // Require a real overhead slice on this lattice. Other structures (including
+            // doors) keep their space. A co-located mapped plinth is part of the pier.
+            if (parts.stream().noneMatch(p -> p.building() == span)) return;
+            if (parts.stream().anyMatch(p -> p.building() != span && !p.building().tinyPlinth())) return;
+            parts.removeIf(p -> p.building() != span);
+            if (!protectedWater && road == null && bridge == null && suspension == null
+                    && (shore == null || !shore.overWater())) pierTop = span.bottom;
+        }
+
         private boolean finish(Terrain t, int x, int z, int step, Map<CityBuilding.RoofBand, Cell> mappedRoofs) {
             // A footpath reaching the promenade must not punch through the face of the seawall.
             if (shore != null && shore.quayEdge() && road != null && (road.rank <= 2 || road.verge())) road = null;
@@ -504,6 +529,8 @@ final class CityPlan {
             }
             ground = t.land(x, z);
             int water = waterTop = t.water(x, z);
+            // Even if the urban grade later reclaims this cell, require dry ground for a shaft.
+            if (pierTop != Integer.MIN_VALUE && water > ground) pierTop = Integer.MIN_VALUE;
             if (fix != null) {
                 // Rebuilt urban ground. The fill below comes from the fix itself, so a
                 // street profile or deck can never leave the old bed or water exposed.
@@ -511,6 +538,8 @@ final class CityPlan {
                 water = waterTop = Integer.MIN_VALUE;
             }
             wet = water > ground;
+            if (pierTop != Integer.MIN_VALUE && (pierTop <= ground || (long)pierTop - ground > 56))
+                pierTop = Integer.MIN_VALUE;
             if (ruin != null) {
                 // Seat each short wall on the local grade without levelling a slope or damming water.
                 if (!wet && road == null && bridge == null && suspension == null) {
@@ -634,6 +663,7 @@ final class CityPlan {
                 low = Math.min(low, bed);
                 top = Math.max(top, deck + (bridge.post() ? 1 : 0));
             }
+            if (pierTop != Integer.MIN_VALUE) low = Math.min(low, ground + 1);
             if (parts != null) for (var p : parts) {
                 int base = p.bottom();
                 low = Math.min(low, base == p.building().ground ? Math.min(base, ground) : base);
@@ -738,6 +768,9 @@ final class CityPlan {
                 if (y == deck) return bridge.paving(junction, voxel).defaultBlockState();
                 if (y == deck-1 || bridge.pier() && y >= bed && y < deck) return STONE_BRICKS.defaultBlockState();
             }
+            if (y > ground && y < pierTop)
+                return (voxel == 1 && (y <= ground + 2 || y == pierTop - 1)
+                        ? CUT_SANDSTONE : SMOOTH_QUARTZ).defaultBlockState();
             if (parts != null) {
                 for (var p : parts) {
                     if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel);
