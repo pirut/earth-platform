@@ -458,6 +458,10 @@ final class CityShore {
             int top = kind == Kind.POOL ? water : surface;
             return palm == null ? top : Math.max(top,palm.top);
         }
+        // The pedestrian surface excludes palm leaves and includes the water inside a pool.
+        int grade(int rawWater) {
+            return kind == Kind.NONE ? Math.max(original, rawWater) : kind == Kind.POOL ? water : surface;
+        }
         boolean overWater() { return kind == Kind.WATER || kind == Kind.WET_BED || kind == Kind.PIER || kind == Kind.POOL; }
         int waterLevel() { return overWater() ? water : Integer.MIN_VALUE; }
         boolean open() { return palm == null && !overWater() && kind != Kind.POOL_EDGE; }

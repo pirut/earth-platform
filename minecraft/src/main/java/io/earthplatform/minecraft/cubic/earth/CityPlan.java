@@ -29,6 +29,7 @@ final class CityPlan {
         default CityBridges bridges() { return null; }
         /** Urban worlds only: how a mapped tower part belongs to a larger tower, or null. */
         default CityTowers.Member tower(CitySource.Building feature) { return null; }
+        default CityGradeTrim.Cache gradeInputs() { return null; }
         default CityRoadProfiles roadProfiles() { return null; }
         default boolean detailedCities() { return false; }
         default boolean horizonCities() { return false; }
@@ -54,11 +55,19 @@ final class CityPlan {
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
-        return build(x0, z0, step, terrain, features, resolve, -1, null);
+        CityPlan plan = layout(x0, z0, step, terrain, features, resolve, -1, null);
+        if (step == 1 && terrain.overtureCities() && plan != EMPTY) {
+            for (Cell c : plan.cells) if (c != null && c.movable()) {
+                plan.trim(CityGradeTrim.solve(plan, x0, z0, terrain, features, resolve));
+                break;
+            }
+        }
+        return plan;
     }
 
     /** Resolve one near cell with the canonical chunk origin, scale and complete feature halo.
-     * The temporary layout stays private; it must never enter a near-plan cache.
+     * Only presence and vegetation eligibility are final. Heights and states precede the
+     * V5 fill trim. Never fetch neighboring layouts or cache a single target as a full chunk.
      */
     static Cell placementCell(int x, int z, Terrain terrain, CitySource.Features features,
                               Function<CitySource.Building, CityBuilding> resolve) {
@@ -99,11 +108,12 @@ final class CityPlan {
                               Function<CitySource.Building, CityBuilding> resolve) {
         if (!input.covers(x, z)) throw new IllegalArgumentException("Tree cell outside chunk input");
         int target = (z & 15)*16 + (x & 15);
-        return build(input.x0, input.z0, 1, terrain, input.features, resolve, target, input).cells[target];
+        return layout(input.x0, input.z0, 1, terrain, input.features, resolve, target, input).cells[target];
     }
 
-    private static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
-                                  Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
+    // Complete ownership before trimming. Neither tree probes nor neighboring inputs recurse into build.
+    static CityPlan layout(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
+                           Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
         int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX;
         int minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
         CityBridges bridges = terrain.bridges();
@@ -299,11 +309,30 @@ final class CityPlan {
             // Older styles and soft paths still allow branches from nearby parks.
             if (!c.clearCanopy && terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
                 c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
-            plan.highest = Math.max(plan.highest, c.top);
-            plan.lowest = Math.min(plan.lowest, c.low);
-            if (c.fix != null) plan.lowest = Math.min(plan.lowest, c.fix.floor());
+            plan.include(c);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
+    }
+
+    private void include(Cell c) {
+        highest = Math.max(highest, c.top);
+        lowest = Math.min(lowest, c.low);
+        if (c.fix != null) lowest = Math.min(lowest, c.fix.floor());
+    }
+
+    private void trim(CityGradeTrim grid) {
+        highest = Integer.MIN_VALUE;
+        lowest = Integer.MAX_VALUE;
+        for (int i = 0; i < cells.length; i++) {
+            Cell c = cells[i];
+            if (c == null) continue;
+            int y = grid.grade(i);
+            if (y < c.ground && c.movable()) {
+                c.trim(y);
+                clearance = Math.max(clearance, c.clearTop - c.top);
+            }
+            include(c);
+        }
     }
 
     static boolean outside(CitySource.Building feature, int x, int z, int width) {
@@ -458,7 +487,7 @@ final class CityPlan {
         private List<CityBuilding.Slice> parts;
         private CityBuilding.Slice pyramid;
         private Block ruin;
-        private int clearTop;
+        private int clearTop = Integer.MIN_VALUE;
         private int roadCeiling = Integer.MIN_VALUE;
         private int pierTop = Integer.MIN_VALUE;
         private Street road, bridge;
@@ -587,8 +616,10 @@ final class CityPlan {
             if (fix != null) {
                 // Rebuilt urban ground. The fill below comes from the fix itself, so a
                 // street profile or deck can never leave the old bed or water exposed.
+                // On a dry repair keep just the original local line, excluding runoff in Fix.water.
+                if (water <= ground || step != 1 || !t.overtureCities()) waterTop = Integer.MIN_VALUE;
                 ground = fix.grade();
-                water = waterTop = Integer.MIN_VALUE;
+                water = Integer.MIN_VALUE;
             }
             wet = water > ground;
             if (pierTop != Integer.MIN_VALUE && (pierTop <= ground || (long)pierTop - ground > 56))
@@ -797,9 +828,65 @@ final class CityPlan {
             return y >= from && y <= to;
         }
 
+        private boolean movable() {
+            if (fix == null || waterTop == Integer.MIN_VALUE || ground <= waterTop || wet
+                    || shore != null || spill != null || pierTop != Integer.MIN_VALUE || bridge != null
+                    || elevated != null || decks != null || suspension != null || parts != null
+                    || pyramid != null || ruin != null) return false;
+            return road == null || road.profile != null && road.road.layer() == 0 && !road.road.bridge()
+                    && !road.road.dirt() && roadY == ground && road.profile.y() < ground;
+        }
+
+        int trimFloor(int height) {
+            if (!movable()) return height;
+            return road == null ? waterTop : Math.max(waterTop, road.profile.y());
+        }
+
+        int boundaryHeight(int water) {
+            if (road != null) return roadY;
+            if (ruin != null) return ground;
+            if (parts != null) for (int i = parts.size() - 1; i >= 0; i--) {
+                var part = parts.get(i);
+                if (part.bottom() == part.building().ground && !part.portal()) return part.bottom();
+            }
+            if (shore != null) return shore.grade(fix == null ? water : waterTop);
+            return Math.max(ground, water);
+        }
+
+        int retainedWater(Terrain terrain, int x, int z) {
+            int water = mappedWater();
+            if (fix != null) return water;
+            // A monument can suppress the wet flag without reclaiming the raw source.
+            if (wet || pyramid != null && waterTop > ground) return Math.max(water, waterTop);
+            // Shore-only owners can discard a survey fix and return before the raw focus probe.
+            if (shore != null) {
+                int raw = terrain.water(x, z);
+                if (raw > terrain.land(x, z)) return Math.max(water, raw);
+            }
+            return water;
+        }
+
+        byte gradeKind() {
+            if (road != null) return CityGradeTrim.STREET;
+            return bare() && !wet && spill == null && pierTop == Integer.MIN_VALUE
+                    ? CityGradeTrim.DRY : CityGradeTrim.BOUNDARY;
+        }
+
+        private void trim(int y) {
+            clearTop = fix.water() + 1;
+            if (clearCanopy) clearTop = Math.max(clearTop, top + CANOPY_CLEARANCE);
+            fix = new CityGround.Fix(y, fix.floor(), fix.water(), fix.natural(), fix.cover());
+            ground = top = y;
+            if (road != null) {
+                roadY = y;
+                low = structureLow = roadBed = y - 1;
+                if (lamp) top += 5;
+            }
+        }
+
         boolean replaced(int y) {
             if (pyramid != null) return y >= low && y <= clearTop;
-            return y >= low && y <= (clearCanopy ? top + CANOPY_CLEARANCE
+            return y >= low && y <= Math.max(clearTop, clearCanopy ? top + CANOPY_CLEARANCE
                     : Math.max(ground + 32, top + (decks == null ? 2 : 4)));
         }
 
@@ -817,7 +904,7 @@ final class CityPlan {
                 if (!replaced(y)) return null;
                 return y > top ? AIR.defaultBlockState() : pyramid.state(y,voxel);
             }
-            if (clearCanopy && y > top && y <= top + CANOPY_CLEARANCE
+            if (clearCanopy && y > top && y <= Math.max(clearTop, top + CANOPY_CLEARANCE)
                     && (voxel == 1 || Math.floorDiv(y, voxel) > Math.floorDiv(top, voxel))) return AIR.defaultBlockState();
             if (clearCanopy && bare() && fix == null)
                 return voxel > 1 && y == top ? ANDESITE.defaultBlockState() : null;

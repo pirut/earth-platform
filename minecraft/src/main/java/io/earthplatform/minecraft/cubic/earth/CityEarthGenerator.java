@@ -64,6 +64,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, BitSet> yards = new RotatingCache<>(512);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
+    private final CityGradeTrim.Cache gradeInputs = new CityGradeTrim.Cache((x, z) -> features(x, z, 16));
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<CityBuildingKey, CityBuilding> buildings = new RotatingCache<>(32768);
     private final RotatingCache<CityBuildingKey, List<CitySource.Building>> massings = new RotatingCache<>(4096);
@@ -76,6 +77,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private void shedCityCaches() {
         plans.shed();
+        gradeInputs.shed();
         yards.shed();
         roadProfiles.shed();
         buildings.shed();
@@ -128,7 +130,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             case URBAN_V4 -> ",cityStyle=urban-v4,cityHeights=city-heights-3dep-v1,roadRules=v2,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v1";
-            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v3,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1";
+            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v4,countries=EPC3,skyline=v2,urbanGround=v2,urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1";
         };
     }
     @Override public void attach(ServerLevel level) {
@@ -141,6 +143,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean urbanCities() { return style == Style.URBAN_V4 || overtureCities(); }
     @Override public boolean overtureCities() { return style == Style.URBAN_V5; }
     @Override public CityBridges bridges() { return bridges; }
+    @Override public CityGradeTrim.Cache gradeInputs() { return gradeInputs; }
     @Override public CityRoadProfiles roadProfiles() { return urbanCities() ? roadProfiles : null; }
     @Override public CityTowers.Member tower(CitySource.Building feature) { return urbanCities() ? towers.member(feature) : null; }
     // A footprint the roof survey splits into its own podium and towers is not a mapped part of another.
@@ -345,9 +348,14 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private CityPlan make(int cx, int cz, int level) {
         int step = 1 << level, width = 16 * step, x = cx*width, z = cz*width;
-        FarJob job = level > 0 && overtureCities() ? farJob.get() : null;
-        CitySource.Features input = job != null && job.features != null ? job.features : features(x, z, width);
-        return CityPlan.build(x, z, step, this, input, this::building);
+        FarJob job = overtureCities() ? farJob.get() : null;
+        // Exact layouts and their grade inputs are nested probes, never samples of a far lattice.
+        if (level == 0 && job != null) job.depth++;
+        try {
+            CitySource.Features input = level > 0 && job != null && job.features != null
+                    ? job.features : features(x, z, width);
+            return CityPlan.build(x, z, step, this, input, this::building);
+        } finally { if (level == 0 && job != null) job.depth--; }
     }
 
     private CityPlan plan(int cx, int cz) {

@@ -16,6 +16,8 @@ A positive mapped width or lane count takes precedence over its inferred value. 
 
 Urban-v4 and urban-v5 use terrain and mapped road geometry to build connected street and bridge approach profiles. A bounded local grade calculation uses one block of rise per eight blocks of horizontal distance, before block rounding. Same-layer connections share grades. Crossings on different layers remain separate, including stacked decks. The profiles are approximations, and terrain or missing map data can still produce imperfect results. Suspension bridges retain their dedicated geometry. Horizon-v3 and older styles keep their existing elevation rules.
 
+At full detail, urban-v5 trims excess fill over former water after it chooses the street at each block. Eight passes spread a lower street grade along adjoining pavement, including sidewalks and paved paths, at one block per eight before rounding. Bare fill can step down toward streets or dry ground by one block per block. The old waterline and the street profile set lower limits. Nearby water, building bases and other ground can limit a cut. Dry banks and bridge decks keep their heights.
+
 ## V5 passages and bridge towers
 
 Ordinary tunnels stay off the surface because their tags alone give no evidence of a deck. V5 can keep a short passage on a bridge when all these checks pass.

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CityFixture;
+import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.OvertureFixture;
 import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.TerrariumTileSource;
@@ -343,6 +344,29 @@ class CityEarthGeneratorDispatchTest {
                 assertEquals(1,((Map<?,?>)field(job,"treeFeatures").get(job)).size());
                 assertNotNull(field(job,"treeInput").get(job));
                 assertEquals(0,plans(city).size());
+            } finally { jobs(city).remove(); }
+        }
+    }
+
+    @Test void v5TreeProbeUsesOnlyItsOwnInputAndLeavesTheFarSamplerAlone() throws Exception {
+        try (var tiles = new TerrariumTileSource(save.toUri(), null, false, 16, 1, Duration.ofSeconds(1))) {
+            var city = new CityEarthGenerator(42, biomes, EarthSettings.at(0, 0), tiles,
+                    null, null, null, null, null, save, false, CityEarthGenerator.Style.URBAN_V5);
+            var job = begin(city, 2, 0, 0, false);
+            try {
+                completeSampling(job);
+                var empty = new CitySource.Features(List.of(), List.of());
+                field(job, "treeFeatures").set(job, new java.util.HashMap<>(Map.of(0L, empty)));
+                var probe = CityEarthGenerator.class.getDeclaredMethod("placementCell", int.class, int.class);
+                probe.setAccessible(true);
+                assertNull(probe.invoke(city, 0, 0));
+                assertNotNull(field(job, "treeInput").get(job));
+                assertEquals(0, plans(city).size());
+                var cache = city.gradeInputs();
+                assertEquals(0, ((RotatingCache<?, ?>)field(cache, "inputs").get(cache)).size());
+                assertEquals(0, field(job, "depth").getInt(job));
+                assertEquals(324, field(job, "groundCursor").getInt(job));
+                assertEquals(256, field(job, "surfaceCursor").getInt(job));
             } finally { jobs(city).remove(); }
         }
     }
