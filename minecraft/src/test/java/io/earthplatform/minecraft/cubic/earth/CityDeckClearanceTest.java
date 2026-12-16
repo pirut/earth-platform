@@ -45,8 +45,8 @@ class CityDeckClearanceTest {
         CityPlan.Cell c=new CityPlan.Cell();
         field(c,"elevated",new ArrayList<>(streets));field(c,"bridge",streets.getLast());
         if(building!=null) field(c,"parts",new ArrayList<>(List.of(building)));
-        Method finish=CityPlan.Cell.class.getDeclaredMethod("finish",CityPlan.Terrain.class,int.class,int.class,int.class);
-        finish.setAccessible(true);assertEquals(true,finish.invoke(c,TERRAIN,0,0,1));
+        Method finish=CityPlan.Cell.class.getDeclaredMethod("finish",CityPlan.Terrain.class,int.class,int.class,int.class,Map.class);
+        finish.setAccessible(true);assertEquals(true,finish.invoke(c,TERRAIN,0,0,1,null));
         return c;
     }
     private static CityPlan.Cell assemble(Object... streets) throws Exception { return assemble(List.of(streets),null); }
