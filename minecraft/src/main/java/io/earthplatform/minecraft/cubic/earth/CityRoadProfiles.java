@@ -49,12 +49,14 @@ final class CityRoadProfiles {
     private static long key(int x,int z) { return ((long)x<<32) ^ (z&0xffffffffL); }
     private static boolean elevated(Road r) { return r.bridge() || r.layer()>0; }
     private static double length(Road r) { return Math.hypot(r.endX()-r.x(),r.endZ()-r.z()); }
-    private static final Comparator<Road> ORDER = Comparator.comparingInt(Road::layer)
+    private static final Comparator<Road> GEOMETRY = Comparator.comparingInt(Road::layer)
             .thenComparingDouble(r -> Math.min(r.x(),r.endX()))
             .thenComparingDouble(r -> Math.min(r.z(),r.endZ()))
             .thenComparingDouble(r -> Math.max(r.x(),r.endX()))
             .thenComparingDouble(r -> Math.max(r.z(),r.endZ()))
-            .thenComparing(Road::bridge).thenComparing(Road::kind)
+            .thenComparing(Road::bridge).thenComparing(Road::kind);
+    private static final Comparator<Road> ORDER = GEOMETRY.thenComparing(r -> String.valueOf(r.info()));
+    private static final Comparator<Road> V5_ORDER = GEOMETRY.thenComparing(CityPlan.V5_ROAD_ORDER)
             .thenComparing(r -> String.valueOf(r.info()));
 
     private Datum probe(int x, int z) {
@@ -84,7 +86,8 @@ final class CityRoadProfiles {
             Long2ObjectOpenHashMap<Node> buckets = new Long2ObjectOpenHashMap<>();
             // A solve still probes a block at most once if the shared cache rotates or sheds.
             Long2ObjectOpenHashMap<Datum> datums = new Long2ObjectOpenHashMap<>();
-            for (Road road : features.roads().stream().map(CityRoads::canonical).sorted(ORDER).toList()) {
+            Comparator<Road> order = terrain.overtureCities() ? V5_ORDER : ORDER;
+            for (Road road : features.roads().stream().map(CityRoads::canonical).sorted(order).toList()) {
                 Segment s = new Segment(road,x0,z0,segments.size());
                 if (s.end-s.start > .001) segments.add(s);
             }
@@ -454,7 +457,8 @@ final class CityRoadProfiles {
                 lo=Math.max(lo,Math.min(a,b));hi=Math.min(hi,Math.max(a,b));
             }
             start=lo;end=hi;cuts.add(lo);cuts.add(hi);
-            radius=CityRoads.design(road,CityPlan.rank(road.kind()),terrain.scale((int)x((lo+hi)/2),(int)z((lo+hi)/2))).radius;
+            double scale = terrain.scale((int)x((lo+hi)/2),(int)z((lo+hi)/2));
+            radius = CityRoads.design(road, CityPlan.rank(road.kind()), scale, terrain.overtureCities()).radius;
         }
         double x(double at){return road.x()+at*dx;}double z(double at){return road.z()+at*dz;}
         double project(double x,double z){return (x-road.x())*dx+(z-road.z())*dz;}

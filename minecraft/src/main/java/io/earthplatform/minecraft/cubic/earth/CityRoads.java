@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
+import java.util.Comparator;
 import net.minecraft.world.level.block.Block;
 
 import static net.minecraft.world.level.block.Blocks.*;
@@ -12,15 +13,16 @@ final class CityRoads {
 
     final Standard standard;
     final int lanes, direction;
-    final boolean oneWay, ramp, expressway, urban, leftDriving, sidewalk, marked;
+    final boolean overture, oneWay, ramp, expressway, urban, leftDriving, sidewalk, marked;
     final double radius, extent, travelRadius, laneWidth, scale;
     private final double innerShoulder, outerShoulder;
-    private final boolean asymmetricShoulders;
+    private final boolean asymmetricShoulders, edgeLines;
     private final int innerSign;
     private final Block surface;
     private final double dash, period, laneDash, lanePeriod;
 
-    private CityRoads(Road road, int rank, double metresPerBlock) {
+    private CityRoads(Road road, int rank, double metresPerBlock, boolean overture) {
+        this.overture = overture;
         RoadInfo info = road.info();
         String country = info == null || info.country() == null ? "" : info.country();
         standard = standard(country);
@@ -42,6 +44,14 @@ final class CityRoads {
         double nominal = nominalLane(standard, rank, urban, speed);
         int count = info != null && info.lanes() > 0 ? Math.clamp(info.lanes(), 1, 12)
                 : rank < 3 || access || shared || ramp ? 1 : oneWay ? fast || rank >= 6 ? 2 : 1 : 2;
+        // One mapped carriageway. Keep a gap even for opposing lines only seven metres apart.
+        if (overture && rank == 5 && "secondary".equals(road.kind()) && info != null && oneWay && urban
+                && !road.dirt() && !road.bridge() && road.layer() == 0 && !ramp && !expressway
+                && !shared && service.isEmpty() && !"link".equals(subclass) && !subclass.endsWith("_link")
+                && info.lanes() == 0 && info.width() == 0 && info.speedKph() >= 0 && info.speedKph() <= 50) {
+            count = 2;
+            nominal = Math.min(nominal, 2.75);
+        }
         boolean suppliedWidth = info != null && Double.isFinite(info.width()) && info.width() > 0;
         double width = suppliedWidth ? info.width()
                 : rank == 1 ? 2.3 : rank == 2 ? access ? 3 : 4 : count * nominal;
@@ -69,6 +79,8 @@ final class CityRoads {
         // Unknown odd two-way allocations get edge lines only, rather than a fabricated median.
         marked = (rank >= 4 || rank == 3 && (speed >= 50 || info != null && info.lanes() >= 2))
                 && !road.dirt() && !access && !shared && laneWidth * scale >= 2.4;
+        // Edge lines compete with the curb on narrow streets. Preserve highway shoulder separators.
+        edgeLines = !overture || !sidewalk && !ramp && (fast || outerShoulder >= .75 || travelRadius * 2 >= 9);
         surface = road.dirt() ? rank < 2 ? DIRT_PATH : COARSE_DIRT
                 : rank == 1 ? STONE_BRICKS : rank == 2 ? ANDESITE : GRAY_CONCRETE;
         dash = standard == Standard.US ? 3.048 : standard == Standard.UK ? speed > 64 ? 3 : 2
@@ -91,8 +103,27 @@ final class CityRoads {
     }
 
     static CityRoads design(Road road, int rank, double metresPerBlock) {
-        return new CityRoads(road, rank, metresPerBlock);
+        return design(road, rank, metresPerBlock, false);
     }
+
+    static CityRoads design(Road road, int rank, double metresPerBlock, boolean overture) {
+        return new CityRoads(road, rank, metresPerBlock, overture);
+    }
+
+    // Prefer observations to defaults before comparing the values of conflicting observations.
+    // RoadInfo normalizes absent strings to empty strings.
+    static final Comparator<RoadInfo> INFO_ORDER = Comparator.nullsLast(Comparator
+            .comparing((RoadInfo i) -> i.lanes() <= 0)
+            .thenComparing(i -> !(i.width() > 0 && Double.isFinite(i.width())))
+            .thenComparing(i -> i.direction() == 0)
+            .thenComparing(i -> i.speedKph() <= 0)
+            .thenComparing(i -> i.subclass().isEmpty())
+            .thenComparing(i -> i.service().isEmpty())
+            .thenComparing(i -> i.country().isEmpty())
+            .thenComparing(i -> !i.ramp()).thenComparing(i -> !i.expressway()).thenComparing(i -> !i.urban())
+            .thenComparingInt(RoadInfo::lanes).thenComparingDouble(RoadInfo::width)
+            .thenComparingInt(RoadInfo::direction).thenComparingInt(RoadInfo::speedKph)
+            .thenComparing(RoadInfo::subclass).thenComparing(RoadInfo::service).thenComparing(RoadInfo::country));
 
     private static Standard standard(String country) {
         return switch (country) {
@@ -161,11 +192,14 @@ final class CityRoads {
         if (distance > radius) return sidewalk && distance < radius + Math.min(.85, .6 / scale)
                 ? POLISHED_ANDESITE : SMOOTH_STONE;
         if (!marked || voxel != 1 || junction) return surface;
+        // On a round cap the remaining squared distance is the overshoot along the tangent.
+        // Allow one block for bends and a small tolerance for projected world coordinates.
+        if (overture && distance * distance - side * side > 1 + 1e-6) return surface;
         // One voxel approximates a sub-metre paint stripe. At coarse LOD the asphalt is solid;
         // resampling a dash or zebra pattern would create a checkerboard across the horizon.
         double halfStripe = .5 * Math.max(Math.abs(dx), Math.abs(dz));
         double edge = travelRadius - Math.min(.5, .3 / scale);
-        if (stripe(side - edge, halfStripe) || stripe(side + edge, halfStripe)) {
+        if (edgeLines && (stripe(side - edge, halfStripe) || stripe(side + edge, halfStripe))) {
             // Signed relative to traffic, not the coordinate axis or the digitisation direction.
             // MUTCD yellow is the left edge of a one-way road; all other supported styles use white.
             return standard == Standard.US && oneWay && side * direction > 0 ? YELLOW_TERRACOTTA : WHITE_CONCRETE;

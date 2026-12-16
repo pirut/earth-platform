@@ -180,6 +180,7 @@ final class CityPlan {
         }
         double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
+        boolean overture = terrain.overtureCities();
         List<Road> roads = terrain.urbanCities() ? features.roads().stream().map(CityRoads::canonical).toList() : features.roads();
         CityRoadProfiles grades = terrain.urbanCities() ? terrain.roadProfiles() : null;
         if (terrain.urbanCities() && grades == null) grades = new CityRoadProfiles(terrain);
@@ -187,11 +188,11 @@ final class CityPlan {
         Map<Node, Arms> nodes = null;
         if (terrain.horizonCities() && step == 1 || terrain.urbanCities()) {
             // A stable fold also makes overlapping profiles independent of source feature order.
-            roads = roads.stream().sorted(ROAD_ORDER).toList();
+            roads = roads.stream().sorted(overture ? V5_ROAD_ORDER : ROAD_ORDER).toList();
             profiles = new HashMap<>();
             nodes = new HashMap<>();
             for (Road r : roads) {
-                CityRoads profile = CityRoads.design(r, rank(r.kind()), scale);
+                CityRoads profile = CityRoads.design(r, rank(r.kind()), scale, overture);
                 profiles.put(r, profile);
                 if (!profile.crossings()) continue;
                 double dx = r.endX()-r.x(), dz = r.endZ()-r.z(), length = Math.hypot(dx,dz);
@@ -206,7 +207,7 @@ final class CityPlan {
             boolean omitted = step >= 4 && rank < 3 || step >= 8 && rank < 5;
             if (omitted && (!urban || r.dirt() || r.bridge() || r.layer() > 0)) continue;
             CityRoads design = profiles != null ? profiles.get(r)
-                    : terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
+                    : terrain.horizonCities() ? CityRoads.design(r, rank, scale, overture) : null;
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
             double extent = design == null ? radius + (rank >= 3 && rank < 7 && !r.dirt() ? 2 : rank >= 7 || r.bridge() ? 1 : 0)
                     : design.extent;
@@ -380,6 +381,8 @@ final class CityPlan {
             .thenComparing(Road::oneWay)
             .thenComparingDouble(Road::x).thenComparingDouble(Road::z)
             .thenComparingDouble(Road::before).thenComparingDouble(Road::after);
+
+    static final Comparator<Road> V5_ROAD_ORDER = ROAD_ORDER.thenComparing(Road::info, CityRoads.INFO_ORDER);
 
     private static Node sharedNode(Street a, Street b, double offset, double otherOffset) {
         boolean start = Math.abs(offset) <= NODE_EPSILON;
@@ -718,7 +721,7 @@ final class CityPlan {
             if (!rampJoin(candidate,lane)) return false;
             // Prefer the nearest real carriageway, with a stable tie across feature order.
             return candidate.distance>lane.distance || candidate.distance==lane.distance
-                    && ROAD_ORDER.compare(candidate.road,lane.road)>0;
+                    && (candidate.design.overture ? V5_ROAD_ORDER : ROAD_ORDER).compare(candidate.road,lane.road)>0;
         }
 
         private static boolean rampJoin(Street a, Street b) {

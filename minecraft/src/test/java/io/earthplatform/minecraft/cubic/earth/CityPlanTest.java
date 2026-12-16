@@ -203,4 +203,95 @@ class CityPlanTest {
             assertTrue(c.state(c.top()+1,1).isAir());
         }
     }
+
+    private static class Streets extends Plain {
+        final int version;
+        Streets(int version) { this.version = version; }
+        @Override public boolean detailedCities() { return version >= 2; }
+        @Override public boolean horizonCities() { return version >= 3; }
+        @Override public boolean urbanCities() { return version >= 4; }
+        @Override public boolean overtureCities() { return version >= 5; }
+    }
+
+    private static final CitySource.RoadInfo AVENUE = new CitySource.RoadInfo(
+            1,false,false,0,0,0,"","","United States",true);
+
+    private static Road avenue(double z) {
+        return new Road(-64,z,128,z,"secondary",false,false,true,0,0,0,AVENUE);
+    }
+
+    @Test void onlyV5WidensTheAvenueInNearPlacementAndCoarsePlans() {
+        for (int version=1;version<=5;version++) {
+            var terrain = new Streets(version);
+            var road = avenue(8.5);
+            var p = plan(0,terrain,List.of(),road);
+            if (version <= 2) {
+                assertTrue(p.cells[8*16].state(64,1).is(Blocks.GRAY_CONCRETE));
+                assertTrue(p.cells[5*16].state(64,1).is(Blocks.GRAY_CONCRETE));
+            } else if (version <= 4) {
+                assertTrue(p.cells[7*16].state(64,1).is(Blocks.YELLOW_TERRACOTTA));
+                assertTrue(p.cells[9*16].state(64,1).is(Blocks.WHITE_CONCRETE));
+                assertTrue(p.cells[10*16].state(64,1).is(Blocks.POLISHED_ANDESITE));
+            } else {
+                assertTrue(p.cells[8*16].state(64,1).is(Blocks.WHITE_CONCRETE));
+                assertTrue(p.cells[10*16].state(64,1).is(Blocks.GRAY_CONCRETE));
+                var features = new Features(List.of(),List.of(road));
+                for (int z=4;z<=12;z++) {
+                    var probe = CityPlan.placementCell(0,z,terrain,features,b -> null);
+                    assertEquals(p.cells[z*16].state(64,1),probe.state(64,1));
+                }
+                for (int step : new int[]{2,4,8}) {
+                    var roads = new Features(List.of(),List.of(avenue((step>>1)+2.5)));
+                    var far = CityPlan.build(0,0,step,terrain,roads,b -> null);
+                    assertTrue(far.cells[0].state(64,step).is(Blocks.GRAY_CONCRETE));
+                }
+            }
+        }
+    }
+
+    @Test void widerStreetKeepsCrossingsAndRespectsLotsFootwaysAndParks() {
+        var terrain = new Streets(5);
+        var road = avenue(8.5);
+        var cross = new Road(8.5,-64,8.5,128,"secondary",false,false,true,0,0,0,AVENUE);
+        var walk = new Road(-64,12.5,128,12.5,"path",false,false,false,0,0,0,
+                new CitySource.RoadInfo(0,false,false,0,0,0,"footway","","",true));
+        var lot = new Building(101,List.of(new double[]{1,10, 6,10, 6,16, 1,16}),12,0,"beige");
+        var alone = plan(0,terrain,List.of(lot));
+        int[] flags = new int[256];
+        java.util.Arrays.fill(flags,CityWaterfront.GRASS);
+        var park = CityWaterfront.raster(0,0,16,flags);
+        assertEquals(68,plan(0,terrain,List.of(),walk).cells[12*16+8].crownClearanceY());
+        for (var roads : List.of(List.of(road,walk),List.of(walk,road))) {
+            var p = CityPlan.build(0,0,1,terrain,new Features(List.of(lot),roads,park),
+                    b -> new CityBuilding(b,1234,terrain));
+            var overlap = p.cells[12*16+8];
+            assertTrue(overlap.state(64,1).is(Blocks.STONE_BRICKS));
+            assertEquals(Integer.MAX_VALUE,overlap.crownClearanceY(),"The losing sidewalk still vetoes crowns");
+            assertTrue(p.cells[15*16+8].keepsVegetation());
+            for (int y=64;y<=78;y++) assertEquals(alone.cells[10*16+3].state(y,1),p.cells[10*16+3].state(y,1));
+        }
+        for (var roads : List.of(new Road[]{road,cross},new Road[]{cross,road})) {
+            var p = plan(0,terrain,List.of(),roads);
+            assertTrue(p.cells[8*16+8].state(64,1).is(Blocks.GRAY_CONCRETE));
+            assertTrue(p.cells[8*16+11].state(64,1).is(Blocks.WHITE_CONCRETE));
+            assertTrue(p.cells[9*16+11].state(64,1).is(Blocks.GRAY_CONCRETE));
+        }
+    }
+
+    @Test void mappedWaterSurvivesTheWiderStreetAndTheCulvertStaysUnpainted() {
+        var terrain = new Streets(5) {
+            @Override public int land(int x,int z) { return x == 0 ? 63 : x >= 8 ? 55 : 64; }
+            @Override public int water(int x,int z) { return x == 0 || x >= 8 ? 64 : -100; }
+        };
+        int[] flags = new int[256];
+        for (int i=0;i<256;i++) if (i%16 == 0 || i%16 >= 8) flags[i] = CityWaterfront.WATERWAY;
+        var f = new Features(List.of(),List.of(avenue(8.5)),CityWaterfront.raster(0,0,16,flags));
+        var p = CityPlan.build(0,0,1,terrain,f,b -> null);
+        for (int z=6;z<=10;z++) {
+            var culvert = p.cells[z*16];
+            assertNull(culvert.state(64,1));
+            assertTrue(culvert.state(65,1).is(Blocks.GRAY_CONCRETE));
+            assertNull(p.cells[z*16+12],"No causeway over deep mapped water");
+        }
+    }
 }

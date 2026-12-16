@@ -352,4 +352,46 @@ class CityRoadProfilesTest {
         assertFalse(state(p,0,8,65,1).isAir());assertTrue(state(p,0,8,66,1).isAir());
         assertFalse(state(p,15,8,69,1).isAir());
     }
+
+    private static Road avenue(int lanes, boolean reverse) {
+        return new Road(reverse ? 128 : -128,8.5,reverse ? -128 : 128,8.5,"secondary",false,false,true,0,0,0,
+                new RoadInfo(reverse ? -1 : 1,false,false,lanes,0,0,"","","United States",true));
+    }
+
+    @Test void coincidentAvenuesPreferMappedLaneCountButKeepBothFootprintsAndGrades() {
+        for (int mask=0;mask<4;mask++) {
+            Road inferred = avenue(0,(mask&1)!=0), mapped = avenue(1,(mask&2)!=0);
+            for (Road[] roads : List.of(new Road[]{mapped,inferred},new Road[]{inferred,mapped})) {
+                Terrain t = new Terrain(roads) {
+                    public boolean overtureCities() { return true; }
+                    public int land(int x,int z) { return 64+Math.floorDiv(x,8); }
+                };
+                var p = plan(t,0,0,1);
+                for (int x=0;x<16;x++) {
+                    int y = t.y(mapped,x+.5,8.5);
+                    assertEquals(64+Math.round((x+.5)/8),y,"Interpolated grade at x=" + x);
+                    assertEquals(y,t.y(inferred,x+.5,8.5));
+                    assertTrue(state(p,x,8,y,1).is(GRAY_CONCRETE),"One mapped lane wins the centre tie");
+                    assertTrue(state(p,x,10,y,1).is(GRAY_CONCRETE),"The wider inferred lane still beats a verge");
+                    assertTrue(state(p,x,11,y,1).is(SMOOTH_STONE),"Mapped sidewalk wins a verge tie");
+                    assertTrue(state(p,x,12,y,1).is(SMOOTH_STONE),"Outer inferred sidewalk survives");
+                }
+                assertEquals(1,t.probes.size());
+            }
+        }
+    }
+
+    @Test void gradeClearanceUsesTheSameWiderV5RadiusAsThePavement() {
+        Road lower = avenue(0,false), upper = road(0,11.75,16,11.75,true,1);
+        // This short deck is within one block of the new carriageway, beyond the V4 constraint.
+        assertEquals(65,new Terrain(lower,upper).y(upper,8,11.75));
+        for (Road[] roads : List.of(new Road[]{lower,upper},new Road[]{reverse(upper),avenue(0,true)})) {
+            Terrain t = new Terrain(roads) { public boolean overtureCities() { return true; } };
+            assertEquals(70,t.y(upper,8,11.75));
+            var p = plan(t,0,0,1);
+            assertTrue(state(p,8,10,64,1).is(GRAY_CONCRETE));
+            for (int y=65;y<=68;y++) assertTrue(state(p,8,10,y,1).isAir());
+            assertFalse(state(p,8,10,70,1).isAir());
+        }
+    }
 }

@@ -355,4 +355,205 @@ class CityRoadsTest {
         plan(horizon,0,1,tagged,road("secondary",info("Australia",true,0,2,7,50)));
         assertEquals(1,horizon.scales);
     }
+
+    private static final String US = "United States";
+
+    private static CityRoads v5(Road r, double scale) {
+        return CityRoads.design(r, CityPlan.rank(r.kind()), scale, true);
+    }
+
+    @Test void onlyUnmeasuredOrdinaryUrbanOneWaySecondariesGainTwoCompactLanes() {
+        for (String country : List.of(US,"Japan","")) for (int speed : new int[]{0,1,50})
+            for (int direction : new int[]{-1,0,1}) {
+                var i = info(country,true,direction,0,0,speed);
+                var r = new Road(-64,8,64,8,"secondary",false,false,direction == 0,0,0,0,i);
+                assertEquals(1,CityRoads.design(r,5,1).lanes);
+                for (double scale : new double[]{.1,.5,1,2.5,10}) {
+                    var p = v5(r,scale);
+                    assertEquals(2,p.lanes);
+                    assertEquals(Math.clamp(2.75/scale,.5,16),p.radius,1e-9);
+                    assertTrue(p.extent <= 18);
+                }
+            }
+
+        var i = info(US,true,1,0,0,0);
+        for (Road r : List.of(new Road(0,0,64,0,"secondary",false,false,true,0,0,0),
+                road("secondary",info(US,true,0,0,0,0)),
+                road("secondary",info(US,false,1,0,0,0)),road("secondary",info(US,true,1,1,0,0)),
+                road("secondary",info(US,true,1,3,0,0)),road("secondary",info(US,true,1,0,8,0)),
+                road("secondary",info(US,true,1,-1,0,0)),road("secondary",info(US,true,1,0,-1,0)),
+                road("secondary",info(US,true,1,0,Double.NaN,0)),road("secondary",info(US,true,1,0,0,-1)),
+                road("secondary",info(US,true,1,0,0,51)),road("secondary",info(US,true,1,0,0,90)),
+                road("secondary",new RoadInfo(1,true,false,0,0,0,"","",US,true)),
+                road("secondary",new RoadInfo(1,false,true,0,0,0,"","",US,true)),
+                road("secondary",new RoadInfo(1,false,false,0,0,0,"","alley",US,true)),
+                road("secondary",new RoadInfo(1,false,false,0,0,0,"living_street","",US,true)),
+                road("secondary",new RoadInfo(1,false,false,0,0,0,"link","",US,true)),
+                road("secondary",new RoadInfo(1,false,false,0,0,0,"secondary_link","",US,true)),
+                new Road(0,0,64,0,"secondary",true,false,true,0,0,0,i),
+                new Road(0,0,64,0,"secondary",false,true,true,0,0,0,i),
+                new Road(0,0,64,0,"secondary",false,false,true,1,0,0,i),
+                new Road(0,0,64,0,"secondary",false,false,true,-1,0,0,i),
+                road("path",i),road("residential",i),road("tertiary",i),road("primary",i))) {
+            var old = CityRoads.design(r,CityPlan.rank(r.kind()),1);
+            var now = v5(r,1);
+            assertEquals(old.lanes,now.lanes,r::toString);
+            assertEquals(old.radius,now.radius,r::toString);
+            assertEquals(old.extent,now.extent,r::toString);
+        }
+        assertEquals(1,CityRoads.design(road("secondary",i),4,1,true).lanes);
+        assertEquals(1,CityRoads.design(road("tertiary",i),5,1,true).lanes);
+    }
+
+    @Test void edgeLinesUseTravelAndShoulderBlocksButNeverCurbsOrRamps() {
+        for (int direction : new int[]{-1,1}) {
+            var rural = road("secondary",info(US,false,direction,1,0,50));
+            for (var p : List.of(v5(rural,1), v5(road("secondary",info(US,false,direction,2,8.99,50)),1),
+                    v5(road("primary",info(US,true,direction,3,12,90)),1),
+                    v5(road("primary",new RoadInfo(direction,true,true,1,0,90,"","",US,true)),.5))) {
+                assertTrue(p.marked);
+                for (int sign : new int[]{-1,1}) assertSame(GRAY_CONCRETE,paint(p,sign*(p.travelRadius-.3),0));
+            }
+            for (var p : List.of(v5(rural,.65/.75), v5(road("secondary",info(US,false,direction,2,9,50)),1),
+                    v5(road("primary",info(US,false,direction,2,7,80)),1.5),
+                    v5(road("motorway",info(US,true,direction,2,0,40)),1),
+                    v5(road("secondary",new RoadInfo(direction,false,true,2,7,40,"","",US,true)),1))) {
+                double left = direction * (p.travelRadius - Math.min(.5,.3/p.scale));
+                assertSame(YELLOW_TERRACOTTA,paint(p,left,0));
+                assertSame(WHITE_CONCRETE,paint(p,-left,0));
+                assertSame(p.lanes == 1 ? GRAY_CONCRETE : WHITE_CONCRETE,paint(p,0,0));
+                assertSame(GRAY_CONCRETE,p.paving(Math.abs(left),left,0,1,0,false,2));
+            }
+        }
+    }
+
+    @Test void v5KeepsHalfOpenTiesDashPhaseAndOneBlockOfTangentAtRoundCaps() {
+        var avenue = v5(road("secondary",info(US,true,1,0,0,0)),1);
+        assertSame(WHITE_CONCRETE,paint(avenue,-.5,0));
+        assertSame(GRAY_CONCRETE,paint(avenue,.5,0));
+        assertSame(GRAY_CONCRETE,paint(avenue,0,3.048));
+        assertSame(WHITE_CONCRETE,paint(avenue,0,-12.192));
+        var wide = road("primary",info(US,true,0,4,14,50));
+        var p = v5(wide,1);
+        for (double side : new double[]{0,3.5}) {
+            assertSame(side == 0 ? YELLOW_TERRACOTTA : WHITE_CONCRETE,
+                    p.paving(Math.sqrt(side*side+1.0000005),side,0,.6,.8,false,1));
+            assertSame(GRAY_CONCRETE,p.paving(Math.sqrt(side*side+1.000002),side,0,.6,.8,false,1));
+        }
+        assertSame(YELLOW_TERRACOTTA,CityRoads.design(wide,6,1).paving(3,0,0,1,0,false,1));
+    }
+
+    @Test void suppliedRoadAttributesSortBeforeUnknownsAndNumbersSortNumerically() {
+        var missing = info("",false,0,0,0,0);
+        assertTrue(CityRoads.INFO_ORDER.compare(missing,null)<0);
+        for (var supplied : List.of(info(US,false,0,0,0,0),info("",true,0,0,0,0),info("",false,1,0,0,0),
+                info("",false,0,1,0,0),info("",false,0,0,7,0),info("",false,0,0,0,40),
+                new RoadInfo(0,true,false,0,0,0,null,null,null,false),
+                new RoadInfo(0,false,true,0,0,0,null,null,null,false),
+                new RoadInfo(0,false,false,0,0,0,"link",null,null,false),
+                new RoadInfo(0,false,false,0,0,0,null,"alley",null,false))) {
+            assertTrue(CityRoads.INFO_ORDER.compare(supplied,missing)<0,supplied::toString);
+            assertTrue(CityRoads.INFO_ORDER.compare(missing,supplied)>0);
+        }
+        assertTrue(CityRoads.INFO_ORDER.compare(info("",false,0,2,0,0),info("",false,0,10,0,0))<0);
+        assertTrue(CityRoads.INFO_ORDER.compare(info("",false,0,0,7,0),info("",false,0,0,12,0))<0);
+    }
+
+    private static class Urban extends Plain {
+        @Override public boolean urbanCities() { return true; }
+        @Override public boolean overtureCities() { return true; }
+    }
+
+    private static final int X = -20_000_000, Z = -10_000_000;
+
+    private static CityPlan rotated(Road... roads) {
+        return CityPlan.build(X,Z,1,new Urban(),new Features(List.of(),List.of(roads)),f -> {
+            throw new AssertionError("No buildings");
+        });
+    }
+
+    private static Road carriageway(double dx, double dz, double offset, int direction, boolean reverse) {
+        double x = X+8+offset*dz, z = Z+8-offset*dx;
+        int sign = reverse ? -1 : 1;
+        return new Road(x-sign*64*dx,z-sign*64*dz,x+sign*64*dx,z+sign*64*dz,"secondary",false,false,true,
+                0,0,0,info(US,true,sign*direction,0,0,0));
+    }
+
+    @Test void opposingCarriagewaysKeepSeparatePavementAndOnlyOneThinBrokenStripeEach() {
+        for (double angle : new double[]{0,30,90,-55}) for (int spacing : new int[]{7,8}) {
+            double dx = Math.cos(Math.toRadians(angle)), dz = Math.sin(Math.toRadians(angle));
+            var expected = rotated(carriageway(dx,dz,-spacing*.5,1,false),carriageway(dx,dz,spacing*.5,-1,false));
+            for (int mask=0;mask<4;mask++) {
+                var a = carriageway(dx,dz,-spacing*.5,1,(mask&1)!=0);
+                var b = carriageway(dx,dz,spacing*.5,-1,(mask&2)!=0);
+                assertSamePlan(expected,rotated(a,b));
+                assertSamePlan(expected,rotated(b,a));
+            }
+            int travel = 0, paint = 0;
+            for (int scan=0;scan<16;scan++) {
+                int strips = 0, left = 0, right = 0;
+                boolean asphalt = false;
+                for (int across=0;across<16;across++) {
+                    boolean horizontal = Math.abs(dx) >= Math.abs(dz);
+                    int x = horizontal ? scan : across, z = horizontal ? across : scan;
+                    double side = (x-7.5)*dz - (z-7.5)*dx;
+                    double distance = Math.abs(Math.abs(side)-spacing*.5);
+                    var cell = expected.cells[z*16+x];
+                    Block block = cell == null ? null : cell.state(64,1).getBlock();
+                    boolean paved = block == GRAY_CONCRETE || block == WHITE_CONCRETE;
+                    assertEquals(distance <= 2.75,paved);
+                    if (!asphalt && paved) strips++;
+                    asphalt = paved;
+                    if (paved) travel++;
+                    if (block == WHITE_CONCRETE) {
+                        assertTrue(distance <= .5+1e-8,"Unexpected stripe at offset " + distance);
+                        if (side < 0) left++; else right++;
+                        paint++;
+                    }
+                }
+                if (scan >= 6 && scan <= 9) assertEquals(2,strips,"A gap between carriageways");
+                assertTrue(left <= 1 && right <= 1,"At most one painted block across each stripe");
+            }
+            assertTrue(paint > 0 && paint*10 <= travel);
+        }
+    }
+
+    @Test void rotatedDeadEndAndClippedContinuationAgreeUpToTheTangentLimit() {
+        var i = info(US,true,0,4,14,50);
+        // Cell (8,8) lies one block past the endpoint. Subtracting world coordinates loses a few ulps.
+        double x = X+8.5-.8, z = Z+8.5-.6;
+        var whole = new Road(x-64,z-48,x+64,z+48,"primary",false,false,false,0,0,0,i);
+        var next = new Road(x,z,x+64,z+48,"primary",false,false,false,0,80,0,i);
+        for (int remaining : new int[]{0,80}) {
+            var end = new Road(x-64,z-48,x,z,"primary",false,false,false,0,0,remaining,i);
+            var p = rotated(end);
+            assertTrue(p.cells[8*16+8].state(64,1).is(YELLOW_TERRACOTTA));
+            assertTrue(p.cells[9*16+9].state(64,1).is(GRAY_CONCRETE));
+            assertSamePlan(p,rotated(reversed(end)));
+            assertSamePlan(rotated(whole),rotated(end,next));
+            assertSamePlan(rotated(whole),rotated(reversed(next),reversed(end)));
+        }
+    }
+
+    @Test void shallowBendsKeepTheOutsideHighwayEdgeAndSolidMedianContinuous() {
+        for (int angle : new int[]{10,30}) for (boolean motorway : new boolean[]{false,true}) {
+            double slope = Math.tan(Math.toRadians(angle));
+            String kind = motorway ? "motorway" : "primary";
+            var i = motorway ? info(US,false,1,2,0,100) : info(US,true,0,4,14,50);
+            var a = new Road(-64,8.5,7.5,8.5,kind,false,false,motorway,0,0,0,i);
+            var b = new Road(7.5,8.5,71.5,8.5+64*slope,kind,false,false,motorway,0,0,0,i);
+            var p = plan(new Urban(),0,1,a,b);
+            assertSamePlan(p,plan(new Urban(),0,1,b,a));
+            int gaps = 0;
+            for (int x=0;x<16;x++) {
+                boolean solid = false;
+                for (int z=0;z<16;z++) {
+                    var cell = p.cells[z*16+x];
+                    if (cell != null && cell.state(64,1).is(YELLOW_TERRACOTTA)) solid = true;
+                }
+                if (!solid) gaps++;
+            }
+            assertTrue(gaps <= 1,"Outside edge or solid centre at " + angle + " degrees");
+        }
+    }
 }
