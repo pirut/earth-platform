@@ -148,6 +148,31 @@ class CityFarOverlayTest {
         }
     }
 
+    @Test void openFrameMatchesDenseSamplesAcrossWaterAndNegativeHeights() throws Exception {
+        var details = new io.earthplatform.geography.globe.BuildingDetails("tower", "", false,
+                "bridge_structure", "transportation", 110, 0, "", "", "", "", "", 0, List.of());
+        var tower = new CitySource.Building(1, List.of(new double[]{-.3,6.2,33.1,6.2,33.1,10.8,-.3,10.8}),
+                110, 0, "", null, new CitySource.BuildingShape(7, false, true, null, details));
+        var bridge = new CitySource.Road(17,-100,17,200,"primary",false,true,false,3,100,100);
+        int[] flags = new int[128*128];
+        java.util.Arrays.fill(flags, CityWaterfront.WATERWAY);
+        var f = new CitySource.Features(List.of(tower), List.of(bridge), CityWaterfront.raster(0,0,128,flags));
+        for (int level = 1; level <= 3; level++) {
+            var t = new Terrain(-29, -17) {
+                public boolean detailedCities() { return true; }
+                public boolean horizonCities() { return true; }
+                public boolean urbanCities() { return true; }
+                public boolean overtureCities() { return true; }
+            };
+            int step = 1 << level;
+            var p = CityPlan.build(0,0,step,t,f,b -> new CityBuilding(b,1,t));
+            var foot = p.cells[16*(8/step)];
+            assertEquals(93,foot.top());
+            assertTrue(foot.state(-16,step).is(Blocks.STONE_BRICKS));
+            parity(level, p, column(level, -1, 96, -29, -17, false, false));
+        }
+    }
+
     @Test void wetBridgeLeavesWaterAndItsDropsUnderTheDeck() throws Exception {
         for (int level = 1; level <= 3; level++) {
             var t = new Terrain(55, 65);

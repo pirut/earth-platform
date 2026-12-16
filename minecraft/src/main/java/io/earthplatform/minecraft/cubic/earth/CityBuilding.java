@@ -97,6 +97,7 @@ final class CityBuilding {
     private final CityHalls hall;
     final CityPyramid pyramid;
     final CityMappedRoof cap;
+    final CityBridgeFrame frame;
     record RoofBand(long sourceId, int ground, int base, int height) {}
     final RoofBand roofBand;
     private final boolean clippedPyramid, gallery;
@@ -110,6 +111,7 @@ final class CityBuilding {
     /** A solid gallery course keeps the original footprint and any fitted pitch. Never cache this copy. */
     CityBuilding(CityBuilding part, Building feature, CityBuilding span) {
         gallery = true;
+        frame = null;
         urban = true;
         id = part.id;
         rings = part.rings;
@@ -194,6 +196,7 @@ final class CityBuilding {
         if (detailed && feature.parent() != null) {
             hall = null;
             cap = null;
+            frame = null;
             roofBand = null;
             lowRise = null;
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
@@ -272,6 +275,8 @@ final class CityBuilding {
         top = ground + h;
         cap = terrain.overtureCities() && hall == null && pyramid == null && !joined && spire == null
                 ? CityMappedRoof.prepare(feature, height, scale, lowRise != null) : null;
+        frame = terrain.overtureCities() && member == null && hall == null && pyramid == null
+                && cap == null && lowRise == null ? CityBridgeFrame.prepare(feature, scale) : null;
         // Only a complete raised part with no independent evidence can yield to a mapped cap.
         var shape = feature.shape();
         roofBand = terrain.overtureCities() && feature.base() > 0 && feature.parent() == null
@@ -519,7 +524,9 @@ final class CityBuilding {
             this(building, roof, eave, along, u, v, edge, entry, corner, chimney, dormer, inset, end, kit, Integer.MIN_VALUE);
         }
         int bottom() { return building.bottom; }
+        boolean portal() { return building.frame != null && !edge; }
         BlockState state(int y, int voxel) {
+            if (building.frame != null) return building.frame.block(this, y, voxel).defaultBlockState();
             if (building.pyramid != null) return building.pyramid.state(this, y, voxel);
             return building.lowRise != null && y > building.bottom ? building.lowRise.state(this, y, voxel)
                     : building.block(this, y, voxel).defaultBlockState();
@@ -547,6 +554,7 @@ final class CityBuilding {
     Slice sample(double x, double z, int voxel, boolean spireTip) {
         // Retain the DEM until the existing query supplies a complete landmark outline.
         if (clippedPyramid) return null;
+        if (frame != null) return frame.sample(this, x, z, voxel);
         if (pyramid != null) return pyramid.sample(this, x, z, voxel);
         if (lowRise != null) return lowRise.sample(this, x, z, voxel);
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
@@ -664,6 +672,7 @@ final class CityBuilding {
      * for tall thin/elongated/diagonal footprints so they stay continuous at L1–L3 without bloating into streets.
      */
     Slice sampleThinCell(double cellMinX, double cellMinZ, int step, boolean centreMissed) {
+        if (frame != null) return frame.sample(this, cellMinX + step*.5, cellMinZ + step*.5, step);
         double cellMaxX = cellMinX + step, cellMaxZ = cellMinZ + step;
         if (maxX < cellMinX || minX > cellMaxX || maxZ < cellMinZ || minZ > cellMaxZ) return null;
 

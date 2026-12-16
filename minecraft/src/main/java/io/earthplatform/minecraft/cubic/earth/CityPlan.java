@@ -149,13 +149,16 @@ final class CityPlan {
             }
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
-            if (urban && step > 1 && (f.height() >= 36 || b.top - b.ground >= 36) && b.isThinFor(step)) {
+            if (step > 1 && (b.frame != null ||
+                    urban && (f.height() >= 36 || b.top - b.ground >= 36) && b.isThinFor(step))) {
                 int x1 = Math.max(minX, Math.floorDiv((int) Math.floor(b.minX) - x0, step));
                 int x2 = Math.min(maxX, Math.floorDiv((int) Math.floor(b.maxX) - x0, step));
                 int z1 = Math.max(minZ, Math.floorDiv((int) Math.floor(b.minZ) - z0, step));
                 int z2 = Math.min(maxZ, Math.floorDiv((int) Math.floor(b.maxZ) - z0, step));
                 for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
-                    CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
+                    // Frames test the entire aligned cell, even when its centre hits the portal.
+                    CityBuilding.Slice sample = b.frame == null
+                            ? b.sample(x0 + x*step + half, z0 + z*step + half, step) : null;
                     if (sample == null) sample = b.sampleThinCell(x0 + x*step, z0 + z*step, step, compactSpire);
                     if (sample != null) plan.cell(x, z).add(sample);
                 }
@@ -459,6 +462,7 @@ final class CityPlan {
         private CityGround.Spill spill;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
+        private boolean hasFrame;
         private boolean footwayOnly = true;
         private int nodeX, nodeZ;
         int top() { return top; }
@@ -480,7 +484,7 @@ final class CityPlan {
             return shore == null && road == null && parts == null && bridge == null && suspension == null;
         }
         int mappedWater() { return shore == null ? Integer.MIN_VALUE : shore.waterLevel(); }
-        boolean overWater() { return shore != null ? shore.overWater() : wet && (bridge != null || suspension != null); }
+        boolean overWater() { return shore != null ? shore.overWater() : wet && (bridge != null || suspension != null || hasFrame); }
         boolean open() { return (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
 
         private void add(CityBuilding.Slice slice) {
@@ -610,8 +614,11 @@ final class CityPlan {
             if (parts != null) {
                 // No solid plinth across a mapped river or bay. Small shoreline discrepancies
                 // are left to the foundation, as are steep-sided lots on sloping streets.
-                if (wet && water - ground > 2) parts = null;
-                else {
+                if (wet) {
+                    boolean deep = water - ground > 2;
+                    parts.removeIf(p -> p.building().frame == null ? deep : p.roof() <= waterTop);
+                }
+                if (!parts.isEmpty()) {
                     // A taller inferred slice would stamp air through the pitch and a flat roof above it.
                     // Tag bands with this cell so the same outline still fills its own extensions.
                     if (mappedRoofs != null && parts.size() > 1) for (var part : parts) {
@@ -622,12 +629,16 @@ final class CityPlan {
                             suspension != null && p.roof() >= suspension.deck - 2 ||
                             mappedRoofs != null && p.building().cap == null &&
                                     mappedRoofs.get(p.building().roofBand) == this);
-                    if (parts.isEmpty()) parts = null;
                 }
+                if (parts.isEmpty()) parts = null;
             }
             if (parts != null) {
                 parts.sort(PART_ORDER);
-                if (parts.getLast().building().ground == parts.getLast().bottom()) road = null;
+                for (var p : parts) if (p.building().frame != null) hasFrame = true;
+                if (hasFrame) {
+                    // A street survives only if every grounded owner leaves it open.
+                    for (var p : parts) if (p.bottom() == p.building().ground && !p.portal()) road = null;
+                } else if (parts.getLast().building().ground == parts.getLast().bottom()) road = null;
             }
             if (wet && road != null) {
                 if (road.design != null) crossing = false;
@@ -704,7 +715,8 @@ final class CityPlan {
             if (pierTop != Integer.MIN_VALUE) low = Math.min(low, ground + 1);
             if (parts != null) for (var p : parts) {
                 int base = p.bottom();
-                low = Math.min(low, base == p.building().ground ? Math.min(base, ground) : base);
+                if (wet && p.building().frame != null) low = Math.min(low, waterTop+1);
+                else low = Math.min(low, base == p.building().ground ? Math.min(base, ground) : base);
                 top = Math.max(top, p.roof());
             }
             if (suspension != null) {
@@ -737,6 +749,28 @@ final class CityPlan {
             if (road != null && !road.verge() && y>roadY && y<=roadY+4) return true;
             for (Deck d : decks) if (!d.street.verge() && y>d.y && y<=d.y+4) return true;
             return false;
+        }
+
+        private boolean frameVisible(CityBuilding.Slice part, int y, int voxel) {
+            int row = Math.floorDiv(y, voxel);
+            int bottom = Math.min(part.bottom(), ground);
+            int water = wet ? Math.max(waterTop, mappedWater()) : mappedWater();
+            if (row < Math.floorDiv(bottom, voxel) || row > Math.floorDiv(part.roof(), voxel)
+                    || row <= Math.floorDiv(water, voxel)) return false;
+            if (road != null && y >= roadBed && y <= roadY+4) return false;
+            return !deckBand(Math.min(y, part.roof()));
+        }
+
+        // Defer only the frame between stacked carriageways, including high decks in
+        // the bracing. A verge by itself owns its rail and support, not a travel lane.
+        private boolean deckBand(int y) {
+            if (decks == null) return false;
+            int from = Integer.MAX_VALUE, to = Integer.MIN_VALUE;
+            for (Deck d : decks) if (!d.street.verge()) {
+                from = Math.min(from, d.bed);
+                to = Math.max(to, d.y + 6);
+            }
+            return y >= from && y <= to;
         }
 
         boolean replaced(int y) {
@@ -776,8 +810,11 @@ final class CityPlan {
             if (parkEdge && y > Math.max(top,ground)+4) return null;
             if (shore != null && road == null && parts == null && bridge == null && suspension == null)
                 return shore.state(y, voxel);
-            if (shore != null && y < structureLow) return shoreState(y, voxel);
-            if (!replaced(y)) {
+            // The frame's base can be in the upper half of the first voxel, above its centre.
+            boolean frameBase = hasFrame && voxel > 1 && y < structureLow
+                    && Math.floorDiv(y, voxel) == Math.floorDiv(structureLow, voxel);
+            if (shore != null && y < structureLow && !frameBase) return shoreState(y, voxel);
+            if (!replaced(y) && !frameBase) {
                 if (shore == null || y > top) return null;
                 return shoreState(y, voxel);
             }
@@ -811,6 +848,13 @@ final class CityPlan {
                         ? CUT_SANDSTONE : SMOOTH_QUARTZ).defaultBlockState();
             if (parts != null) {
                 for (var p : parts) {
+                    if (p.building().frame != null) {
+                        // Only a frame's air is transparent. Ordinary doorways still own their air.
+                        if (!frameVisible(p, y, voxel)) continue;
+                        BlockState member = p.state(y, voxel);
+                        if (!member.isAir()) return member;
+                        continue;
+                    }
                     if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel);
                     if (p.bottom() == p.building().ground && y < p.bottom() && y >= ground)
                         return p.state(y, voxel);
@@ -823,9 +867,19 @@ final class CityPlan {
                         case 4 -> OCHRE_FROGLIGHT.defaultBlockState();
                         default -> IRON_BARS.defaultBlockState();
                     };
+                if (hasFrame && voxel > 1 && Math.floorDiv(roadY, voxel) == Math.floorDiv(y, voxel))
+                    return road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
-                if (y < roadY && y >= (shore == null ? low : roadBed)) return STONE.defaultBlockState();
+                if (y < roadY && y >= (shore == null && !hasFrame ? low : roadBed)) return STONE.defaultBlockState();
+            }
+            if (hasFrame) {
+                if (road != null && y > roadY) return AIR.defaultBlockState();
+                BlockState surface = shoreState(y, voxel);
+                if (surface != null) return surface;
+                // Null lets the terrain (or a corrected grade) show through the opening.
+                int floor = wet ? waterTop : ground;
+                return Math.floorDiv(y, voxel) <= Math.floorDiv(floor, voxel) ? null : AIR.defaultBlockState();
             }
             if (road == null && ((bridge != null && y < (decks==null?deck:decks.getFirst().y)) || (y <= ground && parts == null)))
                 return shoreState(y, voxel);
