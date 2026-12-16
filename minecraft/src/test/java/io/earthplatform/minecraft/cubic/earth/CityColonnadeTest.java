@@ -8,6 +8,8 @@ import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.Use;
 import io.earthplatform.geography.globe.CityWaterfront;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
@@ -262,5 +264,114 @@ class CityColonnadeTest {
         var road = new Road(-40,-14.5,10,-14.5,"residential",false,false,false,0,50,50);
         var street = plan(-16,-16,1,HILL,new Features(f.buildings(),List.of(road))).cells[26];
         assertTrue(open(street,96,1));
+    }
+
+    @Test void denseCurvesAndBasesFallBackOnlyInTheirOwnBuckets() {
+        var curves = new ArrayList<Building>(List.of(ARCADE,PIER,PLINTH));
+        var bases = new ArrayList<>(curves);
+        var distant = new ArrayList<>(curves);
+        for (int i = 0; i < 512; i++) {
+            curves.add(painted(CURVE.clone(),18,16));
+            bases.add(post(-6.8,-13.5,.8,2));
+            var r = CURVE.clone();
+            for (int j = 0; j < r.length; j += 2) r[j] += 112;
+            distant.add(painted(r,17,15));
+            distant.add(post(100,-14,.8,2));
+        }
+        // Only the original pair could match. A first-N cutoff would depend
+        // on which end of the list contained it.
+        for (var dense : List.of(curves,bases)) for (var order : List.of(dense,dense.reversed())) {
+            var group = CityColonnade.find(order,-16,-16,16);
+            assertNull(group);
+        }
+        for (var order : List.of(distant,distant.reversed())) {
+            var features = new Features(order,List.of());
+            var full = plan(-16,-16,1,HILL,features).cells[26];
+            var probe = CityPlan.placementCell(-6,-15,HILL,features,b -> new CityBuilding(b,42,HILL));
+            assertTrue(full.state(96,1).is(SMOOTH_QUARTZ));
+            assertSame(full.state(104,1),probe.state(104,1));
+            var group = CityColonnade.find(order,-16,-16,128);
+            assertEquals(1,group.arcades.size());
+            assertEquals(1,group.plinths.size());
+        }
+    }
+
+    @Test void bothPlansCountTheWholeBucketOfASharedPier() {
+        var pier = post(-.1,-14.5,.7,15);
+        var base = post(-.1,-14.5,.9,2);
+        var curves = new ArrayList<>(List.of(ARCADE,pier,base));
+        var bases = new ArrayList<>(curves);
+        for (int i = 0; i < 8; i++) {
+            var r = CURVE.clone();
+            for (int j = 0; j < r.length; j += 2) r[j] -= 54;
+            curves.add(painted(r,18,16));
+            bases.add(post(-2.5,-14.5,.8,2));
+        }
+        for (var list : List.of(curves,bases)) for (var order : List.of(list,list.reversed())) {
+            for (int width : new int[]{16,32,64,128}) for (int x : new int[]{-width,0}) {
+                var group = CityColonnade.find(order,x,-16,width);
+                if (group == null) continue;
+                var b = new CityBuilding(pier,42,HILL);
+                var strip = CityColonnade.match(group,pier,b);
+                assertTrue(strip == null || !strip.place(pier,b,x,-16,width/16));
+            }
+        }
+    }
+
+    @Test void neighbouringSpansShareBaseGeometryButKeepTheirOwnClaims() {
+        var second = painted(CURVE.clone(),18,16);
+        var base = post(-5,-14.5,.9,2);
+        var west = post(-5.35,-14.5,.2,15);
+        var east = post(-4.65,-14.5,.2,16);
+        var red = new Building(6,base.rings(),2,0,"red",null,base.shape());
+        var pieces = List.of(base,ARCADE,west,second,east,red);
+        for (var order : List.of(pieces,pieces.reversed())) {
+            var group = CityColonnade.find(order,-16,-16,16);
+            var cache = new IdentityHashMap<Building,CityBuilding>();
+            for (var f : order) {
+                var b = new CityBuilding(f,42,HILL);
+                cache.put(f,b);
+                var span = CityColonnade.match(group,f,b);
+                if (span != null) assertTrue(span.place(f,b,-16,-16,1));
+            }
+            var first = group.arcades.get(ARCADE);
+            var other = group.arcades.get(second);
+            assertTrue(first.ownsPlinth(cache.get(base),26));
+            assertTrue(other.ownsPlinth(cache.get(base),27));
+            assertFalse(other.ownsPlinth(cache.get(base),26));
+            assertFalse(first.ownsPlinth(cache.get(red),26));
+            assertSame(cache.get(ARCADE),first.support(26));
+            assertSame(cache.get(second),other.support(27));
+        }
+    }
+
+    @Test void acrossTheNegativeSeamOnlyTheMatchingColourMaySupplyTheBase() {
+        var pier = post(-.15,-14.5,.6,15);
+        var base = post(.2,-14.5,.95,2);
+        var mismatch = new Building(6,base.rings(),2,0,"red",null,base.shape());
+        for (var plinth : List.of(base,mismatch)) {
+            var list = List.of(ARCADE,pier,plinth);
+            for (var order : List.of(list,list.reversed())) {
+                var features = new Features(order,List.of());
+                var cell = plan(-16,-16,1,HILL,features).cells[31];
+                var probe = CityPlan.placementCell(-1,-15,HILL,features,f -> new CityBuilding(f,42,HILL));
+                assertEquals(plinth == base,!open(cell,104,1));
+                assertSame(cell.state(104,1),probe.state(104,1));
+            }
+        }
+    }
+
+    @Test void aBaseClaimedInTwoCellsDoesNotYieldEitherSlice() {
+        var base = post(-5,-14.5,.9,2);
+        var west = post(-5.35,-14.5,.2,15);
+        var east = post(-4.65,-14.5,.2,15);
+        var pieces = List.of(base,ARCADE,west,east);
+        for (var order : List.of(pieces,pieces.reversed())) {
+            var layout = plan(-16,-16,1,HILL,new Features(order,List.of()));
+            for (int cell : new int[]{26,27}) {
+                assertFalse(open(layout.cells[cell],85,1));
+                assertTrue(open(layout.cells[cell],96,1));
+            }
+        }
     }
 }

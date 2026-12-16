@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.BuildingShape;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Use;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.function.Function;
@@ -20,8 +21,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class CityGalleryRoofTest {
     @BeforeAll static void boot() { SharedConstants.tryDetectVersion(); Bootstrap.bootStrap(); }
 
-    private record Hill(int grade, int style) implements CityPlan.Terrain {
-        public int land(int x, int z) { return z < 20 ? grade : 90; }
+    private record Hill(int grade, int style, boolean transpose) implements CityPlan.Terrain {
+        Hill(int grade, int style) { this(grade,style,false); }
+        public int land(int x, int z) { return (transpose ? x : z) < 20 ? grade : 90; }
         public int water(int x, int z) { return Integer.MIN_VALUE; }
         public double latitude(int x, int z) { return 45; }
         public double scale(int x, int z) { return 1; }
@@ -139,5 +141,102 @@ class CityGalleryRoofTest {
         var original = new CityBuilding(panel,42,t).sample(.5,4.5,1);
         assertEquals(original.roof(),cell.top());
         for (int y = original.bottom(); y <= original.roof(); y++) assertSame(original.state(y,1),cell.state(y,1));
+    }
+
+    @Test void crowdedPanelsKeepTheirGradeAndOutlyingGroupsDoNotConsumeLocalMatches() {
+        var t = new Hill(98,5);
+        var panel = panel(17,null);
+        var dense = new ArrayList<Building>(List.of(SPAN,panel));
+        var broad = new ArrayList<>(dense);
+        for (int i = 0; i < 512; i++) {
+            dense.add(new Building(100+i,List.of(arc()),18,16,"cream",null,SPAN.shape()));
+            var r = arc();
+            for (int j = 0; j < r.length; j += 2) r[j] += 144;
+            broad.add(new Building(700+i,List.of(r),17,15,"cream",null,SPAN.shape()));
+        }
+        for (var list : List.of(dense,broad)) for (var order : List.of(list,list.reversed())) {
+            var calls = new HashMap<Building,Integer>();
+            var bound = CityGalleryRoof.bind(order,f -> {
+                assertTrue(f == panel || f == SPAN);
+                assertNull(calls.put(f,1));
+                return new CityBuilding(f,42,t);
+            },-16,0,128);
+            assertEquals(list == dense ? 98 : 90,bound.apply(panel).ground);
+            var span = bound.apply(SPAN);
+            assertEquals(90,span.ground);
+            assertTrue(span.sample(-.5,4.5,1).state(105,1).is(SMOOTH_SANDSTONE));
+            assertEquals(2,calls.size());
+        }
+        for (var order : List.of(broad,broad.reversed())) {
+            var features = new Features(order,List.of());
+            var full = CityPlan.build(-16,0,1,t,features,b -> new CityBuilding(b,42,t)).cells[79];
+            var probe = CityPlan.placementCell(-1,4,t,features,b -> new CityBuilding(b,42,t));
+            assertEquals(111,full.top());
+            assertEquals(full.top(),probe.top());
+            for (int y = 105; y <= 111; y++) assertSame(full.state(y,1),probe.state(y,1));
+        }
+    }
+
+    private static Building transpose(Building f) {
+        var r = f.rings().getFirst().clone();
+        for (int i = 0; i < r.length; i += 2) {
+            double x = r[i];
+            r[i] = r[i+1];
+            r[i+1] = x;
+        }
+        return new Building(f.id(),List.of(r),f.height(),f.base(),f.colour(),null,f.shape());
+    }
+
+    @Test void aCrowdOnOneSideOfThePanelCannotSplitItsGrade() {
+        for (boolean swap : new boolean[]{false,true}) {
+            var t = new Hill(98,5,swap);
+            var span = swap ? transpose(SPAN) : SPAN;
+            var panel = swap ? transpose(panel(17,null)) : panel(17,null);
+            for (int offset : new int[]{64,65,67,71}) {
+                var parts = new ArrayList<>(List.of(span,panel));
+                for (int i = 0; i < 9; i++) {
+                    var r = arc();
+                    for (int j = 0; j < r.length; j += 2) {
+                        r[j] += offset;
+                        r[j+1] += .01*i;
+                    }
+                    var decoy = new Building(3+i,List.of(r),18,16,"cream",null,SPAN.shape());
+                    parts.add(swap ? transpose(decoy) : decoy);
+                }
+                for (int width : new int[]{16,32,64,128}) for (int origin : new int[]{-width,0}) {
+                    int x = swap ? 0 : origin, z = swap ? origin : 0;
+                    var narrow = parts.stream().filter(f -> !CityPlan.outside(f,x,z,width)).toList();
+                    var eightDecoys = parts.subList(0,parts.size()-1);
+                    for (var list : List.of(narrow,eightDecoys,parts)) {
+                        for (var order : List.of(list,list.reversed())) {
+                            var bound = CityGalleryRoof.bind(order,f -> {
+                                assertTrue(f == panel || f == span);
+                                return new CityBuilding(f,42,t);
+                            },x,z,width);
+                            assertEquals(90,bound.apply(panel).ground);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test void overlappingColoursResolveOnlyTheMatchingSpan() {
+        var t = new Hill(98,5);
+        var cream = panel(17,null);
+        var red = new Building(20,List.of(arc()),17,15,"red",null,SPAN.shape());
+        var tile = new Building(21,List.of(PANEL),21,17,"RED",null,cream.shape());
+        var pieces = List.of(red,cream,SPAN,tile);
+        for (var order : List.of(pieces,pieces.reversed())) {
+            var calls = new ArrayList<Building>();
+            var bound = CityGalleryRoof.bind(order,f -> {
+                calls.add(f);
+                return new CityBuilding(f,42,t);
+            },-16,0,16);
+            assertEquals(90,bound.apply(cream).ground);
+            assertEquals(List.of(cream,SPAN),calls);
+            assertEquals(90,bound.apply(tile).ground);
+            assertEquals(List.of(cream,SPAN,tile,red),calls);
+        }
     }
 }

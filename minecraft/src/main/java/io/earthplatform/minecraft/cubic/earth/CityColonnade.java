@@ -2,7 +2,10 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Use;
+import io.earthplatform.minecraft.cubic.earth.CityGalleryRoof.Bounds;
+import io.earthplatform.minecraft.cubic.earth.CityGalleryRoof.Bucket;
 import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.IdentityHashMap;
@@ -15,19 +18,90 @@ final class CityColonnade {
     private final int side;
     private final Path2D outline;
     private final BitSet piers = new BitSet(256);
-    private final Map<Building, Plinth> plinths;
+    private final Group group;
+    private Map<Plinth, Integer> claims;
     private CityBuilding span;
 
     private static final class Plinth {
         final Path2D outline;
-        CityBuilding resolved;
-        int cell = -1;
+        final Rectangle2D box;
 
-        Plinth(Path2D outline) { this.outline = outline; }
+        Plinth(Building f) {
+            outline = path(f.rings().getFirst());
+            box = outline.getBounds2D();
+        }
     }
 
-    private CityColonnade(Building feature, int side, Map<Building, Plinth> plinths) {
-        this.plinths = plinths;
+    // The centre of a shared pier can lie .75 m outside the plan. Include
+    // whole edge buckets, so adjoining plans count the same nearby candidates.
+    private static final class Buckets {
+        final int shift, left, north, columns, rows;
+        final Bucket[] bins;
+
+        Buckets(int x, int z, int width, int shift) {
+            this.shift = shift;
+            left = (x-1) >> shift;
+            north = (z-1) >> shift;
+            columns = ((x+width) >> shift) - left + 1;
+            rows = ((z+width) >> shift) - north + 1;
+            bins = new Bucket[columns * rows];
+        }
+
+        private int column(double x) { return ((int)Math.floor(x) >> shift) - left; }
+        private int row(double z) { return ((int)Math.floor(z) >> shift) - north; }
+
+        void add(Building f, double minX, double minZ, double maxX, double maxZ, Buckets strips) {
+            int x1 = Math.max(0, column(minX)), x2 = Math.min(columns-1, column(maxX));
+            int z1 = Math.max(0, row(minZ)), z2 = Math.min(rows-1, row(maxZ));
+            for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
+                // Each 4 m base bucket lies entirely in one 8 m strip bucket.
+                if (strips != null && !strips.hasColour((x+left)<<shift,(z+north)<<shift,f.colour())) continue;
+                int i = z*columns + x;
+                if (bins[i] == null) bins[i] = new Bucket();
+                bins[i].add(f);
+            }
+        }
+
+        Bucket at(double x, double z) {
+            int i = column(x), j = row(z);
+            if (i < 0 || i >= columns || j < 0 || j >= rows) return null;
+            return bins[j*columns + i];
+        }
+
+        boolean empty() {
+            for (var bin : bins) if (bin != null && bin.size() > 0) return false;
+            return true;
+        }
+
+        private boolean hasColour(int x, int z, String colour) {
+            var bin = at(x,z);
+            if (bin == null) return false;
+            for (int i = 0; i < bin.size(); i++) if (bin.get(i).colour().equals(colour)) return true;
+            return false;
+        }
+    }
+
+    static final class Group {
+        final List<CityColonnade> naves;
+        final List<CityColonnade> supports;
+        final Buckets strips, bases;
+        final Map<Building, Plinth> plinths;
+        final Map<Building, CityColonnade> arcades;
+        final Map<CityBuilding, Plinth> resolved;
+
+        Group(List<CityColonnade> naves, Buckets strips, Buckets bases) {
+            this.naves = naves;
+            this.strips = strips;
+            this.bases = bases;
+            plinths = bases == null ? Map.of() : Bucket.materialize(bases.bins, Plinth::new);
+            arcades = plinths.isEmpty() ? Map.of() : Bucket.materialize(strips.bins, f -> new CityColonnade(f, -1, this));
+            resolved = arcades.isEmpty() ? Map.of() : new IdentityHashMap<>(4);
+            supports = new ArrayList<>(naves);
+        }
+    }
+
+    private CityColonnade(Building feature, int side, Group group) {
+        this.group = group;
         this.feature = feature;
         this.side = side;
         outline = path(feature.rings().getFirst());
@@ -35,8 +109,10 @@ final class CityColonnade {
 
     // Include the halo for matches across chunk boundaries. Leave an ambiguous or
     // excessively busy group alone, independent of feature order. No extra lookups.
-    static List<CityColonnade> find(List<Building> buildings, int x0, int z0, int widthBlocks) {
-        List<CityColonnade> spans = null, arcades = null;
+    static Group find(List<Building> buildings, int x0, int z0, int widthBlocks) {
+        List<CityColonnade> spans = null;
+        Buckets strips = null;
+        Bounds box = null;
         int naves = 0;
         for (var f : buildings) {
             // Taller ground parts have their own tower and mast rules.
@@ -45,12 +121,16 @@ final class CityColonnade {
                     || f.parent() != null || f.rings().size() != 1) continue;
             double[] r = f.rings().getFirst();
             if (f.architecture() == null) {
+                // The outer 8 m bucket plus a .75 m pier radius fits inside the 12 m halo.
                 if (f.height()-f.base() > 3 || f.colour().isBlank() || f.details() != null
-                        || f.shape().landmarkRoof() != null || !curvedStrip(r)) continue;
-                var bases = plinths(buildings, f.colour(), x0, z0, widthBlocks);
-                if (bases.isEmpty()) continue;
-                if (arcades == null) arcades = new ArrayList<>(1);
-                arcades.add(new CityColonnade(f, -1, bases));
+                        || f.shape().landmarkRoof() != null || r.length < 24 || r.length > 258
+                        || CityPlan.outside(f, x0-9, z0-9, widthBlocks+18) || !curvedStrip(r)) continue;
+                if (strips == null) {
+                    strips = new Buckets(x0, z0, widthBlocks, 3);
+                    box = new Bounds();
+                }
+                box.set(r);
+                strips.add(f, box.minX-.75, box.minZ-.75, box.maxX+.75, box.maxZ+.75, null);
                 continue;
             }
             if (f.architecture().use() != Use.NAVE || !(f.architecture().radius() > 0)
@@ -65,9 +145,11 @@ final class CityColonnade {
             if (spans == null) spans = new ArrayList<>(1);
             spans.add(new CityColonnade(f, side, null));
         }
-        if (spans == null || naves > 8) return arcades;
-        if (arcades != null) spans.addAll(arcades);
-        return spans;
+        if (naves > 8) spans = null;
+        var bases = strips == null || strips.empty() ? null : plinths(buildings, x0, z0, widthBlocks, strips, box);
+        if (spans == null && bases == null) return null;
+        var group = new Group(spans == null ? List.of() : spans, strips, bases);
+        return group.naves.isEmpty() && group.arcades.isEmpty() ? null : group;
     }
 
     // A long, concave band. Twice its area divided by perimeter approximates
@@ -90,23 +172,25 @@ final class CityColonnade {
         return left && right && width >= 4 && width <= 24 && perimeter >= 16*width;
     }
 
-    private static Map<Building, Plinth> plinths(List<Building> buildings, String colour, int x0, int z0, int width) {
-        var bases = new IdentityHashMap<Building, Plinth>();
+    private static Buckets plinths(List<Building> buildings, int x0, int z0, int width,
+                                    Buckets strips, Bounds box) {
+        Buckets bases = null;
         for (var f : buildings) {
-            if (f.base() != 0 || f.height() != 2 || !colour.equals(f.colour()) || f.parent() != null
+            if (f.base() != 0 || f.height() != 2 || f.colour().isBlank() || f.parent() != null
                     || f.shape() == null || !f.shape().complete() || f.shape().pyramid() || f.architecture() != null
                     || f.details() != null || f.shape().landmarkRoof() != null || f.rings().size() != 1) continue;
             var r = f.rings().getFirst();
             int n = vertices(r);
-            // A local shaft reaches at most .75 blocks beyond the plan and
-            // its base at most two more. Far jobs may share a much larger query.
-            if (n < 4 || n > 12 || r[0] < x0-3 || r[0] > x0+width+3
-                    || r[1] < z0-3 || r[1] > z0+width+3) continue;
-            var base = path(r);
-            var box = base.getBounds2D();
-            if (box.getWidth() >= 1 && box.getWidth() <= 2 && box.getHeight() >= 1 && box.getHeight() <= 2
-                    && simple(r,n,box.getCenterX(),box.getCenterY()))
-                bases.put(f, new Plinth(base));
+            if (n < 4 || n > 12) continue;
+            box.set(r);
+            double w = box.maxX-box.minX, h = box.maxZ-box.minZ;
+            if (!(w >= 1 && w <= 2 && h >= 1 && h <= 2)) continue;
+            double x = box.minX + w*.5, z = box.minZ + h*.5;
+            // Cover the outer 4 m bucket plus the base's .5 m search radius.
+            if (x < x0-4.5 || x > x0+width+4.5 || z < z0-4.5 || z > z0+width+4.5
+                    || !simple(r,n,x,z)) continue;
+            if (bases == null) bases = new Buckets(x0, z0, width, 2);
+            bases.add(f, x-.5, z-.5, x+.5, z+.5, strips);
         }
         return bases;
     }
@@ -119,9 +203,14 @@ final class CityColonnade {
 
     private Plinth plinth(double x, double z, double w, double h) {
         Plinth found = null;
-        for (var base : plinths.values()) {
+        var bin = group.bases.at(x,z);
+        if (bin == null) return null;
+        for (int i = 0; i < bin.size(); i++) {
+            var f = bin.get(i);
+            if (!feature.colour().equals(f.colour())) continue;
+            var base = group.plinths.get(f);
             if (!base.outline.contains(x,z)) continue;
-            var box = base.outline.getBounds2D();
+            var box = base.box;
             if (box.getWidth()+1e-6 < w || box.getHeight()+1e-6 < h
                     || Math.hypot(x-box.getCenterX(), z-box.getCenterY()) > .5) continue;
             if (found != null) return null;
@@ -140,30 +229,29 @@ final class CityColonnade {
         return Math.hypot(r[j] - r[i], r[j+1] - r[i+1]);
     }
 
-    boolean arcade() { return plinths != null; }
+    boolean arcade() { return group != null; }
 
     boolean ownsPlinth(CityBuilding b, int cell) {
         if (!b.tinyPlinth()) return false;
         if (!arcade()) return true;
-        for (var base : plinths.values()) if (base.resolved == b && base.cell == cell) return true;
-        return false;
+        return claims != null && claims.getOrDefault(group.resolved.get(b), -1) == cell;
     }
 
     CityBuilding support(int cell) {
         return piers.get(cell) ? span : null;
     }
 
-    static CityColonnade match(List<CityColonnade> spans, Building f, CityBuilding b) {
+    static CityColonnade match(Group group, Building f, CityBuilding b) {
         if (f.base() != 0) {
             // Bind the exact slice owner as the ordinary plan resolves it, in either order.
-            for (var s : spans) if (s.feature == f) s.span = b;
+            for (var s : group.naves) if (s.feature == f) s.span = b;
+            var arcade = group.arcades.get(f);
+            if (arcade != null) arcade.span = b;
             return null;
         }
         if (f.height() == 2) {
-            for (var s : spans) if (s.arcade()) {
-                var base = s.plinths.get(f);
-                if (base != null) base.resolved = b;
-            }
+            var base = group.plinths.get(f);
+            if (base != null) group.resolved.put(b, base);
             return null;
         }
         if (f.height() < 8 || f.height() >= CityTowers.TOWER || f.parent() != null || f.architecture() != null
@@ -185,12 +273,21 @@ final class CityColonnade {
         if (n < 3 || n > 12) return null;
         double x = (b.minX+b.maxX)*.5, z = (b.minZ+b.maxZ)*.5;
         CityColonnade found = null;
-        for (var s : spans) {
-            if (s.feature.base() != f.height() || painted != s.arcade()) continue;
-            if (painted) {
-                if (f.shape() == null || f.shape().landmarkRoof() != null || n < 4
-                        || !s.feature.colour().equals(f.colour()) || !s.overlaps(r,x,z)) continue;
-            } else if (!s.touches(s.side, r, x, z) && !s.touches(s.side + 4, r, x, z)) continue;
+        if (painted) {
+            if (group.arcades.isEmpty() || f.shape() == null || f.shape().landmarkRoof() != null || n < 4) return null;
+            var bin = group.strips.at(x,z);
+            if (bin == null) return null;
+            for (int i = 0; i < bin.size(); i++) {
+                var strip = bin.get(i);
+                if (strip.base() != f.height() || !strip.colour().equals(f.colour())) continue;
+                var s = group.arcades.get(strip);
+                if (!s.overlaps(r,x,z)) continue;
+                if (found != null || !simple(r,n,x,z)) return null;
+                found = s;
+            }
+        } else for (var s : group.naves) {
+            if (s.feature.base() != f.height()) continue;
+            if (!s.touches(s.side, r, x, z) && !s.touches(s.side + 4, r, x, z)) continue;
             if (found != null || !simple(r,n,x,z)) return null;
             found = s;
         }
@@ -212,7 +309,7 @@ final class CityColonnade {
     }
 
     private static Path2D path(double[] ring) {
-        var path = new Path2D.Double();
+        var path = new Path2D.Double(Path2D.WIND_NON_ZERO, ring.length/2 + 1);
         path.moveTo(ring[0], ring[1]);
         for (int i = 2; i < ring.length; i += 2) path.lineTo(ring[i], ring[i+1]);
         path.closePath();
@@ -244,7 +341,14 @@ final class CityColonnade {
         if (cell >= 0) {
             piers.set(cell);
             // Only this pier's own base may yield its slice. Leave a shared base alone.
-            if (base != null) base.cell = base.cell == -1 || base.cell == cell ? cell : -2;
+            if (base != null) {
+                if (claims == null) {
+                    claims = new IdentityHashMap<>(2);
+                    group.supports.add(this);
+                }
+                Integer previous = claims.putIfAbsent(base, cell);
+                if (previous != null && previous != cell) claims.put(base, -2);
+            }
         }
         return true;
     }

@@ -118,7 +118,7 @@ final class CityPlan {
         CityPlan plan = new CityPlan();
         // A corrected water surface can sit six blocks below the old false shore.
         if (terrain.urbanCities() || shore != null || ground != null) plan.clearance = CANOPY_CLEARANCE;
-        if (terrain.overtureCities()) resolve = CityGalleryRoof.bind(features.buildings(), resolve);
+        if (terrain.overtureCities()) resolve = CityGalleryRoof.bind(features.buildings(), resolve, x0, z0, step*16);
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
         Map<CityBuilding.RoofBand, Cell> mappedRoofs = null;
@@ -266,7 +266,7 @@ final class CityPlan {
             if (urban && (c.parts != null || c.suspension != null)) c.clearCanopy = true;
             if (c.parts != null && c.parts.size() == 1 && c.parts.getFirst().building().ruins())
                 c.ruin = (features.waterfront().flags(x, z) & CityWaterfront.SAND) != 0 ? SANDSTONE : STONE_BRICKS;
-            if (porticos != null && c.parts != null) for (var portico : porticos) {
+            if (porticos != null && c.parts != null) for (var portico : porticos.supports) {
                 CityBuilding span = portico.support(cell);
                 if (span != null) c.support(span, portico, cell, CityGround.protectedVoxel(features.waterfront(),
                         x - (step>>1), z - (step>>1), step));
@@ -292,7 +292,7 @@ final class CityPlan {
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
     }
 
-    private static boolean outside(CitySource.Building feature, int x, int z, int width) {
+    static boolean outside(CitySource.Building feature, int x, int z, int width) {
         double[] ring = feature.rings().getFirst();
         boolean west = true, east = true, north = true, south = true;
         for (int i = 0; i < ring.length; i += 2) {
