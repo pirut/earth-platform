@@ -409,7 +409,7 @@
   "earthplatform.globe.satellite.credit": "EOxCloudless by EOX · Copernicus Sentinel 2016 · CC BY 4.0",
   "earthplatform.globe.satellite.streetsCredit": "OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors (ODbL)",
   "earthplatform.globe.credit": "NASA Blue Marble, AWS Terrain Tiles, ESA WorldCover",
-  "earthplatform.globe.offline": "Offline: showing the built-in map only",
+  "earthplatform.globe.offline": "Some map details are unavailable",
   "earthplatform.globe.loading": "Loading terrain%s",
   "earthplatform.globe.search": "Search a place or town",
   "earthplatform.globe.controls": "Drag to spin, scroll to zoom, click to place the pin",
