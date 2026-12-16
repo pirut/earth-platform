@@ -88,6 +88,8 @@ final class CityBuilding {
     private final long look;
     private final boolean bearing;
     private final CityLowRise lowRise;
+    final CityPyramid pyramid;
+    private final boolean clippedPyramid;
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -131,6 +133,9 @@ final class CityBuilding {
         reach = Math.max(1, (hi - lo) / 2);
         // A surveyed split retains the whole building's terrain anchor and facade choices.
         // Its own outline still controls orientation, windows, and footprint containment.
+        pyramid = CityPyramid.prepare(feature, terrain);
+        clippedPyramid = terrain.urbanCities() && feature.shape() != null
+                && feature.shape().pyramid() && !feature.shape().complete();
         boolean detailed = terrain.detailedCities();
         bearing = detailed && feature.parent() != null && feature.base() == 0;
         if (detailed && feature.parent() != null) {
@@ -169,8 +174,8 @@ final class CityBuilding {
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
         // OpenMapTiles gives unmeasured buildings a nominal five metres. Preserve mapped parts.
-        CityLowRise design = CityLowRise.prepare(feature, seed, terrain);
-        int h = feature.height();
+        CityLowRise design = pyramid == null ? CityLowRise.prepare(feature, seed, terrain) : null;
+        int h = pyramid == null ? feature.height() : pyramid.height;
         boolean nominal = h == 5 && feature.base() == 0;
         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
@@ -188,7 +193,7 @@ final class CityBuilding {
         }
         lowRise = h <= 24 ? design : null;
         // On unmapped false water an urban footprint stands on the street grade, not the channel.
-        ground = CityGround.anchor(terrain, x, z);
+        ground = pyramid == null ? CityGround.anchor(terrain, x, z) : pyramid.ground;
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;
@@ -407,12 +412,16 @@ final class CityBuilding {
                  double end, int kit) {
         int bottom() { return building.bottom; }
         BlockState state(int y, int voxel) {
+            if (building.pyramid != null) return building.pyramid.state(this, y, voxel);
             return building.lowRise != null && y > building.bottom ? building.lowRise.state(this, y, voxel)
                     : building.block(this, y, voxel).defaultBlockState();
         }
     }
 
     Slice sample(double x, double z, int voxel) {
+        // Retain the DEM until the existing query supplies a complete landmark outline.
+        if (clippedPyramid) return null;
+        if (pyramid != null) return pyramid.sample(this, x, z, voxel);
         if (lowRise != null) return lowRise.sample(this, x, z, voxel);
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;

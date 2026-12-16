@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * OpenMapTiles vector-tile layers used by the city generator (buildings, transportation, water,
@@ -14,7 +16,9 @@ import java.util.Locale;
  */
 final class CityTile {
     static final int EXTENT = 4096;
-    record Building(List<int[]> rings, int height, int base, String colour) {}
+    record Building(List<int[]> rings, int height, int base, String colour, long sourceId, boolean pyramid) {
+        Building(List<int[]> rings, int height, int base, String colour) { this(rings, height, base, colour, 0, false); }
+    }
     /** Optional OpenMapTiles road attributes. Missing numbers are 0. Direction is -1, 0 or +1 along the line. */
     record Tags(int direction, boolean ramp, boolean expressway, int lanes, double width, int speedKph,
                 String subclass, String service) {
@@ -33,8 +37,9 @@ final class CityTile {
     final List<Stroke> strokes = new ArrayList<>();
     private int points, paths;
     private boolean urban;
+    private final Set<Long> pyramids = new HashSet<>();
 
-    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, WATERWAY, PARK }
+    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, WATERWAY, PARK, POI }
 
     static CityTile read(byte[] data) throws IOException {
         return read(data, false);
@@ -49,6 +54,9 @@ final class CityTile {
             if (tag == 26) tile.layer(input.message());
             else input.skip(tag);
         }
+        // Layers may arrive in either order. Geometry is unchanged; this is evidence, not a colour.
+        if (urban && !tile.pyramids.isEmpty()) tile.buildings.replaceAll(b -> new Building(
+                b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
         return tile;
     }
 
@@ -70,6 +78,7 @@ final class CityTile {
             case "landuse" -> Layer.LANDUSE;
             case "waterway" -> urban ? Layer.WATERWAY : null;
             case "park" -> urban ? Layer.PARK : null;
+            case "poi" -> urban ? Layer.POI : null;
             default -> null;
         };
         if (kind == null) return;
@@ -109,9 +118,11 @@ final class CityTile {
     private void feature(Reader f, Layer layerKind, List<String> keys, List<Object> values) throws IOException {
         Reader tags = null, geometry = null;
         int type = 0;
+        long sourceId = 0;
         while (f.more()) {
             int tag = f.integer();
             switch (tag) {
+                case 8 -> sourceId = f.varint();
                 case 18 -> tags = f.message();
                 case 24 -> type = f.integer();
                 case 34 -> geometry = f.message();
@@ -119,12 +130,15 @@ final class CityTile {
             }
         }
         if (geometry == null) return;
-        if (layerKind == Layer.TRANSPORTATION) {
+        if (layerKind == Layer.POI) {
+            if (type != 1 || sourceId == 0) return;
+        } else if (layerKind == Layer.TRANSPORTATION) {
             if (type != 2 && type != 3) return;
         } else if (layerKind == Layer.WATERWAY ? type != 2 : type != 3) {
             return;
         }
         String kind = "", colour = "", surface = "", bridge = "", sub = "", service = "";
+        String name = "", english = "";
         int height = 5, base = 0, level = 0;
         boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
         boolean hiddenWaterway = false;
@@ -140,6 +154,8 @@ final class CityTile {
                 case "render_height" -> height = Math.clamp(n, 2, 900);
                 case "render_min_height" -> base = Math.max(0, n);
                 case "colour" -> colour = item.toString();
+                case "name" -> name = item.toString();
+                case "name:en" -> english = item.toString();
                 case "class" -> kind = item.toString();
                 case "subclass" -> sub = item.toString();
                 case "service" -> service = item.toString();
@@ -157,6 +173,11 @@ final class CityTile {
                         && !item.toString().equals("no") && !item.toString().equals("0")
                         && !item.toString().equals("false")) hiddenWaterway = true; }
             }
+        }
+        if (layerKind == Layer.POI) {
+            if (kind.equals("attraction") && (sub.equals("attraction") || sub.equals("archaeological_site"))
+                    && pyramidName(english.isBlank() ? name : english) && pyramids.size() < 65536) pyramids.add(sourceId);
+            return;
         }
         boolean isBuilding = false;
         boolean isRoad = false;
@@ -250,7 +271,7 @@ final class CityTile {
                     area += (long) line[j] * line[i + 1] - (long) line[i] * line[j + 1];
                 if (area > 0) {
                     rings = new ArrayList<>(1);
-                    if (isBuilding) buildings.add(new Building(rings, height, base, colour));
+                    if (isBuilding) buildings.add(new Building(rings, height, base, colour, urban ? sourceId : 0, false));
                     else areas.add(new Area(rings, areaFlags));
                 }
                 if (rings != null && area != 0) rings.add(line);
@@ -264,6 +285,15 @@ final class CityTile {
                 if (strokeFlags != 0) strokes.add(new Stroke(line, strokeFlags));
             }
         }
+    }
+
+    private static boolean pyramidName(String name) {
+        String words = " " + name.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ") + " ";
+        if (!words.contains(" pyramid ")) return false;
+        for (String excluded : new String[]{"hotel", "resort", "inn", "restaurant", "cafe", "shop", "store",
+                "mall", "museum", "bus", "stop", "tower", "apartments", "casino"})
+            if (words.contains(" " + excluded + " ")) return false;
+        return true;
     }
 
     private static boolean truthy(Object item) {

@@ -276,6 +276,7 @@ final class CityMassing {
 
     private static boolean eligible(CitySource.Building feature) {
         return feature != null && feature.base() == 0 && feature.height() >= MIN_HEIGHT
+                && (feature.shape() == null || !feature.shape().pyramid())
                 && feature.rings() != null && !feature.rings().isEmpty();
     }
 

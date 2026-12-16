@@ -33,8 +33,14 @@ public final class CitySource {
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
 
+    /** V4 source evidence. A complete outline has no surviving vector-tile cut edge. */
+    public record BuildingShape(long sourceId, boolean pyramid, boolean complete) {}
     /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
-    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
+    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent,
+                           BuildingShape shape) {
+        public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
+            this(id, rings, height, base, colour, parent, null);
+        }
         public Building(long id, List<double[]> rings, int height, int base, String colour) {
             this(id, rings, height, base, colour, null);
         }
@@ -273,7 +279,7 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    private record Lot(int index, Building building, Rectangle2D bounds, int edges) {}
+    private record Lot(int index, Building building, Rectangle2D bounds, int edges, List<double[]> cuts) {}
     private record Fragment(int tx, int ty, int index) {}
     private record Joined(Building building, List<Fragment> fragments) {}
     private record HaloLot(Index index, Lot lot) {}
@@ -450,6 +456,10 @@ public final class CitySource {
         Joined join(Lot lot, Map<Long, Index> queried) {
             Building house = lot.building;
             Area merged = area(house.rings);
+            BuildingShape shape = house.shape;
+            boolean pyramid = shape != null && shape.pyramid();
+            Lot whole = shape != null && shape.complete() ? lot : null;
+            List<double[]> cuts = new ArrayList<>(lot.cuts);
             boolean changed = false;
             List<Fragment> fragments = new ArrayList<>(4);
             fragments.add(fragment(lot.index));
@@ -478,6 +488,8 @@ public final class CitySource {
                         var other = candidates.get(i);
                         if (other.height() != house.height || other.base() != house.base ||
                                 !Objects.equals(other.colour(), house.colour)) continue;
+                        // A named landmark must never donate its shape to a touching neighbour.
+                        if (urban && other.sourceId() != (shape == null ? 0 : shape.sourceId())) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
                         Lot part = lot(u, v, i, other);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
@@ -489,6 +501,10 @@ public final class CitySource {
                         seen.set(i);
                         fragments.add(new Fragment(tileX(u), v, i));
                         queue.add(new Piece(u, v, part));
+                        if (part.building.shape != null && part.building.shape.complete()
+                                && (whole == null || Arrays.compare(part.building.rings.getFirst(),whole.building.rings.getFirst()) < 0)) whole=part;
+                        cuts.addAll(part.cuts);
+                        pyramid |= other.pyramid();
                         if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
                             merged.add(next);
                             changed = true;
@@ -497,10 +513,20 @@ public final class CitySource {
                 }
             }
             List<Fragment> members = List.copyOf(fragments);
-            if (!changed) return new Joined(house, members);
+            if (shape != null && pyramid && whole != null) {
+                // Prefer an existing uncut outline to the union of its buffered duplicates.
+                // Quantizing a clipped end can leave a tiny false cut on an otherwise whole
+                // monument. The complete source polygon already supplies every real edge.
+                BuildingShape exact=new BuildingShape(shape.sourceId(),true,true);
+                Building result = new Building(landmarkIdentity(identity(whole.bounds,house.height,house.base),exact),
+                        whole.building.rings,house.height,house.base,house.colour,null,exact);
+                return new Joined(result, members);
+            }
+            if (!changed && (shape == null || pyramid == shape.pyramid())) return new Joined(house, members);
             List<double[]> rings = outlines(merged);
-            Building result = rings.isEmpty() ? house : new Building(identity(merged.getBounds2D(), house.height, house.base),
-                    rings, house.height, house.base, house.colour);
+            BuildingShape joinedShape = shape == null ? null : new BuildingShape(shape.sourceId(), pyramid, complete(rings, cuts));
+            long id = landmarkIdentity(identity(merged.getBounds2D(), house.height, house.base), joinedShape);
+            Building result = rings.isEmpty() ? house : new Building(id, rings, house.height, house.base, house.colour, null, joinedShape);
             return new Joined(result, members);
         }
     }
@@ -525,12 +551,15 @@ public final class CitySource {
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
         Rectangle2D box = null;
+        List<double[]> cuts = new ArrayList<>();
         for (int[] line : b.rings()) {
             double[] p = project(tx, ty, line);
             for (int i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
                 if (jump(p, i, j, line)) return null;
                 if (box == null) box = new Rectangle2D.Double(p[i], p[i+1], 0, 0);
                 else box.add(p[i], p[i+1]);
+                if (urban && b.sourceId() != 0 && cut(line, i, j))
+                    cuts.add(new double[]{p[j], p[j+1], p[i], p[i+1]});
                 if (line[i] < 0) edges |= WEST;
                 if (line[i] > EXTENT) edges |= EAST;
                 if (line[i+1] < 0) edges |= NORTH;
@@ -539,8 +568,38 @@ public final class CitySource {
             rings.add(p);
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
-        Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(index, house, box, edges);
+        BuildingShape shape = urban && b.sourceId() != 0 ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty()) : null;
+        Building house = new Building(landmarkIdentity(identity(box, b.height(), b.base()), shape), rings, b.height(), b.base(), b.colour(), null, shape);
+        return new Lot(index, house, box, edges, cuts);
+    }
+
+    private static boolean cut(int[] ring, int i, int j) {
+        return ring[i] == ring[j] && (ring[i] <= -BUFFER || ring[i] >= EXTENT + BUFFER)
+                || ring[i+1] == ring[j+1] && (ring[i+1] <= -BUFFER || ring[i+1] >= EXTENT + BUFFER);
+    }
+
+    private static boolean complete(List<double[]> rings, List<double[]> cuts) {
+        for (double[] cut : cuts) {
+            double dx=cut[2]-cut[0], dz=cut[3]-cut[1], length=Math.hypot(dx,dz);
+            if (length == 0) continue;
+            double ux=dx/length, uz=dz/length;
+            // A former clip is incomplete only if a positive-length piece survives on
+            // the final boundary. A strip across its endpoints can extend outside a
+            // fully joined, sloping natural edge and incorrectly reject the landmark.
+            for (double[] ring : rings) for (int i=0,j=ring.length-2;i<ring.length;j=i,i+=2) {
+                double x=ring[j]-cut[0], z=ring[j+1]-cut[1], endX=ring[i]-cut[0], endZ=ring[i+1]-cut[1];
+                if (Math.abs(x*uz-z*ux)>1e-5 || Math.abs(endX*uz-endZ*ux)>1e-5) continue;
+                double from=x*ux+z*uz, to=endX*ux+endZ*uz;
+                if (Math.min(length,Math.max(from,to))-Math.max(0,Math.min(from,to))>1e-5) return false;
+            }
+        }
+        return true;
+    }
+
+    private static long landmarkIdentity(long id, BuildingShape shape) {
+        // Architecture caches must not reuse an earlier undecorated fragment after evidence
+        // arrives from another already-queried tile. Legacy worlds retain their exact IDs.
+        return shape == null || !shape.pyramid() ? id : id ^ (shape.complete() ? 0x505952414d49444cL : 0x505952414d494450L);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

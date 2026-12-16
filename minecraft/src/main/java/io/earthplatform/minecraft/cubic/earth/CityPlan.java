@@ -233,6 +233,7 @@ final class CityPlan {
                 plan.cells[cell] = null;
                 continue;
             }
+            if (c.pyramid != null) plan.clearance = Math.max(plan.clearance, c.clearTop - c.top);
             c.structureLow = c.low;
             if (c.shore != null) {
                 c.low = Math.min(c.low, c.shore.low());
@@ -362,6 +363,8 @@ final class CityPlan {
 
     static final class Cell {
         private List<CityBuilding.Slice> parts;
+        private CityBuilding.Slice pyramid;
+        private int clearTop;
         private Street road, bridge;
         private List<Street> elevated;
         private List<Deck> decks;
@@ -458,6 +461,19 @@ final class CityPlan {
                 water = waterTop = Integer.MIN_VALUE;
             }
             wet = water > ground;
+            if (parts != null) for (CityBuilding.Slice p : parts) if (p.building().pyramid != null) {
+                // The perimeter supplies the monument's datum; an elevated centre DEM is
+                // existing stone, not a new foundation. The mass owns its entire footprint.
+                pyramid=p;
+                parts=List.of(p);
+                road=null; bridge=null; elevated=null; decks=null; suspension=null; shore=null;
+                wet=false;
+                low=Math.min(ground,p.bottom());
+                top=p.roof();
+                clearTop=Math.max(ground+32,p.building().top+2);
+                if (clearCanopy) clearTop = Math.max(clearTop, top + CANOPY_CLEARANCE);
+                return true;
+            }
             // The span takes the place of the generic elevated deck. An independent
             // street or a low building beneath an approach still needs its own grade.
             if (suspension != null) { bridge = null; elevated = null; }
@@ -587,12 +603,17 @@ final class CityPlan {
         }
 
         boolean replaced(int y) {
+            if (pyramid != null) return y >= low && y <= clearTop;
             return y >= low && y <= (clearCanopy ? top + CANOPY_CLEARANCE
                     : Math.max(ground + 32, top + (decks == null ? 2 : 4)));
         }
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel) {
+            if (pyramid != null) {
+                if (!replaced(y)) return null;
+                return y > top ? AIR.defaultBlockState() : pyramid.state(y,voxel);
+            }
             if (clearCanopy && y > top && y <= top + CANOPY_CLEARANCE
                     && (voxel == 1 || Math.floorDiv(y, voxel) > Math.floorDiv(top, voxel))) return AIR.defaultBlockState();
             if (clearCanopy && bare() && fix == null)
