@@ -163,7 +163,7 @@ final class CityTile {
         int height = 5, base = 0, level = 0;
         boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
         boolean hiddenWaterway = false, hidden = false, industry = false;
-        boolean tenant = false, indoor = false;
+        boolean tenant = false, indoor = false, floorLabel = false;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -177,7 +177,10 @@ final class CityTile {
                     indoor |= n != 0;
                     if (layerKind == Layer.POI) tenant |= !Set.of("0", "no", "false").contains(item.toString());
                 }
-                case "level" -> tenant = true; // A floor-specific listing may be a tenant, even on level zero.
+                case "level" -> {
+                    floorLabel = true;
+                    if (layerKind == Layer.POI && !item.toString().equals("0")) tenant = true;
+                }
                 case "hide_3d" -> {
                     if (n != 0 && (!urban || layerKind != Layer.BUILDING)) return;
                     hidden |= n != 0;
@@ -211,7 +214,8 @@ final class CityTile {
         if (layerKind == Layer.POI) {
             CitySource.Use use = CityStructures.use(kind, sub);
             if (tenant && (use == CitySource.Use.CIVIC || use == CitySource.Use.WORSHIP)) use = CitySource.Use.OTHER;
-            labels.read(geometry, sourceId, use, sub);
+            // Level zero may describe a whole building by ID, but a floor label alone only counts as an occupant.
+            labels.read(geometry, sourceId, floorLabel ? CitySource.Use.OTHER : use, sub);
             if (sourceId == 0 || indoor) return;
             if (uses.size() < 32768) uses.merge(sourceId, use,
                     (a, b) -> a == b ? a : CitySource.Use.OTHER);

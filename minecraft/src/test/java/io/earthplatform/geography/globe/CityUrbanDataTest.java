@@ -309,7 +309,8 @@ class CityUrbanDataTest {
     @Test void tenantsAndWeakClassesCannotIdentifyAHall() throws Exception {
         for (var tags : List.<Map<String, Object>>of(Map.of("class", "shop"), Map.of("class", "attraction"),
                 Map.of("class", "library", "subclass", "books"), Map.of("class", "town_hall", "subclass", "community_centre"),
-                Map.of("class", "library", "level", 1), Map.of("class", "church", "indoor", "yes"))) {
+                Map.of("class", "church", "level", 0), Map.of("class", "library", "level", 1),
+                Map.of("class", "church", "indoor", "yes"))) {
             var poi = new Mvt().layer("building").polygon(Map.of(), rect(100, 100, 180, 180))
                     .layer("poi").point(1, tags, 140, 140);
             assertTrue(CityTile.read(poi.build(), true).structures(8192).isEmpty(), tags.toString());
@@ -319,6 +320,41 @@ class CityUrbanDataTest {
         var exactShop = new Mvt().layer("building").polygon(1, Map.of(), rect(100, 100, 180, 180))
                 .layer("poi").point(1, Map.of("class", "library", "subclass", "books"), 140, 140);
         assertTrue(CityTile.read(exactShop.build(), true).structures(8192).isEmpty());
+    }
+
+    @Test void levelZeroCanIdentifyAUniqueBuildingOrHiddenOutlineById() throws Exception {
+        int[] hall = rect(100, 100, 180, 180);
+        var bytes = new Mvt().layer("poi")
+                .point(1, Map.of("class", "place_of_worship", "level", 0), 140, 140)
+                .point(3, Map.of("class", "library", "level", "0"), 240, 140)
+                .layer("building").polygon(1, Map.of("hide_3d", 1), hall)
+                .polygon(2, Map.of("render_height", 14), hall)
+                .polygon(3, Map.of(), rect(200, 100, 280, 180)).build();
+        var tile = CityTile.read(bytes, true);
+        assertEquals(1, tile.outlines.size());
+        var parts = tile.structures(8192);
+        assertEquals(CitySource.Use.WORSHIP, parts.get(tile.buildings.getFirst()).use());
+        assertEquals(CitySource.Use.CIVIC, parts.get(tile.buildings.getLast()).use());
+        assertTrue(CityTile.read(bytes, false).structures(8192).isEmpty());
+    }
+
+    @Test void floorLabelsStillRejectTenantsAndAmbiguousIds() throws Exception {
+        int[] hall = rect(100, 100, 180, 180);
+        for (var tags : List.<Map<String, Object>>of(Map.of("class", "church", "level", 1),
+                Map.of("class", "church", "level", 0, "layer", 1),
+                Map.of("class", "church", "level", 0, "indoor", "yes"),
+                Map.of("class", "library", "level", 0, "subclass", "books"))) {
+            var bytes = new Mvt().layer("building").polygon(1, Map.of(), hall)
+                    .layer("poi").point(1, tags, 140, 140).build();
+            assertTrue(CityTile.read(bytes, true).structures(8192).isEmpty(), tags.toString());
+        }
+        var merged = new Mvt().layer("building").polygon(1, Map.of(), hall, rect(200, 100, 280, 180))
+                .layer("poi").point(1, Map.of("class", "church", "level", 0), 140, 140).build();
+        assertTrue(CityTile.read(merged, true).structures(8192).isEmpty());
+        var conflict = new Mvt().layer("building").polygon(1, Map.of(), hall)
+                .layer("poi").point(1, Map.of("class", "church", "level", 0), 140, 140)
+                .point(1, Map.of("class", "shop"), 140, 140).build();
+        assertTrue(CityTile.read(conflict, true).structures(8192).isEmpty());
     }
 
     @Test void budgetExhaustionCannotLeaveAPartialMatch() throws Exception {
