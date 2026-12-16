@@ -12,7 +12,7 @@ final class CityHalls {
     private final Architecture design;
     private final Use use;
     private final double halfWidth, crossing, offset;
-    private final boolean swap;
+    private final boolean swap, elongated;
     private final Block stone;
     private final int bay, shellRise;
 
@@ -21,6 +21,7 @@ final class CityHalls {
         this.design = design;
         use = design.use();
         swap = depth > reach;
+        elongated = Math.max(depth, reach) >= 1.5 * Math.min(depth, reach);
         halfWidth = Math.min(depth, reach);
         double a = axisX * design.x() + axisZ * design.z() - mid;
         double b = axisX * design.z() - axisZ * design.x() - across;
@@ -77,12 +78,29 @@ final class CityHalls {
                 eave = b.top - drop;
                 if (radial > r + 1) {
                     if (cross < r * .62) {
-                        roof -= (int)(drop * .37 * cross / (r * .62));
+                        roof -= (int)Math.round(cross / (r * .62));
                         if (cross > r * .62 - 1.2) detail = 1;
-                    } else roof = eave - (int)Math.clamp(3 - inset, 0, 3);
+                    } else {
+                        // Mapped cupolas can sit over the side aisles. Step the cornice at
+                        // the perimeter, keeping a continuous seat one block below their base.
+                        roof -= inset < 1 ? 3 : inset < 2 ? 2 : 1;
+                    }
                 }
             }
             case WORSHIP -> {
+                if (b.bottom > b.ground) {
+                    // A low ridge over a long span, or a shallow rounded cap over a chapel.
+                    int rise = Math.max(1, b.height * 2 / 3);
+                    eave = b.top - rise;
+                    if (elongated) {
+                        roof -= (int)Math.round(rise * Math.min(1, span / halfWidth));
+                    } else {
+                        double radius = Math.hypot(x - (b.minX + b.maxX) * .5, z - (b.minZ + b.maxZ) * .5);
+                        double t = radius / (radius + inset);
+                        roof = eave + (int)Math.round(rise * Math.sqrt(1 - t * t));
+                    }
+                    break;
+                }
                 int rise = Math.min(b.height / 3, Math.max(2, (int)Math.round(halfWidth * .65)));
                 eave = b.top - rise;
                 roof -= (int)Math.round(rise * Math.min(1, span / halfWidth));
@@ -116,6 +134,8 @@ final class CityHalls {
     Block block(Slice s, int y, int voxel) {
         CityBuilding b = s.building();
         int h = y - b.bottom;
+        if (use == Use.WORSHIP && b.bottom > b.ground)
+            return y >= s.roof() ? POLISHED_ANDESITE : y == s.eave() ? CUT_SANDSTONE : stone;
         if (h <= 0) return h == 0 ? SMOOTH_STONE : STONE_BRICKS;
         boolean near = voxel == 1;
         if (use == Use.DOME && y >= b.top - shellRise) {

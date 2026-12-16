@@ -102,6 +102,96 @@ class CityArchitectureTest {
         for (int y : new int[]{46,60,110}) assertFalse(centre.state(nave.ground+y,1).isAir());
     }
 
+    private static Tile splitHall(int extension) {
+        int[] hall = {900,920, 960,920, 960,890, 1080,890, 1080,920, 1240,920,
+                      1240,1080, 1080,1080, 1080,1110, 960,1110, 960,1080, 900,1080};
+        int[] parent = hall.clone();
+        parent[10] += extension;
+        parent[12] += extension;
+        return new Tile().building(10,130,0,true,parent)
+                .building(11,40,0,false,hall,box(840,960,30,40))
+                .building(12,56,40,false,round(1010,1000,52,8))
+                .building(13,100,56,false,round(1011,1000,50,19))
+                .building(14,120,100,false,round(1010,999,10,11))
+                .poi(13,"attraction").poi(10,"place_of_worship");
+    }
+
+    private List<Building> bySource(byte[] bytes) throws Exception {
+        return read(true,bytes).buildings().stream().sorted(java.util.Comparator
+                .comparingLong((Building b) -> b.shape().sourceId())
+                .thenComparingInt(b -> -b.rings().getFirst().length)).toList();
+    }
+
+    @Test void splitHallKeepsItsStackAndSupportsBothRidgesAndCupolas() throws Exception {
+        // The tile encoder can combine a long raised roof and a separate round cap in one feature.
+        var bytes = splitHall(30).building(15,48,40,false,box(915,980,310,40),round(1160,950,16,8))
+                .toByteArray();
+        var parts = bySource(bytes);
+        assertEquals(java.util.Arrays.asList(Use.NAVE, null, Use.DRUM, Use.DOME, Use.LANTERN, Use.WORSHIP, Use.WORSHIP),
+                parts.stream().map(b -> b.architecture() == null ? null : b.architecture().use()).toList());
+        var nave = render(parts.getFirst());
+        var ridge = render(parts.get(6));
+        var cap = render(parts.get(5));
+        assertEquals(nave.ground, ridge.ground);
+        assertEquals(nave.ground, cap.ground);
+        assertEquals(nave.top, ridge.bottom);
+        assertTrue(nave.sample(1160*UNIT,950*UNIT,1).roof() >= cap.bottom - 1);
+        for (int step : new int[]{1,2,4,8}) {
+            var peak = ridge.sample(1160*UNIT,1000*UNIT,step);
+            assertEquals(ridge.top, peak.roof());
+            assertTrue(peak.roof() > ridge.sample(1160*UNIT,981*UNIT,step).roof());
+            assertTrue(peak.state(peak.roof(),step).is(POLISHED_ANDESITE));
+            assertTrue(peak.state(peak.bottom()+1,step).is(SMOOTH_SANDSTONE));
+            assertTrue(cap.sample(1160*UNIT,950*UNIT,step).roof() > cap.sample(1174*UNIT,950*UNIT,step).roof());
+            assertTrue(cap.sample(1160*UNIT,950*UNIT,step).roof() > cap.sample(1160*UNIT,964*UNIT,step).roof());
+        }
+        var centre = CityPlan.placementCell((int)(1010*UNIT), (int)(1000*UNIT), new Terrain(true),
+                read(true,bytes), CityArchitectureTest::render);
+        assertTrue(centre.top() >= nave.ground + 115);
+        assertTrue(read(false,bytes).buildings().stream().allMatch(b -> b.shape() == null));
+    }
+
+    @Test void matchingFrontUsesOnlyContainedWingsAndTheirConnectingSpan() throws Exception {
+        var parts = bySource(splitHall(30)
+                .building(11,40,0,false,box(1240,920,30,35),box(1240,1045,30,35))
+                .building(16,40,25,false,box(1240,955,30,90))
+                .building(17,40,25,false,box(1240,955,30,30)).toByteArray());
+        var nave = parts.getFirst().architecture();
+        assertEquals(Use.NAVE, nave.use());
+        assertEquals(4, parts.stream().filter(b -> nave.equals(b.architecture())).count());
+        assertEquals(nave, parts.get(parts.size()-2).architecture());
+        assertNull(parts.getLast().architecture());
+    }
+
+    @Test void partialOutlineRejectsWrongUseAreaAndUnsupportedRoofParts() throws Exception {
+        for (var tile : List.of(splitHall(30).poi(11,"hotel"), splitHall(250))) {
+            assertTrue(read(true,tile.toByteArray()).buildings().stream().allMatch(b -> b.architecture() == null));
+        }
+        var parts = bySource(splitHall(30)
+                .building(15,48,40,false,round(1160,950,16,8)).poi(15,"shop")
+                .building(16,48,41,false,round(1160,1050,16,8))
+                .building(17,48,40,false,box(1190,950,80,40))
+                .building(18,80,40,false,box(1130,970,60,40))
+                .toByteArray());
+        assertEquals(Use.NAVE, parts.getFirst().architecture().use());
+        assertEquals(9, parts.size());
+        assertTrue(parts.stream().skip(5).allMatch(b -> b.architecture() == null));
+    }
+
+    @Test void detachedCupolaUsesTheCrownInTheTileOverlapWithoutInventingACrossing() throws Exception {
+        var tile = new Tile().building(11,40,0,false,box(900,-64,360,230)).poi(11,"church")
+                .building(12,48,40,false,round(1160,100,16,8))
+                .building(13,120,100,false,round(1010,-20,10,11));
+        CityFixture.write(save,8192,8191,new Tile().toByteArray());
+        CityFixture.write(save,8192,8192,tile.toByteArray());
+        var parts = new CitySource(save,MercatorGrid.UNIT,false,null,true).query(660,45,32).buildings();
+        var cap = parts.stream().filter(b -> b.base() == 40).findFirst().orElseThrow();
+        assertEquals(Use.WORSHIP, cap.architecture().use());
+        assertEquals(1010 * UNIT, cap.architecture().x(), 1);
+        assertEquals(-20 * UNIT, cap.architecture().z(), 1);
+        assertTrue(parts.stream().noneMatch(b -> b.architecture() != null && b.architecture().use() == Use.NAVE));
+    }
+
     @Test void joinedOutlineInheritsTheCrossingFromTheOtherTile() throws Exception {
         // The near half has no POI. The opposite tile contains the full drum and a clipped nave.
         int[] south = box(900,-64,360,184);
