@@ -9,7 +9,7 @@ import static io.earthplatform.geography.globe.CityTiles.SIDE;
 /**
  * Immutable waterfront and urban surface-cover bitmask over a bounded Earth block rectangle.
  *
- * <p>Fine Mercator queries ({@code width <= 16}) scanline-rasterize into a compact byte mask;
+ * <p>Fine Mercator queries ({@code width <= 16}) scanline-rasterize into a compact raster mask;
  * coarser LOD queries and non-Mercator projections evaluate spatially binned vector geometry
  * on demand so coarse columns never rasterize fine 1 m samples.
  */
@@ -22,6 +22,9 @@ public final class CityWaterfront {
     public static final int POOL = 32;
     public static final int PITCH = 64;
     public static final int PARKING = 128;
+    public static final int WATERWAY = 256;
+    public static final int WOOD = 512;
+    public static final int PARK = 1024;
 
     public static final CityWaterfront EMPTY = new CityWaterfront();
 
@@ -340,7 +343,7 @@ public final class CityWaterfront {
 
     private static CityWaterfront rasterizeMercator(int minX, int minZ, int span, MercatorGrid mercator,
                                                     List<TileSlice> tiles, List<Segment> segments) {
-        byte[] mask = new byte[span * span];
+        int[] mask = new int[span * span];
         double worldWidth = mercator.worldWidthBlocks();
         double tileBlocks = worldWidth / SIDE;
         double unitBlocks = tileBlocks / EXTENT;
@@ -378,7 +381,7 @@ public final class CityWaterfront {
                             visited.set(shape.id);
                         }
                         if (shape.maxU <= uMin || shape.minU > uMax || shape.maxV <= vMin || shape.minV > vMax) continue;
-                        byte flagByte = (byte) shape.flags;
+                        int flagBits = shape.flags;
                         for (int bz = bz0; bz < bz1; bz++) {
                             double v = mercatorCoord(bz, slice.ty, worldWidth);
                             if (v < shape.minV || v >= shape.maxV) continue;
@@ -412,7 +415,7 @@ public final class CityWaterfront {
                                 while (end > start && mercatorCoord(end - 1, slice.tx, worldWidth) >= iuEnd) end--;
                                 while (end < bx1 && mercatorCoord(end, slice.tx, worldWidth) < iuEnd) end++;
                                 for (int bx = start; bx < end; bx++) {
-                                    mask[row + (bx - minX)] |= flagByte;
+                                    mask[row + (bx - minX)] |= flagBits;
                                 }
                             }
                         }
@@ -426,18 +429,18 @@ public final class CityWaterfront {
             int sx1 = clampIndex(Math.floor(s.maxX - 0.5) + 1.0, sx0, minX + span);
             int sz0 = clampIndex(Math.ceil(s.minZ - 0.5), minZ, minZ + span);
             int sz1 = clampIndex(Math.floor(s.maxZ - 0.5) + 1.0, sz0, minZ + span);
-            byte flagByte = (byte) s.flags;
+            int flagBits = s.flags;
             for (int bz = sz0; bz < sz1; bz++) {
                 double pz = bz + 0.5;
                 int row = (bz - minZ) * span;
                 for (int bx = sx0; bx < sx1; bx++) {
-                    if (s.contains(bx + 0.5, pz)) mask[row + (bx - minX)] |= flagByte;
+                    if (s.contains(bx + 0.5, pz)) mask[row + (bx - minX)] |= flagBits;
                 }
             }
         }
 
-        for (byte b : mask) {
-            if (b != 0) return new CityWaterfront(minX, minZ, span, mask);
+        for (int b : mask) {
+            if (b != 0) return raster(minX, minZ, span, mask);
         }
         return EMPTY;
     }

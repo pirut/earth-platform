@@ -94,7 +94,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
-        source = horizonCities() ? new CitySource(world, grid(), online, CityRegions::at)
+        source = horizonCities() ? new CitySource(world, grid(), online, CityRegions::at, urbanCities())
                 : new CitySource(world, grid(), online);
         this.detailed = style != Style.V1;
         this.bridges = this.detailed ? new CityBridges(source) : null;

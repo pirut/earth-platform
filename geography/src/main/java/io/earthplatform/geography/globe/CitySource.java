@@ -27,6 +27,7 @@ public final class CitySource {
     private final CityTiles tiles;
     private final GlobeProjection projection;
     private final boolean rich;
+    private final boolean urban;
     private final RegionLookup regions;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
@@ -119,11 +120,21 @@ public final class CitySource {
         this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online), projection, true, regions);
     }
 
+    /** V4 urban data uses the same saved tile bytes and source pin as earlier city styles. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean urban) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, urban), projection, true, regions, urban);
+    }
+
     CitySource(CityTiles tiles, GlobeProjection projection) {
         this(tiles, projection, false, null);
     }
 
     private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, RegionLookup regions) {
+        this(tiles, projection, rich, regions, false);
+    }
+
+    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, RegionLookup regions, boolean urban) {
+        this.urban = urban;
         this.tiles = tiles;
         this.projection = projection;
         this.rich = rich;
@@ -146,6 +157,7 @@ public final class CitySource {
         Set<Long> seen = new HashSet<>();
         List<CityWaterfront.TileSlice> waterfrontTiles = detailed ? new ArrayList<>(4) : null;
         boolean anyWaterfront = false;
+        Map<Long, Index> queried = urban ? new LinkedHashMap<>() : null;
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
         // rectangle between their geographic positions (which may be continents apart).
         // The tile's own overlap can be narrower than half a road near the poles.
@@ -170,13 +182,15 @@ public final class CitySource {
                 }
                 return result;
             });
-            index.collect(x, z, width, buildings, roads);
+            if (urban) queried.put(key, index);
+            else index.collect(x, z, width, buildings, roads, null);
             if (detailed) {
                 CityWaterfront.TileData data = index.waterfront();
                 waterfrontTiles.add(new CityWaterfront.TileSlice(tx, ty, data));
                 if (!data.isEmpty()) anyWaterfront = true;
             }
         }
+        if (urban) for (Index index : queried.values()) index.collect(x, z, width, buildings, roads, queried);
         CityWaterfront waterfront = detailed && anyWaterfront
                 ? CityWaterfront.of(x, z, width, projection, waterfrontTiles)
                 : CityWaterfront.EMPTY;
@@ -215,9 +229,10 @@ public final class CitySource {
         for (CityTile.Stroke stroke : tile.strokes) {
             double[] p = project(tx, ty, stroke.line());
             boolean pier = (stroke.flags() & CityWaterfront.PIER) != 0;
-            double groundMetres = pier ? 1.5 : 4.0;
-            double minRadius = pier ? 1.0 : 2.0;
-            double maxRadius = pier ? 3.0 : 6.0;
+            boolean waterway = (stroke.flags() & CityWaterfront.WATERWAY) != 0;
+            double groundMetres = waterway ? 1.0 : pier ? 1.5 : 4.0;
+            double minRadius = waterway ? 0.75 : pier ? 1.0 : 2.0;
+            double maxRadius = waterway ? 2.0 : pier ? 3.0 : 6.0;
             for (int i = 2; i < p.length; i += 2) {
                 if (jump(p, i - 2, i, stroke.line())) continue;
                 double x0 = p[i - 2], z0 = p[i - 1], x1 = p[i], z1 = p[i + 1];
@@ -353,22 +368,28 @@ public final class CitySource {
                 }
         }
 
-        void collect(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads) {
-            for (int i = cell(x); i <= cell(x + width - 1); i++) for (int j = cell(z); j <= cell(z + width - 1); j++) {
+        void collect(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads, Map<Long, Index> queried) {
+            int margin = urban ? CityWaterfront.HALO : 0;
+            Map<Lot, Building> joined = urban ? new HashMap<>() : stitched;
+            for (int i = cell(x - margin); i <= cell(x + width - 1 + margin); i++)
+                for (int j = cell(z - margin); j <= cell(z + width - 1 + margin); j++) {
                 Bin bin = bins.get(key(i, j));
                 if (bin == null) continue;
                 for (Lot lot : bin.lots) {
-                    if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
+                    int reach = urban ? CityWaterfront.HALO : 1;
+                    if (!lot.bounds.intersects(x-reach, z-reach, width+2*reach, width+2*reach)) continue;
                     Building b = lot.building;
                     if (lot.edges != 0) {
-                        b = stitched.get(lot);
+                        b = joined.get(lot);
                         if (b == null) {
-                            b = join(lot);
-                            stitched.putIfAbsent(lot, b);
+                            b = join(lot, queried);
+                            joined.putIfAbsent(lot, b);
                         }
                     }
                     buildings.putIfAbsent(b.id, b);
                 }
+                // Enlarged building bins must not enlarge or reorder the original road query.
+                if (i < cell(x) || i > cell(x + width - 1) || j < cell(z) || j > cell(z + width - 1)) continue;
                 for (Road r : bin.roads) {
                     if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
                             Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
@@ -381,7 +402,7 @@ public final class CitySource {
 
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
         // the same building share positive area, unlike adjoining houses along a party wall.
-        Building join(Lot lot) {
+        Building join(Lot lot, Map<Long, Index> queried) {
             Building house = lot.building;
             Area merged = area(house.rings);
             boolean changed = false;
@@ -399,6 +420,8 @@ public final class CitySource {
                     int dz = edge == NORTH ? -1 : edge == SOUTH ? 1 : 0;
                     int u = piece.x + dx, v = piece.z + dz;
                     if (v < 0 || v >= SIDE || Math.abs(u-tx) > 2 || Math.abs(v-ty) > 2) continue;
+                    // V4 context never fetches a neighbour solely to complete a halo footprint.
+                    if (urban && !queried.containsKey(key(u, v))) continue;
                     CityTiles.Snapshot neighbour = tiles.at(u, v);
                     if (!edition.equals(neighbour.edition())) continue;
                     BitSet seen = matched.computeIfAbsent(key(u,v), k -> new BitSet());

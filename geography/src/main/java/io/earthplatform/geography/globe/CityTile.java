@@ -32,11 +32,17 @@ final class CityTile {
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
     private int points, paths;
+    private boolean urban;
 
-    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE }
+    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, WATERWAY, PARK }
 
     static CityTile read(byte[] data) throws IOException {
+        return read(data, false);
+    }
+
+    static CityTile read(byte[] data, boolean urban) throws IOException {
         CityTile tile = new CityTile();
+        tile.urban = urban;
         Reader input = new Reader(data, 0, data.length);
         while (input.more()) {
             int tag = input.integer();
@@ -62,6 +68,8 @@ final class CityTile {
             case "water" -> Layer.WATER;
             case "landcover" -> Layer.LANDCOVER;
             case "landuse" -> Layer.LANDUSE;
+            case "waterway" -> urban ? Layer.WATERWAY : null;
+            case "park" -> urban ? Layer.PARK : null;
             default -> null;
         };
         if (kind == null) return;
@@ -113,12 +121,13 @@ final class CityTile {
         if (geometry == null) return;
         if (layerKind == Layer.TRANSPORTATION) {
             if (type != 2 && type != 3) return;
-        } else if (type != 3) {
+        } else if (layerKind == Layer.WATERWAY ? type != 2 : type != 3) {
             return;
         }
         String kind = "", colour = "", surface = "", bridge = "", sub = "", service = "";
         int height = 5, base = 0, level = 0;
         boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
+        boolean hiddenWaterway = false;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -143,7 +152,10 @@ final class CityTile {
                 case "lanes" -> lanes = (int) Math.clamp(Math.round(measure(item, false)), 0, 16);
                 case "width" -> width = Math.clamp(measure(item, false), 0, 60);
                 case "maxspeed", "speed" -> speed = (int) Math.clamp(Math.round(measure(item, true)), 0, 350);
-                case "intermittent" -> intermittent = n != 0;
+                case "intermittent" -> intermittent = layerKind == Layer.WATERWAY ? truthy(item) : n != 0;
+                case "tunnel", "culvert", "covered" -> { if (layerKind == Layer.WATERWAY && !item.toString().isBlank()
+                        && !item.toString().equals("no") && !item.toString().equals("0")
+                        && !item.toString().equals("false")) hiddenWaterway = true; }
             }
         }
         boolean isBuilding = false;
@@ -175,6 +187,13 @@ final class CityTile {
                     }
                 }
             }
+            case WATERWAY -> {
+                if (hiddenWaterway || intermittent || level < 0 || bridge.equals("tunnel")
+                        || bridge.equals("culvert") || bridge.equals("covered")) return;
+                if (!kind.equals("river") && !kind.equals("stream") && !kind.equals("canal")) return;
+                strokeFlags = CityWaterfront.WATERWAY;
+            }
+            case PARK -> areaFlags = CityWaterfront.GRASS | CityWaterfront.PARK;
             case WATER -> {
                 if (bridge.equals("tunnel") || intermittent) return;
                 areaFlags = switch (kind) {
@@ -188,6 +207,7 @@ final class CityTile {
             case LANDCOVER -> {
                 areaFlags = switch (kind) {
                     case "grass" -> CityWaterfront.GRASS;
+                    case "wood", "forest" -> urban ? CityWaterfront.WOOD : 0;
                     case "sand" -> CityWaterfront.SAND;
                     default -> 0;
                 };
@@ -202,6 +222,7 @@ final class CityTile {
                     case "parking" -> CityWaterfront.PARKING;
                     default -> 0;
                 };
+                if (urban && kind.equals("park")) areaFlags |= CityWaterfront.PARK;
                 if (areaFlags == 0) return;
             }
         }
