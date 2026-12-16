@@ -28,6 +28,7 @@ final class CityPlan {
         default CityBridges bridges() { return null; }
         default boolean detailedCities() { return false; }
         default boolean horizonCities() { return false; }
+        default boolean urbanCities() { return false; }
         default boolean warmCoast(int x, int z) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }

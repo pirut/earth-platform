@@ -262,7 +262,7 @@ class CityEarthGeneratorDispatchTest {
                     } finally { jobs(city).remove(); plans(city).clear(); }
                 }
                 // Even a completed eligible job must keep V1/V2 on their original path.
-                if (style != CityEarthGenerator.Style.HORIZON_V3) {
+                if (!city.horizonCities()) {
                     Object job=begin(city,2,0,0,false);
                     try {
                         completeSampling(job);

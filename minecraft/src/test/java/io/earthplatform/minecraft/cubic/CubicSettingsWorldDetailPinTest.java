@@ -146,18 +146,19 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
         CubicSettings.pinEarth(city, EarthSettings.defaults(), "", false);
         assertEquals("openfreemap-v1", loadProps(city).getProperty("earth.cities"));
-        assertEquals("horizon-v3", loadProps(city).getProperty("earth.cityStyle"));
+        assertEquals("urban-v4", loadProps(city).getProperty("earth.cityStyle"));
         EarthGenerator generator = open(city);
         assertTrue(generator.credits().contains("OpenStreetMap"));
         assertTrue(generator.farFingerprint().contains("cities=openfreemap-v1"));
         assertNotEquals(open(wild).farFingerprint(), generator.farFingerprint());
-        assertTrue(generator.farFingerprint().contains("cityStyle=horizon-v3"));
+        assertTrue(generator.farFingerprint().contains("cityStyle=urban-v4"));
         assertTrue(generator.credits().contains("Natural Earth"));
         assertTrue(((CityEarthGenerator) generator).horizonCities());
+        assertTrue(((CityEarthGenerator) generator).urbanCities());
         assertFalse(generator.farFingerprint().contains("|"));
         var tokens = java.util.List.of(generator.farFingerprint().split(","));
-        for (String token : new String[]{"cityStyle=horizon-v3", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "skyline=v1"})
+        for (String token : new String[]{"cityStyle=urban-v4", "cityHeights=city-heights-3dep-v1",
+                "roadRules=v2", "countries=EPC3", "skyline=v2", "urbanGround=v1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         Path legacy = tempDir.resolve("legacy-city");
         writeEarthProperties(legacy, Map.of("earth.cities", "openfreemap-v1"));
@@ -165,6 +166,7 @@ class CubicSettingsWorldDetailPinTest {
         assertFalse(old.farFingerprint().contains("cityStyle="));
         assertFalse(((CityEarthGenerator) old).detailedCities());
         assertFalse(((CityEarthGenerator) old).horizonCities());
+        assertFalse(((CityEarthGenerator) old).urbanCities());
         assertTrue(old.farFingerprint().endsWith(",cities=openfreemap-v1,cityLod=2"));
         assertNotEquals(old.farFingerprint(), generator.farFingerprint());
         CubicSettings.pinEarth(legacy, EarthSettings.defaults(), "", true);
@@ -175,11 +177,24 @@ class CubicSettingsWorldDetailPinTest {
         CityEarthGenerator previous = assertInstanceOf(CityEarthGenerator.class, open(waterfront));
         assertTrue(previous.detailedCities());
         assertFalse(previous.horizonCities());
+        assertFalse(previous.urbanCities());
         assertEquals(old.farFingerprint() + ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1",
                 previous.farFingerprint());
         assertFalse(previous.credits().contains("Natural Earth"));
         CubicSettings.pinEarth(waterfront, EarthSettings.defaults(), "", true);
         assertArrayEquals(savedWaterfront, Files.readAllBytes(waterfront.resolve("generator.properties")));
+        Path horizon = tempDir.resolve("horizon-city");
+        writeEarthProperties(horizon, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "horizon-v3"));
+        byte[] savedHorizon = Files.readAllBytes(horizon.resolve("generator.properties"));
+        CityEarthGenerator v3 = assertInstanceOf(CityEarthGenerator.class, open(horizon));
+        assertTrue(v3.detailedCities());
+        assertTrue(v3.horizonCities());
+        assertFalse(v3.urbanCities());
+        assertEquals(old.farFingerprint() + ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1",
+                v3.farFingerprint());
+        assertTrue(v3.credits().contains("Natural Earth"));
+        CubicSettings.pinEarth(horizon, EarthSettings.defaults(), "", true);
+        assertArrayEquals(savedHorizon, Files.readAllBytes(horizon.resolve("generator.properties")));
         Path unknownStyle = tempDir.resolve("unknown-style");
         writeEarthProperties(unknownStyle, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "unknown"));
         assertThrows(IllegalStateException.class, () -> open(unknownStyle));
@@ -194,6 +209,7 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals(CityEarthGenerator.Style.V1, CityEarthGenerator.Style.parse(""));
         assertEquals(CityEarthGenerator.Style.WATERFRONT_V2, CityEarthGenerator.Style.parse("waterfront-v2"));
         assertEquals(CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.parse("horizon-v3"));
+        assertEquals(CityEarthGenerator.Style.URBAN_V4, CityEarthGenerator.Style.parse("urban-v4"));
         for (String invalid : new String[]{"v1", "false", "HORIZON-V3", " ", "horizon-v4"})
             assertThrows(IllegalArgumentException.class, () -> CityEarthGenerator.Style.parse(invalid));
     }

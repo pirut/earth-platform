@@ -130,10 +130,10 @@ class EarthDrownedMemoTest {
     }
 
     @Test
-    void farGroundAllocatesAndReusesDrownedMemoOnlyForV3(@TempDir Path save) throws Exception {
+    void farGroundAllocatesAndReusesDrownedMemoForV3AndV4(@TempDir Path save) throws Exception {
         for (boolean under : new boolean[] {true, false}) {
             try (SyntheticWorld world = new SyntheticWorld((x, z) -> 8, (x, z) -> WorldCoverSource.GRASSLAND)) {
-                EarthGenerator[] generators = new EarthGenerator[4];
+                EarthGenerator[] generators = new EarthGenerator[CityEarthGenerator.Style.values().length + 1];
                 generators[0] = world.generator;
                 for (var style : CityEarthGenerator.Style.values()) {
                     generators[style.ordinal() + 1] = new CityEarthGenerator(1234, EarthShorelineTest.biomes,
@@ -159,8 +159,8 @@ class EarthDrownedMemoTest {
                     generator.farGround(1, x, z, actual);
                     assertArrayEquals(expected, actual, "initial terrain: style=" + i + ", under=" + under);
                     Object memo = read(coverMemo(generator), "drowned");
-                    if (i == generators.length - 1) {
-                        assertNotNull(memo, "v3 allocates through farGround");
+                    if (generator instanceof CityEarthGenerator city && city.horizonCities()) {
+                        assertNotNull(memo, "horizon styles allocate through farGround");
                         assertEquals(256, ((long[]) read(memo, "keys")).length);
                         int slot = slot(sx, sz);
                         assertTrue(((boolean[]) read(memo, "valid"))[slot]);
@@ -169,7 +169,7 @@ class EarthDrownedMemoTest {
                         assertEquals(under, ((boolean[]) read(memo, "submerged"))[slot]);
                     } else assertNull(memo, "off/v1/v2 must keep storage absent");
                 }
-                // Change only source hydrology. A neighbouring column must reuse v3's original support answer.
+                // Change only source hydrology. A neighbouring column must reuse horizon styles' original support answer.
                 float changed = under ? 60 : 18;
                 for (int i = 0; i < generators.length; i++) {
                     EarthGenerator generator = generators[i];
@@ -179,9 +179,10 @@ class EarthDrownedMemoTest {
                     generator.farGround(1, x + 2, z + 2, actual);
                     int[] recomputed = {EarthGenerator.SEA + (under ? 8 : 18),
                             under ? EarthGenerator.SEA + 60 : SurfaceGenerator.DRY};
-                    assertArrayEquals(i == generators.length - 1 ? expected : recomputed, actual,
+                    assertArrayEquals(generator instanceof CityEarthGenerator city && city.horizonCities() ? expected : recomputed, actual,
                             "neighbour after source change: style=" + i + ", under=" + under);
-                    if (i < generators.length - 1) assertNull(read(coverMemo(generator), "drowned"));
+                    if (!(generator instanceof CityEarthGenerator city && city.horizonCities()))
+                        assertNull(read(coverMemo(generator), "drowned"));
                 }
             }
         }
