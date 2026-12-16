@@ -86,6 +86,7 @@ final class CityBuilding {
     private final Block proxy, deck;
     private final long look;
     private final boolean bearing;
+    private final CityLowRise lowRise;
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -131,6 +132,7 @@ final class CityBuilding {
         boolean detailed = terrain.detailedCities();
         bearing = detailed && feature.parent() != null && feature.base() == 0;
         if (detailed && feature.parent() != null) {
+            lowRise = null;
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
             ground = parent.ground;
             bottom = ground + feature.base();
@@ -165,11 +167,13 @@ final class CityBuilding {
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
         // OpenMapTiles gives unmeasured buildings a nominal five metres. Preserve mapped parts.
+        CityLowRise design = CityLowRise.prepare(feature, seed, terrain);
         int h = feature.height();
         boolean nominal = h == 5 && feature.base() == 0;
         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
         if (surveyed > 0) h = Math.max(3, surveyed);
+        else if (nominal && design != null) h = design.nominalHeight(terrain.typicalHeight(x, z));
         else if (nominal) {
             int floors = area < 46 ? 1 : area < 240 ? 1 + (int)(hash & 1)
                     : area > 1800 ? 2 + (int)(hash & 1) : 2 + Math.floorMod(hash, 4);
@@ -180,6 +184,7 @@ final class CityBuilding {
             }
             h = floors * 3 + 2;
         }
+        lowRise = h <= 24 ? design : null;
         ground = Math.max(terrain.land(x, z), terrain.water(x, z));
         bottom = ground + feature.base();
         height = h - feature.base();
@@ -398,10 +403,14 @@ final class CityBuilding {
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
                  double end, int kit) {
         int bottom() { return building.bottom; }
-        BlockState state(int y, int voxel) { return building.block(this, y, voxel).defaultBlockState(); }
+        BlockState state(int y, int voxel) {
+            return building.lowRise != null && y > building.bottom ? building.lowRise.state(this, y, voxel)
+                    : building.block(this, y, voxel).defaultBlockState();
+        }
     }
 
     Slice sample(double x, double z, int voxel) {
+        if (lowRise != null) return lowRise.sample(this, x, z, voxel);
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
         double closest = Double.MAX_VALUE, along = 0, end = 0;
