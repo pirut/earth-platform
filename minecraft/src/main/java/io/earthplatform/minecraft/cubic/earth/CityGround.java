@@ -81,19 +81,25 @@ final class CityGround {
         }
     }
 
+    /** A dry column can inherit falling water without needing a new surface. */
+    record Spill(int land, int top) {}
+
     /** Chunk evidence and decisions. Immutable once made; one per plan or placement input. */
     static final class Survey {
         private final Fix[] fixes;
+        private final Spill[] spills;
         private final boolean any;
 
-        private Survey(Fix[] fixes) {
+        private Survey(Fix[] fixes, Spill[] spills) {
             this.fixes = fixes;
-            boolean found = false;
+            this.spills = spills;
+            boolean found = spills != null;
             for (Fix f : fixes) found |= f != null;
             any = found;
         }
 
         Fix fix(int cell) { return fixes[cell]; }
+        Spill spill(int cell) { return spills == null ? null : spills[cell]; }
         boolean any() { return any; }
     }
 
@@ -309,8 +315,58 @@ final class CityGround {
             buildTables();
             Fix[] fixes = new Fix[256];
             for (int cell = 0; cell < 256; cell++) fixes[cell] = decide(cell);
-            Survey survey = new Survey(fixes);
+            Survey survey = new Survey(fixes, step == 1 ? drySpills(fixes) : null);
             return survey.any() ? survey : null;
+        }
+
+        // SurfaceGenerator pours from the four cardinal neighbours. A lawn owns its
+        // surface, and the road evidence strip can extend beyond the actual pavement.
+        // Neither needs fill. Keep only the exact wet interval above the old ground.
+        private Spill[] drySpills(Fix[] fixes) {
+            Spill[] spills = null;
+            int[] offsets = {-1, 1, -n, n};
+            for (int cell = 0; cell < 256; cell++) {
+                int i = h + (cell & 15), j = h + (cell >> 4), k = j * n + i;
+                int m = marks[k];
+                if ((m & (WATER | BEACH | FOREST)) != 0) continue;
+                boolean lawn = fixes[cell] != null && (m & GREEN) != 0;
+                boolean uncovered = fixes[cell] == null && (m & DEVELOPED) != 0;
+                if (!lawn && !uncovered) continue;
+                int grade = land(i, j);
+                if (water[k] > grade) continue;
+                int top = grade;
+                for (int offset : offsets) {
+                    int a = k + offset;
+                    sample(a);
+                    if (water[a] <= grade || water[a] <= land[a]) continue;
+                    if (!reclaimed(a % n, a / n, fixes)) {
+                        top = grade; // A surviving neighbour still pours here.
+                        break;
+                    }
+                    top = Math.max(top, water[a]);
+                }
+                if (top <= grade || near(i, j, BANK, a -> (marks[a] & WATER) != 0)) continue;
+                if (spills == null) spills = new Spill[256];
+                spills[cell] = new Spill(grade, top);
+            }
+            return spills;
+        }
+
+        private boolean reclaimed(int i, int j, Fix[] fixes) {
+            int x = i - h, z = j - h;
+            if (x >= 0 && x < 16 && z >= 0 && z < 16) return fixes[z * 16 + x] != null;
+            // Across a seam, use only evidence already in the halo. Never query another plan.
+            int m = marks[j * n + i];
+            if ((m & WATER) != 0) return false;
+            if ((m & DEVELOPED) != 0) return true;
+            if ((m & (BEACH | FOREST)) != 0 || near(i, j, BANK, a -> (marks[a] & WATER) != 0)) return false;
+            // The outermost row of the source's window is missing. Count only known
+            // development against the full density threshold.
+            if (dense(i, j, h - 1)) return true;
+            boolean local = sum(dev, n, i - h + 1, j - h + 1, i + h - 1, j + h - 1) > 0;
+            if (local && corroborated(i, j, PARKLAND)) return true;
+            boolean lawn = (m & GREEN) != 0;
+            return (lawn || local) && district != null && district.developed(wx(i), wz(j), lawn);
         }
 
         /** Mapped evidence only, before any terrain probe. Include mapped lawns even without a nearby road. */
@@ -472,8 +528,8 @@ final class CityGround {
         }
 
         /** Development on three sides, a fifth of the window, and at least one lot or footprint. */
-        private boolean dense(int i, int j) {
-            int r = h, total = (2 * r + 1) * (2 * r + 1);
+        private boolean dense(int i, int j, int r) {
+            int total = (2 * h + 1) * (2 * h + 1);
             int all = sum(dev, n, i - r, j - r, i + r, j + r);
             if (all * 5 < total || sum(built, n, i - r, j - r, i + r, j + r) == 0) return false;
             int sides = 0;
@@ -517,7 +573,7 @@ final class CityGround {
                     || land(i, j) > EarthGenerator.SEA + 2 || !falseBeach(i, j))) return null;
 
             boolean plaza = false;
-            if (!evidence && !park && !dense(i, j)) {
+            if (!evidence && !park && !dense(i, j, h)) {
                 boolean lawn = (m & GREEN) != 0;
                 // Far plans span several near chunks. A street at the opposite end of a
                 // far plan cannot establish local evidence for an otherwise blank chunk.

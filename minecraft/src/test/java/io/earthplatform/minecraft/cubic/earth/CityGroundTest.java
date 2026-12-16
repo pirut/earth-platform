@@ -383,6 +383,67 @@ class CityGroundTest {
         assertNull(cell(plan(0, 0, 1, runoff, new Features(lots, List.of(), pond)), 0, 8));
     }
 
+    @Test void aReclaimedChannelStopsPouringOntoTheLawnWithoutChangingItsSurfaceOrCanopy() {
+        var t = new DistrictGround(new Ground((x, z) -> x == 7 ? BED : BANK,
+                (x, z) -> x == 7 ? BANK + 4 : DRY), district());
+        for (int flag : new int[]{GRASS, PITCH}) {
+            var f = new Features(List.of(), List.of(), map(-12, -12, 40, (x, z) -> flag));
+            var p = plan(0, 0, 1, t, f);
+            assertDry(cell(p, 7, 8), BED, BANK + 4, "reclaimed source");
+            var lawn = cell(p, 8, 8);
+            assertTrue(lawn.keepsVegetation());
+            assertEquals(BANK, lawn.top());
+            assertNull(lawn.state(BANK - 1, 1));
+            assertTrue(lawn.state(BANK, 1).is(flag == GRASS ? Blocks.GRASS_BLOCK : Blocks.MOSS_BLOCK));
+            for (int y = BANK + 1; y <= BANK + 4; y++)
+                assertSame(Blocks.AIR.defaultBlockState(), lawn.state(y, 1));
+            assertNull(lawn.state(BANK + 5, 1));
+            assertNull(cell(p, 9, 8).state(BANK + 1, 1));
+        }
+        assertEquals(4, t.queries, "only the existing shore and ground windows");
+        t.urban = false;
+        var grass = new Features(List.of(), List.of(), map(-12, -12, 40, (x, z) -> GRASS));
+        assertNull(cell(plan(0, 0, 1, t, grass), 8, 8).state(BANK + 1, 1));
+    }
+
+    @Test void dryGroundBeyondTheActualPavementLosesOnlyTheFallAcrossAChunkSeam() {
+        var t = new Ground((x, z) -> x == -1 && z == 8 ? BED : BANK,
+                (x, z) -> x == -1 && z == 8 ? BANK + 6 : DRY);
+        // The evidence strip reaches seven blocks from the street. The pavement ends earlier.
+        var roads = List.of(road(-40, 2.5, 40, 2.5, "secondary"));
+        var f = new Features(List.of(), roads);
+        assertDry(cell(plan(-16, 0, 1, t, f), 15, 8), BED, BANK + 6, "street edge source");
+        var p = plan(0, 0, 1, t, f);
+        var edge = cell(p, 0, 8);
+        assertNotNull(edge);
+        assertEquals(BANK, edge.top());
+        assertTrue(edge.keepsVegetation());
+        assertTrue(edge.open());
+        assertNull(edge.state(BANK, 1));
+        for (int y = BANK + 1; y <= BANK + 6; y++) assertSame(Blocks.AIR.defaultBlockState(), edge.state(y, 1));
+        assertNull(edge.state(BANK + 7, 1));
+        assertNull(cell(p, 0, 7), "a diagonal neighbour cannot pour");
+        var root = CityPlan.placementCell(0, 8, t, f, b -> fail("no buildings"));
+        assertTrue(root.keepsVegetation());
+        assertEquals(edge.top(), root.top());
+        for (int y = BANK - 1; y <= BANK + 7; y++) assertSame(edge.state(y, 1), root.state(y, 1));
+
+        for (int source : new int[]{-1, -2}) {
+            var pond = map(-12, -12, 40, (x, z) -> x == source ? LAKE : 0);
+            assertNull(cell(plan(0, 0, 1, t, new Features(List.of(), roads, pond)), 0, 8), "pond or bank");
+        }
+        t.urban = false;
+        assertNull(cell(plan(0, 0, 1, t, f), 0, 8));
+    }
+
+    @Test void aSurvivingWaterSourceStillPoursOntoTheDryRoadEdge() {
+        var t = new Ground((x, z) -> z == 10 ? BED : BANK, (x, z) -> z == 10 ? BANK + 3 : DRY);
+        var f = new Features(List.of(), List.of(road(-40, 2.5, 40, 2.5, "secondary")));
+        var p = plan(0, 0, 1, t, f);
+        assertNull(cell(p, 8, 10), "unmapped marsh outside the road evidence");
+        assertNull(cell(p, 8, 9), "the marsh still feeds this fall");
+    }
+
     @Test void farRunoffCrossesAPlanBoundaryButMappedWaterKeepsItsVoxel() {
         var t = channel(200, 220);
         t.lattice = new Ground((x, z) -> x < 0 ? BED : BANK, (x, z) -> x < 0 ? 80 : DRY);

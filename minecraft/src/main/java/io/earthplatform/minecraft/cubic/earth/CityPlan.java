@@ -225,6 +225,11 @@ final class CityPlan {
             if (shore != null && shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
             if (ground != null && ground.fix(cell) != null) plan.cell(cell & 15, cell >> 4).fix = ground.fix(cell);
             Cell c = plan.cells[cell];
+            CityGround.Spill spill = ground == null ? null : ground.spill(cell);
+            if (spill != null && (c == null || c.shore != null && c.keepsVegetation())) {
+                if (c == null) c = plan.cell(cell & 15, cell >> 4);
+                c.spill = spill;
+            }
             if (c == null) continue;
             int x = x0 + (cell & 15)*step + (step>>1), z = z0 + (cell >> 4)*step + (step>>1);
             if (groundView != null) groundView.focus(x, z);
@@ -374,13 +379,14 @@ final class CityPlan {
         private CityBridges.Slice suspension;
         private CityShore.Column shore;
         private CityGround.Fix fix;
+        private CityGround.Spill spill;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
         private int nodeX, nodeZ;
         int top() { return top; }
         boolean keepsVegetation() {
             if (clearCanopy) return false;
-            if (fix != null && fix.natural() && bare()) return true;
+            if (spill != null || fix != null && fix.natural() && bare()) return true;
             return shore != null && shore.keepsVegetation() && road == null && bridge == null
                     && parts == null && suspension == null;
         }
@@ -452,6 +458,10 @@ final class CityPlan {
                 fix = null;
                 ground = top = shore.top();
                 low = shore.low();
+                return true;
+            }
+            if (spill != null) {
+                low = ground = top = spill.land();
                 return true;
             }
             ground = t.land(x, z);
@@ -612,6 +622,10 @@ final class CityPlan {
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel) {
+            if (spill != null) {
+                if (y > spill.land() && y <= spill.top()) return AIR.defaultBlockState();
+                return shore == null ? null : shore.state(y, voxel);
+            }
             if (pyramid != null) {
                 if (!replaced(y)) return null;
                 return y > top ? AIR.defaultBlockState() : pyramid.state(y,voxel);
