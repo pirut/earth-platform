@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * source geometry are read here, never another plan or a world/lighting lookup. */
 final class CityRoadProfiles {
     private static final int CORE = 128, HALO = 192, WIDTH = 512, REACH = 128;
-    private static final double STEP = 8, GRADE = 1.0 / 8, JOIN = .8;
+    static final double STEP = 8, JOIN = .8;
+    private static final double GRADE = 1.0 / 8;
     private static final int[] SMOOTH_OFFSETS = {-8,8,-16,16,-24,24};
     private final CityPlan.Terrain terrain;
     private final RotatingCache<Long, Tile> tiles = new RotatingCache<>(64);
@@ -86,7 +87,8 @@ final class CityRoadProfiles {
             Long2ObjectOpenHashMap<Node> buckets = new Long2ObjectOpenHashMap<>();
             // A solve still probes a block at most once if the shared cache rotates or sheds.
             Long2ObjectOpenHashMap<Datum> datums = new Long2ObjectOpenHashMap<>();
-            Comparator<Road> order = terrain.overtureCities() ? V5_ORDER : ORDER;
+            boolean v5 = terrain.overtureCities();
+            Comparator<Road> order = v5 ? V5_ORDER : ORDER;
             for (Road road : features.roads().stream().map(CityRoads::canonical).sorted(order).toList()) {
                 Segment s = new Segment(road,x0,z0,segments.size());
                 if (s.end-s.start > .001) segments.add(s);
@@ -107,7 +109,7 @@ final class CityRoadProfiles {
                             Segment other=bin.get(i);
                             if (seen[other.id]==stamp) continue;
                             seen[other.id]=stamp;
-                            split(s,other);
+                            split(s,other,v5);
                         }
                     }
                 for (int gz=Math.min(az,bz);gz<=Math.max(az,bz);gz++)
@@ -374,7 +376,7 @@ final class CityRoadProfiles {
             n.nextInBucket=buckets.put(key(gx,gz),n);
             return n;
         }
-        private void split(Segment a,Segment b) {
+        private void split(Segment a,Segment b,boolean v5) {
             double dot=Math.abs(a.dx*b.dx+a.dz*b.dz);
             if(a.road.layer()!=b.road.layer()) {
                 double det=a.dx*b.dz-a.dz*b.dx;
@@ -386,6 +388,12 @@ final class CityRoadProfiles {
                 }
                 boolean ramp=a.road.info()!=null && a.road.info().ramp() || b.road.info()!=null && b.road.info().ramp();
                 if(dot<.7 && !ramp)return;
+                if (v5) {
+                    if (CityRoads.joinedEndpoints(a.road,b.road)) {
+                        a.transitions.add(b);b.transitions.add(a);
+                    }
+                    return;
+                }
                 for(int i=0;i<2;i++)for(int j=0;j<2;j++) {
                     double t=i==0?0:a.length,u=j==0?0:b.length;
                     if(Math.hypot(a.x(t)-b.x(u),a.z(t)-b.z(u))<=JOIN) {

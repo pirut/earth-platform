@@ -97,27 +97,83 @@ public final class CitySource {
     public interface RegionLookup {
         String at(double latitude, double longitude);
     }
+
+    /** Original path ends on a map cut. Zero is unknown, -1 is disagreement between tiles.
+     * Keep all 32 bits of the unwrapped Mercator column, the z14 row and four side bits. */
+    public record RoadCuts(long start, long end) {
+        public RoadCuts {
+            if (start == 0 && end == 0 || !valid(start) || !valid(end))
+                throw new IllegalArgumentException("Invalid road cuts");
+        }
+
+        private static boolean valid(long value) {
+            if (value == 0 || value == -1) return true;
+            long sides = value & 15;
+            return value >>> 50 == 0 && sides != 0 && (sides & (WEST|EAST)) != (WEST|EAST)
+                    && (sides & (NORTH|SOUTH)) != (NORTH|SOUTH);
+        }
+
+        public boolean sharesEdge(boolean first, RoadCuts other, boolean otherFirst) {
+            long a = first ? start : end, b = otherFirst ? other.start : other.end;
+            return a > 0 && b > 0 && a >>> 4 == b >>> 4 && (a & b & 15) != 0;
+        }
+
+        private static long merge(long a, long b) {
+            if (a == 0) return b;
+            // Once two tiles disagree, no further observation can resolve the conflict.
+            return b == 0 || a == b ? a : -1;
+        }
+
+        private static RoadCuts merge(RoadCuts a, RoadCuts b) {
+            if (a == null) return b;
+            if (b == null || a == b) return a;
+            long start = merge(a.start, b.start), end = merge(a.end, b.end);
+            if (start == a.start && end == a.end) return a;
+            if (start == b.start && end == b.end) return b;
+            return new RoadCuts(start, end);
+        }
+    }
+
     /** {@code info} is null for sources built without a {@link RegionLookup} (legacy v1/v2 behaviour). */
     public record Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
-                       boolean bridge, boolean oneWay, int layer, double before, double after, RoadInfo info) {
+                       boolean bridge, boolean oneWay, int layer, double before, double after, RoadInfo info,
+                       RoadCuts cuts) {
+        public Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
+                    boolean bridge, boolean oneWay, int layer, double before, double after, RoadInfo info) {
+            this(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,before,after,info,null);
+        }
+
         public Road(double x, double z, double endX, double endZ, String kind, boolean dirt,
                     boolean bridge, boolean oneWay, int layer, double before, double after) {
             this(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,before,after,null);
         }
 
         private Road withInfo(RoadInfo value) {
-            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,before,after,value);
+            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,before,after,value,cuts);
         }
 
         private Road distances(double from, double to) {
-            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,from,to,info);
+            if (from == before && to == after) return this;
+            return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,from,to,info,cuts);
         }
 
         /** Identity for de-duplicating the same segment read from overlapping tiles. */
         private Road key() {
             // Allocation-free for legacy roads, whose info is null and whose non-bridge distances are 0.
-            if (info == null && (!bridge || before == 0 && after == 0)) return this;
+            if (info == null && cuts == null && (!bridge || before == 0 && after == 0)) return this;
             return new Road(x,z,endX,endZ,kind,dirt,bridge,oneWay,layer,bridge ? 0 : before,bridge ? 0 : after,null);
+        }
+
+        private static Road merge(Road a, Road b) {
+            if (a == b) return a; // Repeated bins of one source segment.
+            RoadCuts cuts = RoadCuts.merge(a.cuts, b.cuts);
+            if (cuts != a.cuts) a = new Road(a.x,a.z,a.endX,a.endZ,a.kind,a.dirt,a.bridge,a.oneWay,
+                    a.layer,a.before,a.after,a.info,cuts);
+            if (a.bridge)
+                a = a.distances(Math.min(a.before, b.before), Math.min(a.after, b.after));
+            if (a.info == b.info) return a;
+            RoadInfo info = richer(a.info, b.info);
+            return info == a.info ? a : a.withInfo(info);
         }
 
         // Total order over every field, so the winner never depends on which tile was read first.
@@ -394,6 +450,17 @@ public final class CitySource {
             return Double.isFinite(span) && span >= 1 && !jump(p, 0, 2, line) ? p : null;
         }
 
+        private long roadCut(int[] line, int i, int inward) {
+            int x = line[i], z = line[i+1], lo = -BUFFER, hi = EXTENT + BUFFER;
+            if (x < lo || x > hi || z < lo || z > hi) return 0;
+            int sides = 0;
+            if (x == lo && line[inward] > lo) sides |= WEST;
+            if (x == hi && line[inward] < hi) sides |= EAST;
+            if (z == lo && line[inward+1] > lo) sides |= NORTH;
+            if (z == hi && line[inward+1] < hi) sides |= SOUTH;
+            return sides == 0 ? 0 : ((Integer.toUnsignedLong(tx) * SIDE + ty) << 4) | sides;
+        }
+
         private void indexRoad(CityTile.Road r, double[] p) {
             // Distance from a bridge's abutments, across bends. A clip edge is not an
             // abutment. Keep the full deck height through the tile's overlap.
@@ -408,8 +475,14 @@ public final class CitySource {
                 double span = r.bridge() ? Math.hypot(u-x, v-z) : 0;
                 after -= span;
                 RoadInfo info = rich ? info(tx, ty, r, p, i) : null;
+                RoadCuts cuts = null;
+                if (urban && v5) {
+                    long start = i == 2 ? roadCut(r.line(), 0, 2) : 0;
+                    long end = i == p.length-2 ? roadCut(r.line(), i, i-2) : 0;
+                    if (start != 0 || end != 0) cuts = new RoadCuts(start, end);
+                }
                 Road road = new Road(x, z, u, v, r.kind(), r.dirt(), r.bridge(), r.oneWay(), r.layer(),
-                        Math.min(100, before), Math.clamp(after, 0, 100), info);
+                        Math.min(100, before), Math.clamp(after, 0, 100), info, cuts);
                 before += span;
                 // Divide long diagonals for indexing, but preserve the original geometry for markings.
                 int steps = (int) Math.ceil(Math.max(Math.abs(x-u), Math.abs(z-v)) / 64);
@@ -524,9 +597,7 @@ public final class CitySource {
                 for (Road r : bin.roads) {
                     if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
                             Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
-                    if (!r.bridge) roads.merge(r.key(), r, (a,b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
-                    else roads.merge(r.key(), r, (a,b) -> a.distances(Math.min(a.before, b.before),
-                            Math.min(a.after, b.after)).withInfo(Road.richer(a.info, b.info)));
+                    roads.merge(r.key(), r, Road::merge);
                 }
             }
         }

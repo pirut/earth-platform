@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.CitySource.RoadCuts;
 import io.earthplatform.geography.globe.CityWaterfront;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -416,7 +417,9 @@ final class CityPlan {
             .thenComparingDouble(Road::x).thenComparingDouble(Road::z)
             .thenComparingDouble(Road::before).thenComparingDouble(Road::after);
 
-    static final Comparator<Road> V5_ROAD_ORDER = ROAD_ORDER.thenComparing(Road::info, CityRoads.INFO_ORDER);
+    static final Comparator<Road> V5_ROAD_ORDER = ROAD_ORDER.thenComparing(Road::info, CityRoads.INFO_ORDER)
+            .thenComparing(Road::cuts, Comparator.nullsLast(Comparator.comparingLong(RoadCuts::start)
+                    .thenComparingLong(RoadCuts::end)));
 
     private static Node sharedNode(Street a, Street b, double offset, double otherOffset) {
         boolean start = Math.abs(offset) <= NODE_EPSILON;
@@ -794,6 +797,7 @@ final class CityPlan {
         private static boolean rampJoin(Street a, Street b) {
             if (Math.abs(a.dx*b.dx+a.dz*b.dz)<.7 && !a.design.ramp && !b.design.ramp) return false;
             Road r=a.road,s=b.road;
+            if (a.design.overture) return CityRoads.joinedEndpoints(r,s);
             return Math.hypot(r.x()-s.x(),r.z()-s.z())<=.8
                     || Math.hypot(r.x()-s.endX(),r.z()-s.endZ())<=.8
                     || Math.hypot(r.endX()-s.x(),r.endZ()-s.z())<=.8

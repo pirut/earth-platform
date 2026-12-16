@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CityRoadCutsTest;
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
@@ -45,6 +46,59 @@ class CityRoadProfilesTest {
     }
     private static BlockState state(CityPlan plan,int x,int z,int y,int step) {
         CityPlan.Cell c=plan.cells[z*16+x];return c==null?null:c.state(y,step);
+    }
+
+    @Test void parallelRoadsClippedTogetherKeepTheGroundLaneUnderTheDeck() {
+        for (int sign : new int[]{1,-1}) for (boolean rich : new boolean[]{true,false}) {
+            var source = CityRoadCutsTest.overlap(sign, rich);
+            var single = source.query(sign > 0 ? 20 : -36,120,16);
+            var both = source.query(-64,64,128);
+            for (Features f : List.of(single,both)) {
+                assertEquals(2,f.roads().size());
+                Road ground=f.roads().getFirst(), deck=f.roads().getLast();
+                assertEquals(100,deck.before());
+                assertEquals(88,new Terrain(ground,deck).y(ground,-32*sign,128),"V4 keeps its join");
+                Terrain t=new Terrain(ground,deck) {
+                    public boolean overtureCities() { return true; }
+                };
+                for (double z : new double[]{127.5,128.5}) {
+                    assertEquals(64,t.y(ground,-32*sign,z));
+                    assertEquals(88,t.y(deck,-32*sign,z));
+                }
+                CityPlan p=plan(t,-16,128,1);
+                assertFalse(state(p,8,0,64,1).isAir());
+                for (int y=65;y<=68;y++) assertTrue(state(p,8,0,y,1).isAir());
+                assertFalse(state(p,8,0,88,1).isAir());
+            }
+        }
+    }
+
+    @Test void adjacentUncutArmStillJoinsAtTheAmbiguousCut() {
+        for (int sign : new int[]{1,-1}) {
+            var roads=CityRoadCutsTest.overlap(sign,true,true).query(-64,64,128).roads();
+            assertEquals(3,roads.size());
+            Road deck=roads.stream().filter(Road::bridge).findFirst().orElseThrow();
+            Road arm=roads.stream().filter(r -> r.cuts()==null).findFirst().orElseThrow();
+            Terrain t=new Terrain(roads.toArray(Road[]::new)) {
+                public boolean overtureCities() { return true; }
+            };
+            // The other lower segment can add clearance. The real arm must still reach the deck.
+            int y=t.y(deck,deck.x(),deck.z());
+            assertTrue(y>=88);
+            assertEquals(y,t.y(arm,arm.x(),arm.z()));
+        }
+    }
+
+    @Test void v5UsesTheMappedEndpointAtTheJoinThreshold() {
+        Road deck=new Road(0,0,320,0,"primary",false,true,false,1,100,0);
+        for (double z : new double[]{.8,Math.nextUp(.8)}) {
+            // Reconstructing this endpoint from the unit tangent rounds both distances below .8.
+            Road lane=road(-160,-4,0,z,false,0);
+            Terrain t=new Terrain(lane,deck) {
+                public boolean overtureCities() { return true; }
+            };
+            assertEquals(z<=.8?70:64,t.y(lane,0,z));
+        }
     }
 
     @Test void splitAndCoincidentWaterSpansNeverRestartAnApproach() {

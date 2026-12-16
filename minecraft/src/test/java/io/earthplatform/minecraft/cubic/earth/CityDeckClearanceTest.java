@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CityRoadCutsTest;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
@@ -26,12 +27,15 @@ class CityDeckClearanceTest {
                 new RoadInfo(0,false,false,2,width,50,"","","United States of America",true));
     }
     private static Object street(Road r,double x,double z,int y) throws Exception {
+        return street(r,x,z,y,false);
+    }
+    private static Object street(Road r,double x,double z,int y,boolean v5) throws Exception {
         r=CityRoads.canonical(r);
         double length=Math.hypot(r.endX()-r.x(),r.endZ()-r.z());
         double dx=(r.endX()-r.x())/length,dz=(r.endZ()-r.z())/length;
         double at=(x-r.x())*dx+(z-r.z())*dz,t=Math.clamp(at,0,length);
         double px=r.x()+t*dx,pz=r.z()+t*dz;
-        CityRoads d=CityRoads.design(r,6,1);
+        CityRoads d=CityRoads.design(r,6,1,v5);
         Constructor<?> constructor=Class.forName(CityPlan.class.getName()+"$Street").getDeclaredConstructors()[0];
         constructor.setAccessible(true);
         return constructor.newInstance(r,6,Math.hypot(x-px,z-pz),d.radius,(x-r.x())*dz-(z-r.z())*dx,
@@ -53,6 +57,30 @@ class CityDeckClearanceTest {
     private static void clear(CityPlan.Cell c,int y) {
         assertFalse(c.state(y,1).isAir(),"surface at "+y);
         for(int n=1;n<=4;n++) assertTrue(c.state(y+n,1).isAir(),"open travel block at "+(y+n));
+    }
+
+    private static boolean rampJoin(Road a,Road b,boolean v5) throws Exception {
+        Object lane=street(a,-8,128,64,v5), deck=street(b,-8,128,67,v5);
+        Method join=CityPlan.Cell.class.getDeclaredMethod("rampJoin",lane.getClass(),deck.getClass());
+        join.setAccessible(true);
+        return (boolean)join.invoke(null,lane,deck);
+    }
+
+    @Test void rendererKeepsParallelCutDecksSeparateButAcceptsAnUncutRamp() throws Exception {
+        for (int sign : new int[]{-1,1}) {
+            var source=CityRoadCutsTest.overlap(sign,true);
+            for (var f : List.of(source.query(sign>0?20:-36,120,16),source.query(-64,64,128))) {
+                Road lane=f.roads().getFirst(), deck=f.roads().getLast();
+                assertTrue(lane.info().ramp());
+                assertFalse(rampJoin(lane,deck,true));
+                assertFalse(rampJoin(deck,lane,true));
+                assertTrue(rampJoin(lane,deck,false));
+                Road continuation=new Road(lane.x(),lane.z(),lane.x()-sign*50,lane.z(),
+                        lane.kind(),false,false,true,0,0,0,lane.info());
+                assertTrue(rampJoin(continuation,deck,true));
+                assertTrue(rampJoin(deck,continuation,true));
+            }
+        }
     }
 
     @Test void sharedLayerChangeCapsDoNotRiseAcrossLowerLanes() throws Exception {

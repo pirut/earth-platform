@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Features;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.CitySource.RoadCuts;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
 import java.util.List;
 import net.minecraft.SharedConstants;
@@ -45,6 +46,76 @@ class CityRoadsTest {
 
     private static Block paint(CityRoads p,double side,double along) {
         return p.paving(Math.abs(side),side,along,1,0,false,1);
+    }
+
+    private static Road arm(double z, double dx, double dz, int layer, RoadCuts cuts) {
+        return new Road(0,z,dx,z+dz,"primary",false,layer>0,false,layer,
+                layer>0 && cuts!=null && cuts.start()!=0 ? 100 : 0,
+                layer>0 && cuts!=null && cuts.end()!=0 ? 100 : 0,null,cuts);
+    }
+
+    private static Road reversedArm(Road a) {
+        return new Road(a.endX(),a.endZ(),a.x(),a.z(),a.kind(),a.dirt(),a.bridge(),a.oneWay(),
+                a.layer(),a.after(),a.before(),a.info(),new RoadCuts(a.cuts().end(),a.cuts().start()));
+    }
+
+    @Test void canonicalOrientationSwapsBothCutsAlongWithDistancesAndDirection() {
+        Road input=new Road(20,-2,-8,-1,"primary",false,true,true,1,100,24,
+                info("Japan",false,1,2,6,40),new RoadCuts(2,-1));
+        Road r=CityRoads.canonical(input);
+        assertEquals(new RoadCuts(-1,2),r.cuts());
+        assertEquals(24,r.before());
+        assertEquals(100,r.after());
+        assertEquals(-1,r.info().direction());
+        assertSame(r,CityRoads.canonical(r));
+        Road plain=arm(0,32,0,0,null);
+        Road first=arm(0,32,0,0,new RoadCuts(1,0));
+        Road both=arm(0,32,0,0,new RoadCuts(1,2));
+        Road other=arm(0,32,0,0,new RoadCuts(4,0));
+        assertTrue(CityPlan.V5_ROAD_ORDER.compare(first,both)<0);
+        assertTrue(CityPlan.V5_ROAD_ORDER.compare(both,other)<0);
+        assertTrue(CityPlan.V5_ROAD_ORDER.compare(other,plain)<0);
+    }
+
+    @Test void parallelCutRequiresMatchingTileSideAndSignedInwardArms() {
+        RoadCuts west=new RoadCuts(1,0);
+        Road ground=arm(0,64,0,0,west);
+        for (double z : new double[]{0,.5,.8}) {
+            Road deck=arm(z,32,0,1,new RoadCuts(5,0));
+            for (Road a : List.of(ground,reversedArm(ground))) for (Road b : List.of(deck,reversedArm(deck))) {
+                assertFalse(CityRoads.joinedEndpoints(a,b));
+                assertFalse(CityRoads.joinedEndpoints(b,a));
+                assertFalse(CityRoads.joinedEndpoints(CityRoads.canonical(a),CityRoads.canonical(b)));
+            }
+        }
+        assertTrue(CityRoads.joinedEndpoints(ground,arm(.8,32,0,1,null)));
+        assertFalse(CityRoads.joinedEndpoints(ground,arm(Math.nextUp(.8),32,0,1,null)));
+        for (RoadCuts cuts : List.of(new RoadCuts(0,1),new RoadCuts(-1,0),new RoadCuts(4,0),
+                new RoadCuts(17,0),new RoadCuts((1L<<18)|1,0)))
+            assertTrue(CityRoads.joinedEndpoints(ground,arm(0,32,0,1,cuts)));
+        assertTrue(CityRoads.joinedEndpoints(ground,arm(0,-32,0,1,west)));
+        assertTrue(CityRoads.joinedEndpoints(ground,arm(0,64,0,1,west)),"The other ends meet uncut");
+        assertFalse(CityRoads.joinedEndpoints(arm(0,64,0,0,new RoadCuts(1,2)),
+                arm(0,64,0,1,new RoadCuts(1,2))));
+    }
+
+    @Test void onlyLongParallelGroundToElevatedPairsAreSeparated() {
+        RoadCuts cut=new RoadCuts(1,0);
+        Road ground=arm(0,64,0,0,cut), deck=arm(0,32,0,1,cut);
+        for (double length : new double[]{Math.nextDown(8d),8,Math.nextUp(8d)}) {
+            assertEquals(length<8,CityRoads.joinedEndpoints(ground,arm(0,length,0,1,cut)));
+            assertEquals(length<8,CityRoads.joinedEndpoints(deck,arm(0,length,0,0,cut)));
+        }
+        for (double dx : new double[]{96.99,97,97.01})
+            assertEquals(dx<=97,CityRoads.joinedEndpoints(ground,arm(0,dx,Math.sqrt(10000-dx*dx),1,cut)));
+        for (double bad : new double[]{Double.NaN,Double.POSITIVE_INFINITY})
+            assertTrue(CityRoads.joinedEndpoints(ground,arm(0,bad,0,1,cut)));
+        assertTrue(CityRoads.joinedEndpoints(deck,arm(0,64,0,2,cut)));
+        assertTrue(CityRoads.joinedEndpoints(deck,arm(0,64,0,-1,cut)));
+        assertTrue(CityRoads.joinedEndpoints(ground,arm(0,32,0,0,cut)));
+        Road bridge=new Road(0,0,64,0,"primary",false,true,false,0,100,0,null,cut);
+        assertTrue(CityRoads.joinedEndpoints(deck,bridge));
+        assertTrue(CityRoads.joinedEndpoints(ground,bridge));
     }
 
     @Test void measuredWidthAndLanesOverrideFallbackAndScaleInMetres() {

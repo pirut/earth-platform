@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.CitySource.RoadCuts;
 import io.earthplatform.geography.globe.CitySource.RoadInfo;
 import java.util.Comparator;
 import net.minecraft.world.level.block.Block;
@@ -99,7 +100,32 @@ final class CityRoads {
         if (i!=null) i=new RoadInfo(-i.direction(),i.ramp(),i.expressway(),i.lanes(),i.width(),i.speedKph(),
                 i.subclass(),i.service(),i.country(),i.urban());
         return new Road(road.endX(),road.endZ(),road.x(),road.z(),road.kind(),road.dirt(),road.bridge(),
-                road.oneWay(),road.layer(),road.after(),road.before(),i);
+                road.oneWay(),road.layer(),road.after(),road.before(),i,
+                road.cuts()==null ? null : new RoadCuts(road.cuts().end(),road.cuts().start()));
+    }
+
+    /** V5 transitions apply to whole segments. Any genuine contact keeps the transition,
+     * even if a different pair of endpoints was cut together at the same map edge. */
+    static boolean joinedEndpoints(Road a, Road b) {
+        for (int i=0;i<2;i++) for (int j=0;j<2;j++) {
+            double dx=(i==0?a.x():a.endX())-(j==0?b.x():b.endX());
+            double dz=(i==0?a.z():a.endZ())-(j==0?b.z():b.endZ());
+            if (Math.hypot(dx,dz)<=CityRoadProfiles.JOIN && !parallelCut(a,i==0,b,j==0)) return true;
+        }
+        return false;
+    }
+
+    private static boolean parallelCut(Road a, boolean first, Road b, boolean otherFirst) {
+        if (a.cuts()==null || b.cuts()==null || !a.cuts().sharesEdge(first,b.cuts(),otherFirst)) return false;
+        if (!(a.layer()>0 && b.layer()==0 && !b.bridge() || b.layer()>0 && a.layer()==0 && !a.bridge()))
+            return false;
+        // Use the full projected arms pointing into the tile, independent of query clipping.
+        double ax=a.endX()-a.x(), az=a.endZ()-a.z(), bx=b.endX()-b.x(), bz=b.endZ()-b.z();
+        double al=Math.hypot(ax,az), bl=Math.hypot(bx,bz);
+        if (!Double.isFinite(al) || !Double.isFinite(bl)
+                || al<CityRoadProfiles.STEP || bl<CityRoadProfiles.STEP) return false;
+        double dot=(ax/al)*(bx/bl)+(az/al)*(bz/bl);
+        return (first==otherFirst ? dot : -dot)>.97;
     }
 
     static CityRoads design(Road road, int rank, double metresPerBlock) {
