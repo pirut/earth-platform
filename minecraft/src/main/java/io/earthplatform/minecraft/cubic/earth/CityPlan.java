@@ -120,12 +120,14 @@ final class CityPlan {
         if (terrain.urbanCities() || shore != null || ground != null) plan.clearance = CANOPY_CLEARANCE;
         double half = (step >> 1) + .5;
         boolean urban = terrain.urbanCities();
+        Map<CityBuilding.RoofBand, Cell> mappedRoofs = null;
         for (var f : features.buildings()) {
             // The halo still supplies ground and shore evidence above. Resolving a tower
             // outside this column would query its neighbours just for that context.
             if (terrain.overtureCities() && outside(f, x0, z0, step * 16)) continue;
             if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
+            if (mappedRoofs == null && b.cap != null && b.roofBand != null) mappedRoofs = new HashMap<>();
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
             if (urban && step > 1 && (f.height() >= 36 || b.top - b.ground >= 36) && b.isThinFor(step)) {
@@ -243,7 +245,7 @@ final class CityPlan {
             if (urban && (c.parts != null || c.suspension != null)) c.clearCanopy = true;
             if (c.parts != null && c.parts.size() == 1 && c.parts.getFirst().building().ruins())
                 c.ruin = (features.waterfront().flags(x, z) & CityWaterfront.SAND) != 0 ? SANDSTONE : STONE_BRICKS;
-            if (!c.finish(groundView != null ? groundView : terrain, x, z, step)) {
+            if (!c.finish(groundView != null ? groundView : terrain, x, z, step, mappedRoofs)) {
                 plan.cells[cell] = null;
                 continue;
             }
@@ -471,7 +473,7 @@ final class CityPlan {
             return a.distance <= b.distance ? a : b;
         }
 
-        private boolean finish(Terrain t, int x, int z, int step) {
+        private boolean finish(Terrain t, int x, int z, int step, Map<CityBuilding.RoofBand, Cell> mappedRoofs) {
             // A footpath reaching the promenade must not punch through the face of the seawall.
             if (shore != null && shore.quayEdge() && road != null && (road.rank <= 2 || road.verge())) road = null;
             if (shore != null && road == null && parts == null && bridge == null && suspension == null) {
@@ -526,8 +528,16 @@ final class CityPlan {
                 // are left to the foundation, as are steep-sided lots on sloping streets.
                 if (wet && water - ground > 2) parts = null;
                 else {
+                    // A taller inferred slice would stamp air through the pitch and a flat roof above it.
+                    // Tag bands with this cell so the same outline still fills its own extensions.
+                    if (mappedRoofs != null && parts.size() > 1) for (var part : parts) {
+                        var b = part.building();
+                        if (b.cap != null && b.roofBand != null) mappedRoofs.put(b.roofBand, this);
+                    }
                     parts.removeIf(p -> p.roof() <= ground - 1 ||
-                            suspension != null && p.roof() >= suspension.deck - 2);
+                            suspension != null && p.roof() >= suspension.deck - 2 ||
+                            mappedRoofs != null && p.building().cap == null &&
+                                    mappedRoofs.get(p.building().roofBand) == this);
                     if (parts.isEmpty()) parts = null;
                 }
             }

@@ -86,6 +86,86 @@ class CityMappedRoofTest {
         assertNull(new CityBuilding(f,42,terrain).cap);
     }
 
+    private CityPlan plan(int step, Building... parts) {
+        return CityPlan.build(0,0,step,terrain,new CitySource.Features(List.of(parts),List.of()),this::build);
+    }
+
+    private static void sameColumn(CityPlan.Cell expected, CityPlan.Cell actual, int step) {
+        assertNotNull(actual);
+        assertEquals(expected.top(),actual.top());
+        for (int y=64; y<=expected.top()+1; y++) assertSame(expected.state(y,step),actual.state(y,step));
+    }
+
+    @Test void raisedGableReplacesOnlyTheOverlappingPartOfAnUnmatchedOutline() {
+        var gable = part(46,36,"gabled",10,"copper",box(20,12));
+        double[] outline = {0,0, 24,0, 24,8, 19,8, 19,16, 2,16, 2,12, 0,12};
+        var extra = new Building(2,List.of(outline),46,36,"",null,new BuildingShape(1,false,true));
+        var support = new Building(3,List.of(box(24,16)),36,0,"",null,new BuildingShape(1,false,true));
+        var mast = new Building(4,List.of(new double[]{4,4, 6,4, 6,6, 4,6}),120,46,"",null,extra.shape());
+        for (int step : new int[]{1,2,4,8}) {
+            var mapped = plan(step,gable);
+            var inferred = plan(step,extra);
+            var both = plan(step,extra,gable);
+            var reversed = plan(step,gable,extra);
+            assertTrue(mapped.cells[0].state(100,step).is(WAXED_CUT_COPPER));
+            int overlap = 0, outside = 0;
+            for (int i=0; i<mapped.cells.length; i++) {
+                var expected = mapped.cells[i] != null ? mapped.cells[i] : inferred.cells[i];
+                if (expected == null) continue;
+                if (mapped.cells[i] == null) outside++;
+                else if (inferred.cells[i] != null) overlap++;
+                sameColumn(expected,both.cells[i],step);
+                sameColumn(expected,reversed.cells[i],step);
+            }
+            assertTrue(overlap > 0 && outside > 0);
+            var stacked = plan(step,support,extra,gable,mast);
+            var reference = plan(step,support,gable,mast);
+            var extension = plan(step,support,extra,mast);
+            assertEquals(184,stacked.highest);
+            assertFalse(stacked.cells[0].state(64,step).isAir());
+            for (int i=0; i<mapped.cells.length; i++) if (mapped.cells[i] != null || inferred.cells[i] != null)
+                sameColumn(mapped.cells[i] != null ? reference.cells[i] : extension.cells[i],stacked.cells[i],step);
+        }
+    }
+
+    @Test void otherSourcesBandsAndMappedEvidenceKeepTheirOwnRoofs() {
+        var gable = part(46,36,"gabled",10,"copper",box(20,12));
+        var rings = List.of(box(22,14));
+        var source = new BuildingShape(1,false,true);
+        var flat = part(46,36,"flat",0,"slate",box(22,14));
+        for (var other : List.of(new Building(2,rings,46,36,"",null,new BuildingShape(2,false,true)),
+                new Building(2,rings,46,36,"",null,new BuildingShape(1,false,false)),
+                new Building(2,rings,46,36,"red",null,source),
+                new Building(2,rings,46,36,"",gable,source),
+                new Building(2,rings,47,36,"",null,source),
+                new Building(2,rings,46,37,"",null,source),flat)) {
+            for (int step : new int[]{1,2,4,8}) {
+                var expected = plan(step,other).cells[0];
+                assertTrue(expected.top() > plan(step,gable).cells[0].top());
+                var actual = plan(step,gable,other).cells[0];
+                assertEquals(expected.top(),actual.top());
+                assertSame(expected.state(expected.top(),step),actual.state(expected.top(),step));
+            }
+        }
+    }
+
+    @Test void aSharedBandNeedsAKnownSourceAndTheSameGround() {
+        var gable = part(46,36,"gabled",10,"copper",box(20,12));
+        var other = new Building(2,List.of(box(22,14)),46,36,"",null,new BuildingShape(1,false,true));
+        var unknown = new Building(1,gable.rings(),46,36,"",null,new BuildingShape(0,false,true,null,gable.details()));
+        var unlinked = new Building(2,other.rings(),46,36,"",null,new BuildingShape(0,false,true));
+        sameColumn(plan(1,unlinked).cells[0],plan(1,unknown,unlinked).cells[0],1);
+
+        var hill = new Terrain() {
+            public int land(int x, int z) { return x == 11 ? 66 : 64; }
+        };
+        var features = new CitySource.Features(List.of(gable,other),List.of());
+        var raised = new CityBuilding(other,42,hill);
+        assertEquals(66,raised.ground);
+        var mixed = CityPlan.build(0,0,1,hill,features,f -> new CityBuilding(f,42,hill));
+        assertEquals(raised.top,mixed.cells[0].top());
+    }
+
     @Test void hipsPitchEquallyFromAllFourEdgesAndLeaveALevelRidge() {
         var b = build(part(32,0,"hipped",6,"slate",box(10,22)));
         for (int step : new int[]{1,2,4,8}) {

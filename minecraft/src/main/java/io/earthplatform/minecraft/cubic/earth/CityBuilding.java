@@ -97,6 +97,8 @@ final class CityBuilding {
     private final CityHalls hall;
     final CityPyramid pyramid;
     final CityMappedRoof cap;
+    record RoofBand(long sourceId, int ground, int base, int height) {}
+    final RoofBand roofBand;
     private final boolean clippedPyramid;
 
     static long mix(long value) {
@@ -164,6 +166,7 @@ final class CityBuilding {
         if (detailed && feature.parent() != null) {
             hall = null;
             cap = null;
+            roofBand = null;
             lowRise = null;
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
             ground = parent.ground;
@@ -241,6 +244,13 @@ final class CityBuilding {
         top = ground + h;
         cap = terrain.overtureCities() && hall == null && pyramid == null && !joined && spire == null
                 ? CityMappedRoof.prepare(feature, height, scale, lowRise != null) : null;
+        // Only a complete raised part with no independent evidence can yield to a mapped cap.
+        var shape = feature.shape();
+        roofBand = terrain.overtureCities() && feature.base() > 0 && feature.parent() == null
+                && shape != null && shape.complete() && shape.sourceId() != 0 && !shape.pyramid()
+                && feature.architecture() == null && !joined && spire == null
+                && (cap != null || feature.details() == null && feature.colour().isBlank())
+                ? new RoofBand(shape.sourceId(), ground, feature.base(), feature.height()) : null;
         // A nested tower part borrows its ground, but its mapped cap has its own finish.
         if (cap != null) coverOverride = evidence.roof();
         tower = h >= 36;
