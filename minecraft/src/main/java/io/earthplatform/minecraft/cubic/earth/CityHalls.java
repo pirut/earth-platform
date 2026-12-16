@@ -32,13 +32,19 @@ final class CityHalls {
         offset = swap ? a : b;
         int rgb = CityBuilding.rgb(feature.colour());
         stone = rgb >= 0 ? CityBuilding.nearest(rgb) : use == Use.CIVIC ? CALCITE : SMOOTH_SANDSTONE;
-        // Seat the shell above the drum. Its rise is about one physical radius.
-        shellRise = Math.max(2, (int)Math.round(design.radius() * scale));
         // Only parts of a mapped crossing carry a radius, including detached roof pieces.
         monument = terrain.overtureCities() && design.radius() > 0 && switch (use) {
             case NAVE, WORSHIP, DRUM, DOME, LANTERN -> true;
             default -> false;
         };
+        // A verified rise is already in vertical metres. Only the radius estimate needs map scale.
+        var shape = feature.shape();
+        var roof = shape == null ? null : shape.landmarkRoof();
+        if (monument && use == Use.DOME && Double.isFinite(design.radius()) && feature.base() > 0
+                && roof != null && shape.complete() && !shape.pyramid() && "dome".equals(roof.shape())
+                && roof.rise() >= 2 && roof.rise() <= (long)feature.height() - feature.base()) {
+            shellRise = roof.rise();
+        } else shellRise = Math.max(2, (int)Math.round(design.radius() * scale));
         bay = monument || use == Use.NAVE ? 10 : use == Use.SHED ? 12 : 6;
         if (monument && feature.base() == 0 && (use == Use.NAVE || use == Use.WORSHIP)) {
             // The door is centred on the longest outer face. Never cut an open door over a drop.
