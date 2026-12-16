@@ -40,6 +40,18 @@ final class CityRoadProfiles {
         return tile.evidence(road, x, z, p, true, CityPlan.narrowFootway(road));
     }
 
+    static boolean sameCore(int x, int z, int otherX, int otherZ) {
+        return Math.floorDiv(x, CORE) == Math.floorDiv(otherX, CORE)
+                && Math.floorDiv(z, CORE) == Math.floorDiv(otherZ, CORE);
+    }
+
+    // A curb tests the same source road at another block centre, possibly in a different core.
+    OptionalInt projectedHeight(Road road, int x, int z, CitySource.Features fallback) {
+        Tile tile = tileFor(x + .5, z + .5, fallback);
+        Profile p = tile.segmentProfile(road, x + .5, z + .5, false);
+        return p == null ? OptionalInt.empty() : OptionalInt.of(p.y);
+    }
+
     private Tile tileFor(double x, double z, CitySource.Features fallback) {
         int gx = Math.floorDiv((int)Math.floor(x), CORE), gz = Math.floorDiv((int)Math.floor(z), CORE);
         long key = key(gx,gz);
@@ -449,6 +461,11 @@ final class CityRoadProfiles {
         }
 
         Profile sample(Road road,double x,double z,boolean nearV5) {
+            Profile p = segmentProfile(road, x, z, nearV5);
+            return p == null ? new Profile(datum(x,z),true,nearV5,false,false) : p;
+        }
+
+        private Profile segmentProfile(Road road, double x, double z, boolean nearV5) {
             double len=length(road),ux=(road.endX()-road.x())/len,uz=(road.endZ()-road.z())/len;
             double projection=(x-road.x())*ux+(z-road.z())*uz;
             double px=road.x()+Math.clamp(projection,0,len)*ux,pz=road.z()+Math.clamp(projection,0,len)*uz;
@@ -465,7 +482,7 @@ final class CityRoadProfiles {
                 // A farther segment cannot beat a result within the index halo.
                 if (distance<=32) break;
             }
-            if (best==null) return new Profile(datum(x,z),true,nearV5,false,false);
+            if (best==null) return null;
             double at=best.project(px,pz);
             int y = (int)Math.round(height(best,Math.clamp(at,best.start,best.end)));
             boolean endcap = projection < 0 || projection > len;

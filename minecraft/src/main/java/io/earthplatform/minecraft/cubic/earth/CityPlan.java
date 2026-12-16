@@ -59,18 +59,30 @@ final class CityPlan {
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
-        CityPlan plan = layout(x0, z0, step, terrain, features, resolve, -1, null);
+        CityRoadProfiles grades = profiles(terrain, features);
+        CityPlan plan = layout(x0, z0, step, terrain, features, resolve, -1, null, grades);
         if (step != 1 || !terrain.overtureCities() || plan == EMPTY) return plan;
         boolean trim = plan.needsTrim();
-        if (trim || plan.hasFloor) {
-            var inputs = CityGradeTrim.inputs(plan, x0, z0, terrain, features, resolve);
-            var streets = trim ? CityGradeTrim.solve(inputs) : null;
-            var floor = plan.hasFloor ? new CityPodiumGrade(inputs) : null;
-            if (trim) plan.trim(streets);
-            if (floor != null) for (int i = 0; i < plan.cells.length; i++) {
-                Cell c = plan.cells[i];
-                if (c != null && c.podium != null && c.podium.floor) c.podium.pave(floor, i);
+        var inputs = trim || plan.hasFloor ? CityGradeTrim.inputs(plan, x0, z0, terrain, features, resolve) : null;
+        var streets = trim ? CityGradeTrim.solve(inputs) : null;
+        var floor = plan.hasFloor ? new CityPodiumGrade(inputs) : null;
+        // Choose every surface from the original grades. A fixed corner alone needs no solve.
+        for (int i = 0; i < plan.cells.length; i++) {
+            Cell c = plan.cells[i];
+            if (c == null || !CityCurb.canStep(c.curb)) continue;
+            if ((c.curb & CityCurb.FIXED) == 0) {
+                c.halfStep = streets.halfStep(i, inputs);
+            } else {
+                int lows = CityCurb.projectedLows(plan, i, x0, z0, c.roadY, c.road.road, grades, features);
+                if (lows == 0) continue;
+                if (inputs == null) inputs = CityGradeTrim.inputs(plan, x0, z0, terrain, features, resolve);
+                c.halfStep = CityCurb.fixed(inputs, i, lows);
             }
+        }
+        if (trim) plan.trim(streets);
+        if (floor != null) for (int i = 0; i < plan.cells.length; i++) {
+            Cell c = plan.cells[i];
+            if (c != null && c.podium != null && c.podium.floor) c.podium.pave(floor, i);
         }
         // Both grade solvers and their cached neighbors need the original pair of decks.
         if (plan.hasStackedDecks) plan.separateForks();
@@ -126,6 +138,18 @@ final class CityPlan {
     // Complete ownership before trimming. Neither tree probes nor neighboring inputs recurse into build.
     static CityPlan layout(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                            Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
+        return layout(x0, z0, step, terrain, features, resolve, target, input, profiles(terrain, features));
+    }
+
+    private static CityRoadProfiles profiles(Terrain terrain, CitySource.Features features) {
+        if (features.roads().isEmpty() || !terrain.urbanCities()) return null;
+        CityRoadProfiles grades = terrain.roadProfiles();
+        return grades != null ? grades : new CityRoadProfiles(terrain);
+    }
+
+    private static CityPlan layout(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
+                                   Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input,
+                                   CityRoadProfiles grades) {
         int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX;
         int minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
         CityBridges bridges = terrain.bridges();
@@ -210,8 +234,6 @@ final class CityPlan {
         double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
         List<Road> roads = terrain.urbanCities() ? features.roads().stream().map(CityRoads::canonical).toList() : features.roads();
-        CityRoadProfiles grades = terrain.urbanCities() ? terrain.roadProfiles() : null;
-        if (terrain.urbanCities() && grades == null) grades = new CityRoadProfiles(terrain);
         Map<Road, CityRoads> profiles = null;
         Map<Node, Arms> nodes = null;
         if (terrain.horizonCities() && step == 1 || terrain.urbanCities()) {
@@ -282,6 +304,7 @@ final class CityPlan {
             CityBridges.Slice sample = span.sample(x0+x*step, z0+z*step, step);
             if (sample != null) plan.cell(x,z).suspension = sample;
         }
+        boolean protectedArea = fullNearV5 && CityCurb.mayProtect(features.waterfront(), x0, z0);
         CityGround.View groundView = terrain.urbanCities() ? CityGround.view(terrain, features.waterfront(), x0, z0, step) : null;
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             CityGround.Spill spill = ground == null ? null : ground.spill(cell);
@@ -333,7 +356,6 @@ final class CityPlan {
             // Older styles and soft paths still allow branches from nearby parks.
             if (!c.clearCanopy && terrain.detailedCities() && !c.keepsVegetation() && !c.overWater())
                 c.parkEdge = CityShore.nearPark(features.waterfront(),x,z);
-            if (fullNearV5 && c.road != null) c.dryMoves = c.resolveDryMoves(features.waterfront(), x, z, sampler);
             if (candidate && c.parts != null && c.parts.getLast().building().podium != null
                     && (long)c.top + CANOPY_CLEARANCE <= Integer.MAX_VALUE
                     && !features.waterfront().has(x, z, CityGround.PROTECTED)) {
@@ -343,6 +365,8 @@ final class CityPlan {
                     plan.hasFloor = true;
                 }
             }
+            if (fullNearV5 && c.road != null)
+                c.dryMoves = c.resolveDryMoves(protectedArea ? features.waterfront() : CityWaterfront.EMPTY, x, z, sampler);
             if (fullNearV5 && c.decks != null && c.decks.size() == 2) plan.hasStackedDecks = true;
             plan.include(c);
         }
@@ -581,7 +605,7 @@ final class CityPlan {
         private boolean junction, crossing, lamp, intersection, wet, parkEdge, clearCanopy;
         private boolean hasFrame, dryClosed, forkBlocked;
         private int vacatedBed = Integer.MIN_VALUE;
-        private byte dryMoves;
+        private byte dryMoves, curb, halfStep;
         private boolean footwayOnly = true;
         private int nodeX, nodeZ;
         int top() { return top; }
@@ -1007,10 +1031,19 @@ final class CityPlan {
                     && (streetRole() != DRIVER || other.streetRole() == DRIVER);
         }
 
-        // Only a surviving street that can move needs evidence from nearby grades.
+        // A parallel road can win the grade tie. Resolve the exact source once, even
+        // when the winner has no dry move or the evidence rules that move out.
         private byte resolveDryMoves(CityWaterfront map, int x, int z, CityRoadProfiles.Sampler sampler) {
             byte moves = dryEligibility(map, x, z);
-            if (moves == 0) return 0;
+            boolean candidate = road.design != null && road.design.overture && road.profile != null
+                    && !road.profile.approach() && !road.profile.endcap() && !road.design.ramp
+                    && road.road.layer() == 0 && !road.road.bridge() && !road.road.dirt() && streetRole() != PATH
+                    && bridge == null && elevated == null && decks == null && suspension == null
+                    && pierTop == Integer.MIN_VALUE && parts == null && !hasFrame && pyramid == null
+                    && ruin == null && podium == null && !lamp && shore == null && spill == null
+                    && !wet && !junction && !crossing
+                    && (moves != 0 || map.isEmpty() || !map.has(x, z, CityGround.PROTECTED));
+            if (moves == 0 && !candidate) return 0;
             boolean needLower = (moves & LOWER) != 0 && (long)roadY - ground < 4;
             var profile = road.profile;
             if (sampler != null) {
@@ -1019,7 +1052,26 @@ final class CityPlan {
             }
             if (needLower && !profile.lower()) moves &= ~LOWER;
             if (!profile.higher()) moves &= ~LIFT;
+            if (candidate && moves == 0) classifyCurb();
             return moves;
+        }
+
+        private void classifyCurb() {
+            int f = trimFloor(roadY);
+            curb = CityCurb.SAFE;
+            if (f == roadY) curb |= CityCurb.FIXED;
+            if (streetRole() == VERGE && road.design.sidewalk) curb |= CityCurb.SIDE;
+            if (!CityCurb.writable(f, roadY, fix) || fix != null && f <= waterTop) return;
+            if (streetRole() == VERGE) {
+                if (!road.design.sidewalk || f == roadY && road.profile.y() != roadY) return;
+                Block block = road.paving(false, 1);
+                if (block != POLISHED_ANDESITE && block != SMOOTH_STONE) return;
+            }
+            curb |= CityCurb.ELIGIBLE;
+        }
+
+        boolean fixedAt(long y, boolean lower) {
+            return (curb & CityCurb.FIXED) != 0 && roadY == y && (lower || streetRole() != DRIVER);
         }
 
         private byte dryEligibility(CityWaterfront map, int x, int z) {
@@ -1053,6 +1105,11 @@ final class CityPlan {
         }
 
         void summarizeStreet(CityGradeTrim.Input input, int i) {
+            input.curb[i] = curb;
+            if (wet || lamp || elevated != null || suspension != null || bridge != null)
+                input.curb[i] |= CityCurb.BLOCK_DIAGONAL;
+            if (road == null && input.kind[i] == DRY && input.floor[i] < input.height[i]
+                    && !fix.natural() && !lamp && dryMoves == 0) input.curb[i] |= CityCurb.BARE;
             input.role[i] = streetRole();
             input.moves[i] = dryMoves;
             if ((dryMoves & LOWER) != 0)
@@ -1235,6 +1292,8 @@ final class CityPlan {
                     };
                 if (hasFrame && voxel > 1 && Math.floorDiv(roadY, voxel) == Math.floorDiv(y, voxel))
                     return road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
+                if (y == roadY && voxel == 1 && halfStep != 0)
+                    return CityCurb.state(road.paving(false, 1), halfStep);
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
                 if (y < roadY && y >= (shore == null && !hasFrame ? low : roadBed)) return STONE.defaultBlockState();

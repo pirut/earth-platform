@@ -165,8 +165,8 @@ class CityDrySolverTest {
     private static final int W = 48;
     private static final int[] SIDES = {-1, 1, -W, W};
 
-    private record Point(int h, int floor, int water, byte kind, byte role, boolean dry, boolean lift,
-                         int deck, int count) {
+    record Point(int h, int floor, int water, byte kind, byte role, boolean dry, boolean lift,
+                 int deck, int count) {
         boolean repair() { return !dry && floor < h; }
         boolean driver() { return role == DRIVER; }
     }
@@ -174,6 +174,12 @@ class CityDrySolverTest {
     // Full 48x48 sweeps. Keep every generation and evaluate each group independently
     // against a frozen copy of the other. No chunk queue, rotating buffers or precheck.
     private static int[] reference(Point[] points, boolean dry) {
+        return sweeps(points, dry).actual()[8];
+    }
+
+    record Sweeps(int[][] actual, long[][] desired) {}
+
+    static Sweeps sweeps(Point[] points, boolean dry) {
         int n = points.length;
         int[][] b = new int[9][n];
         long[][] a = new long[9][n];
@@ -224,7 +230,7 @@ class CityDrySolverTest {
                     b[t][i] = (int)Math.min(b[t-1][i], Math.max(min, -Math.floorDiv(-a[t][i], 8)));
             }
         }
-        return b[8];
+        return new Sweeps(b, a);
     }
 
     @Test void mixedSeamsMatchIndependentDryAndReclaimedGroundSweeps() {

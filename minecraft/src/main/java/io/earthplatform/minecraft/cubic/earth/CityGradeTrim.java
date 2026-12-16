@@ -1,8 +1,11 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource;
+import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.RotatingCache;
 import java.util.function.Function;
+
+import static io.earthplatform.minecraft.cubic.earth.CityCurb.*;
 
 /** Trim excess V5 fill after ownership and street profiles are final, before publishing a near plan. */
 final class CityGradeTrim {
@@ -10,7 +13,7 @@ final class CityGradeTrim {
     static final byte BOUNDARY = 1, DRY = 2, STREET = 3;
     static final byte DRIVER = 1, VERGE = 2, PATH = 3;
     static final byte LOWER = 1, LIFT = 2;
-    private static final byte REPAIR = 4;
+    private static final byte REPAIR = 4, TAG = (byte)128;
     private static final int REACH = 8, WIDTH = 16 + 2 * REACH, SIZE = WIDTH * WIDTH;
     private static final int[] EDGES = {-1, 1, -WIDTH, WIDTH};
 
@@ -28,6 +31,7 @@ final class CityGradeTrim {
     static final class Input {
         final int[] height = new int[256], floor = new int[256], water = new int[256];
         final byte[] kind = new byte[256], role = new byte[256], moves = new byte[256];
+        final byte[] curb = new byte[256];
         final CityPodiumGrade.Sites sites;
         private int[] deck;
         private byte[] decks;
@@ -42,6 +46,11 @@ final class CityGradeTrim {
         }
 
         Input(int x0, int z0, CityPlan plan, CityPlan.Terrain terrain) {
+            this(x0, z0, plan, terrain, CityWaterfront.EMPTY);
+        }
+
+        Input(int x0, int z0, CityPlan plan, CityPlan.Terrain terrain, CityWaterfront map) {
+            boolean protectedArea = mayProtect(map, x0, z0);
             sites = plan.hasFloor ? new CityPodiumGrade.Sites() : null;
             for (int i = 0; i < 256; i++) {
                 int x = x0 + (i & 15), z = z0 + (i >> 4);
@@ -59,6 +68,10 @@ final class CityGradeTrim {
                     cell.summarizeStreet(this, i);
                     if (sites != null) cell.summarizeFloor(sites, i);
                 }
+                // A protected site might have no surviving owner, even in an empty layout.
+                if (water[i] != Integer.MIN_VALUE || decks != null && decks[i] != 0
+                        || protectedArea && map.has(x, z, CityGround.PROTECTED))
+                    curb[i] = BLOCK_ARM | BLOCK_DIAGONAL;
             }
         }
     }
@@ -110,7 +123,7 @@ final class CityGradeTrim {
             if (cache != null) features = cache.source.at(x, z);
             plan = CityPlan.layout(x, z, 1, terrain, features, resolve, -1, null);
         }
-        Input made = new Input(x, z, plan, terrain);
+        Input made = new Input(x, z, plan, terrain, features.waterfront());
         if (cache == null) return made;
         Input raced = cache.inputs.putIfAbsent(key, made);
         return raced == null ? made : raced;
@@ -121,6 +134,9 @@ final class CityGradeTrim {
     private final byte[] kind = new byte[SIZE], role = new byte[SIZE], moves = new byte[SIZE];
     private final int[] original = new int[SIZE], floor = new int[SIZE], water = new int[SIZE];
     private final int[] deck = new int[SIZE];
+    private final byte[] curb = new byte[SIZE];
+    private final int[] localFloor = new int[SIZE];
+    private int[] sixth, seventh;
     private final byte[] decks = new byte[SIZE];
     private final boolean[] queued = new boolean[SIZE];
     private final int[] active = new int[SIZE];
@@ -138,7 +154,8 @@ final class CityGradeTrim {
         role[pos] = input.role[i];
         moves[pos] = input.moves[i];
         water[pos] = input.water[i];
-        floor[pos] = input.floor[i];
+        curb[pos] = input.curb[i];
+        localFloor[pos] = floor[pos] = input.floor[i];
         original[pos] = actual[pos] = input.height[i];
         desired[pos] = 8L * original[pos];
         if (!lowers(pos) && floor[pos] < original[pos]) moves[pos] = REPAIR;
@@ -226,8 +243,14 @@ final class CityGradeTrim {
         for (int pass = 1; pass <= REACH; pass++) {
             for (int k = 0; k < limit[REACH - pass]; k++) {
                 int p = active[k];
-                if (moves[p] == REPAIR) repair(p, nextDesired, next);
-                else if (pass < REACH) lower(p, pass, previous, nextDesired, next);
+                if (moves[p] == REPAIR) {
+                    long guard = repair(p, nextDesired, next);
+                    // Record a decision only. A tag never changes another cell's inputs.
+                    if (pass == 5 && k < limit[2] && role[p] == DRIVER && (curb[p] & ELIGIBLE) != 0
+                            && nextDesired[p] == 8L * localFloor[p] + 1 && guard <= localFloor[p]
+                            && next[p] == localFloor[p] + 1L && cut(p, previous, inputs)) curb[p] |= TAG;
+                    if (pass == REACH && tagged(p)) next[p] = localFloor[p];
+                } else if (pass < REACH) lower(p, pass, previous, nextDesired, next);
                 else next[p] = actual[p];
             }
             if (pass == REACH) for (int i = 0; i < 256; i++) {
@@ -237,11 +260,132 @@ final class CityGradeTrim {
             long[] a = desired; desired = nextDesired; nextDesired = a;
             int[] b = previous; previous = actual; actual = next; next = b;
         }
+        seventh = previous;
+        sixth = next;
+    }
+
+    private boolean tagged(int p) { return (curb[p] & TAG) != 0; }
+    private boolean repairSide(int p, int f) {
+        return moves[p] == REPAIR && canStep(curb[p]) && localFloor[p] == f;
+    }
+
+    private int at(int p, int[] pass) { return moves[p] == REPAIR ? pass[p] : original[p]; }
+    private long upper(int p) { return original[p] + (lifts(p) ? 1L : 0L); }
+
+    // Called only at pass five. Even for a second neighbour the farthest
+    // dependency is five edges out, with exactly three ordinary passes.
+    private boolean cut(int p, int[] third, Inputs inputs) {
+        int f = localFloor[p], drivers = 0;
+        for (int edge : EDGES) {
+            int q = p + edge;
+            if ((curb[q] & BLOCK_ARM) != 0) return false;
+            int y = at(q, actual);
+            if (role[q] == DRIVER) {
+                if (y != f) return false;
+                drivers++;
+            } else if (y > f && (y != f + 1L || !repairSide(q, f) || !arm(p, q, f, third))) return false;
+        }
+        if (drivers < 2) return false;
+        for (int x = 0; x < 2; x++) for (int z = 2; z < 4; z++) {
+            int a = p + EDGES[x], b = p + EDGES[z], d = a + EDGES[z];
+            touch(d, inputs);
+            if ((curb[d] & BLOCK_DIAGONAL) != 0) return false;
+            boolean connected = moves[d] == REPAIR && (moves[a] == REPAIR || moves[b] == REPAIR);
+            long bound = connected ? actual[d] : upper(d);
+            if (bound <= f) continue;
+            // Both higher arms already passed the three-neighbour check above.
+            if (bound != f + 1L || !repairSide(d, f) || !repairSide(a, f) || !repairSide(b, f)
+                    || actual[a] != bound || actual[b] != bound || !corner(d, a, b, f, third)) return false;
+        }
+        return true;
+    }
+
+    private boolean arm(int p, int q, int f, int[] third) {
+        for (int edge : EDGES) {
+            int r = q + edge;
+            if (r == p) continue;
+            int y = at(r, third);
+            if ((curb[r] & SAFE) == 0 || y < f || y > f + 1L || role[r] == DRIVER && y != f) return false;
+        }
+        return true;
+    }
+
+    private boolean corner(int d, int a, int b, int f, int[] third) {
+        boolean bare = false, highStreet = false;
+        for (int edge : EDGES) {
+            int r = d + edge;
+            if (r == a || r == b) continue;
+            int y = at(r, third);
+            if (y < f || y > f + 2L) return false;
+            if ((curb[r] & BARE) != 0) {
+                if (bare) return false;
+                bare = true;
+            } else {
+                if ((curb[r] & SAFE) == 0 || role[r] == DRIVER && y != f) return false;
+                if (y == f + 2L) {
+                    if (highStreet || moves[r] != REPAIR || (curb[r] & SIDE) == 0 || localFloor[r] != f)
+                        return false;
+                    highStreet = true;
+                }
+            }
+        }
+        return true;
+    }
+
+    // A connected diagonal has B6 in the rotated scratch buffer. Across two
+    // static arms even a separately queued diagonal must use its original bound.
+    private long landingBound(int p, int x, int z, Inputs inputs) {
+        int a = p + EDGES[x], b = p + EDGES[z], d = a + EDGES[z];
+        touch(d, inputs);
+        return moves[d] == REPAIR && (moves[a] == REPAIR || moves[b] == REPAIR) ? sixth[d] : upper(d);
+    }
+
+    byte halfStep(int i, Inputs inputs) {
+        int p = index(i), f = localFloor[p], v = actual[p];
+        if (!repairSide(p, f) || v != seventh[p] || v <= f) return 0;
+        // A diagonal tag through two repair arms already proved this corner,
+        // including the two outward banks. It takes priority over the slab rule.
+        if (v == f + 1L) for (int x = 0; x < 2; x++) for (int z = 2; z < 4; z++) {
+            int a = p + EDGES[x], b = p + EDGES[z], d = a + EDGES[z];
+            if (repairSide(a, f) && repairSide(b, f) && tagged(d) && localFloor[d] == f)
+                return outside(p, x ^ 1, z ^ 1, v, inputs);
+        }
+
+        int lows = 0, drivers = 0, required = -1;
+        for (int d = 0; d < 4; d++) {
+            int q = p + EDGES[d];
+            if ((curb[q] & SAFE) == 0) return 0;
+            int y = tagged(q) ? localFloor[q] : at(q, seventh);
+            if (y == v - 1L) lows |= 1 << d;
+            else if (y != v || role[q] == DRIVER) return 0;
+            if (role[q] == DRIVER) drivers |= 1 << d;
+            if (tagged(q) && localFloor[q] == f && v == f + 1L) required = d ^ 1;
+        }
+        if (lows == 0) return 0;
+        if (required >= 0) {
+            int cross = required < 2 ? 2 : 0;
+            if (landingBound(p, required, cross, inputs) > v || landingBound(p, required, cross + 1, inputs) > v)
+                return (byte)(1 << required);
+            return SLAB;
+        }
+        int common = 15;
+        for (int x = 0; x < 2; x++) for (int z = 2; z < 4; z++)
+            if (landingBound(p, x, z, inputs) > v) common &= (1 << x) | (1 << z);
+        return landing(common, lows, drivers);
+    }
+
+    private byte outside(int p, int x, int z, int v, Inputs inputs) {
+        int a = p + EDGES[x], b = p + EDGES[z];
+        int ax = at(a, seventh), bz = at(b, seventh);
+        if (ax > v || bz > v)
+            return (byte)(1 << (ax > v && (bz <= v || (curb[a] & BARE) != 0) ? x : z));
+        if (landingBound(p, x, z, inputs) > v) return (byte)(1 << (ax >= bz ? x : z));
+        return SLAB;
     }
 
     // Each group sees only the other group's original grade. This preserves
     // every reclaimed-ground pass, even when the two slopes meet on a seam.
-    private void repair(int p, long[] nextDesired, int[] next) {
+    private long repair(int p, long[] nextDesired, int[] next) {
         long slope = desired[p], guard = floor[p];
         for (int edge : EDGES) {
             int q = p + edge;
@@ -252,6 +396,7 @@ final class CityGradeTrim {
         }
         nextDesired[p] = slope;
         next[p] = (int)Math.min(actual[p], Math.max(guard, Math.ceilDiv(slope, 8)));
+        return guard;
     }
 
     private void lower(int p, int pass, int[] previous, long[] nextDesired, int[] next) {
