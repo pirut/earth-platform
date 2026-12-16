@@ -77,7 +77,9 @@ final class CityPoints {
         Set<Long> seen = new HashSet<>();
         for (var group : List.of(tile.buildings, tile.outlines)) for (Building b : group) {
             long id = b.sourceId();
-            if (tile.uses.containsKey(id) && !seen.add(id)) tile.uses.remove(id);
+            // A shared ID cannot assign a use, but OTHER still vetoes inferred architecture.
+            Use use = tile.uses.get(id);
+            if (use != null && !seen.add(id) && use != Use.OTHER) tile.uses.remove(id);
         }
         if (!hasCandidate || count > LIMIT) return Map.of();
 
