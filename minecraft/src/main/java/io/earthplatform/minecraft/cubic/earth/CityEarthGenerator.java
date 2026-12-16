@@ -128,7 +128,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             case URBAN_V4 -> ",cityStyle=urban-v4,cityHeights=city-heights-3dep-v1,roadRules=v2,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v1";
-            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v2,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v1,buildingDetails=overture-buildings-v1";
+            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v3,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1";
         };
     }
     @Override public void attach(ServerLevel level) {

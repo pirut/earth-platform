@@ -8,7 +8,7 @@
 2. For a trip across continents, choose **BTE Dymaxion**. For identical before and after shots, make two Web Mercator worlds with the same home latitude, longitude and seed. Change only **Cities & Roads**. Web Mercator is true to scale at the home latitude.
 3. Use stock Photon with Iris and Sodium, or play without shaders. Give the game at least 6 GB with shaders. Start at 12 chunks and low far detail. Fly the route once and let nearby buildings and the distant skyline finish loading before recording. Press **F1** to hide the HUD.
 
-New city saves pin `earth.cityStyle=urban-v5`. Existing saves keep their original style (v1–v4). Worlds with Cities & Roads off remain unchanged. The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
+Cities & Roads is off by default. Turn it on in a new world and the game saves `earth.cityStyle=urban-v5` and uses Overture Maps Buildings automatically. Existing saves keep their style, saved tile decisions and generated chunks. In a V5 development world, you may see seams where new chunks meet older ones. Start fresh for a continuous shot.
 
 ## Camera stops
 
@@ -40,13 +40,12 @@ For a longer Midtown flyover, make a separate Web Mercator world with home **40.
 
 OpenStreetMap supplies building footprints, streets and bridge tags through OpenFreeMap. Where available, the tiles also give building heights, colors and uses. In `urban-v4` and `urban-v5`, the generator treats a height of 5 m at ground level as a placeholder. It uses a local lidar height where available or estimates the height from the building type, footprint and nearby buildings.
 
-Cities & Roads is off by default. Turn it on in a new world and `urban-v5` uses Overture Maps Buildings automatically. Pre-V5 worlds and saved tile decisions stay unchanged.
-
 OpenFreeMap supplies the outlines and takes priority for heights. At mapped detail, only tiles with buildings trigger requests for byte ranges of Overture Maps’ official `buildings.pmtiles` archive at zoom 14. Where the map gives a placeholder height and there’s no local survey, a compatible Overture height can replace the estimate. Matches can also supply floor counts and façade details. No street photos are used.
 
 Ordinary matches require complete footprints strictly inside a tile. Web Mercator alone allows roof details across one tile edge for two shapes, a mapped raised landmark dome or a large named pyramid. Both maps must agree exactly on one whole outline, and the generator must verify that the piece in the neighboring tile is a clipped copy. The main dome can then use its mapped rise.
 
-- **Small buildings.** A compact, detached house may get a pitched roof. A narrow footprint with a shared wall suggests a row house, while a wide frontage close to an urban street suggests a shop. The generator looks for a clear entrance facing the street. Mapped colors and regional palettes guide material choices.
+- **Small homes.** V5 uses height, setback and shared walls to help identify homes on small lots. A detached house may get a pitched roof. Between two shared walls, the generator can read a bowed bay as one street frontage while keeping its mapped outline.
+- **Shops.** A wide building near an urban street can suggest a shop. A single mapped business such as a bakery or florist well inside a complete footprint can also suggest display windows when the building has no conflicting use. The generator estimates where an entrance might face.
 - **Towers.** Tall sections with the same mapped color and base height can join along a long shared wall. In V5, a shared Overture parent ID can link sections of a tower like Willis Tower. Windows line up across the façade while each section keeps its own height. Rooftop antennas share the tower’s ground level for height measurements. Their mast shape takes priority over roof tags.
 - **Roofs.** V5 fits domed, pyramidal, mansard, round, gabled and hipped roofs where the footprint and height allow. Landmarks use these same shapes, with no custom models.
 - **Halls.** Mapped uses and outlines help distinguish civic buildings and places of worship. A broad rectangle in an industrial area can become a shed with a ridged roof. These halls have open interiors. Three round parts stacked above a worship hall at matching heights can form a drum, dome and lantern.
@@ -57,7 +56,15 @@ The generator places windows and floors where they fit. The map gives no room la
 
 In urban-v4 and urban-v5, final mapped cities appear at far levels 1–3. Levels 4–8 and temporary previews across levels use discrete distant blocks and street gaps inferred from ESA WorldCover built-up land, without street downloads. These are not mapped individual buildings or streets. Coarse cells do not guarantee small settlements or individual buildings.
 
-V5 paves dry pedestrian squares only where the map outlines them as polygons. Streets and bridge approaches use terrain-based profiles with bounded grades. Crossings on different mapped layers can remain stacked. A mapped tunnel is omitted at the surface. Mapped roads use signed one-way directions and ramps where available. Markings and widths follow regional assumptions informed by road-design guidance. OpenFreeMap samples do not provide actual lane counts or widths. The bundled Natural Earth 1:10m country map selects regional road styling, with approximate coasts and borders. See [road design](ROAD-DESIGN.md) for details. No DOT or OpenStreetMap data is bundled.
+## At street level in V5
+
+Streets and bridge approaches follow the terrain. Roads on different layers can pass over each other. A short tunnel marked between matching elevated bridge sections can continue the deck. Ordinary tunnels stay hidden. Some tall, narrow bridge towers with matching Overture details get an open frame. Suspension spans use mapped tower evidence and estimated cables and approaches. Along developed shores you may see mapped piers, warm coastal colors and reshaped shallows.
+
+On dry streets, some raised floors can leave four blocks of headroom for traffic or two for pedestrians. Terrain and overlapping structures can still block a route. Dry leaves can hang over narrow paved footways above four blocks of clearance. In developed yards, grass can replace stray water or mud textures on dry ground with nearby buildings and suitable land cover. The yard rule skips beaches, mapped woods and the edges of mapped water. V5 also paves dry squares with mapped pedestrian outlines.
+
+OpenFreeMap often lacks lane counts and widths. V5 estimates them and uses regional markings. A slow one-way secondary street can have two narrow lanes with a dashed divider and no edge stripes beside the curb. See [road design](ROAD-DESIGN.md) for the rules. The bundled Natural Earth 1:10m country map has approximate borders and coasts. No DOT or OpenStreetMap data is bundled.
+
+## Local heights and saved data
 
 A compact edition 1 height raster is bundled for downtown West Palm Beach, Florida. It uses only USGS 3DEP lidar from FL_Peninsular_FDEM_PalmBeach_2019 and represents processed elevation differences between roof and local ground returns. Where the 2019 survey shows distinct roof levels within a mapped footprint, the generator may infer a shared podium and towers while preserving the mapped maximum height. These shapes are approximations and may not reflect later construction or the exact building. The lidar is public domain, courtesy of the U.S. Geological Survey. No USGS lidar is downloaded while playing. [Source lidar](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/FL_Peninsular_FDEM_PalmBeach_2019/ept.json).
 

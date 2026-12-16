@@ -1,6 +1,6 @@
-# Mapped road design in horizon-v3 and urban-v4
+# Mapped road design
 
-In horizon-v3 and urban-v4, `CityRoads` creates a road design for each mapped segment. Earlier city styles keep their existing road rules. New city saves use urban-v4; existing saves retain their pinned style.
+Cities & Roads is off by default. New worlds with it enabled use `urban-v5` and automatically request Overture building details. Existing saves keep their style. `CityRoads` designs each mapped segment in horizon-v3, urban-v4 and urban-v5. Earlier styles keep their own rules.
 
 The profiles approximate road design with Minecraft blocks. They are not surveyed cross-sections, traffic restrictions, or certification against a design manual. The mod does not bundle FDOT data or manual pages.
 
@@ -14,15 +14,30 @@ A positive mapped width or lane count takes precedence over its inferred value. 
 
 ## Street and bridge grades
 
-Urban-v4 uses terrain and mapped road geometry to build connected street and bridge approach profiles. A bounded local grade calculation uses one block of rise per eight blocks of horizontal distance, before block rounding; it is not a guarantee of a traversable slope everywhere. Same-layer connections share grades; crossings on different layers remain separate, including stacked decks. The profiles are approximations, and terrain or missing map data can still produce imperfect results. Suspension bridges retain their dedicated geometry. Horizon-v3 and older styles keep their existing elevation rules.
+Urban-v4 and urban-v5 use terrain and mapped road geometry to build connected street and bridge approach profiles. A bounded local grade calculation uses one block of rise per eight blocks of horizontal distance, before block rounding. Same-layer connections share grades. Crossings on different layers remain separate, including stacked decks. The profiles are approximations, and terrain or missing map data can still produce imperfect results. Suspension bridges retain their dedicated geometry. Horizon-v3 and older styles keep their existing elevation rules.
+
+## V5 passages and bridge towers
+
+Ordinary tunnels stay off the surface because their tags alone give no evidence of a deck. V5 can keep a short passage on a bridge when all these checks pass.
+
+- A straight 3–16 m segment tagged `brunnel=tunnel` meets two distinct, nearly aligned `brunnel=bridge` approaches. Each adjoining segment measures at least 6 m. The joins must be unambiguous and inside one tile. Each segment must project to at least one block without a break.
+- All three explicitly carry `surface=paved`, the same integer `layer` from 1 to 5 and the same `class` (trunk, primary, secondary or tertiary). Only `network` and `bicycle` may accompany those four tags. Network values must agree.
+
+V5 can draw two uprights and a braced crossbeam for a unique Overture `bridge_structure` match with subtype `transportation`. Both sources must agree on a height of 48–200 m. The complete, freestanding footprint must be a single near-rectangle, 18–64 m by 2–10 m, with a minimum aspect ratio of 4:1 and room for at least 16 by 3 blocks. Height must reach 1.4 times the span. Parts, floor counts, roof or façade details and conflicting building uses rule it out. A frame alone supplies no road.
+
+At full resolution (L0), V5 can lift the underside of an ordinary raised floor to leave four clear blocks over a dry, paved layer-zero road or two over a sidewalk or qualifying footway. Every overlapping floor must already start above the street and its roof must clear the new underside. Water, shore works, piers, bridges, lamps and special structures can block the adjustment.
+
+Eligible footways are paved layer-zero paths tagged `footway` or `pedestrian`, at most 4 m wide with at most one lane. Missing width and lane count qualify. One-way, service, speed, ramp and expressway tags can disqualify them. Where only these paths overlap on dry ground, V5 can retain dry leaves more than four blocks above the highest of the surface, ground and path. It still clears trunks.
 
 ## Width and layout
 
 A one-way line represents one carriageway. Separately mapped one-way lines retain their mapped separation, without a second carriageway or median added to either line. A motorway label alone does not establish a divided road. A two-way line remains undivided.
 
-Without a lane count, ordinary two-way roads use two lanes, ramps use one, and major one-way roads use two. Paths, service access and living streets use one. A supplied width can refine the count. Inferred two-way counts are even unless only one lane fits. A supplied odd two-way count is retained, but internal paint is omitted because the data does not identify turn or reversible lanes. Counts are capped at 12. The drawing extent, including sidewalks and bridge railings, is capped at the 18-block query margin. Widths are clipped to fit, with a minimum road radius of half a block.
+Without a lane count, ordinary two-way roads use two lanes, ramps use one, and one-way roads use two if fast or ranked primary or higher and one otherwise. Paths, service access and living streets use one. A supplied width can refine the count. Inferred two-way counts are even unless only one lane fits. A supplied odd two-way count is retained, but internal paint is omitted because the data does not identify turn or reversible lanes. Counts are capped at 12. The drawing extent, including sidewalks and bridge railings, is capped at the 18-block query margin. Widths are clipped to fit, with a minimum road radius of half a block.
 
-Fallback lane widths in metres are:
+V5 makes one exception for paved urban one-way `secondary` streets on layer zero. If both lane count and width are missing, V5 infers two lanes capped at 2.75 m each. This applies only when speed is unknown or at most 50 km/h. Bridges, links, ramps, expressways, living streets and roads with service tags are excluded.
+
+### Fallback lane widths in metres
 
 | Palette | Urban local | Other urban | High speed / rural fallback |
 | --- | --- | --- | --- |
@@ -39,7 +54,9 @@ Where eligible, inferred paved shoulders are 1.5 m on high-speed roads, 0.65 m o
 
 ## Paint and crossings
 
-US two-lane opposing-flow lines are broken yellow. On ordinary undivided two-way roads with an even count of four or more lanes, one continuous yellow block stripe approximates the double solid yellow separation shown in TxDOT TMUTCD Part 3, Section 3B.01, paragraph 06 and Figure 3B-2. This assumes equal through-lane allocation; mapped data does not identify special turn or reversible lanes. Odd two-way counts keep their existing omission of internal paint. Same-direction lane separators remain broken white. The left travel edge of a US one-way road is yellow and the other edge is white, including when the line is digitised against traffic. UK, continental European, Japanese, Australian and neutral palettes use white ordinary lines. The renderer does not infer no-passing zones, stop controls, bus lanes, cycle lanes, turn arrows or yellow parking restrictions from road class.
+US two-lane opposing-flow lines are broken yellow. On ordinary undivided two-way roads with an even count of four or more lanes, one continuous yellow block stripe approximates the double solid yellow separation shown in TxDOT TMUTCD Part 3, Section 3B.01, paragraph 06 and Figure 3B-2. This assumes equal through-lane allocation; mapped data does not identify special turn or reversible lanes. Odd two-way counts keep their existing omission of internal paint. Same-direction lane separators remain broken white. Where edge lines apply, the left travel edge of a US one-way road is yellow and the other edge is white, including when the line is digitised against traffic. UK, continental European, Japanese, Australian and neutral palettes use white ordinary lines. The renderer does not infer no-passing zones, stop controls, bus lanes, cycle lanes, turn arrows or yellow parking restrictions from road class.
+
+V5 skips edge lines beside sidewalks and on ramps. Elsewhere a marked road needs expressway status, a speed of at least 80 km/h, an outer shoulder of at least 0.75 blocks or a travel width of at least nine blocks for edge lines. Lane dividers can still appear without edge lines. Longitudinal paint stops within one block of a segment end on its rounded cap.
 
 US broken lines use a 10-foot mark and 30-foot gap. UK center lines use 2/4 m at up to 40 mph and 3/6 m above that threshold, approximated as 64 km/h. UK same-direction lane lines use 1/5 m and 2/7 m respectively. UK opposing-flow paint is omitted below 5.5 m of travel width. Japan uses an inferred 5/5 m local or 8/12 m high-speed module. Other palettes use an inferred 2/4 m local or 3/9 m high-speed module. These inferred modules are visual approximations, not rules for every jurisdiction.
 

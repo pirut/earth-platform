@@ -162,10 +162,9 @@ class CubicSettingsWorldDetailPinTest {
         assertTrue(generator.urbanCities());
         assertTrue(generator.overtureCities());
         assertFalse(generator.farFingerprint().contains("|"));
-        var tokens = java.util.List.of(generator.farFingerprint().split(","));
-        for (String token : new String[]{"cityStyle=urban-v5", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v2", "countries=EPC3", "skyline=v2", "urbanGround=v1", "urbanCanopy=v1", "buildingDetails=overture-buildings-v1"})
-            assertEquals(1, java.util.Collections.frequency(tokens, token), token);
+        assertEquals(wilderness.farFingerprint() + ",cities=openfreemap-v1,cityLod=2,cityStyle=urban-v5,"
+                + "cityHeights=city-heights-3dep-v1,roadRules=v3,countries=EPC3,skyline=v2,urbanGround=v1,"
+                + "urbanCanopy=v2,buildingDetails=overture-buildings-v1,bridgeFrames=v1", generator.farFingerprint());
         Path legacy = tempDir.resolve("legacy-city");
         writeEarthProperties(legacy, Map.of("earth.cities", "openfreemap-v1"));
         EarthGenerator old = open(legacy);
