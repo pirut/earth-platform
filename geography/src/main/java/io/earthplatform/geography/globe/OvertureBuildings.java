@@ -30,10 +30,19 @@ final class OvertureBuildings {
             if (bin == null || bin.size() > MAX_CANDIDATES) continue;
             for (Lot b : bin) {
                 Lot f = overture.unique(b);
-                if (f != null && mapped.unique(f) == b) result.put(b.ordinal, f.details);
+                // Even an empty feature can make a match ambiguous. Filter only after both searches.
+                if (f != null && mapped.unique(f) == b && hasAttributes(f.details))
+                    result.put(b.ordinal, f.details);
             }
         }
         return Map.copyOf(result);
+    }
+
+    private static boolean hasAttributes(BuildingDetails d) {
+        return !d.parentId().isEmpty() || d.hasParts() || !d.kind().isEmpty() || !d.subtype().isEmpty()
+                || d.height() != 0 || d.floors() != 0 || !d.facadeColor().isEmpty() || !d.facadeMaterial().isEmpty()
+                || !d.roofShape().isEmpty() || !d.roofColor().isEmpty() || !d.roofMaterial().isEmpty()
+                || d.roofHeight() != 0;
     }
 
     static boolean interior(int x, int y) {

@@ -38,6 +38,40 @@ class OvertureBuildingsTest {
         assertArrayEquals(box(127, 191, 24), city.buildings.get(1).rings().getFirst());
     }
 
+    @Test void emptyDetailsStillVetoAnAmbiguousMatchInEitherOrder() {
+        int[] ring = box(200, 400, 32);
+        var city = tile(5, 0, ring);
+        var empty = new Feature(List.of(ring), 0, new BuildingDetails("empty", "", false, "", "",
+                0, 0, "", "", "", "", "", 0, List.of("source")));
+        var house = feature("house", 18, 0, ring);
+        assertTrue(matchDecoded(city, List.of(empty)).isEmpty());
+        assertEquals(Map.of(0, house.details()), matchDecoded(city, List.of(house)));
+        assertTrue(matchDecoded(city, List.of(empty, house)).isEmpty());
+        assertTrue(matchDecoded(city, List.of(house, empty)).isEmpty());
+    }
+
+    @Test void anySingleBuildingAttributeKeepsTheMatchAndItsAttribution() {
+        int[] ring = box(200, 400, 32);
+        var city = tile(5, 0, ring);
+        var sources = List.of("source");
+        for (var details : List.of(
+                new BuildingDetails("id", "parent", false, "", "", 0, 0, "", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", true, "", "", 0, 0, "", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "house", "", 0, 0, "", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "residential", 0, 0, "", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 18, 0, "", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 3, "", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 0, "red", "", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 0, "", "brick", "", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 0, "", "", "hipped", "", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 0, "", "", "", "blue", "", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 0, "", "", "", "", "tile", 0, sources),
+                new BuildingDetails("id", "", false, "", "", 0, 0, "", "", "", "", "", 2, sources))) {
+            var candidate = new Feature(List.of(ring), 0, details);
+            assertEquals(Map.of(0, details), matchDecoded(city, List.of(candidate)));
+        }
+    }
+
     @Test void exactDoesNotWinOverANearTieInEitherDirection() {
         var a = box(127, 191, 26);
         var b = box(128, 192, 26);
