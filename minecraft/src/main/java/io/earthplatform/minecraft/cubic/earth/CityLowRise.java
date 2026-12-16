@@ -49,10 +49,6 @@ final class CityLowRise {
     private static final Block[][] TEMPERATE_WALLS = {
             {BRICKS,STONE_BRICKS,MUD_BRICKS}, {BRICKS,WHITE_TERRACOTTA,STONE_BRICKS},
             {BRICKS,SMOOTH_SANDSTONE,STONE_BRICKS}, {BRICKS,MUD_BRICKS,TERRACOTTA}};
-    // Mapped colours stay, unless they would turn a street into a rainbow. Mapped pale walls are
-    // the stucco family: a neighbourhood tagged one pale colour is still varied by lot.
-    private static final Set<Block> GARISH = Set.of(PINK_TERRACOTTA,YELLOW_TERRACOTTA,ORANGE_TERRACOTTA,
-            LIGHT_BLUE_TERRACOTTA,CYAN_TERRACOTTA,GREEN_TERRACOTTA,LIME_TERRACOTTA,POLISHED_BLACKSTONE,CLAY);
     private static final Set<Block> PALE = Set.of(SMOOTH_SANDSTONE,CALCITE,POLISHED_DIORITE,WHITE_TERRACOTTA,
             END_STONE_BRICKS,WHITE_CONCRETE,SMOOTH_QUARTZ,SANDSTONE,LIGHT_GRAY_CONCRETE);
 
@@ -133,16 +129,11 @@ final class CityLowRise {
         boolean stone=terrain.realm(x,z)==Ecoregions.PALEARCTIC && Math.abs(terrain.latitude(x,z))>=42;
         long district=CityBuilding.mix(seed ^ ((long)(x & ~127)<<32) ^ (z & ~127));
         int choice=(int)Math.floorMod(district,4);
-        // A neighbourhood shares one masonry family. Each lot draws from it, so a street has a
-        // dominant material with a few different neighbours rather than one colour or a rainbow.
+        // Only lots without a usable mapped colour draw from the neighbourhood palette.
         Block[] family=(warm ? WARM_WALLS : stone ? STONE_WALLS : TEMPERATE_WALLS)[choice];
-        Block skin=pick(family,roll(1));
         int rgb=CityBuilding.rgb(feature.colour());
-        Block mapped=feature.colour().equalsIgnoreCase("red") || feature.colour().equalsIgnoreCase("brick") ? BRICKS
-                : rgb>=0 ? CityBuilding.nearest(rgb) : null;
-        // Half of the pale mapped lots follow their neighbourhood instead, so a district tagged all
-        // "peach" or all "white" still reads as many buildings. Brick, stone and dark ones keep their tag.
-        wall=mapped!=null && !GARISH.contains(mapped) && (!PALE.contains(mapped) || roll(7)<50) ? mapped : skin;
+        wall=feature.colour().equalsIgnoreCase("red") || feature.colour().equalsIgnoreCase("brick") ? BRICKS
+                : rgb>=0 ? CityBuilding.nearest(rgb) : pick(family,roll(1));
         trim=warm ? PALE.contains(wall) && wall!=CALCITE && wall!=POLISHED_DIORITE ? CALCITE : SMOOTH_SANDSTONE
                 : wall==STONE_BRICKS ? POLISHED_ANDESITE : STONE_BRICKS;
         frame=roll(2)<50 ? warm ? DARK_OAK_PLANKS : SPRUCE_PLANKS : roll(3)<50 ? DARK_OAK_PLANKS : JUNGLE_PLANKS;

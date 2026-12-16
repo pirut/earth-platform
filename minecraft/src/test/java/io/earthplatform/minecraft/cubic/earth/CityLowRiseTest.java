@@ -316,7 +316,23 @@ class CityLowRiseTest {
         assertTrue(open,"the free end of the wall has windows");
     }
 
-    @Test void aNeighbourhoodSharesFamiliesButNoLotIsBrownTimberOrRainbow() {
+    @Test void mappedWallsKeepTheirColourAcrossSeedsAndLots() {
+        var colours=Map.of("#35303a",Blocks.POLISHED_BLACKSTONE,"#ece6df",Blocks.SMOOTH_QUARTZ,
+                "#a24e4f",Blocks.PINK_TERRACOTTA,"red",Blocks.BRICKS,"brick",Blocks.BRICKS);
+        for(int seed:new int[]{1,1234}) for(int id=1;id<=12;id++) {
+            Building lot=box(id,0,0,9,9,5);
+            Road street=road(-30,-8,30,-8);
+            for(var colour:colours.entrySet()) {
+                Building f=new Building(id,lot.rings(),5,0,colour.getKey());
+                assertSame(colour.getValue(),wall(new CityBuilding(f,seed,terrain(f,street)),.5,.5),colour.getKey());
+            }
+            Building invalid=new Building(id,lot.rings(),5,0,"#xyz");
+            assertSame(wall(new CityBuilding(lot,seed,terrain(lot,street)),.5,.5),
+                    wall(new CityBuilding(invalid,seed,terrain(invalid,street)),.5,.5));
+        }
+    }
+
+    @Test void untaggedLotsShareANeighbourhoodPaletteAndVaryTheirRoofs() {
         for(boolean warm:new boolean[]{true,false}) {
             List<Building> lots=new ArrayList<>();
             for(int i=0;i<40;i++) lots.add(box(200+i,(i%8)*14,(i/8)*14,9,9,5));
