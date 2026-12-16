@@ -81,7 +81,7 @@ final class CityRoadProfiles {
         Tile(CitySource.Features features,int x0,int z0) {
             List<Segment> segments = new ArrayList<>();
             List<Node> nodes = new ArrayList<>();
-            Map<Long,List<Node>> buckets = new HashMap<>();
+            Long2ObjectOpenHashMap<Node> buckets = new Long2ObjectOpenHashMap<>();
             // A solve still probes a block at most once if the shared cache rotates or sheds.
             Long2ObjectOpenHashMap<Datum> datums = new Long2ObjectOpenHashMap<>();
             for (Road road : features.roads().stream().map(CityRoads::canonical).sorted(ORDER).toList()) {
@@ -89,17 +89,24 @@ final class CityRoadProfiles {
                 if (s.end-s.start > .001) segments.add(s);
             }
             // Index candidate pairs; dense city windows must not do a quadratic all-road scan.
-            Map<Long,List<Segment>> index = new HashMap<>();
+            Long2ObjectOpenHashMap<List<Segment>> index = new Long2ObjectOpenHashMap<>();
+            int[] seen = new int[segments.size()];
             for (Segment s : segments) {
-                Set<Segment> nearby = new HashSet<>();
+                // A pair can share several bins. Split it once, keeping cuts sorted on each segment.
+                int stamp=s.id+1;
                 int ax=(int)Math.floor(s.x(s.start)/32), bx=(int)Math.floor(s.x(s.end)/32);
                 int az=(int)Math.floor(s.z(s.start)/32), bz=(int)Math.floor(s.z(s.end)/32);
                 for (int gz=Math.min(az,bz)-1;gz<=Math.max(az,bz)+1;gz++)
                     for (int gx=Math.min(ax,bx)-1;gx<=Math.max(ax,bx)+1;gx++) {
                         List<Segment> bin=index.get(key(gx,gz));
-                        if (bin!=null) nearby.addAll(bin);
+                        if (bin==null) continue;
+                        for (int i=0;i<bin.size();i++) {
+                            Segment other=bin.get(i);
+                            if (seen[other.id]==stamp) continue;
+                            seen[other.id]=stamp;
+                            split(s,other);
+                        }
                     }
-                for (Segment other : nearby) split(s,other);
                 for (int gz=Math.min(az,bz);gz<=Math.max(az,bz);gz++)
                     for (int gx=Math.min(ax,bx);gx<=Math.max(ax,bx);gx++)
                         index.computeIfAbsent(key(gx,gz),k->new ArrayList<>()).add(s);
@@ -114,7 +121,8 @@ final class CityRoadProfiles {
                 for (double at : s.cuts) {
                     Node n=node(nodes,buckets,s.x(at),s.z(at),s.road.layer());
                     s.samples.add(new Sample(at,n.id));
-                    n.segments.add(s);
+                    // All cuts of one segment are visited together, even if several join this node.
+                    if (n.segments.isEmpty() || n.segments.getLast()!=s) n.segments.add(s);
                     if (previous!=null && previous!=n) link(previous,n);
                     previous=n;
                 }
@@ -352,15 +360,16 @@ final class CityRoadProfiles {
             return heights[a.id]+(heights[b.id]-heights[a.id])*Math.clamp((at-a.at)/(b.at-a.at),0,1);
         }
 
-        private Node node(List<Node> nodes,Map<Long,List<Node>> buckets,double x,double z,int layer) {
+        private Node node(List<Node> nodes,Long2ObjectOpenHashMap<Node> buckets,double x,double z,int layer) {
             int gx=(int)Math.floor(x/JOIN),gz=(int)Math.floor(z/JOIN);
             Node best=null;
             for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
-                for(Node n:buckets.getOrDefault(key(gx+dx,gz+dz),List.of()))
+                for(Node n=buckets.get(key(gx+dx,gz+dz));n!=null;n=n.nextInBucket)
                     if(n.layer==layer && Math.hypot(n.x-x,n.z-z)<=JOIN && (best==null || n.id<best.id)) best=n;
             if(best!=null)return best;
             Node n=new Node(nodes.size(),x,z,layer);nodes.add(n);
-            buckets.computeIfAbsent(key(gx,gz),k->new ArrayList<>()).add(n);return n;
+            n.nextInBucket=buckets.put(key(gx,gz),n);
+            return n;
         }
         private void split(Segment a,Segment b) {
             double dot=Math.abs(a.dx*b.dx+a.dz*b.dz);
@@ -374,14 +383,18 @@ final class CityRoadProfiles {
                 }
                 boolean ramp=a.road.info()!=null && a.road.info().ramp() || b.road.info()!=null && b.road.info().ramp();
                 if(dot<.7 && !ramp)return;
-                for(double t:new double[]{0,a.length})for(double u:new double[]{0,b.length})
+                for(int i=0;i<2;i++)for(int j=0;j<2;j++) {
+                    double t=i==0?0:a.length,u=j==0?0:b.length;
                     if(Math.hypot(a.x(t)-b.x(u),a.z(t)-b.z(u))<=JOIN) {
                         a.transitions.add(b);b.transitions.add(a);
                     }
+                }
                 return;
             }
-            for(double t:new double[]{a.start,a.end})cut(b,a.x(t),a.z(t));
-            for(double t:new double[]{b.start,b.end})cut(a,b.x(t),b.z(t));
+            cut(b,a.x(a.start),a.z(a.start));
+            cut(b,a.x(a.end),a.z(a.end));
+            cut(a,b.x(b.start),b.z(b.start));
+            cut(a,b.x(b.end),b.z(b.end));
             double det=a.dx*b.dz-a.dz*b.dx;
             if(Math.abs(det)<1e-8)return;
             double x=b.road.x()-a.road.x(),z=b.road.z()-a.road.z();
@@ -403,7 +416,9 @@ final class CityRoadProfiles {
     }
     private static final class Node {
         final int id,layer;final double x,z;
-        final List<Node> neighbours=new ArrayList<>();final Set<Segment> segments=new LinkedHashSet<>();
+        Node nextInBucket;
+        final List<Node> neighbours=new ArrayList<>(2);
+        final List<Segment> segments=new ArrayList<>(1);
         double base,required,bound,maximum,anchor=Double.POSITIVE_INFINITY;
         boolean solved;
         Node(int id,double x,double z,int layer){this.id=id;this.x=x;this.z=z;this.layer=layer;}

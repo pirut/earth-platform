@@ -216,6 +216,26 @@ class CityRoadProfilesTest {
         }
     }
 
+    @Test void twoCutsOnOneNodeGiveTheSegmentOnlyOneVote() {
+        Road east=road(0,0,.5,0,false,0),south=road(0,0,0,1,false,0);
+        Terrain t=new Terrain(east,south) {
+            public int land(int x,int z) { return z==0 && x!=0 ? 72 : 64; }
+        };
+        // Both ends of the short arm join the origin. Its six high offsets stay a minority.
+        assertEquals(64,t.y(east,0,0));
+    }
+
+    @Test void joinWithinReachOfTwoNodesInOneBucketUsesTheFirstNode() {
+        // Opposite corners are more than .8 apart. The third arm can reach either corner.
+        Road first=road(.05,.05,.06,.05,false,0),second=road(.75,.75,.75,.76,false,0);
+        Road third=road(.76,.11,.77,.11,false,0);
+        Terrain t=new Terrain(first,second,third) {
+            public int land(int x,int z) { return z==0 ? 72 : 64; }
+        };
+        assertEquals(72,t.y(third,.76,.11));
+        assertEquals(64,t.y(second,.75,.75));
+    }
+
     @Test void smoothingReadsTheLastOffsetWhenItCanStillDecideTheMedian() {
         Road r=road(0,0,1,0,false,0);
         for (boolean high : new boolean[]{false,true}) {
