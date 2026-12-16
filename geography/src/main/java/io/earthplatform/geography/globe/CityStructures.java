@@ -1,0 +1,203 @@
+package io.earthplatform.geography.globe;
+
+import io.earthplatform.geography.globe.CitySource.Use;
+import io.earthplatform.geography.globe.CityTile.Building;
+import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
+import java.util.*;
+
+/** Match evidence in the source tile before projecting, clipping a query, or caching a building. */
+final class CityStructures {
+    private CityStructures() {}
+
+    record Part(Use use, int x, int z, double radius) {
+        Part(Use use) { this(use, 0, 0, 0); }
+    }
+
+    static Use use(String kind, String sub) {
+        return switch (kind) {
+            case "place_of_worship", "church", "cathedral", "mosque", "synagogue", "temple" -> Use.WORSHIP;
+            case "town_hall", "townhall", "courthouse", "library", "museum", "theatre", "opera_house" -> Use.CIVIC;
+            case "industrial", "factory", "warehouse", "hangar", "works" -> Use.SHED;
+            case "attraction", "tourism" -> Use.ATTRACTION;
+            case "public_building", "government", "culture", "industry" -> switch (sub) {
+                case "town_hall", "townhall", "courthouse", "library", "museum", "theatre" -> Use.CIVIC;
+                case "industrial", "factory", "warehouse", "hangar", "works" -> Use.SHED;
+                default -> Use.OTHER;
+            };
+            default -> Use.OTHER;
+        };
+    }
+
+    private record Round(Building building, double x, double z, double diameter) {
+        boolean aligned(Round other) {
+            return Math.hypot(other.x - x, other.z - z) <= diameter * .09;
+        }
+    }
+
+    private record Outline(int[] ring) {
+        // Both outer rings are clockwise. Canonicalize their starting vertex only.
+        Outline {
+            int start = 0;
+            for (int i = 2; i < ring.length; i += 2) {
+                if (ring[i] < ring[start] || ring[i] == ring[start] && ring[i+1] < ring[start+1]) start = i;
+            }
+            if (start > 0) {
+                int[] copy = new int[ring.length];
+                System.arraycopy(ring, start, copy, 0, ring.length - start);
+                System.arraycopy(ring, 0, copy, ring.length - start, start);
+                ring = copy;
+            }
+        }
+        @Override public int hashCode() { return Arrays.hashCode(ring); }
+        @Override public boolean equals(Object o) { return o instanceof Outline a && Arrays.equals(a.ring, ring); }
+    }
+
+    static Map<Building, Part> classify(CityTile tile, int ty) {
+        if (tile.uses.isEmpty() && tile.industrial.isEmpty()) return Map.of();
+        double mercator = (1 - 2 * (ty + .5) / CityTiles.SIDE) * Math.PI;
+        double metres = 2 * Math.PI * MercatorGrid.RADIUS / (CityTiles.SIDE * CityTile.EXTENT) / Math.cosh(mercator);
+        Map<Building, Part> result = new IdentityHashMap<>();
+        Set<Outline> outlines = new HashSet<>();
+        for (Building hidden : tile.outlines) outlines.add(new Outline(hidden.rings().getFirst()));
+        List<Round> rounds = new ArrayList<>();
+        List<Building> halls = new ArrayList<>();
+        record Zone(Path2D path, int points) {}
+        List<Zone> zones = new ArrayList<>();
+        for (var rings : tile.industrial) {
+            int points = rings.stream().mapToInt(r -> r.length / 2).sum();
+            if (points <= 4096 && zones.size() < 256) zones.add(new Zone(path(rings), points));
+        }
+        int budget = 2_000_000;
+        for (Building b : tile.buildings) {
+            int[] ring = b.rings().getFirst();
+            Use use = tile.uses.get(b.sourceId());
+            if (b.base() != 0) {
+                if (rounds.size() < 256 && (use == null || use == Use.ATTRACTION)
+                        && b.rings().size() == 1 && ring.length >= 10 && ring.length <= 256) {
+                    Round round = round(b, ring);
+                    if (round != null) rounds.add(round);
+                }
+                continue;
+            }
+            if ((use == null || use == Use.ATTRACTION) && !outlines.isEmpty()
+                    && outlines.contains(new Outline(ring))) use = Use.WORSHIP;
+            if (use == Use.WORSHIP && b.height() >= 12 && b.height() <= 64
+                    && ring.length <= 1024 && b.rings().size() <= 16 && halls.size() < 32) halls.add(b);
+            if (b.height() < 5) continue;
+            if (use == Use.WORSHIP && b.height() <= 64 || use == Use.CIVIC && b.height() <= 34) {
+                result.put(b, new Part(use));
+            } else if (b.height() <= 16 && b.rings().size() == 1 && ring.length <= 48
+                    && (use == Use.SHED || use == null && !tile.industrial.isEmpty())) {
+                if (!broadRectangle(ring, metres, use == Use.SHED)) continue;
+                if (use == Use.SHED) result.put(b, new Part(Use.SHED));
+                else for (Zone zone : zones) {
+                    if (budget < 0 || (budget -= zone.points * ring.length / 2) < 0) break;
+                    if (inside(zone.path, ring)) {
+                        result.put(b, new Part(Use.SHED));
+                        break;
+                    }
+                }
+            }
+        }
+        matchCrossings(halls, rounds, metres, result);
+        return result;
+    }
+
+    private static void matchCrossings(List<Building> halls, List<Round> rounds, double metres,
+                                       Map<Building, Part> result) {
+        if (rounds.size() < 3) return;
+        int checks = 100_000;
+        int remaining = 4_000_000;
+        for (Building hall : halls) {
+            int vertices = hall.rings().stream().mapToInt(r -> r.length / 2).sum();
+            if (vertices > 1024) continue;
+            Path2D floor = path(hall.rings());
+            Rectangle2D box = floor.getBounds2D();
+            // Test each candidate against the full outline, including interior courts, once.
+            List<Round> supported = new ArrayList<>();
+            for (Round round : rounds) {
+                if (round.building.base() < hall.height() || !box.contains(round.x, round.z)) continue;
+                int[] ring = round.building.rings().getFirst();
+                if ((remaining -= vertices * (1 + ring.length / 2)) < 0) return;
+                if (floor.contains(round.x, round.z) && inside(floor, ring)) supported.add(round);
+            }
+            for (Round drum : supported) {
+                if (drum.building.base() != hall.height() || drum.diameter * metres < 12
+                        || drum.diameter * 1.5 > Math.max(box.getWidth(), box.getHeight())) continue;
+                for (Round dome : supported) {
+                    if (--checks < 0) return;
+                    // Only the tile containing the crossing defines the common anchor.
+                    // Its overlap may include the whole stack even when the nave is cut.
+                    if (dome.x < 0 || dome.z < 0 || dome.x >= CityTile.EXTENT || dome.z >= CityTile.EXTENT) continue;
+                    if (dome.building.base() != drum.building.height() || !drum.aligned(dome)
+                            || dome.diameter < .76 * drum.diameter || dome.diameter > 1.25 * drum.diameter) continue;
+                    double diameter = dome.diameter * metres;
+                    double rise = (dome.building.height() - dome.building.base()) / diameter;
+                    if (rise < .25 || rise > 1.25) continue;
+                    for (Round lantern : supported) {
+                        if (--checks < 0) return;
+                        if (lantern.building.base() != dome.building.height() || !dome.aligned(lantern)
+                                || lantern.diameter > dome.diameter * .30
+                                || lantern.building.height() - lantern.building.base() < 4) continue;
+                        int x = (int)Math.round(dome.x), z = (int)Math.round(dome.z);
+                        double radius = Math.max(drum.diameter, dome.diameter) * metres * .55;
+                        result.put(hall, new Part(Use.NAVE, x, z, radius));
+                        result.put(drum.building, new Part(Use.DRUM, x, z, radius));
+                        result.put(dome.building, new Part(Use.DOME, x, z, radius));
+                        result.put(lantern.building, new Part(Use.LANTERN, x, z, radius));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static Path2D path(List<int[]> rings) {
+        Path2D path = new Path2D.Double(Path2D.WIND_EVEN_ODD);
+        for (int[] ring : rings) {
+            path.moveTo(ring[0], ring[1]);
+            for (int i = 2; i < ring.length; i += 2) path.lineTo(ring[i], ring[i+1]);
+            path.closePath();
+        }
+        return path;
+    }
+
+    private static boolean inside(Path2D floor, int[] ring) {
+        for (int i = 0; i < ring.length; i += 2)
+            if (!floor.contains(ring[i], ring[i+1])) return false;
+        return true;
+    }
+
+    private static Round round(Building b, int[] ring) {
+        int left = Integer.MAX_VALUE, right = Integer.MIN_VALUE, north = left, south = right;
+        for (int i = 0; i < ring.length; i += 2) {
+            left = Math.min(left, ring[i]); right = Math.max(right, ring[i]);
+            north = Math.min(north, ring[i+1]); south = Math.max(south, ring[i+1]);
+        }
+        double x = (left + right) * .5, z = (north + south) * .5;
+        double diameter = (right - left + south - north) * .5;
+        if (diameter < 4 || Math.abs(right - left - south + north) > diameter * .24) return null;
+        for (int i = 0; i < ring.length; i += 2)
+            if (Math.abs(Math.hypot(ring[i] - x, ring[i+1] - z) - diameter * .5) > diameter * .09) return null;
+        return new Round(b, x, z, diameter);
+    }
+
+    private static boolean broadRectangle(int[] ring, double metres, boolean explicit) {
+        double longest = 0, ax = 0, az = 0, area = 0;
+        for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+            double dx = ring[i] - ring[j], dz = ring[i+1] - ring[j+1], length = Math.hypot(dx, dz);
+            if (length > longest) { longest = length; ax = dx / length; az = dz / length; }
+            area += (double)ring[j] * ring[i+1] - (double)ring[j+1] * ring[i];
+        }
+        area = Math.abs(area) * .5;
+        if (area * metres * metres < (explicit ? 650 : 2400)) return false;
+        double lo = Double.MAX_VALUE, hi = -lo, from = lo, to = hi;
+        for (int i = 0; i < ring.length; i += 2) {
+            double u = ring[i] * ax + ring[i+1] * az, v = ring[i+1] * ax - ring[i] * az;
+            lo = Math.min(lo, u); hi = Math.max(hi, u);
+            from = Math.min(from, v); to = Math.max(to, v);
+        }
+        return Math.min(hi - lo, to - from) * metres >= (explicit ? 15 : 28) && area >= .92 * (hi - lo) * (to - from);
+    }
+}

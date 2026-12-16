@@ -88,6 +88,7 @@ final class CityBuilding {
     private final long look;
     private final boolean bearing;
     private final CityLowRise lowRise;
+    private final CityHalls hall;
     final CityPyramid pyramid;
     private final boolean clippedPyramid;
 
@@ -139,6 +140,7 @@ final class CityBuilding {
         boolean detailed = terrain.detailedCities();
         bearing = detailed && feature.parent() != null && feature.base() == 0;
         if (detailed && feature.parent() != null) {
+            hall = null;
             lowRise = null;
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
             ground = parent.ground;
@@ -167,19 +169,27 @@ final class CityBuilding {
             return;
         }
         int x = (int) Math.floor((left + right) / 2), z = (int) Math.floor((north + south) / 2);
+        var architecture = urban ? feature.architecture() : null;
+        if (architecture != null && architecture.radius() > 0) {
+            x = (int)Math.floor(architecture.x());
+            z = (int)Math.floor(architecture.z());
+        }
         double scale = terrain.scale(x, z);
+        hall = architecture == null ? null
+                : new CityHalls(architecture, depth, reach, ax, az, mid, across, feature.colour(), scale);
         double area = (hi - lo) * depth * 2 * scale * scale;
         double latitude = Math.abs(terrain.latitude(x, z));
         int realm = terrain.realm(x, z);
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
         boolean stone = realm == Ecoregions.PALEARCTIC && latitude >= 42;
         // OpenMapTiles gives unmeasured buildings a nominal five metres. Preserve mapped parts.
-        CityLowRise design = pyramid == null ? CityLowRise.prepare(feature, seed, terrain) : null;
+        CityLowRise design = pyramid == null && hall == null ? CityLowRise.prepare(feature, seed, terrain) : null;
         int h = pyramid == null ? feature.height() : pyramid.height;
         boolean nominal = h == 5 && feature.base() == 0;
         // A detailed world prefers a surveyed roof height to a guess from the lot and its neighbours.
         int surveyed = detailed && nominal ? terrain.surveyedHeight(feature) : 0;
         if (surveyed > 0) h = Math.max(3, surveyed);
+        else if (nominal && hall != null) h = hall.nominalHeight(scale);
         else if (nominal && design != null) h = design.nominalHeight(terrain.typicalHeight(x, z));
         else if (nominal) {
             int floors = area < 46 ? 1 : area < 240 ? 1 + (int)(hash & 1)
@@ -447,6 +457,7 @@ final class CityBuilding {
         if (!inside) return null;
         double distance = Math.sqrt(closest);
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
+        if (hall != null) return hall.sample(this, x, z, u, v, along, end, distance, door);
         boolean edge = distance < 1.05;
         int eave = top - rise, roof = top;
         boolean chimney = false, dormer = false;
@@ -579,6 +590,7 @@ final class CityBuilding {
     }
 
     private Block block(Slice s, int y, int voxel) {
+        if (hall != null) return hall.block(s, y, voxel);
         int floor = y - bottom;
         if (floor <= 0) return floor == 0 ? palette.floor : STONE_BRICKS;
         if (bearing && y >= top) return roofMaterial;

@@ -5,7 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -32,12 +34,23 @@ final class CityTile {
     record Area(List<int[]> rings, int flags) {}
     record Stroke(int[] line, int flags) {}
     final List<Building> buildings = new ArrayList<>();
+    final List<Building> outlines = new ArrayList<>();
+    final Map<Long, CitySource.Use> uses = new HashMap<>();
+    final List<List<int[]>> industrial = new ArrayList<>();
     final List<Road> roads = new ArrayList<>();
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
     private int points, paths;
     private boolean urban;
     private final Set<Long> pyramids = new HashSet<>();
+    private volatile Map<Building, CityStructures.Part> structures;
+
+    // The same immutable tile can supply a direct index and fragments of a neighbouring index.
+    Map<Building, CityStructures.Part> structures(int ty) {
+        var saved = structures;
+        if (saved == null) structures = saved = CityStructures.classify(this, ty);
+        return saved;
+    }
 
     private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, WATERWAY, PARK, POI }
 
@@ -57,6 +70,10 @@ final class CityTile {
         // Layers may arrive in either order. Geometry is unchanged; this is evidence, not a colour.
         if (urban && !tile.pyramids.isEmpty()) tile.buildings.replaceAll(b -> new Building(
                 b.rings(), b.height(), b.base(), b.colour(), b.sourceId(), tile.pyramids.contains(b.sourceId())));
+        if (urban) {
+            tile.outlines.removeIf(b -> tile.uses.get(b.sourceId()) != CitySource.Use.WORSHIP);
+            if (tile.industrial.isEmpty() && tile.outlines.isEmpty()) tile.uses.values().removeIf(u -> u == CitySource.Use.OTHER);
+        }
         return tile;
     }
 
@@ -141,7 +158,7 @@ final class CityTile {
         String name = "", english = "";
         int height = 5, base = 0, level = 0;
         boolean oneWay = false, intermittent = false, ramp = false, expressway = false;
-        boolean hiddenWaterway = false;
+        boolean hiddenWaterway = false, hidden = false, industry = false;
         int direction = 0, lanes = 0, speed = 0;
         double width = 0;
         while (tags != null && tags.more()) {
@@ -150,7 +167,11 @@ final class CityTile {
             Object item = values.get(v);
             int n = item instanceof Number number ? (int) Math.round(number.doubleValue()) : 0;
             switch (keys.get(k)) {
-                case "hide_3d", "indoor" -> { if (n != 0) return; }
+                case "indoor" -> { if (n != 0) return; }
+                case "hide_3d" -> {
+                    if (n != 0 && (!urban || layerKind != Layer.BUILDING)) return;
+                    hidden |= n != 0;
+                }
                 case "render_height" -> height = Math.clamp(n, 2, 900);
                 case "render_min_height" -> base = Math.max(0, n);
                 case "colour" -> colour = item.toString();
@@ -175,6 +196,8 @@ final class CityTile {
             }
         }
         if (layerKind == Layer.POI) {
+            if (uses.size() < 32768) uses.merge(sourceId, CityStructures.use(kind, sub),
+                    (a, b) -> a == b ? a : CitySource.Use.OTHER);
             if (kind.equals("attraction") && (sub.equals("attraction") || sub.equals("archaeological_site"))
                     && pyramidName(english.isBlank() ? name : english) && pyramids.size() < 65536) pyramids.add(sourceId);
             return;
@@ -244,7 +267,8 @@ final class CityTile {
                     default -> 0;
                 };
                 if (urban && kind.equals("park")) areaFlags |= CityWaterfront.PARK;
-                if (areaFlags == 0) return;
+                industry = urban && kind.equals("industrial");
+                if (areaFlags == 0 && !industry) return;
             }
         }
         boolean polygon = type == 3;
@@ -271,7 +295,9 @@ final class CityTile {
                     area += (long) line[j] * line[i + 1] - (long) line[i] * line[j + 1];
                 if (area > 0) {
                     rings = new ArrayList<>(1);
-                    if (isBuilding) buildings.add(new Building(rings, height, base, colour, urban ? sourceId : 0, false));
+                    if (isBuilding) (hidden ? outlines : buildings).add(
+                            new Building(rings, height, base, colour, urban ? sourceId : 0, false));
+                    else if (industry) industrial.add(rings);
                     else areas.add(new Area(rings, areaFlags));
                 }
                 if (rings != null && area != 0) rings.add(line);

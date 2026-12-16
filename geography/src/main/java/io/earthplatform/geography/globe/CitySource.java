@@ -33,11 +33,20 @@ public final class CitySource {
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
 
+    public enum Use { WORSHIP, CIVIC, SHED, NAVE, DRUM, DOME, LANTERN, ATTRACTION, OTHER }
+    /** A positive use match. A nonzero radius locates the shared crossing in projected blocks. */
+    public record Architecture(Use use, double x, double z, double radius) {}
+
     /** V4 source evidence. A complete outline has no surviving vector-tile cut edge. */
-    public record BuildingShape(long sourceId, boolean pyramid, boolean complete) {}
+    public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture) {
+        public BuildingShape(long sourceId, boolean pyramid, boolean complete) {
+            this(sourceId, pyramid, complete, null);
+        }
+    }
     /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
     public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent,
                            BuildingShape shape) {
+        public Architecture architecture() { return shape == null ? null : shape.architecture(); }
         public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
             this(id, rings, height, base, colour, parent, null);
         }
@@ -305,8 +314,10 @@ public final class CitySource {
             CityTile tile = snapshot.tile();
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
+            Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
             for (int i = 0; i < tile.buildings.size(); i++) {
-                Lot lot = lot(tx, ty, i, tile.buildings.get(i));
+                var b = tile.buildings.get(i);
+                Lot lot = lot(tx, ty, i, b, parts.get(b));
                 if (lot != null) {
                     insert(lot.bounds, lot, null);
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
@@ -458,6 +469,7 @@ public final class CitySource {
             Area merged = area(house.rings);
             BuildingShape shape = house.shape;
             boolean pyramid = shape != null && shape.pyramid();
+            Architecture architecture = house.architecture();
             Lot whole = shape != null && shape.complete() ? lot : null;
             List<double[]> cuts = new ArrayList<>(lot.cuts);
             boolean changed = false;
@@ -491,7 +503,7 @@ public final class CitySource {
                         // A named landmark must never donate its shape to a touching neighbour.
                         if (urban && other.sourceId() != (shape == null ? 0 : shape.sourceId())) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
-                        Lot part = lot(u, v, i, other);
+                        Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
                         if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
                         Area next = area(part.building.rings);
@@ -505,6 +517,9 @@ public final class CitySource {
                                 && (whole == null || Arrays.compare(part.building.rings.getFirst(),whole.building.rings.getFirst()) < 0)) whole=part;
                         cuts.addAll(part.cuts);
                         pyramid |= other.pyramid();
+                        Architecture evidence = part.building.architecture();
+                        if (evidence != null && (architecture == null || evidence.radius() > architecture.radius()))
+                            architecture = evidence;
                         if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
                             merged.add(next);
                             changed = true;
@@ -522,9 +537,11 @@ public final class CitySource {
                         whole.building.rings,house.height,house.base,house.colour,null,exact);
                 return new Joined(result, members);
             }
-            if (!changed && (shape == null || pyramid == shape.pyramid())) return new Joined(house, members);
+            if (!changed && (shape == null || pyramid == shape.pyramid())
+                    && Objects.equals(architecture, house.architecture())) return new Joined(house, members);
             List<double[]> rings = outlines(merged);
-            BuildingShape joinedShape = shape == null ? null : new BuildingShape(shape.sourceId(), pyramid, complete(rings, cuts));
+            BuildingShape joinedShape = shape == null ? null : new BuildingShape(shape.sourceId(), pyramid,
+                    complete(rings, cuts), pyramid ? null : architecture);
             long id = landmarkIdentity(identity(merged.getBounds2D(), house.height, house.base), joinedShape);
             Building result = rings.isEmpty() ? house : new Building(id, rings, house.height, house.base, house.colour, null, joinedShape);
             return new Joined(result, members);
@@ -547,7 +564,7 @@ public final class CitySource {
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }
 
-    private Lot lot(int tx, int ty, int index, CityTile.Building b) {
+    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part) {
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
         Rectangle2D box = null;
@@ -568,7 +585,16 @@ public final class CitySource {
             rings.add(p);
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
-        BuildingShape shape = urban && b.sourceId() != 0 ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty()) : null;
+        Architecture architecture = null;
+        if (part != null && !b.pyramid() && (edges == 0 || b.sourceId() != 0)) {
+            if (part.radius() > 0) {
+                double[] centre = project(tx, ty, new int[]{part.x(), part.z()});
+                double scale = projection.groundMetresPerBlock(centre[0], centre[1]);
+                architecture = new Architecture(part.use(), centre[0], centre[1], part.radius() / scale);
+            } else architecture = new Architecture(part.use(), 0, 0, 0);
+        }
+        BuildingShape shape = urban && (b.sourceId() != 0 || architecture != null)
+                ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty(), architecture) : null;
         Building house = new Building(landmarkIdentity(identity(box, b.height(), b.base()), shape), rings, b.height(), b.base(), b.colour(), null, shape);
         return new Lot(index, house, box, edges, cuts);
     }
@@ -599,6 +625,8 @@ public final class CitySource {
     private static long landmarkIdentity(long id, BuildingShape shape) {
         // Architecture caches must not reuse an earlier undecorated fragment after evidence
         // arrives from another already-queried tile. Legacy worlds retain their exact IDs.
+        if (shape != null && shape.architecture() != null)
+            return id ^ Long.rotateLeft(shape.sourceId(), 17) ^ shape.architecture().use().name().hashCode();
         return shape == null || !shape.pyramid() ? id : id ^ (shape.complete() ? 0x505952414d49444cL : 0x505952414d494450L);
     }
 
