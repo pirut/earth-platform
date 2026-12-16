@@ -287,6 +287,8 @@ final class CityPlan {
                 plan.cells[cell] = null;
                 continue;
             }
+            if (overture && step == 1 && c.road != null && c.parts != null && spill == null)
+                c.reserveHeadroom(features.waterfront(), x, z);
             if (c.pyramid != null) plan.clearance = Math.max(plan.clearance, c.clearTop - c.top);
             c.structureLow = c.low;
             if (c.shore != null) {
@@ -409,6 +411,12 @@ final class CityPlan {
             return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
         }
         boolean verge() { return distance > radius; }
+        int headroom() {
+            if (road.layer() != 0 || road.bridge() || road.dirt()) return 0;
+            if (verge()) return design != null && design.sidewalk ? 2 : 0;
+            if (rank >= 2) return 4;
+            return narrowFootway(road) ? 2 : 0;
+        }
         boolean post() { return road.bridge() && verge() && distance >= radius + .4
                 && (profile == null || !profile.endcap() && design.lateralRail(distance,side)); }
         boolean light() {
@@ -451,6 +459,7 @@ final class CityPlan {
         private CityBuilding.Slice pyramid;
         private Block ruin;
         private int clearTop;
+        private int roadCeiling = Integer.MIN_VALUE;
         private int pierTop = Integer.MIN_VALUE;
         private Street road, bridge;
         private List<Street> elevated;
@@ -726,6 +735,21 @@ final class CityPlan {
             return true;
         }
 
+        // Use the retained street and its finished grade, including dry ground repairs.
+        private void reserveHeadroom(CityWaterfront map, int x, int z) {
+            if (wet || shore != null || bridge != null || decks != null || suspension != null
+                    || pierTop != Integer.MIN_VALUE || lamp) return;
+            int gap = road.headroom();
+            if (gap == 0) return;
+            int ceiling = roadY + gap + 1;
+            // PART_ORDER puts the lowest floor last. Never cut a conflicting owner or its roof.
+            if (parts.getLast().bottom() >= ceiling || map.has(x, z, CityGround.PROTECTED)) return;
+            for (var p : parts) {
+                if (!p.building().ordinaryRaisedFloor() || p.bottom() <= roadY || p.roof() <= ceiling) return;
+            }
+            roadCeiling = ceiling;
+        }
+
         private static boolean obscuresTravel(Street candidate, Street lane, int laneY) {
             if (lane.verge() || lane.profile.endcap()
                     || Math.abs(candidate.profile.y()-laneY)>4) return false;
@@ -847,6 +871,7 @@ final class CityPlan {
                 return (voxel == 1 && (y <= ground + 2 || y == pierTop - 1)
                         ? CUT_SANDSTONE : SMOOTH_QUARTZ).defaultBlockState();
             if (parts != null) {
+                if (voxel == 1 && y > roadY && y < roadCeiling) return AIR.defaultBlockState();
                 for (var p : parts) {
                     if (p.building().frame != null) {
                         // Only a frame's air is transparent. Ordinary doorways still own their air.
@@ -855,7 +880,9 @@ final class CityPlan {
                         if (!member.isAir()) return member;
                         continue;
                     }
-                    if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel);
+                    // The normal winner at the underside supplies its own floor, even at a setback.
+                    if (y >= p.bottom() && y <= p.roof())
+                        return p.state(voxel == 1 && y == roadCeiling ? p.bottom() : y, voxel);
                     if (p.bottom() == p.building().ground && y < p.bottom() && y >= ground)
                         return p.state(y, voxel);
                 }

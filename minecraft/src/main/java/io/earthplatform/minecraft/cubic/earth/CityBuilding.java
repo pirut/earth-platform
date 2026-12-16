@@ -533,6 +533,11 @@ final class CityBuilding {
         }
     }
 
+    boolean ordinaryRaisedFloor() {
+        return bottom > ground && !gallery && hall == null && member == null && spire == null
+                && pyramid == null && cap == null && frame == null && lowRise == null;
+    }
+
     boolean galleryPitch() { return gallery && cap != null; }
 
     boolean ruins() { return hall != null && hall.ruins(); }
