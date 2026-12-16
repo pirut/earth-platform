@@ -620,6 +620,194 @@ class CityLowRiseTest {
         }
     }
 
+    // The door centre (1.6) falls on the bend between two short surveyed segments.
+    private static final double[] BAY={0,0,1.6,-1.4,4,0,6.4,0,6.4,16,0,16};
+
+    private static Building bayHouse(double[] ring,String use,int height) {
+        return matched(new Building(1,List.of(ring),height,0,""),new BuildingDetails(
+                "match","",false,use,"",height,height/3,"","brick","flat","","",0,List.of()),false);
+    }
+
+    @Test void bayUsesOneDoorAndOneSashRhythmAcrossTheBend() {
+        Building f=bayHouse(BAY,"house",15);
+        Terrain t=street(box(2,-6,0,6,16,14),box(3,6.4,0,6,16,14));
+        CityBuilding b=new CityBuilding(f,1234,t);
+        var a=b.sample(1.35,-.95,1);
+        var c=b.sample(1.85,-.95,1);
+        assertTrue(a.entry() && c.entry());
+        assertEquals(a.u(),c.u());
+        assertEquals(-1,a.v());assertEquals(1,c.v());
+        assertEquals(15,b.height);
+        assertNull(b.sample(1.6,-1.45,1));
+        for(var p:List.of(a,c)) {
+            assertTrue(p.edge());assertFalse(p.corner());
+            assertFalse(p.state(64,1).isAir());
+            assertTrue(p.state(65,1).isAir());assertTrue(p.state(66,1).isAir());
+            assertTrue(p.state(67,1).is(Blocks.SMOOTH_SANDSTONE));
+            assertTrue(glass(p.state(68,1).getBlock()));
+        }
+        var sash=b.sample(4.8,.4,1);
+        assertEquals(a.u(),sash.u());
+        assertTrue(glass(sash.state(65,1).getBlock()));
+        assertTrue(sash.state(67,1).is(Blocks.SMOOTH_SANDSTONE));
+        assertTrue(b.sample(2.65,-.3,1).state(65,1).is(Blocks.SMOOTH_SANDSTONE));
+        var corner=b.sample(.9,-.6,1);
+        assertTrue(corner.corner());assertFalse(corner.entry());
+        assertTrue(corner.state(65,1).is(Blocks.BRICKS));
+        assertFalse(b.sample(1.6,1.5,1).entry());
+        for(double x=.5;x<6.4;x++) {
+            var back=b.sample(x,15.5,1);
+            assertFalse(back.entry());assertFalse(back.state(65,1).isAir());
+        }
+        for(double x:new double[]{.4,6}) for(double z=1.5;z<15;z++) {
+            var side=b.sample(x,z,1);
+            assertTrue(side.dormer());assertFalse(side.entry());
+            for(int y=65;y<=side.roof();y++) {
+                assertFalse(side.state(y,1).isAir());assertFalse(glass(side.state(y,1).getBlock()));
+            }
+        }
+        assertEquals(1,t.queries);
+    }
+
+    private static Terrain bayStreet(double c,double s,int sign,boolean reverse) {
+        var left=new Building(2,List.of(bayTransform(box(2,-6,0,6,16,14).rings().getFirst(),c,s,sign)),14,0,"");
+        var right=new Building(3,List.of(bayTransform(box(3,6.4,0,6,16,14).rings().getFirst(),c,s,sign)),14,0,"");
+        double[] r=bayTransform(new double[]{-20,-17,24,-17},c,s,sign);
+        return new Terrain(reverse ? List.of(right,left) : List.of(left,right),List.of(road(r[0],r[1],r[2],r[3])));
+    }
+
+    @Test void bayDoorFacesEitherStreetIndependentOfWindingAndStart() {
+        for(double angle:new double[]{0,.46,3.6}) for(int sign:new int[]{1,-1}) {
+            double c=Math.cos(angle),s=Math.sin(angle);
+            double[] ring=bayTransform(BAY,c,s,sign);
+            double[] door=bayTransform(new double[]{c>0 ? 1.6 : 4.8,c>0 ? -1 : .4},c,s,sign);
+            for(int step:new int[]{1,-1}) for(int start=0;start<6;start++) {
+                double[] shifted=new double[ring.length];
+                for(int i=0;i<6;i++) System.arraycopy(ring,2*Math.floorMod(start+i*step,6),shifted,2*i,2);
+                var f=bayHouse(shifted,"",15);
+                Terrain t=bayStreet(c,s,sign,step<0);
+                t.overture=true;
+                CityLowRise plan=CityLowRise.prepare(f,1234,t);
+                assertEquals(Kind.ROW,plan.kind);
+                CityBuilding b=new CityBuilding(f,1234,t);
+                var p=b.sample(door[0],door[1],1);
+                assertTrue(p.entry());assertEquals(plan.front,p.u());
+                assertEquals(0,p.v());assertTrue(p.state(65,1).isAir());
+                assertTrue(p.state(67,1).is(Blocks.SMOOTH_SANDSTONE));
+                assertEquals(2,t.queries);
+            }
+        }
+    }
+
+    @Test void streetBayOpensAContinuousTwoBlockPathThroughTheSurveyedShell() {
+        record Cell(int x,int z) {}
+        for(double angle:new double[]{0,.46,1.68,3.6}) for(int sign:new int[]{1,-1}) {
+            double c=Math.cos(angle),s=Math.sin(angle);
+            var f=bayHouse(bayTransform(BAY,c,s,sign),"house",15);
+            Terrain t=bayStreet(c,s,sign,false);
+            CityBuilding old=new CityBuilding(f,1234,t);
+            t.overture=true;
+            CityBuilding b=new CityBuilding(f,1234,t);
+            Set<Cell> openings=new HashSet<>();
+            boolean inside=false,outside=false;
+            for(int x=(int)Math.floor(b.minX);x<=b.maxX;x++) for(int z=(int)Math.floor(b.minZ);z<=b.maxZ;z++) {
+                var p=b.sample(x+.5,z+.5,1);
+                var q=old.sample(x+.5,z+.5,1);
+                if(p==null) { assertNull(q);continue; }
+                assertEquals(q.roof(),p.roof());assertEquals(q.eave(),p.eave());
+                assertEquals(q.edge(),p.edge());assertEquals(q.inset(),p.inset());
+                assertEquals(p.edge() && p.state(65,1).isAir(),p.entry());
+                if(!p.entry()) continue;
+                assertTrue(p.state(66,1).isAir());
+                assertFalse(p.state(67,1).isAir());assertFalse(p.state(64,1).isAir());
+                assertFalse(b.sample(x+.5,z+.5,2).state(65,2).isAir());
+                assertTrue(sign*((z+50.5)*c-(x+50.5)*s)<1.1,"no second door at the rear");
+                openings.add(new Cell(x,z));
+                for(Cell cell:List.of(new Cell(x-1,z),new Cell(x+1,z),new Cell(x,z-1),new Cell(x,z+1))) {
+                    var near=b.sample(cell.x+.5,cell.z+.5,1);
+                    if(near==null) outside=true;
+                    else if(!near.edge() && near.state(65,1).isAir() && near.state(66,1).isAir()) inside=true;
+                }
+            }
+            assertTrue(inside && outside);
+            Set<Cell> reached=new HashSet<>(List.of(openings.iterator().next()));
+            while(reached.size()<openings.size()) {
+                int size=reached.size();
+                for(Cell p:openings) if(reached.stream().anyMatch(q->Math.abs(p.x-q.x)+Math.abs(p.z-q.z)==1))
+                    reached.add(p);
+                assertTrue(reached.size()>size,"one connected opening");
+            }
+        }
+    }
+
+    private static double[] bayTransform(double[] points,double c,double s,int sign) {
+        double[] p=points.clone();
+        for(int i=1;i<p.length;i+=2) p[i]*=sign;
+        double[] r=rotate(p,c,s);
+        for(int i=0;i<r.length;i++) r[i]-=70;
+        return r;
+    }
+
+    @Test void bayRequiresTwoKnownSidesOneClearStreetAndAWholeMeasuredHome() {
+        var left=box(2,-6,0,6,16,14);
+        var right=box(3,6.4,0,6,16,14);
+        Building f=bayHouse(BAY,"house",15);
+        Terrain old=street(left,right);
+        old.overture=false;
+        Terrain noStreet=new Terrain(List.of(left,right),List.of());
+        noStreet.overture=true;
+        Terrain rear=new Terrain(List.of(left,right),List.of(road(-20,22,20,22),road(-20,-8,20,-8)));
+        rear.overture=true;
+        Building[] full=new Building[256];
+        full[0]=left;full[1]=right;
+        for(int i=2;i<full.length;i++) full[i]=box(i+4,-8,30,2,2,9);
+        for(Terrain t:List.of(old,noStreet,rear,street(left),dense(6,left),street(full),
+                street(left,box(3,6.4,0,6,16,19)),street(left,box(3,6.4,0,6,16,5)),
+                street(left,right,box(4,6.4,10,2,2,9)),street(left,right,box(4,1,-3.1,1,.5,9)),
+                street(left,right,box(4,5,-1,1,1,9)))) {
+            CityBuilding b=new CityBuilding(f,1234,t);
+            assertFalse(b.sample(1.6,-1,1).entry());
+            if(t==old || t==noStreet || t==rear) assertTrue(b.sample(1.6,15.5,1).entry());
+        }
+        Terrain t=street(left,right);
+        for(String use:List.of("","residential","townhouse","house"))
+            for(int height:new int[]{11,12,18,19})
+                assertEquals(height>=12 && height<=18,new CityBuilding(bayHouse(BAY,use,height),1234,t)
+                        .sample(1.6,-1,1).entry());
+        for(String use:List.of("retail","office","apartments","garage","other"))
+            assertEquals(Kind.BLOCK,kind(matched(f,details(use,"residential",15),false),t));
+        assertEquals(Kind.BLOCK,kind(matched(f,details("","",15),true),t));
+        assertEquals(Kind.BLOCK,kind(matched(f,details("","",0),false),t));
+        Building wing=new Building(4,box(4,1,1,2,2,19).rings(),19,12,"");
+        assertFalse(new CityBuilding(f,1234,street(left,right,wing)).sample(1.6,-1,1).entry());
+    }
+
+    @Test void bayRejectsRecessesReturnsOversizedAndAmbiguousFronts() {
+        var left=box(2,-6,0,6,16,14);
+        var right=box(3,6.4,0,6,16,14);
+        Terrain t=street(left,right);
+        for(double[] ring:List.of(
+                new double[]{0,0,1.6,1.4,4,0,6.4,0,6.4,16,0,16},
+                new double[]{0,0,1.6,-2.3,4,0,6.4,0,6.4,16,0,16},
+                new double[]{0,0,2,-1.4,1.9,-.3,4,0,6.4,0,6.4,16,0,16},
+                new double[]{0,0,1,-1,2,-1,3,-1,4,-1,6.4,0,6.4,16,0,16}))
+            assertEquals(Kind.BLOCK,kind(bayHouse(ring,"",15),t));
+        for(double[] ring:List.of(new double[]{0,0,3.2,-1,6.4,0,6.4,16,0,16},
+                new double[]{0,0,1.6,-1.9,3.2,-1.9,4.8,0,6.4,0,6.4,16,0,16}))
+            assertEquals(Kind.ROW,kind(bayHouse(ring,"",15),t));
+        double[] both={0,0,1.6,-1.4,4,0,6.4,0,6.4,16,4,16,1.6,17.4,0,16};
+        Terrain two=new Terrain(List.of(left,right),List.of(road(-20,-8,20,-8),road(-20,24,20,24)));
+        two.overture=true;
+        assertEquals(Kind.BLOCK,kind(bayHouse(both,"",15),two));
+        double[] busy=java.util.Arrays.copyOf(BAY,68);
+        for(int i=6;i<34;i++) busy[2*i+1]=16-(i-5)*.5;
+        assertEquals(Kind.BLOCK,kind(bayHouse(busy,"",15),t));
+        t.scale=1.6;
+        assertEquals(Kind.BLOCK,kind(bayHouse(BAY,"",15),t));
+        t.scale=.8;
+        assertEquals(Kind.ROW,kind(bayHouse(BAY,"",15),t));
+    }
+
     private static Building storeys(int width,int height,int floors,String kind,String material) {
         return matched(box(1,0,0,width,14,height),new BuildingDetails("id","",false,kind,"",height,floors,
                 "","brick","flat","",material,0,List.of()),false);

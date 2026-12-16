@@ -39,9 +39,9 @@ final class CityLowRise {
      * start is the canonical start's arc position inside its run, sign the direction along it. */
     private record Edge(double x, double z, double dx, double dz, double length,
                         double nx, double nz, boolean party, double run, double start, double sign,
-                        int from, int to, boolean[] touch) {
+                        int from, int to, boolean[] touch, int vertex) {
         Edge party(boolean value) {
-            return new Edge(x,z,dx,dz,length,nx,nz,value,run,start,sign,from,to,touch);
+            return new Edge(x,z,dx,dz,length,nx,nz,value,run,start,sign,from,to,touch,vertex);
         }
         /** Whether a neighbour actually abuts this segment at distance t along it. */
         boolean touched(double t) {
@@ -70,6 +70,7 @@ final class CityLowRise {
     private final List<double[]> rings;
     private final List<Edge> edges;
     private final Edge[] seg;
+    private final Bay bay;
     private final Bounds bounds;
     final int height;
     private final double ridgeX, ridgeZ, ridgeMid, ridgeHalf;
@@ -122,7 +123,7 @@ final class CityLowRise {
             Edge e = edges.get(i);
             if (e.party || e.length < 3.5 || !clearEntry(e,neighbors)) continue;
             if (fallback < 0 || e.length > edges.get(fallback).length) fallback = i;
-            Street street = street(e, roads, neighbors, scale);
+            Street street = street(e, roads, neighbors, scale, 0);
             // Canonical geometric edge order breaks ties, independently of source ring order.
             if (street != null && street.score < best) {
                 selected=i; best=street.score; setback=street.distance; urbanRoad=street.urban;
@@ -145,7 +146,6 @@ final class CityLowRise {
         boolean measuredV5 = terrain.overtureCities() && !estimate;
         boolean tall = measuredV5 && measured >= 12;
         boolean pier = tall && tiny && use == Use.UNKNOWN;
-        front = pier ? -1 : facing;
         String parent = pier && feature.details()!=null ? feature.details().parentId() : "";
         boolean familyFinish = !parent.isBlank();
         hash = CityBuilding.mix((familyFinish ? parent.hashCode() : feature.id()) ^ seed);
@@ -166,6 +166,13 @@ final class CityLowRise {
         else baseline=Kind.BLOCK;
         boolean homeEligible = measuredV5 && small && !tiny && measured>=3 && measured<=18
                 && homeLot(feature,neighbors);
+        // Keep the original footprint axes for massing and pitch. Only a proven street bay
+        // can replace a fallback, and it must pass the row dimensions on its own axes.
+        bay = selected<0 && homeEligible && enriched && measured>=12 && shared>=2
+                && (use==Use.HOME || use==Use.ATTACHED || feature.details().kind().isEmpty()
+                    || feature.details().kind().equals("residential")) ? streetBay(roads,neighbors,scale) : null;
+        if(bay!=null) selected=facing=bay.front();
+        front = pier ? -1 : facing;
         Kind home = homeEligible ? homeKind(feature, use, measured, shared>0, selected, setback, neighbors, scale) : null;
         kind = home == null ? baseline : home;
         garage = kind == Kind.OUTBUILDING && use == Use.GARAGE;
@@ -267,24 +274,112 @@ final class CityLowRise {
     private Kind homeKind(Building f,Use use,int measured,boolean shared,int selected,double setback,
                           List<Neighbor> neighbors,double scale) {
         var d=f.details();
+        if(bay!=null) return Kind.ROW; // Both neighbours already proved against the chord.
         if(measured>12 && (use==Use.HOME || use==Use.ATTACHED))
             return use==Use.ATTACHED || shared ? Kind.ROW : Kind.HOME;
         if(selected<0 || !d.kind().isEmpty() && !d.kind().equals("residential")) return null;
-        if(shared && measured>=12 && width>=4 && width<=10 && depth>=1.35*width) {
-            Edge face=edges.get(selected);
-            Neighbor left=sharedSide(face,-1,neighbors,scale);
-            if(left==null) return null;
-            Neighbor right=sharedSide(face,1,neighbors,scale);
-            if(right!=null && right!=left) return Kind.ROW;
-        }
+        if(shared && measured>=12 && width>=4 && width<=10 && depth>=1.35*width
+                && rowSides(edges.get(selected),neighbors,scale,depth)) return Kind.ROW;
         if(enriched && measured<=9 && d.kind().isEmpty() && d.subtype().isEmpty() && setback>4
                 && edges.stream().noneMatch(e->e.touch!=null)) return Kind.HOME;
         return null;
     }
 
+    /** A short bowed frontage between party walls. Only the measurement is straightened.
+     * The surveyed edges still decide containment, wall thickness and roof profile. */
+    private record Bay(Edge face,int members) {
+        int front() { return Integer.numberOfTrailingZeros(members); }
+        boolean contains(int i) { return (members & (1<<i))!=0; }
+    }
+
+    private Bay streetBay(List<Road> roads,List<Neighbor> neighbors,double scale) {
+        double[] ring=rings.getFirst();
+        int n=seg.length;
+        // The mask uses sorted edge indices. Skip degenerate rings and busy outlines before
+        // revisiting any neighbour samples or streets. At most two ends can compete.
+        if(n<5 || n>Integer.SIZE || ring.length!=2*n || roads.isEmpty()) return null;
+        int[] order=new int[n];
+        for(int i=0;i<n;i++) order[seg[i].vertex]=i;
+        Bay found=null;
+        int ends=0;
+        for(int start=0;start<n;start++) {
+            Edge before=seg[order[(start+n-1)%n]];
+            if(!before.party) continue;
+            int count=0,mask=0;
+            while(count<5) {
+                int i=order[(start+count)%n];
+                Edge part=seg[i];
+                if(part.party || part.touch!=null || part.length>=3.5 || part.length*scale>=3.5) break;
+                mask|=1<<i;
+                count++;
+            }
+            if(count<2 || count>4) continue;
+            int end=(start+count)%n;
+            Edge after=seg[order[end]];
+            if(!after.party || before.nx*after.nx+before.nz*after.nz>-.9) continue;
+            if(++ends>2) return null;
+            boolean reverse=ring[2*start]>ring[2*end]
+                    || ring[2*start]==ring[2*end] && ring[2*start+1]>ring[2*end+1];
+            int from=reverse ? end : start,to=reverse ? start : end;
+            double x=ring[2*from],z=ring[2*from+1],dx=ring[2*to]-x,dz=ring[2*to+1]-z;
+            double length=Math.hypot(dx,dz);
+            if(length<3.5 || length*scale<4 || length*scale>10) continue;
+            dx/=length;dz/=length;
+            Edge left=reverse ? after : before,right=reverse ? before : after;
+            if(left.nx*dx+left.nz*dz>-.9 || right.nx*dx+right.nz*dz<.9) continue;
+            double[] span=spans(ring,dx,dz);
+            double w=(span[1]-span[0])*scale,d=(span[3]-span[2])*scale;
+            if(w>10 || d<1.35*w || d>34) continue;
+
+            Edge first=seg[order[reverse ? (end+n-1)%n : start]];
+            double nx=-dz,nz=dx;
+            if(nx*first.nx+nz*first.nz<0) { nx=-nx;nz=-nz; }
+            Edge face=new Edge(x,z,dx,dz,length,nx,nz,false,length,0,1,from,to,null,-1);
+            if(!clearBay(face,ring,order,reverse ? -1 : 1,count,neighbors,roads,scale)) continue;
+            if(!rowSides(face,neighbors,scale,d)) continue;
+            if(found!=null) return null;
+            found=new Bay(face,mask);
+        }
+        return found;
+    }
+
+    private boolean clearBay(Edge face,double[] ring,int[] order,int step,int count,
+                             List<Neighbor> neighbors,List<Road> roads,double scale) {
+        // Walk in canonical chord order. Interpolate the actual wall under both entrance
+        // probes so a projecting bay can't hide an obstruction just outside the door.
+        double door=doorAt(face.length,true),mid=face.length*.5;
+        double along=0,bow=0,peak=0,atDoor=0,atMid=0;
+        boolean descending=false;
+        int n=order.length;
+        for(int k=1;k<=count;k++) {
+            int v=Math.floorMod(face.from+step*k,n);
+            Edge part=seg[order[step>0 ? (v+n-1)%n : v]];
+            double x=ring[2*v]-face.x,z=ring[2*v+1]-face.z;
+            double next=x*face.dx+z*face.dz,out=x*face.nx+z*face.nz;
+            if(next<=along || part.nx*face.nx+part.nz*face.nz<.45
+                    || out*scale<-.1 || out*scale>2) return false;
+            // Allow small survey offsets on the flat stretch after a single crest.
+            if((peak-out)*scale>.15) descending=true;
+            if(descending && (out-bow)*scale>.15) return false;
+            peak=Math.max(peak,out);
+            if(along<door && door<=next) atDoor=bow+(out-bow)*(door-along)/(next-along);
+            if(along<mid && mid<=next) atMid=bow+(out-bow)*(mid-along)/(next-along);
+            along=next;bow=out;
+        }
+        return peak*scale>=.2 && clearEntry(face,neighbors,door,atDoor)
+                && clearEntry(face,neighbors,mid,atMid) && street(face,roads,neighbors,scale,atMid)!=null;
+    }
+
+    private boolean rowSides(Edge face,List<Neighbor> neighbors,double scale,double depth) {
+        Neighbor left=sharedSide(face,-1,neighbors,scale,depth);
+        if(left==null) return false;
+        Neighbor right=sharedSide(face,1,neighbors,scale,depth);
+        return right!=null && right!=left;
+    }
+
     /** Sum party segments along one side. A qualifying run must reach this end of the full
      * street facade, and the same low neighbour must account for every contact on the side. */
-    private Neighbor sharedSide(Edge face,int direction,List<Neighbor> neighbors,double scale) {
+    private Neighbor sharedSide(Edge face,int direction,List<Neighbor> neighbors,double scale,double depth) {
         int corner=direction*face.sign>0 ? face.to : face.from;
         boolean adjacent=false;
         double length=0;
@@ -363,13 +458,20 @@ final class CityLowRise {
         }
         double distance=Math.sqrt(best);
         Edge edge=nearest>=0 ? seg[nearest] : null;
+        boolean onBay=bay!=null && bay.contains(nearest);
+        if(edge!=null) thr=Math.max(Math.abs(edge.dx),Math.abs(edge.dz));
+        if(onBay) {
+            // Keep the local edge normal for coping. Measure every opening on the chord.
+            edge=bay.face;
+            along=(x-edge.x)*edge.dx+(z-edge.z)*edge.dz;
+            nearest=front;
+        }
         boolean frontage=nearest==front && front>=0;
         // The street face keeps its own rhythm so its door and bays agree. Every other face
         // measures along its whole run, so a wall surveyed as many short collinear pieces is
         // still one wall with one set of windows.
         double pos=along, span=courtyard;
         if(edge!=null) {
-            thr=Math.max(Math.abs(edge.dx),Math.abs(edge.dz));
             span=frontage ? edge.length : edge.run;
             pos=frontage ? along : edge.start+edge.sign*along;
         }
@@ -411,7 +513,8 @@ final class CityLowRise {
         double door=edge==null ? 0 : door(edge);
         // Keep the ordinary window bit for every upper storey, even above a display bay.
         // Chimney marks the parapet or seam ring, dormer a solid party wall.
-        boolean entry=frontage && Math.abs(along-door)<(garage ? 1.55 : .8) && (!enriched || !party);
+        boolean entry=frontage && Math.abs(along-door)<(garage ? 1.55 : .8) && (!enriched || !party)
+                && (!onBay || shell && end>=1);
         int columns=0;
         if(shell && !party && !garage && !shed) {
             Windows windows=frontage && casing!=null ? Windows.SASH
@@ -574,6 +677,9 @@ final class CityLowRise {
         // Runs start at a real corner (a turn of more than ~10 degrees), so rotating the ring or
         // reversing its winding cannot change which pieces belong together.
         for(int k=0;k<m;k++) if(!straight(raw.get((k+m-1)%m),raw.get(k))) { first=k;break; }
+        // raw[0] runs from the last vertex to vertex zero. Keep ring indices for the
+        // individual segments as well as the two corners of each full run.
+        int base=first==0 ? m-1 : first-1;
         List<Edge> result=new ArrayList<>();
         for(int from=0;from<m;) {
             int to=from;
@@ -583,7 +689,7 @@ final class CityLowRise {
             double[] a=raw.get((first+from)%m),b=raw.get((first+to)%m);
             boolean reverse=a[0]>b[2] || a[0]==b[2] && a[1]>b[3];
             // Preserve both canonical corner indices across the geometric edge sort.
-            int startCorner=reverse ? (to+1)%m : from,endCorner=reverse ? from : (to+1)%m;
+            int startCorner=(base+(reverse ? to+1 : from))%m,endCorner=(base+(reverse ? from : to+1))%m;
             List<Edge> run=new ArrayList<>();
             double arc=0;
             int touching=0,samples=0;
@@ -600,7 +706,7 @@ final class CityLowRise {
                 if(touch!=null) for(boolean t:touch) if(t) touching++;
                 samples+=Math.max(2,(int)Math.ceil(len*2));
                 run.add(new Edge(x,z,dx,dz,len,nx,nz,false,total,start,finish>start ? 1 : -1,
-                        startCorner,endCorner,touch));
+                        startCorner,endCorner,touch,(base+k)%m));
                 arc+=len;
             }
             // A wall is shared when most of its run abuts a neighbour. A neighbour that only grazes
@@ -633,13 +739,17 @@ final class CityLowRise {
     private static boolean clearEntry(Edge e,List<Neighbor> neighbors) {
         // Both possible entrance positions must have breathing room. Partial shared walls
         // are handled conservatively instead of cutting an opening into a neighbor's wing.
-        for(double along:new double[]{e.length*.5,doorAt(e.length,true)})
-            for(double offset:new double[]{.5,1.5})
-                if(occupied(neighbors,e.x+e.dx*along+e.nx*offset,e.z+e.dz*along+e.nz*offset)) return false;
+        return clearEntry(e,neighbors,e.length*.5,0) && clearEntry(e,neighbors,doorAt(e.length,true),0);
+    }
+
+    private static boolean clearEntry(Edge e,List<Neighbor> neighbors,double along,double bow) {
+        for(double offset:new double[]{bow+.5,bow+1.5})
+            if(occupied(neighbors,e.x+e.dx*along+e.nx*offset,e.z+e.dz*along+e.nz*offset)) return false;
         return true;
     }
 
-    private static Street street(Edge edge,List<Road> roads,List<Neighbor> neighbors,double scale) {
+    private static Street street(Edge edge,List<Road> roads,List<Neighbor> neighbors,double scale,double bow) {
+        double mx=edge.x+edge.dx*edge.length*.5+edge.nx*bow,mz=edge.z+edge.dz*edge.length*.5+edge.nz*bow;
         double best=Double.POSITIVE_INFINITY,distance=best;
         boolean urban=false;
         for(Road r:roads) {
@@ -649,7 +759,6 @@ final class CityLowRise {
                     "living_street","unclassified","service","pedestrian" -> true; default -> false; }) continue;
             double dx=r.endX()-r.x(),dz=r.endZ()-r.z(),len=Math.hypot(dx,dz);
             if(len<1 || Math.abs((dx*edge.dx+dz*edge.dz)/len)<.65) continue;
-            double mx=edge.x+edge.dx*edge.length*.5,mz=edge.z+edge.dz*edge.length*.5;
             double t=Math.clamp(((mx-r.x())*dx+(mz-r.z())*dz)/(len*len),0,1);
             double rx=r.x()+dx*t,rz=r.z()+dz*t,vx=rx-mx,vz=rz-mz,d=Math.hypot(vx,vz);
             if(d<.5 || d*scale>48 || (vx*edge.nx+vz*edge.nz)/d<.45) continue;
