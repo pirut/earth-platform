@@ -499,12 +499,23 @@ final class CityPlan {
                 elevated.sort(Comparator.comparingInt(s -> s.road.layer()));
                 for (Street street : elevated) {
                     int y = street.profile.y();
+                    // A connected ramp is one surface at a layer change. Its rounded cap or
+                    // shoulder must not become a second, raised deck across the travelling lane.
+                    if (road != null && obscuresTravel(street, road, roadY)) continue;
+                    if (elevated.stream().anyMatch(other -> other != street
+                            && obscuresTravel(street, other, other.profile.y()))) continue;
                     // Supports are lateral and may never occupy any lower travelling surface.
                     boolean pier = street.design.lateralPier(street.side,street.phase)
                             && !street.profile.endcap()
                             && y-ground<=48 && (road==null || road.verge())
                             && decks.stream().noneMatch(d -> !d.street.verge());
                     int bottom=pier?ground:y-1;
+                    // Five levels separate two one-block surfaces and four open travel blocks.
+                    // Omit the upper underside wherever a thicker deck would consume that space.
+                    if (road != null && !road.verge() && roadY < y) bottom=Math.max(bottom,roadY+5);
+                    for (Street lower : elevated) if (!lower.verge() && lower.profile.y()<y)
+                        bottom=Math.max(bottom,lower.profile.y()+5);
+                    bottom=Math.min(bottom,y);
                     boolean rail=street.post() && (road==null || road.verge() || Math.abs(roadY-y)>2);
                     decks.add(new Deck(street,y,bottom,rail));
                     low=Math.min(low,bottom);top=Math.max(top,y+(rail?1:0));
@@ -531,7 +542,32 @@ final class CityPlan {
             return true;
         }
 
-        boolean replaced(int y) { return y >= low && y <= Math.max(ground + 32, top + 2); }
+        private static boolean obscuresTravel(Street candidate, Street lane, int laneY) {
+            if (lane.verge() || lane.profile.endcap()
+                    || Math.abs(candidate.profile.y()-laneY)>4) return false;
+            if (candidate.verge() || candidate.profile.endcap()) return true;
+            if (!rampJoin(candidate,lane)) return false;
+            // Prefer the nearest real carriageway, with a stable tie across feature order.
+            return candidate.distance>lane.distance || candidate.distance==lane.distance
+                    && ROAD_ORDER.compare(candidate.road,lane.road)>0;
+        }
+
+        private static boolean rampJoin(Street a, Street b) {
+            if (Math.abs(a.dx*b.dx+a.dz*b.dz)<.7 && !a.design.ramp && !b.design.ramp) return false;
+            Road r=a.road,s=b.road;
+            return Math.hypot(r.x()-s.x(),r.z()-s.z())<=.8
+                    || Math.hypot(r.x()-s.endX(),r.z()-s.endZ())<=.8
+                    || Math.hypot(r.endX()-s.x(),r.endZ()-s.z())<=.8
+                    || Math.hypot(r.endX()-s.endX(),r.endZ()-s.endZ())<=.8;
+        }
+
+        private boolean travelClearance(int y) {
+            if (road != null && !road.verge() && y>roadY && y<=roadY+4) return true;
+            for (Deck d : decks) if (!d.street.verge() && y>d.y && y<=d.y+4) return true;
+            return false;
+        }
+
+        boolean replaced(int y) { return y >= low && y <= Math.max(ground + 32, top + (decks == null ? 2 : 4)); }
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel) {
@@ -540,6 +576,11 @@ final class CityPlan {
         }
 
         private BlockState planned(int y, int voxel) {
+            // A coarse voxel's centre may lie outside the exact deck's replacement bounds.
+            // Keep its surface even when the near deck is only one block thick.
+            if (decks != null && voxel > 1) for (Deck d : decks)
+                if (Math.floorDiv(y,voxel)==Math.floorDiv(d.y,voxel))
+                    return d.street.paving(junction,voxel).defaultBlockState();
             if (parkEdge && y > Math.max(top,ground)+4) return null;
             if (shore != null && road == null && parts == null && bridge == null && suspension == null)
                 return shore.state(y, voxel);
@@ -562,6 +603,8 @@ final class CityPlan {
                     boolean surface=voxel==1 ? y==d.y : Math.floorDiv(y,voxel)==Math.floorDiv(d.y,voxel);
                     if (surface) return d.street.paving(junction,voxel).defaultBlockState();
                 }
+                // Travel space wins over rails, piers, lamps and mapped building slices.
+                if (travelClearance(y)) return AIR.defaultBlockState();
                 for (Deck d : decks) {
                     if (d.rail && voxel==1 && y==d.y+1) return STONE_BRICK_WALL.defaultBlockState();
                     if (y>=d.bed && y<d.y) return STONE_BRICKS.defaultBlockState();
