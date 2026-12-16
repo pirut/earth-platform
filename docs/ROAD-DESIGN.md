@@ -1,6 +1,6 @@
-# Mapped road design in horizon-v3
+# Mapped road design in horizon-v3 and urban-v4
 
-When `CityPlan.Terrain.horizonCities()` is enabled, `CityRoads` creates a road profile for each mapped segment. The setting defaults to false. Earlier city modes keep their existing road rules.
+In horizon-v3 and urban-v4, `CityRoads` creates a road design for each mapped segment. Earlier city styles keep their existing road rules. New city saves use urban-v4; existing saves retain their pinned style.
 
 The profiles approximate road design with Minecraft blocks. They are not surveyed cross-sections, traffic restrictions, or certification against a design manual. The mod does not bundle FDOT data or manual pages.
 
@@ -11,6 +11,10 @@ The mapped line determines a road's position and digitisation direction. Roads a
 `CitySource.RoadInfo` can provide one-way direction, ramp and expressway status, lane count, paved width, speed, subclass, service, country and nearby-building context. Missing numerical values are zero, an unknown country is empty, and the record itself may be null. Country comes from bundled boundaries. `CityRegions.left` determines driving side. Urban context means at least four building centres within 64 blocks of the segment midpoint, counted from the same source tile. Buildings in adjacent tiles are not counted, so tile edges can miss this context. It is not a DOT context class.
 
 A positive mapped width or lane count takes precedence over its inferred value. A mapped width does not gain an inferred shoulder. Speed affects fallback lane widths and dash lengths, but a mapped speed limit is not necessarily a design speed. The OpenFreeMap development sample lacked lane count, width and speed, so most of its cross-sections are inferred even where centerlines and one-way direction are mapped.
+
+## Street and bridge grades
+
+Urban-v4 uses terrain and mapped road geometry to build connected street and bridge approach profiles. A bounded local grade calculation uses one block of rise per eight blocks of horizontal distance, before block rounding; it is not a guarantee of a traversable slope everywhere. Same-layer connections share grades; crossings on different layers remain separate, including stacked decks. The profiles are approximations, and terrain or missing map data can still produce imperfect results. Suspension bridges retain their dedicated geometry. Horizon-v3 and older styles keep their existing elevation rules.
 
 ## Width and layout
 
