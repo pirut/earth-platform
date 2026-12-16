@@ -335,9 +335,37 @@ class CityUrbanDataTest {
         }
     }
 
+    @Test void ruinsFitLargeComplexesAndNarrowLots() throws Exception {
+        for (int[] lot : List.of(rect(100, 100, 198, 294), rect(125, 193, 173, 201))) {
+            var bytes = new Mvt().layer("building").polygon(Map.of(), lot)
+                    .layer("poi").point(1, RUINS, 149, 197).build();
+            var tile = CityTile.read(bytes, true, true);
+            assertEquals(CitySource.Use.RUINS, tile.structures(6760).get(tile.buildings.getFirst()).use());
+        }
+        for (int[] lot : List.of(rect(100, 100, 300, 300), rect(125, 190, 145, 198),
+                rect(125, 193, 173, 201))) {
+            var bytes = new Mvt().layer("building").polygon(Map.of(), lot)
+                    .layer("poi").point(1, RUINS, 135, 194).build();
+            assertTrue(CityTile.read(bytes, true, true).structures(6760).isEmpty());
+        }
+    }
+
+    @Test void separatelyLabelledRuinsMayShareASlantedWallOnly() throws Exception {
+        int[] left = {100,100, 160,100, 140,160, 100,160};
+        for (int shift : List.of(0, -1)) {
+            int[] right = {160 + shift,100, 210,100, 210,160, 140 + shift,160};
+            var bytes = new Mvt().layer("building").polygon(7, Map.of(), left, right)
+                    .layer("poi").point(1, RUINS, 125, 130).point(2, RUINS, 180, 130).build();
+            assertEquals(shift == 0 ? 2 : 0, CityTile.read(bytes, true, true).structures(8192).size());
+            noRuins(new Mvt().layer("building").polygon(7, Map.of(), left, right)
+                    .layer("poi").point(1, RUINS, 125, 130));
+        }
+    }
+
     @Test void ruinsNeedExplicitEvidenceAndAnUncontestedGroundLot() throws Exception {
         int[] lot = rect(100, 100, 160, 160);
         for (var tags : List.<Map<String, Object>>of(Map.of("class", "castle", "name", "Ruins"),
+                Map.of("class", "monument"), Map.of("class", "attraction"),
                 Map.of("class", "castle", "subclass", "castle"), Map.of("class", "shop", "subclass", "ruins"),
                 Map.of("class", "castle", "subclass", "ruins", "level", 0),
                 Map.of("class", "castle", "subclass", "ruins", "indoor", "yes"),

@@ -4,6 +4,7 @@ import io.earthplatform.geography.globe.CitySource.Use;
 import io.earthplatform.geography.globe.CityTile.Building;
 
 import java.awt.Rectangle;
+import java.awt.geom.Area;
 import java.awt.geom.Path2D;
 import java.io.IOException;
 import java.util.*;
@@ -70,10 +71,18 @@ final class CityPoints {
             }
             area *= .5 * metres * metres;
             if (use == Use.RUINS) {
-                if (area < 50 || area > 2000) return null;
+                if (area < 50 || area > 10000) return null;
             } else if (area < (use == Use.WORSHIP ? 200 : 500) || area > 12000) return null;
-            double inset = (use == Use.RUINS ? 2 : 3) / metres;
-            return CityStructures.path(building.rings()).contains(x - inset, z - inset, 2 * inset, 2 * inset)
+            var floor = CityStructures.path(building.rings());
+            double inset = 3 / metres;
+            if (use == Use.RUINS) {
+                // Estimate the mean width along the longer axis. Keep a quarter of that width
+                // clear around the label, with a one-metre minimum even on narrow walls.
+                var box = floor.getBounds();
+                double width = area / (Math.max(box.width, box.height) * metres);
+                inset = Math.clamp(width / 4, 1, 2) / metres;
+            }
+            return floor.contains(x - inset, z - inset, 2 * inset, 2 * inset)
                     ? use : null;
         }
     }
@@ -137,8 +146,8 @@ final class CityPoints {
         return Collections.unmodifiableMap(result);
     }
 
-    // A label may miss an overlapping roof, hidden parent or monument. Even intersecting
-    // bounds are enough to abstain. Bound the extra work independently of hall matching.
+    // A label may miss an overlapping roof, hidden parent or monument. Keep the bounds
+    // veto unless both lots independently qualified for a ruins label.
     private static void excludeOverlaps(CityTile tile, Map<Building, Match> result) {
         Map<Building, Rectangle> ruins = new IdentityHashMap<>();
         result.forEach((b, match) -> {
@@ -149,10 +158,34 @@ final class CityPoints {
             ruins.keySet().forEach(result::remove);
             return;
         }
+        Set<Building> checked = Collections.newSetFromMap(new IdentityHashMap<>());
+        int comparisons = 512;
         for (var group : List.of(tile.buildings, tile.outlines)) for (Building b : group) {
-            var box = CityStructures.path(b.rings()).getBounds();
-            for (var ruin : ruins.entrySet())
-                if (ruin.getKey() != b && box.intersects(ruin.getValue())) result.remove(ruin.getKey());
+            var floor = CityStructures.path(b.rings());
+            var box = floor.getBounds();
+            for (var ruin : ruins.entrySet()) {
+                Building other = ruin.getKey();
+                if (other == b || !box.intersects(ruin.getValue())) continue;
+                // Bound both the number of intersections and the complexity of each input.
+                // Area discards shared edges, but retains even a thin strip of shared floor.
+                if (ruins.containsKey(b) && simpleLot(b) && simpleLot(other)) {
+                    if (checked.contains(other)) continue;
+                    if (--comparisons < 0) {
+                        ruins.keySet().forEach(result::remove);
+                        return;
+                    }
+                    Area overlap = new Area(floor);
+                    overlap.intersect(new Area(CityStructures.path(other.rings())));
+                    if (overlap.isEmpty()) continue;
+                    result.remove(b);
+                }
+                result.remove(other);
+            }
+            if (ruins.containsKey(b)) checked.add(b);
         }
+    }
+
+    private static boolean simpleLot(Building b) {
+        return b.rings().size() == 1 && b.rings().getFirst().length <= 48;
     }
 }
