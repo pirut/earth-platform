@@ -15,19 +15,30 @@ final class OvertureFeatures {
     // All budgets span both layers. Never publish a prefix selected by archive order.
     private int layers, fields, entries, features, attributes, characters, paths, points;
     private final List<Feature> result = new ArrayList<>();
+    private final OvertureLandmarks edges;
 
-    private OvertureFeatures() {}
+    private OvertureFeatures(OvertureLandmarks edges) {
+        this.edges = edges;
+    }
 
     static List<Feature> read(byte[] raw) throws IOException {
+        var tile = new OvertureFeatures(null);
+        tile.scan(raw);
+        return List.copyOf(tile.result);
+    }
+
+    static void readEdges(byte[] raw, OvertureLandmarks edges) throws IOException {
+        new OvertureFeatures(edges).scan(raw);
+    }
+
+    private void scan(byte[] raw) throws IOException {
         if (raw.length > 24 * 1024 * 1024) throw new IOException("Oversize Overture tile");
-        var tile = new OvertureFeatures();
         Reader in = new Reader(raw, 0, raw.length);
         while (in.more()) {
-            int tag = tile.field(in);
-            if (tag == 26) tile.layer(in.message());
+            int tag = field(in);
+            if (tag == 26) layer(in.message());
             else in.skip(tag);
         }
-        return List.copyOf(tile.result);
     }
 
     private int field(Reader in) throws IOException {
@@ -133,16 +144,21 @@ final class OvertureFeatures {
             }
         }
         if (duplicate || type != 3 || geometry == null) return;
-        List<int[]> rings = polygon(geometry, extent);
+        List<int[]> rings = edges == null ? polygon(geometry, extent) : edgeShell(geometry, extent);
         if (rings.isEmpty() || !(tags.get("sources") instanceof String json)) return;
         List<String> datasets = OvertureSources.datasets(json);
         if (datasets.isEmpty()) return;
 
+        int height = number(tags, "height", 900), base = number(tags, "min_height", 900);
+        OvertureLandmarks.Owner owner = null;
+        if (edges != null) {
+            owner = edges.claim(rings.getFirst(), base, height);
+            if (owner == null) return;
+        }
         String id = text(tags, "id"), parent = part ? text(tags, "building_id") : "";
         if (id.isEmpty() || part && (parent.isEmpty() || id.equals(parent))) return;
         if (flag(tags, "is_underground") != 0) return;
         int hasParts = flag(tags, "has_parts");
-        int height = number(tags, "height", 900), base = number(tags, "min_height", 900);
         int roof = number(tags, "roof_height", 900), floors = number(tags, "num_floors", 300);
         if (hasParts < 0 || base < 0 || height < 0 || roof < 0 || floors < 0
                 || height == 0 && tags.containsKey("height")
@@ -151,7 +167,8 @@ final class OvertureFeatures {
                 text(tags, "class"), text(tags, "subtype"), height, floors,
                 text(tags, "facade_color"), text(tags, "facade_material"), text(tags, "roof_shape"),
                 text(tags, "roof_color"), text(tags, "roof_material"), roof, datasets);
-        result.add(new Feature(rings, base, details));
+        if (owner == null) result.add(new Feature(rings, base, details));
+        else if (hasParts == 0) owner.details = details;
     }
 
     private static final Pattern TOKEN = Pattern.compile("[a-zA-Z0-9_#.:/-]{1,128}");
@@ -173,6 +190,31 @@ final class OvertureFeatures {
         double v = n.doubleValue();
         if (!Double.isFinite(v) || v < 0 || v > maximum || key.equals("num_floors") && v != Math.rint(v)) return -1;
         return (int) Math.round(v);
+    }
+
+    // The strict reader may stop at the first point in the buffer. Read the signed remainder
+    // independently, without scaling or clipping. Only exact copies of validated owners survive.
+    private List<int[]> edgeShell(Reader in, int extent) throws IOException {
+        if (extent != CityTile.EXTENT || !in.more() || in.integer() != 9) return List.of();
+        long x = in.signed(), y = in.signed();
+        int limit = CityTile.EXTENT + OvertureLandmarks.BUFFER;
+        int low = -OvertureLandmarks.BUFFER;
+        if (x <= low || y <= low || x >= limit || y >= limit) return List.of();
+        int command = in.integer(), count = command >>> 3;
+        if ((command & 7) != 2 || count < 2 || count + 1 > OvertureLandmarks.MAX_VERTICES) return List.of();
+        if ((points += count + 1) > 750000) throw new IOException("Too many Overture edge points");
+        int[] ring = new int[2 * (count + 1)];
+        ring[0] = (int) x;
+        ring[1] = (int) y;
+        boolean outside = x < 0 || y < 0 || x > CityTile.EXTENT || y > CityTile.EXTENT;
+        for (int i = 2; i < ring.length; i += 2) {
+            long dx = in.signed(), dy = in.signed();
+            if (dx <= low - x || dx >= limit - x || dy <= low - y || dy >= limit - y) return List.of();
+            ring[i] = (int) (x += dx);
+            ring[i+1] = (int) (y += dy);
+            outside |= x < 0 || y < 0 || x > CityTile.EXTENT || y > CityTile.EXTENT;
+        }
+        return outside && in.more() && in.integer() == 15 && !in.more() ? List.of(ring) : List.of();
     }
 
     /** One clockwise shell followed by counterclockwise holes. Reject clipped parts as a whole. */

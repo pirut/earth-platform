@@ -13,8 +13,9 @@ final class OvertureBuildings {
     private static final int MAX_VERTICES = 192, MAX_RINGS = 16, MAX_CANDIDATES = 32;
     private static final int SHIFT = 5, SIDE = EXTENT >> SHIFT;
 
-    static Map<Integer, BuildingDetails> match(CityTile tile, byte[] data) throws IOException {
-        return matchDecoded(tile, OvertureFeatures.read(data));
+    static Map<Integer, BuildingDetails> match(CityTile tile, int ty, byte[] data) throws IOException {
+        var interior = matchDecoded(tile, OvertureFeatures.read(data));
+        return OvertureLandmarks.match(tile, ty, data, interior);
     }
 
     static Map<Integer, BuildingDetails> matchDecoded(CityTile tile, List<OvertureFeatures.Feature> features) {

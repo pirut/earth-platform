@@ -410,7 +410,7 @@ class CityUrbanDataTest {
                 "", "", "gabled", "", "", 2, List.of());
         var saves = new OvertureSnapshots(world, true,
                 (x, y) -> new OvertureArchive.Tile("2026-01-01.0", OvertureArchive.Outcome.DATA, new byte[0]),
-                (tile, data) -> Map.of(0, measured));
+                (tile, ty, data) -> Map.of(0, measured));
         saves.resolve(8192, 8192, "20260101_000000_pt", bytes, CityTile.read(bytes, true), () -> fail());
         var lot = new CitySource(world, MercatorGrid.UNIT, false, null, true, true).query(60, 60, 32).buildings().getFirst();
         assertNull(lot.architecture());
@@ -566,7 +566,7 @@ class CityUrbanDataTest {
         public double[] eastUnit(double x, double z) { return new double[]{0, 1}; }
     }
     /** Minimal MVT v2 encoder for synthetic unit-test tiles. */
-    private static final class Mvt {
+    static final class Mvt {
         private final List<LayerBuilder> layers = new ArrayList<>();
 
         LayerBuilder layer(String name) { return layer(name, CityTile.EXTENT); }
@@ -645,7 +645,7 @@ class CityUrbanDataTest {
                 return this;
             }
 
-            private void addFeature(int id, int type, Map<String, Object> tags, Msg geom) {
+            void addFeature(int id, int type, Map<String, Object> tags, Msg geom) {
                 Msg tagMsg = new Msg();
                 for (var e : tags.entrySet()) {
                     int ki = keys.computeIfAbsent(e.getKey(), k -> keys.size());
@@ -673,7 +673,7 @@ class CityUrbanDataTest {
             byte[] build() { return parent.build(); }
         }
 
-        private static final class Msg extends ByteArrayOutputStream {
+        static final class Msg extends ByteArrayOutputStream {
             Msg number(int n) {
                 while ((n & ~127) != 0) {
                     write(128 | (n & 127));

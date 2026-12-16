@@ -26,7 +26,7 @@ class OvertureSnapshotsTest {
     private static final byte[] BASE = buildings(20);
     private static final URI UNUSED = URI.create("http://127.0.0.1:1/planet/");
     private static final OvertureSnapshots.Archive NO_LOAD = (x, y) -> { throw new AssertionError(); };
-    private static final OvertureSnapshots.Matcher NO_MATCH = (tile, data) -> { throw new AssertionError(); };
+    private static final OvertureSnapshots.Matcher NO_MATCH = (tile, ty, data) -> { throw new AssertionError(); };
 
     @TempDir Path world;
 
@@ -59,7 +59,7 @@ class OvertureSnapshotsTest {
                 assertEquals(7, y);
                 calls.incrementAndGet();
                 return DATA_TILE;
-            }, (tile, data) -> {
+            }, (tile, ty, data) -> {
                 assertArrayEquals(RAW, data);
                 assertEquals(2, tile.buildings.size());
                 return expected;
@@ -101,7 +101,7 @@ class OvertureSnapshotsTest {
         for (Path target : List.of(world, other)) {
             CityFixture.write(target, 5, 7, BASE);
             var saves = new OvertureSnapshots(target, true, (x, y) -> DATA_TILE,
-                    (map, data) -> target.equals(world) ? entries : entries.reversed());
+                    (map, ty, data) -> target.equals(world) ? entries : entries.reversed());
             var city = new CityTiles(target.resolve("cities").resolve(CitySource.ID), UNUSED, true, true, saves);
             assertEquals(entries, city.at(5, 7).details());
         }
@@ -129,7 +129,7 @@ class OvertureSnapshotsTest {
             case 8 -> new Tile(RELEASE, UNSUPPORTED, new byte[0]);
             case 9 -> new Tile(RELEASE, DATA, new byte[0]);
             default -> DATA_TILE;
-        }, (tile, bytes) -> {
+        }, (tile, ty, bytes) -> {
             if (bytes.length == 0) throw new IOException("bad MVT");
             return Map.of(0, sample("one"));
         });
@@ -154,7 +154,7 @@ class OvertureSnapshotsTest {
             case 2 -> throw new MissingTerrainException("backoff");
             case 3 -> throw new InterruptedException();
             default -> DATA_TILE;
-        }, (tile, raw) -> {
+        }, (tile, ty, raw) -> {
             if (calls.get() == 4) Thread.currentThread().interrupt();
             return Map.of(1, sample("ok"));
         });
@@ -327,7 +327,7 @@ class OvertureSnapshotsTest {
             started.countDown();
             assertTrue(finish.await(5, TimeUnit.SECONDS));
             return DATA_TILE;
-        }, (tile, data) -> Map.of(0, sample("one")));
+        }, (tile, ty, data) -> Map.of(0, sample("one")));
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var producer = pool.submit(() -> city.at(5, 7));
             try {
@@ -354,7 +354,7 @@ class OvertureSnapshotsTest {
                     matching.countDown();
                     assertTrue(matching.await(5, TimeUnit.SECONDS));
                     return DATA_TILE;
-                }, (tile, data) -> Map.of(0, sample(id)));
+                }, (tile, ty, data) -> Map.of(0, sample(id)));
                 futures.add(pool.submit(() -> city.at(5, 7)));
             }
             var saved = futures.getFirst().get(8, TimeUnit.SECONDS);

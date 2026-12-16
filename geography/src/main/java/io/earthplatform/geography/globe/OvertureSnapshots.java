@@ -19,7 +19,7 @@ import java.util.zip.CheckedOutputStream;
  * Store only the matches, in original building order. No Overture geometry travels with the save. */
 final class OvertureSnapshots {
     @FunctionalInterface interface Archive { Tile load(int x, int y) throws IOException, InterruptedException; }
-    @FunctionalInterface interface Matcher { Map<Integer, BuildingDetails> match(CityTile tile, byte[] data) throws IOException; }
+    @FunctionalInterface interface Matcher { Map<Integer, BuildingDetails> match(CityTile tile, int ty, byte[] data) throws IOException; }
     @FunctionalInterface interface LiveCheck { void check() throws IOException, InterruptedException; }
 
     private record Base(int x, int y, String edition, byte[] hash, int buildings) {}
@@ -79,7 +79,7 @@ final class OvertureSnapshots {
         Map<Integer, BuildingDetails> details = Map.of();
         if (outcome == Outcome.DATA) {
             try {
-                details = matcher.match(tile, source.data());
+                details = matcher.match(tile, y, source.data());
             } catch (IOException malformed) {
                 // Only a verified archive tile rejected by the decoder is permanent.
                 outcome = Outcome.UNSUPPORTED;
