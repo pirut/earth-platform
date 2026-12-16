@@ -500,7 +500,16 @@ final class CityBuilding {
 
     boolean ruins() { return hall != null && hall.ruins(); }
 
+    boolean isCompactSpire(int step) {
+        return spire != null && maxX - minX <= 1.5 * step && maxZ - minZ <= 1.5 * step;
+    }
+
     Slice sample(double x, double z, int voxel) {
+        return sample(x, z, voxel, false);
+    }
+
+    // A single voxel represents the whole mast, including its rim at the mapped height.
+    Slice sample(double x, double z, int voxel, boolean spireTip) {
         // Retain the DEM until the existing query supplies a complete landmark outline.
         if (clippedPyramid) return null;
         if (pyramid != null) return pyramid.sample(this, x, z, voxel);
@@ -574,7 +583,7 @@ final class CityBuilding {
             if (dormer) roof = Math.max(roof, eave + 2);
             chimney = !coastal && house && style >= 4 && Math.abs(u - 2.5) < .75 && Math.abs(v - 1) < .75;
             if (chimney) roof = top;
-        } else if (parapet && !rim) {
+        } else if (parapet && !rim && !spireTip) {
             roof = top - 1;
         }
         int kit = 0;
@@ -615,7 +624,7 @@ final class CityBuilding {
      * Multi-samples and intersects a coarse cell {@code [cellMinX, cellMinX+step] x [cellMinZ, cellMinZ+step]}
      * for tall thin/elongated/diagonal footprints so they stay continuous at L1–L3 without bloating into streets.
      */
-    Slice sampleThinCell(double cellMinX, double cellMinZ, int step) {
+    Slice sampleThinCell(double cellMinX, double cellMinZ, int step, boolean centreMissed) {
         double cellMaxX = cellMinX + step, cellMaxZ = cellMinZ + step;
         if (maxX < cellMinX || minX > cellMaxX || maxZ < cellMinZ || minZ > cellMaxZ) return null;
 
@@ -627,7 +636,7 @@ final class CityBuilding {
 
         // 2. Footprint centroid inside this cell (preserves compact sub-voxel spires).
         double cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
-        if (cx >= cellMinX && cx <= cellMaxX && cz >= cellMinZ && cz <= cellMaxZ) {
+        if (!centreMissed && cx >= cellMinX && cx <= cellMaxX && cz >= cellMinZ && cz <= cellMaxZ) {
             Slice cap = sample(cx, cz, step);
             if (cap != null) return cap;
         }

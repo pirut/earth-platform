@@ -128,6 +128,19 @@ final class CityPlan {
             if (spans.stream().anyMatch(span -> span.owns(f))) continue;
             CityBuilding b = resolve.apply(f);
             if (mappedRoofs == null && b.cap != null && b.roofBand != null) mappedRoofs = new HashMap<>();
+            // A compact mast gets one voxel. Test its centre even in neighbouring plans so
+            // they agree on whether to fall back for a hole or a concave outline.
+            boolean compactSpire = step > 1 && terrain.overtureCities() && b.isCompactSpire(step);
+            if (compactSpire) {
+                double cx = (b.minX + b.maxX) * .5, cz = (b.minZ + b.maxZ) * .5;
+                var tip = b.sample(cx, cz, step, true);
+                if (tip != null) {
+                    int x = Math.floorDiv((int) Math.floor(cx) - x0, step);
+                    int z = Math.floorDiv((int) Math.floor(cz) - z0, step);
+                    if (x >= minX && z >= minZ && x <= maxX && z <= maxZ) plan.cell(x, z).add(tip);
+                    continue;
+                }
+            }
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
             if (urban && step > 1 && (f.height() >= 36 || b.top - b.ground >= 36) && b.isThinFor(step)) {
@@ -137,7 +150,7 @@ final class CityPlan {
                 int z2 = Math.min(maxZ, Math.floorDiv((int) Math.floor(b.maxZ) - z0, step));
                 for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
                     CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
-                    if (sample == null) sample = b.sampleThinCell(x0 + x*step, z0 + z*step, step);
+                    if (sample == null) sample = b.sampleThinCell(x0 + x*step, z0 + z*step, step, compactSpire);
                     if (sample != null) plan.cell(x, z).add(sample);
                 }
                 continue;
