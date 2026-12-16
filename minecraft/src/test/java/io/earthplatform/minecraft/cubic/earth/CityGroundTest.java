@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.CitySource.Road;
 import io.earthplatform.geography.globe.CityWaterfront;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
@@ -246,6 +247,28 @@ class CityGroundTest {
             assertSame(pool, CityEarthGenerator.landscapePool(pool, DRY, wet, trees, unused));
             assertSame(pool, CityEarthGenerator.landscapePool(pool, DRY, trees, wet, unused));
         }
+    }
+
+    @Test void dryYardMudBecomesGrassWithoutChangingVegetation() {
+        var mud = Blocks.MUD.defaultBlockState();
+        var dirt = Blocks.DIRT.defaultBlockState();
+        var wetland = new Surface(null, mud, dirt, 12, 1, 2, 400, 420, true, Tree.JUNGLE, true);
+        var lawn = new Surface(null, Blocks.GRASS_BLOCK.defaultBlockState(), dirt,
+                12, 1, 2, 400, 420, true, Tree.JUNGLE, true);
+        int trees = WorldCoverSource.TREE_COVER;
+        assertEquals(lawn, CityEarthGenerator.landscapePool(wetland, DRY, trees, trees, () -> true));
+        assertSame(wetland, CityEarthGenerator.landscapePool(wetland, DRY, trees, trees, () -> false));
+
+        java.util.function.BooleanSupplier unused = () -> fail("unexpected city query");
+        assertSame(wetland, CityEarthGenerator.landscapePool(wetland, LINE, trees, trees, unused));
+        for (int code : new int[]{WorldCoverSource.WETLAND, WorldCoverSource.MANGROVES, WorldCoverSource.WATER,
+                WorldCoverSource.NO_DATA, WorldCoverSource.BARE, 255}) {
+            assertSame(wetland, CityEarthGenerator.landscapePool(wetland, DRY, code, trees, unused));
+            assertSame(wetland, CityEarthGenerator.landscapePool(wetland, DRY, trees, code, unused));
+        }
+        for (var other : List.of(new Surface(null, mud, mud, 45, 0, 0, 0, 0, false),
+                new Surface(null, mud, dirt, 45, 0, 0, 0, 0, false, Tree.MANGROVE)))
+            assertSame(other, CityEarthGenerator.landscapePool(other, DRY, trees, trees, unused));
     }
 
     @Test void noWaterfrontWetStreetAndLotAreRebuiltDryInV4Only() {

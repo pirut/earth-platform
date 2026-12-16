@@ -377,10 +377,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
         Surface s = super.surface(x, z, y, water, slope);
-        if (s.top() == WATER && overtureCities()) {
+        if (yardCandidate(s) && overtureCities()) {
             FarJob job = farJob.get();
-            // L0 uses the near column. Tree probes from other levels only need tree density.
-            if (job == null || !job.preview && job.level == 0) return yardSurface(x, z, water, s, null);
+            // L0 shares near ground cover, including its grain. Skip roots outside the output column.
+            if (job == null || !job.preview && job.level == 0 && (x & ~15) == job.x0 && (z & ~15) == job.z0)
+                s = yardSurface(x, z, water, s, null);
         }
         if (s.trees() == 0) return s;
         // A synchronous column probe must never wait for map downloads.
@@ -391,8 +392,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return new Surface(s.biome(), s.top(), s.under(), 0, 0, 0, 0, 0, false);
     }
 
-    // A slough painted by covered() has no waterline. Reject wet cover both at the
-    // column and at the slightly offset sample that supplied its ground texture.
+    // Wetland climate can paint both pools and patches of mud on dry land.
+    private static boolean yardCandidate(Surface s) {
+        return s.top() == WATER || s.top() == MUD && s.under() == DIRT && s.broadleaf() != Tree.MANGROVE;
+    }
+
+    // Reject wet cover both at the column and at the offset sample that supplied its ground texture.
     private static boolean yardCover(int code) {
         return code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.BUILT_UP
                 || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.SHRUBLAND;
@@ -402,12 +407,13 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         MinecraftServer current = server;
         if (water != DRY || current != null && current.isSameThread()) return original;
         int code = cover(x, z, job == null ? 1 : job.step);
+        if (!yardCover(code)) return original;
         return landscapePool(original, water, code, job == null ? groundCover(x, z, 1) : code,
                 () -> yard(x, z, job));
     }
 
     static Surface landscapePool(Surface original, int water, int code, int sampled, BooleanSupplier yard) {
-        if (original.top() != WATER || water != DRY || !yardCover(code) || !yardCover(sampled) || !yard.getAsBoolean())
+        if (!yardCandidate(original) || water != DRY || !yardCover(code) || !yardCover(sampled) || !yard.getAsBoolean())
             return original;
         return new Surface(original.biome(), GRASS, DIRT, original.trees(), original.spruce(), original.birch(),
                 original.grass(), original.flowers(), original.ferns(), original.broadleaf(), original.scrub());
@@ -746,7 +752,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             }
             Surface original = super.farSurface(level, x, z, ground, water, slope);
             if (!lattice) return original;
-            if (job.ground != null && original.top() == WATER && overtureCities())
+            if (job.ground != null && yardCandidate(original) && overtureCities())
                 original = yardSurface(x, z, water, original, job);
             job.surfaceCursor++;
             return job.horizon == null ? original : job.horizon.surface(x, z, ground, water, slope, original);
