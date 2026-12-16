@@ -10,9 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
+import java.util.Map;
+import java.util.concurrent.*;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -33,21 +33,31 @@ final class CityTiles {
     private final URI planet;
     private final boolean online;
     private final boolean urban;
+    private final OvertureSnapshots overture;
+    private FutureTask<String> liveCheck;
     private final RotatingCache<Long, Snapshot> loaded = new RotatingCache<>(32);
     private final ConcurrentHashMap<Long, CompletableFuture<Snapshot>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(loaded::shed);
+    private final ReentrantLock metadata = new ReentrantLock();
     private boolean noticeWritten;
     private String edition;
     private long lastRefresh;
     private static final long REFRESH_INTERVAL = Duration.ofMinutes(5).toNanos();
 
-    record Snapshot(String edition, CityTile tile) {}
+    record Snapshot(String edition, CityTile tile, Map<Integer, BuildingDetails> details) {
+        Snapshot(String edition, CityTile tile) { this(edition, tile, Map.of()); }
+    }
 
     CityTiles(Path path, URI planet, boolean online) {
         this(path, planet, online, false);
     }
 
     CityTiles(Path path, URI planet, boolean online, boolean urban) {
+        this(path, planet, online, urban, null);
+    }
+
+    CityTiles(Path path, URI planet, boolean online, boolean urban, OvertureSnapshots overture) {
+        this.overture = overture;
         this.urban = urban;
         this.path = path;
         this.planet = planet;
@@ -59,26 +69,60 @@ final class CityTiles {
         long key = ((long) wrapped << 32) | (y & 0xffffffffL);
         Snapshot old = loaded.get(key);
         if (old != null) return old;
-        return RotatingCache.singleFlight(loading, key, () -> {
-            Snapshot ready = loaded.get(key);
-            if (ready != null) return ready;
+        if (overture == null) return RotatingCache.singleFlight(loading, key, () -> load(key, wrapped, y));
+
+        var own = new CompletableFuture<Snapshot>();
+        var other = loading.putIfAbsent(key, own);
+        if (other != null) {
             try {
-                Snapshot result = read(wrapped, y);
-                loaded.put(key, result);
-                return result;
+                return DataWaits.get(other);
             } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new MissingTerrainException("Interrupted reading city tile " + wrapped + "/" + y);
-            } catch (IOException failed) {
-                throw new MissingTerrainException("City tile " + wrapped + "/" + y + ": " + failed.getMessage());
+                throw interrupted(wrapped, y);
+            } catch (ExecutionException failed) {
+                if (failed.getCause() instanceof RuntimeException e) throw e;
+                if (failed.getCause() instanceof Error e) throw e;
+                throw new CompletionException(failed.getCause());
             }
-        });
+        }
+        try {
+            Snapshot result = load(key, wrapped, y);
+            own.complete(result);
+            return result;
+        } catch (Throwable failure) {
+            own.completeExceptionally(failure);
+            throw failure;
+        } finally {
+            loading.remove(key, own);
+        }
+    }
+
+    private Snapshot load(long key, int x, int y) {
+        Snapshot ready = loaded.get(key);
+        if (ready != null) return ready;
+        try {
+            Snapshot result = read(x, y);
+            loaded.put(key, result);
+            return result;
+        } catch (InterruptedException interrupted) {
+            throw interrupted(x, y);
+        } catch (IOException failed) {
+            throw new MissingTerrainException("City tile " + x + "/" + y + ": " + failed.getMessage());
+        }
+    }
+
+    private static MissingTerrainException interrupted(int x, int y) {
+        Thread.currentThread().interrupt();
+        return new MissingTerrainException("Interrupted reading city tile " + x + "/" + y);
     }
 
     private Snapshot read(int x, int y) throws IOException, InterruptedException {
         Path file = path.resolve(Integer.toString(x)).resolve(y + ".mvt.gz");
         String savedEdition = null;
-        if (Files.exists(file)) {
+        if (overture != null) {
+            CityFiles.checkInterrupted();
+            if (!Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return pinned(file, x, y);
+            overture.requireBase(x, y, file);
+        } else if (Files.exists(file)) {
             try (var raw = Files.newInputStream(file);
                  var in = new DataInputStream(new GZIPInputStream(raw))) {
                 String version = in.readUTF();
@@ -110,13 +154,16 @@ final class CityTiles {
         CityTile tile = CityTile.read(data, urban);
         Files.createDirectories(file.getParent());
         ensureNotice();
+        if (overture != null) {
+            String downloaded = version;
+            byte[] bytes = data;
+            CityFiles.publish(file, temp -> write(temp, downloaded, bytes));
+            // Even two worlds open on the same save must match against exactly the same OFM bytes.
+            return pinned(file, x, y);
+        }
         Path temp = Files.createTempFile(file.getParent(), "map-", ".part");
         try {
-            try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(temp)))) {
-                out.writeUTF(version);
-                out.writeInt(data.length);
-                out.write(data);
-            }
+            write(temp, version, data);
             if (savedEdition == null) DiskCache.moveNew(temp, file);
             else DiskCache.moveReplacing(temp, file);
         } finally {
@@ -125,37 +172,113 @@ final class CityTiles {
         return new Snapshot(version, tile);
     }
 
-    // Keep the data licence with shared saves. Offline reads never need a writable world.
-    private synchronized void ensureNotice() throws IOException {
-        if (noticeWritten) return;
-        Path notice = path.resolve("NOTICE.txt");
-        if (!Files.exists(notice)) {
-            Path temp = Files.createTempFile(path, "notice-", ".part");
-            try {
-                Files.writeString(temp, CitySource.CREDIT + "\n"
-                        + "https://openfreemap.org/\nhttps://openmaptiles.org/\n"
-                        + "https://www.openstreetmap.org/copyright\n"
-                        + "Open Database License 1.0 https://opendatacommons.org/licenses/odbl/1-0/\n");
-                DiskCache.moveNew(temp, notice);
-            } finally {
-                Files.deleteIfExists(temp);
-            }
+    private static void write(Path temp, String version, byte[] data) throws IOException {
+        try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(temp)))) {
+            out.writeUTF(version);
+            out.writeInt(data.length);
+            out.write(data);
         }
-        noticeWritten = true;
+    }
+
+    private Snapshot pinned(Path file, int x, int y) throws IOException, InterruptedException {
+        String version;
+        byte[] data;
+        CityTile tile;
+        try (var raw = Files.newInputStream(file);
+             var in = new DataInputStream(new GZIPInputStream(raw))) {
+            version = in.readUTF();
+            if (!VERSION.matcher("/planet/" + version + "/").matches()) throw new IOException("Invalid city edition");
+            int size = in.readInt();
+            data = bounded(in, MAX_BYTES);
+            if (data.length != size) throw new IOException("Incomplete city snapshot");
+            tile = CityTile.read(data, urban);
+        } catch (IOException corrupt) {
+            throw overture.restore(file, corrupt);
+        }
+        if (tile.buildings.isEmpty()) return new Snapshot(version, tile);
+        return new Snapshot(version, tile, overture.resolve(x, y, version, data, tile, this::checkLive));
+    }
+
+    // Keep the data licence with shared saves. Offline reads never need a writable world.
+    private void ensureNotice() throws IOException, InterruptedException {
+        if (overture == null) metadata.lock();
+        else metadata.lockInterruptibly();
+        try {
+            if (noticeWritten) return;
+            Path notice = path.resolve("NOTICE.txt");
+            String text = CitySource.CREDIT + "\n"
+                    + "https://openfreemap.org/\nhttps://openmaptiles.org/\n"
+                    + "https://www.openstreetmap.org/copyright\n"
+                    + "Open Database License 1.0 https://opendatacommons.org/licenses/odbl/1-0/\n";
+            if (overture != null) {
+                overture.notice(notice, text);
+            } else if (!Files.exists(notice)) {
+                Path temp = Files.createTempFile(path, "notice-", ".part");
+                try {
+                    Files.writeString(temp, text);
+                    DiskCache.moveNew(temp, notice);
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
+            }
+            noticeWritten = true;
+        } finally {
+            metadata.unlock();
+        }
+    }
+
+    // Only concurrent outage decisions can share a check. Never reuse a prior answer, a cached
+    // edition, or a successful disk read as evidence that the player is still online.
+    private void checkLive() throws IOException, InterruptedException {
+        if (!online) throw new IOException("Unavailable offline");
+        URI latest = planet.resolve("latest");
+        HostBackoff.reachable(latest, "Cities");
+        FutureTask<String> check;
+        synchronized (loading) {
+            if (liveCheck == null || liveCheck.isDone()) {
+                liveCheck = new FutureTask<>(this::latest);
+                Thread.ofVirtual().name("earth-city-latest").start(liveCheck);
+            }
+            check = liveCheck;
+        }
+        try {
+            DataWaits.get(check, 3, TimeUnit.SECONDS);
+            HostBackoff.reachable(latest, "Cities");
+        } catch (InterruptedException interrupted) {
+            check.cancel(true);
+            throw interrupted;
+        } catch (TimeoutException | CancellationException failed) {
+            check.cancel(true);
+            throw new IOException("OpenFreeMap availability check timed out", failed);
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException e) throw e;
+            if (failed.getCause() instanceof Error e) throw e;
+            throw new IOException("OpenFreeMap availability check failed", failed.getCause());
+        }
+    }
+
+    private String latest() throws IOException, InterruptedException {
+        String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
+        var match = VERSION.matcher(json);
+        if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
+        return match.group(1);
     }
 
     // Only the first failed request for a retired edition refreshes TileJSON. A missing
     // tile in the current edition must not cause every worker to refresh the catalogue.
-    private synchronized String version(String expired) throws IOException, InterruptedException {
-        long now = System.nanoTime();
-        if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
-            String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
-            var match = VERSION.matcher(json);
-            if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
-            edition = match.group(1);
-            if (expired != null) lastRefresh = System.nanoTime();
+    private String version(String expired) throws IOException, InterruptedException {
+        if (overture == null) metadata.lock();
+        else metadata.lockInterruptibly();
+        try {
+            long now = System.nanoTime();
+            if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
+                edition = latest();
+                if (expired != null) lastRefresh = System.nanoTime();
+            }
+            return edition;
+        } finally {
+            metadata.unlock();
         }
-        return edition;
     }
 
     private static byte[] bounded(InputStream in, int max) throws IOException {

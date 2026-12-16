@@ -19,12 +19,18 @@ public final class CitySource {
     public static final String ID = "openfreemap-v1";
     public static final String CREDIT = "OpenFreeMap © OpenMapTiles · © OpenStreetMap contributors (ODbL) · openstreetmap.org/copyright";
     // OpenFreeMap encodes z14 transport and building geometry with a 64-unit overlap.
-    private static final int BUFFER = 64;
+    static final int BUFFER = 64;
     private static final int ROAD_MARGIN = 18;
     private static final int WEST = 1, EAST = 2, NORTH = 4, SOUTH = 8;
     private static final int WORLD = SIDE * EXTENT;
     private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
-    private final CityTiles tiles;
+
+    @FunctionalInterface
+    interface Snapshots {
+        CityTiles.Snapshot at(int x, int y);
+    }
+
+    private final Snapshots tiles;
     private final GlobeProjection projection;
     private final boolean rich;
     private final boolean urban;
@@ -37,8 +43,12 @@ public final class CitySource {
     /** A positive use match. A nonzero radius locates the shared crossing in projected blocks. */
     public record Architecture(Use use, double x, double z, double radius) {}
 
-    /** V4 source evidence. A complete outline has no surviving vector-tile cut edge. */
-    public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture) {
+    /** A complete outline has no surviving vector-tile cut edge. V5 details require a unique interior match. */
+    public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
+                                BuildingDetails details) {
+        public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture) {
+            this(sourceId, pyramid, complete, architecture, null);
+        }
         public BuildingShape(long sourceId, boolean pyramid, boolean complete) {
             this(sourceId, pyramid, complete, null);
         }
@@ -47,6 +57,8 @@ public final class CitySource {
     public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent,
                            BuildingShape shape) {
         public Architecture architecture() { return shape == null ? null : shape.architecture(); }
+        /** Null unless this original, unbuffered footprint has a unique Overture match. */
+        public BuildingDetails details() { return shape == null ? null : shape.details(); }
         public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
             this(id, rings, height, base, colour, parent, null);
         }
@@ -140,6 +152,13 @@ public final class CitySource {
         this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, urban), projection, true, regions, urban);
     }
 
+    /** Only V5 reads Overture snapshots. The OpenFreeMap tile and its edition remain authoritative. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions,
+                      boolean urban, boolean overture) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, urban,
+                urban && overture ? new OvertureSnapshots(world, online) : null), projection, true, regions, urban);
+    }
+
     CitySource(CityTiles tiles, GlobeProjection projection) {
         this(tiles, projection, false, null);
     }
@@ -149,6 +168,10 @@ public final class CitySource {
     }
 
     private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, RegionLookup regions, boolean urban) {
+        this(tiles::at, projection, rich, regions, urban);
+    }
+
+    CitySource(Snapshots tiles, GlobeProjection projection, boolean rich, RegionLookup regions, boolean urban) {
         this.urban = urban;
         this.tiles = tiles;
         this.projection = projection;
@@ -317,7 +340,9 @@ public final class CitySource {
             Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
             for (int i = 0; i < tile.buildings.size(); i++) {
                 var b = tile.buildings.get(i);
-                Lot lot = lot(tx, ty, i, b, parts.get(b));
+                // Only the original tile owns these ordinals. Never pass details into a stitch.
+                BuildingDetails details = urban ? snapshot.details().get(i) : null;
+                Lot lot = lot(tx, ty, i, b, parts.get(b), details);
                 if (lot != null) {
                     insert(lot.bounds, lot, null);
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
@@ -511,7 +536,7 @@ public final class CitySource {
                         boolean different = urban && other.sourceId() != sourceId;
                         if (sameSourceOnly && different) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
-                        Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null);
+                        Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null, null);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
                         if (u == tx && v == ty && Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) continue;
                         Area next = area(part.building.rings);
@@ -581,7 +606,7 @@ public final class CitySource {
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }
 
-    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part) {
+    private Lot lot(int tx, int ty, int index, CityTile.Building b, CityStructures.Part part, BuildingDetails details) {
         List<double[]> rings = new ArrayList<>(b.rings().size());
         int edges = 0;
         Rectangle2D box = null;
@@ -590,6 +615,7 @@ public final class CitySource {
             double[] p = project(tx, ty, line);
             for (int i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
                 if (jump(p, i, j, line)) return null;
+                if (details != null && !OvertureBuildings.interior(line[i], line[i+1])) details = null;
                 if (box == null) box = new Rectangle2D.Double(p[i], p[i+1], 0, 0);
                 else box.add(p[i], p[i+1]);
                 if (urban && cut(line, i, j))
@@ -612,8 +638,8 @@ public final class CitySource {
                 architecture = new Architecture(part.use(), centre[0], centre[1], part.radius() / scale);
             } else architecture = new Architecture(part.use(), 0, 0, 0);
         }
-        BuildingShape shape = urban && (b.sourceId() != 0 || architecture != null)
-                ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty(), architecture) : null;
+        BuildingShape shape = urban && (b.sourceId() != 0 || architecture != null || details != null)
+                ? new BuildingShape(b.sourceId(), b.pyramid(), cuts.isEmpty(), architecture, details) : null;
         Building house = new Building(landmarkIdentity(identity(box, b.height(), b.base()), shape), rings, b.height(), b.base(), b.colour(), null, shape);
         return new Lot(index, house, box, edges, cuts);
     }
