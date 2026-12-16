@@ -57,6 +57,82 @@ class CityMappedRoofTest {
         }
     }
 
+    @Test void nestedGableKeepsItsOwnFinishAlongTheWholeRotatedRidge() {
+        var terrain = new Terrain() {
+            public int land(int x, int z) { return x == 40 && z == 40 ? 70 : 64; }
+        };
+        terrain.member = new CityTowers.Member(CityTowers.Role.NESTED, 8, 40, 40, 900, 1, 0, null);
+        var details = new BuildingDetails("part","host",false,"","",48,0,"","glass",
+                "gabled","#35303a","metal",12,List.of());
+        // Local half spans 9 and 5.75, rotated along (0.8, 0.6).
+        double[] ring = {-3.75,-10, 10.65,.8, 3.75,10, -10.65,-.8};
+        var f = new Building(1,List.of(ring),48,36,"",null,new BuildingShape(1,false,true,null,details));
+        var b = new CityBuilding(f,42,terrain);
+        assertEquals(70,b.ground);
+        assertEquals(106,b.bottom);
+        assertEquals(118,b.top);
+        for (int step : new int[]{1,2,4,8}) {
+            for (int u : new int[]{-8,0,8}) {
+                var ridge = b.sample(.8*u,.6*u,step);
+                assertEquals(b.top,ridge.roof());
+                assertEquals(b.bottom,ridge.eave());
+                for (int y=b.bottom; y<=b.top; y++) assertTrue(ridge.state(y,step).is(POLISHED_BLACKSTONE));
+            }
+            assertEquals(b.bottom,b.sample(-3.15,4.2,step).roof());
+            assertNull(b.sample(-3.6,4.8,step));
+        }
+        assertEquals(112,b.sample(-1.725,2.3,1).roof());
+        terrain.v5 = false;
+        assertNull(new CityBuilding(f,42,terrain).cap);
+    }
+
+    @Test void hipsPitchEquallyFromAllFourEdgesAndLeaveALevelRidge() {
+        var b = build(part(32,0,"hipped",6,"slate",box(10,22)));
+        for (int step : new int[]{1,2,4,8}) {
+            assertEquals(90,b.sample(.5,11,step).roof());
+            assertEquals(90,b.sample(5,.5,step).roof());
+            assertEquals(96,b.sample(5,6,step).roof());
+            assertEquals(96,b.sample(5,16,step).roof());
+            assertTrue(b.sample(5,11,step).state(90,step).is(DEEPSLATE_TILES));
+        }
+        assertEquals(93,b.sample(5,2.5,1).roof());
+        assertEquals(93,b.sample(2.5,11,1).roof());
+        for (String shape : List.of("gabled","hipped")) {
+            assertNull(build(part(12,0,shape,4,"",box(10,22))).cap);
+            assertNull(build(part(32,0,shape,0,"",box(10,22))).cap);
+            assertNull(build(part(32,0,shape,4,"",box(10,22),box(2,2))).cap);
+            assertNull(build(part(32,0,shape,14,"",box(10,22))).cap);
+            assertNull(build(part(32,26,shape,7,"",box(10,22))).cap);
+        }
+    }
+
+    @Test void clippedDrumKeepsItsEllipseAcrossTiedEdgesAndEitherWinding() {
+        double[] drum = {0,3, 4,0, 9,0, 10,2, 10,7, 9,9, 4,9, 0,6};
+        for (int dir : new int[]{-1,1}) for (int start=0; start<drum.length; start+=2) {
+            double[] ring = new double[drum.length];
+            for (int i=0; i<ring.length; i+=2) {
+                int k = Math.floorMod(start + dir*i,ring.length);
+                ring[i] = drum[k];
+                ring[i+1] = drum[k+1];
+            }
+            var b = build(part(16,0,"dome",5,"slate",ring));
+            for (int step : new int[]{1,2,4,8}) {
+                var peak = b.sample(5,4.5,step);
+                assertEquals(80,peak.roof());
+                assertEquals(75,peak.eave());
+                assertEquals(75,b.sample(.5,4.5,step).roof());
+                assertTrue(peak.state(76,step).is(DEEPSLATE_TILES));
+                assertNull(b.sample(.5,.5,step));
+            }
+            assertEquals(79,b.sample(2,4.5,1).roof());
+            assertEquals(78,b.sample(2,2.5,1).roof());
+        }
+        assertNull(build(part(16,0,"dome",5,"",drum,box(4,4))).cap);
+        double[] notch = {0,0, 8,0, 8,.5, 9,.5, 9,0, 16,0, 16,14, 0,14};
+        assertNull(build(part(16,0,"dome",5,"",notch)).cap);
+        assertNull(build(part(32,0,"gabled",5,"",notch)).cap);
+    }
+
     @Test void rotatedPartKeepsTheMappedPeakOnOffsetCityGrids() {
         double[] ring = box(21,18);
         double c = Math.cos(.37), s = Math.sin(.37);

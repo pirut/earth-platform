@@ -236,7 +236,7 @@ final class CityBuilding {
         height = h - feature.base();
         top = ground + h;
         cap = terrain.overtureCities() && hall == null && pyramid == null && !joined && spire == null
-                ? CityMappedRoof.prepare(feature, height, scale, ax, az, mid, across, reach, depth) : null;
+                ? CityMappedRoof.prepare(feature, height, scale, lowRise != null) : null;
         // A nested tower part borrows its ground, but its mapped cap has its own finish.
         if (cap != null) coverOverride = evidence.roof();
         tower = h >= 36;
