@@ -80,6 +80,11 @@ final class CityBuilding {
     private final double ax, az, mid, across, depth, reach;
     private final int front, storey, bay, rise, style, form;
     private final Palette palette;
+    // A tower joined from mapped parts shares one facade, opens interior walls between its parts and runs
+    // its window columns from one origin. Every tower part drops invented roof features; a mast keeps its colour.
+    private final CityTowers.Member member;
+    private final boolean joined, quiet;
+    private final Block spire;
     private final Block wall;
     private final boolean tower, house, hipped, parapet, mansard, coastal, terraced, solidRail;
     private final Block roofMaterial;
@@ -102,7 +107,6 @@ final class CityBuilding {
         rings = feature.rings();
         id = feature.id();
         urban = terrain.urbanCities();
-        long hash = mix(id ^ seed);
         double[] outline = rings.getFirst();
         int face = 0;
         double longest = -1, dx = 1, dz = 0;
@@ -138,6 +142,13 @@ final class CityBuilding {
         clippedPyramid = terrain.urbanCities() && feature.shape() != null
                 && feature.shape().pyramid() && !feature.shape().complete();
         boolean detailed = terrain.detailedCities();
+        member = detailed && urban && CityTowers.eligible(feature) ? terrain.tower(feature) : null;
+        joined = member != null && member.joined();
+        quiet = member != null;
+        String mapped = member == null ? feature.colour() : feature.colour().trim();
+        spire = member != null && member.role() == CityTowers.Role.SPIRE ? mast(mapped) : null;
+        // Keep the source id for overlap ordering. Only the facade seed is shared.
+        long hash = mix((member == null ? id : member.key()) ^ seed);
         bearing = detailed && feature.parent() != null && feature.base() == 0;
         if (detailed && feature.parent() != null) {
             hall = null;
@@ -168,7 +179,9 @@ final class CityBuilding {
             terraced = false;
             return;
         }
-        int x = (int) Math.floor((left + right) / 2), z = (int) Math.floor((north + south) / 2);
+        // Every part of one tower reads its ground, climate and coast at the same datum.
+        int x = member != null ? member.datumX() : (int) Math.floor((left + right) / 2);
+        int z = member != null ? member.datumZ() : (int) Math.floor((north + south) / 2);
         var architecture = urban ? feature.architecture() : null;
         if (architecture != null && architecture.radius() > 0) {
             x = (int)Math.floor(architecture.x());
@@ -177,7 +190,7 @@ final class CityBuilding {
         double scale = terrain.scale(x, z);
         hall = architecture == null ? null
                 : new CityHalls(architecture, depth, reach, ax, az, mid, across, feature.colour(), scale);
-        double area = (hi - lo) * depth * 2 * scale * scale;
+        double area = (joined ? member.area() : (hi - lo) * depth * 2) * scale * scale;
         double latitude = Math.abs(terrain.latitude(x, z));
         int realm = terrain.realm(x, z);
         boolean warm = latitude < 36 || realm == Ecoregions.INDOMALAYAN;
@@ -219,11 +232,12 @@ final class CityBuilding {
             solidRail = false;
             // Mapped setbacks and the spire often come as independent polygons. A named
             // finish governs the whole facade, including mullions, glass and horizontal bands.
-            Palette finish = finish(feature.colour());
+            Palette finish = finish(mapped);
             style = finish == LIMESTONE ? 3 : finish == STEEL ? 1 : finish == BLUE_GLASS ? 2 : (int)(hash >>> 9) & 7;
             Palette[] set = tower ? TOWERS : !house ? (stone ? STONE_BLOCKS : BLOCKS) : warm ? WARM : HOMES;
-            palette = finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
-            wall = colour(feature.colour(), palette.wall);
+            Palette dark = joined ? restrained(mapped) : null;
+            palette = dark != null ? dark : finish != null ? finish : set[Math.floorMod(hash >>> 16, set.length)];
+            wall = colour(mapped, palette.wall);
             storey = tower || !house && (style & 1) == 0 ? 4 : 3;
             bay = tower ? 4 + style % 3 : 3 + (style & 1);
             boolean pitched = house && h >= 5 && (style != 0 || latitude > 45);
@@ -233,15 +247,15 @@ final class CityBuilding {
             roofMaterial = stone && !tower && !house ? STONE_BRICKS : palette.roof;
             hipped = attic || (style & 1) == 0;
             parapet = rise == 0 && height > 4 && (style & 2) == 0;
-            terraced = tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
+            terraced = !quiet && tower && height > 50 && bottom == ground && depth > 6 && style % 3 != 0;
             return;
         }
         // Tower parts and raised parts share a look with the rest of their block, so a podium,
         // its setbacks and its crown read as one building. Houses and low lots vary one by one.
         boolean part = tower || feature.base() > 0;
-        long key = part ? ((long) Math.floorDiv(x, 48) << 32) ^ (Math.floorDiv(z, 48) & 0xffffffffL) : id;
+        long key = joined ? member.key() : part ? ((long) Math.floorDiv(x, 48) << 32) ^ (Math.floorDiv(z, 48) & 0xffffffffL) : id;
         look = mix(key ^ mix(seed ^ 0x57a7c0a5e1L));
-        String named = feature.colour();
+        String named = mapped;
         int rgb = rgb(named);
         boolean metal = metal(named);
         boolean glassy = metal || named.equalsIgnoreCase("glass") || rgb >= 0 && blue(rgb);
@@ -290,7 +304,7 @@ final class CityBuilding {
         int r = 0;
         if (house) {
             if (f != MODERN && h >= 5) r = Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, 6));
-        } else if (f == MEDITERRANEAN && height >= 8 && (tower || feature.base() == 0)) {
+        } else if (!quiet && f == MEDITERRANEAN && height >= 8 && (tower || feature.base() == 0)) {
             // A tiled pyramid crowns a tower; a lower block gets a tiled rim round a flat deck.
             r = Math.clamp(Math.round(depth * .45), 2, Math.min(height - 3, tower ? 6 : 3));
         }
@@ -301,7 +315,7 @@ final class CityBuilding {
         hipped = true;
         parapet = rise == 0 && height > 4;
         solidRail = (look >>> 48 & 1) == 0;
-        terraced = tower && height > 50 && bottom == ground && depth > 6 && (f == BALCONY || f == MODERN)
+        terraced = !quiet && tower && height > 50 && bottom == ground && depth > 6 && (f == BALCONY || f == MODERN)
                 && (look >>> 44 & 1) == 0;
     }
 
@@ -403,6 +417,24 @@ final class CityBuilding {
         return Math.min(r, Math.min(g, b)) > 155 ? STEEL : null;
     }
 
+    /** One restrained dark finish for a joined tower mapped black or near it: no pale frames or bands. */
+    private static Palette restrained(String name) {
+        int rgb = rgb(name);
+        if (rgb < 0 || luma(rgb) >= 80) return null;
+        Block skin = colour(name, null);
+        if (skin == null) skin = nearest(rgb);
+        Block mullion = skin == GRAY_CONCRETE ? POLISHED_BLACKSTONE : POLISHED_DEEPSLATE;
+        return new Palette(skin, skin, mullion, GRAY_STAINED_GLASS, GRAY_CONCRETE, GRAY_CONCRETE);
+    }
+
+    /** A mast in its mapped colour, or the usual steel. */
+    private static Block mast(String name) {
+        Block mapped = colour(name, null);
+        if (mapped != null) return mapped;
+        int rgb = rgb(name);
+        return rgb < 0 ? IRON_BLOCK : nearest(rgb);
+    }
+
     private static Block colour(String name, Block fallback) {
         return switch (name.toLowerCase(java.util.Locale.ROOT)) {
             case "white", "#ffffff", "#fff" -> WHITE_CONCRETE;
@@ -419,7 +451,12 @@ final class CityBuilding {
     /** A single stack in a footprint. Depth, door and window positions use the nearest facade. */
     record Slice(CityBuilding building, int roof, int eave, int along, int u, int v,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
-                 double end, int kit) {
+                 double end, int kit, int hidden) {
+        /** {@code hidden}: up to this level the slice's edge stands against another joined part. */
+        Slice(CityBuilding building, int roof, int eave, int along, int u, int v, boolean edge, boolean entry,
+              boolean corner, boolean chimney, boolean dormer, double inset, double end, int kit) {
+            this(building, roof, eave, along, u, v, edge, entry, corner, chimney, dormer, inset, end, kit, Integer.MIN_VALUE);
+        }
         int bottom() { return building.bottom; }
         BlockState state(int y, int voxel) {
             if (building.pyramid != null) return building.pyramid.state(this, y, voxel);
@@ -435,8 +472,14 @@ final class CityBuilding {
         if (lowRise != null) return lowRise.sample(this, x, z, voxel);
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
-        double closest = Double.MAX_VALUE, along = 0, end = 0;
-        for (double[] ring : rings) {
+        double closest = Double.MAX_VALUE, along = 0, end = 0, faceX = 1, faceZ = 0;
+        double[][][] walls = joined ? member.shared() : null;
+        // A joined part counts its window columns along the nearest outside face, not an inner wall.
+        double open = Double.MAX_VALUE, openX = 1, openZ = 0;
+        boolean exposed = false;
+        int cover = Integer.MAX_VALUE;
+        for (int r = 0; r < rings.size(); r++) {
+            double[] ring = rings.get(r);
             for (int i = 0, j = ring.length - 2; i < ring.length; j=i, i+=2) {
                 double px = ring[j], pz = ring[j+1], dx = ring[i]-px, dz = ring[i+1]-pz;
                 if ((pz > z) != (ring[i+1] > z) && x < px + (z-pz)*dx/dz) inside = !inside;
@@ -451,6 +494,25 @@ final class CityBuilding {
                     end = Math.min(along, length - along);
                     longFace = length >= 8;
                     door = ring == rings.getFirst() && i == front && length >= 4 && Math.abs(along - length/2) <= (house ? .75 : 1.45);
+                    faceX = dx / length;
+                    faceZ = dz / length;
+                }
+                if (joined && d < 1.05 * 1.05) {
+                    // An edge against a joined part is an interior up to that part's roof.
+                    double[] runs = walls == null || walls[r] == null ? null : walls[r][i / 2];
+                    double at = t * Math.sqrt(len2);
+                    int against = Integer.MAX_VALUE;
+                    if (runs != null) for (int k = 0; k < runs.length; k += 3)
+                        if (at >= runs[k] - .25 && at <= runs[k+1] + .25) against = Math.min(against, (int) runs[k+2]);
+                    if (against != Integer.MAX_VALUE) cover = Math.min(cover, against);
+                    else {
+                        exposed = true;
+                        if (d < open) {
+                            open = d;
+                            openX = dx / Math.sqrt(len2);
+                            openZ = dz / Math.sqrt(len2);
+                        }
+                    }
                 }
             }
         }
@@ -458,7 +520,9 @@ final class CityBuilding {
         double distance = Math.sqrt(closest);
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
         if (hall != null) return hall.sample(this, x, z, u, v, along, end, distance, door);
-        boolean edge = distance < 1.05;
+        int hidden = exposed || cover == Integer.MAX_VALUE ? Integer.MIN_VALUE : ground + cover - 2;
+        if (joined) along = exposed ? rhythm(x, z, openX, openZ) : rhythm(x, z, faceX, faceZ);
+        boolean edge = distance < 1.05, rim = edge && top > hidden;
         int eave = top - rise, roof = top;
         boolean chimney = false, dormer = false;
         if (rise > 0) {
@@ -472,18 +536,18 @@ final class CityBuilding {
             if (dormer) roof = Math.max(roof, eave + 2);
             chimney = !coastal && house && style >= 4 && Math.abs(u - 2.5) < .75 && Math.abs(v - 1) < .75;
             if (chimney) roof = top;
-        } else if (parapet && !edge) {
+        } else if (parapet && !rim) {
             roof = top - 1;
         }
         int kit = 0;
-        if (coastal && !bearing) {
+        if (!quiet && coastal && !bearing) {
             // One housing at the core and a few plant units placed once per roof, never a grid.
             if (rise == 0 && !house && depth > 5 && distance > 1.6 && height > 6) {
                 if (depth > 7 && height > 10 && Math.abs(u) < 3 && Math.abs(v) < 2) kit = CORE;
                 else if (plant(u, v)) kit = PLANT;
                 if (kit != 0) roof = top;
             }
-        } else if (!bearing && rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
+        } else if (!quiet && !bearing && rise == 0 && !house && depth > 7 && distance > 2 && height > 10) {
             // Keep lifts and ventilation below the surveyed roofline on parapeted roofs.
             if (Math.abs(u) < 3 && Math.abs(v) < 2) roof = top;
             else if (style >= 3 && Math.abs(v+4) < 1 && Math.floorMod((int)Math.floor(u), 11) < 2)
@@ -496,7 +560,7 @@ final class CityBuilding {
         }
         if (roof < top) kit = 0;
         return new Slice(this, roof, eave, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                edge, door, end < 1, chimney, dormer, distance, end, kit);
+                edge, door, end < 1, chimney, dormer, distance, end, kit, hidden);
     }
 
     /** True when this footprint is thin enough along at least one axis (including rotated/diagonal) to miss coarse centres. */
@@ -585,7 +649,7 @@ final class CityBuilding {
     }
 
     private boolean roofVent(Slice s) {
-        return parapet && !house && depth > 7 && s.inset > 2 && s.v == -4
+        return !quiet && parapet && !house && depth > 7 && s.inset > 2 && s.v == -4
                 && style >= 3 && Math.floorMod(s.u, 11) < 2;
     }
 
@@ -595,14 +659,14 @@ final class CityBuilding {
         if (floor <= 0) return floor == 0 ? palette.floor : STONE_BRICKS;
         if (bearing && y >= top) return roofMaterial;
         if (s.chimney && y >= s.eave) return BRICKS;
-        if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : palette.frame;
+        if (tower && depth <= 2.5 && top - ground > 100) return height > 100 && y % 9 == 0 ? IRON_BLOCK : spire != null ? spire : palette.frame;
         if (coastal) return coast(s, y, voxel, floor);
         if (rise == 0 && roofVent(s) && y == s.roof) return POLISHED_TUFF;
         if (y >= s.roof) {
             if (rise > 0) return roofMaterial;
-            if (s.edge) return palette.trim;
+            if (edge(s, y)) return palette.trim;
             // Raised service housings and glazed skylights on broad flat roofs.
-            if (depth > 6 && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
+            if (!quiet && depth > 6 && Math.abs(s.u) < 3 && Math.abs(s.v) < 2) return POLISHED_ANDESITE;
             if (!tower && depth > 8 && Math.floorMod(s.u, 9) < 2 && Math.floorMod(s.v, 15) < 6)
                 return LIGHT_BLUE_STAINED_GLASS;
             return roofMaterial;
@@ -640,7 +704,7 @@ final class CityBuilding {
         }
         int row = Math.floorMod(floor, storey), col = Math.floorMod(s.along, bay);
         boolean terraceWall = terraceWall(s, y);
-        if (!s.edge && !terraceWall) {
+        if (!edge(s, y) && !terraceWall) {
             if (floor % storey == 0 || y == s.roof - 1) return palette.floor;
             if (Math.abs(s.u) <= 1 && Math.abs(s.v) <= 1 && !house) return palette.frame;
             if (tower && Math.floorMod(s.u, 8) == 0 && Math.floorMod(s.v, 8) == 0) return palette.trim;
@@ -648,6 +712,11 @@ final class CityBuilding {
         }
         if (s.entry && bottom == ground && floor <= 2) return AIR;
         if (s.entry && floor == 3) return palette.frame;
+        if (joined) {
+            // One curtain wall: unbroken mullions, a spandrel at each floor, no contrasting bands.
+            if (s.corner || col == 0) return palette.frame;
+            return row == 0 || y == s.eave - 1 ? wall : palette.glazing;
+        }
         if (s.corner) return palette.trim;
         if (tower && style == 3 && col < 2) return col == 0 ? palette.frame : wall;
         if (row == 0 || y == s.eave - 1) return tower && style % 3 == 0 ? wall : palette.trim;
@@ -667,11 +736,23 @@ final class CityBuilding {
                 || (y > top - Math.min(6, height / 10) && s.inset < 4.25));
     }
 
+    /** Distance along a face from the tower's shared origin, so window columns run on across joined parts. */
+    private double rhythm(double x, double z, double dx, double dz) {
+        double a = dx * member.axisX() + dz * member.axisZ(), b = dz * member.axisX() - dx * member.axisZ();
+        if (Math.abs(a) >= Math.abs(b) ? a < 0 : b < 0) { dx = -dx; dz = -dz; }
+        return (x - member.datumX()) * dx + (z - member.datumZ()) * dz;
+    }
+
+    /** An edge facing the street, not one standing against another joined part. */
+    private static boolean edge(Slice s, int y) {
+        return s.edge && y > s.hidden;
+    }
+
     /** Warm-coast masonry: stucco, restrained tinted glass, shaded balcony recesses and light roofs. */
     private Block coast(Slice s, int y, int voxel, int floor) {
         if (y >= s.roof) {
             if (rise > 0) return s.roof == top && s.inset >= 4 && deck != roofMaterial ? deck : roofMaterial;
-            if (s.edge) return palette.trim;
+            if (edge(s, y)) return palette.trim;
             if (s.kit == CORE) return wall;
             if (s.kit == PLANT) return LIGHT_GRAY_CONCRETE;
             return roofMaterial;
@@ -702,7 +783,7 @@ final class CityBuilding {
         boolean terrace = terraceWall(s, y);
         boolean upper = floor > storey || bottom != ground;
         boolean recessed = form == BALCONY && depth > 5 && upper;
-        if (!s.edge && !terrace) {
+        if (!edge(s, y) && !terrace) {
             // The glass line sits one block behind the balcony edge, in shade.
             if (recessed && s.inset < 2.1 && y < s.roof - 1) return row == 0 ? palette.floor : palette.glazing;
             if (floor % storey == 0 || y == s.roof - 1) return palette.floor;
@@ -715,7 +796,7 @@ final class CityBuilding {
         if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
         if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
         if (house) return row == 0 || col == 0 || col == bay - 1 ? wall : palette.glazing;
-        if (terrace && !s.edge) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
+        if (terrace && !edge(s, y)) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
         boolean lobby = !upper;
         return switch (form) {
             // Curtain wall with slab edges, frameless across the top two storeys.

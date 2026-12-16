@@ -26,6 +26,8 @@ final class CityPlan {
         default int typicalHeight(int x, int z) { return 0; }
         double scale(int x, int z);
         default CityBridges bridges() { return null; }
+        /** Urban worlds only: how a mapped tower part belongs to a larger tower, or null. */
+        default CityTowers.Member tower(CitySource.Building feature) { return null; }
         default CityRoadProfiles roadProfiles() { return null; }
         default boolean detailedCities() { return false; }
         default boolean horizonCities() { return false; }

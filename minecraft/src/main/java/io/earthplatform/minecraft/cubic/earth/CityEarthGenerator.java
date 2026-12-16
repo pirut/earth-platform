@@ -63,12 +63,15 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
+    // Tower parts read their neighbours from fixed windows of the same saved map tiles.
+    private final CityTowers towers = new CityTowers(this::towerContext);
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         plans.shed();
         roadProfiles.shed();
         buildings.shed();
         massings.shed();
+        towers.shed();
         districts.shed();
         warmCoasts.clear();
         shoreContext.shed();
@@ -127,6 +130,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean urbanCities() { return style == Style.URBAN_V4; }
     @Override public CityBridges bridges() { return bridges; }
     @Override public CityRoadProfiles roadProfiles() { return urbanCities() ? roadProfiles : null; }
+    @Override public CityTowers.Member tower(CitySource.Building feature) { return urbanCities() ? towers.member(feature) : null; }
+    // A footprint the roof survey splits into its own podium and towers is not a mapped part of another.
+    private List<CitySource.Building> towerContext(int x, int z, int width) {
+        return source.query(x, z, width).buildings().stream()
+                .filter(b -> CityTowers.eligible(b) && massed(b).isEmpty()).toList();
+    }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
         if (!detailed) return null;
         // Fixed shoreline evidence windows are shared by nearby chunks and their far levels.
@@ -290,15 +299,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         List<CitySource.Building> expanded = null;
         for (int i = 0; i < raw.size(); i++) {
             CitySource.Building f = raw.get(i);
-            List<CitySource.Building> parts = List.of();
-            if (f.base() == 0 && f.height() >= CityMassing.MIN_HEIGHT) {
-                parts = massings.get(f.id());
-                if (parts == null) {
-                    parts = CityHeights.parts(f, grid());
-                    List<CitySource.Building> raced = massings.putIfAbsent(f.id(), parts);
-                    if (raced != null) parts = raced;
-                }
-            }
+            List<CitySource.Building> parts = massed(f);
             if (!parts.isEmpty()) {
                 if (expanded == null) {
                     expanded = new ArrayList<>(raw.size() + parts.size());
@@ -310,6 +311,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             }
         }
         return expanded == null ? features : new CitySource.Features(expanded, features.roads(), features.waterfront());
+    }
+
+    private List<CitySource.Building> massed(CitySource.Building f) {
+        if (f.base() != 0 || f.height() < CityMassing.MIN_HEIGHT) return List.of();
+        List<CitySource.Building> parts = massings.get(f.id());
+        if (parts == null) {
+            parts = CityHeights.parts(f, grid());
+            List<CitySource.Building> raced = massings.putIfAbsent(f.id(), parts);
+            if (raced != null) parts = raced;
+        }
+        return parts;
     }
 
     private CitySource.Features features(int x, int z, int width) {
