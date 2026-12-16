@@ -26,13 +26,21 @@ final class CityLowRise {
         double x() { return (minX + maxX) * .5; }
         double z() { return (minZ + maxZ) * .5; }
     }
-    private record Neighbor(Building building, Bounds bounds, double distance) {}
+    private static final int NEIGHBOR_LIMIT = 256;
+    private record Neighbor(Building building, Bounds bounds, double distance) {
+        boolean contains(double x,double z) {
+            return x>=bounds.minX && x<=bounds.maxX && z>=bounds.minZ && z<=bounds.maxZ
+                    && inside(building.rings(),x,z);
+        }
+    }
     /** One surveyed segment. A run is a chain of near-collinear segments that reads as one facade:
      * start is the canonical start's arc position inside its run, sign the direction along it. */
     private record Edge(double x, double z, double dx, double dz, double length,
                         double nx, double nz, boolean party, double run, double start, double sign,
-                        boolean[] touch) {
-        Edge party(boolean value) { return new Edge(x,z,dx,dz,length,nx,nz,value,run,start,sign,touch); }
+                        int from, int to, boolean[] touch) {
+        Edge party(boolean value) {
+            return new Edge(x,z,dx,dz,length,nx,nz,value,run,start,sign,from,to,touch);
+        }
         /** Whether a neighbour actually abuts this segment at distance t along it. */
         boolean touched(double t) {
             return touch!=null && touch[Math.min(touch.length-1,(int)(t/length*touch.length))];
@@ -131,26 +139,31 @@ final class CityLowRise {
         boolean small = area <= 420 && Math.max(width,depth) <= 34;
         boolean tiny = area < 45 || Math.min(width,depth) < 3.5;
         // A survey can supply the only evidence that a small footprint is part of a tall building.
-        boolean tall = terrain.overtureCities() && !estimate && measured >= 12;
+        boolean measuredV5 = terrain.overtureCities() && !estimate;
+        boolean tall = measuredV5 && measured >= 12;
         boolean pier = tall && tiny && use == Use.UNKNOWN;
         front = pier ? -1 : facing;
         String parent = pier && feature.details()!=null ? feature.details().parentId() : "";
         boolean familyFinish = !parent.isBlank();
         hash = CityBuilding.mix((familyFinish ? parent.hashCode() : feature.id()) ^ seed);
 
-        if (enriched && h > 12 || use == Use.APARTMENTS || use == Use.COMMERCIAL) kind=Kind.BLOCK;
-        else if (use == Use.GARAGE || use == Use.SHED) kind=Kind.OUTBUILDING;
-        else if (use == Use.ATTACHED || use == Use.HOME && shared > 0) kind=Kind.ROW;
-        else if (use == Use.HOME) kind=Kind.HOME;
-        else if (use == Use.RESIDENTIAL) kind=row || small && shared > 0 ? Kind.ROW : small ? Kind.HOME : Kind.BLOCK;
-        else if (use == Use.SHOP) kind=Kind.SHOP;
-        else if (tall && (small || tiny)) kind=Kind.BLOCK;
-        else if ((!enriched || h <= 6) && tiny) kind=Kind.OUTBUILDING;
-        else if (row) kind=Kind.ROW;
+        Kind baseline;
+        if (enriched && h > 12 || use == Use.APARTMENTS || use == Use.COMMERCIAL) baseline=Kind.BLOCK;
+        else if (use == Use.GARAGE || use == Use.SHED) baseline=Kind.OUTBUILDING;
+        else if (use == Use.ATTACHED || use == Use.HOME && shared > 0) baseline=Kind.ROW;
+        else if (use == Use.HOME) baseline=Kind.HOME;
+        else if (use == Use.RESIDENTIAL) baseline=row || small && shared > 0 ? Kind.ROW : small ? Kind.HOME : Kind.BLOCK;
+        else if (use == Use.SHOP) baseline=Kind.SHOP;
+        else if (tall && (small || tiny)) baseline=Kind.BLOCK;
+        else if ((!enriched || h <= 6) && tiny) baseline=Kind.OUTBUILDING;
+        else if (row) baseline=Kind.ROW;
         else if (width >= 12 && depth <= width*1.2 && h <= 12 && setback < 12
-                && (nearby >= 6 || urbanRoad && nearby >= 3)) kind=Kind.SHOP;
-        else if (small && shared == 0) kind=Kind.HOME;
-        else kind=Kind.BLOCK;
+                && (nearby >= 6 || urbanRoad && nearby >= 3)) baseline=Kind.SHOP;
+        else if (small && shared == 0) baseline=Kind.HOME;
+        else baseline=Kind.BLOCK;
+        Kind home = measuredV5 && small && !tiny && measured>=3 && measured<=18
+                ? homeKind(feature, use, measured, shared>0, selected, setback, neighbors, scale) : null;
+        kind = home == null ? baseline : home;
         garage = kind == Kind.OUTBUILDING && use == Use.GARAGE;
         shed = kind == Kind.OUTBUILDING && use == Use.SHED;
         int x=(int)Math.floor(bounds.x()), z=(int)Math.floor(bounds.z());
@@ -183,7 +196,8 @@ final class CityLowRise {
         coping=warm ? wall : trim;
         join=COBBLED_DEEPSLATE;
         boolean regular = Math.min(width,depth)>=4 && rings.size()==1 && rectangular(rings.getFirst(),roofSpan);
-        boolean localPitch = (kind==Kind.HOME || kind==Kind.OUTBUILDING)
+        // Reclassifying a lot must not add a gable to its mapped or previously flat roof.
+        boolean localPitch = (baseline==Kind.HOME || baseline==Kind.OUTBUILDING)
                 && (!warm || roll(5) < 55+8*((int)district & 3));
         shape = !regular ? Roof.FLAT : evidence.shape()!=Roof.UNKNOWN ? evidence.shape()
                 : localPitch || evidence.rise()>0 ? Roof.GABLE : Roof.FLAT;
@@ -205,6 +219,80 @@ final class CityLowRise {
                 : roof==COBBLED_DEEPSLATE ? COBBLED_DEEPSLATE_STAIRS : roof==SPRUCE_PLANKS ? SPRUCE_STAIRS
                 : roof==WAXED_CUT_COPPER ? WAXED_CUT_COPPER_STAIRS : null;
         floor=kind==Kind.SHOP || kind==Kind.BLOCK ? SMOOTH_STONE : OAK_PLANKS;
+    }
+
+    // Stitched and buffered shapes can be complete, but only an interior match carries details.
+    private static boolean whole(Building f) {
+        var shape=f.shape();
+        var d=f.details();
+        return f.base()==0 && f.parent()==null && f.rings().size()==1 && shape!=null && shape.complete()
+                && !shape.pyramid() && shape.landmarkRoof()==null && f.architecture()==null
+                && d!=null && !d.id().isBlank() && d.parentId().isEmpty() && !d.hasParts();
+    }
+
+    private Kind homeKind(Building f,Use use,int measured,boolean shared,int selected,double setback,
+                          List<Neighbor> neighbors,double scale) {
+        if(!whole(f) || f.shape().shopfront() || neighbors.size()==NEIGHBOR_LIMIT) return null;
+        var d=f.details();
+        if(!d.subtype().isEmpty() && !d.subtype().equals("residential")) return null;
+        for(Neighbor n:neighbors) {
+            Bounds b=n.bounds;
+            if(n.building.base()>0 && b.minX<bounds.maxX && b.maxX>bounds.minX
+                    && b.minZ<bounds.maxZ && b.maxZ>bounds.minZ) return null;
+        }
+        if(measured>12 && (use==Use.HOME || use==Use.ATTACHED))
+            return use==Use.ATTACHED || shared ? Kind.ROW : Kind.HOME;
+        if(selected<0 || !d.kind().isEmpty() && !d.kind().equals("residential")) return null;
+        if(shared && measured>=12 && width>=4 && width<=10 && depth>=1.35*width) {
+            Edge face=edges.get(selected);
+            Neighbor left=sharedSide(face,-1,neighbors,scale);
+            if(left==null) return null;
+            Neighbor right=sharedSide(face,1,neighbors,scale);
+            if(right!=null && right!=left) return Kind.ROW;
+        }
+        if(enriched && measured<=9 && d.kind().isEmpty() && d.subtype().isEmpty() && setback>4
+                && edges.stream().noneMatch(e->e.touch!=null)) return Kind.HOME;
+        return null;
+    }
+
+    /** Sum party segments along one side. A qualifying run must reach this end of the full
+     * street facade, and the same low neighbour must account for every contact on the side. */
+    private Neighbor sharedSide(Edge face,int direction,List<Neighbor> neighbors,double scale) {
+        int corner=direction*face.sign>0 ? face.to : face.from;
+        boolean adjacent=false;
+        double length=0;
+        Neighbor owner=null;
+        // Bound the second pass even on a heavily subdivided outline.
+        int remaining=1024;
+        for(Edge e:edges) {
+            if(direction*(e.nx*face.dx+e.nz*face.dz)<.9) continue;
+            if(e.party) {
+                length+=e.length;
+                adjacent|=e.from==corner || e.to==corner;
+            }
+            if(e.touch==null) continue;
+            // Revisit only the existing half-block hits. Overlapping occupants are ambiguous.
+            if((remaining-=e.touch.length)<0) return null;
+            for(int i=0;i<e.touch.length;i++) if(e.touch[i]) {
+                double t=(i+.5)*e.length/e.touch.length;
+                double x=e.x+e.dx*t+e.nx*.6,z=e.z+e.dz*t+e.nz*.6;
+                for(Neighbor n:neighbors) if(n.contains(x,z)) {
+                    if(owner!=null && owner!=n) return null;
+                    if(owner==null && !lowNeighbor(n.building)) return null;
+                    owner=n;
+                }
+            }
+        }
+        return adjacent && length*scale>=depth*.5 ? owner : null;
+    }
+
+    private static boolean lowNeighbor(Building b) {
+        if(b.base()!=0 || b.parent()!=null) return false;
+        if(b.height()!=5) return b.height()>0 && b.height()<=18;
+        if(!whole(b)) return false;
+        // Require an accepted total. A floor count alone cannot prove a neighbour's height.
+        int height=b.details().height();
+        return height>=3 && height<=18 && CityBuildingStyle.resolve(b).height()==height;
     }
 
     private int roll(int salt) { return (int)Math.floorMod(CityBuilding.mix(hash ^ salt*0x9E3779B97F4A7C15L),100); }
@@ -417,7 +505,7 @@ final class CityLowRise {
         all.sort(Comparator.comparingDouble(Neighbor::distance).thenComparingLong(n->n.building.id())
                 .thenComparingDouble(n->n.bounds.minX).thenComparingDouble(n->n.bounds.minZ));
         HashSet<Long> seen=new HashSet<>();
-        return all.stream().filter(n->seen.add(n.building.id())).limit(256).toList();
+        return all.stream().filter(n->seen.add(n.building.id())).limit(NEIGHBOR_LIMIT).toList();
     }
 
     private static List<Edge> edges(double[] ring,List<Neighbor> neighbors) {
@@ -440,6 +528,8 @@ final class CityLowRise {
             for(int k=from;k<=to;k++) total+=raw.get((first+k)%m)[4];
             double[] a=raw.get((first+from)%m),b=raw.get((first+to)%m);
             boolean reverse=a[0]>b[2] || a[0]==b[2] && a[1]>b[3];
+            // Preserve both canonical corner indices across the geometric edge sort.
+            int startCorner=reverse ? (to+1)%m : from,endCorner=reverse ? from : (to+1)%m;
             List<Edge> run=new ArrayList<>();
             double arc=0;
             int touching=0,samples=0;
@@ -455,7 +545,8 @@ final class CityLowRise {
                 boolean[] touch=touches(x,z,dx,dz,len,nx,nz,neighbors);
                 if(touch!=null) for(boolean t:touch) if(t) touching++;
                 samples+=Math.max(2,(int)Math.ceil(len*2));
-                run.add(new Edge(x,z,dx,dz,len,nx,nz,false,total,start,finish>start ? 1 : -1,touch));
+                run.add(new Edge(x,z,dx,dz,len,nx,nz,false,total,start,finish>start ? 1 : -1,
+                        startCorner,endCorner,touch));
                 arc+=len;
             }
             // A wall is shared when most of its run abuts a neighbour. A neighbour that only grazes
@@ -524,8 +615,7 @@ final class CityLowRise {
     }
 
     private static boolean occupied(List<Neighbor> neighbors,double x,double z) {
-        for(Neighbor n:neighbors) if(x>=n.bounds.minX && x<=n.bounds.maxX && z>=n.bounds.minZ && z<=n.bounds.maxZ
-                && inside(n.building.rings(),x,z)) return true;
+        for(Neighbor n:neighbors) if(n.contains(x,z)) return true;
         return false;
     }
     private static Bounds bounds(Building b) {

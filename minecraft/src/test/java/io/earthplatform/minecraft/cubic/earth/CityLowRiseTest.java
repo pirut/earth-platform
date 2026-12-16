@@ -3,7 +3,9 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.globe.BuildingDetails;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.CitySource.BuildingShape;
 import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.minecraft.cubic.earth.CityLowRise.Kind;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -26,20 +28,21 @@ class CityLowRiseTest {
     private static final class Terrain implements CityPlan.Terrain {
         final CitySource.Features context;
         boolean urban=true, warm=true, overture;
-        int survey, typical=9, queries, realm=Ecoregions.PALEARCTIC;
+        double scale=1;
+        int survey, surveys, typical=9, queries, realm=Ecoregions.PALEARCTIC;
         int queryX,queryZ,queryWidth;
         Terrain(List<Building> buildings,List<Road> roads) { context=new CitySource.Features(buildings,roads); }
         @Override public int land(int x,int z) { return 64; }
         @Override public int water(int x,int z) { return -100; }
         @Override public double latitude(int x,int z) { return warm?27:49; }
         @Override public int realm(int x,int z) { return realm; }
-        @Override public double scale(int x,int z) { return 1; }
+        @Override public double scale(int x,int z) { return scale; }
         @Override public boolean detailedCities() { return true; }
         @Override public boolean urbanCities() { return urban; }
         @Override public boolean overtureCities() { return overture; }
         @Override public boolean warmCoast(int x,int z) { return warm; }
         @Override public int typicalHeight(int x,int z) { return typical; }
-        @Override public int surveyedHeight(Building b) { return survey; }
+        @Override public int surveyedHeight(Building b) { surveys++;return survey; }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
             queries++;queryX=x;queryZ=z;queryWidth=width;return context;
         }
@@ -373,6 +376,245 @@ class CityLowRiseTest {
         for(double x=.5;x<8;x++) for(double z=.5;z<12;z++) for(int voxel:new int[]{1,2,4,8}) {
             var p=old.sample(x,z,voxel);var q=next.sample(x,z,voxel);assertEquals(p.roof(),q.roof());
             for(int y=p.bottom();y<=p.roof();y++) assertSame(p.state(y,voxel),q.state(y,voxel));
+        }
+    }
+
+    private static Terrain street(Building... neighbors) {
+        Terrain t=new Terrain(List.of(neighbors),List.of(road(-40,-8,40,-8)));
+        t.overture=true;
+        return t;
+    }
+
+    private static Terrain dense(double distance,Building... extra) {
+        List<Building> neighbors=new ArrayList<>(List.of(extra));
+        for(int i=0;i<6;i++) neighbors.add(box(31+i,-16+i*8,24,6,8,8));
+        Terrain t=new Terrain(neighbors,List.of(road(-40,-distance,40,-distance)));
+        t.overture=true;
+        return t;
+    }
+
+    private static BuildingDetails details(String kind,String subtype,int height) {
+        return new BuildingDetails("match","",false,kind,subtype,height,0,"","","","","",0,List.of());
+    }
+
+    private static Building matched(Building b,BuildingDetails d,boolean merchant) {
+        return new Building(b.id(),b.rings(),b.height(),0,"",null,
+                new BuildingShape(b.id(),false,true,null,d,null,merchant));
+    }
+
+    private static Building lot(int width,int depth,int height,String kind,String subtype) {
+        return matched(box(1,0,0,width,depth,height),details(kind,subtype,height),false);
+    }
+
+    private static Kind kind(Building b,Terrain t) { return CityLowRise.prepare(b,1234,t).kind; }
+
+    @Test void measuredDetachedHomesKeepTheirHeightAndRoofAcrossClimates() {
+        for(boolean warm:new boolean[]{true,false}) for(int h:new int[]{3,4,5,6,9,10}) {
+            Terrain t=dense(8);
+            t.warm=warm;
+            for(int width:new int[]{16,8}) {
+                Building f=lot(width,14,h,"","");
+                Kind prior=width==16 ? Kind.SHOP : h>=5 ? Kind.ROW : Kind.HOME;
+                t.overture=false;
+                assertEquals(prior,kind(f,t));
+                t.overture=true;
+                assertEquals(prior,kind(matched(f,f.details(),true),t));
+                assertEquals(h<=9 ? Kind.HOME : prior,kind(f,t));
+                CityBuilding b=new CityBuilding(f,1234,t);
+                assertEquals(h,b.height);
+                if(prior!=Kind.HOME) assertEquals(b.top,b.sample(2.5,2.5,1).eave());
+            }
+        }
+    }
+
+    @Test void aSetbackRequiresUsableEvidenceAndNoContactEvenAtTheCorner() {
+        Building f=lot(16,14,6,"","");
+        assertEquals(Kind.SHOP,kind(f,dense(7)));
+        assertEquals(Kind.HOME,kind(f,dense(7.01)));
+        assertEquals(Kind.SHOP,kind(f,dense(8,box(2,16,13,5,6,7))));
+        assertEquals(Kind.SHOP,kind(lot(16,14,6,"retail",""),dense(8)));
+        assertEquals(Kind.SHOP,kind(lot(16,14,6,"industrial",""),dense(8)));
+        assertEquals(Kind.SHOP,kind(lot(16,14,6,"","other"),dense(8)));
+        assertEquals(Kind.BLOCK,kind(lot(16,14,6,"office",""),dense(8)));
+        assertEquals(Kind.OUTBUILDING,kind(lot(16,14,6,"shed",""),dense(8)));
+        for(boolean warm:new boolean[]{false,true}) for(int h:new int[]{3,4,5,6,9}) {
+            Terrain t=dense(8);
+            t.warm=warm;
+            for(int width:new int[]{16,8}) {
+                Building plain=box(1,0,0,width,14,h);
+                Building unusable=matched(plain,details("","",0),false);
+                assertSame(CityBuildingStyle.NONE,CityBuildingStyle.resolve(unusable));
+                Kind prior=width==16 ? Kind.SHOP : h>=5 ? Kind.ROW : Kind.HOME;
+                for(Building b:List.of(plain,matched(plain,null,false),unusable)) {
+                    assertEquals(prior,kind(b,t));
+                    if(h==5) {
+                        // A survey alone cannot enable the detached rule. The old row decision
+                        // uses the nominal OFM five even when the survey resolves to 3 or 4.
+                        for(int survey:new int[]{3,4,5,6})
+                            assertEquals(prior,CityLowRise.prepare(b,1234,t,CityBuildingStyle.NONE,survey,false).kind);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test void surveyWinsOverMatchedAndNominalHeightsWithoutASecondLookup() {
+        Building f=matched(box(1,0,0,16,14,5),details("","",14),false);
+        Terrain t=dense(8);
+        t.survey=9;
+        CityBuilding b=new CityBuilding(f,1234,t);
+        assertEquals(9,b.height);
+        assertTrue(b.sample(5.5,5.5,1).state(b.bottom+4,1).is(Blocks.OAK_PLANKS));
+        assertEquals(1,t.surveys);
+        assertEquals(1,t.queries);
+        assertEquals(512,t.queryWidth);
+        assertEquals(Kind.BLOCK,kind(f,t));
+        Building measured=matched(box(1,0,0,16,14,10),f.details(),false);
+        assertEquals(10,new CityBuilding(measured,1234,t).height);
+        assertEquals(1,t.surveys);
+        Building estimate=matched(f,new BuildingDetails("match","",false,"","",0,0,
+                "","brick","","","",0,List.of()),false);
+        assertEquals(Kind.SHOP,kind(estimate,t));
+        assertEquals(5,CityLowRise.prepare(estimate,1234,t).height);
+    }
+
+    @Test void onlyExplicitWholeSmallHousesOverrideTheTallCutWithoutTwoSides() {
+        Building beside=box(2,-8,0,8,16,9);
+        for(int h:new int[]{12,13,18,19}) {
+            Building house=lot(8,16,h,"house","residential");
+            assertEquals(h<=18 ? Kind.HOME : Kind.BLOCK,kind(house,street()));
+            assertEquals(h<=18 ? Kind.ROW : Kind.BLOCK,kind(house,street(beside)));
+            assertEquals(h<=18 ? Kind.ROW : Kind.BLOCK,kind(lot(8,16,h,"townhouse",""),street()));
+            assertEquals(h==12 ? Kind.HOME : Kind.BLOCK,kind(lot(8,16,h,"residential",""),street()));
+            Terrain old=street();
+            old.overture=false;
+            assertEquals(h==12 ? Kind.HOME : Kind.BLOCK,kind(house,old));
+        }
+        Building house=lot(8,16,14,"detached","");
+        assertEquals(Kind.BLOCK,kind(matched(house,house.details(),true),street()));
+        assertEquals(Kind.BLOCK,kind(lot(8,16,14,"house","commercial"),street()));
+        for(int[] size:List.of(new int[]{4,11},new int[]{3,18},new int[]{13,33},new int[]{8,35}))
+            assertEquals(Kind.BLOCK,kind(lot(size[0],size[1],14,"house",""),street()));
+        for(var d:List.of(new BuildingDetails(" ","",false,"house","",14,0,"","","","","",0,List.of()),
+                new BuildingDetails("id","part",false,"house","",14,0,"","","","","",0,List.of()),
+                new BuildingDetails("id","",true,"house","",14,0,"","","","","",0,List.of())))
+            assertEquals(Kind.BLOCK,kind(matched(house,d,false),street()));
+        for(var shape:List.of(new BuildingShape(1,false,false,null,house.details()),
+                new BuildingShape(1,false,true,null,house.details(),new CitySource.LandmarkRoof("dome",3))))
+            assertEquals(Kind.BLOCK,kind(new Building(1,house.rings(),14,0,"",null,shape),street()));
+        Building wing=new Building(3,box(3,4,4,2,2,19).rings(),19,12,"");
+        assertEquals(Kind.BLOCK,kind(house,street(wing)));
+        Building flush=new Building(3,box(3,8,4,2,2,19).rings(),19,12,"");
+        assertEquals(Kind.HOME,kind(house,street(flush)));
+    }
+
+    @Test void reclassificationPreservesMappedRoofsAndDoesNotInventAGable() {
+        Terrain t=street();
+        t.warm=false;
+        for(String roof:List.of("","unknown-shape","flat","gabled","hipped","mansard")) {
+            int rise=switch(roof) { case "gabled","hipped","mansard" -> 3; default -> 0; };
+            var d=new BuildingDetails("id","",false,"house","",14,0,"","",roof,"","",rise,List.of());
+            Building f=matched(box(1,0,0,8,16,14),d,false);
+            assertEquals(Kind.HOME,kind(f,t));
+            CityBuilding b=new CityBuilding(f,1234,t);
+            assertEquals(b.top-rise,b.sample(3.5,7.5,1).eave());
+        }
+    }
+
+    @Test void onlyNeutralOrGenericResidentialLotsCanInferTallRowsFromAStreet() {
+        Building left=box(2,-8,0,8,16,18),right=box(3,8,0,8,16,9);
+        Terrain t=street(left,right);
+        for(int h:new int[]{12,13,18,19}) {
+            Building f=lot(8,16,h,"","");
+            assertEquals(h<=18 ? Kind.ROW : Kind.BLOCK,kind(f,t));
+            assertEquals(Kind.BLOCK,kind(matched(f,f.details(),true),t));
+            assertEquals(Kind.BLOCK,kind(f,street(left)));
+        }
+        for(String k:List.of("","residential")) for(String sub:List.of("","residential"))
+            assertEquals(Kind.ROW,kind(lot(8,16,14,k,sub),t));
+        for(String k:List.of("apartments","office","commercial","industrial","garage","retail","shed","other"))
+            assertEquals(Kind.BLOCK,kind(lot(8,16,14,k,"residential"),t));
+        assertEquals(Kind.BLOCK,kind(lot(8,16,14,"residential","retail"),t));
+        Building f=lot(8,16,14,"","");
+        Terrain fallback=new Terrain(List.of(left,right),List.of());
+        fallback.overture=true;
+        assertTrue(CityLowRise.prepare(f,1234,fallback).front>=0);
+        assertEquals(Kind.BLOCK,kind(f,fallback));
+        assertEquals(Kind.BLOCK,kind(box(1,0,0,8,16,14),t));
+        assertEquals(Kind.BLOCK,kind(matched(f,null,false),t));
+        assertEquals(Kind.ROW,kind(matched(f,details("","",0),false),t));
+        Building nominal=matched(box(1,0,0,8,16,5),details("","",0),false);
+        assertSame(CityBuildingStyle.NONE,CityBuildingStyle.resolve(nominal));
+        t.survey=14;
+        CityBuilding surveyed=new CityBuilding(nominal,1234,t);
+        assertEquals(14,surveyed.height);
+        assertTrue(surveyed.sample(4.5,5.5,1).state(surveyed.bottom+4,1).is(Blocks.OAK_PLANKS));
+        assertEquals(1,t.surveys);
+        assertEquals(Kind.BLOCK,kind(lot(8,60,14,"residential",""),
+                street(box(2,-8,0,8,60,9),box(3,8,0,8,60,9))));
+        for(int width:new int[]{4,10,11})
+            assertEquals(width<=10 ? Kind.ROW : Kind.BLOCK,
+                    kind(lot(width,16,14,"",""),street(left,box(3,width,0,8,16,9))));
+        assertEquals(Kind.BLOCK,kind(lot(8,10,14,"",""),t));
+    }
+
+    @Test void bothSidesNeedDistinctKnownGroundNeighborsAndUnambiguousContacts() {
+        Building f=lot(8,16,14,"","");
+        Building left=box(2,-8,0,8,16,9),right=box(3,8,0,8,16,5);
+        Building counted=matched(right,new BuildingDetails("id","",false,"","",0,3,
+                "","","","","",0,List.of()),false);
+        for(Building b:List.of(right,counted,matched(right,details("garage","",14),false),
+                matched(right,details("","",19),false),box(3,8,0,8,16,19),
+                new Building(3,right.rings(),14,4,""),box(3,8,0,8,11,9)))
+            assertEquals(Kind.BLOCK,kind(f,street(left,b)));
+        Building known=matched(right,details("","",18),false);
+        assertEquals(Kind.ROW,kind(f,street(left,known)));
+        assertEquals(Kind.ROW,kind(f,street(left,box(3,8,0,8,12,9))),"75 percent is shared");
+        for(int h:new int[]{5,8,24}) {
+            Building extra=box(4,8,15,2,2,h);
+            assertEquals(Kind.BLOCK,kind(f,street(known,left,extra)));
+            assertEquals(Kind.BLOCK,kind(f,street(extra,left,known)));
+        }
+        Building around=new Building(4,List.of(new double[]{-8,0,0,0,0,16,8,16,8,0,16,0,16,20,-8,20}),9,0,"");
+        assertEquals(Kind.BLOCK,kind(f,street(around)));
+        Building[] full=new Building[256];
+        full[0]=left;full[1]=known;
+        for(int i=2;i<full.length;i++) full[i]=box(10+i,0,30,2,2,9);
+        assertEquals(Kind.BLOCK,kind(f,street(full)));
+    }
+
+    @Test void joggedSidesSumScaledSegmentsOnceAndMustMeetBothFrontCorners() {
+        Building left=box(2,-8,0,8,20,9),right=box(3,8,0,8,20,9);
+        Terrain t=street(left,right);
+        for(double scale:new double[]{.75,1,1.2}) for(int end:new int[]{15,16}) {
+            t.scale=scale;
+            // Two split segments share four metres, followed by a recess and five or six more.
+            double[] ring={0,0,8,0,8,2,8,4,7,4,7,10,8,10,8,end,7,end,7,20,0,20};
+            Building f=matched(new Building(1,List.of(ring),14,0,""),details("","",14),false);
+            assertEquals(end==16 ? Kind.ROW : Kind.BLOCK,kind(f,t));
+        }
+        double[] shoulder={0,0,7,0,7,1,8,1,8,20,0,20};
+        Building f=matched(new Building(1,List.of(shoulder),14,0,""),details("","",14),false);
+        assertEquals(Kind.BLOCK,kind(f,street(left,right)),"rear party run misses the street corner");
+    }
+
+    @Test void splitFrontRunSurvivesRotationWindingAndNeighborOrder() {
+        for(double angle:new double[]{0,.52,1.8,3.9}) {
+            double c=Math.cos(angle),s=Math.sin(angle);
+            double[] ring=rotate(new double[]{-40,-40,-36,-40,-32,-40,-32,-32,-32,-24,-40,-24},c,s);
+            double[] r=rotate(new double[]{-60,-48,-10,-48},c,s);
+            Building left=new Building(2,List.of(rotate(box(2,-48,-40,8,16,9).rings().getFirst(),c,s)),9,0,"");
+            Building right=new Building(3,List.of(rotate(box(3,-32,-40,8,16,9).rings().getFirst(),c,s)),9,0,"");
+            for(int step:new int[]{1,-1}) for(int start=0;start<6;start++) {
+                double[] shifted=new double[ring.length];
+                for(int i=0;i<6;i++) System.arraycopy(ring,2*Math.floorMod(start+i*step,6),shifted,2*i,2);
+                Building f=matched(new Building(1,List.of(shifted),14,0,""),details("","",14),false);
+                Terrain t=new Terrain(step>0 ? List.of(left,right) : List.of(right,left),List.of(road(r[0],r[1],r[2],r[3])));
+                t.overture=true;
+                assertEquals(Kind.ROW,kind(f,t));
+                assertEquals(1,t.queries);
+                assertEquals(0,t.surveys);
+            }
         }
     }
 
