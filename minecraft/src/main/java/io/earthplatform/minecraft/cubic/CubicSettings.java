@@ -231,7 +231,7 @@ public final class CubicSettings {
         earth(properties, earth, name);
         if (cities) {
             properties.setProperty("earth.cities", CitySource.ID);
-            properties.setProperty("earth.cityStyle", CityEarthGenerator.Style.URBAN_V4.pin());
+            properties.setProperty("earth.cityStyle", CityEarthGenerator.Style.URBAN_V5.pin());
         }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }

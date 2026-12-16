@@ -185,6 +185,7 @@ final class CityGround {
         @Override public boolean detailedCities() { return terrain.detailedCities(); }
         @Override public boolean horizonCities() { return terrain.horizonCities(); }
         @Override public boolean urbanCities() { return terrain.urbanCities(); }
+        @Override public boolean overtureCities() { return terrain.overtureCities(); }
         @Override public boolean warmCoast(int x, int z) { return terrain.warmCoast(x, z); }
         @Override public int surveyedHeight(CitySource.Building feature) { return terrain.surveyedHeight(feature); }
         @Override public CitySource.Features surroundings(int x0, int z0, int width) { return terrain.surroundings(x0, z0, width); }

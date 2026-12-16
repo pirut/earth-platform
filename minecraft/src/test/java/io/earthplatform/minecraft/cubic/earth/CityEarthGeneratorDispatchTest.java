@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CityFixture;
+import io.earthplatform.geography.globe.OvertureFixture;
 import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -76,6 +77,27 @@ class CityEarthGeneratorDispatchTest {
         }
     }
 
+    @Test void overtureKeepsUrbanPreviewsAndCoarseFinalsWithoutMappedData() throws Exception {
+        EarthSettings settings = EarthSettings.at(.2, .2);
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, .2, .2,
+                (x,z) -> 23, (x,z) -> WorldCoverSource.BUILT_UP)) {
+            var v4 = city(map, settings, CityEarthGenerator.Style.URBAN_V4, true);
+            var v5 = city(map, settings, CityEarthGenerator.Style.URBAN_V5, true);
+            for (int level = 0; level <= 8; level++) {
+                int cx = Math.floorDiv(map.homeX, 16 << level), cz = Math.floorDiv(map.homeZ, 16 << level);
+                FarColumn before = new FarColumn(), after = new FarColumn();
+                v4.farPreview(level, cx, cz, before);
+                v5.farPreview(level, cx, cz, after);
+                assertEquivalent(before, after);
+                if (level < 4) continue;
+                v4.farColumnCompact(level, cx, cz, before);
+                v5.farColumnCompact(level, cx, cz, after);
+                assertEquivalent(before, after);
+            }
+            assertFalse(Files.exists(save.resolve("cities")));
+        }
+    }
+
     @Test void legacyStylesKeepCoarseAndPreviewTerrainUnchanged() throws Exception {
         EarthSettings settings = EarthSettings.at(.2, .2);
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, .2, .2,
@@ -134,11 +156,13 @@ class CityEarthGeneratorDispatchTest {
         }
     }
 
-    private void writeMappedBuilding(int height) throws Exception {
-        CityFixture.write(save, 8192, 8192, CityFixture.building(height,
-                new int[]{30,30, 190,30, 190,190, 30,190}));
+    private byte[] writeMappedBuilding(int height) throws Exception {
+        byte[] tile = CityFixture.building(height,
+                new int[]{30,30, 190,30, 190,190, 30,190});
+        CityFixture.write(save, 8192, 8192, tile);
         for (int dx = -1; dx <= 0; dx++) for (int dz = -1; dz <= 0; dz++)
             if (dx + dz < 0) CityFixture.write(save, 8192 + dx, 8192 + dz, new byte[0]);
+        return tile;
     }
 
     @Test void tallMappedV3FallsBackWhenNewSectionsCannotPreserveMixedBiomes() throws Exception {
@@ -235,10 +259,11 @@ class CityEarthGeneratorDispatchTest {
     }
 
     @Test void singleTreePathIsLimitedToCompletedMappedFinalJobs() throws Exception {
-        writeMappedBuilding(12);
+        byte[] tile = writeMappedBuilding(12);
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -.2, .2,
                 (x,z) -> 23, (x,z) -> WorldCoverSource.TREE_COVER)) {
             for (var style : CityEarthGenerator.Style.values()) {
+                if (style == CityEarthGenerator.Style.URBAN_V5) OvertureFixture.empty(save, 8192, 8192, tile);
                 CityEarthGenerator city=city(map,EarthSettings.at(0,0),style,true);
                 int x=80,z=80,ground=city.land(x,z),water=city.water(x,z);
                 assertTrue(city.surface(x,z,ground,water,0).trees() > 0);

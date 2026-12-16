@@ -35,7 +35,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private static final int LAST_CITY_LEVEL = 3;
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
-        V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"), URBAN_V4("urban-v4");
+        V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"), URBAN_V4("urban-v4"), URBAN_V5("urban-v5");
 
         private final String pin;
         Style(String pin) { this.pin = pin; }
@@ -99,7 +99,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
-        source = horizonCities() ? new CitySource(world, grid(), online, CityRegions::at, urbanCities())
+        source = horizonCities() ? new CitySource(world, grid(), online, CityRegions::at, urbanCities(), overtureCities())
                 : new CitySource(world, grid(), online);
         this.detailed = style != Style.V1;
         this.bridges = this.detailed ? new CityBridges(source) : null;
@@ -110,7 +110,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override protected boolean cities() { return true; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT
             + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : "")
-            + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : ""); }
+            + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : "")
+            + (overtureCities() ? ". " + BuildingDetails.CREDIT : ""); }
     @Override public String farFingerprint() {
         String legacy = super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2";
         return legacy + switch (style) {
@@ -118,6 +119,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             case URBAN_V4 -> ",cityStyle=urban-v4,cityHeights=city-heights-3dep-v1,roadRules=v2,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v1";
+            case URBAN_V5 -> ",cityStyle=urban-v5,cityHeights=city-heights-3dep-v1,roadRules=v2,countries=EPC3,skyline=v2,urbanGround=v1,urbanCanopy=v1,buildingDetails=overture-buildings-v1";
         };
     }
     @Override public void attach(ServerLevel level) {
@@ -126,8 +128,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
 
     @Override public boolean detailedCities() { return detailed; }
-    @Override public boolean horizonCities() { return style == Style.HORIZON_V3 || style == Style.URBAN_V4; }
-    @Override public boolean urbanCities() { return style == Style.URBAN_V4; }
+    @Override public boolean horizonCities() { return style == Style.HORIZON_V3 || urbanCities(); }
+    @Override public boolean urbanCities() { return style == Style.URBAN_V4 || overtureCities(); }
+    @Override public boolean overtureCities() { return style == Style.URBAN_V5; }
     @Override public CityBridges bridges() { return bridges; }
     @Override public CityRoadProfiles roadProfiles() { return urbanCities() ? roadProfiles : null; }
     @Override public CityTowers.Member tower(CitySource.Building feature) { return urbanCities() ? towers.member(feature) : null; }
@@ -249,6 +252,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public boolean detailedCities() { return detailed; }
         @Override public boolean horizonCities() { return CityEarthGenerator.this.horizonCities(); }
         @Override public boolean urbanCities() { return CityEarthGenerator.this.urbanCities(); }
+        @Override public boolean overtureCities() { return CityEarthGenerator.this.overtureCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
