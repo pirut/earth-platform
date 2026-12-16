@@ -120,6 +120,45 @@ class CityUrbanDataTest {
         assertTrue(new CitySource(world, MercatorGrid.UNIT, false, null).query(2, 100, 1).buildings().isEmpty());
     }
 
+    @Test void groupedBuildingIdsChangeAcrossTilesButNotTheJoinedFootprint(@TempDir Path world) throws Exception {
+        // Each tile groups two neighbouring buildings under one local feature ID.
+        // Their shared wall must not count as overlap.
+        for (int x = -1; x <= 0; x++) for (int z = -1; z <= 0; z++) {
+            int left = x < 0 ? 3976 : -64, right = x < 0 ? 4160 : 120;
+            int north = z < 0 ? 3976 : -64, south = z < 0 ? 4160 : 120;
+            int wall = x < 0 ? 4096 : 0;
+            var tile = new Mvt().layer("building").polygon(10 + 2 * x + z, Map.of("render_height", 12),
+                    rect(left, north, wall, south), rect(wall, north, right, south)).build();
+            CityFixture.write(world, 8192 + x, 8192 + z, tile);
+        }
+        var legacy = new CitySource(world, MercatorGrid.UNIT, false, null);
+        var urban = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var expected = legacy.query(-80, -80, 160).buildings();
+        assertEquals(2, expected.size());
+        for (int x : new int[]{-60, 52}) for (int z : new int[]{-60, 52}) {
+            var buildings = urban.query(x, z, 8).buildings();
+            assertEquals(1, buildings.size());
+            var house = buildings.getFirst();
+            assertEquals(legacy.query(x, z, 8).buildings().getFirst().id(), house.id());
+            assertEquals(new CitySource.BuildingShape(0, false, true), house.shape());
+        }
+        var both = urban.query(-80, -80, 160).buildings();
+        assertEquals(expected.stream().map(CitySource.Building::id).sorted().toList(),
+                both.stream().map(CitySource.Building::id).sorted().toList());
+    }
+
+    @Test void mixedHaloJoinKeepsTheUnresolvedCutOnAnIdlessFragment(@TempDir Path world) throws Exception {
+        CityFixture.write(world, 8191, 8191, new Mvt().layer("building").polygon(7, Map.of("render_height", 24),
+                rect(3896, 3896, 4160, 3956)).build());
+        CityFixture.write(world, 8192, 8191, CityFixture.building(24,
+                new int[]{-64,3896, 200,3896, 200,4160, 140,4160, 140,3956, -64,3956}));
+        // Only the halo sees the two northern fragments. The missing southern tile must stay unread.
+        var source = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var halo = source.query(-4, -132, 8).buildings();
+        assertEquals(1, halo.size());
+        assertEquals(new CitySource.BuildingShape(0, false, false), halo.getFirst().shape());
+    }
+
     @Test void visibleSeamLotStitchesWithoutDuplicatingHaloFragment(@TempDir Path world) throws Exception {
         for (int x = -1; x <= 0; x++) for (int z = -1; z <= 0; z++) {
             int left = x < 0 ? 4016 : -8, right = x < 0 ? 4104 : 80;
@@ -259,6 +298,10 @@ class CityUrbanDataTest {
             LayerBuilder layer(String next) { return parent.layer(next); }
 
             LayerBuilder polygon(Map<String, Object> tags, int[]... rings) {
+                return polygon(0, tags, rings);
+            }
+
+            LayerBuilder polygon(int id, Map<String, Object> tags, int[]... rings) {
                 Msg geom = new Msg();
                 int x = 0, y = 0;
                 for (int[] ring : rings) {
@@ -273,7 +316,7 @@ class CityUrbanDataTest {
                     }
                     geom.number(15);
                 }
-                addFeature(3, tags, geom);
+                addFeature(id, 3, tags, geom);
                 return this;
             }
 
@@ -291,18 +334,20 @@ class CityUrbanDataTest {
                         y = line[i + 1];
                     }
                 }
-                addFeature(2, tags, geom);
+                addFeature(0, 2, tags, geom);
                 return this;
             }
 
-            private void addFeature(int type, Map<String, Object> tags, Msg geom) {
+            private void addFeature(int id, int type, Map<String, Object> tags, Msg geom) {
                 Msg tagMsg = new Msg();
                 for (var e : tags.entrySet()) {
                     int ki = keys.computeIfAbsent(e.getKey(), k -> keys.size());
                     int vi = values.computeIfAbsent(e.getValue(), v -> values.size());
                     tagMsg.number(ki).number(vi);
                 }
-                features.add(new Msg().field(18, tagMsg).number(24).number(type).field(34, geom));
+                Msg feature = new Msg();
+                if (id != 0) feature.number(8).number(id);
+                features.add(feature.field(18, tagMsg).number(24).number(type).field(34, geom));
             }
 
             Msg encode() {

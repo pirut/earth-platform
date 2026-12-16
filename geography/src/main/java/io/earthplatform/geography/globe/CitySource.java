@@ -465,9 +465,16 @@ public final class CitySource {
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
         // the same building share positive area, unlike adjoining houses along a party wall.
         Joined join(Lot lot, Map<Long, Index> queried) {
+            BuildingShape shape = lot.building.shape;
+            return join(lot, queried, shape != null && (shape.pyramid() || shape.architecture() != null));
+        }
+
+        private Joined join(Lot lot, Map<Long, Index> queried, boolean sameSourceOnly) {
             Building house = lot.building;
             Area merged = area(house.rings);
             BuildingShape shape = house.shape;
+            long sourceId = shape == null ? 0 : shape.sourceId();
+            boolean mixed = false;
             boolean pyramid = shape != null && shape.pyramid();
             Architecture architecture = house.architecture();
             Lot whole = shape != null && shape.complete() ? lot : null;
@@ -500,8 +507,9 @@ public final class CitySource {
                         var other = candidates.get(i);
                         if (other.height() != house.height || other.base() != house.base ||
                                 !Objects.equals(other.colour(), house.colour)) continue;
-                        // A named landmark must never donate its shape to a touching neighbour.
-                        if (urban && other.sourceId() != (shape == null ? 0 : shape.sourceId())) continue;
+                        // OpenFreeMap groups ordinary rings by tags. The group ID can change across tiles.
+                        boolean different = urban && other.sourceId() != sourceId;
+                        if (sameSourceOnly && different) continue;
                         if (!touches(other.rings().getFirst(), dx, dz)) continue;
                         Lot part = lot(u, v, i, other, urban ? neighbour.tile().structures(v).get(other) : null);
                         if (part == null || !piece.lot.bounds.intersects(part.bounds)) continue;
@@ -510,6 +518,15 @@ public final class CitySource {
                         Area same = new Area(next);
                         same.intersect(merged);
                         if (same.isEmpty()) continue;
+                        Architecture evidence = part.building.architecture();
+                        if (!sameSourceOnly && (other.pyramid() || evidence != null)) {
+                            // A POI may first appear around a corner. Discard any mixed union and
+                            // its visible members before following only this source's fragments.
+                            if (mixed) return join(lot, queried, true);
+                            sameSourceOnly = true;
+                            if (different) continue;
+                        }
+                        mixed |= different;
                         seen.set(i);
                         fragments.add(new Fragment(tileX(u), v, i));
                         queue.add(new Piece(u, v, part));
@@ -517,7 +534,6 @@ public final class CitySource {
                                 && (whole == null || Arrays.compare(part.building.rings.getFirst(),whole.building.rings.getFirst()) < 0)) whole=part;
                         cuts.addAll(part.cuts);
                         pyramid |= other.pyramid();
-                        Architecture evidence = part.building.architecture();
                         if (evidence != null && (architecture == null || evidence.radius() > architecture.radius()))
                             architecture = evidence;
                         if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
@@ -537,11 +553,12 @@ public final class CitySource {
                         whole.building.rings,house.height,house.base,house.colour,null,exact);
                 return new Joined(result, members);
             }
-            if (!changed && (shape == null || pyramid == shape.pyramid())
+            if (!changed && !mixed && (shape == null || pyramid == shape.pyramid())
                     && Objects.equals(architecture, house.architecture())) return new Joined(house, members);
             List<double[]> rings = outlines(merged);
-            BuildingShape joinedShape = shape == null ? null : new BuildingShape(shape.sourceId(), pyramid,
-                    complete(rings, cuts), pyramid ? null : architecture);
+            // Mixed groups have no single source ID, regardless of the starting tile.
+            BuildingShape joinedShape = shape == null && !mixed ? null : new BuildingShape(mixed ? 0 : sourceId,
+                    pyramid, complete(rings, cuts), pyramid ? null : architecture);
             long id = landmarkIdentity(identity(merged.getBounds2D(), house.height, house.base), joinedShape);
             Building result = rings.isEmpty() ? house : new Building(id, rings, house.height, house.base, house.colour, null, joinedShape);
             return new Joined(result, members);
@@ -575,7 +592,7 @@ public final class CitySource {
                 if (jump(p, i, j, line)) return null;
                 if (box == null) box = new Rectangle2D.Double(p[i], p[i+1], 0, 0);
                 else box.add(p[i], p[i+1]);
-                if (urban && b.sourceId() != 0 && cut(line, i, j))
+                if (urban && cut(line, i, j))
                     cuts.add(new double[]{p[j], p[j+1], p[i], p[i+1]});
                 if (line[i] < 0) edges |= WEST;
                 if (line[i] > EXTENT) edges |= EAST;

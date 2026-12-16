@@ -115,6 +115,47 @@ class CityPyramidDataTest {
         assertTrue(buildings.stream().noneMatch(b->b.shape().complete()));
     }
 
+    @Test void civicUseFollowsOnlyTheMatchingSourceAcrossASeam(@TempDir Path world) throws Exception {
+        var tags = Map.<String, Object>of("render_height", 18);
+        CityFixture.write(world, 8192, 8192, tile(layer("building", 8, 3, tags, rect(-64,200,194,590)),
+                poi(8, "library", "library", "Library")));
+        for (int id : new int[]{7, 8}) {
+            CityFixture.write(world, 8191, 8192, tile(layer("building", id, 3, tags, rect(3900,200,4160,590))));
+            var source = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+            var west = source.query(-80, 180, 8).buildings().getFirst();
+            var east = source.query(80, 180, 8).buildings().getFirst();
+            assertEquals(CitySource.Use.CIVIC, east.architecture().use());
+            if (id == 7) {
+                assertNull(west.architecture());
+                assertNotEquals(east.id(), west.id());
+                assertFalse(east.shape().complete());
+            } else {
+                assertEquals(east.id(), west.id());
+                assertEquals(east.shape(), west.shape());
+                assertTrue(west.shape().complete());
+            }
+        }
+    }
+
+    @Test void aPlainMiddleFragmentCannotCarryLandmarkEvidenceAcrossIds(@TempDir Path world) throws Exception {
+        // The west arm (7) overlaps the bend (8). Only the south arm (8) has a POI.
+        var tags = Map.<String, Object>of("render_height", 24);
+        CityFixture.write(world, 8191, 8191, tile(layer("building", 7, 3, tags, rect(3896,3896,4160,3956))));
+        CityFixture.write(world, 8192, 8191, tile(layer("building", 8, 3, tags,
+                new int[]{-64,3896, 200,3896, 200,4160, 140,4160, 140,3956, -64,3956})));
+        CityFixture.write(world, 8192, 8192, tile(layer("building", 8, 3, tags, rect(140,-64,200,200)),
+                poi(8, "attraction", "attraction", "Pyramid of Dawn")));
+        var source = new CitySource(world, MercatorGrid.UNIT, false, null, true);
+        var west = source.query(-100, -100, 8).buildings().getFirst();
+        var bend = source.query(92, -100, 8).buildings().getFirst();
+        var south = source.query(92, 92, 8).buildings().getFirst();
+        assertEquals(new CitySource.BuildingShape(7, false, false), west.shape());
+        assertEquals(new CitySource.BuildingShape(8, true, false), bend.shape());
+        assertEquals(bend.shape(), south.shape());
+        assertEquals(bend.id(), south.id());
+        assertNotEquals(west.id(), bend.id());
+    }
+
     private static int[] rect(int x,int z,int u,int v) { return new int[]{x,z,u,z,u,v,x,v}; }
     private static byte[] poi(long id,String kind,String sub,String name) {
         return layer("poi",id,1,Map.of("class",kind,"subclass",sub,"name:en",name),new int[]{200,200});
