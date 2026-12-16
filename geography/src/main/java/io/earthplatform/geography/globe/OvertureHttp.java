@@ -25,11 +25,22 @@ final class OvertureHttp {
 
     interface Transport {
         HttpResponse<InputStream> send(HttpRequest request) throws IOException, InterruptedException;
+
+        default void pause(URI uri, HttpResponse<?> response, int attempt) {
+            HostBackoff.pause(uri, response, attempt, "Overture");
+        }
+
+        default void retryDelay() throws InterruptedException { Thread.sleep(100); }
     }
 
-    /** Transport or server failure, as distinct from an answer we cannot use. */
+    /** Neither attempt received a usable response because of transport failures. */
     static final class Unavailable extends IOException {
         Unavailable(IOException cause) { super("Overture unavailable", cause); }
+    }
+
+    /** The host answered. Wait for the next probe before trying any release again. */
+    static final class RetryableReply extends IOException {
+        RetryableReply(int status) { super("Overture HTTP " + status); }
     }
 
     private static final class BadReply extends IOException {
@@ -72,6 +83,7 @@ final class OvertureHttp {
         HttpRequest request = builder.build();
         DataWaits.before();
         try {
+            RetryableReply reply = null;
             for (int attempt = 1; ; attempt++) {
                 HostBackoff.await(uri);
                 TRANSFERS.acquire();
@@ -81,9 +93,9 @@ final class OvertureHttp {
                     var response = transport.send(request);
                     try (var raw = response.body()) {
                         int status = response.statusCode();
-                        if (HostBackoff.slowDown(status)) HostBackoff.pause(uri, response, attempt, "Overture");
+                        if (HostBackoff.slowDown(status)) transport.pause(uri, response, attempt);
                         if (status == 429 || status == 408 || status >= 500)
-                            throw new IOException("Overture HTTP " + status);
+                            throw new RetryableReply(status);
                         if (status != (uri.equals(CATALOG) ? 200 : 206))
                             throw new BadReply("Unexpected Overture HTTP " + status);
                         Part part = readBody(uri, raw, response.headers(), offset, length, pinned);
@@ -94,11 +106,16 @@ final class OvertureHttp {
                     throw invalid;
                 } catch (IOException failed) {
                     if (Thread.interrupted()) throw new InterruptedException();
-                    if (attempt >= 2) throw new Unavailable(failed);
+                    // A connection reset on retry cannot erase the first HTTP reply.
+                    if (failed instanceof RetryableReply status) reply = status;
+                    if (attempt >= 2) {
+                        if (reply != null) throw reply;
+                        throw new Unavailable(failed);
+                    }
                 } finally {
                     TRANSFERS.release();
                 }
-                Thread.sleep(100);
+                transport.retryDelay();
             }
         } finally {
             DataWaits.after();

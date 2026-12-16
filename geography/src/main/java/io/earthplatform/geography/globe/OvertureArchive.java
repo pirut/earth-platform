@@ -159,7 +159,7 @@ final class OvertureArchive {
                 var tiles = OverturePMTiles.open(header.bytes(), version.total(),
                         (offset, length) -> http.read(version, offset, length));
                 return new Session(release, tiles);
-            } catch (OvertureHttp.Unavailable temporary) {
+            } catch (OvertureHttp.Unavailable | OvertureHttp.RetryableReply temporary) {
                 throw temporary;
             } catch (IOException invalid) {
                 last = invalid;
@@ -178,7 +178,8 @@ final class OvertureArchive {
     // changed range metadata, and unreadable headers or directories.
     private synchronized boolean refresh(IOException failure) {
         long now = millis.getAsLong();
-        if (failure instanceof OvertureHttp.Unavailable || now < refreshAfter) return false;
+        if (failure instanceof OvertureHttp.Unavailable || failure instanceof OvertureHttp.RetryableReply
+                || now < refreshAfter) return false;
         refreshAfter = now + 30_000;
         return true;
     }

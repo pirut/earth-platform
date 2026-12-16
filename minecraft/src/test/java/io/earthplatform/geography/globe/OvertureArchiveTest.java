@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @Timeout(10)
 class OvertureArchiveTest {
@@ -216,22 +218,44 @@ class OvertureArchiveTest {
         assertEquals(DATA, archive.load(1, 0).outcome());
     }
 
-    @Test void successfulHeadersCannotMaskSinglePathServerErrors() throws Exception {
-        var failures = new AtomicInteger();
-        var archive = archive(request -> {
-            if (initial(request) || now == 90_000) return good(request);
-            failures.incrementAndGet();
-            return status(request, 502);
-        });
-        assertThrows(IOException.class, () -> archive.load(0, 0));
-        now = 55_000;
-        assertThrows(IOException.class, () -> archive.load(0, 0));
-        now = 60_000;
-        assertEquals(UNREACHABLE, archive.load(0, 0).outcome());
-        assertEquals(6, failures.get());
-        now = 90_000;
+    @ParameterizedTest
+    @ValueSource(ints = {408, 429, 502, 503})
+    void retryableRepliesNeedTenMinutesAndNeverFanOutAcrossReleases(int code) throws Exception {
+        var transport = new OvertureHttp.Transport() {
+            int catalogs, failures, pauses;
+
+            @Override public Reply send(HttpRequest request) {
+                if (catalog(request)) {
+                    catalogs++;
+                    return catalog(request, """
+                        {"latest":"2030-10-01.1","links":[
+                         {"rel":"child","href":"https://stac.overturemaps.org/2030-09-01.0/catalog.json"}]}
+                        """);
+                }
+                // Exercise both opening a release and reading a tile after a good header.
+                if (now == 630_000 || (code == 502 && initial(request))) return good(request);
+                failures++;
+                return status(request, code);
+            }
+
+            @Override public void pause(URI uri, HttpResponse<?> response, int attempt) { pauses++; }
+            @Override public void retryDelay() {}
+        };
+        var archive = archive(transport);
+        for (long time : List.of(0L, 60_000L, 595_000L)) {
+            now = time;
+            assertThrows(IOException.class, () -> archive.load(0, 0), "HTTP " + code);
+        }
+        now = 600_000;
+        assertEquals(UNUSABLE, archive.load(0, 0).outcome());
+        now = 629_999;
+        assertEquals(UNUSABLE, archive.load(1, 0).outcome());
+        assertEquals(4, transport.catalogs);
+        assertEquals(8, transport.failures);
+        assertEquals(code == 429 || code == 503 ? 8 : 0, transport.pauses);
+        now = 630_000;
         assertEquals(DATA, archive.load(0, 0).outcome());
-        now += 1;
+        now++;
         assertThrows(IOException.class, () -> archive.load(0, 0));
     }
 
@@ -256,8 +280,7 @@ class OvertureArchiveTest {
     @Test void hostClocksAreIndependentAndInterruptionsNeverCount() throws Exception {
         var archive = archive(request -> {
             if (now == 0) throw new InterruptedException();
-            if (now == 60_000) return status(request, 500);
-            if (!catalog(request)) return status(request, 500);
+            if (now == 60_000 || !catalog(request)) throw new IOException("Connection reset");
             return good(request);
         });
         assertThrows(InterruptedException.class, () -> archive.load(0, 0));
