@@ -37,6 +37,7 @@ final class CityTile {
     record Stroke(int[] line, int flags) {}
     final List<Building> buildings = new ArrayList<>();
     final List<Building> outlines = new ArrayList<>();
+    List<CityPodiums.Match> podiums = List.of();
     final Map<Long, CitySource.Use> uses = new HashMap<>();
     final List<List<int[]>> industrial = new ArrayList<>();
     final List<Road> roads = new ArrayList<>();
@@ -89,6 +90,7 @@ final class CityTile {
                 tile.markFrontage();
             }
             tile.matches = labels.match(tile);
+            if (v5) tile.podiums = CityPodiums.match(tile, tile.pyramids);
             tile.outlines.removeIf(b -> tile.uses.get(b.sourceId()) != CitySource.Use.WORSHIP);
             if (tile.industrial.isEmpty() && tile.outlines.isEmpty()) tile.uses.values().removeIf(u -> u == CitySource.Use.OTHER);
         }

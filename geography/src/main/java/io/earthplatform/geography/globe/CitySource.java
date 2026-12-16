@@ -47,9 +47,16 @@ public final class CitySource {
     /** Roof measurements for a verified V5 landmark crossing a tile boundary. Rise is in metres. */
     public record LandmarkRoof(String shape, int rise) {}
 
+    /** The two original, complete V5 parts share the lower part's source ID. */
+    public record Podium(long platformSourceId, boolean platform) {}
+
     /** A complete outline has no surviving vector-tile cut edge. Full details require an interior match. */
     public record BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
-                                BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront) {
+                                BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront, Podium podium) {
+        public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
+                             BuildingDetails details, LandmarkRoof landmarkRoof, boolean shopfront) {
+            this(sourceId, pyramid, complete, architecture, details, landmarkRoof, shopfront, null);
+        }
         public BuildingShape(long sourceId, boolean pyramid, boolean complete, Architecture architecture,
                              BuildingDetails details, LandmarkRoof landmarkRoof) {
             this(sourceId, pyramid, complete, architecture, details, landmarkRoof, false);
@@ -387,7 +394,16 @@ public final class CitySource {
         final List<Road> roads = new ArrayList<>();
     }
     private record Lot(int index, Building building, Rectangle2D bounds, int edges, List<double[]> cuts,
-                       LandmarkRoof candidate, boolean hasEdgeRecord) {}
+                       LandmarkRoof candidate, boolean hasEdgeRecord) {
+        Lot withPodium(Podium podium) {
+            BuildingShape s = building.shape;
+            BuildingShape shape = new BuildingShape(s.sourceId, s.pyramid, s.complete, s.architecture, s.details,
+                    s.landmarkRoof, s.shopfront, podium);
+            Building marked = new Building(building.id, building.rings, building.height, building.base,
+                    building.colour, building.parent, shape);
+            return new Lot(index, marked, bounds, edges, cuts, candidate, hasEdgeRecord);
+        }
+    }
     private record Fragment(int tx, int ty, int index) {}
     private record Joined(Building building, List<Fragment> fragments) {}
     private record HaloLot(Index index, Lot lot) {}
@@ -416,7 +432,9 @@ public final class CitySource {
             Map<CityTile.Building, CityStructures.Part> parts = urban ? tile.structures(ty) : Map.of();
             // As in CityStructures.classify, measure in the source tile, independent of projection.
             double metres = 0;
-            if (urban && v5 && (!tile.shops.isEmpty() || !tile.passages.isEmpty())) {
+            // Only a tile with paired evidence needs to hold lots until both projections succeed.
+            Lot[] pending = urban && v5 && !tile.podiums.isEmpty() ? new Lot[tile.buildings.size()] : null;
+            if (urban && v5 && (!tile.shops.isEmpty() || !tile.passages.isEmpty() || pending != null)) {
                 double mercator = (1 - 2 * (ty + .5) / SIDE) * Math.PI;
                 metres = 2 * Math.PI * MercatorGrid.RADIUS / WORLD / Math.cosh(mercator);
             }
@@ -426,10 +444,22 @@ public final class CitySource {
                 BuildingDetails details = urban ? snapshot.details().get(i) : null;
                 CityPoints.Shop shop = metres == 0 ? null : tile.shops.get(b);
                 Lot lot = lot(tx, ty, i, b, parts.get(b), details, shop != null && shop.fits(b, metres));
-                if (lot != null) {
-                    insert(lot.bounds, lot, null);
-                    if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
+                if (pending == null) indexLot(lot);
+                else pending[i] = lot;
+            }
+            if (pending != null) {
+                for (var match : tile.podiums) {
+                    int p = match.platform(), t = match.tower();
+                    if (!match.fits(metres) || parts.containsKey(tile.buildings.get(p))
+                            || parts.containsKey(tile.buildings.get(t))) continue;
+                    Lot platform = pending[p], tower = pending[t];
+                    if (!eligible(platform) || !eligible(tower)
+                            || !CityPodiums.compatible(platform.building.details(), tower.building.details())) continue;
+                    long id = platform.building.shape.sourceId;
+                    pending[p] = platform.withPodium(new Podium(id, true));
+                    pending[t] = tower.withPodium(new Podium(id, false));
                 }
+                for (Lot lot : pending) indexLot(lot);
             }
             for (var r : tile.roads) indexRoad(r, project(tx, ty, r.line()));
             if (urban && v5) for (var passage : tile.passages) {
@@ -439,6 +469,18 @@ public final class CitySource {
                         && segment(passage.departure(), metres, 6, Double.POSITIVE_INFINITY) != null)
                     indexRoad(road, p);
             }
+        }
+
+        private void indexLot(Lot lot) {
+            if (lot == null) return;
+            insert(lot.bounds, lot, null);
+            if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
+        }
+
+        private static boolean eligible(Lot lot) {
+            if (lot == null || lot.edges != 0 || !lot.cuts.isEmpty() || lot.candidate != null) return false;
+            BuildingShape s = lot.building.shape;
+            return s != null && s.complete && !s.pyramid && s.architecture == null && s.landmarkRoof == null;
         }
 
         // Every link must survive projection. A cut or sub-block arm can leave a false abutment.
