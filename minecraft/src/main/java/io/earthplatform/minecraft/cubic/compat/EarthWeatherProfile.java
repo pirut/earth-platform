@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.compat;
 
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.minecraft.cubic.season.ClimateModel;
 import javax.annotation.Nullable;
 
 /**
@@ -42,37 +43,30 @@ public record EarthWeatherProfile(
 
         // Hemisphere-aware seasonal sines:
         // summer peaks mid-July (NH) / mid-January (SH), matching PM Weather's SeasonHandler.
-        double hemi = lat >= 0.0 ? 1.0 : -1.0;
-        double summer = hemi * Math.sin(2.0 * Math.PI * (year - 3.5 / 12.0));
+        double summer = ClimateModel.seasonalWave(lat, year, ClimateModel.SUMMER);
         // Baroclinic spring peak ~1.5 months ahead of thermal summer (mid-May NH / mid-Nov SH).
-        double spring = hemi * Math.sin(2.0 * Math.PI * (year - 2.0 / 12.0));
+        double spring = ClimateModel.seasonalWave(lat, year, 2.0);
         // Ocean thermal lag ~1.5 months after summer solstice (early Sep NH / early Mar SH).
-        double lateSummer = hemi * Math.sin(2.0 * Math.PI * (year - 5.0 / 12.0));
+        double lateSummer = ClimateModel.seasonalWave(lat, year, 5.0);
 
-        double zonalSeaMean = 27.0 - 0.0074 * absLat * absLat;
-        double meanTemp;
-        double seaLevelMean;
-        double amplitude;
+        ClimateModel.Yearly yearly = ClimateModel.yearly(lat, elev, climate);
+        double seaLevelMean = yearly.seaLevelMeanC();
+        double amplitude = yearly.amplitudeC();
+        double zonalSeaMean = ClimateModel.zonalSeaMean(lat);
         double annualRainMm;
         int koppen;
 
         if (climate != null) {
             koppen = climate.koppen();
-            meanTemp = climate.meanTemperature();
-            seaLevelMean = meanTemp + ClimateSource.LAPSE_RATE * elev;
-            amplitude = Math.max(1.5, (climate.warmestQuarter() - meanTemp) * 1.15);
             annualRainMm = Math.max(0.0, climate.precipitation());
         } else {
             koppen = ClimateSource.NO_DATA;
-            seaLevelMean = zonalSeaMean;
-            meanTemp = seaLevelMean - ClimateSource.LAPSE_RATE * elev;
-            amplitude = clamp(2.0 + 0.25 * Math.max(0.0, absLat - 10.0), 2.0, 14.0);
             annualRainMm = 900.0 * Math.exp(-Math.pow((absLat - 5.0) / 14.0, 2.0))
                     + 750.0 * Math.exp(-Math.pow((absLat - 52.0) / 16.0, 2.0))
                     + 250.0;
         }
 
-        double temperatureC = meanTemp + amplitude * summer;
+        double temperatureC = yearly.meanC() + amplitude * summer;
 
         // Continentality from seasonal temperature amplitude relative to a maritime baseline.
         double maritimeAmp = 1.5 + 0.10 * absLat;
