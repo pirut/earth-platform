@@ -2,12 +2,14 @@ package io.earthplatform.minecraft.cubic.play;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.GlobeProjection;
-import javax.annotation.Nullable;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
+import io.earthplatform.minecraft.cubic.compat.PMWeatherCompat;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
+import io.earthplatform.minecraft.cubic.season.SeasonClock;
 import io.earthplatform.minecraft.platform.Platform;
+import javax.annotation.Nullable;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -102,7 +104,10 @@ public final class EarthSolar {
         double safeLon = Double.isFinite(longitudeDeg) ? longitudeDeg : 0.0;
         double safePartial = Float.isFinite(partialTick) ? partialTick : 0.0;
         double totalDays = (dayTime + safePartial) / TICKS_PER_DAY;
-        double declinationDeg = solarDeclinationDeg(totalDays, yearLengthDays);
+        int pmMonth = PMWeatherCompat.activeMonthLength();
+        double declinationDeg = pmMonth > 0 && yearLengthDays > 0
+                ? AXIAL_TILT_DEG * Math.sin(2.0 * Math.PI * SeasonClock.solarFraction(totalDays, yearLengthDays, pmMonth))
+                : solarDeclinationDeg(totalDays, yearLengthDays);
         double hourAngle = localSolarHourAngle(totalDays, safeLon);
         return timeOfDayForDeclination(hourAngle, safeLat, declinationDeg);
     }
