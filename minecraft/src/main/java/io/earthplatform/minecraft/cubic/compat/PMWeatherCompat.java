@@ -8,6 +8,7 @@ import io.earthplatform.minecraft.cubic.CubeWorld;
 import io.earthplatform.minecraft.cubic.CubicLevel;
 import io.earthplatform.minecraft.cubic.ServerCubeWorld;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
+import io.earthplatform.minecraft.cubic.season.SeasonClock;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -33,15 +34,25 @@ public final class PMWeatherCompat {
     public static final float STANDARD_LAPSE_DENOMINATOR = 153.84616f;
 
     private static volatile int monthLength = 8;
+    /** Set once PM Weather has loaded its config, so its calendar is the world's. */
+    private static volatile boolean monthLengthKnown;
 
     private PMWeatherCompat() {}
 
     /** Updated when PM Weather loads its server config so seasonal phase stays aligned. */
     public static void setMonthLength(int daysPerMonth) {
-        if (daysPerMonth > 0) monthLength = daysPerMonth;
+        if (daysPerMonth > 0) {
+            monthLength = daysPerMonth;
+            monthLengthKnown = true;
+        }
     }
 
     public static int monthLength() { return monthLength; }
+
+    /** PM Weather's month length for {@link SeasonClock}, or 0 when it is absent or the clocks are kept apart. */
+    public static int activeMonthLength() {
+        return SeasonClock.unified() && monthLengthKnown ? monthLength : 0;
+    }
 
     /**
      * Year fraction in {@code [0, 1)} aligned with PM Weather's SeasonHandler calendar
@@ -52,11 +63,8 @@ public final class PMWeatherCompat {
     }
 
     public static double yearFraction(long dayTime, int daysPerMonth) {
-        int mLen = Math.max(1, daysPerMonth);
-        long day = Math.floorDiv(dayTime, 24000L) + mLen * 4L;
-        long yearDays = mLen * 12L;
-        long dayOfYear = Math.floorMod(day, yearDays);
-        return dayOfYear / (double) yearDays;
+        // PM Weather steps its calendar by whole days.
+        return SeasonClock.calendarFraction(Math.floorDiv(dayTime, 24000L), 0, Math.max(1, daysPerMonth));
     }
 
     /** Latitude in degrees for a block Z in an Earth cubic world, or NaN for non-Earth levels. */
