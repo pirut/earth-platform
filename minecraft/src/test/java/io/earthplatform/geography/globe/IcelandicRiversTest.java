@@ -196,7 +196,7 @@ class IcelandicRiversTest {
         assertEquals(false, method(rivers, "isLoaded").invoke(null));
     }
 
-    /** The same answer whatever the thread's Mercator shortcut was last primed with. */
+    /** The same answer whatever rows this thread asked the grid about before. */
     @Test void containsDoesNotDependOnEarlierQueries() {
         for (double scale : SCALES) {
             MercatorGrid grid = new MercatorGrid(scale);

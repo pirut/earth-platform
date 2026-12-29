@@ -86,7 +86,7 @@ public final class IcelandicRivers {
         if (at == null) return false;
         double cosh = Math.cosh(at[1] / MercatorGrid.RADIUS);
         // Retain a continuous trace at the first few far levels, where voxel centres are farther apart. On Mercator
-        // this is plain block arithmetic: groundMetresPerBlock there depends on what the thread asked before.
+        // this is plain block arithmetic, the same for every earlier query.
         double least = grid instanceof MercatorGrid mercator
                 ? voxel * mercator.metresPerBlock() * Math.sqrt(0.5)
                 : voxel * grid.groundMetresPerBlock(x, z) * Math.sqrt(0.5) * cosh;
