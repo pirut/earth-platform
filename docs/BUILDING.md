@@ -77,7 +77,7 @@ Start with the `package-info.java` in each package: it says what the package doe
 | `.../minecraft/cubic/mixin` | Hooks into vanilla, NeoForge, Iris and Sodium, listed in `src/main/resources/earthplatform.cubic.mixins.json`; `mixin/compat` hooks into optional mods |
 | `.../minecraft/cubic/compat`, `portal`, `jet` | Other mods, Nether and End travel, the jet stream |
 | `geography/src/main/java/io/earthplatform/geography/globe` | The Earth data, with no Minecraft code: elevation tiles and national layers, land cover, climate, rivers, imagery, and their download and cache code |
-| `minecraft/src/test` | Unit tests, and `GlobeTest`, which runs the Earth data code against a local tile server. `CubicBench` (opt-in, set `EARTH_BENCH`) prints a world fingerprint for checking that a change leaves generation alone |
+| `minecraft/src/test` | Unit tests, and `GlobeTest`, which runs the Earth data code against a local tile server. `CubicBench` (opt-in, set `EARTH_BENCH`) prints a world fingerprint for checking that a change leaves generation alone. [`scripts/perf/bench.py`](../scripts/perf/README.md) runs fixed cases against a recorded baseline |
 | [docs/FLAGS.md](FLAGS.md) | Every `-Dearthplatform.*` developer flag |
 | [ROADMAP.md](../ROADMAP.md) | How the engine works and what comes next |
 

@@ -12,6 +12,7 @@ import io.earthplatform.minecraft.cubic.Cubic;
 import io.earthplatform.minecraft.cubic.Timings;
 import io.earthplatform.minecraft.cubic.ViewOrder;
 import io.earthplatform.minecraft.cubic.compat.FlywheelCompat;
+import io.earthplatform.minecraft.cubic.compat.GrassierGrassCompat;
 import io.earthplatform.minecraft.cubic.mixin.FrustumAccess;
 import io.earthplatform.minecraft.platform.ClientPlatform;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.LongFunction;
+import javax.annotation.Nullable;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -260,13 +262,25 @@ public final class CubeRenderer {
         retireBy.clear();
     }
 
-    /** A cube came, came again, or was rewritten in place by a mod ({@link ClientCubeWorld#onRewritten}). */
-    void cubeArrived(long key) {
+    /** A cube came, in the place of {@code before} if there was one. */
+    void cubeArrived(long key, @Nullable Cube before) {
+        remesh(key);
+        if (world != null) GrassierGrassCompat.cubeArrived(world, key, before);
+    }
+
+    /** A mod rewrote a cube in place ({@link ClientCubeWorld#onRewritten}). */
+    void cubeRewritten(long key) {
+        remesh(key);
+        if (world != null) GrassierGrassCompat.cubeRewritten(world, key);
+    }
+
+    private void remesh(long key) {
         snapshots.invalidate(key);
         markAround(CubeKey.x(key), CubeKey.y(key), CubeKey.z(key), false);
     }
 
-    void drop(long key) {
+    /** The server took back a cube, {@code gone} if it was here. */
+    void drop(long key, @Nullable Cube gone) {
         meshFailures.remove(key);
         meshRetryAt.remove(key);
         snapshots.invalidate(key);
@@ -278,6 +292,7 @@ public final class CubeRenderer {
         compiled.remove(key);
         compiledVersion++;
         setVisibility(key, CubeCaves.OPEN);
+        GrassierGrassCompat.cubeGone(key, gone);
         Mesh mesh = meshes.remove(key);
         if (mesh == null) return;
         Mesh older = retiring.put(key, mesh);
@@ -498,7 +513,10 @@ public final class CubeRenderer {
         Mesh mesh = meshes.remove(key);
         if (mesh != null) mesh.close(regions);
         // Its blocks now read the sky's light, so what hangs into it (a rope from a pulley above) relights.
-        if (light.remove(key)) FlywheelCompat.lightChanged(key);
+        if (light.remove(key)) {
+            FlywheelCompat.lightChanged(key);
+            GrassierGrassCompat.lightChanged(key);
+        }
         compiled.add(key);
         compiledVersion++;
     }
@@ -519,15 +537,37 @@ public final class CubeRenderer {
         return data;
     }
 
-    @SuppressWarnings("unchecked")
     private void submit(long key, Vec3 camera) {
         Cube center = world.cube(key);
         dirty.remove(key);
         dirtySince.remove(key);
         if (center == null) return;
-        int x = center.x, y = center.y, z = center.z;
         if (center.isEmpty()) { compileEmpty(key); return; }
         long start = System.nanoTime();
+        CubeMesher.Snapshot snapshot = snapshot(center, camera);
+        building.add(key);
+        Timings.CUBE_SNAPSHOT.since(start);
+        POOL.execute(() -> {
+            if (built.isClosed()) return;
+            long meshStart = System.nanoTime();
+            try {
+                built.add(CubeMesher.build(snapshot));
+                Timings.CUBE_MESH.since(meshStart);
+            }
+            catch (Throwable failure) {
+                EarthPlatformMod.LOGGER.error("Cube mesh build failed for {}", CubeKey.toString(key), failure);
+                built.add(new CubeMesher.Built(key, -1, List.of(), null, CubeCaves.OPEN));
+            }
+        });
+    }
+
+    /**
+     * What a worker needs of a cube and the 26 around it, taken on the render thread: their blocks as they are now,
+     * their biomes and sky tops, and the cube's block entities.
+     */
+    @SuppressWarnings("unchecked")
+    private CubeMesher.Snapshot snapshot(Cube center, Vec3 camera) {
+        int x = center.x, y = center.y, z = center.z;
         PalettedContainer<BlockState>[] states = new PalettedContainer[27];
         PalettedContainerRO<Holder<Biome>>[] biomes = new PalettedContainerRO[27];
         for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
@@ -543,26 +583,24 @@ public final class CubeRenderer {
             int[] column = world.columnTops(x + dx, z + dz);
             tops[(dz + 1) * 3 + (dx + 1)] = column == null ? null : cowTops ? column : column.clone();
         }
-        int version = versions.get(key);
+        int version = versions.get(center.key);
         float[] from = CameraSpace.cubeCamera(camera.x, camera.y, camera.z, x, y, z);
-        CubeMesher.Snapshot snapshot = new CubeMesher.Snapshot(key, version, x, y, z, states, biomes, tops,
+        return new CubeMesher.Snapshot(center.key, version, x, y, z, states, biomes, tops,
                 from[0], from[1], from[2], world.client().effects().constantAmbientLight(),
                 ShaderBlocks.ids(), modelData(center),
                 center.blockEntities().isEmpty() ? Map.of() : new HashMap<>(center.blockEntities()));
-        building.add(key);
-        Timings.CUBE_SNAPSHOT.since(start);
-        POOL.execute(() -> {
-            if (built.isClosed()) return;
-            long meshStart = System.nanoTime();
-            try {
-                built.add(CubeMesher.build(snapshot));
-                Timings.CUBE_MESH.since(meshStart);
-            }
-            catch (Throwable failure) {
-                EarthPlatformMod.LOGGER.error("Cube mesh build failed for {}", CubeKey.toString(key), failure);
-                built.add(new CubeMesher.Built(key, -1, List.of(), null, CubeCaves.OPEN));
-            }
-        });
+    }
+
+    /**
+     * A cube and the blocks around it as a block getter with their light and tint, for a mod that meshes a cube's
+     * blocks itself; null when the cube is not loaded. Asked for on the render thread. The blocks are copied now; the
+     * light is worked out by {@code get}, on the thread that reads the getter (see {@link CubeMesher#view}).
+     */
+    @org.jetbrains.annotations.Nullable public java.util.function.Supplier<net.minecraft.world.level.BlockAndTintGetter> neighbourhood(long key) {
+        Cube center = world.cube(key);
+        if (center == null) return null;
+        CubeMesher.Snapshot snapshot = snapshot(center, Vec3.ZERO);
+        return () -> CubeMesher.view(snapshot);
     }
 
     /** Uploads finished meshes while an eighth of the frame lasts, the shadow map's uploads counted in. */
@@ -618,7 +656,10 @@ public final class CubeRenderer {
         if (result.light() != null) {
             byte[] before = light.put(result.key(), result.light());
             // Flywheel relights the machines in a section when vanilla says its light changed; cubes never say so.
-            if (!java.util.Arrays.equals(before, result.light())) FlywheelCompat.lightChanged(result.key());
+            if (!java.util.Arrays.equals(before, result.light())) {
+                FlywheelCompat.lightChanged(result.key());
+                GrassierGrassCompat.lightChanged(result.key());
+            }
         }
         setVisibility(result.key(), result.visibility());
         compiled.add(result.key());

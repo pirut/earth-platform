@@ -11,6 +11,9 @@ import java.util.Locale;
  * landcover and landuse). Coordinates stay in the tile's integer grid until adjacent pieces have
  * been joined. Clockwise exterior rings start a new polygon, even when a tile encoder combines a
  * whole district into one feature.
+ *
+ * <p>Only styles that ask for building uses (streets-v4 and later) read {@code poi} points and all of {@code landuse}.
+ * Those layers are optional there: one that is malformed or over its own budget is left out, and the tile still loads.
  */
 final class CityTile {
     static final int EXTENT = 4096;
@@ -31,18 +34,33 @@ final class CityTile {
     final List<Road> roads = new ArrayList<>();
     final List<Area> areas = new ArrayList<>();
     final List<Stroke> strokes = new ArrayList<>();
+    /** Points of interest and land use, empty unless asked for. */
+    CityUses uses = CityUses.EMPTY;
     private int points, paths;
 
-    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE }
+    private enum Layer { BUILDING, TRANSPORTATION, WATER, LANDCOVER, LANDUSE, POI }
 
-    static CityTile read(byte[] data) throws IOException {
-        CityTile tile = new CityTile();
+    static final int MAX_USE_FEATURES = 50000, MAX_USE_POINTS = 250000;
+    private final boolean wantsUses;
+    private final List<CityUses.Poi> pois = new ArrayList<>();
+    private final List<CityUses.Zone> zones = new ArrayList<>();
+    private int poiFeatures, zoneFeatures, zonePoints, landusePoints, landusePaths;
+
+    private CityTile(boolean wantsUses) { this.wantsUses = wantsUses; }
+
+    static CityTile read(byte[] data) throws IOException { return read(data, false); }
+
+    static CityTile read(byte[] data, boolean uses) throws IOException {
+        CityTile tile = new CityTile(uses);
         Reader input = new Reader(data, 0, data.length);
         while (input.more()) {
             int tag = input.integer();
             if (tag == 26) tile.layer(input.message());
             else input.skip(tag);
         }
+        if (!tile.pois.isEmpty() || !tile.zones.isEmpty()) tile.uses = new CityUses(tile.pois, tile.zones);
+        tile.pois.clear();
+        tile.zones.clear();
         return tile;
     }
 
@@ -50,11 +68,16 @@ final class CityTile {
         String name = "";
         int extent = EXTENT;
         Reader records = layer.copy();
-        while (layer.more()) {
-            int tag = layer.integer();
-            if (tag == 10) name = layer.string();
-            else if (tag == 40) extent = layer.integer();
-            else layer.skip(tag);
+        try {
+            while (layer.more()) {
+                int tag = layer.integer();
+                if (tag == 10) name = layer.string();
+                else if (tag == 40) extent = layer.integer();
+                else layer.skip(tag);
+            }
+        } catch (IOException malformed) {
+            if (wantsUses && (name.equals("poi") || name.equals("landuse"))) return;
+            throw malformed;
         }
         Layer kind = switch (name) {
             case "building" -> Layer.BUILDING;
@@ -62,24 +85,136 @@ final class CityTile {
             case "water" -> Layer.WATER;
             case "landcover" -> Layer.LANDCOVER;
             case "landuse" -> Layer.LANDUSE;
+            case "poi" -> wantsUses ? Layer.POI : null;
             default -> null;
         };
         if (kind == null) return;
+        if (wantsUses && (kind == Layer.LANDUSE || kind == Layer.POI)) optional(records, kind, extent);
+        else features(records, kind, extent);
+    }
+
+    /** Reads a layer the tile can do without. A failure takes back all of that layer and none of the rest. */
+    private void optional(Reader records, Layer kind, int extent) {
+        if (kind == Layer.LANDUSE) {
+            // Grass, sand and pitches as every style reads them, but not at the expense of the tile's own budget.
+            int kept = areas.size(), tilePoints = points, tilePaths = paths;
+            points = landusePoints;
+            paths = landusePaths;
+            boolean read = true;
+            try { features(records.copy(), kind, extent); }
+            catch (IOException malformed) {
+                areas.subList(kept, areas.size()).clear();
+                read = false;
+            }
+            landusePoints = points;
+            landusePaths = paths;
+            points = tilePoints;
+            paths = tilePaths;
+            if (!read) return;
+        }
+        int keptPois = pois.size(), keptZones = zones.size();
+        try { useFeatures(records, kind, extent); }
+        catch (IOException malformed) {
+            pois.subList(keptPois, pois.size()).clear();
+            zones.subList(keptZones, zones.size()).clear();
+        }
+    }
+
+    private void useFeatures(Reader records, Layer kind, int extent) throws IOException {
         if (extent != EXTENT) throw new IOException("Unknown city tile extent");
         List<String> keys = new ArrayList<>();
         List<Object> values = new ArrayList<>();
         Reader features = records.copy();
+        dictionary(records, keys, values);
+        while (features.more()) {
+            int tag = features.integer();
+            if (tag != 18) {
+                features.skip(tag);
+                continue;
+            }
+            if ((kind == Layer.POI ? ++poiFeatures : ++zoneFeatures) > MAX_USE_FEATURES) throw new IOException("Too many city uses");
+            useFeature(features.message(), kind, keys, values);
+        }
+    }
+
+    /** A {@code poi} feature is one or more points; a {@code landuse} feature is polygons. */
+    private void useFeature(Reader f, Layer layerKind, List<String> keys, List<Object> values) throws IOException {
+        Reader tags = null, geometry = null;
+        int type = 0;
+        while (f.more()) {
+            int tag = f.integer();
+            switch (tag) {
+                case 18 -> tags = f.message();
+                case 24 -> type = f.integer();
+                case 34 -> geometry = f.message();
+                default -> f.skip(tag);
+            }
+        }
+        if (geometry == null || type != (layerKind == Layer.POI ? 1 : 3)) return;
+        String kind = "", sub = "";
+        while (tags != null && tags.more()) {
+            int k = tags.integer(), v = tags.integer();
+            if (k >= keys.size() || v >= values.size()) throw new IOException("Invalid city attribute");
+            if (keys.get(k).equals("class")) kind = values.get(v).toString();
+            else if (keys.get(k).equals("subclass")) sub = values.get(v).toString();
+        }
+        CityUse use = layerKind == Layer.POI ? CityUse.ofPoi(kind, sub) : CityUse.ofLanduse(kind);
+        if (use == CityUse.UNKNOWN) return;
+        boolean whole = CityUse.whole(kind, sub);
+        int x = 0, y = 0;
+        if (layerKind == Layer.POI) {
+            while (geometry.more()) {
+                int command = geometry.integer(), count = command >>> 3;
+                if ((command & 7) != 1 || count < 1 || pois.size() + (long) count > MAX_USE_FEATURES) throw new IOException("Invalid city point");
+                for (int i = 0; i < count; i++)
+                    pois.add(new CityUses.Poi(x = coord(x, geometry.signed()), y = coord(y, geometry.signed()), use, whole));
+            }
+            return;
+        }
+        List<int[]> rings = null;
+        while (geometry.more()) {
+            if (geometry.integer() != 9) throw new IOException("Invalid city path start");
+            x = coord(x, geometry.signed());
+            y = coord(y, geometry.signed());
+            int command = geometry.integer(), count = command >>> 3;
+            if ((command & 7) != 2 || count < 2 || count > 65535 || (zonePoints += count + 1) > MAX_USE_POINTS)
+                throw new IOException("Invalid city line length");
+            int[] ring = new int[2 + count * 2];
+            ring[0] = x;
+            ring[1] = y;
+            for (int i = 2; i < ring.length; i += 2) {
+                ring[i] = x = coord(x, geometry.signed());
+                ring[i + 1] = y = coord(y, geometry.signed());
+            }
+            if (geometry.integer() != 15) throw new IOException("Open city polygon");
+            long area = 0;
+            for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+                area += (long) ring[j] * ring[i + 1] - (long) ring[i] * ring[j + 1];
+            if (area > 0) zones.add(new CityUses.Zone(rings = new ArrayList<>(1), use));
+            if (rings != null && area != 0) rings.add(ring);
+        }
+    }
+
+    private void features(Reader records, Layer kind, int extent) throws IOException {
+        if (extent != EXTENT) throw new IOException("Unknown city tile extent");
+        List<String> keys = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        Reader features = records.copy();
+        dictionary(records, keys, values);
+        while (features.more()) {
+            int tag = features.integer();
+            if (tag == 18) feature(features.message(), kind, keys, values);
+            else features.skip(tag);
+        }
+    }
+
+    private static void dictionary(Reader records, List<String> keys, List<Object> values) throws IOException {
         while (records.more()) {
             int tag = records.integer();
             if (tag == 26) keys.add(records.string());
             else if (tag == 34) values.add(value(records.message()));
             else records.skip(tag);
             if (keys.size() > 65536 || values.size() > 131072) throw new IOException("City tile dictionary too large");
-        }
-        while (features.more()) {
-            int tag = features.integer();
-            if (tag == 18) feature(features.message(), kind, keys, values);
-            else features.skip(tag);
         }
     }
 

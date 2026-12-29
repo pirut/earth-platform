@@ -1,7 +1,21 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.CityUse;
+import io.earthplatform.geography.globe.RotatingCache;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import javax.annotation.Nullable;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -72,20 +86,104 @@ final class CityBuilding {
             0xba8523, 0x4d3324, 0x876b62, 0x7d7d73, 0xa0a6b3, 0x716d8a,
             0x575b5b, 0x4c532a, 0x677535, 0x36393d, 0x35303a, 0x89684f};
 
-    private final List<double[]> rings;
+    /** The outline, then any courtyards, as x, z pairs in either direction. Shared: never write to them. */
+    final List<double[]> rings;
     final double minX, maxX, minZ, maxZ;
     final int ground, bottom, height, top;
     final long id;
-    private final double ax, az, mid, across, depth, reach;
-    private final int front, storey, bay, rise, style, form;
+    /**
+     * The building's own axes: (ax, az) is the unit direction of its longest wall. A point's place along them is
+     * {@code u = ax*x + az*z - mid} and across them {@code v = ax*z - az*x - across}; the footprint reaches
+     * {@code reach} blocks each way along and {@code depth} each way across.
+     */
+    final double ax, az, mid, across, depth, reach;
+    /** The outline point that ends the longest wall, where the shell has its door. That wall starts at the point before it. */
+    final int front;
+    /** Blocks from one floor block to the next, columns from one window to the next, and blocks the roof rises above the eaves. */
+    final int storey, bay, rise;
+    private final int style, form;
     private final Palette palette;
-    private final Block wall;
-    private final boolean tower, house, hipped, parapet, mansard, coastal, terraced, solidRail;
+    /** What the outer walls are made of. */
+    final Block wall;
+    final boolean tower, house;
+    private final boolean hipped, parapet, mansard, coastal, terraced, solidRail;
     private final Block roofMaterial;
     // Warm coast only: the opaque stand-in for glass in distant voxels, and the flat deck inside a tiled rim.
     private final Block proxy, deck;
     private final long look;
     private final boolean bearing;
+    /** Unknown in styles before streets-v4. */
+    final CityUse use;
+    final long seed;
+    private final boolean streets;
+    // Only streets-v4 keeps these two, for its rooms.
+    private final CityPlan.Terrain terrain;
+    private final CityBuilding split;
+    private volatile CityRooms rooms;
+    // Shared, as few of the many buildings are being planned at any moment.
+    private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
+    private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
+    static final int MAX_REQUESTED = 16;
+
+    /**
+     * The building this is a part of, or itself. A surveyed tower is split into a podium and towers, each furnished
+     * on its own; the id, outline and axes here are the same for all of them, so stairs and lifts can line up.
+     */
+    CityBuilding whole() { return split == null ? this : split; }
+
+    /**
+     * What is mapped within at least {@code margin} blocks of the whole building, itself left out: the neighbours that make
+     * it a terrace, and the streets its walls can face. Meant for a {@link CityRooms} constructor. It is the same
+     * whichever cube asks. It can wait for a download, and throws if the map can't be had yet; the cube is then made later.
+     * The server thread never gets here through {@link #rooms()}. If it asks directly this always throws, even for a
+     * map that is in memory.
+     */
+    CitySource.Features nearby(int margin) {
+        CityBuilding all = whole();
+        int x0 = (int) Math.floor(all.minX) - margin, z0 = (int) Math.floor(all.minZ) - margin;
+        int wide = (int) Math.ceil(all.maxX - x0) + margin, deep = (int) Math.ceil(all.maxZ - z0) + margin;
+        // Square windows no larger than the short side, so a long building doesn't ask for map far beyond its walls.
+        int step = Math.min(Math.clamp(Math.min(wide, deep), 64, 256), Math.max(wide, deep));
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        Set<CitySource.Road> roads = new LinkedHashSet<>();
+        for (int z = 0; z < deep; z += step) for (int x = 0; x < wide; x += step) {
+            // The last window of a row or column is pulled back to end with it.
+            CitySource.Features found = terrain == null ? null : terrain.nearby(
+                    x0 + Math.max(0, Math.min(x, wide - step)), z0 + Math.max(0, Math.min(z, deep - step)), step);
+            if (found == null) continue;
+            for (Building b : found.buildings()) if (b.id() != all.id) buildings.putIfAbsent(b.id(), b);
+            roads.addAll(found.roads());
+        }
+        return new CitySource.Features(List.copyOf(buildings.values()), List.copyOf(roads));
+    }
+
+    /**
+     * This building's interior, planned on first use; null in styles before streets-v4. Ask for near cubes only.
+     *
+     * <p>Workers that ask at once share one plan, or its one failure, and a later request tries a failed plan again. The
+     * server thread never plans or waits: without a plan it asks a worker for one and throws at once.
+     */
+    @Nullable CityRooms rooms() {
+        if (!streets) return null;
+        CityRooms plan = rooms;
+        if (plan != null) return plan;
+        Executor workers = terrain.roomWorkers();
+        if (workers == null) return planRooms();
+        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) workers.execute(() -> {
+            try { planRooms(); }
+            catch (MissingTerrainException pending) { /* A later request can retry. */ }
+            finally { REQUESTED.remove(this); }
+        });
+        throw new MissingTerrainException("Awaiting the rooms of building " + id);
+    }
+
+    private CityRooms planRooms() {
+        return RotatingCache.singleFlight(PLANNING, this, () -> {
+            CityRooms plan = rooms;
+            if (plan == null) rooms = plan = terrain.planRooms(this);
+            return plan;
+        });
+    }
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -96,6 +194,10 @@ final class CityBuilding {
     CityBuilding(Building feature, long seed, CityPlan.Terrain terrain) {
         rings = feature.rings();
         id = feature.id();
+        use = feature.use();
+        this.seed = seed;
+        streets = terrain.streetCities();
+        this.terrain = streets ? terrain : null;
         long hash = mix(id ^ seed);
         double[] outline = rings.getFirst();
         int face = 0;
@@ -132,6 +234,7 @@ final class CityBuilding {
         bearing = detailed && feature.parent() != null && feature.base() == 0;
         if (detailed && feature.parent() != null) {
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
+            split = streets ? parent : null;
             ground = parent.ground;
             bottom = ground + feature.base();
             height = feature.height() - feature.base();
@@ -157,6 +260,7 @@ final class CityBuilding {
             terraced = false;
             return;
         }
+        split = null;
         int x = (int) Math.floor((left + right) / 2), z = (int) Math.floor((north + south) / 2);
         double scale = terrain.scale(x, z);
         double area = (hi - lo) * depth * 2 * scale * scale;
@@ -393,18 +497,50 @@ final class CityBuilding {
         };
     }
 
-    /** A single stack in a footprint. Depth, door and window positions use the nearest facade. */
-    record Slice(CityBuilding building, int roof, int eave, int along, int u, int v,
+    /**
+     * A single stack in a footprint. Depth, door and window positions use the nearest facade. {@code x} and {@code z}
+     * are the exact block sampled, {@code u} and {@code v} its place along and across the building's own axes, and
+     * {@code wall} the way out through the nearest facade.
+     */
+    record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
                  double end, int kit) {
         int bottom() { return building.bottom; }
-        BlockState state(int y, int voxel) { return building.block(this, y, voxel).defaultBlockState(); }
+        /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
+        BlockState shell(int y) { return building.block(this, y, 1).defaultBlockState(); }
+        BlockState state(int y, int voxel, CitySampling purpose) {
+            BlockState shell = building.block(this, y, voxel).defaultBlockState();
+            if (purpose != CitySampling.NEAR) return shell;
+            CityRooms rooms = building.rooms();
+            return rooms == null ? shell
+                    : rooms.state(x, y, z, Math.floorDiv(y - building.bottom, building.storey), wall, inset, shell);
+        }
+        @Nullable CompoundTag blockEntity(int y, BlockState placed) {
+            CityRooms rooms = building.rooms();
+            if (rooms == null || shell(y) == placed || state(y, 1, CitySampling.NEAR) != placed) return null;
+            CompoundTag tag = rooms.blockEntity(x, y, z, placed);
+            return tag == null ? new CompoundTag() : tag;
+        }
+    }
+
+    /** Whether a ring runs clockwise on the map: with it, the outside of the ring is to the left. */
+    static boolean clockwise(double[] ring) {
+        double area = 0;
+        for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) area += ring[j] * ring[i+1] - ring[i] * ring[j+1];
+        return area > 0;
+    }
+
+    /** The compass direction closest to (nx, nz). */
+    private static Direction towards(double nx, double nz) {
+        return Math.abs(nx) > Math.abs(nz) ? nx > 0 ? Direction.EAST : Direction.WEST : nz > 0 ? Direction.SOUTH : Direction.NORTH;
     }
 
     Slice sample(double x, double z, int voxel) {
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
         double closest = Double.MAX_VALUE, along = 0, end = 0;
+        double wallX = 0, wallZ = 0;
+        double[] standing = null;
         for (double[] ring : rings) {
             for (int i = 0, j = ring.length - 2; i < ring.length; j=i, i+=2) {
                 double px = ring[j], pz = ring[j+1], dx = ring[i]-px, dz = ring[i+1]-pz;
@@ -415,6 +551,10 @@ final class CityBuilding {
                 double rx = x - (px+t*dx), rz = z - (pz+t*dz), d = rx*rx + rz*rz;
                 if (d < closest) {
                     closest = d;
+                    // The way to the wall, or for a point that stands on it, across it.
+                    standing = d > 1e-12 ? null : ring;
+                    wallX = standing == null ? -rx : dz;
+                    wallZ = standing == null ? -rz : -dx;
                     double length = Math.sqrt(len2);
                     along = t * length;
                     end = Math.min(along, length - along);
@@ -424,6 +564,11 @@ final class CityBuilding {
             }
         }
         if (!inside) return null;
+        // Mapped and joined rings run either way round. Across means out of an outline, but into a courtyard.
+        if (standing != null && clockwise(standing) != (standing == rings.getFirst())) {
+            wallX = -wallX;
+            wallZ = -wallZ;
+        }
         double distance = Math.sqrt(closest);
         double u = ax*x + az*z - mid, v = ax*z - az*x - across;
         boolean edge = distance < 1.05;
@@ -463,8 +608,9 @@ final class CityBuilding {
             else if (distance < 3.2) roof = top - Math.min(6, height / 10);
         }
         if (roof < top) kit = 0;
-        return new Slice(this, roof, eave, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                edge, door, end < 1, chimney, dormer, distance, end, kit);
+        return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, eave, (int) Math.floor(along),
+                (int) Math.floor(u), (int) Math.floor(v), towards(wallX, wallZ), edge,
+                door, end < 1, chimney, dormer, distance, end, kit);
     }
 
     private boolean plant(double u, double v) {

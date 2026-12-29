@@ -209,7 +209,9 @@ public final class CubicSettings {
                 String relief = reliefVersion(properties.getProperty("earth.relief", ""), file);
                 if (EarthGenerator.RELIEF_V1.equals(relief)) earth.enableReliefV1();
                 else if (EarthGenerator.RELIEF_V2.equals(relief)) earth.enableReliefV2();
-                if (shoreV1(properties.getProperty("earth.shore", ""), file)) earth.enableShoreV1();
+                String shore = shoreVersion(properties.getProperty("earth.shore", ""), file);
+                if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
+                else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
                 if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
                 yield earth;
             }
@@ -231,7 +233,7 @@ public final class CubicSettings {
         earth(properties, earth, name);
         if (cities) {
             properties.setProperty("earth.cities", CitySource.ID);
-            properties.setProperty("earth.cityStyle", CityEarthGenerator.Style.HORIZON_V3.pin());
+            properties.setProperty("earth.cityStyle", cityStyleSetting().pin());
         }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }
@@ -322,8 +324,15 @@ public final class CubicSettings {
 
     /** New worlds use relief v2 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
     static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V2)); }
-    /** New worlds use shore v1 unless explicitly off. */
-    static String shoreSetting() { return detailV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
+    /** New worlds use shore v1 unless explicitly set to the experimental v2, or off. */
+    static String shoreSetting() { return shoreVersion(newWorldDetailSetting("earthplatform.earth.shore", EarthGenerator.SHORE_V1)); }
+    /** New city worlds use horizon-v3 unless explicitly set to the experimental streets-v4. Older styles are for saves that have them. */
+    static CityEarthGenerator.Style cityStyleSetting() {
+        String value = System.getProperty("earthplatform.earth.cityStyle");
+        if (value == null || CityEarthGenerator.Style.HORIZON_V3.pin().equals(value)) return CityEarthGenerator.Style.HORIZON_V3;
+        if (CityEarthGenerator.Style.STREETS_V4.pin().equals(value)) return CityEarthGenerator.Style.STREETS_V4;
+        throw new IllegalStateException("Unsupported earth.cityStyle '" + value + "' in -Dearthplatform.earth.cityStyle");
+    }
     /** New worlds use forest v1 unless explicitly off. */
     static String forestSetting() { return detailV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
 
@@ -344,7 +353,10 @@ public final class CubicSettings {
         String version = reliefVersion(value);
         if (!version.isEmpty()) properties.setProperty("earth.relief", version);
     }
-    static void pinShore(Properties properties, String value) { pinOptInV1(properties, "earth.shore", value, EarthGenerator.SHORE_V1); }
+    static void pinShore(Properties properties, String value) {
+        String version = shoreVersion(value);
+        if (!version.isEmpty()) properties.setProperty("earth.shore", version);
+    }
     static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
 
     private static void pinOptInV1(Properties properties, String key, String value, String expected) {
@@ -359,8 +371,14 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported earth.relief '" + value + "'");
     }
 
+    static String shoreVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (EarthGenerator.SHORE_V1.equals(value) || EarthGenerator.SHORE_V2.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.shore '" + value + "'");
+    }
+
     static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
-    static boolean isShoreV1(String value) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1); }
+    static boolean isShoreV1(String value) { return EarthGenerator.SHORE_V1.equals(shoreVersion(value)); }
     static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
 
     private static boolean parseV1Pin(String key, String value, String expected) {
@@ -373,7 +391,10 @@ public final class CubicSettings {
         try { return reliefVersion(value); }
         catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.relief '" + value + "' in " + file, failure); }
     }
-    private static boolean shoreV1(String value, Path file) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1, file); }
+    private static String shoreVersion(String value, Path file) {
+        try { return shoreVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.shore '" + value + "' in " + file, failure); }
+    }
     private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
 
     private static boolean parseV1Pin(String key, String value, String expected, Path file) {
@@ -434,7 +455,7 @@ public final class CubicSettings {
 
     private static String baselineElevation() {
         String pin = TerrariumTileSource.V2_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.GEOID_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.LAKE_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.rema"))) pin += "+" + RemaElevation.DATASET_ID;
@@ -503,6 +524,13 @@ public final class CubicSettings {
                 layers.add(new CopernicusFill(copernicus(), (zoom, x, y) -> made[0].cleaned(zoom, x, y),
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER, true, 512));
+            }
+            else if (CopernicusFill.LAKE_ID.equals(ids[i])) {
+                WorldCoverSource cover = cover();
+                layers.add(new CopernicusFill(copernicus(), CopernicusFill.Tiles.of(() -> made[0]),
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.WATER, 512));
             }
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());
@@ -711,13 +739,14 @@ public final class CubicSettings {
     /**
      * Resolves which elevation pin {@link #bareEarth(String)} computes bare-earth fields from. Pre-DGM5 legacy
      * pins stay frozen on {@link #legacyBaseline()}; any pin containing {@value Dgm5Elevation#ID},
-     * {@value TerrariumTileSource#V2_ID}, or {@value CopernicusFill#GEOID_ID} passes through directly.
+     * {@value TerrariumTileSource#V2_ID}, {@value CopernicusFill#GEOID_ID} or {@value CopernicusFill#LAKE_ID} passes through directly.
      */
     static String bareEarthPin(String pin) {
         for (String token : pin.split("\\+")) {
             if (Dgm5Elevation.ID.equals(token)
                     || TerrariumTileSource.V2_ID.equals(token)
-                    || CopernicusFill.GEOID_ID.equals(token)) {
+                    || CopernicusFill.GEOID_ID.equals(token)
+                    || CopernicusFill.LAKE_ID.equals(token)) {
                 return pin;
             }
         }
@@ -727,14 +756,15 @@ public final class CubicSettings {
     /**
      * Resolves the {@link BareEarth} disk cache directory for an elevation pin. Legacy v1 pins keep the
      * existing {@value BareEarth#ID} folder; non-legacy pins (using {@value TerrariumTileSource#V2_ID} or
-     * {@value CopernicusFill#GEOID_ID}) use a namespaced subfolder so v1 and v2 caches never cross-contaminate.
+     * {@value CopernicusFill#GEOID_ID}) use a namespaced subfolder so v1 and v2 caches never cross-contaminate, and
+     * {@value CopernicusFill#LAKE_ID} its own beside them.
      */
     static Path bareEarthCache(Path cacheRoot, String elevationPin) {
         Path base = cacheRoot.resolve(BareEarth.ID);
         boolean hasV2 = false, hasGeoid = false;
         for (String token : elevationPin.split("\\+")) {
             if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
-                    || UsgsElevation.DETAILED_ID.equals(token)) base = base.resolve(token);
+                    || UsgsElevation.DETAILED_ID.equals(token) || CopernicusFill.LAKE_ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }

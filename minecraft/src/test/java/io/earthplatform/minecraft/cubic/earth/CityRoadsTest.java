@@ -138,8 +138,8 @@ class CityRoadsTest {
         var axis = new Road(-64,8,128,8,"secondary",false,false,false,0,0,0,
                 info("United States of America",true,0,2,7,50));
         var rendered = plan(new Plain(),0,1,axis);
-        assertTrue(rendered.cells[8*16].state(64,1).is(YELLOW_TERRACOTTA));
-        assertTrue(rendered.cells[7*16].state(64,1).is(GRAY_CONCRETE));
+        assertTrue(rendered.cells[8*16].state(64, 1, CitySampling.NEAR).is(YELLOW_TERRACOTTA));
+        assertTrue(rendered.cells[7*16].state(64, 1, CitySampling.NEAR).is(GRAY_CONCRETE));
     }
 
     @Test void pathsDirtAccessLanesAndResidentialStreetsHaveNoInventedPaint() {
@@ -197,10 +197,10 @@ class CityRoadsTest {
         var b = plan(new Plain(),0,1,clipped);
         var c = plan(new Plain(),0,1,reversed);
         for (int i=0;i<256;i++) {
-            assertEquals(a.cells[i] == null ? null : a.cells[i].state(64,1),b.cells[i] == null ? null : b.cells[i].state(64,1));
+            assertEquals(a.cells[i] == null ? null : a.cells[i].state(64, 1, CitySampling.NEAR),b.cells[i] == null ? null : b.cells[i].state(64, 1, CitySampling.NEAR));
             // A centre stripe is half open in segment-local side, so geometry reversal changes
             // the selected neighbour only at an exact paint tie; this fixture avoids those ties.
-            assertEquals(a.cells[i] == null ? null : a.cells[i].state(64,1),c.cells[i] == null ? null : c.cells[i].state(64,1));
+            assertEquals(a.cells[i] == null ? null : a.cells[i].state(64, 1, CitySampling.NEAR),c.cells[i] == null ? null : c.cells[i].state(64, 1, CitySampling.NEAR));
         }
     }
 
@@ -212,8 +212,8 @@ class CityRoadsTest {
         assertSame(GRAY_CONCRETE,profile.paving(0,0,0,1,0,true,1));
         var cross = new Road(8.5,-64,8.5,128,"secondary",false,false,false,0,0,0,r.info());
         var p = plan(new Plain(),0,1,r,cross);
-        assertTrue(p.cells[8*16+8].state(64,1).is(GRAY_CONCRETE));
-        assertTrue(p.cells[8*16+13].state(64,1).is(WHITE_CONCRETE),"Inferred approach crossing outside junction core");
+        assertTrue(p.cells[8*16+8].state(64, 1, CitySampling.NEAR).is(GRAY_CONCRETE));
+        assertTrue(p.cells[8*16+13].state(64, 1, CitySampling.NEAR).is(WHITE_CONCRETE),"Inferred approach crossing outside junction core");
     }
 
     @Test void aSimpleMappedBendDoesNotInventAnApproachCrosswalk() {
@@ -221,7 +221,7 @@ class CityRoadsTest {
         var first = new Road(-64,8.5,8.5,8.5,"secondary",false,false,false,0,0,0,info);
         var second = new Road(8.5,8.5,8.5,128,"secondary",false,false,false,0,0,0,info);
         var p = plan(new Plain(),0,1,first,second);
-        assertTrue(p.cells[8*16+3].state(64,1).is(GRAY_CONCRETE));
+        assertTrue(p.cells[8*16+3].state(64, 1, CitySampling.NEAR).is(GRAY_CONCRETE));
     }
 
     // Non-axis-aligned, shared mapped endpoints reproduce computed offsets just beyond length
@@ -246,7 +246,7 @@ class CityRoadsTest {
             assertEquals(a == null,b == null,"Cell presence: " + i);
             if (a == null) continue;
             assertEquals(a.top(),b.top(),"Surface level: " + i);
-            for (int y=62;y<=70;y++) assertEquals(a.state(y,1),b.state(y,1),"Paint/grade at cell " + i + ", y=" + y);
+            for (int y=62;y<=70;y++) assertEquals(a.state(y, 1, CitySampling.NEAR),b.state(y, 1, CitySampling.NEAR),"Paint/grade at cell " + i + ", y=" + y);
         }
     }
 
@@ -271,11 +271,11 @@ class CityRoadsTest {
             var p = plan(grade,0,1,roads);
             for (int z=7;z<=8;z++) for (int x=7;x<=8;x++) {
                 assertEquals(65,p.cells[z*16+x].top(),"Grade is anchored at mapped (8,8)");
-                assertTrue(p.cells[z*16+x].state(65,1).is(GRAY_CONCRETE),"No longitudinal paint in the core");
-                assertTrue(p.cells[z*16+x].state(66,1).isAir());
+                assertTrue(p.cells[z*16+x].state(65, 1, CitySampling.NEAR).is(GRAY_CONCRETE),"No longitudinal paint in the core");
+                assertTrue(p.cells[z*16+x].state(66, 1, CitySampling.NEAR).isAir());
             }
-            assertTrue(p.cells[3*16+8].state(65,1).is(WHITE_CONCRETE),"White approach stripe");
-            assertTrue(p.cells[3*16+9].state(65,1).is(GRAY_CONCRETE),"Asphalt gap beside the stripe");
+            assertTrue(p.cells[3*16+8].state(65, 1, CitySampling.NEAR).is(WHITE_CONCRETE),"White approach stripe");
+            assertTrue(p.cells[3*16+9].state(65, 1, CitySampling.NEAR).is(GRAY_CONCRETE),"Asphalt gap beside the stripe");
             for (int mask=0;mask<(1<<arms);mask++) {
                 Road[] directed = roads.clone();
                 for (int i=0;i<arms;i++) if ((mask & (1<<i)) != 0) directed[i] = reversed(directed[i]);
@@ -297,11 +297,11 @@ class CityRoadsTest {
                 new Road(third.x(),third.z(),8,8,"secondary",false,false,false,0,0,0,ramp),
                 new Road(third.x(),third.z(),8,8,"secondary",false,false,false,0,0,0,expressway))) {
             var p = plan(new Plain(),0,1,a,bend,extra);
-            assertTrue(p.cells[2*16+8].state(64,1).is(GRAY_CONCRETE),"Two eligible arms do not create a crossing");
+            assertTrue(p.cells[2*16+8].state(64, 1, CitySampling.NEAR).is(GRAY_CONCRETE),"Two eligible arms do not create a crossing");
             assertNodeOrders(new Plain(),p,new Road[]{a,bend,extra},0);
         }
         var simple = plan(new Plain(),0,1,a,bend);
-        assertTrue(simple.cells[2*16+8].state(64,1).is(GRAY_CONCRETE));
+        assertTrue(simple.cells[2*16+8].state(64, 1, CitySampling.NEAR).is(GRAY_CONCRETE));
     }
 
     @Test void finiteSegmentToleranceDoesNotCreateJunctionsPastMappedEnds() {
@@ -310,7 +310,7 @@ class CityRoadsTest {
             var first = new Road(-64,1.5,1.5-gap,1.5,"secondary",false,false,false,0,0,0,info);
             var second = new Road(1.5,-64,1.5,128,"secondary",false,false,false,0,0,0,info);
             var p = plan(new Plain(),0,1,first,second);
-            assertTrue(p.cells[1*16+1].state(64,1).is(YELLOW_TERRACOTTA),"No paint suppression beyond end: " + gap);
+            assertTrue(p.cells[1*16+1].state(64, 1, CitySampling.NEAR).is(YELLOW_TERRACOTTA),"No paint suppression beyond end: " + gap);
             assertSamePlan(p,plan(new Plain(),0,1,second,first));
         }
     }
@@ -322,7 +322,7 @@ class CityRoadsTest {
         };
         var r = road("secondary",info("United States of America",true,0,2,7,50));
         var p = plan(ditch,0,1,r);
-        assertTrue(p.cells[8*16].state(65,1).is(GRAY_CONCRETE));
+        assertTrue(p.cells[8*16].state(65, 1, CitySampling.NEAR).is(GRAY_CONCRETE));
     }
 
     @Test void bridgeKeepsItsWaterAndDoesNotAcquireInferredCrossingsOrSidewalks() {
@@ -336,7 +336,7 @@ class CityRoadsTest {
             @Override public int water(int x,int z) { return 64; }
         };
         var p = plan(river,0,1,bridge);
-        assertNull(p.cells[8*16+6].state(64,1),"Water below the genuine bridge deck survives");
+        assertNull(p.cells[8*16+6].state(64, 1, CitySampling.NEAR),"Water below the genuine bridge deck survives");
         var untagged = new Road(-64,8.5,128,8.5,"secondary",false,false,false,0,0,0,bridge.info());
         assertSame(CityPlan.EMPTY,plan(river,0,1,untagged));
     }
@@ -350,7 +350,7 @@ class CityRoadsTest {
         var a = plan(plain,0,1,legacy);
         var b = plan(plain,0,1,tagged);
         for (int i=0;i<256;i++) for (int y=63;y<=70;y++)
-            assertEquals(a.cells[i] == null ? null : a.cells[i].state(y,1),b.cells[i] == null ? null : b.cells[i].state(y,1));
+            assertEquals(a.cells[i] == null ? null : a.cells[i].state(y, 1, CitySampling.NEAR),b.cells[i] == null ? null : b.cells[i].state(y, 1, CitySampling.NEAR));
         var horizon = new Plain();
         plan(horizon,0,1,tagged,road("secondary",info("Australia",true,0,2,7,50)));
         assertEquals(1,horizon.scales);

@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.earthplatform.minecraft.cubic.CubeWorld;
+import io.earthplatform.minecraft.cubic.Cubic;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,12 +36,13 @@ class ModCompatMixinsTest {
             Set<String> common = names(root.getAsJsonArray("mixins"));
             Set<String> client = names(root.getAsJsonArray("client"));
 
-            for (String m : List.of("ImmersiveVehiclesWorldMixin", "ImmersiveVehiclesEntityMixin")) {
+            for (String m : List.of("ImmersiveVehiclesWorldMixin", "ImmersiveVehiclesEntityMixin", "ImmersiveVehiclesTickMixin",
+                    "SuperbWarfareBlockReadsMixin", "SuperbWarfareHitHeightMixin")) {
                 assertTrue(common.contains(m), "Expected common mixin " + m);
                 assertFalse(client.contains(m), "Common mixin must not also be in client: " + m);
             }
             for (String m : List.of("RagdollifiedTickMixin", "BloodyBitsSpatterMixin",
-                    "WakesCubicHeightMixin")) {
+                    "WakesCubicHeightMixin", "GrassierGrassSectionMixin", "GrassierGrassRegionMixin", "PhysicsModWaterSnowMixin")) {
                 assertTrue(client.contains(m), "Expected client mixin " + m);
                 assertFalse(common.contains(m), "Client mixin must not be in common: " + m);
             }
@@ -55,7 +57,18 @@ class ModCompatMixinsTest {
         assertFalse(plugin.shouldApplyMixin("com.leclowndu93150.wakes.simulation.WakeHandler", pkg + "WakesCubicHeightMixin"));
         assertFalse(plugin.shouldApplyMixin("mcinterface1211.WrapperWorld", pkg + "ImmersiveVehiclesWorldMixin"));
         assertFalse(plugin.shouldApplyMixin("mcinterface1211.BuilderEntityExisting", pkg + "ImmersiveVehiclesEntityMixin"));
+        assertFalse(plugin.shouldApplyMixin("minecrafttransportsimulator.baseclasses.EntityManager", pkg + "ImmersiveVehiclesTickMixin"));
+        assertFalse(plugin.shouldApplyMixin("com.atsuishio.superbwarfare.entity.projectile.FastThrowableProjectile", pkg + "SuperbWarfareHitHeightMixin"));
+        assertFalse(plugin.shouldApplyMixin("net.diebuddies.config.ConfigClient", pkg + "PhysicsModWaterSnowMixin"));
         assertTrue(plugin.shouldApplyMixin("net.minecraft.world.level.Level", "io.earthplatform.minecraft.cubic.mixin.CubicLevelMixin"));
+    }
+
+    @Test void physicsModsWaterAndSnowAreOffOnlyInCubicWorlds() {
+        assertTrue(OptionalMixins.appliesOnFabric("io.earthplatform.minecraft.cubic.mixin.compat.PhysicsModWaterSnowMixin"));
+        assertFalse(PhysicsModCompat.cubic(null), "no level");
+        assertFalse(PhysicsModCompat.cubic(Level.OVERWORLD), "not cubic");
+        assertFalse(PhysicsModCompat.cubic(Level.NETHER), "not cubic");
+        assertTrue(PhysicsModCompat.cubic(Cubic.LEVEL));
     }
 
     /**
@@ -66,7 +79,8 @@ class ModCompatMixinsTest {
      */
     @Test void fabricCompatMixinsRemapTheirMinecraftTargets() throws Exception {
         String pkg = "io.earthplatform.minecraft.cubic.mixin.compat.";
-        for (String name : List.of("XaeroMinimapWriterMixin", "XaeroWorldMapWriterMixin", "XaeroWorldMapDimensionMixin", "XaeroWorldMapSlopeMixin")) {
+        for (String name : List.of("XaeroMinimapWriterMixin", "XaeroWorldMapWriterMixin", "XaeroWorldMapDimensionMixin", "XaeroWorldMapSlopeMixin",
+                "GrassierGrassSectionMixin", "GrassierGrassRegionMixin")) {
             assertTrue(OptionalMixins.appliesOnFabric(pkg + name), name + " should apply on Fabric");
         }
         assertFalse(OptionalMixins.appliesOnFabric(pkg + "WorldEditWorldMixin"), "untested compat mixins stay NeoForge-only");
