@@ -10,6 +10,7 @@ import io.earthplatform.minecraft.cubic.earth.LakeLevels.Answer;
 import io.earthplatform.minecraft.cubic.earth.LakeLevels.Water;
 import io.earthplatform.minecraft.cubic.earth.LakeLevels.Why;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -250,9 +251,220 @@ class LakeLevelsTest {
         Wet lake = circle(0, 0, 300);
         LakeLevels.Ground ground = (x, z) -> lake.at(x, z) ? 475 : x < 0 ? 472 : 476;
         assertEquals(475, Country.of(lake, ground).levels().at(0, 0).surface(), 1e-6);
-        // The world raises ground up to four blocks under the water beside it, and no more.
-        LakeLevels.Ground lower = (x, z) -> lake.at(x, z) ? 475 : x < 0 ? 469 : 476;
-        assertEquals(473, Country.of(lake, lower).levels().at(0, 0).surface(), 1e-6);
+        // A dam ten metres high over a quarter of the shore, and one of thirty over a third: the water was measured.
+        assertEquals(300, Country.of(lake, (x, z) -> lake.at(x, z) ? 300 : x < -200 ? 290 : 301).levels().at(0, 0).surface(), 1e-6);
+        assertEquals(300, Country.of(lake, (x, z) -> lake.at(x, z) ? 300 : x < -150 ? 270 : 301).levels().at(0, 0).surface(), 1e-6);
+        // A pond of one cell has one reading, which proves nothing: it does not stand fifteen metres over its bank.
+        assertFalse(Country.of((x, z) -> x >= 0 && x < 8 && z >= 0 && z < 8, (x, z) -> x >= 0 && x < 8 && z >= 0 && z < 8 ? 48 : 33).levels().at(4, 4).level());
+        // A tarn under walls twelve metres high all round.
+        Answer tarn = Country.of(lake, (x, z) -> lake.at(x, z) ? 900 : 912).levels().at(0, 0);
+        assertTrue(tarn.level(), tarn.toString());
+        assertEquals(900, tarn.surface(), 1e-6);
+    }
+
+    // Water at more than one height, joined ------------------------------------------------------
+
+    private static Wet river(double x0, double x1, double width) { return (x, z) -> x >= x0 && x < x1 && Math.abs(z) < width / 2; }
+
+    private static Wet either(Wet a, Wet b) { return (x, z) -> a.at(x, z) || b.at(x, z); }
+
+    /** No column may stand more than a few metres over or under its own ground, however the water is told apart. */
+    private static void fits(LakeLevels levels, Wet water, LakeLevels.Ground ground, int x0, int z0, int x1, int z1, double most) {
+        for (int[] at : columns(water, x0, z0, x1, z1, 9)) {
+            Answer answer = levels.at(at[0], at[1]);
+            if (answer.level()) assertEquals(ground.metres(at[0], at[1]), answer.surface(), most, "at " + at[0] + "," + at[1] + " " + answer);
+        }
+    }
+
+    @Test
+    void aRiverIsCutOffTheLakeItLeavesOrFeeds() {
+        // Radius of the lake, length of the river, and how far it falls (or climbs) from the lake.
+        for (int[] c : new int[][] {{1500, 1500, -60}, {1500, 1500, 60}, {600, 800, 32}, {600, 800, -32}, {100, 3000, -60}, {300, 900, -20}, {300, 400, 14}}) {
+            for (int shift : new int[] {0, 8, 72}) {
+                int radius = c[0], end = radius + c[1];
+                Wet lake = circle(shift, 0, radius), water = either(lake, river(shift, shift + end, 24));
+                LakeLevels.Ground ground = (x, z) -> 500 + c[2] * Math.clamp((x - shift - radius) / (double) c[1], 0, 1);
+                LakeLevels levels = Country.of(water, ground).levels();
+                String what = Arrays.toString(c) + " moved " + shift;
+                assertEquals(500, only(levels, columns(lake, shift - radius, -radius, shift + radius - 20, radius, 23)).surface(), 1e-6, what);
+                assertFalse(levels.at(shift + end - 5, 0).level(), what);
+                assertFalse(levels.at(shift + radius + c[1] / 2, 0).level(), what);
+                fits(levels, water, ground, shift + radius, -20, shift + end, 20, 5);
+            }
+        }
+    }
+
+    @Test
+    void aNoisyLakeKeepsItsLevelOverItsOutlet() {
+        Wet lake = circle(0, 0, 300), water = either(lake, river(0, 1100, 24));
+        LakeLevels.Ground ground = (x, z) -> 100 - 12 * Math.clamp((x - 300) / 800.0, 0, 1) + noise(x, z, 3);
+        LakeLevels levels = Country.of(water, ground).levels();
+        double surface = only(levels, columns(lake, -300, -300, 280, 300, 11)).surface();
+        assertTrue(surface >= 97 && surface <= 100, "" + surface);
+        assertFalse(levels.at(1090, 0).level());
+    }
+
+    @Test
+    void joinedLakesAtDifferentHeightsKeepTheirOwn() {
+        // By a channel one cell wide.
+        Wet big = (x, z) -> x >= 0 && x < 400 && z >= 0 && z < 400, small = (x, z) -> x >= 440 && x < 640 && z >= 0 && z < 200;
+        Wet joined = (x, z) -> big.at(x, z) || small.at(x, z) || x >= 400 && x < 440 && z >= 96 && z < 104;
+        LakeLevels levels = Country.of(joined, (x, z) -> x < 420 ? 100 : 70).levels();
+        assertEquals(100, only(levels, columns(big, 0, 0, 400, 400, 7)).surface(), 1e-6);
+        assertEquals(70, only(levels, columns(small, 440, 0, 640, 200, 7)).surface(), 1e-6);
+        // A smaller lake and a pond touching a big one.
+        for (int[] c : new int[][] {{150, 88}, {20, 85}, {60, 110}}) {
+            Wet lake = circle(0, 0, 400), other = circle(395 + c[0], 0, c[0]);
+            LakeLevels two = Country.of(either(lake, other), (x, z) -> lake.at(x, z) ? 100 : x < 395 ? 101 : c[1]).levels();
+            assertEquals(100, two.at(0, 0).surface(), 1e-6);
+            assertEquals(100, two.at(-300, 100).surface(), 1e-6);
+            Answer own = two.at(395 + c[0], 0);
+            if (own.level()) assertEquals(c[1], own.surface(), 1, "radius " + c[0]);
+        }
+        // Two as big as each other over a wide neck: no telling whose level the neck is.
+        Wet west = circle(0, 0, 300), east = circle(500, 0, 300);
+        for (double rough : new double[] {0, 3}) {
+            LakeLevels.Ground ground = (x, z) -> (x < 250 ? 100 : 88) + noise(x, z, rough);
+            fits(Country.of(either(west, east), ground).levels(), either(west, east), ground, -300, -300, 800, 300, 7);
+        }
+    }
+
+    @Test
+    void aRiverIsARiverWhereverTheGridCutsIt() {
+        for (int shift = 0; shift < 128; shift += 8) {
+            int s = shift;
+            Wet bend = (x, z) -> x >= s && x < s + 280 && Math.abs(z - s - 50 * Math.sin((x - s) / 280.0 * 2 * Math.PI)) < 18;
+            Object[][] rivers = {
+                    {"240 by 40 falling 12", (Wet) (x, z) -> x >= s && x < s + 240 && z >= s && z < s + 40, 12 / 240.0},
+                    {"1024 by 80 falling 9", (Wet) (x, z) -> x >= s && x < s + 1024 && z >= s && z < s + 80, 9 / 1024.0},
+                    {"bend falling 15", bend, 15 / 280.0},
+                    {"4 km by 200 falling 6", (Wet) (x, z) -> x >= s && x < s + 4000 && z >= s && z < s + 200, 6 / 4000.0},
+                    {"stream falling 14", (Wet) (x, z) -> x >= s && x < s + 200 && z >= s && z < s + 16, 14 / 200.0}};
+            for (Object[] river : rivers) {
+                double fall = (double) river[2];
+                LakeLevels levels = Country.of((Wet) river[1], (x, z) -> 200 - (x - s) * fall).levels();
+                for (int[] at : columns((Wet) river[1], s, s - 80, s + 4000, s + 210, 13))
+                    assertEquals(Why.SLOPES, levels.at(at[0], at[1]).why(), river[0] + " moved " + s);
+            }
+        }
+    }
+
+    @Test
+    void aCutBodyIsCutTheSameForEveryAsker() throws Exception {
+        Wet lake = circle(31, -17, 260), pond = circle(900, 210, 60);
+        Wet water = (x, z) -> lake.at(x, z) || pond.at(x, z) || x >= 0 && x < 900 && Math.abs(z - x / 4.0) < 14;
+        LakeLevels.Ground ground = (x, z) -> 100 - 20 * Math.clamp((x - 290) / 550.0, 0, 1) + noise(x, z, 2);
+        List<int[]> columns = columns(water, -240, -290, 980, 290, 5);
+        LakeLevels first = Country.of(water, ground).levels();
+        java.util.Map<Integer, Answer> expected = new java.util.concurrent.ConcurrentHashMap<>();
+        for (int k = 0; k < columns.size(); k++) expected.put(k, first.at(columns.get(k)[0], columns.get(k)[1]));
+        assertTrue(new HashSet<>(expected.values()).size() > 1, "the river is told from the lake");
+        Random random = new Random(400);
+        for (int run = 0; run < 4; run++) {
+            LakeLevels levels = Country.of(water, ground).levels();
+            ExecutorService pool = Executors.newFixedThreadPool(8);
+            try {
+                List<Future<?>> all = new ArrayList<>();
+                for (int t = 0; t < 8; t++) {
+                    List<Integer> order = new ArrayList<>(expected.keySet());
+                    Collections.shuffle(order, random);
+                    all.add(pool.submit(() -> { for (int k : order) assertEquals(expected.get(k), levels.at(columns.get(k)[0], columns.get(k)[1])); }));
+                }
+                for (Future<?> one : all) one.get(50, TimeUnit.SECONDS);
+            } finally { pool.shutdownNow(); }
+        }
+    }
+
+    // Land between waters ------------------------------------------------------------------------
+
+    @Test
+    void aWarpedDamOnePixelWidePartsTwoLakes() {
+        // The map as the world reads it: a pixel is under five blocks at 60 north, and the read point wanders by some blocks.
+        for (int seed = 0; seed < 200; seed++) {
+            double a = seed * 0.7, b = seed * 1.3, pixel = 4.6 + seed % 5;
+            LakeLevels.WaterMap map = (x, z) -> {
+                double wx = x + 3 * Math.sin(z / 13.0 + a) + 2 * Math.sin(x / 9.0 + b), wz = z + 3 * Math.sin(x / 13.0 + b);
+                if (Math.abs(wx) > 200 || Math.abs(wz) > 90) return Water.NONE;
+                return Math.floor((wx + 0.1 * wz) / pixel) == 0 ? Water.NONE : Water.LAKE;
+            };
+            LakeLevels levels = new LakeLevels(map, (x, z) -> x + 0.1 * z < 2 ? 100 : 104);
+            for (int z = -60; z <= 60; z += 30) {
+                assertEquals(100, levels.at(-120, z).surface(), 1e-6, "seed " + seed);
+                assertEquals(104, levels.at(120, z).surface(), 1e-6, "seed " + seed);
+            }
+        }
+    }
+
+    @Test
+    void aSteepRiverIsNoStairOfPonds() {
+        // Falling so fast that no stretch of it near one height is long.
+        Wet river = river(0, 600, 40);
+        LakeLevels levels = Country.of(river, (x, z) -> 300 - x * 0.2).levels();
+        for (int x = 4; x < 600; x += 8) assertEquals(Why.SLOPES, levels.at(x, 4).why(), "at " + x);
+    }
+
+    @Test
+    void aRiversWideBendIsNoLake() {
+        Wet river = either(river(0, 3000, 24), circle(1500, 0, 45));
+        LakeLevels levels = Country.of(river, (x, z) -> 300 - x * 0.0024).levels();
+        for (int x = 4; x < 3000; x += 24) assertEquals(Why.SLOPES, levels.at(x, 4).why(), "at " + x);
+    }
+
+    @Test
+    void waterJoinedRoundASpitIsOneLake() {
+        // A spit from the north lies between two cells' middles; the water goes round its end, in the next world a wall shuts it.
+        for (boolean shut : new boolean[] {false, true}) {
+            Wet lake = (x, z) -> x >= -400 && x < 8 && z >= -200 && z < 200, bay = (x, z) -> x >= 8 && x < 16 && z >= 0 && z < 8;
+            Wet wet = (x, z) -> (lake.at(x, z) || bay.at(x, z)) && !(x >= 7 && x < 9 && z < (shut ? 200 : 6));
+            LakeLevels levels = Country.of(wet, (x, z) -> x < 9 ? 40 : 51).levels();
+            assertEquals(40, levels.at(0, 4).surface(), 1e-6);
+            assertEquals(shut ? 51 : 40, levels.at(12, 4).surface(), 1e-6, "shut " + shut);
+        }
+    }
+
+    @Test
+    void aColumnAnswersForItselfNotForItsCell() {
+        // The cell's middle is lake; a path two blocks wide crosses it, with other water on its far side.
+        Wet west = (x, z) -> x >= -200 && x < 5 && Math.abs(z) < 100, east = (x, z) -> x >= 7 && x < 200 && Math.abs(z) < 100;
+        LakeLevels levels = Country.of(either(west, east), (x, z) -> x < 7 ? 50 : 53).levels();
+        assertEquals(50, levels.at(4, 20).surface(), 1e-6);
+        assertEquals(Why.NOT_WATER, levels.at(5, 20).why(), "the path is dry");
+        assertEquals(Why.NOT_WATER, levels.at(6, 20).why());
+        assertEquals(53, levels.at(7, 20).surface(), 1e-6);
+    }
+
+    @Test
+    void narrowWaterIsReadWhateverItsAlignment() {
+        // Canals one cell wide, 64 apart and joined at one end: parts enough that the finder thins its readings.
+        for (int shift = 0; shift < 32; shift += 8) {
+            int s = shift;
+            Wet canals = (x, z) -> x >= s && x < s + 4000 && z >= s && z < s + 4000
+                    && (Math.floorMod((int) z - s, 64) < 8 || x < s + 8);
+            LakeLevels levels = Country.of(canals, (x, z) -> 40).levels();
+            for (int x : new int[] {3, 2000, 3990}) assertEquals(40, levels.at(s + x, s + 68).surface(), 1e-6, "moved " + s);
+            // And an arm one cell wide of a lake so large that its middle is read thinly.
+            LakeLevels arm = Country.of(either(circle(0, 0, 1300), (x, z) -> x >= 0 && x < 3000 && z >= s && z < s + 8), (x, z) -> 40 - Math.max(0, x - 1500) * 0.04).levels();
+            for (int x : new int[] {0, 1400}) assertEquals(40, arm.at(x, s + 4).surface(), 1e-6, "arm moved " + s);
+            assertEquals(Why.SLOPES, arm.at(2300, s + 4).why(), "arm moved " + s);
+        }
+    }
+
+    @Test
+    void everySingleCellKeepsItsOwnNumber() {
+        // Alternate cells of one tile wet, none joined: 128 ponds, each on its own ground.
+        LakeLevels levels = Country.of((x, z) -> x >= 0 && z >= 0 && x < 128 && z < 128 && (((int) x >> 3) + ((int) z >> 3)) % 2 == 0,
+                (x, z) -> 10 + (z >> 3) * 0.16 + (x >> 3) * 0.01).levels();
+        Set<Answer> seen = new HashSet<>();
+        for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) if ((i + j) % 2 == 0) seen.add(levels.at(i * 8 + 4, j * 8 + 4));
+        assertEquals(128, seen.size());
+    }
+
+    @Test
+    void threadsDoNotFollowTheSameLargeWaterTogether() throws Exception {
+        Wet lake = (x, z) -> x >= 0 && x < 3000 && z >= 0 && z < 3000;
+        LakeLevels levels = Country.of(lake, (x, z) -> 100).levels();
+        onThreads(levels, columns(lake, 0, 0, 3000, 3000, 131), 8, new Random(1));
+        assertEquals(1, levels.largeFollowed());
     }
 
     @Test
@@ -305,10 +517,10 @@ class LakeLevelsTest {
         LakeLevels levels = country.levels();
         Answer first = levels.at(0, 0);
         long water = country.waterReads.get(), ground = country.groundReads.get();
-        assertTrue(water <= 9 * 256, "a pond reads a few cells' cover: " + water);
+        assertTrue(water <= 4 * 256 + 6 * 290, "a pond reads four tiles' cells and three points along each of its own cells' joins: " + water);
         assertTrue(ground <= 600, "and only its own ground and shore: " + ground);
         assertSame(first, levels.at(-20, 30));
-        assertEquals(water, country.waterReads.get());
+        assertTrue(country.waterReads.get() - water <= 5, "only the column itself and the blocks to its cell's middle");
         assertEquals(ground, country.groundReads.get());
 
         // A pond in every part of a wide country: far more than the caches hold.

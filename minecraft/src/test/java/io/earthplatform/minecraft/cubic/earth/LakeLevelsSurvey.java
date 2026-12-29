@@ -132,11 +132,13 @@ class LakeLevelsSurvey {
             text.append("  water columns by answer: ").append(whys).append('\n');
             bodies.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(6)
                     .forEach(e -> text.append(String.format(Locale.ROOT, "    %7d columns %s%n", e.getValue(), e.getKey())));
-            // The body most of the window's water belongs to is the place's lake; the rest are counted with all.
-            Answer main = bodies.entrySet().stream().filter(e -> e.getKey().why() != Why.NOT_WATER)
-                    .max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
-            boolean[] mine = new boolean[lake.length];
-            for (int k = 0; k < lake.length; k++) mine[k] = lake[k] && answers[k].equals(main);
+            // The largest water joined within the window is the place's lake, whatever is said of each part of it; the rest are counted with all.
+            boolean[] mine = largest(lake, size);
+            Map<Answer, Integer> said = new java.util.HashMap<>();
+            for (int k = 0; k < lake.length; k++) if (mine[k]) said.merge(answers[k], 1, Integer::sum);
+            text.append("  main lake, columns by answer:\n");
+            said.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(6)
+                    .forEach(e -> text.append(String.format(Locale.ROOT, "    %7d columns %s%n", e.getValue(), e.getKey())));
             text.append("  main lake, survey under it: ").append(range(bank, mine)).append('\n');
             text.append("  main lake  today: ").append(measure(today, bank, lake, mine, size)).append('\n');
             text.append("  main lake  level: ").append(measure(level, bank, lake, mine, size)).append('\n');
@@ -159,8 +161,9 @@ class LakeLevelsSurvey {
             }
 
             // Cost, with the tiles themselves already in memory.
+            Answer most = said.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
             int ask = -1;
-            for (int k = 0; k < mine.length; k++) if (mine[k]) { ask = k; break; }
+            for (int k = 0; k < mine.length; k++) if (mine[k] && answers[k].equals(most)) { ask = k; break; }
             if (ask >= 0) {
                 int ax = x0 + ask % size, az = z0 + ask / size;
                 double coldMs = Double.MAX_VALUE;
@@ -220,6 +223,33 @@ class LakeLevelsSurvey {
         int[] held = IntStream.range(0, height.length).filter(k -> in[k]).map(k -> height[k]).sorted().toArray();
         return held.length == 0 ? "none" : String.format(Locale.ROOT, "%d to %d, middle 90%% %d to %d", held[0], held[held.length - 1],
                 held[held.length / 20], held[held.length - 1 - held.length / 20]);
+    }
+
+    /** The columns of the largest water joined side by side. */
+    private static boolean[] largest(boolean[] lake, int size) {
+        boolean[] seen = new boolean[lake.length], best = new boolean[lake.length];
+        int[] queue = new int[lake.length];
+        int most = 0;
+        for (int start = 0; start < lake.length; start++) {
+            if (!lake[start] || seen[start]) continue;
+            int tail = 0;
+            seen[start] = true;
+            queue[tail++] = start;
+            for (int head = 0; head < tail; head++) {
+                int k = queue[head], i = k % size, j = k / size;
+                for (int d = 0; d < 4; d++) {
+                    int ni = i + (d == 0 ? 1 : d == 1 ? -1 : 0), nj = j + (d == 2 ? 1 : d == 3 ? -1 : 0), n = nj * size + ni;
+                    if (ni < 0 || nj < 0 || ni >= size || nj >= size || !lake[n] || seen[n]) continue;
+                    seen[n] = true;
+                    queue[tail++] = n;
+                }
+            }
+            if (tail <= most) continue;
+            most = tail;
+            Arrays.fill(best, false);
+            for (int k = 0; k < tail; k++) best[queue[k]] = true;
+        }
+        return best;
     }
 
     /** The lowest and highest surface; steps between side by side columns; and the surveyed ground beside the water, before any rule shapes it. */
