@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * HTTP range reads for the globe's streamed rasters: bounded in concurrency, retried, shared by
@@ -169,12 +170,17 @@ final class RangeFiles implements AutoCloseable {
 
     /** Typed range read distinguishing 200/206 bytes from 404 (not found) and 403 (forbidden). */
     FetchResult fetchResult(URI uri, long offset, int length) throws IOException, InterruptedException {
+        return fetchResult(uri, offset, length, response -> {});
+    }
+
+    /** As above, showing each 200, 206 or 416 reply to {@code check} before it is used; what it throws ends the read. */
+    FetchResult fetchResult(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         DataWaits.before();
-        try { return transfer(uri, offset, length); }
+        try { return transfer(uri, offset, length, check); }
         finally { DataWaits.after(); }
     }
 
-    private FetchResult transfer(URI uri, long offset, int length) throws IOException, InterruptedException {
+    private FetchResult transfer(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         if (offset < 0 || length <= 0 || offset > Long.MAX_VALUE - (long) length) {
             throw new IllegalArgumentException("Invalid range " + offset + "+" + length);
         }
@@ -208,6 +214,7 @@ final class RangeFiles implements AutoCloseable {
                             drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
                             throw editionChanged;
                         }
+                        check.accept(response);
                         byte[] body = readBoundedBody(
                                 uri,
                                 status,
@@ -225,6 +232,8 @@ final class RangeFiles implements AutoCloseable {
                     }
                     // Drain small error bodies so HTTP/1.1 keep-alive connections remain reusable.
                     drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
+                    // "No such range" from a file that should hold it: a caller tracking the file's version wants to know.
+                    if (status == 416) check.accept(response);
                     if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, what, "HTTP " + status);
                     else HostBackoff.answered(uri);
                     if (status == 404) return FetchResult.NOT_FOUND;
