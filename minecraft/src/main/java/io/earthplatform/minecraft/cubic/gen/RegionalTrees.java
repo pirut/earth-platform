@@ -95,6 +95,13 @@ public final class RegionalTrees {
         return made;
     }
 
+    /** How tall the shortest of a species' variants stands, in blocks. */
+    public static int shortestShape(Species species) {
+        int shortest = Integer.MAX_VALUE;
+        for (TreeShape shape : shapes(species)) shortest = Math.min(shortest, shape.height());
+        return shortest;
+    }
+
     /** Grows one deterministic variant of a regional species. */
     static TreeShape grow(long seed, Species species) {
         return grow(seed, species, (int) Math.floorMod(seed, VARIANTS));
