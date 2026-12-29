@@ -140,6 +140,9 @@ class CityUseTest {
                 new Case(CityUse.RETAIL, shops, tagged("library", "library", 110, 110)),
                 new Case(CityUse.RETAIL, shops, tagged("art_gallery", "gallery", 110, 110)),
                 new Case(CityUse.RETAIL, shops, tagged("hospital", "clinic", 110, 110)),
+                // A clinic mapped at the very same point as its hospital, whichever comes first.
+                new Case(CityUse.HEALTH, shops, tagged("hospital", "clinic", 110, 110), tagged("hospital", "hospital", 110, 110)),
+                new Case(CityUse.HEALTH, shops, tagged("hospital", "hospital", 110, 110), tagged("hospital", "clinic", 110, 110)),
                 // Its subclass is the religion.
                 new Case(CityUse.WORSHIP, shops, tagged("place_of_worship", "christian", 110, 110)),
                 new Case(CityUse.OFFICE, shops, tagged("office", "university", 101, 101, 102, 102, 103, 103, 104, 104)),

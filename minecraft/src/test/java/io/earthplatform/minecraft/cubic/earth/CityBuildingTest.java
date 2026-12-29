@@ -156,8 +156,26 @@ class CityBuildingTest {
         // A large building is covered in pieces the map accepts, each neighbour once.
         map.asked.clear();
         assertEquals(3, new CityBuilding(new Building(99, box(0, 0, 700, 40), 20, 0, ""), 1234, map).nearby(20).buildings().size());
-        assertEquals(9, map.asked.size());
-        for (int[] window : map.asked) assertTrue(window[2] <= 256);
+        assertEquals(10, map.asked.size());
+        covers(map.asked, -20, -20, 720, 60);
+        // The same on its side, one too thin for a window of its own depth, and one larger than a window both ways.
+        for (int[] size : new int[][]{{40, 700}, {300, 4}, {4, 300}, {700, 600}, {5, 5}}) {
+            map.asked.clear();
+            new CityBuilding(new Building(99, box(0, 0, size[0], size[1]), 20, 0, ""), 1234, map).nearby(20);
+            covers(map.asked, -20, -20, size[0] + 20, size[1] + 20);
+        }
+    }
+
+    /** The windows reach every block of an area, and beyond it only where the smallest window is larger than the area. */
+    private static void covers(List<int[]> windows, int x0, int z0, int x1, int z1) {
+        for (int[] w : windows) {
+            assertTrue(w[2] <= 256 && w[0] >= x0 && w[1] >= z0);
+            assertTrue(w[0] + w[2] <= Math.max(x1, x0 + 64) && w[1] + w[2] <= Math.max(z1, z0 + 64), java.util.Arrays.toString(w));
+        }
+        for (int z = z0; z < z1; z++) for (int x = x0; x < x1; x++) {
+            int px = x, pz = z;
+            assertTrue(windows.stream().anyMatch(w -> px >= w[0] && px < w[0] + w[2] && pz >= w[1] && pz < w[1] + w[2]), x + ", " + z);
+        }
     }
 
     @Test void towerPartsShareTheirWholeBuilding() {

@@ -153,6 +153,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         var raced = shoreContext.putIfAbsent(key, made);
         return raced == null ? made : raced;
     }
+    @Override @Nullable public Executor roomWorkers() {
+        MinecraftServer current = server;
+        return current != null && current.isSameThread() ? net.minecraft.Util.ioPool() : null;
+    }
+    // Rooms are planned on workers, so this check is only for a caller that asks directly.
     @Override public CitySource.Features nearby(int x0, int z0, int width) {
         MinecraftServer current = server;
         if (current != null && current.isSameThread())

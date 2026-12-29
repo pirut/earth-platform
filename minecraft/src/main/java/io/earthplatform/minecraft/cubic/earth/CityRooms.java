@@ -13,11 +13,16 @@ import net.minecraft.world.level.block.state.BlockState;
  * here. Several workers can ask at once: a plan must not change after construction, and may depend only on the
  * building and its mapped surroundings, never on which cube asked first.
  *
+ * <p>The constructor always runs on a worker, once however many ask, with no lock held, so it may wait for the map. If it
+ * throws {@link io.earthplatform.geography.MissingTerrainException} nothing is kept and a later request runs it again.
+ * The server thread never waits for it: while there is no plan, it has a worker make one and its own cube fails with
+ * that exception, to be tried again like any cube whose map is missing.
+ *
  * <p>For planning, {@link CityBuilding} gives its use, id, seed, outline, axes, storey height and walls.
  * {@link CityBuilding#sample} with a voxel of 1 gives any column of it, from which {@link CityBuilding.Slice#shell} reads
  * the blocks that stand there without rooms. {@link CityBuilding#whole} is the building a tower part belongs to, and
- * {@link CityBuilding#nearby} has the neighbours and streets. Asking a slice for its near state while planning would ask
- * these rooms again and never end.
+ * {@link CityBuilding#nearby} has the neighbours and streets. Asking a slice for its near state while planning would wait
+ * for these same rooms and never end.
  *
  * <p>Keep a plan compact. The building cache is limited by count, not size: up to 32,768 buildings. At the home planner's
  * median of 5.2 KB that is 170 MB when full of planned homes, and 620 MB if every one had its largest plan, 19 KB.

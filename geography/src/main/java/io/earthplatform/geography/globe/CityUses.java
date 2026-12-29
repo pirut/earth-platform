@@ -62,7 +62,7 @@ final class CityUses {
     static CityUse of(List<Piece> found, long squareMetres, int height, int base) {
         List<Piece> pieces = found.stream().filter(Piece::owns).toList();
         if (pieces.isEmpty()) pieces = found;
-        record Seen(long x, long y, CityUse use) {}
+        record Seen(long x, long y, CityUse use, boolean whole) {}
         Set<Seen> seen = new HashSet<>();
         int[] votes = new int[CityUse.values().length], wholeVotes = votes.clone();
         double west = Double.MAX_VALUE, north = west, east = -west, south = -west;
@@ -79,7 +79,7 @@ final class CityUses {
                 for (int i = b[0] + dx >> BIN; i <= b[2] + dx >> BIN; i++) for (int j = b[1] + dy >> BIN; j <= b[3] + dy >> BIN; j++)
                     for (Poi p : source.uses.pois.getOrDefault(bin(i, j), List.of()))
                         if (contains(shape.rings, p.x - dx, p.y - dy)
-                                && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use)))
+                                && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use, p.whole)))
                             (p.whole ? wholeVotes : votes)[p.use.ordinal()]++;
             }
         }

@@ -1,13 +1,18 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CityUse;
+import io.earthplatform.geography.globe.RotatingCache;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -115,6 +120,10 @@ final class CityBuilding {
     private final CityPlan.Terrain terrain;
     private final CityBuilding split;
     private volatile CityRooms rooms;
+    // Shared, as few of the many buildings are being planned at any moment.
+    private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
+    private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
+    static final int MAX_REQUESTED = 16;
 
     /**
      * The building this is a part of, or itself. A surveyed tower is split into a podium and towers, each furnished
@@ -125,16 +134,22 @@ final class CityBuilding {
     /**
      * What is mapped within at least {@code margin} blocks of the whole building, itself left out: the neighbours that make
      * it a terrace, and the streets its walls can face. Meant for a {@link CityRooms} constructor. It is the same
-     * whichever cube asks. Throws if the map isn't here yet, and then the cube is made later.
+     * whichever cube asks. It can wait for a download, and throws if the map can't be had yet; the cube is then made later.
+     * The server thread never gets here through {@link #rooms()}. If it asks directly this always throws, even for a
+     * map that is in memory.
      */
     CitySource.Features nearby(int margin) {
         CityBuilding all = whole();
         int x0 = (int) Math.floor(all.minX) - margin, z0 = (int) Math.floor(all.minZ) - margin;
-        int width = (int) Math.ceil(Math.max(all.maxX - x0, all.maxZ - z0)) + margin, step = Math.min(width, 256);
+        int wide = (int) Math.ceil(all.maxX - x0) + margin, deep = (int) Math.ceil(all.maxZ - z0) + margin;
+        // Square windows no larger than the short side, so a long building doesn't ask for map far beyond its walls.
+        int step = Math.min(Math.clamp(Math.min(wide, deep), 64, 256), Math.max(wide, deep));
         Map<Long, Building> buildings = new LinkedHashMap<>();
         Set<CitySource.Road> roads = new LinkedHashSet<>();
-        for (int z = 0; z < width; z += step) for (int x = 0; x < width; x += step) {
-            CitySource.Features found = terrain == null ? null : terrain.nearby(x0 + x, z0 + z, step);
+        for (int z = 0; z < deep; z += step) for (int x = 0; x < wide; x += step) {
+            // The last window of a row or column is pulled back to end with it.
+            CitySource.Features found = terrain == null ? null : terrain.nearby(
+                    x0 + Math.max(0, Math.min(x, wide - step)), z0 + Math.max(0, Math.min(z, deep - step)), step);
             if (found == null) continue;
             for (Building b : found.buildings()) if (b.id() != all.id) buildings.putIfAbsent(b.id(), b);
             roads.addAll(found.roads());
@@ -142,15 +157,32 @@ final class CityBuilding {
         return new CitySource.Features(List.copyOf(buildings.values()), List.copyOf(roads));
     }
 
-    /** This building's interior, planned on first use; null in styles before streets-v4. Ask for near cubes only. */
+    /**
+     * This building's interior, planned on first use; null in styles before streets-v4. Ask for near cubes only.
+     *
+     * <p>Workers that ask at once share one plan, or its one failure, and a later request tries a failed plan again. The
+     * server thread never plans or waits: without a plan it asks a worker for one and throws at once.
+     */
     @Nullable CityRooms rooms() {
         if (!streets) return null;
         CityRooms plan = rooms;
-        if (plan == null) synchronized (this) {
-            plan = rooms;
-            if (plan == null) rooms = plan = new CityRooms(this);
-        }
-        return plan;
+        if (plan != null) return plan;
+        Executor workers = terrain.roomWorkers();
+        if (workers == null) return planRooms();
+        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) workers.execute(() -> {
+            try { planRooms(); }
+            catch (MissingTerrainException pending) { /* A later request can retry. */ }
+            finally { REQUESTED.remove(this); }
+        });
+        throw new MissingTerrainException("Awaiting the rooms of building " + id);
+    }
+
+    private CityRooms planRooms() {
+        return RotatingCache.singleFlight(PLANNING, this, () -> {
+            CityRooms plan = rooms;
+            if (plan == null) rooms = plan = terrain.planRooms(this);
+            return plan;
+        });
     }
 
     static long mix(long value) {
