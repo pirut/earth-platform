@@ -7983,7 +7983,12 @@ public class EarthGenerator extends SurfaceGenerator {
         // Each level's zoom, out to about three quarters of the level's square, as far as level 6 (17.6 km of
         // blocks); the levels beyond load as they come. The water survey reads its own zoom 8.8 km around.
         Map<Integer, Double> zooms = new TreeMap<>();
-        for (int level = 1; level <= 6; level++) zooms.merge(zoom(level), Math.min(most, 275.0 * (1 << level)), Math::max);
+        boolean near = most <= NEAR_REACH;
+        for (int level = 1; level <= 6; level++) {
+            // A zoom between the cubes' own and the towers' is read by far columns alone: a traveller does not wait for it.
+            if (near && zoom(level) < zoom(1) && zoom(level) > TOWER_ZOOM) continue;
+            zooms.merge(zoom(level), Math.min(most, 275.0 * (1 << level)), Math::max);
+        }
         // The search for a landing reads the ground this far out at the finest zoom: fetched here together, not one by one.
         zooms.merge(zoom(1), LANDING_REACH, Math::max);
         zooms.merge(WATER_ZOOM, 8800.0, Math::max);
