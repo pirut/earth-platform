@@ -399,13 +399,16 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
     private final LruMap<Long, float[]> cleanMemory = new LruMap<>(64);
     private static final int CLEAN_KEEP = 48;
 
-    public float[] cleaned(int zoom, int x, int y) {
-        if (parent != null) return parent.cleaned(zoom, x, y);
+    public float[] cleaned(int zoom, int x, int y) { return check(zoom, x, y).values(); }
+
+    /** As {@link #cleaned}, with whether the tile was mended with every neighbour it should have. */
+    public GlobalElevation.Reading check(int zoom, int x, int y) {
+        if (parent != null) return parent.check(zoom, x, y);
         // No layer checks coarser tiles. One would cover many reference tiles below, so it is refused rather than missed.
         if (zoom < REFERENCE_ZOOM) throw new IllegalArgumentException("Cleaned tiles are read at zoom " + REFERENCE_ZOOM + " and finer, not " + zoom);
         var read = cleanedReading(zoom, x, y);
         if (!read.clean()) unmendedChecks.add(key(REFERENCE_ZOOM, x >> (zoom - REFERENCE_ZOOM), y >> (zoom - REFERENCE_ZOOM)));
-        return read.values();
+        return read;
     }
 
     /**
