@@ -393,13 +393,14 @@ class HomePlannerTest {
             assertEquals(Element.WALL, HomeCell.element(plan.at(96, 0, h, -57)));
             assertEquals(Element.GLASS, HomeCell.element(plan.at(98, 0, h, -57)));
         }
-        assertEquals(0, darkened(home, plan).size());
+        assertEquals(0, darkened(home, plan, false).size());
     }
 
     @Test
     void noWindowGoesDarkOnRandomOutlines() {
         Random random = new Random(4252);
         int[] homes = new int[2], furnished = new int[2], glazed = new int[2];
+        int byEntry = 0;
         List<String> dark = new ArrayList<>(), ways = new ArrayList<>();
         for (int i = 0; i < 6000; i++) {
             double w = 7 + random.nextDouble() * 12, d = 7 + random.nextDouble() * 9;
@@ -420,24 +421,31 @@ class HomePlannerTest {
                 homes[m]++;
                 if (plan.furnished()) furnished[m]++;
                 boolean[] glass = {false};
-                each(home.shape(), plan, (x, f, h, z, cell) -> glass[0] |= HomeCell.element(cell) == Element.GLASS);
+                each(home.shape(), plan, (x, f, h, z, cell) -> {
+                    if (HomeCell.element(cell) != Element.GLASS) return;
+                    glass[0] = true;
+                    assertFalse(home.shape().inside(x, z), "glass where the plan has wall anyway");
+                });
                 if (glass[0]) glazed[m]++;
-                for (String window : darkened(home, plan)) dark.add(marks + " " + home.name() + " " + window);
+                List<String> lost = darkened(home, plan, false);
+                for (String window : lost) dark.add(marks + " " + home.name() + " " + window);
+                byEntry += darkened(home, plan, true).size() - lost.size();
                 String way = plan.floors() == 0 ? null : wayRound(home, plan);
                 if (way != null) ways.add(marks + " " + way);
             }
         }
-        System.out.printf("Random outlines, street and entry marks: %s tried, %s furnished, %s with glass. Windows gone dark: %d. Ways round the door: %d %s%n",
-                Arrays.toString(homes), Arrays.toString(furnished), Arrays.toString(glazed), dark.size(), ways.size(), ways.stream().limit(3).toList());
-        assertTrue(dark.isEmpty(), () -> dark.size() + " windows, such as " + dark.subList(0, Math.min(5, dark.size())));
+        System.out.printf("Random outlines, street and entry marks: %s tried, %s furnished, %s with glass. Window blocks gone dark: %d, and %d that only looked into the entry. Ways round the door: %d %s%n",
+                Arrays.toString(homes), Arrays.toString(furnished), Arrays.toString(glazed), dark.size(), byEntry, ways.size(), ways.stream().limit(3).toList());
+        assertTrue(dark.isEmpty(), () -> dark.size() + " window blocks, such as " + dark.subList(0, Math.min(5, dark.size())));
         assertTrue(ways.isEmpty());
     }
 
     /**
      * Ground floor windows that looked outdoors in the bare shell and no longer do. Goes only by the blocks the shell
-     * and the finished plan put in the world: anything but glass and thin air blocks a view.
+     * and the finished plan put in the world: anything but glass and thin air blocks a view. The entry the shell leaves
+     * open always gets the door and wall, so it counts as a view only if asked for.
      */
-    private static List<String> darkened(HomeFixture home, HomePlan plan) {
+    private static List<String> darkened(HomeFixture home, HomePlan plan, boolean entries) {
         HomeShape s = home.shape();
         List<String> dark = new ArrayList<>();
         for (List<Integer> wall : home.walls()) for (int h = 1; h <= 2; h++) {
@@ -446,7 +454,7 @@ class HomePlannerTest {
             int before = 0, after = 0;
             for (Side side : Side.values()) {
                 int px = x + side.dx, pz = z + side.dz;
-                if (s.inside(px, pz) || home.walls().contains(List.of(px, pz))) continue;
+                if (s.inside(px, pz) || home.walls().contains(List.of(px, pz)) && !(entries && s.entry(px, pz))) continue;
                 before++;
                 Element e = HomeCell.element(plan.at(px, 0, h, pz));
                 if (e == Element.EMPTY || e == Element.AIR || e == Element.PASSAGE || e == Element.GLASS) after++;

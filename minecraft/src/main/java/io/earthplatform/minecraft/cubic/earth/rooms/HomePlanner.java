@@ -136,14 +136,16 @@ public final class HomePlanner {
     /** True for the inside, and for outer wall the shell is known to have. */
     private boolean solid(int cell) { return site.inside[cell] || site.outerWall[cell] && !shape.implied(site.shapeIndex(cell)); }
 
+    /** True where the shell has nothing and the plan puts nothing. A furnished plan fills the scraps cut off from the home. */
+    private boolean open(int cell) { return !solid(cell) && !(site.onShape(cell) && shape.cell(site.shapeIndex(cell)) == HomeShape.INSIDE); }
+
     /** True if a wall or door in this gap would cover the only open face of a ground floor window. */
     private boolean shades(int gap) {
-        if (solid(gap)) return false;
+        if (!open(gap)) return false;
         for (int step : site.step) {
             int pane = gap + step, faces = 0;
             if (site.inside[pane] || !solid(pane) || (site.windows[pane] & 1) == 0) continue;
-            // A scrap cut off from the home is no open face: the plan fills it.
-            for (int s : site.step) if (!solid(pane + s) && !(site.onShape(pane + s) && shape.cell(site.shapeIndex(pane + s)) == HomeShape.INSIDE)) faces++;
+            for (int s : site.step) if (open(pane + s)) faces++;
             if (faces == 1) return true;
         }
         return false;
