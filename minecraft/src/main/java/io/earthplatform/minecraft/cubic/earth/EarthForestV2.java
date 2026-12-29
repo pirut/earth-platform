@@ -25,8 +25,11 @@ final class EarthForestV2 {
     static final double DWARF_HEIGHT = 1000, DWARF_MEAN = -4;
     /** Canopy readings, in metres: under {@code BARE} nothing stands, under {@code OPEN} no trees do, from {@code FULL} it is forest. */
     static final double BARE = 1, OPEN = 3, FULL = 5;
-    /** Rise per run, over a couple of dozen blocks, from which a low reading is as likely shade as open ground, as on Milford Sound's walls: 44 degrees. */
-    static final double SHADED_SLOPE = 0.96;
+    /**
+     * Rise per run, over a couple of dozen blocks, from which a low reading is as likely shade as open ground, as on Milford
+     * Sound's walls: 44 degrees, and 35 where the ground faces within 45 degrees of the pole, away from the sun.
+     */
+    static final double SHADED_SLOPE = 0.96, SHADED_POLE_SLOPE = 0.70;
     /** Tallest a tree aims to stand where the taiga reads under {@link #OPEN}, in metres. */
     static final double LOW_FOREST_HEIGHT = 4;
 
@@ -52,16 +55,27 @@ final class EarthForestV2 {
      * What stands on a column mapped as forest.
      *
      * @param reading the canopy round the column in metres, not the tallest near it; negative where unknown
-     * @param slope   the ground's rise per run over a couple of dozen blocks, the same however near the column is seen
+     * @param shaded  whether the ground is {@link #shaded}, the same however near the column is seen
      * @param metres  the ground's height above the sea
      * @param dense   whether dry-summer mountains grow dense conifers here, with real meadows between
      */
-    static Stand stand(double reading, double slope, double metres, EarthGenerator.Local local, boolean dense) {
+    static Stand stand(double reading, boolean shaded, double metres, EarthGenerator.Local local, boolean dense) {
         if (aboveTreeLine(local)) return Stand.CLEARING;
-        if (reading < 0 || reading >= OPEN || slope > SHADED_SLOPE) return Stand.FOREST;
+        if (reading < 0 || reading >= OPEN || shaded) return Stand.FOREST;
         double under = clearsUnder(local, dense);
         if (under > 0 && reading >= BARE && dwarfClimate(metres, local)) return Stand.DWARF;
         return reading < under ? Stand.CLEARING : Stand.FOREST;
+    }
+
+    /**
+     * Whether ground is so steep that shade alone may explain a low reading.
+     *
+     * @param east  the ground's rise per run towards the east
+     * @param south the same towards the south, so that ground rising south faces north
+     */
+    static boolean shaded(double east, double south, double latitude) {
+        boolean pole = (latitude >= 0 ? south : -south) > Math.abs(east);
+        return Math.sqrt(east * east + south * south) > (pole ? SHADED_POLE_SLOPE : SHADED_SLOPE);
     }
 
     /** How much of a forest's usual trees stand at a reading, 0.5 to 1. */
@@ -98,9 +112,6 @@ final class EarthForestV2 {
         return density >= 1 || s.trees() <= 0 ? s : withTrees(s, Math.max(1, (int) Math.round(s.trees() * density)));
     }
 
-    /** A forest's surface with the trees a reading leaves it. */
-    static Surface stocked(Surface s, Stand stand, double reading) { return stand == Stand.FOREST ? thinned(s, density(reading)) : treeless(s); }
-
     static Surface treeless(Surface s) { return s.trees() == 0 ? s : withTrees(s, 0); }
 
     static Surface withTrees(Surface s, int trees) {
@@ -116,8 +127,8 @@ final class EarthForestV2 {
     }
 
     /** How tall trees aim to stand, in metres, given the tallest reading near them and the one round them: low in thin taiga. */
-    static double height(double tallest, double reading, double slope, EarthGenerator.Local local) {
-        boolean low = reading >= 0 && reading < OPEN && slope <= SHADED_SLOPE && cold(local.zone());
+    static double height(double tallest, double reading, boolean shaded, EarthGenerator.Local local) {
+        boolean low = reading >= 0 && reading < OPEN && !shaded && cold(local.zone());
         return low ? Math.min(tallest, LOW_FOREST_HEIGHT) : tallest;
     }
 
@@ -129,14 +140,7 @@ final class EarthForestV2 {
      * vanilla's smaller shapes fits better. Palms stay: nothing else roots in sand.
      */
     static boolean tooTall(RegionalTrees.Species species, int target) {
-        int shortest = switch (species) {
-            case PALM -> 0;
-            case CYPRESS, FLAT_ACACIA -> 8;
-            case BAOBAB, BROADLEAF_OAK, TALL_BIRCH -> 10;
-            case STONE_PINE -> 11;
-            case BOREAL_PINE -> 12;
-            case RAINFOREST_CANOPY -> 16;
-        };
-        return target >= 0 && target < LOW_STAND && shortest > target * 1.25;
+        return species != RegionalTrees.Species.PALM && target >= 0 && target < LOW_STAND
+                && RegionalTrees.shortestShape(species) > target * 1.25;
     }
 }

@@ -8,12 +8,18 @@ import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.DoubleBinaryOperator;
@@ -264,10 +270,10 @@ class EarthForestV2Test {
         }
     }
 
-    /** A plane rising east, or south-east, by {@code rise} blocks a block, near home. */
+    /** A plane rising east, or north-east, by {@code rise} blocks a block, near home. */
     private static Forest slope(double rise, boolean diagonal) throws Exception {
         return new Forest(50.3, 9.3, 10, 18, 1200, ClimateSource.CFB, WorldCoverSource.TREE_COVER, (dx, dz) ->
-                Math.max(50, Math.min(900, 400 + rise * (diagonal ? (dx + dz) / Math.sqrt(2) : dx))), EarthShorelineTest.biomes);
+                Math.max(50, Math.min(900, 400 + rise * (diagonal ? (dx - dz) / Math.sqrt(2) : dx))), EarthShorelineTest.biomes);
     }
 
     /** Share of the columns round home with no trees at a voxel size, its steps taken over the real ground. */
@@ -460,6 +466,147 @@ class EarthForestV2Test {
                 assertEquals(forward.get(c).getBlockState(x, y, z), shuffled.get(c).getBlockState(x, y, z), "cube " + c + " block " + i);
             }
         }
+    }
+
+    @Test void everySpeciesTellsHowTallItsShortestShapeStands() {
+        for (RegionalTrees.Species species : RegionalTrees.Species.values()) {
+            int shortest = RegionalTrees.shortestShape(species);
+            assertTrue(shortest > 0 && shortest < 32, species + " " + shortest);
+            for (int target = -1; target < 40; target++) {
+                boolean fits = species == RegionalTrees.Species.PALM || target < 0 || target >= EarthForestV2.LOW_STAND || shortest <= target * 1.25;
+                assertEquals(!fits, EarthForestV2.tooTall(species, target), species + " for " + target + " m");
+            }
+        }
+        assertEquals(14, RegionalTrees.shortestShape(RegionalTrees.Species.EUCALYPT));
+        assertEquals(5, RegionalTrees.shortestShape(RegionalTrees.Species.MALLEE));
+        assertEquals(2, RegionalTrees.shortestShape(RegionalTrees.Species.DWARF_PINE));
+    }
+
+    @Test void lowStandsAreNeverOldGrowth() throws Exception {
+        EarthGenerator.Local taiga = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -2, 14, 700, ClimateSource.DFC);
+        try (Forest at = boreal()) {
+            EarthGenerator v1 = at.generator(1, (cx, cz) -> 7);
+            int old = 0;
+            for (int d = 0; d < 600; d += 5) {
+                Surface before = v1.covered(WorldCoverSource.TREE_COVER, at.x + d, at.z, EarthGenerator.SEA + 200, taiga, 0.1, 50, 0, 1);
+                if (!before.biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)) continue;
+                old++;
+                for (int reading : new int[]{0, 2, 3, 4, 7, 8, 12}) {
+                    Surface after = at.generator(2, (cx, cz) -> reading).covered(WorldCoverSource.TREE_COVER, at.x + d, at.z, EarthGenerator.SEA + 200, taiga, 0.1, 50, 0, 1);
+                    assertEquals(reading >= 8, after.biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA), reading + " m: " + after);
+                    if (reading > 0) assertEquals(before.top(), after.top(), "the ground stays");
+                }
+            }
+            assertTrue(old > 10, "old growth patches walked: " + old);
+        }
+    }
+
+    /** Ground rising south by {@code rise} metres a metre, or north where negative. */
+    private static Forest hillside(double latitude, double rise) throws Exception {
+        return new Forest(latitude, 9.3, 10, 18, 1200, ClimateSource.CFB, WorldCoverSource.TREE_COVER,
+                (dx, dz) -> Math.clamp(400 + rise * dz, 50, 900), EarthShorelineTest.biomes);
+    }
+
+    @Test void onlySlopesThatFaceThePoleCountAsShadedFromThirtyFiveDegrees() throws Exception {
+        assertFalse(EarthForestV2.shaded(0.85, 0.1, 50) || EarthForestV2.shaded(-0.85, 0.1, 50) || EarthForestV2.shaded(0.85, -0.1, -44), "east and west are not the pole");
+        assertTrue(EarthForestV2.shaded(0.4, 0.7, 50) && EarthForestV2.shaded(0.4, -0.7, -44) && !EarthForestV2.shaded(0.4, 0.7, -44));
+        for (double latitude : new double[]{50.3, -44.6}) for (double degrees : new double[]{33, 40, 47}) for (boolean pole : new boolean[]{true, false}) {
+            double rise = Math.tan(Math.toRadians(degrees)) * (pole == latitude > 0 ? 1 : -1);
+            boolean keeps = degrees > (pole ? 35 : 44);
+            try (Forest at = hillside(latitude, rise)) {
+                // Blocks of one metre, and of two: the slope is the ground's, not the blocks'.
+                for (int metres = 1; metres <= 2; metres++) {
+                    EarthSettings settings = EarthSettings.at(latitude, 9.3);
+                    EarthGenerator earth = new EarthGenerator(1234L, at.biomes,
+                            new EarthSettings(latitude, 9.3, settings.metresPerBlock() * metres, settings.projection()), at.world.tiles, at.world.cover, at.climate, null);
+                    earth.setCanopyReadings((cx, cz) -> 0);
+                    earth.enableForestV2();
+                    int[] home = earth.block(latitude, 9.3);
+                    for (int voxel : new int[]{1, 2, 4, 8}) {
+                        Surface s = earth.covered(WorldCoverSource.TREE_COVER, home[0], home[1], EarthGenerator.SEA + 400, MILD, 0.1, 50, 0, voxel);
+                        assertEquals(keeps, s.trees() > 0, latitude + ", " + degrees + " degrees, facing the pole " + pole + ", " + metres + " m blocks, voxel " + voxel);
+                    }
+                }
+            }
+        }
+    }
+
+    /** The elevation tiles a fresh world reads for the far columns round home at a level, or for near cubes at 0. */
+    private static Set<String> tilesRead(double latitude, int version, int level, boolean relief) throws Exception {
+        // Too gentle for v1's own slope rules, which read the finest tiles themselves.
+        try (Forest at = new Forest(latitude, 9.3, 1, 14, 700, ClimateSource.DFC, WorldCoverSource.TREE_COVER,
+                (dx, dz) -> Math.clamp(500 + 0.03 * dz, 60, 1500), EarthShorelineTest.biomes)) {
+            EarthGenerator earth = at.generator(version, (cx, cz) -> 2);
+            if (relief) earth.enableReliefV1();
+            for (int i = -4; i < 4; i++) for (int j = -4; j < 4; j++) {
+                if (level > 0) earth.farColumn(level, Math.floorDiv(at.x, 16 << level) + i, Math.floorDiv(at.z, 16 << level) + j, new FarColumn());
+                else {
+                    int cx = (at.x >> 4) + i, cz = (at.z >> 4) + j;
+                    earth.generate(cx, earth.surfaceY(cx << 4, cz << 4) >> 4, cz);
+                }
+            }
+            return new TreeSet<>(at.world.pngCache.keySet());
+        }
+    }
+
+    @Test void theShadeRuleDownloadsNoElevationV1DoesNot() throws Exception {
+        for (double latitude : new double[]{45, 62}) for (int level = 0; level <= 3; level++) for (boolean relief : new boolean[]{false, true}) {
+            Set<String> v1 = tilesRead(latitude, 1, level, relief), more = tilesRead(latitude, 2, level, relief);
+            assertFalse(v1.isEmpty());
+            more.removeAll(v1);
+            assertEquals(Set.of(), more, latitude + ", far level " + level + ", relief " + relief);
+        }
+    }
+
+    @Test void otherModsTreesAreKeptOutExactlyWhereTheSurfaceMakesAClearing() throws Exception {
+        int[] kinds = {WorldCoverSource.TREE_COVER, WorldCoverSource.WATER, WorldCoverSource.TREE_COVER, WorldCoverSource.NO_DATA, WorldCoverSource.TREE_COVER,
+                WorldCoverSource.WETLAND, WorldCoverSource.GRASSLAND, WorldCoverSource.TREE_COVER, WorldCoverSource.BUILT_UP, WorldCoverSource.SHRUBLAND,
+                WorldCoverSource.MANGROVES, WorldCoverSource.CROPLAND, WorldCoverSource.BARE, WorldCoverSource.TREE_COVER};
+        // A temperate coast, Florida's flooded grassland and mangrove coasts, the same coast too cold for mangroves, a high meadow, and over the tree line.
+        double[][] places = {{50.3, 9.3, 10, 18, 1200, ClimateSource.CFB, 0}, {25.6, -80.9, 24, 28, 1400, ClimateSource.AW, 0}, {25.2, -80.9, 24, 28, 1400, ClimateSource.AW, 0},
+                {25.2, -80.9, 9, 24, 1400, ClimateSource.CFA, 0}, {46.5, 9.3, 9, 18, 1500, ClimateSource.DFB, 1700}, {46.5, 9.3, -2, 5, 1500, ClimateSource.ET, 1700}};
+        Map<String, Integer> seen = new TreeMap<>();
+        for (int p = 0; p < places.length; p++) {
+            double[] q = places[p];
+            DoubleBinaryOperator height = (dx, dz) -> {
+                // Sea in the west, then a low shore, flats, and hills whose steepness grows eastwards.
+                double inland = dx + 160;
+                if (q[6] > 0) return q[6] + Math.max(0, dx) * 0.4 * Math.sin(dz / 30.0);
+                return inland < 0 ? -6 : inland < 130 ? 1 + inland / 40 : 4.2 + (inland - 130) * 0.25 + Math.max(0, dx - 60) * 0.5 * (1 + Math.sin(dz / 25.0));
+            };
+            HttpServer chelsa = EarthForestPlacementTest.chelsa((int) (KELVIN + q[2] * 10), (int) (KELVIN + q[3] * 10), (int) (q[4] * 10), (int) q[5]);
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, q[0], q[1], height, (dx, dz) -> kinds[Math.floorMod(Math.floorDiv(dz, 40), kinds.length)]);
+                 var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+                EarthGenerator[] made = new EarthGenerator[3];
+                for (int version = 1; version <= 2; version++) {
+                    EarthGenerator earth = made[version] = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(q[0], q[1]), world.tiles, world.cover, climate, null);
+                    // Low readings with a tall tree always near, so only a clearing reads as no canopy at all.
+                    earth.setCanopyReadings((cx, cz) -> Math.floorMod(cx, 3) == 0 && Math.floorMod(cz, 3) == 0 ? 20 : Math.floorMod(cx * 7 + cz * 3, 5));
+                    if (version == 1) earth.enableForestV1();
+                    else earth.enableForestV2();
+                }
+                for (int dx = -170; dx < 160; dx += 7) for (int dz = -280; dz < 280; dz += 5) {
+                    int x = world.homeX + dx, z = world.homeZ + dz, y = made[2].surfaceY(x, z), water = made[2].waterY(x, z);
+                    if (water > y) continue;
+                    int slope = Math.abs(made[2].surfaceY(x + 1, z) - made[2].surfaceY(x - 1, z)) + Math.abs(made[2].surfaceY(x, z + 1) - made[2].surfaceY(x, z - 1));
+                    Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = made[2].surface(x, z, y, water, slope, 1, null);
+                    // A crag is bare rock under either, whether it stands in woods or over them.
+                    if (old.trees() == 0 && old.top().is(Blocks.STONE) && now.top().is(Blocks.STONE)) continue;
+                    boolean clearing = now.trees() == 0 && !now.equals(old);
+                    // Asked of another column first, so the answer is worked out again rather than remembered.
+                    if ((dx + dz & 1) == 0) made[2].canopy(x + 1, z);
+                    String kind = "place " + p + " cover " + kinds[Math.floorMod(Math.floorDiv(dz, 40), kinds.length)] + " " + now.biome().unwrapKey().orElseThrow().location().getPath();
+                    assertEquals(clearing, made[2].canopy(x, z) == 0, kind + " at " + dx + ", " + dz + ": " + old + " / " + now);
+                    seen.merge(kind + (clearing ? " cleared" : " kept"), 1, Integer::sum);
+                }
+            } finally {
+                chelsa.stop(0);
+            }
+        }
+        for (String[] kind : new String[][]{{"cover 10 beach", "kept"}, {"cover 0 beach", "kept"}, {"cover 80 plains", "cleared"}, {"cover 0 plains", "cleared"}, {"cover 50 plains", "cleared"},
+                {"cover 10 mangrove_swamp", "kept"}, {"place 1 cover 10 swamp", "cleared"}, {"place 3 cover 10 plains", "cleared"}, {"place 4 cover 10 windswept_forest", "cleared"}, {"cover 90 snowy_plains", "cleared"}})
+            assertTrue(seen.entrySet().stream().anyMatch(e -> e.getKey().contains(kind[0]) && e.getKey().endsWith(kind[1]) && e.getValue() > 0), String.join(" ", kind) + " in " + seen);
+        assertTrue(seen.keySet().stream().noneMatch(k -> k.contains("beach") && k.endsWith("cleared")), "a beach is no clearing");
     }
 
     /** Recorded on the commit before v2, with 2 m of canopy everywhere, which v2 would clear. */
