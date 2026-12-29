@@ -152,8 +152,11 @@ public class EarthGenerator extends SurfaceGenerator {
     public static final String RELIEF_V1 = "v1";
     public static final String RELIEF_V2 = "v2";
     public static final String SHORE_V1 = "v1";
+    /** Experimental: v1's rules and {@link EarthShoreV2}. Never a default, and may change until its first public release. */
+    public static final String SHORE_V2 = "v2";
     public static final String FOREST_V1 = "v1";
     boolean reliefV1, reliefV2, shoreV1, forestV1;
+    private boolean shoreV2;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -642,7 +645,10 @@ public class EarthGenerator extends SurfaceGenerator {
     public void enableReliefV2() { reliefV2 = true; reliefV1 = false; }
     public boolean reliefV2() { return reliefV2; }
     public void enableShoreV1() { shoreV1 = true; }
+    /** Whether shore v1's rules apply, as they do in v2 too. */
     public boolean shoreV1() { return shoreV1; }
+    public void enableShoreV2() { shoreV1 = shoreV2 = true; }
+    public boolean shoreV2() { return shoreV2; }
     public void enableForestV1() { forestV1 = true; }
     public boolean forestV1() { return forestV1; }
 
@@ -5840,7 +5846,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
-        return withoutCoarseDirt(columnSurface(x, z, y, water, slope, voxel, imageryGround));
+        Surface column = columnSurface(x, z, y, water, slope, voxel, imageryGround);
+        if (shoreV2) column = EarthShoreV2.surface(this, x, z, y, water, slope, voxel, column);
+        return withoutCoarseDirt(column);
     }
 
     /**
@@ -7456,7 +7464,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
-        if (shoreV1) appendStamp(stamp, "shore=" + SHORE_V1);
+        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 ? SHORE_V2 : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + FOREST_V1);
         return stamp.toString();
     }

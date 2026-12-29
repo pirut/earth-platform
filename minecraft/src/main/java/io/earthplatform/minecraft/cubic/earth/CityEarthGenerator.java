@@ -19,12 +19,15 @@ import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -35,11 +38,15 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private static final int LAST_CITY_LEVEL = 3;
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
-        V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3");
+        V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"),
+        /** Experimental: starts as horizon-v3. Never a default, and may change until its first public release. */
+        STREETS_V4("streets-v4");
 
         private final String pin;
         Style(String pin) { this.pin = pin; }
         public String pin() { return pin; }
+        /** Styles build on one another, in order. */
+        public boolean atLeast(Style older) { return compareTo(older) >= 0; }
         public static Style parse(String pin) {
             if (pin == null || pin.isEmpty()) return V1;
             for (Style style : values()) if (style.pin.equals(pin)) return style;
@@ -49,6 +56,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private final CitySource source;
     private final Style style;
+    private final CityHeightSource heights;
     private final ThreadLocal<FarJob> farJob = new ThreadLocal<>();
     private final boolean detailed;
     private final CityBridges bridges;
@@ -94,9 +102,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
-        source = style == Style.HORIZON_V3 ? new CitySource(world, grid(), online, CityRegions::at)
+        source = style.atLeast(Style.HORIZON_V3)
+                ? new CitySource(world, grid(), online, CityRegions::at, style.atLeast(Style.STREETS_V4))
                 : new CitySource(world, grid(), online);
-        this.detailed = style != Style.V1;
+        this.heights = style.atLeast(Style.STREETS_V4) ? CityHeightSource.streets() : CityHeightSource.INFERRED;
+        this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
@@ -112,7 +122,14 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case V1 -> "";
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
+            // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
         };
+    }
+    @Override public void prepareNear(int x, int z) {
+        MinecraftServer current = server;
+        if (streetCities() && (current == null || !current.isSameThread())) CityArrival.prefetch(source, x, z);
+        super.prepareNear(x, z);
     }
     @Override public void attach(ServerLevel level) {
         server = level.getServer();
@@ -120,7 +137,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
 
     @Override public boolean detailedCities() { return detailed; }
-    @Override public boolean horizonCities() { return style == Style.HORIZON_V3; }
+    @Override public boolean horizonCities() { return style.atLeast(Style.HORIZON_V3); }
+    @Override public boolean streetCities() { return style.atLeast(Style.STREETS_V4); }
     @Override public CityBridges bridges() { return bridges; }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
         if (!detailed) return null;
@@ -232,6 +250,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public double scale(int x,int z) { return CityEarthGenerator.this.scale(x,z); }
         @Override public boolean detailedCities() { return detailed; }
         @Override public boolean horizonCities() { return CityEarthGenerator.this.horizonCities(); }
+        @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
@@ -432,7 +451,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public LevelChunkSection generateZoom(int cx, int cy, int cz) {
         LevelChunkSection section = super.generateZoom(cx, cy, cz);
-        stamp(section, plan(cx, cz), cy);
+        stamp(section, plan(cx, cz), cy, CitySampling.ZOOM);
         return section;
     }
 
@@ -440,7 +459,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             List<CompoundTag> entities, List<CubeCodec.PendingTick<Block>> blocks, List<CubeCodec.PendingTick<Fluid>> fluids) {
         LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blocks, fluids);
         CityPlan layout = plan(cx, cz);
-        if (stamp(section, layout, cy)) {
+        if (stamp(section, layout, cy, CitySampling.NEAR)) {
             if (!blockEntities.isEmpty()) blockEntities.removeIf(tag -> overwritten(layout, cx, cz,
                     tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
             if (!entities.isEmpty()) entities.removeIf(tag -> {
@@ -453,8 +472,33 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             });
             if (!blocks.isEmpty()) blocks.removeIf(tick -> overwritten(layout, cx, cz, tick.pos()));
             if (!fluids.isEmpty()) fluids.removeIf(tick -> overwritten(layout, cx, cz, tick.pos()));
+            // After the filters above, which drop what the city replaced and would take these too.
+            if (streetCities()) furnish(section, layout, cx, cy, cz, blockEntities);
         }
         return section;
+    }
+
+    /** Adds the data of block entities that rooms placed, each at its own block. */
+    private static void furnish(LevelChunkSection section, CityPlan plan, int cx, int cy, int cz, List<CompoundTag> out) {
+        if (!section.maybeHas(BlockState::hasBlockEntity)) return;
+        for (int i = 0; i < 256; i++) {
+            CityPlan.Cell cell = plan.cells[i];
+            if (cell == null) continue;
+            for (int y = 0; y < 16; y++) {
+                BlockState state = section.getBlockState(i & 15, y, i >> 4);
+                if (!state.hasBlockEntity()) continue;
+                CompoundTag made = cell.blockEntity((cy << 4) + y, state);
+                if (made == null) continue;
+                ResourceLocation id = ResourceLocation.tryParse(made.getString("id"));
+                BlockEntityType<?> type = id == null ? null : BuiltInRegistries.BLOCK_ENTITY_TYPE.get(id);
+                if (type == null || !type.isValid(state)) continue;
+                CompoundTag tag = made.copy(); // a plan's own tags are shared between workers
+                tag.putInt("x", (cx << 4) + (i & 15));
+                tag.putInt("y", (cy << 4) + y);
+                tag.putInt("z", (cz << 4) + (i >> 4));
+                out.add(tag);
+            }
+        }
     }
 
     private static boolean overwritten(CityPlan plan, int cx, int cz, BlockPos pos) {
@@ -464,10 +508,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private static boolean overwritten(CityPlan plan, int cx, int cz, int x, int y, int z) {
         if (x >> 4 != cx || z >> 4 != cz) return false;
         CityPlan.Cell c = plan.cells[(z & 15)*16 + (x & 15)];
-        return c != null && c.state(y, 1) != null;
+        return c != null && c.state(y, 1, CitySampling.NEAR) != null;
     }
 
-    private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy) {
+    private static boolean stamp(LevelChunkSection section, CityPlan plan, int cy, CitySampling purpose) {
         int y0 = cy << 4;
         if (plan == CityPlan.EMPTY || y0 > plan.highest + plan.clearance || y0 + 15 < plan.lowest) return false;
         boolean changed = false;
@@ -475,7 +519,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             CityPlan.Cell cell = plan.cells[i];
             if (cell == null) continue;
             for (int y = 0; y < 16; y++) {
-                BlockState target = cell.state(y0+y, 1);
+                BlockState target = cell.state(y0+y, 1, purpose);
                 if (target == null) continue;
                 section.setBlockState(i & 15, y, i >> 4, target, false);
                 changed = true;
@@ -529,7 +573,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         try {
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
-            if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz);
+            if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
             return job;
         } catch (RuntimeException | Error failure) {
             restoreFarJob(job.previous);
@@ -711,7 +755,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             for (int row = Math.max(0, (layout.lowest-base) >> level); row <= Math.min(last, high + (layout.clearance >> level)); row++) {
                 int y0 = base + row*step;
                 int y = row == high ? roof : y0 + (step>>1);
-                BlockState state = c.state(y, step);
+                BlockState state = c.state(y, step, CitySampling.FAR);
                 if (state == null) continue;
                 int sy = row >> 4;
                 LevelChunkSection section = sy < out.sections.size() ? out.sections.get(sy) : null;

@@ -116,7 +116,7 @@ class CityBridgesTest {
                 assertEquals(expected.keepsVegetation(),actual.keepsVegetation(),label);
                 assertEquals(expected.overWater(),actual.overWater(),label);
                 assertEquals(expected.top(),actual.top(),label);
-                for (int y=-25; y<=240; y++) assertSame(expected.state(y,1),actual.state(y,1),label+" y="+y);
+                for (int y=-25; y<=240; y++) assertSame(expected.state(y, 1, CitySampling.NEAR),actual.state(y, 1, CitySampling.NEAR),label+" y="+y);
             }
         }
     }
@@ -270,11 +270,11 @@ class CityBridgesTest {
         var plan=CityPlan.build(640,0,1,bay,features,b -> new CityBuilding(b,1234,bay));
         var deck=plan.cells[4*16];
         assertNotNull(deck);assertFalse(deck.open());assertTrue(deck.overWater());
-        assertTrue(deck.state(75,1).is(GRAY_CONCRETE));
-        assertNull(deck.state(1,1),"bay survives under the high deck, without ordinary periodic piers");
+        assertTrue(deck.state(75, 1, CitySampling.NEAR).is(GRAY_CONCRETE));
+        assertNull(deck.state(1, 1, CitySampling.NEAR),"bay survives under the high deck, without ordinary periodic piers");
         assertTrue(plan.highest>=75 && plan.highest<100);
         var tower=CityPlan.build(0,0,1,bay,query(towers(),roads(),0,0,16,3),b -> new CityBuilding(b,1234,bay));
-        assertTrue(tower.cells[0].state(135,1).isAir(),"mapped bridge part is not a building shell");
+        assertTrue(tower.cells[0].state(135, 1, CitySampling.NEAR).isAir(),"mapped bridge part is not a building shell");
         assertTrue(tower.highest>=224);
         int previous=(int)Math.round(span(bay.bridges,bay,0).deckAt(-640));
         var model=span(bay.bridges,bay,640);
@@ -300,9 +300,9 @@ class CityBridgesTest {
             var crossing=plan.cells[0];
             assertTrue(crossing.top()>60);
             assertFalse(crossing.open());
-            assertTrue(crossing.state(40+step/2,step).is(GRAY_CONCRETE));
-            assertTrue(crossing.state(52,step).isAir());
-            assertFalse(crossing.state(crossing.top(),step).isAir());
+            assertTrue(crossing.state(40+step/2, step, CitySampling.FAR).is(GRAY_CONCRETE));
+            assertTrue(crossing.state(52, step, CitySampling.FAR).isAir());
+            assertFalse(crossing.state(crossing.top(), step, CitySampling.FAR).isAir());
         }
     }
 

@@ -55,7 +55,31 @@ class CityBuildingTest {
     }
 
     private record Face(CityBuilding.Slice s, int voxel) {
-        BlockState at(int y) { return s.state(y, voxel); }
+        BlockState at(int y) { return s.state(y, voxel, CitySampling.FAR); }
+    }
+
+    @Test void slicesKeepTheirExactBlockAndTheWayOut() {
+        var rings = List.of(new double[]{-9, 4, 31, 4, 31, 28, -9, 28}, new double[]{4, 12, 4, 20, 18, 20, 18, 12});
+        var b = new CityBuilding(new Building(5, rings, 12, 0, ""), 1234, WARM);
+        assertNull(b.rooms(), "only streets-v4 has rooms");
+        int seen = 0;
+        for (int x = -9; x < 31; x++) for (int z = 4; z < 28; z++) {
+            var s = b.sample(x + .5, z + .5, 1);
+            if (s == null) continue;
+            seen++;
+            assertEquals(x, s.x());
+            assertEquals(z, s.z());
+            int out = (int) Math.ceil(s.inset());
+            int ox = x + out * s.wall().getStepX(), oz = z + out * s.wall().getStepZ();
+            String way = "from " + x + "," + z + " " + s.wall() + " " + s.inset() + " leads to " + ox + "," + oz;
+            double outer = Math.min(Math.min(x + 9.5, 30.5 - x), Math.min(z - 3.5, 27.5 - z));
+            if ((x < 4 || x >= 18) && (z < 12 || z >= 20) && s.inset() < outer - 1e-9) {
+                // Nearest to a courtyard corner: no straight way through, so the longer leg towards it.
+                double dx = (x < 4 ? 4 : 18) - x - .5, dz = (z < 12 ? 12 : 20) - z - .5;
+                assertEquals(Math.max(Math.abs(dx), Math.abs(dz)), dx * s.wall().getStepX() + dz * s.wall().getStepZ(), 1e-9, way);
+            } else assertTrue(ox < -9 || ox >= 31 || oz < 4 || oz >= 28 || ox >= 4 && ox < 18 && oz >= 12 && oz < 20, way);
+        }
+        assertEquals(40 * 24 - 14 * 8, seen);
     }
 
     @Test void legacyIgnoresTheNewHooksAndDetailAloneKeepsTheStyle() {
@@ -79,7 +103,7 @@ class CityBuildingTest {
                             if (p == null) continue;
                             assertEquals(p.roof(), q.roof());
                             assertEquals(p.eave(), q.eave());
-                            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, voxel), q.state(y, voxel));
+                            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, voxel, CitySampling.FAR), q.state(y, voxel, CitySampling.FAR));
                         }
                     }
                 }
@@ -137,7 +161,7 @@ class CityBuildingTest {
             }
             for (double u = .5; u < 26; u++) for (double v = .5; v < 18; v++) {
                 var s = b.sample(x + u, z + v, 1);
-                assertFalse(s.state(s.roof(), 1).is(Blocks.LIGHT_BLUE_STAINED_GLASS), "no skylight grid");
+                assertFalse(s.state(s.roof(), 1, CitySampling.NEAR).is(Blocks.LIGHT_BLUE_STAINED_GLASS), "no skylight grid");
             }
         }
     }
@@ -159,7 +183,7 @@ class CityBuildingTest {
         for (int x = 2; x < 24; x++) {
             var a = lower.sample(x + .5, .5, 1);
             var b = upper.sample(x + .5, .5, 1);
-            assertSame(a.state(64 + 19, 1), b.state(64 + 90 + 19, 1));
+            assertSame(a.state(64 + 19, 1, CitySampling.NEAR), b.state(64 + 90 + 19, 1, CitySampling.NEAR));
         }
     }
 
@@ -176,7 +200,7 @@ class CityBuildingTest {
             var q = b.sample(x, z, 1);
             assertEquals(p.roof(), q.roof());
             assertEquals(p.eave(), q.eave());
-            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, 1), q.state(y, 1));
+            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, 1, CitySampling.NEAR), q.state(y, 1, CitySampling.NEAR));
         }
     }
 
@@ -209,7 +233,7 @@ class CityBuildingTest {
             assertEquals(whole.ground, podium.ground);
             assertEquals(whole.ground + 6, podium.top);
             BlockState distant = whole.sample(whole.minX + 4.5, whole.minZ + .5, 8)
-                    .state(whole.ground + 2, 8);
+                    .state(whole.ground + 2, 8, CitySampling.FAR);
             for (Building part : parts) {
                 assertSame(lot, part.parent());
                 var b = new CityBuilding(part, 1234, slope);
@@ -221,10 +245,10 @@ class CityBuildingTest {
                 for (double x = b.minX + .5; x < b.maxX; x++) {
                     var face = b.sample(x, b.minZ + .5, 1);
                     if (face == null) continue;
-                    assertSame(distant, face.state(b.bottom + 2, 8), "shared distant facade");
+                    assertSame(distant, face.state(b.bottom + 2, 8, CitySampling.FAR), "shared distant facade");
                     if (colour.equals("#4f81bd")) {
                         Block glass = warm ? Blocks.LIGHT_BLUE_STAINED_GLASS : Blocks.CYAN_STAINED_GLASS;
-                        for (int y = b.bottom + 1; y <= b.bottom + 4; y++) glazing |= face.state(y, 1).is(glass);
+                        for (int y = b.bottom + 1; y <= b.bottom + 4; y++) glazing |= face.state(y, 1, CitySampling.NEAR).is(glass);
                     }
                     if (part.base() > 0) {
                         var support = podium.sample(x, b.minZ + .5, 1);
@@ -232,7 +256,7 @@ class CityBuildingTest {
                         assertEquals(podium.top, b.bottom);
                         for (int y = podium.top - 1; y <= b.bottom + 1; y++) {
                             var stack = y <= podium.top ? support : face;
-                            assertFalse(stack.state(y, 1).isAir(), "continuous bearing at " + x + "," + y);
+                            assertFalse(stack.state(y, 1, CitySampling.NEAR).isAir(), "continuous bearing at " + x + "," + y);
                         }
                     }
                 }
@@ -248,8 +272,8 @@ class CityBuildingTest {
                     assertEquals(podium.top, deck.roof());
                     assertEquals(podium.top, deck.eave());
                     assertEquals(0, deck.kit());
-                    assertFalse(deck.state(podium.top, 1).isAir());
-                    assertFalse(deck.state(podium.top, 1).is(Blocks.LIGHT_BLUE_STAINED_GLASS));
+                    assertFalse(deck.state(podium.top, 1, CitySampling.NEAR).isAir());
+                    assertFalse(deck.state(podium.top, 1, CitySampling.NEAR).is(Blocks.LIGHT_BLUE_STAINED_GLASS));
                 }
             }
         }
@@ -265,7 +289,7 @@ class CityBuildingTest {
                 for (int voxel : new int[]{1, 4}) {
                     var s = b.sample(x, z, voxel);
                     if (s == null) continue;
-                    for (int y = s.bottom(); y <= s.roof(); y++) assertEquals(0, s.state(y, voxel).getLightEmission());
+                    for (int y = s.bottom(); y <= s.roof(); y++) assertEquals(0, s.state(y, voxel, CitySampling.FAR).getLightEmission());
                 }
             }
         }

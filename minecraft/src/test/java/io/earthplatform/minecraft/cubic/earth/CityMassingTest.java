@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import java.awt.geom.Area;
@@ -105,6 +106,10 @@ class CityMassingTest {
             Building lot = feature(grid, 4242L, 86, 0, "salmon", rectangle(8, 8, 156, 92));
             List<Building> parts = CityMassing.parts(lot, grid, survey);
             assertEquals(3, parts.size(), grid.id());
+
+            Building hotel = new Building(lot.id(), lot.rings(), lot.height(), lot.base(), lot.colour(), null, CityUse.LODGING);
+            for (Building part : CityMassing.parts(hotel, grid, survey)) assertEquals(CityUse.LODGING, part.use(), "every part keeps the use");
+            for (Building part : parts) assertEquals(CityUse.UNKNOWN, part.use());
 
             // Determinism check: identical call returns identical IDs and heights.
             List<Building> again = CityMassing.parts(lot, grid, survey);

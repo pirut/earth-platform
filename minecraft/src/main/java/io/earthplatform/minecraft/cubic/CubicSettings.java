@@ -209,7 +209,9 @@ public final class CubicSettings {
                 String relief = reliefVersion(properties.getProperty("earth.relief", ""), file);
                 if (EarthGenerator.RELIEF_V1.equals(relief)) earth.enableReliefV1();
                 else if (EarthGenerator.RELIEF_V2.equals(relief)) earth.enableReliefV2();
-                if (shoreV1(properties.getProperty("earth.shore", ""), file)) earth.enableShoreV1();
+                String shore = shoreVersion(properties.getProperty("earth.shore", ""), file);
+                if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
+                else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
                 if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
                 yield earth;
             }
@@ -231,7 +233,7 @@ public final class CubicSettings {
         earth(properties, earth, name);
         if (cities) {
             properties.setProperty("earth.cities", CitySource.ID);
-            properties.setProperty("earth.cityStyle", CityEarthGenerator.Style.HORIZON_V3.pin());
+            properties.setProperty("earth.cityStyle", cityStyleSetting().pin());
         }
         try { store(folder, properties); }
         catch (IOException failure) { throw new UncheckedIOException("Could not pin the Earth's home in " + folder, failure); }
@@ -322,8 +324,15 @@ public final class CubicSettings {
 
     /** New worlds use relief v2 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
     static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V2)); }
-    /** New worlds use shore v1 unless explicitly off. */
-    static String shoreSetting() { return detailV1Property("earthplatform.earth.shore", "earth.shore", EarthGenerator.SHORE_V1); }
+    /** New worlds use shore v1 unless explicitly set to the experimental v2, or off. */
+    static String shoreSetting() { return shoreVersion(newWorldDetailSetting("earthplatform.earth.shore", EarthGenerator.SHORE_V1)); }
+    /** New city worlds use horizon-v3 unless explicitly set to the experimental streets-v4. Older styles are for saves that have them. */
+    static CityEarthGenerator.Style cityStyleSetting() {
+        String value = System.getProperty("earthplatform.earth.cityStyle");
+        if (value == null || CityEarthGenerator.Style.HORIZON_V3.pin().equals(value)) return CityEarthGenerator.Style.HORIZON_V3;
+        if (CityEarthGenerator.Style.STREETS_V4.pin().equals(value)) return CityEarthGenerator.Style.STREETS_V4;
+        throw new IllegalStateException("Unsupported earth.cityStyle '" + value + "' in -Dearthplatform.earth.cityStyle");
+    }
     /** New worlds use forest v1 unless explicitly off. */
     static String forestSetting() { return detailV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
 
@@ -344,7 +353,10 @@ public final class CubicSettings {
         String version = reliefVersion(value);
         if (!version.isEmpty()) properties.setProperty("earth.relief", version);
     }
-    static void pinShore(Properties properties, String value) { pinOptInV1(properties, "earth.shore", value, EarthGenerator.SHORE_V1); }
+    static void pinShore(Properties properties, String value) {
+        String version = shoreVersion(value);
+        if (!version.isEmpty()) properties.setProperty("earth.shore", version);
+    }
     static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
 
     private static void pinOptInV1(Properties properties, String key, String value, String expected) {
@@ -359,8 +371,14 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported earth.relief '" + value + "'");
     }
 
+    static String shoreVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (EarthGenerator.SHORE_V1.equals(value) || EarthGenerator.SHORE_V2.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.shore '" + value + "'");
+    }
+
     static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
-    static boolean isShoreV1(String value) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1); }
+    static boolean isShoreV1(String value) { return EarthGenerator.SHORE_V1.equals(shoreVersion(value)); }
     static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
 
     private static boolean parseV1Pin(String key, String value, String expected) {
@@ -373,7 +391,10 @@ public final class CubicSettings {
         try { return reliefVersion(value); }
         catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.relief '" + value + "' in " + file, failure); }
     }
-    private static boolean shoreV1(String value, Path file) { return parseV1Pin("earth.shore", value, EarthGenerator.SHORE_V1, file); }
+    private static String shoreVersion(String value, Path file) {
+        try { return shoreVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.shore '" + value + "' in " + file, failure); }
+    }
     private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
 
     private static boolean parseV1Pin(String key, String value, String expected, Path file) {

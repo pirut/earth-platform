@@ -26,17 +26,24 @@ public final class CitySource {
     private static final URI PLANET = URI.create("https://tiles.openfreemap.org/planet/");
     private final CityTiles tiles;
     private final GlobeProjection projection;
-    private final boolean rich;
+    private final boolean rich, uses;
     private final RegionLookup regions;
     private final RotatingCache<Long, Index> indices = new RotatingCache<>(24);
     private final ConcurrentHashMap<Long, CompletableFuture<Index>> inflight = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(indices::shed);
 
-    /** One outer ring and zero or more courtyards. Heights are metres above local ground. */
-    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
+    /**
+     * One outer ring and zero or more courtyards. Heights are metres above local ground. {@code use} is
+     * {@link CityUse#UNKNOWN} unless the source was asked for uses. A part split from a building keeps its parent's use.
+     */
+    public record Building(long id, List<double[]> rings, int height, int base, String colour, Building parent, CityUse use) {
         public Building(long id, List<double[]> rings, int height, int base, String colour) {
             this(id, rings, height, base, colour, null);
         }
+        public Building(long id, List<double[]> rings, int height, int base, String colour, Building parent) {
+            this(id, rings, height, base, colour, parent, parent == null ? CityUse.UNKNOWN : parent.use);
+        }
+        private Building withUse(CityUse value) { return new Building(id, rings, height, base, colour, parent, value); }
     }
     /**
      * Mapped road attributes. {@code direction} is -1, 0 or +1 along the segment from (x, z) to (endX, endZ).
@@ -116,15 +123,21 @@ public final class CitySource {
 
     /** Adds {@link Road#info()} to every road. A null lookup leaves countries empty. */
     public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions) {
-        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online), projection, true, regions);
+        this(world, projection, online, regions, false);
+    }
+
+    /** With {@code uses}, also reads the map's points of interest and land use for {@link Building#use()}. */
+    public CitySource(Path world, GlobeProjection projection, boolean online, RegionLookup regions, boolean uses) {
+        this(new CityTiles(world.resolve("cities").resolve(ID), PLANET, online, uses), projection, true, uses, regions);
     }
 
     CitySource(CityTiles tiles, GlobeProjection projection) {
-        this(tiles, projection, false, null);
+        this(tiles, projection, false, false, null);
     }
 
-    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, RegionLookup regions) {
+    private CitySource(CityTiles tiles, GlobeProjection projection, boolean rich, boolean uses, RegionLookup regions) {
         this.tiles = tiles;
+        this.uses = uses;
         this.projection = projection;
         this.rich = rich;
         this.regions = regions;
@@ -234,7 +247,8 @@ public final class CitySource {
         final List<Lot> lots = new ArrayList<>();
         final List<Road> roads = new ArrayList<>();
     }
-    private record Lot(Building building, Rectangle2D bounds, int edges) {}
+    /** {@code raw} is the footprint in its tile's grid, kept only when the source reads uses. */
+    private record Lot(Building building, Rectangle2D bounds, int edges, CityTile.Building raw) {}
     private static final double URBAN_RADIUS = 64;
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
@@ -242,6 +256,7 @@ public final class CitySource {
     private final class Index {
         final int tx, ty;
         final String edition;
+        final CityUses evidence;
         final Map<Long, Bin> bins = new HashMap<>();
         // Building centres by 64-block cell, for a bounded 3×3 neighbourhood count per road segment.
         final Map<Long, double[]> centres = new HashMap<>();
@@ -255,6 +270,7 @@ public final class CitySource {
             CityTiles.Snapshot snapshot = tiles.at(tx, ty);
             edition = snapshot.edition();
             CityTile tile = snapshot.tile();
+            evidence = tile.uses;
             if (!tile.areas.isEmpty() || !tile.strokes.isEmpty()) rawTile = tile;
             else waterfrontData = CityWaterfront.TileData.EMPTY;
             for (var b : tile.buildings) {
@@ -360,7 +376,7 @@ public final class CitySource {
                 for (Lot lot : bin.lots) {
                     if (!lot.bounds.intersects(x-1, z-1, width+2, width+2)) continue;
                     Building b = lot.building;
-                    if (lot.edges != 0) {
+                    if (lot.edges != 0 || uses) {
                         b = stitched.get(lot);
                         if (b == null) {
                             b = join(lot);
@@ -382,6 +398,21 @@ public final class CitySource {
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
         // the same building share positive area, unlike adjoining houses along a party wall.
         Building join(Lot lot) {
+            if (!uses) return join(lot, null);
+            List<CityUses.Piece> pieces = new ArrayList<>(2);
+            pieces.add(new CityUses.Piece(tx, ty, lot.raw.rings(), evidence));
+            // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
+            Building whole = lot.edges == 0 ? lot.building : join(lot, pieces);
+            double[] outline = whole.rings.getFirst();
+            // Measure at the whole footprint's centre: this lot's own centre depends on the side that asked.
+            Rectangle2D box = area(List.of(outline)).getBounds2D();
+            double scale = projection.groundMetresPerBlock(box.getCenterX(), box.getCenterY());
+            long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
+            return whole.withUse(CityUses.of(pieces, squareMetres, whole.height, whole.base));
+        }
+
+        /** Adds each matching piece from other tiles to {@code pieces}, when given. */
+        private Building join(Lot lot, List<CityUses.Piece> pieces) {
             Building house = lot.building;
             Area merged = area(house.rings);
             boolean changed = false;
@@ -418,6 +449,7 @@ public final class CitySource {
                         if (same.isEmpty()) continue;
                         seen.set(i);
                         queue.add(new Piece(u, v, part));
+                        if (pieces != null) pieces.add(new CityUses.Piece(u, v, other.rings(), neighbour.tile().uses));
                         if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
                             merged.add(next);
                             changed = true;
@@ -467,7 +499,7 @@ public final class CitySource {
         }
         if (box == null || box.isEmpty() || box.getWidth() > 4096 || box.getHeight() > 4096) return null;
         Building house = new Building(identity(box, b.height(), b.base()), rings, b.height(), b.base(), b.colour());
-        return new Lot(house, box, edges);
+        return new Lot(house, box, edges, uses ? b : null);
     }
 
     private static long identity(Rectangle2D b, int h, int base) {

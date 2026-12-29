@@ -54,7 +54,7 @@ A world saves its elevation sources at creation. Bare-earth corrections follow t
 
 ### World detail
 
-New worlds enable all three ground and forest detail modes without JVM arguments: relief `v2`, shore `v1` and forest `v1`. The flags are independent and have no toggle in the settings files or on the config screen. Use `false` to leave one mode out of a new world. Relief also accepts `v1` or `v2`; shore and forest accept `v1`. An explicit empty value keeps the previous off behavior. Any other value stops world creation with an error.
+New worlds enable all three ground and forest detail modes without JVM arguments: relief `v2`, shore `v1` and forest `v1`. The flags are independent and have no toggle in the settings files or on the config screen. Use `false` to leave one mode out of a new world. Relief also accepts `v1` or `v2`; shore accepts `v1` or the experimental `v2`; forest accepts `v1`. An explicit empty value keeps the previous off behavior. Any other value stops world creation with an error.
 
 | Flag | Default | What the mode does in a new world | Read in |
 | --- | --- | --- | --- |
@@ -64,7 +64,15 @@ New worlds enable all three ground and forest detail modes without JVM arguments
 
 `-Dearthplatform.earth.relief=v2` uses the same material rules as v1, but requires sustained steep rise on both uphill intervals before placing scree below a face. It also reads a column's slope no steeper than the sustained flanks around it, and weakens ribs and hollows by as much as the inner gradient differs from those flanks. This reduces false scree, outcrops and soil patches at survey joins, without extra elevation samples or height changes. It does not detect every join. On curved ground, especially features running diagonally to the grid, v2 can read gentler than v1 and show fewer materials. V1 keeps its original behavior.
 
+`-Dearthplatform.earth.shore=v2` is experimental and is never chosen by default. It starts out identical to v1. Its rules may change until the first public release that offers it, when they freeze, so ground made with it before then can stop matching newly made ground in the same world.
+
 For example, `-Dearthplatform.earth.shore=false` disables shore detail for new worlds while keeping the relief and forest defaults. Each choice is saved when a world is made (`earth.relief`, `earth.shore`, `earth.forest`); disabled modes have no pin. Reopening a world uses its saved pins regardless of the current JVM flags. Existing worlds with missing or empty pins keep those modes off, saved relief `v1` and `v2` keep their respective behavior, and unknown saved values still stop loading with an error. A saved value of `false` is not supported; the opt-out applies only to the JVM flag when creating a world.
+
+### City style
+
+| Flag | Default | What it does | Read in |
+| --- | --- | --- | --- |
+| `earthplatform.earth.cityStyle` | `horizon-v3` | The style saved as `earth.cityStyle` when a world is made with Cities & Roads on. `streets-v4` is experimental: it starts out identical to `horizon-v3`, and its rules may change until the first public release that offers it, when they freeze. Any other value stops world creation with an error. It does not turn Cities & Roads on, and does not change a saved world | `CubicSettings` |
 
 ## Far terrain
 

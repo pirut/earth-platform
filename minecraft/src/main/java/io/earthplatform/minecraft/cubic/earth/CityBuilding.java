@@ -1,7 +1,11 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.CitySource.Building;
+import io.earthplatform.geography.globe.CityUse;
 import java.util.List;
+import javax.annotation.Nullable;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -86,6 +90,22 @@ final class CityBuilding {
     private final Block proxy, deck;
     private final long look;
     private final boolean bearing;
+    /** Unknown in styles before streets-v4. */
+    final CityUse use;
+    final long seed;
+    private final boolean streets;
+    private volatile CityRooms rooms;
+
+    /** This building's interior, planned on first use; null in styles before streets-v4. Ask for near cubes only. */
+    @Nullable CityRooms rooms() {
+        if (!streets) return null;
+        CityRooms plan = rooms;
+        if (plan == null) synchronized (this) {
+            plan = rooms;
+            if (plan == null) rooms = plan = new CityRooms(this);
+        }
+        return plan;
+    }
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -96,6 +116,9 @@ final class CityBuilding {
     CityBuilding(Building feature, long seed, CityPlan.Terrain terrain) {
         rings = feature.rings();
         id = feature.id();
+        use = feature.use();
+        this.seed = seed;
+        streets = terrain.streetCities();
         long hash = mix(id ^ seed);
         double[] outline = rings.getFirst();
         int face = 0;
@@ -393,18 +416,38 @@ final class CityBuilding {
         };
     }
 
-    /** A single stack in a footprint. Depth, door and window positions use the nearest facade. */
-    record Slice(CityBuilding building, int roof, int eave, int along, int u, int v,
+    /**
+     * A single stack in a footprint. Depth, door and window positions use the nearest facade. {@code x} and {@code z}
+     * are the exact block sampled, {@code u} and {@code v} its place along and across the building's own axes, and
+     * {@code wall} the way out through the nearest facade.
+     */
+    record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
                  double end, int kit) {
         int bottom() { return building.bottom; }
-        BlockState state(int y, int voxel) { return building.block(this, y, voxel).defaultBlockState(); }
+        BlockState state(int y, int voxel, CitySampling purpose) {
+            BlockState shell = building.block(this, y, voxel).defaultBlockState();
+            if (purpose != CitySampling.NEAR) return shell;
+            CityRooms rooms = building.rooms();
+            return rooms == null ? shell
+                    : rooms.state(x, y, z, Math.floorDiv(y - building.bottom, building.storey), wall, inset, shell);
+        }
+        @Nullable CompoundTag blockEntity(int y, BlockState placed) {
+            CityRooms rooms = building.rooms();
+            return rooms == null ? null : rooms.blockEntity(x, y, z, placed);
+        }
+    }
+
+    /** The compass direction closest to (nx, nz). */
+    private static Direction towards(double nx, double nz) {
+        return Math.abs(nx) > Math.abs(nz) ? nx > 0 ? Direction.EAST : Direction.WEST : nz > 0 ? Direction.SOUTH : Direction.NORTH;
     }
 
     Slice sample(double x, double z, int voxel) {
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
         double closest = Double.MAX_VALUE, along = 0, end = 0;
+        double wallX = 0, wallZ = 0;
         for (double[] ring : rings) {
             for (int i = 0, j = ring.length - 2; i < ring.length; j=i, i+=2) {
                 double px = ring[j], pz = ring[j+1], dx = ring[i]-px, dz = ring[i+1]-pz;
@@ -415,6 +458,9 @@ final class CityBuilding {
                 double rx = x - (px+t*dx), rz = z - (pz+t*dz), d = rx*rx + rz*rz;
                 if (d < closest) {
                     closest = d;
+                    // The way to the wall, or across it from a point that stands on it.
+                    wallX = d > 1e-12 ? -rx : dz;
+                    wallZ = d > 1e-12 ? -rz : -dx;
                     double length = Math.sqrt(len2);
                     along = t * length;
                     end = Math.min(along, length - along);
@@ -463,8 +509,9 @@ final class CityBuilding {
             else if (distance < 3.2) roof = top - Math.min(6, height / 10);
         }
         if (roof < top) kit = 0;
-        return new Slice(this, roof, eave, (int) Math.floor(along), (int) Math.floor(u), (int) Math.floor(v),
-                edge, door, end < 1, chimney, dormer, distance, end, kit);
+        return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, eave, (int) Math.floor(along),
+                (int) Math.floor(u), (int) Math.floor(v), towards(wallX, wallZ), edge,
+                door, end < 1, chimney, dormer, distance, end, kit);
     }
 
     private boolean plant(double u, double v) {

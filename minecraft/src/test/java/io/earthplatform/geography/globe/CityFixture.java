@@ -52,11 +52,43 @@ public final class CityFixture {
         return new Message().field(26, layer).toByteArray();
     }
 
-    static byte[] road(String brunnel, String kind) {
+    /**
+     * One layer holding one feature of string attributes. Type 1 is points (one path of x, z pairs), 2 a line and
+     * 3 a polygon, clockwise. A tile may repeat a layer, so {@link #join} builds larger ones.
+     */
+    public static byte[] layer(String name, int type, String[] attributes, int[]... paths) {
+        Message shape = new Message(), tags = new Message();
+        int x = 0, z = 0;
+        for (int[] path : paths) {
+            if (type == 1) shape.number(path.length/2 << 3 | 1);
+            for (int i = 0; i < path.length; i += 2) {
+                if (type != 1 && i == 0) shape.number(9);
+                if (type != 1 && i == 2) shape.number(path.length/2-1 << 3 | 2);
+                shape.delta(path[i]-x).delta(path[i+1]-z);
+                x = path[i];
+                z = path[i+1];
+            }
+            if (type == 3) shape.number(15);
+        }
+        for (int i = 0; i < attributes.length; i++) tags.number(i/2);
+        Message layer = new Message().text(10, name)
+                .field(18, new Message().field(18, tags).number(24).number(type).field(34, shape));
+        for (int i = 0; i < attributes.length; i += 2) layer.text(26, attributes[i]);
+        for (int i = 1; i < attributes.length; i += 2) layer.field(34, new Message().text(10, attributes[i]));
+        return new Message().field(26, layer.number(40).number(4096).number(120).number(2)).toByteArray();
+    }
+
+    public static byte[] join(byte[]... layers) {
+        Message all = new Message();
+        for (byte[] layer : layers) all.writeBytes(layer);
+        return all.toByteArray();
+    }
+
+    public static byte[] road(String brunnel, String kind) {
         return road(brunnel, kind, 70,64,-50,104);
     }
 
-    static byte[] road(String brunnel, String kind, int x, int z, int endX, int endZ) {
+    public static byte[] road(String brunnel, String kind, int x, int z, int endX, int endZ) {
         Message line = new Message().number(9).delta(x).delta(z).number(10).delta(endX-x).delta(endZ-z);
         Message feature = new Message().field(18, new byte[]{0,0,1,1}).number(24).number(2).field(34,line);
         Message layer = new Message().text(10,"transportation").field(18,feature).text(26,"class").text(26,"brunnel")

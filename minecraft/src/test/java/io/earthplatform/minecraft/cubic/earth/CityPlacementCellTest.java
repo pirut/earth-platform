@@ -234,6 +234,6 @@ class CityPlacementCellTest {
         assertEquals(expected.mappedWater(),actual.mappedWater(),label+" water level");
         assertEquals(expected.top(),actual.top(),label+" top");
         for (int y=SEA-90; y<=SEA+150; y++)
-            assertSame(expected.state(y,1),actual.state(y,1),label+" y="+y);
+            assertSame(expected.state(y, 1, CitySampling.NEAR),actual.state(y, 1, CitySampling.NEAR),label+" y="+y);
     }
 }
