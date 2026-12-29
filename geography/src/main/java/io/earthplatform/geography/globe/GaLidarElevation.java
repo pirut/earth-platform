@@ -54,12 +54,20 @@ public final class GaLidarElevation extends MercatorTileLayer {
     static final double EASE = 240;
     /** Widest slit filled across, in pixels of the level read. */
     private static final int SLIT = 3;
-    /** Pixels of the level read round a tile: a slit's, and those that show whether there is data all round a place. */
-    private static final int DETAIL_MARGIN = SLIT + 2;
+    /** Pixels of the level read round a tile: a slit's, and {@link #SLOPE} metres of them at level 0, which show more than whether there is data all round a place. */
+    private static final int DETAIL_MARGIN = SLIT + 13;
     /** Pixels of the mask's level read round a tile: {@link #EASE} metres of them where they are narrowest, and a slit's. */
     private static final int MASK_MARGIN = 11;
     /** No ground lies outside these; a value that does is damage. */
     private static final float LOWEST = -200, HIGHEST = 2300;
+    /**
+     * Lidar below this is ground, as in a quarry: it sees water at the height it stood that day, and the tide falls no more than
+     * about 2 m under mean sea level on the populated coast. On the few coasts where it falls further, a flat laid bare lower
+     * than this becomes the bed under the sea mapped there.
+     */
+    static final float TIDE = -2;
+    /** Metres round such ground in which the lidar's readings between it and 0 are the pit's slope, not water. */
+    static final double SLOPE = 60;
     private static final int SEA_ZOOM = 11;
     private static final TileCoverage COVERAGE = TileCoverage.load(ID + ".txt");
 
@@ -287,6 +295,8 @@ public final class GaLidarElevation extends MercatorTileLayer {
 
     private static void lay(int zoom, int x, int y, float[] values, Window fine, float[] near, Window wide, float[] around, float[] weights) {
         double world = (double) SIZE * (1L << zoom);
+        Window seen = near == null ? wide : fine;
+        boolean[] pits = pits(near == null ? around : near, seen);
         for (int j = 0; j < SIZE; j++) {
             double latitude = latitude(world, (double) y * SIZE + j + 0.5);
             for (int i = 0; i < SIZE; i++) {
@@ -303,16 +313,34 @@ public final class GaLidarElevation extends MercatorTileLayer {
                     if (Double.isNaN(source)) source = bilinear(around, wide, longitude, latitude, 0);
                     if (!(source < own)) continue;
                 }
+                boolean pit = source < TIDE || source <= 0 && pits != null
+                        && pits[(int) Math.round(seen.row(latitude)) * seen.width + (int) Math.round(seen.column(longitude))];
                 // The lidar has no bathymetry; the composite's stays.
-                if (source <= 0 && own < 0) continue;
+                if (own < 0 && source <= 0 && !pit) continue;
                 // Exactly 0 is open sea to the generator, and stays sea unless the lidar has data all round it and stands
-                // well above the sea there, filling the composite's voids inland but not its coasts.
-                if (own == 0 && (past || source < VOID_ABOVE_SEA || !whole(near, fine, longitude, latitude) && !whole(around, wide, longitude, latitude))) continue;
+                // well above the sea there or in a pit below it, filling the composite's voids inland but not its coasts.
+                if (own == 0 && (past || source < VOID_ABOVE_SEA && !pit || !whole(near, fine, longitude, latitude) && !whole(around, wide, longitude, latitude))) continue;
                 double weight = weights == null ? 1 : bilinear(weights, wide, longitude, latitude, 0);
                 float out = (float) (own + weight * (source - own));
                 values[at] = out == 0 ? Float.MIN_VALUE : out;
             }
         }
+    }
+
+    /** The pixels within {@link #SLOPE} metres of any below {@link #TIDE}, or null where there is none. */
+    private static boolean[] pits(float[] metres, Window window) {
+        boolean[] pits = null;
+        int reach = (int) Math.ceil(SLOPE / (window.down() * 111_000));
+        for (int at = 0; at < metres.length; at++) {
+            if (!(metres[at] < TIDE)) continue;
+            if (pits == null) pits = new boolean[metres.length];
+            int column = at % window.width, row = at / window.width;
+            int from = Math.max(0, column - reach), to = Math.min(window.width - 1, column + reach);
+            // Inside a pit the pixel to the left has marked all but the last column.
+            if (column > 0 && metres[at - 1] < TIDE) from = to;
+            for (int j = Math.max(0, row - reach); j <= Math.min(window.height - 1, row + reach); j++) Arrays.fill(pits, j * window.width + from, j * window.width + to + 1, true);
+        }
+        return pits;
     }
 
     /** Whether the sixteen pixels round a place all have data. */

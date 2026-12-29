@@ -232,6 +232,59 @@ class GaLidarElevationTest {
         }
     }
 
+    @Test void aPitBelowTheSeaHasNoWallsWhereTheOldHeightCrossesZero() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        ground = (longitude, latitude) -> -40;
+        float[] old = {5, 0, -1, -39, -45}, values = new float[256 * 256];
+        for (int at = 0; at < values.length; at++) values[at] = old[at % 256 / 4 % old.length];
+        try (var layer = layer("a", true)) { layer.refine(zoom, tx, ty, values); }
+        assertArrayEquals(filled(-40), values, 0.01f);
+    }
+
+    /** Down a pit's side the survey crosses the tide's reach, where elsewhere the old bed stays. */
+    @Test void aPitsSideHasNoWallWhereTheOldPitWasWider() throws Exception {
+        for (int zoom : new int[] {15, 13}) {
+            int tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+            double top = longitude(zoom, tx, 100), pixel = longitude(zoom, tx, 101) - top;
+            ground = (longitude, latitude) -> Math.clamp((top - longitude) / pixel * 0.5 + 6, -40, 6);
+            for (float old : new float[] {-15, 0}) try (var layer = layer("a" + zoom + old, true)) {
+                float[] values = filled(old);
+                layer.refine(zoom, tx, ty, values);
+                for (int at = 0; at < values.length; at++) if (at % 256 > 115) {
+                    assertEquals(ground.applyAsDouble(longitude(zoom, tx, at % 256), 0), values[at], 0.3, "column " + at % 256);
+                }
+            }
+        }
+    }
+
+    @Test void aHarbourKeepsItsDepthBesideAQuay() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        double quay = longitude(zoom, tx, 128);
+        for (double water : new double[] {-0.4, -1.9}) try (var layer = layer("a" + water, true)) {
+            ground = (longitude, latitude) -> longitude < quay ? 3 : water;
+            float[] values = new float[256 * 256];
+            for (int at = 0; at < values.length; at++) values[at] = at % 256 < 128 ? COMPOSITE : at % 256 < 192 ? -12 : 0;
+            layer.refine(zoom, tx, ty, values);
+            for (int at = 0; at < values.length; at++) {
+                int column = at % 256;
+                if (column < 126) assertEquals(3, values[at], 0.01f);
+                else if (column > 130) assertEquals(column < 192 ? -12 : 0, values[at], "column " + column + " over " + water);
+            }
+        }
+    }
+
+    @Test void aStrayReadingBelowTheTideDigsNoPitInOpenSea() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        double west = longitude(zoom, tx, 128), east = longitude(zoom, tx, 130);
+        ground = (longitude, latitude) -> longitude >= west && longitude < east ? -30 : 0;
+        composite = (z, x, y) -> filled(0);
+        try (var layer = layer("a", true)) {
+            float[] sea = filled(0);
+            layer.refine(zoom, tx, ty, sea);
+            assertArrayEquals(filled(0), sea);
+        }
+    }
+
     @Test void theSeaIsNotLookedUpPixelByPixel() throws Exception {
         int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
         double shore = longitude(zoom, tx, 127.5);
