@@ -337,6 +337,32 @@ class MapterhornElevationTest {
         }
     }
 
+    /** At the edge of the list one quarter may be all there is, and its low heights are no reason to ask for the others. */
+    @Test void aLowLoneQuarterAsksForNothingOutsideTheList() throws Exception {
+        int x = 1072, y = 661;
+        TileCoverage areas = TileCoverage.load("mapterhorn-v1.txt");
+        var pieces = MapterhornElevation.pieces(areas, 11, x, y);
+        assertEquals(1, pieces.size());
+        var lone = pieces.get(0);
+        assertEquals(12, lone.zoom());
+        String path = "/12/" + lone.x() + "/" + lone.y() + ".webp";
+        tiles.put(path, webp((i, j) -> 1.5));
+        otherwise = 404;
+        try (var layer = layer(true)) {
+            float[] tile = tileOf(40);
+            layer.refine(11, x, y, tile);
+            int middle = ((lone.y() & 1) * 128 + 64) * SIZE + (lone.x() & 1) * 128 + 64;
+            assertEquals(1.5, tile[middle], 0, "the listed quarter is read");
+        }
+        // Its neighbours may be asked for their heights, but only where the list has them.
+        String own = "/12/(" + 2 * x + "|" + (2 * x + 1) + ")/(" + 2 * y + "|" + (2 * y + 1) + ")\\.webp";
+        assertEquals(List.of(path), asked.stream().filter(file -> file.matches(own)).toList());
+        for (String file : asked) {
+            String[] at = file.substring(1, file.length() - ".webp".length()).split("/");
+            assertTrue(areas.covers(Integer.parseInt(at[0]), Integer.parseInt(at[1]), Integer.parseInt(at[2])), file);
+        }
+    }
+
     /** Hambach's mine: the composite has the land before it, 0 or below in places, or a half dug pit. */
     @Test void aPitBelowTheSeaIsTheSurveys() throws Exception {
         byte[] made = LosslessWebpTest.fixture("pit");

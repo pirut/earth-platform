@@ -320,7 +320,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     private float[] tile(int zoom, int x, int y) {
         List<Piece> pieces = pieces(AREAS, zoom, x, y);
         float[] metres = tile(zoom, x, y, pieces);
-        if (zoom != MIN_ZOOM || metres == null || pieces.size() > 1 || !unsure(metres)) return metres;
+        if (zoom != MIN_ZOOM || metres == null || pieces.get(0).zoom != MIN_ZOOM || !unsure(metres)) return metres;
         return tile(zoom, x, y, List.of(new Piece(CELL_ZOOM, 2 * x, 2 * y), new Piece(CELL_ZOOM, 2 * x + 1, 2 * y),
                 new Piece(CELL_ZOOM, 2 * x, 2 * y + 1), new Piece(CELL_ZOOM, 2 * x + 1, 2 * y + 1)));
     }
