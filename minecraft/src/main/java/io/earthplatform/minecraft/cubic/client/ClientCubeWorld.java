@@ -70,7 +70,7 @@ public final class ClientCubeWorld extends CubeWorld {
     @Override public void blockChanged(BlockPos pos) {}
 
     /** A cube a mod rewrote in place, such as an Axiom edit, is meshed again. */
-    @Override protected void onRewritten(Cube cube) { renderer.cubeArrived(cube.key); }
+    @Override protected void onRewritten(Cube cube) { renderer.cubeRewritten(cube.key); }
 
     /** Flywheel hears of it as of one a chunk stored, including one replacing another in the same block. */
     @Override protected void blockEntityStored(BlockEntity entity) { FlywheelCompat.blockEntityStored(client, entity); }
@@ -114,12 +114,13 @@ public final class ClientCubeWorld extends CubeWorld {
 
     private void receiveSection(int x, int y, int z, LevelChunkSection section, List<CompoundTag> blockEntities) {
         Cube cube = new Cube(x, y, z, section);
+        Cube before = cubes.get(cube.key);
         adopt(cube);
         for (CompoundTag tag : blockEntities) {
             BlockEntity entity = getBlockEntity(new BlockPos(tag.getInt("x"), tag.getInt("y"), tag.getInt("z")), true);
             if (entity != null) Platform.INSTANCE.handleUpdateTag(entity, tag, client.registryAccess());
         }
-        renderer.cubeArrived(cube.key);
+        renderer.cubeArrived(cube.key, before);
         CubicMaps.columnChanged(client, cube.x, cube.z);
     }
 
@@ -162,7 +163,7 @@ public final class ClientCubeWorld extends CubeWorld {
         for (long key : keys) {
             Cube cube = cubes.get(key);
             if (cube != null) forget(cube);
-            renderer.drop(key);
+            renderer.drop(key, cube);
         }
     }
 
@@ -239,7 +240,7 @@ public final class ClientCubeWorld extends CubeWorld {
         LocalPipe.clearCubes(client.dimension());
         for (Cube cube : new java.util.ArrayList<>(cubes.values())) {
             forget(cube);
-            renderer.drop(cube.key);
+            renderer.drop(cube.key, cube);
         }
         clearTops();
     }

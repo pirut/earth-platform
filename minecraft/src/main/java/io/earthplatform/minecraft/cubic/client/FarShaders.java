@@ -1483,6 +1483,9 @@ final class FarShaders {
     /** The same, drawing only where the game drew none of its blocks with {@code ground} (see {@link #GROUND}). */
     static String packFragment(String version, String patch, boolean ownDepth, int fade, boolean ground) {
         StringBuilder extensions = new StringBuilder(), body = new StringBuilder();
+        // Packs compare unsigned fields with int constants (Bliss: customId), which GLSL before 4.00 only takes with this.
+        Matcher glsl = VERSION.matcher(version);
+        if (glsl.find() && Integer.parseInt(glsl.group(1)) < 400) extensions.append("#extension GL_ARB_gpu_shader5 : enable\n");
         for (String line : patch.split("\n", -1)) {
             String trimmed = line.trim();
             if (trimmed.startsWith("#extension")) extensions.append(trimmed).append('\n');
