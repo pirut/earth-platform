@@ -179,6 +179,44 @@ class SwissAlti3dElevationTest {
         } finally { server.stop(0); }
     }
 
+    /** The strict ETag rule is the building height reader's alone: here such a reply still just drops the layer. */
+    @Test void aWeakOrAbsentETagLeavesTheGlobalHeights() throws Exception {
+        float[] baseline = new float[65536];
+        Arrays.fill(baseline, 4300);
+        byte[] png = TerrariumTileSource.encode(baseline);
+        byte[] data = cog(2617, 1091);
+        for (String tag : new String[] {"W/" + SwissAlti3dElevation.REGIONAL_ETAG, null}) {
+            AtomicInteger requests = new AtomicInteger();
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/tiles/", ex -> {
+                ex.sendResponseHeaders(200, png.length);
+                ex.getResponseBody().write(png);
+                ex.close();
+            });
+            server.createContext("/ch.swisstopo.swissaltiregio/", ex -> {
+                requests.incrementAndGet();
+                String[] span = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
+                int start = Integer.parseInt(span[0]), end = Math.min(data.length - 1, Integer.parseInt(span[1]));
+                ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + data.length);
+                if (tag != null) ex.getResponseHeaders().set("ETag", tag);
+                ex.sendResponseHeaders(206, end - start + 1);
+                ex.getResponseBody().write(data, start, end - start + 1);
+                ex.close();
+            });
+            server.start();
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            int x = (int) ((7.6586139 + 180) / 360 * 8192);
+            int y = (int) ((1 - Math.log(Math.tan(Math.PI / 4 + Math.toRadians(45.9764131) / 2)) / Math.PI) * 4096);
+            Path own = cache.resolve(tag == null ? "absent" : "weak");
+            try (var layer = new SwissAlti3dElevation(base, own, true, 4, 2, Duration.ofSeconds(5));
+                 var tiles = new TerrariumTileSource(base.resolve("tiles/"), own.resolve("raw"), true,
+                         16, 2, Duration.ofSeconds(5), java.util.List.of(layer), true)) {
+                assertEquals(4300, tiles.tile(13, x, y)[128 * 256 + 128], .01, String.valueOf(tag));
+                assertEquals(1, requests.get(), "not asked again: " + tag);
+            } finally { server.stop(0); }
+        }
+    }
+
     @Test void editionMismatchSuppressesTransfersButPreservesDiskHitsUntilReopened() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         var edition = new java.util.concurrent.atomic.AtomicReference<>(SwissAlti3dElevation.REGIONAL_ETAG);
