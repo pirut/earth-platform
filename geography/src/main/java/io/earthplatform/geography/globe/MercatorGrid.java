@@ -49,8 +49,8 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
 
     /**
      * Per-thread cache of the last few fixed rows, each with a 2nd-order Taylor expansion of latitude around it, and
-     * of the last scale factor. Within {@value #ROW_METRES} / 2 projected metres of a row (outside the polar band
-     * {@code |lat| > 80°}) the latitude error is {@code < 3e-10°}, eliminating {@code atan(exp)} calls across warped
+     * of the last scale factor and polar latitude. Within {@value #ROW_METRES} / 2 projected metres of a row (outside the polar band
+     * {@code |lat| > 80°}) the latitude error is {@code < 5e-12°}, eliminating {@code atan(exp)} calls across warped
      * coordinates. The rows are fixed, not whichever was asked first, so an answer depends on {@code z} and
      * {@code metresPerBlock} alone: a last digit that changed with what a thread had asked before decided ties in the
      * rules above, and the same place then came out differently from one run to the next.
@@ -58,6 +58,7 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
     private static final class RowCache {
         final Row[] rows = new Row[4];
         double mpbScale = Double.NaN, zScale = Double.NaN, scale;
+        double mpbPolar = Double.NaN, zPolar = Double.NaN, polar;
     }
 
     private record Row(double mpb, double z, double lat, double dLatDz, double halfD2LatDz2) {}
@@ -84,7 +85,14 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
             cache.rows[slot] = row = new Row(metresPerBlock, base, Math.toDegrees(phi), -Math.toDegrees(invR * cosPhi),
                     -0.5 * Math.toDegrees(invR * invR * sinPhi * cosPhi));
         }
-        if (Math.abs(row.lat) > 80.0) return Math.toDegrees(2 * Math.atan(Math.exp(-z * (metresPerBlock / RADIUS))) - Math.PI / 2);
+        if (Math.abs(row.lat) > 80.0) {
+            if (cache.zPolar != z || cache.mpbPolar != metresPerBlock) {
+                cache.polar = Math.toDegrees(2 * Math.atan(Math.exp(-z * (metresPerBlock / RADIUS))) - Math.PI / 2);
+                cache.mpbPolar = metresPerBlock;
+                cache.zPolar = z;
+            }
+            return cache.polar;
+        }
         double dz = z - base;
         return row.lat + dz * (row.dLatDz + dz * row.halfD2LatDz2);
     }

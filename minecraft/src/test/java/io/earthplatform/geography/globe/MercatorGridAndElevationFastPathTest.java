@@ -85,6 +85,8 @@ class MercatorGridAndElevationFastPathTest {
     @Test void mercatorRowCacheAnswersTheSameWhateverWasAskedBefore() throws Exception {
         for (double mpb : new double[]{1.0, 25.0}) {
             MercatorGrid grid = new MercatorGrid(mpb);
+            // Nearly the same grid, so its rows and polar latitudes land in the same cache slots.
+            MercatorGrid other = new MercatorGrid(mpb * 0.999);
             double edge = grid.worldWidthBlocks() / 2;
             var rows = new java.util.ArrayList<Double>();
             for (double lat : new double[]{-79.999, -46.9175, 0.0, 46.9175, 65.0, 79.999, 80.001, 84.9})
@@ -93,11 +95,16 @@ class MercatorGridAndElevationFastPathTest {
             for (double metres : new double[]{511.999, 512.0, 512.001, 1024.0, -1536.0, 6_000_000.5}) rows.add(metres / mpb);
             rows.add(edge);
             rows.add(-edge);
+            rows.add(0.0);
+            rows.add(-0.0);
             for (double z : rows) {
                 double[] alone = onNewThread(() -> ask(grid, z));
                 for (double metres : new double[]{-1900.0, -700.0, -512.0, -3.5, 0.25, 40.0, 512.0, 600.0, 1900.0, 4096.0}) {
                     double[] after = onNewThread(() -> {
                         ask(grid, z + metres / mpb);
+                        ask(other, z);
+                        // Zero's other sign compares equal to it, so the two share a cache entry.
+                        if (z == 0) ask(grid, -z);
                         return ask(grid, z);
                     });
                     for (int i = 0; i < alone.length; i++)

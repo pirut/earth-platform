@@ -218,8 +218,8 @@ class CubicBench {
                         warm.prepare(home[0], home[1]);
                         System.out.printf(Locale.ROOT, "far data: %.0f ms after landing, %s%n", ms(landed), io.earthplatform.geography.globe.Downloads.since(before));
                     });
+                    // Joined, never interrupted: an interrupt closes the loads' pool and fails a good run.
                     running.push(() -> {
-                        farData.interrupt();
                         try {
                             farData.join();
                         } catch (InterruptedException e) {
