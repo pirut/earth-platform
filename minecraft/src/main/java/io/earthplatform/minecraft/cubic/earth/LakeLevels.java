@@ -1,18 +1,18 @@
 package io.earthplatform.minecraft.cubic.earth;
 
-import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.PriorityQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -31,20 +31,21 @@ import java.util.function.Supplier;
  * about the asker, a cube's border or a thread can reach the answer.
  *
  * <p>A body may hold a lake, the rivers in and out of it and another lake beyond, so it is told
- * apart first ({@link Judge}). The water round its widest point, as far as it stays at least half
- * as wide, is a pool, and has one level however roughly the survey reads under it: inside broad
- * water, a slope is the survey's mistake. What joins the pool by narrower water keeps its level
- * only while the ground there reads within {@value #NEAR} metres of the pool's, and is cut off for
- * good where it first does not. What is cut off is judged in turn as a body of its own. Water long
- * for its width that falls along its length is a river, and has no level.
+ * apart first ({@link Judge}), by its shape alone: the water round its widest point, as far as it
+ * stays at least half as wide, is a pool, then what is left is parted the same way. An island does
+ * not make a lake narrow. Only then is the ground asked about each pool. One that falls steadily
+ * along its length is a river, and has no level; any other has one level however roughly the
+ * survey reads under it, for inside broad water a slope is the survey's mistake. A narrow arm takes
+ * the level of the lake it joins as far as its ground reads within {@value #NEAR} metres of the
+ * lake's, and a lake over a wide neck keeps its own.
  *
  * <p>A pool's level is the lowest quarter of the ground under it and along its shore, without
  * readings more than {@value #STRAY} metres off the middle of the water's own; but never above the
  * bank ({@link Answer#bank}): the height that all but a twentieth of its shore stands at or above.
  * The rest of the shore, an outlet or a gap in the survey, does not drain the lake; the caller
  * raises its ground to the surface. Where most of the readings under the water agree to half a
- * metre, the survey measured the surface itself, and the lowest quarter of the water's own readings
- * is the level whatever its shore reads.
+ * metre, the survey measured the surface itself, and the lowest quarter of those that agree is the
+ * level whatever the others and the shore read.
  *
  * <p>Without a level the caller keeps its own rule: for the sea and what joins it, glacier water,
  * rivers, drowned valleys, slopes mapped as water, and water reaching farther than {@value #SPAN}
@@ -77,7 +78,7 @@ final class LakeLevels {
         SLOPES,
         /** Reaches farther than the finder follows. */
         TOO_BIG,
-        /** No one level fits its ground: a mountainside in shadow, or broad water at two heights. */
+        /** No one level fits its ground: a mountainside in shadow, say. */
         ROUGH,
         /** Its ground lies far under its whole shore: a valley surveyed before its dam. */
         DROWNED,
@@ -140,7 +141,7 @@ final class LakeLevels {
     private static final double DROP = 8;
     /** How far off a pool the ground under narrower water may read and the water still be the pool's, in metres. */
     static final double NEAR = 4;
-    /** How far a river falls from its first eighth to its last, and one already cut off a pool for its height, in metres. */
+    /** How far a river falls from its first eighth to its last, and a stretch of one beside other water, in metres. */
     private static final double FALL = 4, CUT_FALL = 1.5;
     /** Water whose readings mostly lie this near their middle was measured at its surface, in metres. */
     private static final double FLAT = 0.5;
@@ -179,8 +180,11 @@ final class LakeLevels {
     private final HydroCache<Tile> tiles;
     private final HydroCache<Found> known;
     private final ConcurrentHashMap<Long, CompletableFuture<Tile>> tilesInFlight = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, CompletableFuture<Boolean>> bodiesInFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, CompletableFuture<Long2ObjectOpenHashMap<Found>>> bodiesInFlight = new ConcurrentHashMap<>();
     private final ReentrantLock[] turns = new ReentrantLock[LOCKS];
+    /** What the last thread to hold each lock found, while others wait for it. */
+    @SuppressWarnings("unchecked")
+    private final Long2ObjectOpenHashMap<Found>[] handed = new Long2ObjectOpenHashMap[LOCKS];
     private final AtomicInteger largeFollowed = new AtomicInteger();
 
     LakeLevels(WaterMap map, Ground ground) { this(map, ground, TILES, KNOWN); }
@@ -218,7 +222,8 @@ final class LakeLevels {
             case LAKE:
         }
         int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL);
-        if (partAt(cx, cz) != 0 && waterBetween(x, z, middle(cx), middle(cz))) return answer(cx, cz);
+        int own = partAt(cx, cz);
+        if (own != 0 && waterBetween(x, z, middle(cx), middle(cz))) return answer(cx, cz, own);
         // Of two as near, the first in reading order, so the column decides and nothing else.
         long tried = 1L << 12;
         while (true) {
@@ -231,7 +236,8 @@ final class LakeLevels {
             if (best < 0) return NOT_WATER;
             tried |= 1L << best;
             int nx = cx + best % 5 - 2, nz = cz + best / 5 - 2;
-            if (partAt(nx, nz) != 0 && waterBetween(x, z, middle(nx), middle(nz))) return answer(nx, nz);
+            int part = partAt(nx, nz);
+            if (part != 0 && waterBetween(x, z, middle(nx), middle(nz))) return answer(nx, nz, part);
         }
     }
 
@@ -250,8 +256,7 @@ final class LakeLevels {
         return tile(Math.floorDiv(cx, SIDE), Math.floorDiv(cz, SIDE)).at(Math.floorMod(cx, SIDE), Math.floorMod(cz, SIDE));
     }
 
-    private Answer answer(int cx, int cz) {
-        int part = partAt(cx, cz);
+    private Answer answer(int cx, int cz, int part) {
         if (part == SEA) return JOINS_SEA.all;
         if (part == ICE) return JOINS_ICE.all;
         long key = partKey(Math.floorDiv(cx, SIDE), Math.floorDiv(cz, SIDE), part);
@@ -300,7 +305,9 @@ final class LakeLevels {
             int i = k % SIDE, j = k / SIDE;
             for (int d = 0; d < 2; d++) {
                 boolean inside = i + DX[d] < SIDE && j + DZ[d] < SIDE;
-                if (inside && part[k + DX[d] + DZ[d] * SIDE] == 0) continue;
+                int other = inside ? part[k + DX[d] + DZ[d] * SIDE] : water;
+                // Sea is sea and ice is ice, joined or not.
+                if (other == 0 || other == part[k] && other != water) continue;
                 if (joined(middle(tx * SIDE + i), middle(tz * SIDE + j), d, inside)) joins[k] |= (byte) (1 << d);
             }
         }
@@ -405,7 +412,13 @@ final class LakeLevels {
 
         // Following it, reading no ground.
 
-        final LongArrayFIFOQueue queue = new LongArrayFIFOQueue();
+        /**
+         * Those not yet looked round, the farthest east, south, west and north in front. They are taken
+         * from each in turn, for water past the limits shows it soonest at its ends.
+         */
+        private final List<PriorityQueue<long[]>> ends = new ArrayList<>();
+        private final LongOpenHashSet looked = new LongOpenHashSet();
+        private int waiting, turn;
         final LongArrayList beside = new LongArrayList();
         int west, east, north, south;
         long name;
@@ -415,21 +428,38 @@ final class LakeLevels {
             west = east = tileX(start);
             north = south = tileZ(start);
             parts.add(start);
-            queue.enqueue(start);
+            for (int d = 0; d < 4; d++) ends.add(new PriorityQueue<>((a, b) -> a[0] != b[0] ? Long.compare(b[0], a[0]) : Long.compare(a[1], b[1])));
+            add(start);
         }
+
+        private void add(long part) {
+            for (int d = 0; d < 4; d++) ends.get(d).add(new long[] {tileX(part) * DX[d] + tileZ(part) * DZ[d], part});
+            waiting++;
+        }
+
+        private long poll() {
+            while (true) {
+                long[] next = ends.get(turn++ & 3).poll();
+                if (next == null || !looked.add(next[1])) continue;
+                waiting--;
+                return next[1];
+            }
+        }
+
+        boolean ended() { return waiting == 0; }
 
         /**
          * Follows the body until it ends or holds {@code most} parts. The answer, if it has one as
          * a whole. A neighbour known to join the sea or ice, or to be too big, is of this same body.
          */
         Found follow(int most) {
-            while (!queue.isEmpty() && parts.size() <= most) {
-                int joins = beside(queue.dequeueLong(), beside);
+            while (!ended() && parts.size() <= most) {
+                int joins = beside(poll(), beside);
                 if (joins != 0) return joins == SEA ? JOINS_SEA : JOINS_ICE;
                 for (int k = 0; k < beside.size(); k++) {
                     long next = beside.getLong(k);
                     if (!parts.add(next)) continue;
-                    queue.enqueue(next);
+                    add(next);
                     name = Math.min(name, next);
                     west = Math.min(west, tileX(next));
                     east = Math.max(east, tileX(next));
@@ -448,79 +478,98 @@ final class LakeLevels {
     private Found find(long start) {
         Body body = new Body(start);
         Found whole = body.follow(LARGE);
-        if (whole != null || body.queue.isEmpty()) return settle(start, body, whole);
+        if (whole != null || body.ended()) return settle(start, body, whole).get(start);
         // Large water is worth waiting for: one thread at a time follows any in this stretch of country, and the
-        // rest find it known. Small water never waits, and whoever holds a lock takes no other, so none can wait in a ring.
-        int stretch = tileX(start) * TILE / SPAN * 31 + tileZ(start) * TILE / SPAN;
-        ReentrantLock turn = turns[Math.floorMod(stretch, LOCKS)];
+        // rest find it known, or are handed it, as a small cache may have dropped it. Small water never waits, and
+        // whoever holds a lock takes no other, so none can wait in a ring.
+        int stretch = Math.floorMod(tileX(start) * TILE / SPAN * 31 + tileZ(start) * TILE / SPAN, LOCKS);
+        ReentrantLock turn = turns[stretch];
         try { turn.lockInterruptibly(); }
         catch (InterruptedException interrupted) { throw interrupted(); }
         try {
             Found again = known.get(start);
-            if (again != null) return again;
-            largeFollowed.incrementAndGet();
-            return settle(start, body, body.follow(Integer.MAX_VALUE));
-        } finally { turn.unlock(); }
+            if (again == null && handed[stretch] != null) again = handed[stretch].get(start);
+            if (again == null) {
+                largeFollowed.incrementAndGet();
+                handed[stretch] = settle(start, body, body.follow(Integer.MAX_VALUE));
+                again = handed[stretch].get(start);
+            }
+            return again;
+        } finally {
+            if (!turn.hasQueuedThreads()) handed[stretch] = null;
+            turn.unlock();
+        }
     }
 
-    private Found settle(long start, Body body, Found whole) {
+    /** Judges a body followed to its end, unless it has one answer as a whole, and keeps and returns what is found, of the part asked for at least. */
+    private Long2ObjectOpenHashMap<Found> settle(long start, Body body, Found whole) {
         if (whole != null) {
-            for (long part : body.parts) known.put(part, whole);
-            return whole;
+            Long2ObjectOpenHashMap<Found> found = new Long2ObjectOpenHashMap<>();
+            for (long part : body.parts) {
+                known.put(part, whole);
+                found.put(part, whole);
+            }
+            return found;
         }
         // Its lowest part stands for the body, so threads that came in by different parts share the reading of its ground.
-        // The part asked for is taken from the judging itself where this thread did it, for a small cache may drop it at once.
-        Found[] mine = {null};
+        // One that finds the body known by then has its own part alone to hand on, and the others ask again.
         while (true) {
-            once(bodiesInFlight, body.name, () -> {
-                if (known.get(start) != null) return true;
-                Long2ObjectOpenHashMap<Found> found = new Judge(body).judge();
-                for (long part : body.parts) known.put(part, found.get(part));
-                mine[0] = found.get(start);
-                return true;
+            Long2ObjectOpenHashMap<Found> found = once(bodiesInFlight, body.name, () -> {
+                Found again = known.get(start);
+                Long2ObjectOpenHashMap<Found> answers = again == null ? new Judge(body).judge() : new Long2ObjectOpenHashMap<>();
+                if (again != null) answers.put(start, again);
+                else for (long part : body.parts) known.put(part, answers.get(part));
+                return answers;
             });
-            Found found = mine[0] != null ? mine[0] : known.get(start);
-            if (found != null) return found;
+            if (found.containsKey(start)) return found;
         }
     }
 
     /**
      * Tells one whole body's water apart and gives each piece its answer. Everything runs over the
      * body's cells in the order of their numbers, which the map alone fixes.
+     *
+     * <p>Shape comes first: the widest water left is a {@link #pool}, taken by the map alone. Only
+     * then is the ground asked whether that pool falls, and what its level is.
      */
     private final class Judge {
         /** Weights of a step to a side and across a corner; five stand for a cell. */
-        private static final int SIDEWAYS = 5, ACROSS = 7, FAR = Integer.MAX_VALUE;
+        private static final int SIDEWAYS = 5, ACROSS = 7;
         /** Cells of a body all of whose ground is read; and the distance from shore within which any body's is, in cells. */
         private static final int READ_ALL = 1 << 16, READ_SHORE = 4;
-        /** Cells either way over which the ground under narrow water is taken. */
-        private static final int WINDOW = 3;
+        /** Steps along the water within which the ground under a cell is taken. */
+        private static final int WINDOW = 4;
         /** How far a leftover may reach past a pool and still be its ragged shore, in cells. */
         private static final int FRINGE = 4;
-        /** Sections of one size a long piece of water is cut into along its length. */
+        /** Sections of one size a pool is cut into along its length. */
         private static final int SECTIONS = 8;
-        /** The least square of a river's length to its area; and the share of its ups and downs that go one way. */
-        private static final double LONG = 4, STEADY = 0.75;
-        /** The most times its mean width that a river's widest water measures, taken alone and with a pool in it. */
-        private static final double RIVER_WIDTH = 2, POOL_WIDTH = 5;
+        /** The least square of a river's length to its area, and that of a piece of one beside wider water; and the share of its ups and downs that go one way. */
+        private static final double LONG = 4, CUT_LONG = 2, STEADY = 0.6;
+        /** The least share of a pool's greatest width that its water keeps, and that asked where so wide a pool turns out to hold two waters. */
+        private static final double BROAD = 0.5, BROADER = 0.75;
 
         private final Body body;
         private final long[] parts;
         private final Long2IntOpenHashMap firstOf = new Long2IntOpenHashMap();
         private final int[][] indexes;
-        private final int n;
-        /** Each cell's place, the four cells it is joined to or -1, and its distance to the edge of the water. */
+        /** The water's cells, numbered first, and with the islands' after them. */
+        private final int n, all;
+        /** Each cell's place, the four cells it is joined to or -1, and its distance to the edge of the water, islands aside. */
         private final int[] xs, zs, next, depth;
-        /** The readings, NaN where not taken; and which cells were read on the even lattice. */
+        /** The readings, NaN where there is none, those not asked for, and which cells were read on the even lattice. */
         private final float[] metres;
-        private final boolean[] lattice;
+        private final boolean[] unasked, lattice;
         private final int stride;
         private final Long2FloatOpenHashMap shore = new Long2FloatOpenHashMap();
-        /** The piece each cell is in while pieces are told apart, its distance in the last {@link #spread}, and its answer. */
+        /** The piece each cell is in while pieces are told apart, its distance in the last {@link #spread}, the pool it went to, and its answer. */
         private final int[] piece, distance;
-        private final Answer[] answers;
+        private final Pool[] settled;
+        private final IntArrayList touched = new IntArrayList();
         private final IntArrayList[] rings = new IntArrayList[ACROSS + 1];
         private int pieces;
+
+        /** What was found of a pool: its answer, the middle of its ground, its turn, and its greatest distance to the shore. */
+        private record Pool(Answer answer, float middle, int turn, int wide) {}
 
         Judge(Body body) {
             this.body = body;
@@ -548,62 +597,109 @@ final class LakeLevels {
                 }
             }
             indexes = tiles.toArray(int[][]::new);
+            n = x.size();
+            Long2IntOpenHashMap islands = islands(x, z);
             xs = x.toIntArray();
             zs = z.toIntArray();
-            n = xs.length;
+            all = xs.length;
             stride = n <= READ_ALL ? 1 : n <= 4 * READ_ALL ? 2 : 4;
-            next = new int[4 * n];
-            for (int k = 0; k < n; k++) for (int d = 0; d < 4; d++) next[4 * k + d] = body.joins(xs[k], zs[k], d) ? index(xs[k] + DX[d], zs[k] + DZ[d]) : -1;
-            metres = new float[n];
-            lattice = new boolean[n];
-            piece = new int[n];
-            distance = new int[n];
-            answers = new Answer[n];
-            for (int k = 0; k < rings.length; k++) rings[k] = new IntArrayList();
-            int[] all = new int[n];
-            IntArrayList edge = new IntArrayList();
-            for (int k = 0; k < n; k++) {
-                all[k] = k;
-                for (int d = 0; d < 4; d++) if (next[4 * k + d] < 0) { edge.add(k); break; }
+            next = new int[4 * all];
+            for (int k = 0; k < all; k++) for (int d = 0; d < 4; d++) {
+                int cx = xs[k] + DX[d], cz = zs[k] + DZ[d], island = islands.get(place(cx, cz)), water = index(cx, cz);
+                next[4 * k + d] = island >= 0 ? island : water >= 0 && (k >= n || body.joins(xs[k], zs[k], d)) ? water : -1;
             }
-            spread(all, edge, 0, FAR);
-            depth = distance.clone();
+            metres = new float[all];
+            unasked = new boolean[all];
+            lattice = new boolean[all];
+            piece = new int[all];
+            distance = new int[all];
+            Arrays.fill(distance, FAR);
+            settled = new Pool[all];
+            for (int k = 0; k < rings.length; k++) rings[k] = new IntArrayList();
+            depth = new int[all];
+            IntArrayList edge = new IntArrayList();
+            for (int k = 0; k < all; k++) for (int d = 0; d < 4; d++) if (next[4 * k + d] < 0) { edge.add(k); break; }
+            spread(edge, null, 0, FAR - 1);
+            System.arraycopy(distance, 0, depth, 0, all);
         }
+
+        private static final int FAR = Integer.MAX_VALUE;
+
+        private static long place(int cx, int cz) { return (long) cx << 32 | cz & 0xFFFFFFFFL; }
 
         private int index(int cx, int cz) {
             int slot = firstOf.get(tileKey(Math.floorDiv(cx, SIDE), Math.floorDiv(cz, SIDE)));
             return slot < 0 ? -1 : indexes[slot][Math.floorMod(cz, SIDE) * SIDE + Math.floorMod(cx, SIDE)];
         }
 
-        Long2ObjectOpenHashMap<Found> judge() {
-            int[] all = new int[n];
-            for (int k = 0; k < n; k++) all[k] = k;
-            if (!read()) Arrays.fill(answers, UNREAD);
-            else {
-                // Pieces wait by size, the largest first and of two as large the one with the lowest cell. Each turn settles
-                // at least its pool, and water that keeps falling to bits is a river: past its share of work, the rest is one.
-                java.util.PriorityQueue<int[]> waiting = new java.util.PriorityQueue<>((a, b) -> a.length != b.length ? b.length - a.length : a[0] - b[0]);
-                waiting.add(all);
-                long work = 32L * n;
-                while (!waiting.isEmpty()) {
-                    int[] cells = waiting.poll();
-                    if ((work -= cells.length) < 0) for (int k : cells) answers[k] = SLOPES;
-                    else settle(cells, waiting);
+        /**
+         * Numbers the cells of the islands, which do not count against the width of the water round
+         * them: a lake is no narrower for one. An island is land closed in by this water and no larger
+         * than all of it.
+         */
+        private Long2IntOpenHashMap islands(IntArrayList x, IntArrayList z) {
+            Long2IntOpenHashMap islands = new Long2IntOpenHashMap(), seen = new Long2IntOpenHashMap();
+            islands.defaultReturnValue(-1);
+            LongArrayList land = new LongArrayList();
+            int flood = 0;
+            for (int k = 0; k < n; k++) for (int d = 0; d < 4; d++) {
+                int sx = x.getInt(k) + DX[d], sz = z.getInt(k) + DZ[d];
+                if (index(sx, sz) >= 0 || seen.containsKey(place(sx, sz))) continue;
+                // Open country runs on past any island's size, or into country already found to.
+                flood++;
+                land.clear();
+                land.add(place(sx, sz));
+                seen.put(place(sx, sz), flood);
+                boolean open = false;
+                for (int head = 0; head < land.size() && !open; head++) {
+                    int cx = (int) (land.getLong(head) >> 32), cz = (int) land.getLong(head);
+                    open = land.size() > n;
+                    for (int e = 0; e < 4 && !open; e++) {
+                        int ox = cx + DX[e], oz = cz + DZ[e];
+                        if (index(ox, oz) >= 0) continue;
+                        int before = seen.putIfAbsent(place(ox, oz), flood);
+                        if (before == 0) land.add(place(ox, oz)); else open = before != flood;
+                    }
                 }
+                if (open) continue;
+                for (long at : land) {
+                    islands.put(at, x.size());
+                    x.add((int) (at >> 32));
+                    z.add((int) at);
+                }
+            }
+            return islands;
+        }
+
+        Long2ObjectOpenHashMap<Found> judge() {
+            read();
+            int[] whole = new int[all];
+            for (int k = 0; k < all; k++) whole[k] = k;
+            // The piece with the widest water goes first, and of two as wide the one with the lowest cell there. Each turn
+            // settles at least its pool. Water that keeps falling to bits is a river's: past a share of work, the rest is one.
+            PriorityQueue<int[]> waiting = new PriorityQueue<>((a, b) -> depth[a[0]] != depth[b[0]] ? depth[b[0]] - depth[a[0]] : a[0] - b[0]);
+            queue(whole, waiting);
+            long work = 32L * all + (1 << 22);
+            int turn = 0;
+            while (!waiting.isEmpty()) {
+                int[] cells = waiting.poll();
+                if ((work -= cells.length) < 0) for (int k : cells) settled[k] = new Pool(SLOPES, Float.NaN, turn, 0);
+                else settle(cells, turn++, waiting);
             }
             Long2ObjectOpenHashMap<Found> found = new Long2ObjectOpenHashMap<>();
             int k = 0;
             for (long part : parts) {
-                Answer first = answers[k];
+                Answer first = settled[k].answer;
                 Answer[] each = null;
                 int tx = tileX(part), tz = tileZ(part), start = k;
                 while (k < n && Math.floorDiv(xs[k], SIDE) == tx && Math.floorDiv(zs[k], SIDE) == tz
                         && body.cell(xs[k], zs[k]) == part(part)) {
-                    if (each == null && answers[k] != first) {
+                    Answer here = settled[k].answer;
+                    if (each == null && here != first) {
                         each = new Answer[SIDE * SIDE];
                         for (int b = start; b < k; b++) each[cellOf(b)] = first;
                     }
-                    if (each != null) each[cellOf(k)] = answers[k];
+                    if (each != null) each[cellOf(k)] = here;
                     k++;
                 }
                 found.put(part, new Found(first, each));
@@ -613,93 +709,255 @@ final class LakeLevels {
 
         private int cellOf(int k) { return Math.floorMod(zs[k], SIDE) * SIDE + Math.floorMod(xs[k], SIDE); }
 
+        /** Puts a piece in the queue with its widest cell, the lowest of those as wide, in front. A piece of island alone needs no answer. */
+        private void queue(int[] cells, java.util.Collection<int[]> waiting) {
+            boolean water = false;
+            int widest = 0;
+            for (int k = 0; k < cells.length; k++) {
+                water |= cells[k] < n;
+                if (depth[cells[k]] > depth[cells[widest]] || depth[cells[k]] == depth[cells[widest]] && cells[k] < cells[widest]) widest = k;
+            }
+            int first = cells[0];
+            cells[0] = cells[widest];
+            cells[widest] = first;
+            if (water) waiting.add(cells);
+        }
+
         /**
          * Reads the ground under the water, at every cell of a small body and of any water near a
          * shore, so nothing narrow goes unread; farther out in large water every other or fourth
-         * cell will do. False when most of it has no height.
+         * cell will do.
          */
-        private boolean read() {
-            int asked = 0, got = 0;
-            for (int k = 0; k < n; k++) {
+        private void read() {
+            for (int k = 0; k < all; k++) {
                 lattice[k] = Math.floorMod(xs[k], stride) == 0 && Math.floorMod(zs[k], stride) == 0;
-                metres[k] = Float.NaN;
-                if (!lattice[k] && depth[k] > READ_SHORE * SIDEWAYS) continue;
-                metres[k] = (float) ground.metres(middle(xs[k]), middle(zs[k]));
-                asked++;
-                if (!Float.isNaN(metres[k])) got++;
+                unasked[k] = k >= n || !lattice[k] && depth[k] > READ_SHORE * SIDEWAYS;
+                metres[k] = unasked[k] ? Float.NaN : (float) ground.metres(middle(xs[k]), middle(zs[k]));
             }
-            return got > 0 && got * 2L >= asked;
         }
 
         private float shoreAt(int cx, int cz) {
-            long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
+            long key = place(cx, cz);
             if (shore.containsKey(key)) return shore.get(key);
             float read = (float) ground.metres(middle(cx), middle(cz));
             shore.put(key, read);
             return read;
         }
 
-        /** Settles one piece of joined water: all of it, or its widest pool and what goes with it, leaving the rest waiting. */
-        private void settle(int[] cells, java.util.Collection<int[]> waiting) {
-            boolean cut = cells.length < n;
+        /** Settles the widest pool of a piece of joined water, or as much of it as goes with wider water settled before, leaving the rest waiting. */
+        private void settle(int[] cells, int turn, java.util.Collection<int[]> waiting) {
             int mark = ++pieces;
             for (int k : cells) piece[k] = mark;
-            if (river(cells, mark, cut ? CUT_FALL : FALL, RIVER_WIDTH)) {
-                for (int k : cells) answers[k] = SLOPES;
+            IntArrayList mine = mouths(pool(cells[0], mark, BROAD), cells[0], mark);
+            IntArrayList middle = pool(cells[0], mark, BROADER);
+            mine = atOneHeight(cells, middle, mine);
+            Pool found = judge(mine, middle, turn);
+            if (found.answer == SLOPES && middle.size() < mine.size()) {
+                // Lakes over necks half as wide go down like a river; the middle of a river still does.
+                middle = atOneHeight(cells, middle, middle);
+                Pool own = judge(middle, middle, turn);
+                if (own.answer.level()) { found = own; mine = middle; }
+            }
+            if (beside(mine, mark, found)) {
+                for (int k : cells) if (settled[k] != null) piece[k] = 0;
+                for (int[] left : apart(cells, mark)) queue(left, waiting);
                 return;
             }
-            int widest = cells[0];
-            for (int k : cells) if (depth[k] > depth[widest]) widest = k;
+            for (int k : mine) settled[k] = found;
+            // The last few cells of a ragged shore go with it too, unless they lead on to other water or read far off: a pond of its own.
+            spread(mine, null, mark, FRINGE * SIDEWAYS);
+            for (int k : mine) piece[k] = 0;
+            for (int[] left : apart(cells, mark)) {
+                boolean fringe = true;
+                for (int k : left) {
+                    fringe &= distance[k] != FAR;
+                    for (int d = 0; d < 4; d++) fringe &= next[4 * k + d] < 0 || settled[next[4 * k + d]] == null || settled[next[4 * k + d]] == found;
+                }
+                if (fringe && !(found.answer.level() && Math.abs(middleUnder(left) - found.middle) > DROP)) for (int k : left) settled[k] = found;
+                else queue(left, waiting);
+            }
+        }
 
-            // The pool: what lies within half the widest point's depth of water at least that deep, joined to it.
-            int half = depth[widest] / 2, pool = ++pieces;
-            IntArrayList core = new IntArrayList();
-            core.add(widest);
-            piece[widest] = pool;
-            for (int head = 0; head < core.size(); head++) for (int d = 0; d < 4; d++) {
-                int other = next[4 * core.getInt(head) + d];
-                if (other < 0 || piece[other] != mark || depth[other] < half) continue;
-                piece[other] = pool;
-                core.add(other);
+        /**
+         * A pool without the water at its sides that lies at another height than the middle of it:
+         * off by more than {@link #NEAR} metres, and by more than twice what the middle's own ground
+         * differs, which on a slope under one lake is as much from end to end of each. What
+         * reaches farther than half its mouth is wide, a pond or a lake, goes whole. Where more water follows, as over the edge
+         * of a wide neck, the pool ends where the ground first reads near the middle's.
+         */
+        private IntArrayList atOneHeight(int[] cells, IntArrayList middle, IntArrayList pool) {
+            int own = ++pieces, others = ++pieces, mark = piece[cells[0]];
+            FloatArrayList inside = new FloatArrayList();
+            for (int k : middle) if (!Float.isNaN(metres[k])) inside.add(metres[k]);
+            if (inside.isEmpty()) return pool;
+            float height = quantile(inside, 0.5), off = Math.max((float) NEAR, 2 * (quantile(inside, 0.8) - quantile(inside, 0.2)));
+            spread(middle, null, mark, FAR - 1);
+            for (int k : pool) piece[k] = others;
+            for (int k : middle) piece[k] = own;
+            // The ground is asked of every cell before any changes its piece, for its neighbours answer with it.
+            IntArrayList elsewhere = new IntArrayList();
+            for (int k : pool) if (piece[k] == others && !near(k, height - off, height + off)) elsewhere.add(k);
+            int far = ++pieces;
+            for (int k : elsewhere) piece[k] = far;
+            for (int[] side : apart(elsewhere.toIntArray(), far)) {
+                int reach = 0, mouth = 0;
+                for (int k : side) {
+                    reach = Math.max(reach, distance[k]);
+                    for (int d = 0; d < 4; d++) if (next[4 * k + d] >= 0 && piece[next[4 * k + d]] == own) { mouth++; break; }
+                }
+                for (int k : side) piece[k] = reach * 2 >= mouth * SIDEWAYS ? mark : others;
             }
-            for (int k : core) piece[k] = mark;
-            spread(cells, core, mark, half + SIDEWAYS);
-            IntArrayList mine = new IntArrayList();
-            for (int k : cells) if (distance[k] != FAR) mine.add(k);
-            Answer answer = level(mine.toIntArray());
-            if (!answer.level()) {
-                // Its narrow water would make a poor guess at what the broad water could not tell.
-                for (int k : cells) answers[k] = answer;
-                return;
+            IntArrayList kept = new IntArrayList();
+            for (int k : pool) if (piece[k] != mark) { kept.add(k); piece[k] = own; }
+            // From the edges where more than a ragged shore follows.
+            for (int k : kept) piece[k] = mark;
+            spread(kept, null, mark, FRINGE * SIDEWAYS);
+            for (int k : kept) piece[k] = own;
+            IntArrayList edge = new IntArrayList();
+            for (int[] left : apart(cells, mark)) {
+                boolean on = false;
+                for (int k : left) {
+                    on |= distance[k] == FAR;
+                    for (int d = 0; d < 4; d++) on |= next[4 * k + d] >= 0 && settled[next[4 * k + d]] != null;
+                }
+                if (on) for (int k : left) for (int d = 0; d < 4; d++) if (next[4 * k + d] >= 0 && piece[next[4 * k + d]] == own) edge.add(next[4 * k + d]);
             }
+            for (int k : kept) for (int d = 0; d < 4; d++) if (next[4 * k + d] >= 0 && settled[next[4 * k + d]] != null) { edge.add(k); break; }
+            // Those cut still answer for the ground round their neighbours.
+            IntOpenHashSet cut = new IntOpenHashSet();
+            for (int head = 0; head < edge.size(); head++) {
+                int k = edge.getInt(head);
+                if (cut.contains(k) || near(k, height - off, height + off)) continue;
+                cut.add(k);
+                for (int d = 0; d < 4; d++) if (next[4 * k + d] >= 0 && piece[next[4 * k + d]] == own) edge.add(next[4 * k + d]);
+            }
+            // What is left may lie in several pieces: the one with the widest water is the pool, or else the largest.
+            int[] rest = {};
+            for (int k : kept) if (cut.contains(k)) piece[k] = mark;
+            boolean found = false;
+            for (int[] left : apart(kept.toIntArray(), own)) {
+                if (found || left.length <= rest.length && piece[left[0]] != piece[cells[0]]) continue;
+                rest = left;
+                found = piece[left[0]] == piece[cells[0]];
+            }
+            for (int k : cells) piece[k] = mark;
+            if (rest.length == 0) return pool;
+            Arrays.sort(rest);
+            return IntArrayList.wrap(rest);
+        }
 
-            // Narrower water beside it, as far as the ground still reads as the pool's.
-            float middle = middleOf;
-            double low = Math.min(answer.metres, middle) - NEAR, high = middle + NEAR;
-            for (int k : mine) piece[k] = pool;
-            for (int head = 0; head < mine.size(); head++) for (int d = 0; d < 4; d++) {
-                int other = next[4 * mine.getInt(head) + d];
-                if (other < 0 || piece[other] != mark) continue;
-                float here = around(other);
-                if (here < low || here > high) continue;
-                piece[other] = pool;
-                mine.add(other);
+        /**
+         * The water of one piece round its widest cell, by its shape alone: all that lies within a
+         * circle that fits in the water and is at least {@code share} as wide as the widest, joined
+         * to it through the middles of such.
+         */
+        private IntArrayList pool(int widest, int mark, double share) {
+            int least = least(widest, share), core = ++pieces;
+            IntArrayList middles = new IntArrayList();
+            middles.add(widest);
+            piece[widest] = core;
+            for (int head = 0; head < middles.size(); head++) for (int d = 0; d < 4; d++) {
+                int other = next[4 * middles.getInt(head) + d];
+                if (other < 0 || piece[other] != mark || depth[other] < least) continue;
+                piece[other] = core;
+                middles.add(other);
             }
-            // The last few cells of a ragged shore go with it too, for they lead nowhere, unless they read far off: a pond of its own.
-            for (int k : mine) piece[k] = mark;
-            spread(cells, mine, mark, FAR);
-            for (int k : mine) piece[k] = pool;
-            for (int[] rest : apart(cells, mark)) {
-                int farthest = 0;
-                for (int k : rest) farthest = Math.max(farthest, distance[k]);
-                if (farthest > FRINGE * SIDEWAYS || Math.abs(middleUnder(rest) - middle) > DROP) waiting.add(rest);
-                else for (int k : rest) { piece[k] = pool; mine.add(k); }
+            for (int k : middles) piece[k] = mark;
+            return circles(middles, mark);
+        }
+
+        /** The least distance to the shore of water a share as wide as the widest. Widths go by whole cells, so one less will do. */
+        private int least(int widest, double share) { return (int) (Math.max(0, depth[widest] - SIDEWAYS) * share); }
+
+        /**
+         * A pool and the narrower circles that reach half into it: a bay with a wide mouth belongs
+         * to its lake, and a river only for its own width.
+         */
+        private IntArrayList mouths(IntArrayList broad, int widest, int mark) {
+            int least = least(widest, BROAD);
+            spread(broad, null, mark, least / 2);
+            IntArrayList beside = new IntArrayList();
+            for (int k : touched) if (depth[k] < least && distance[k] <= depth[k] / 2) beside.add(k);
+            beside.addAll(broad);
+            return circles(beside, mark);
+        }
+
+        /** The cells within the circles about some, each as wide as the water there. */
+        private IntArrayList circles(IntArrayList middles, int mark) {
+            int most = 0;
+            for (int k : middles) most = Math.max(most, depth[k]);
+            int[] start = new int[middles.size()];
+            for (int k = 0; k < start.length; k++) start[k] = most - depth[middles.getInt(k)];
+            spread(middles, start, mark, most + SIDEWAYS);
+            int[] within = touched.toIntArray();
+            Arrays.sort(within);
+            return IntArrayList.wrap(within);
+        }
+
+        /**
+         * What a pool is: water that falls, or a level, or neither. The level is that of its broad
+         * middle, for the shore of a wide outlet goes down with it.
+         */
+        private Pool judge(IntArrayList pool, IntArrayList middle, int turn) {
+            // A river's length; or a stretch of longer water, which shows by less, and between two lakes by them alone.
+            float low = Float.POSITIVE_INFINITY, high = Float.NEGATIVE_INFINITY;
+            for (int k : pool) for (int d = 0; d < 4; d++) {
+                Pool other = next[4 * k + d] < 0 ? null : settled[next[4 * k + d]];
+                if (other == null || !other.answer.level()) continue;
+                low = Math.min(low, (float) other.answer.metres);
+                high = Math.max(high, (float) other.answer.metres);
             }
-            int[] settled = mine.toIntArray();
-            Arrays.sort(settled);
-            // A river's wide bend is a pool of sorts, and all the river near its height goes with it: that still falls.
-            if (river(settled, pool, cut ? CUT_FALL : FALL, POOL_WIDTH)) answer = SLOPES;
-            for (int k : settled) answers[k] = answer;
+            boolean whole = turn == 0 && pool.size() * 2 >= all;
+            boolean falls = high - low > NEAR || (whole ? falls(pool, LONG, FALL) : falls(pool, CUT_LONG, CUT_FALL) || falls(pool, 0, FALL));
+            return falls ? new Pool(SLOPES, Float.NaN, turn, widest(pool)) : level(middle, turn);
+        }
+
+        /**
+         * Gives the cells of a pool that lie beside wider water settled before the answer of that
+         * water, as far along as the ground reads within {@link #NEAR} metres of its own; or of a
+         * pool that falls, only as far as it still lies at the level. A pool half as wide as that
+         * water is a lake beside it, not an arm, and goes whole or not at all. Whether any did.
+         */
+        private boolean beside(IntArrayList pool, int mark, Pool own) {
+            boolean joined = false, falls = own.answer == SLOPES;
+            int inside = ++pieces;
+            for (int k : pool) piece[k] = inside;
+            List<Pool> wider = new ArrayList<>();
+            for (int k : pool) for (int d = 0; d < 4; d++) {
+                int other = next[4 * k + d];
+                if (other >= 0 && settled[other] != null && !Float.isNaN(settled[other].middle) && !wider.contains(settled[other])) wider.add(settled[other]);
+            }
+            wider.sort((a, b) -> a.turn - b.turn);
+            for (Pool from : wider) {
+                if (falls && !from.answer.level()) continue;
+                if (!falls && own.wide * 2 > from.wide) {
+                    if (!own.answer.level() || !from.answer.level() || Math.abs(own.middle - from.middle) > CUT_FALL) continue;
+                    for (int k : pool) settled[k] = from;
+                    joined = true;
+                    break;
+                }
+                float level = from.answer.level() ? (float) from.answer.metres : from.middle;
+                float low = Math.min(level, from.middle) - (float) NEAR, high = from.middle + (float) NEAR;
+                if (falls) { low = level - (float) CUT_FALL; high = level + (float) CUT_FALL; }
+                IntArrayList queue = new IntArrayList();
+                for (int k : pool) for (int d = 0; d < 4 && settled[k] == null; d++) {
+                    int other = next[4 * k + d];
+                    if (other >= 0 && settled[other] == from && near(k, low, high)) { settled[k] = from; queue.add(k); }
+                }
+                for (int head = 0; head < queue.size(); head++) for (int d = 0; d < 4; d++) {
+                    int other = next[4 * queue.getInt(head) + d];
+                    if (other >= 0 && piece[other] == inside && settled[other] == null && near(other, low, high)) { settled[other] = from; queue.add(other); }
+                }
+                joined |= !queue.isEmpty();
+            }
+            for (int k : pool) piece[k] = mark;
+            return joined;
+        }
+
+        /** Whether the ground round a cell reads between two heights, or has none. */
+        private boolean near(int k, float low, float high) {
+            float here = around(k);
+            return !(here < low || here > high);
         }
 
         /** The joined pieces of what is left of some cells, those still marked. */
@@ -717,9 +975,7 @@ final class LakeLevels {
                     piece[other] = own;
                     queue.add(other);
                 }
-                int[] rest = queue.toIntArray();
-                Arrays.sort(rest);
-                found.add(rest);
+                found.add(queue.toIntArray());
             }
             return found;
         }
@@ -731,151 +987,140 @@ final class LakeLevels {
             return under.isEmpty() ? Float.NaN : quantile(under, 0.5);
         }
 
-        /** The middle of the ground round a cell of narrow water, under its own piece and the pool it runs into. */
+        /** The middle of the ground round a cell, within a few steps along the water of its own piece. */
         private float around(int k) {
             FloatArrayList near = new FloatArrayList();
-            for (int dz = -WINDOW; dz <= WINDOW; dz++) for (int dx = -WINDOW; dx <= WINDOW; dx++) {
-                int other = index(xs[k] + dx, zs[k] + dz);
-                if (other >= 0 && !Float.isNaN(metres[other])) near.add(metres[other]);
+            int[] queue = new int[2 * WINDOW * (WINDOW + 1) + 1];
+            int tail = 0, end = 1;
+            queue[tail++] = k;
+            for (int step = 0, head = 0; step <= WINDOW; step++, end = tail) for (; head < end; head++) {
+                int at = queue[head];
+                if (!Float.isNaN(metres[at])) near.add(metres[at]);
+                if (step == WINDOW) continue;
+                for (int d = 0; d < 4; d++) {
+                    int other = next[4 * at + d];
+                    if (other < 0 || piece[other] != piece[k]) continue;
+                    boolean seen = false;
+                    for (int b = 0; b < tail && !seen; b++) seen = queue[b] == other;
+                    if (!seen) queue[tail++] = other;
+                }
             }
             return near.isEmpty() ? Float.NaN : quantile(near, 0.5);
         }
 
-        /** The middle of the last pool's readings {@link #level} took. */
-        private float middleOf;
+        private int widest(IntArrayList pool) {
+            int wide = 0;
+            for (int k : pool) wide = Math.max(wide, depth[k]);
+            return wide;
+        }
 
         /** The answer for a pool from the ground under it and along its shore. */
-        private Answer level(int[] pool) {
+        private Pool level(IntArrayList pool, int turn) {
             // On the lattice alone where that is plenty, so the closer readings by the shore do not outweigh open water.
-            int even = 0;
-            for (int k : pool) if (lattice[k] && !Float.isNaN(metres[k])) even++;
+            int even = 0, asked = 0, got = 0, wide = widest(pool);
+            for (int k : pool) if (!unasked[k]) {
+                asked++;
+                if (Float.isNaN(metres[k])) continue;
+                got++;
+                if (lattice[k]) even++;
+            }
+            if (got == 0 || got * 2L < asked) return new Pool(UNREAD, Float.NaN, turn, wide);
             FloatArrayList water = new FloatArrayList();
             for (int k : pool) if ((even < 1024 || lattice[k]) && !Float.isNaN(metres[k])) water.add(metres[k]);
-            if (water.isEmpty()) return UNREAD;
-            float middle = middleOf = quantile(water, 0.5), lowest = middle - (float) STRAY, highest = middle + (float) STRAY;
-            FloatArrayList kept = new FloatArrayList(), banks = new FloatArrayList();
-            int flat = 0;
+            float middle = quantile(water, 0.5), lowest = middle - (float) STRAY, highest = middle + (float) STRAY;
+            FloatArrayList kept = new FloatArrayList(), banks = new FloatArrayList(), flat = new FloatArrayList();
             for (float read : water) {
                 if (read >= lowest && read <= highest) kept.add(read);
-                if (Math.abs(read - middle) <= FLAT) flat++;
+                if (Math.abs(read - middle) <= FLAT) flat.add(read);
             }
-            if (kept.size() < KEPT * water.size() || twoHeights(pool)) return ROUGH;
             LongOpenHashSet seen = new LongOpenHashSet();
-            for (int k : pool) for (int d = 0; d < 4; d++) {
-                int sx = xs[k] + DX[d], sz = zs[k] + DZ[d];
-                if (next[4 * k + d] >= 0 || Math.floorMod(sx + sz, stride) != 0 || body.cell(sx, sz) != 0 || !seen.add((long) sx << 32 | sz & 0xFFFFFFFFL)) continue;
+            for (int k : pool) for (int d = 0; d < 4 && k < n; d++) {
+                int other = next[4 * k + d], sx = xs[k] + DX[d], sz = zs[k] + DZ[d];
+                if (other >= 0 && other < n || Math.floorMod(sx + sz, stride) != 0 || body.cell(sx, sz) != 0 || !seen.add(place(sx, sz))) continue;
                 float read = shoreAt(sx, sz);
                 if (!Float.isNaN(read)) banks.add(read);
             }
-            boolean measured = water.size() >= FLAT_READINGS && flat * 2 >= water.size();
             // A cliff is a bank if not a reading of the water, and so is ground far below: a twentieth allows for pits.
+            float bank = banks.isEmpty() ? middle : quantile(banks, GAP_SHARE);
+            if (water.size() >= FLAT_READINGS && flat.size() * 2 >= water.size())
+                return new Pool(new Answer(Why.LEVEL, quantile(flat, LOW_QUARTER), bank, lowest), middle, turn, wide);
+            if (kept.size() < KEPT * water.size()) return new Pool(ROUGH, middle, turn, wide);
+            if (bank - middle > DROP) return new Pool(DROWNED, middle, turn, wide);
             for (float read : banks) if (read >= lowest && read <= highest) kept.add(read);
-            float level = quantile(kept, LOW_QUARTER), bank = banks.isEmpty() ? level : quantile(banks, GAP_SHARE);
-            if (measured) return new Answer(Why.LEVEL, quantile(water, LOW_QUARTER), bank, lowest);
-            if (bank - middle > DROP) return DROWNED;
-            level = Math.min(level, bank);
-            return middle - level > DROP ? ROUGH : new Answer(Why.LEVEL, level, bank, lowest);
+            float level = Math.min(quantile(kept, LOW_QUARTER), bank);
+            return new Pool(middle - level > DROP ? ROUGH : new Answer(Why.LEVEL, level, bank, lowest), middle, turn, wide);
         }
 
         /**
-         * Whether a pool holds two waters broadly joined: a tenth of it or more level at one height
-         * and a tenth at another, each along a shore, with next to nothing between. Ground that
-         * slopes under one lake has readings at every height; a hollow far from any shore is the
-         * bed, or the survey's.
+         * Whether a pool falls along its length: it is at least so long for its width, measured
+         * along the water however it bends, and lower at its lowest end than at its highest by more
+         * than {@code fall} metres, with most of its ups and downs one way. It is cut into eighths of its area, not of its
+         * length.
          */
-        private boolean twoHeights(int[] pool) {
-            int every = Math.max(1, pool.length / 2048);
-            FloatArrayList heights = new FloatArrayList(), edge = new FloatArrayList();
-            for (int k = 0; k < pool.length; k += every) {
-                float here = around(pool[k]);
-                if (Float.isNaN(here)) continue;
-                heights.add(here);
-                if (depth[pool[k]] == 0) edge.add(here);
-            }
-            int count = heights.size();
-            if (count < 32) return false;
-            heights.sort(null);
-            edge.sort(null);
-            // Each height's readings lie within three metres of each other, and some gap of NEAR between the two is all but bare.
-            boolean[] above = new boolean[count + 1];
-            for (int k = count - 1; k >= 0; k--) above[k] = above[k + 1] || gathered(heights, edge, heights.getFloat(k), heights.getFloat(k) + 3);
-            boolean below = false;
-            for (int a = 0, b = 0; a < count; a++) {
-                while (b < count && heights.getFloat(b) - heights.getFloat(a) < NEAR) b++;
-                below |= gathered(heights, edge, heights.getFloat(a) - 3, heights.getFloat(a));
-                if (below && above[b] && (b - a - 1) * 20 <= count) return true;
-            }
-            return false;
+        private boolean falls(IntArrayList pool, double least, double fall) {
+            int mark = piece[pool.getInt(0)], own = ++pieces;
+            for (int k : pool) piece[k] = own;
+            try {
+                // Four ends, each the farthest from those before, so a river of two arms has its mouth among them.
+                IntArrayList ends = new IntArrayList();
+                ends.add(farthest(pool, IntArrayList.of(pool.getInt(0)), own));
+                double length = 0;
+                while (ends.size() < 4) {
+                    int end = farthest(pool, ends, own);
+                    if (ends.size() == 1) length = distance[end] / (double) SIDEWAYS + 1;
+                    ends.add(end);
+                }
+                if (length * length < least * pool.size()) return false;
+                int lowest = ends.getInt(0);
+                float low = Float.POSITIVE_INFINITY;
+                for (int end : ends) {
+                    float here = around(end);
+                    if (here < low) { low = here; lowest = end; }
+                }
+                int top = distance[farthest(pool, IntArrayList.of(lowest), own)];
+                // By distance, counted out rather than sorted.
+                int[] upTo = new int[top + 2];
+                for (int k : pool) upTo[distance[k] + 1]++;
+                for (int k = 1; k < upTo.length; k++) upTo[k] += upTo[k - 1];
+                FloatArrayList[] sections = new FloatArrayList[SECTIONS];
+                for (int s = 0; s < SECTIONS; s++) sections[s] = new FloatArrayList();
+                for (int k : pool) {
+                    int at = upTo[distance[k]]++;
+                    if (!Float.isNaN(metres[k])) sections[(int) ((long) at * SECTIONS / pool.size())].add(metres[k]);
+                }
+                FloatArrayList heights = new FloatArrayList();
+                for (FloatArrayList section : sections) if (!section.isEmpty()) heights.add(quantile(section, 0.5));
+                if (heights.size() < 2) return false;
+                double fell = Math.abs(heights.getFloat(heights.size() - 1) - heights.getFloat(0)), travelled = 0;
+                for (int s = 1; s < heights.size(); s++) travelled += Math.abs(heights.getFloat(s) - heights.getFloat(s - 1));
+                return fell > fall && fell >= STEADY * travelled;
+            } finally { for (int k : pool) piece[k] = mark; }
         }
 
-        /** Whether a tenth of a pool's heights and a twentieth of those along its shore lie between two. */
-        private static boolean gathered(FloatArrayList heights, FloatArrayList edge, float low, float high) {
-            return within(heights, low, high) * 10 >= heights.size() && within(edge, low, high) * 20 >= edge.size();
-        }
-
-        private static int within(FloatArrayList sorted, float low, float high) {
-            return first(sorted, Math.nextUp(high)) - first(sorted, low);
-        }
-
-        private static int first(FloatArrayList sorted, float least) {
-            int low = 0, high = sorted.size();
-            while (low < high) { int half = (low + high) >>> 1; if (sorted.getFloat(half) < least) low = half + 1; else high = half; }
-            return low;
-        }
-
-        /**
-         * Whether a piece of water is a river: long for its width, measured along the water however
-         * it bends, no wider anywhere than {@code width} times its mean, and lower at one end than
-         * the other by more than {@code fall} metres with nearly all its ups and downs one way. It
-         * is cut into eighths of its area, not of its length, so a lake with a river at its end is
-         * judged by the lake. A weir between two level reaches counts, having no one level either.
-         */
-        private boolean river(int[] cells, int mark, double fall, double width) {
-            int end = farthest(cells, mark, cells[0]);
-            end = farthest(cells, mark, end);
-            double length = distance[end] / (double) SIDEWAYS + 1, mean = cells.length / length;
-            if (length < LONG * mean) return false;
-            int deepest = 0;
-            for (int k : cells) deepest = Math.max(deepest, depth[k]);
-            if (2.0 * deepest / SIDEWAYS + 1 > width * mean) return false;
-            // By distance, counted out rather than sorted.
-            int[] upTo = new int[distance[end] + 2];
-            for (int k : cells) upTo[distance[k] + 1]++;
-            for (int k = 1; k < upTo.length; k++) upTo[k] += upTo[k - 1];
-            FloatArrayList[] sections = new FloatArrayList[SECTIONS];
-            for (int s = 0; s < SECTIONS; s++) sections[s] = new FloatArrayList();
-            for (int k : cells) {
-                int at = upTo[distance[k]]++;
-                if (!Float.isNaN(metres[k])) sections[(int) ((long) at * SECTIONS / cells.length)].add(metres[k]);
-            }
-            double first = Double.NaN, last = Double.NaN, travelled = 0;
-            for (FloatArrayList section : sections) {
-                if (section.isEmpty()) continue;
-                double here = quantile(section, 0.5);
-                if (Double.isNaN(first)) first = here; else travelled += Math.abs(here - last);
-                last = here;
-            }
-            double fell = Math.abs(last - first);
-            return fell > fall && fell >= STEADY * travelled;
-        }
-
-        private int farthest(int[] cells, int mark, int from) {
-            spread(cells, IntArrayList.wrap(new int[] {from}), mark, FAR);
-            int best = from;
+        private int farthest(IntArrayList cells, IntArrayList from, int mark) {
+            spread(from, null, mark, FAR - 1);
+            int best = from.getInt(0);
             for (int k : cells) if (distance[k] != FAR && distance[k] > distance[best]) best = k;
             return best;
         }
 
         /**
-         * Sets every given cell's {@link #distance} along the water from the nearest source, over
-         * cells of one mark, or {@link #FAR} past {@code most}. A corner is crossed where the water
-         * goes round it.
+         * Sets each cell's {@link #distance} along the water from the nearest source, over cells of
+         * the sources' mark, or {@link #FAR} past {@code most}; {@link #touched} holds those
+         * reached. A source may {@code start} from a distance of its own. A corner is crossed where
+         * the water goes round it.
          */
-        private void spread(int[] cells, IntArrayList sources, int mark, int most) {
-            for (int k : cells) distance[k] = FAR;
-            for (int k : sources) { distance[k] = 0; rings[0].add(k); }
-            int waiting = sources.size();
-            for (int now = 0; waiting > 0; now++) {
+        private void spread(IntArrayList sources, int[] start, int mark, int most) {
+            for (int k : touched) distance[k] = FAR;
+            touched.clear();
+            int waiting = 0, following = 0;
+            long[] order = new long[start == null ? 0 : start.length];
+            if (start == null) for (int k : sources) { if (reach(k, 0, most)) waiting++; }
+            for (int k = 0; k < order.length; k++) order[k] = (long) start[k] << 32 | sources.getInt(k);
+            Arrays.sort(order);
+            for (int now = 0; waiting > 0 || following < order.length; now++) {
+                if (waiting == 0) now = Math.max(now, (int) (order[following] >> 32));
+                for (; following < order.length && order[following] >> 32 == now; following++) if (reach((int) order[following], now, most)) waiting++;
                 IntArrayList ring = rings[now % rings.length];
                 for (int head = 0; head < ring.size(); head++) {
                     int k = ring.getInt(head);
@@ -896,6 +1141,7 @@ final class LakeLevels {
 
         private boolean reach(int k, int at, int most) {
             if (at > most || at >= distance[k]) return false;
+            if (distance[k] == FAR) touched.add(k);
             distance[k] = at;
             rings[at % rings.length].add(k);
             return true;
@@ -910,32 +1156,46 @@ final class LakeLevels {
 
     /** Computes a value once for all the threads that want it now. A failure reaches them all and is not kept. */
     private static <V> V once(ConcurrentHashMap<Long, CompletableFuture<V>> flights, long key, Supplier<V> compute) {
-        CompletableFuture<V> mine = new CompletableFuture<>(), shared = flights.putIfAbsent(key, mine);
-        if (shared == null) {
-            try {
-                V value = compute.get();
-                mine.complete(value);
-                return value;
-            } catch (Throwable failure) {
-                mine.completeExceptionally(failure);
-                throw failure;
-            } finally {
-                flights.remove(key, mine);
+        while (true) {
+            CompletableFuture<V> mine = new CompletableFuture<>(), shared = flights.putIfAbsent(key, mine);
+            if (shared == null) {
+                try {
+                    V value = compute.get();
+                    mine.complete(value);
+                    return value;
+                } catch (Throwable failure) {
+                    mine.completeExceptionally(failure);
+                    throw failure;
+                } finally {
+                    flights.remove(key, mine);
+                }
             }
-        }
-        try {
-            return shared.get();
-        } catch (InterruptedException interrupted) {
-            throw interrupted();
-        } catch (ExecutionException failed) {
-            if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
-            if (failed.getCause() instanceof Error error) throw error;
-            throw new IllegalStateException(failed.getCause());
+            try {
+                return shared.get();
+            } catch (InterruptedException interrupted) {
+                throw interrupted();
+            } catch (ExecutionException failed) {
+                // Another thread's interruption is not this one's.
+                if (!(failed.getCause() instanceof Interrupted)) throw rethrown(failed);
+            }
         }
     }
 
-    private static MissingTerrainException interrupted() {
+    private static RuntimeException rethrown(ExecutionException failed) {
+        if (failed.getCause() instanceof Error error) throw error;
+        return failed.getCause() instanceof RuntimeException runtime ? runtime : new IllegalStateException(failed.getCause());
+    }
+
+    private static Interrupted interrupted() {
         Thread.currentThread().interrupt();
-        return new MissingTerrainException("Interrupted while waiting for a lake's level");
+        return new Interrupted();
+    }
+
+    /**
+     * The thread was interrupted while it waited for another. Nothing is wrong with the water, and
+     * whoever asks again may be told; a tile that is missing throws what the map or ground throws.
+     */
+    static final class Interrupted extends RuntimeException {
+        private Interrupted() { super("Interrupted while waiting for a lake's level"); }
     }
 }
