@@ -42,12 +42,12 @@ class ElevationArcticRepairTest {
     }
 
     /** Builds a 4-level tiled float32 deflated COG matching {@link CopernicusSource}'s reader. */
-    private static byte[] syntheticCog(int south, int west, int size, int tile, DoubleBinaryOperator ground) {
+    static byte[] syntheticCog(int south, int west, int size, int tile, DoubleBinaryOperator ground) {
         return syntheticCog(south, west, size, size, tile, ground);
     }
 
     /** Builds a 4-level tiled float32 deflated COG with explicit width and height (for latitude-band width tests). */
-    private static byte[] syntheticCog(int south, int west, int width0, int height0, int tile, DoubleBinaryOperator ground) {
+    static byte[] syntheticCog(int south, int west, int width0, int height0, int tile, DoubleBinaryOperator ground) {
         int levels = 4;
         List<byte[]> blocks = new ArrayList<>();
         int[] firstBlock = new int[levels], width = new int[levels], height = new int[levels];
@@ -123,7 +123,7 @@ class ElevationArcticRepairTest {
         return file.array();
     }
 
-    private static HttpServer cogServer(Map<String, byte[]> files) throws Exception {
+    static HttpServer cogServer(Map<String, byte[]> files) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cop/", exchange -> {
@@ -149,21 +149,21 @@ class ElevationArcticRepairTest {
         return server;
     }
 
-    private static double tileLat(int zoom, int tileY, int py) {
+    static double tileLat(int zoom, int tileY, int py) {
         long size = (long) SIDE << zoom;
         return Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * (tileY * (long) SIDE + py + 0.5) / size))));
     }
 
-    private static double tileLon(int zoom, int tileX, int px) {
+    static double tileLon(int zoom, int tileX, int px) {
         long size = (long) SIDE << zoom;
         return (tileX * (long) SIDE + px + 0.5) * 360.0 / size - 180.0;
     }
 
-    private static int mercatorTileX(int zoom, double lon) {
+    static int mercatorTileX(int zoom, double lon) {
         return (int) Math.floor((lon + 180.0) / 360.0 * (1 << zoom));
     }
 
-    private static int mercatorTileY(int zoom, double lat) {
+    static int mercatorTileY(int zoom, double lat) {
         double rad = Math.toRadians(lat);
         return (int) Math.floor((1.0 - Math.log(Math.tan(rad) + 1.0 / Math.cos(rad)) / Math.PI) / 2.0 * (1 << zoom));
     }
