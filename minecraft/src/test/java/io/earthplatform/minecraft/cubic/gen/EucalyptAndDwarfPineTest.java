@@ -155,21 +155,55 @@ class EucalyptAndDwarfPineTest {
             }
             double filled = leaves.size() / (double) ((maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1));
             assertTrue(filled <= 0.33, label + " crown is a solid ball, filled " + filled);
-            int clumps = 0;
-            while (!leaves.isEmpty()) {
-                var queue = new ArrayDeque<BlockPos>();
-                queue.add(leaves.iterator().next());
-                leaves.remove(queue.peek());
-                int size = 0;
-                while (!queue.isEmpty()) {
-                    BlockPos at = queue.poll();
-                    size++;
-                    for (Direction d : Direction.values()) if (leaves.remove(at.relative(d))) queue.add(at.relative(d));
-                }
-                if (size >= 5) clumps++;
-            }
+            int clumps = clumps(blocks);
             assertTrue(clumps >= 2, label + " clumps " + clumps);
         });
+    }
+
+    /**
+     * Grown eucalypts carry a full crown: enough leaves and separate clumps for their height, between a third and about
+     * a half of it wide, and about as tall as wide or taller.
+     */
+    @Test void grownEucalyptsKeepAFullCrown() {
+        Map<Integer, Integer> clumpsAt = new TreeMap<>();
+        everyShape(List.of(Species.EUCALYPT), (species, height, shape, blocks, label) -> {
+            if (height < 20) return;
+            var xs = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getX()).summaryStatistics();
+            var ys = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).summaryStatistics();
+            var zs = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getZ()).summaryStatistics();
+            long leaves = xs.getCount();
+            assertTrue(leaves >= (height >= 26 ? 170 : height >= 23 ? 140 : 80), label + " leaves " + leaves);
+            int wide = Math.max(xs.getMax() - xs.getMin(), zs.getMax() - zs.getMin()) + 1, tall = ys.getMax() - ys.getMin() + 1;
+            assertTrue(wide >= height / 3 && wide <= height / 2 + 1, label + " crown width " + wide);
+            assertTrue(tall >= wide - 2, label + " crown " + wide + " wide, " + tall + " tall");
+            int clumps = clumps(blocks);
+            assertTrue(clumps >= (height >= 27 ? 5 : height >= 25 ? 4 : 2), label + " clumps " + clumps);
+            clumpsAt.merge(height, clumps, Integer::sum);
+        });
+        clumpsAt.forEach((height, sum) -> {
+            double mean = sum / (double) SEEDS;
+            assertTrue(mean >= (height >= 27 ? 5.5 : height >= 25 ? 4.5 : 3.5), "mean clumps at " + height + " " + mean);
+        });
+    }
+
+    /** Groups of at least five leaves that touch no other group by a face. */
+    private static int clumps(Map<BlockPos, BlockState> blocks) {
+        Set<BlockPos> leaves = new HashSet<>();
+        blocks.forEach((p, s) -> { if (leaf(s)) leaves.add(p); });
+        int clumps = 0;
+        while (!leaves.isEmpty()) {
+            var queue = new ArrayDeque<BlockPos>();
+            queue.add(leaves.iterator().next());
+            leaves.remove(queue.peek());
+            int size = 0;
+            while (!queue.isEmpty()) {
+                BlockPos at = queue.poll();
+                size++;
+                for (Direction d : Direction.values()) if (leaves.remove(at.relative(d))) queue.add(at.relative(d));
+            }
+            if (size >= 5) clumps++;
+        }
+        return clumps;
     }
 
     @Test void malleesHaveSeveralStemsUnderAThinFlatCrown() {

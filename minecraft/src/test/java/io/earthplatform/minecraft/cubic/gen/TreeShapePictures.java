@@ -36,7 +36,8 @@ class TreeShapePictures {
         Bootstrap.bootStrap();
         List<View> tall = new ArrayList<>(), low = new ArrayList<>();
         tall.add(view("oak", RegionalTrees.shapes(Species.BROADLEAF_OAK)[3]));
-        int[] eucalypts = {14, 18, 21, 24, 27, 30};
+        // Two seeds at 24 and at 30.
+        int[] eucalypts = {14, 18, 21, 24, 24, 27, 30, 30};
         for (int i = 0; i < eucalypts.length; i++)
             tall.add(view("gum " + eucalypts[i], RegionalTrees.growTall(101 + i * 7919L, Species.EUCALYPT, eucalypts[i])));
         low.add(view("oak", RegionalTrees.shapes(Species.BROADLEAF_OAK)[3]));

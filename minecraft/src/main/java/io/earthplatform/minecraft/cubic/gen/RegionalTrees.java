@@ -3,6 +3,8 @@ package io.earthplatform.minecraft.cubic.gen;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import net.minecraft.core.BlockPos;
@@ -552,36 +554,110 @@ public final class RegionalTrees {
     }
 
     /**
-     * Tall open eucalypt (14-30 blocks): a bare pale trunk on a grey rough-barked foot for the lower 55-65%, then a
-     * leader and one to three rising limbs, each ending in its own small clump of leaves with sky between them. Its
-     * leaves are oak leaves, so far terrain shows it with {@code Tree.OAK}.
+     * Tall open eucalypt (14-30 blocks): a bare pale trunk on a grey rough-barked foot for the lower 55-65%, then
+     * rising limbs that each carry rounded clumps of leaves with sky between them. Under 20 blocks there are three
+     * clumps; taller trees have four to seven, mostly in pairs on limbs that fork near the end. Its leaves are oak
+     * leaves, so far terrain shows it with {@code Tree.OAK}.
      */
     private void eucalypt(int height) {
+        boolean full = height >= 20;
         int lowest = (height * 11 + 19) / 20, highest = height * 13 / 20;
-        int crownBase = lowest + random.nextInt(highest - lowest + 1);
+        // A full crown starts as low as it may, so it stands taller than it is wide.
+        int crownBase = full ? lowest : lowest + random.nextInt(highest - lowest + 1);
         int fork = Math.max(height / 2, crownBase - 2);
         int foot = 2 + random.nextInt(3);
         // The trunk runs straight up through most of the crown, then its leader leans off to one side.
         int topY = height - 2, bend = Math.max(fork, height - 5);
         for (int y = 0; y <= bend; y++) putWood(0, y, 0, y < foot ? ACACIA_LOG : STRIPPED_BIRCH_LOG);
         double start = random.nextDouble() * Math.PI * 2;
-        double size = 1.3 + (height - 14) * 0.06;
         int lx = (int) Math.round(-1.2 * Math.cos(start)), lz = (int) Math.round(-1.2 * Math.sin(start));
         limb(0, bend, 0, lx, topY, lz, STRIPPED_BIRCH_WOOD);
-        clump(lx, topY, lz, size + 0.3 + random.nextDouble() * 0.4, crownBase);
-        int sides = height < 18 ? 1 + random.nextInt(2) : 2 + random.nextInt(2);
+        if (full) fullCrown(height, crownBase, fork, bend, start, lx, lz);
+        else youngCrown(height, crownBase, fork, bend, start, lx, lz);
+    }
+
+    /** A young gum's crown: the leader's clump over two limbs on opposite sides. */
+    private void youngCrown(int height, int crownBase, int fork, int bend, double start, int lx, int lz) {
+        double size = 1.3 + (height - 14) * 0.06;
+        clump(lx, height - 2, lz, size + 0.3 + random.nextDouble() * 0.4, crownBase);
         int low = crownBase + 1, high = Math.max(low, height - 5);
-        for (int i = 0; i < sides; i++) {
-            double a = start + i * Math.PI * 2 / sides + (random.nextDouble() - 0.5) * 0.7;
-            double reach = 3.2 + (height - 14) * 0.15 + random.nextDouble() * 1.6 + (sides == 1 ? 1.2 : 0);
+        for (int i = 0; i < 2; i++) {
+            double a = start + i * Math.PI + (random.nextDouble() - 0.5) * 0.7;
+            double reach = 3.2 + (height - 14) * 0.15 + random.nextDouble() * 1.6;
             int ex = (int) Math.round(reach * Math.cos(a)), ez = (int) Math.round(reach * Math.sin(a));
-            // The first limb ends lowest, so the crown always starts at its base; the others step up from it,
-            // each leaving the trunk higher than the one before.
-            int ey = low + (sides == 1 ? 0 : (high - low) * i / (sides - 1));
+            int ey = i == 0 ? low : high;
             int from = Math.max(fork, Math.min(bend, ey - 2 - random.nextInt(3)));
             limb(0, from, 0, ex, ey, ez, STRIPPED_BIRCH_WOOD);
             clump(ex, ey, ez, size + random.nextDouble() * 0.5, crownBase);
         }
+    }
+
+    /**
+     * A grown gum's crown: the leader's clump over three to six more, stepped round the trunk between the crown's base
+     * and its top. Each takes the roomiest of the places it is offered, so that sky shows between them, and
+     * neighbours share a limb that forks near its end.
+     */
+    private void fullCrown(int height, int crownBase, int fork, int bend, double start, int lx, int lz) {
+        double size = 1.9 + (height - 20) * 0.05;
+        dome(lx, height - 2, lz, size + 0.2);
+        int sides = height < 23 ? 3 : height < 26 ? 4 : height < 28 ? 5 : 5 + random.nextInt(2);
+        int low = crownBase + 1, high = height - 4;
+        int edge = height < 25 ? 3 : 4;
+        // Each place is {x, y, z}; the first is the leader's clump. A few whole crowns are tried and the most open kept,
+        // since clumps placed one by one can box the last of them in.
+        int[][] at = null;
+        double open = -Double.MAX_VALUE;
+        for (int crown = 0; crown < 12; crown++) {
+            int[][] tried = new int[sides + 1][];
+            tried[0] = new int[] {lx, height - 2, lz};
+            double tightest = Double.MAX_VALUE;
+            for (int i = 1; i <= sides; i++) {
+                double most = -Double.MAX_VALUE;
+                for (int offer = 0; offer < 40; offer++) {
+                    // The first sits at the crown's base, which fixes how high the bare trunk stands.
+                    double a = i == 1 ? start : random.nextDouble() * Math.PI * 2;
+                    double reach = 2.3 + (height - 20) * 0.13 + random.nextDouble() * 0.8;
+                    // Held in from the edge, so that no crown is much wider than it is tall.
+                    int x = Math.max(-edge, Math.min(edge, (int) Math.round(reach * Math.cos(a))));
+                    int z = Math.max(-edge, Math.min(edge, (int) Math.round(reach * Math.sin(a))));
+                    int y = i == 1 ? low : low + random.nextInt(high - low + 1);
+                    double room = Double.MAX_VALUE;
+                    for (int j = 0; j < i; j++) {
+                        // Clumps are apart if either their sides or their layers leave a block of air.
+                        double beside = Math.hypot(x - tried[j][0], z - tried[j][2]) - 2 * size;
+                        double above = Math.abs(y - tried[j][1]) - 3;
+                        room = Math.min(room, Math.max(beside, 1.5 * above));
+                    }
+                    if (room > most) {
+                        most = room;
+                        tried[i] = new int[] {x, y, z};
+                    }
+                }
+                tightest = Math.min(tightest, most);
+            }
+            if (tightest > open) {
+                open = tightest;
+                at = tried;
+            }
+        }
+        // Limbs go round the trunk in turn, so the two that share one are neighbours.
+        int[][] ends = Arrays.copyOfRange(at, 1, at.length);
+        Arrays.sort(ends, Comparator.comparingDouble(end -> Math.atan2(end[2], end[0])));
+        for (int i = 0; i < ends.length; i += 2) {
+            int[] one = ends[i], two = i + 1 < ends.length ? ends[i + 1] : null;
+            if (two != null && one[0] * two[0] + one[2] * two[2] >= 0) {
+                int x = (int) Math.round((one[0] + two[0]) * 0.4), z = (int) Math.round((one[2] + two[2]) * 0.4);
+                int y = Math.max(fork, Math.min(one[1], two[1]) - 1);
+                limb(0, Math.max(fork, Math.min(bend, y - 2)), 0, x, y, z, STRIPPED_BIRCH_WOOD);
+                limb(x, y, z, one[0], one[1], one[2], STRIPPED_BIRCH_WOOD);
+                limb(x, y, z, two[0], two[1], two[2], STRIPPED_BIRCH_WOOD);
+            } else {
+                // Two on opposite sides of the trunk each have their own limb.
+                limb(0, Math.max(fork, Math.min(bend, one[1] - 3)), 0, one[0], one[1], one[2], STRIPPED_BIRCH_WOOD);
+                if (two != null) limb(0, Math.max(fork, Math.min(bend, two[1] - 3)), 0, two[0], two[1], two[2], STRIPPED_BIRCH_WOOD);
+            }
+        }
+        for (int[] end : ends) dome(end[0], end[1], end[2], size + random.nextDouble() * 0.3);
     }
 
     /**
@@ -693,8 +769,8 @@ public final class RegionalTrees {
      * hangs a block lower, with a few loose leaves below, none lower than {@code floor}.
      */
     private void clump(int cx, int cy, int cz, double radius, int floor) {
-        disc(cx, cy, cz, radius, 0.7);
-        disc(cx, cy + 1, cz, radius - 0.8, 0.75);
+        disc(cx, cy, cz, radius, 0.8);
+        disc(cx, cy + 1, cz, radius - 0.8, 0.8);
         if (cy - 1 < floor) return;
         disc(cx, cy - 1, cz, 1.0, 0);
         // The tuft hangs away from the trunk, so it never fills the gap to the next clump.
@@ -703,6 +779,13 @@ public final class RegionalTrees {
         disc(cx + 2 * side.getStepX(), cy - 1, cz + 2 * side.getStepZ(), 1.0, 0);
         for (Direction d : HORIZONTAL)
             if (random.nextInt(3) == 0) putLeaf(cx + 2 * d.getStepX(), cy - 1, cz + 2 * d.getStepZ(), OAK_LEAVES);
+    }
+
+    /** A rounded clump of three layers, the middle one widest, for a grown gum. */
+    private void dome(int cx, int cy, int cz, double radius) {
+        disc(cx, cy, cz, radius, 0.85);
+        disc(cx, cy + 1, cz, Math.max(1, radius - 0.8), 0.85);
+        disc(cx, cy - 1, cz, Math.max(1, radius - 0.8), 0.75);
     }
 
     /** A mallee stem's share of the flat crown: one ragged disc with a smaller one over it. */
