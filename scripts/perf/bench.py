@@ -24,7 +24,7 @@ CASES = ("visit", "wilderness", "city-v1", "city-waterfront-v2", "city-horizon-v
 # Caches the mod works out from downloads. They go before every run, so each run does the same work.
 DERIVED = ("processed", "bare-earth-v1")
 MARKER = ".earth-bench-cache"
-REPORT = ("processors,", "simulated arrival", "-- ", "arrived ", "far drawn", "in view with", "prepare (data fetch)",
+REPORT = ("simulated arrival", "-- ", "arrived ", "far drawn", "in view with", "prepare (data fetch)",
           "landing spot", "city plan", "cubes:", "near individual", "city save", "codec per cube", "far level",
           "far:", "stand-ins:", "tick stand-in")
 
@@ -46,9 +46,14 @@ def fingerprints(log):
 
 
 def other_java():
-    command = ["tasklist", "/FI", "IMAGENAME eq java.exe", "/NH"] if os.name == "nt" else ["pgrep", "-x", "java"]
-    out = subprocess.run(command, capture_output=True, text=True).stdout
-    return sum(1 for line in out.splitlines() if (line.startswith("java.exe") if os.name == "nt" else line.strip()))
+    """How many other Java processes run, or None where there is no way to tell."""
+    command = ["tasklist", "/NH"] if os.name == "nt" else ["pgrep", "-x", "java"]
+    try:
+        out = subprocess.run(command, capture_output=True, text=True).stdout
+    except OSError:
+        return None
+    return sum(1 for line in out.splitlines()
+               if (line.lower().startswith(("java.exe", "javaw.exe")) if os.name == "nt" else line.strip()))
 
 
 def prepare_cache(cache):
@@ -59,9 +64,8 @@ def prepare_cache(cache):
 
 
 def pinned_world(out, case):
-    name = "wilderness" if case == "visit" else case
-    source = HERE / "pins" / f"{name}.properties"
-    folder = out / "worlds" / name
+    source = HERE / "pins" / f"{case}.properties"
+    folder = out / "worlds" / case
     folder.mkdir(parents=True, exist_ok=True)
     pin = folder / "generator.properties"
     if pin.exists() and pin.read_bytes() != source.read_bytes():
@@ -81,9 +85,19 @@ def main():
     parser.add_argument("--gradle", default=os.environ.get("GRADLE_921")
                         or str(ROOT / "minecraft" / ("gradlew.bat" if os.name == "nt" else "gradlew")))
     parser.add_argument("--heap", default="4g")
+    parser.add_argument("--no-baseline", action="store_true", help="compare with nothing, to record a new baseline")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
+    # Windows runs gradle.bat only when it is named or looked up.
+    args.gradle = shutil.which(args.gradle) or args.gradle
+    expected = None
+    if not args.warm and not args.no_baseline:
+        if not args.baseline.is_file():
+            sys.exit(f"FAILED: no baseline file {args.baseline} (--no-baseline to record one)")
+        expected = json.loads(args.baseline.read_text(encoding="utf-8")).get(args.case)
+        if not expected:
+            sys.exit(f"FAILED: {args.baseline.name} has no {args.case} (--no-baseline to record one)")
     cache = args.cache.resolve()
     out = (args.out or cache.with_name(cache.name + "-runs")).resolve()
     prepare_cache(cache)
@@ -91,20 +105,21 @@ def main():
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EARTH_BENCH", "EARTH_VISIT"))}
     env["EARTH_BENCH_HEAP"] = args.heap
-    pin = pinned_world(out, args.case)
     if args.case == "visit":
         # A new world pinned by CubicSettings as the game does today, not the frozen wilderness pin.
         test = "FirstVisitBench"
         env.update(EARTH_VISIT=str(cache), EARTH_VISIT_SECONDS="1200", EARTH_VISIT_OFFLINE="0" if args.warm else "1")
     else:
         test = "CubicBench"
+        pin = pinned_world(out, args.case)
         env.update(EARTH_BENCH=str(cache), EARTH_BENCH_WORLD=str(pin), EARTH_BENCH_FAR="64",
                    EARTH_BENCH_WARM="1" if args.warm else "0")
 
     runs = []
     for number in range(1, args.repeat + 1):
         for derived in DERIVED:
-            shutil.rmtree(cache / derived, ignore_errors=True)
+            if (cache / derived).exists():
+                shutil.rmtree(cache / derived)
         busy = other_java()
         log = out / "logs" / f"{args.case}-{'warm' if args.warm else 'run'}-{time.strftime('%Y%m%d-%H%M%S')}-{number}.log"
         command = [args.gradle, "--no-daemon", "-I", str(HERE / "bench-heap.gradle"), "test",
@@ -115,11 +130,12 @@ def main():
                                   stderr=subprocess.STDOUT).returncode
         text = log.read_text(encoding="utf-8", errors="replace")
         for line in text.splitlines():
-            if line.strip().startswith(REPORT):
+            if line.strip().startswith(REPORT) or " processors, " in line:
                 print(line.strip())
         prints = fingerprints(text)
         print(f"run {number}: exit {code}, {time.monotonic() - start:.0f} s with Gradle, {log}")
-        print("timings: " + (f"NOT IDLE ({busy} other Java processes at the start)" if busy else
+        print("timings: " + ("idleness unknown (no way to list processes)" if busy is None else
+                             f"NOT IDLE ({busy} other Java processes at the start)" if busy else
                              "no other Java process at the start"))
         if code or not any(line.startswith(("fingerprint of everything", "far fingerprints")) for line in prints):
             print("\n".join(text.splitlines()[-60:]))
@@ -132,11 +148,8 @@ def main():
         sys.exit("FAILED: the runs do not agree on their fingerprints")
     if len(runs) > 1:
         print(f"all {len(runs)} runs agree on {len(runs[0])} fingerprint lines")
-    if not args.warm and args.baseline.is_file():
-        expected = json.loads(args.baseline.read_text(encoding="utf-8")).get(args.case)
-        if expected is None:
-            print(f"no baseline recorded for {args.case}")
-        elif expected != runs[0]:
+    if expected is not None:
+        if expected != runs[0]:
             changed = [f"  baseline {line}" for line in expected if line not in runs[0]]
             changed += [f"  now      {line}" for line in runs[0] if line not in expected]
             sys.exit(f"DIFFERENT from {args.baseline.name}:\n" + "\n".join(changed))

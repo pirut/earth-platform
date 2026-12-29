@@ -3,10 +3,15 @@ package io.earthplatform.minecraft.cubic;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import net.minecraft.core.Holder;
+import net.minecraft.core.IdMap;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.Test;
 
 /** The benches size their workers as the game does, and their fingerprints cover everything a column holds. */
@@ -56,9 +61,27 @@ class BenchSupportTest {
         assertNotEquals(after, print(column));
     }
 
+    @Test
+    void farFingerprintCoversAPacketsEdits() throws Exception {
+        var game = BenchSupport.game(false);
+        var ids = game.biomes().asHolderIdMap();
+        var biome = ids.byIdOrThrow(0);
+        var stone = java.util.List.of(new FarSurfacePacket.Run(16, Blocks.STONE.defaultBlockState()));
+        var base = new FarSurfacePacket(3, 0, 16, new short[256], biome, java.util.Collections.nCopies(16, biome),
+                java.util.Collections.nCopies(256, stone));
+        FarColumn dirt = new FarColumn(), sand = new FarColumn();
+        dirt.packet = base.withEdits(0, 1, java.util.List.of(new FarSurfacePacket.Edit(1, 2, 3, Blocks.DIRT.defaultBlockState())));
+        sand.packet = base.withEdits(0, 1, java.util.List.of(new FarSurfacePacket.Edit(1, 2, 3, Blocks.SAND.defaultBlockState())));
+        assertNotEquals(print(dirt, ids), print(sand, ids));
+    }
+
     private static String print(FarColumn column) throws Exception {
+        return print(column, null);
+    }
+
+    private static String print(FarColumn column, IdMap<Holder<Biome>> biomeIds) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        BenchSupport.fingerprint(digest, column);
+        BenchSupport.fingerprint(digest, column, biomeIds);
         return HexFormat.of().formatHex(digest.digest());
     }
 }

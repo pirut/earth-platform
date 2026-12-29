@@ -19,10 +19,15 @@ world at 41.4092, -122.1949 with `CubicSettings`.
 | Case | Everything | Near cubes | Far |
 | --- | --- | --- | --- |
 | `visit` | | 3217, `f7576afa764cb43f` | one per level, in the JSON |
-| `wilderness` | `e015374dec20df69` | 6357 | `465d82e6241a5e8b` |
-| `city-v1` | `d2702063fc4f2bae` | 6357 | `a74626e3996d0c12` |
-| `city-waterfront-v2` | `199e3414191d96c6` | 6357 | `e6f0d91a311e13d9` |
-| `city-horizon-v3` | `86f19cca00503bb9` | 6357 | `39500b31c871b764` |
+| `wilderness` | `777eba05f02e80a4` | 6357 | `b19775f14e950be4` |
+| `city-v1` | `628160ec4a0dba5d` | 6357 | `909e622f2354ed47` |
+| `city-waterfront-v2` | `f9ee2ca405d06755` | 6357 | `1bcc2d133f08e677` |
+| `city-horizon-v3` | `3c3da471630b3085` | 6357 | `7fb1525c0fb85110` |
+
+The far and "everything" values replaced earlier ones recorded the same day. The
+far fingerprint now also hashes each packet as it is encoded, with its edits, and
+the bench registers biomes by name so their ids are the same in every run. Near
+cube fingerprints did not change, and neither did `src/main`.
 
 Each case agreed with itself over two offline runs of one warm cache.
 `city-horizon-v3` also matched from a second cache filled from empty. The city
@@ -38,13 +43,13 @@ JDK 21, 4 GB heap, 16 cube workers, warm disk cache, two runs each.
 
 | Case | City plan, 489 columns | 6,357 cubes, 16 threads | Save of every cube | Block entities |
 | --- | --- | --- | --- | --- |
-| `wilderness` | — | 1.40, 1.41 s | not measured | not measured |
-| `city-v1` | 90, 105 ms | 2.72, 2.67 s | 2,022,620 bytes | 236 |
-| `city-waterfront-v2` | 389, 399 ms | 3.03, 3.18 s | 1,960,416 bytes | 236 |
-| `city-horizon-v3` | 406, 434 ms | 2.23, 2.69 s | 1,963,291 bytes | 236 |
+| `wilderness` | — | 1.79, 2.21 s | not measured | not measured |
+| `city-v1` | 178, 133 ms | 4.03, 4.02 s | 2,022,620 bytes | 236 |
+| `city-waterfront-v2` | 417, 404 ms | 4.37, 2.04 s | 1,960,416 bytes | 236 |
+| `city-horizon-v3` | 411, 444 ms | 2.46, 3.06 s | 1,963,291 bytes | 236 |
 
 | `visit` | Run 1 | Run 2 |
 | --- | --- | --- |
-| Arrival, **simulated** (27 cubes generated) | 5.2 s | 4.9 s |
-| All near cubes | 8.9 s | 8.7 s |
-| All 17,021 far columns | 21.5 s | 23.5 s |
+| Arrival, **simulated** (27 cubes generated) | 9.4 s | 5.1 s |
+| All near cubes | 13.9 s | 9.5 s |
+| All 17,021 far columns | 34.3 s | 22.6 s |

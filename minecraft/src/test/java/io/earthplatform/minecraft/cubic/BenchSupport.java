@@ -18,7 +18,9 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.IdMap;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.registries.Registries;
@@ -62,7 +64,9 @@ final class BenchSupport {
         Bootstrap.bootStrap();
         HolderLookup.Provider lookup = VanillaRegistries.createLookup();
         MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
-        lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder -> biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
+        // By name: far packets are sent with biome ids, and vanilla's lookup lists the biomes in a different order each run.
+        lookup.lookupOrThrow(Registries.BIOME).listElements().sorted(java.util.Comparator.comparing(holder -> holder.key().location()))
+                .forEach(holder -> biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
         String jar = null;
         if (tags) {
             jar = System.getProperty("earthplatform.test.minecraftJar").replace("-merged.jar", "-client-extra-aka-minecraft-resources.jar");
@@ -134,7 +138,7 @@ final class BenchSupport {
     }
 
     /** A whole far column: its bottom, all 16 bits of every drop, its sections and its compact runs. */
-    static void fingerprint(MessageDigest digest, FarColumn column) {
+    static void fingerprint(MessageDigest digest, FarColumn column, IdMap<Holder<Biome>> biomeIds) throws IOException {
         ByteBuffer head = ByteBuffer.allocate(4 + 2 * column.drops.length + 4);
         head.putInt(column.bottom);
         for (short drop : column.drops) head.putShort(drop);
@@ -145,10 +149,12 @@ final class BenchSupport {
             if (section != null) fingerprint(digest, section);
         }
         digest.update((byte) (column.packet == null ? 0 : 1));
-        if (column.packet != null) fingerprint(digest, column.packet);
+        if (column.packet != null) fingerprint(digest, column.packet, biomeIds);
     }
 
-    static void fingerprint(MessageDigest digest, FarSurfacePacket packet) {
+    static void fingerprint(MessageDigest digest, FarSurfacePacket packet, IdMap<Holder<Biome>> biomeIds) throws IOException {
+        // What is kept and sent, edits and revision too; the reads below also hold if the encoding changes shape.
+        digest.update(packet.encode(biomeIds));
         ByteBuffer head = ByteBuffer.allocate(12 + 2 * 256);
         head.putInt(packet.level()).putInt(packet.bottom()).putInt(packet.height());
         for (int cell = 0; cell < 256; cell++) head.putShort(packet.drop(cell));

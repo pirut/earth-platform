@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
+import io.earthplatform.geography.globe.Downloads;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,7 @@ import org.apache.logging.log4j.core.config.Property;
 final class BenchSources implements AutoCloseable {
     private final boolean offline;
     private final Set<?> warnedBefore;
+    private final java.util.Map<String, long[]> downloadedBefore = Downloads.totals();
     private final List<String> warnings = new CopyOnWriteArrayList<>();
     private final Logger root = (Logger) LogManager.getRootLogger();
     private final AbstractAppender appender = new AbstractAppender("bench sources", null, null, true, Property.EMPTY_ARRAY) {
@@ -64,6 +66,11 @@ final class BenchSources implements AutoCloseable {
         warned.removeAll(warnedBefore);
         if (!warned.isEmpty()) failures.add("elevation warnings: " + warned);
         failures.addAll(warnings.stream().limit(5).toList());
+        // The mod's own tally, which also covers sources not reached above, such as city map tiles.
+        if (offline) Downloads.totals().forEach((source, now) -> {
+            long files = now[0] - downloadedBefore.getOrDefault(source, new long[3])[0];
+            if (files != 0) failures.add(source + " downloaded " + files + " files offline");
+        });
         if (!failures.isEmpty()) throw new IllegalStateException("Data was missing or failed to download, so this run does not count. "
                 + (offline ? "Warm the cache for this case first (scripts/perf/bench.py <case> --warm). " : "Run it again. ")
                 + "Failures: " + failures);
@@ -94,7 +101,7 @@ final class BenchSources implements AutoCloseable {
                 String key = name + "/" + field.getName();
                 if (value instanceof java.util.concurrent.atomic.AtomicLong counter) {
                     long count = counter.get();
-                    if (count != 0 && (field.getName().equals("failures") || offline && field.getName().equals("downloads")))
+                    if (count != 0 && (field.getName().equals("failures") || field.getName().equals("neighbourFailures") || offline && field.getName().equals("downloads")))
                         failures.add(String.format(Locale.ROOT, "%s=%d", key, count));
                 }
                 if (offline && field.getName().equals("allowNetwork") && Boolean.TRUE.equals(value)) failures.add(key + "=true");

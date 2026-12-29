@@ -13,7 +13,9 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -51,9 +53,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * <p>Off unless asked for: {@code EARTH_VISIT=<cache dir> ./gradlew test --tests '*FirstVisitBench' -i} (or the
  * {@code visit} case of {@code scripts/perf/bench.py}), with
  * optional {@code EARTH_VISIT_AT} ({@code name,latitude,longitude}, Mount Shasta by default), {@code EARTH_VISIT_HOME}
- * ({@code latitude,longitude} of a new world's home, the place itself by default), {@code EARTH_VISIT_CITIES=1} (a new
- * world with Cities and Roads), {@code EARTH_VISIT_WORLD} (the absolute path of a saved world's
- * {@code generator.properties} to open instead of pinning a new one; HOME and CITIES then do not apply),
+ * ({@code latitude,longitude} of a new world's home, the place itself by default),
  * {@code EARTH_VISIT_OFFLINE=1} (read the cache alone), {@code EARTH_VISIT_SECONDS} (how long
  * to wait for the far terrain, 600 by default), {@code EARTH_VISIT_CORES} (size the workers as the game would on a
  * machine with that many cores), {@code EARTH_VISIT_FAR_MOST} (most far columns made at once, as
@@ -79,9 +79,11 @@ class FirstVisitBench {
         CubicSettings.resetForTests();
         CubicSettings.cacheFolderOverride = cache;
         System.setProperty("earthplatform.earth.offline", Boolean.toString(offline));
+        // What a visit starts, so that one that fails early leaves nothing running over a closed world.
+        Deque<Runnable> running = new ArrayDeque<>();
         try (BenchSources sources = new BenchSources(offline)) {
             try {
-                visit(env, sources, temporary, offline);
+                visit(env, sources, temporary, offline, running);
             } catch (Exception failure) {
                 // Missing data is the usual cause, and the failure itself seldom says so plainly.
                 try { sources.check(); }
@@ -92,6 +94,7 @@ class FirstVisitBench {
                 throw failure;
             }
         } finally {
+            running.forEach(Runnable::run);
             CubicSettings.resetForTests();
             CubicSettings.cacheFolderOverride = previousCache;
             if (previousOffline == null) System.clearProperty("earthplatform.earth.offline");
@@ -102,7 +105,7 @@ class FirstVisitBench {
         }
     }
 
-    private void visit(Map<String, String> env, BenchSources sources, Path temporary, boolean offline) throws Exception {
+    private void visit(Map<String, String> env, BenchSources sources, Path temporary, boolean offline, Deque<Runnable> running) throws Exception {
         Path cache = CubicSettings.cacheFolderOverride;
         String[] at = env.getOrDefault("EARTH_VISIT_AT", "Mount Shasta,41.4092,-122.1949").split(",");
         String name = at[0];
@@ -119,17 +122,13 @@ class FirstVisitBench {
         BenchSupport.Game game = BenchSupport.game(true);
         IdMap<Holder<Biome>> biomeIds = game.biomes().asHolderIdMap();
 
-        // The world as the game pins and opens it: a new world's data, or a saved world's pins.
-        String pinned = env.get("EARTH_VISIT_WORLD");
+        // The world as the game pins and opens it, with a new world's data.
         Path world = temporary.resolve("world");
-        if (pinned == null) CubicSettings.pinEarth(world, EarthSettings.at(Double.parseDouble(home[0]), Double.parseDouble(home[1])), "",
-                "1".equals(env.get("EARTH_VISIT_CITIES")));
-        else if (offline) BenchSupport.copyWorld(Path.of(pinned), world);
-        else world = Path.of(pinned).getParent(); // online, so city map tiles are kept beside the pin
+        CubicSettings.pinEarth(world, EarthSettings.at(Double.parseDouble(home[0]), Double.parseDouble(home[1])), "", false);
         Properties pins = new Properties();
         try (var input = Files.newInputStream(world.resolve("generator.properties"))) { pins.load(input); }
         if (!(CubicSettings.open(world, 1234L, game.biomes()) instanceof EarthGenerator earth))
-            throw new IllegalArgumentException("EARTH_VISIT_WORLD must pin an Earth generator");
+            throw new IllegalArgumentException("A new world must have an Earth generator");
 
         System.out.printf(Locale.ROOT, "%n== First visit to %s (%.4f, %.4f), %s, %s; %d cores, %.1f GB max heap: %d cube workers, far %d to %d, %d stand-in workers, far columns as %s%n",
                 name, latitude, longitude, cache, offline ? "offline" : "online", cores, Runtime.getRuntime().maxMemory() / 1e9, cubeThreads, farBusy, farMost,
@@ -181,6 +180,7 @@ class FirstVisitBench {
             earth.preparePreview(at0[0], at0[1], Far.BACKDROP_LEVEL);
             previewData[0] = seconds(t0);
         });
+        running.push(() -> stop(previewPrepare));
         // A famous place's travel, as the spawn picker's: the data about the landing, then the search for it.
         int[] centre = earth.block(latitude, longitude);
         // EARTH_VISIT_SEARCH=256 is a plain latitude and longitude's travel (/cubes goto), whose search stays close by.
@@ -195,6 +195,7 @@ class FirstVisitBench {
         double landed = seconds(t0);
         String landingData = Downloads.since(beforeLanding);
         tick.start();
+        running.push(tick::halt);
         // The far levels' data comes in behind, on the game's IO pool.
         double[] farData = {-1};
         Map<String, long[]> beforeFar = Downloads.totals();
@@ -204,9 +205,11 @@ class FirstVisitBench {
             farData[0] = seconds(t0);
             farDataText[0] = Downloads.since(beforeFar);
         });
+        running.push(() -> stop(prepare));
 
         // The cubes about the landing, which the traveller waits for (readyAround), then all the cubes around them.
         ExecutorService cubeWorkers = Executors.newFixedThreadPool(cubeThreads, runnable -> { Thread t = new Thread(runnable, "visit cube worker"); t.setDaemon(true); return t; });
+        running.push(() -> stop(cubeWorkers));
         int ground = Math.max(earth.surfaceY(spot[0], spot[1]), earth.waterY(spot[0], spot[1]));
         int cx = spot[0] >> 4, cy = ground >> 4, cz = spot[1] >> 4;
         Map<Long, Made> cubes = new ConcurrentHashMap<>();
@@ -257,9 +260,11 @@ class FirstVisitBench {
                 broke.compareAndSet(null, failure);
             }
         });
+        running.push(() -> stop(near));
 
         // Far columns, asked for as a client asks: in its order, at most 192 at once, the plan made again every half second.
         FarWorkers farWorkers = new FarWorkers("visit far", farBusy, farMost);
+        running.push(farWorkers::shutdownNow);
         int bx = spot[0], bz = spot[1];
         LongOpenHashSet all = new LongOpenHashSet(), wanted = new LongOpenHashSet(), inView = new LongOpenHashSet();
         Far.around(bx, bz, Far.MIN_LEVEL, key -> {
@@ -279,7 +284,9 @@ class FirstVisitBench {
         double[] standInLevelDone = new double[Far.MAX_LEVEL + 1];
         AtomicInteger standInsLeft = new AtomicInteger(), standInsAtWork = new AtomicInteger();
         ExecutorService previewWorkers = Executors.newFixedThreadPool(BenchSupport.previewThreads(cores, farBusy), runnable -> { Thread t = new Thread(runnable, "visit stand-ins"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t; });
+        running.push(() -> stop(previewWorkers));
         int standInsAsked = 0;
+        Thread allLevels = null;
         if (previews) {
             LongArrayList ask = new LongArrayList();
             for (long key : all) if (Far.level(key) >= Far.PREVIEW_LEVEL) ask.add(key);
@@ -293,7 +300,9 @@ class FirstVisitBench {
             standInsAsked = ask.size();
             System.out.printf(Locale.ROOT, "stand-ins: %d asked for at %.1f s, %d of them drawn and in view%n", ask.size(), seconds(t0), viewCount);
             // The server fetches every level's stand-in data at once when a client first asks (FarServer.requestPreviews).
-            Thread.ofPlatform().daemon().name("visit stand-in data, all levels").start(() -> earth.preparePreview(bx, bz));
+            allLevels = Thread.ofPlatform().daemon().name("visit stand-in data, all levels").uncaughtExceptionHandler(record).start(() -> earth.preparePreview(bx, bz));
+            Thread started = allLevels;
+            running.push(() -> stop(started));
             for (long key : ask) previewWorkers.execute(() -> {
                 long start = System.nanoTime();
                 FarColumn column = new FarColumn();
@@ -395,6 +404,7 @@ class FirstVisitBench {
             near.join(remaining(deadline));
             prepare.join(remaining(deadline));
             previewPrepare.join(remaining(deadline));
+            if (allLevels != null) allLevels.join(remaining(deadline));
             previewWorkers.awaitTermination(remaining(deadline), TimeUnit.MILLISECONDS);
         }
         List<String> incomplete = new ArrayList<>();
@@ -402,10 +412,9 @@ class FirstVisitBench {
         if (nearDone[0] < 0) incomplete.add("near cubes not all made");
         if (farData[0] < 0) incomplete.add("far data not fetched");
         if (standIns.size() < standInsAsked) incomplete.add("stand-ins " + standIns.size() + " of " + standInsAsked);
-        if (broke.get() != null || !incomplete.isEmpty() || previewPrepare.isAlive()) {
-            farWorkers.shutdownNow();
-            cubeWorkers.shutdownNow();
-            previewWorkers.shutdownNow();
+        if (previewPrepare.isAlive()) incomplete.add("stand-in data about the landing still being fetched");
+        if (allLevels != null && allLevels.isAlive()) incomplete.add("stand-in data for all levels still being fetched");
+        if (broke.get() != null || !incomplete.isEmpty()) {
             if (broke.get() != null) throw new IllegalStateException("The visit failed: " + broke.get(), broke.get());
             sources.check();
             throw new IllegalStateException("INCOMPLETE after " + Math.round(seconds(t0)) + " s, so this run does not count (EARTH_VISIT_SECONDS is "
@@ -440,13 +449,11 @@ class FirstVisitBench {
             BenchSupport.fingerprint(cubeDigest, made.blockEntities(), made.entities(), made.ticks());
         }
         System.out.printf(Locale.ROOT, "cubes: %d, fingerprint %s%n", cubeKeys.size(), HexFormat.of().formatHex(cubeDigest.digest(), 0, 8));
-        System.out.println("far fingerprints:" + prints(columns));
-        if (previews) System.out.println("stand-in fingerprints:" + prints(standIns));
+        System.out.println("far fingerprints:" + prints(columns, biomeIds));
+        if (previews) System.out.println("stand-in fingerprints:" + prints(standIns, biomeIds));
         if (previews) System.out.println("stand-ins against the columns that replace them: " + compare(standIns, columns, biomeIds));
         System.out.printf(Locale.ROOT, "elevation %s%nland cover %s%nclimate %s%n", CubicSettings.tiles(pins.getProperty("earth.elevation")).stats(),
                 CubicSettings.cover().stats(), CubicSettings.climate().stats());
-        farWorkers.shutdownNow();
-        cubeWorkers.shutdownNow();
         earth.detach();
     }
 
@@ -470,7 +477,7 @@ class FirstVisitBench {
     }
 
     /** One fingerprint a level, in key order, so they compare between runs whatever order the workers made things in. */
-    private static String prints(Map<Long, FarColumn> columns) throws java.security.NoSuchAlgorithmException {
+    private static String prints(Map<Long, FarColumn> columns, IdMap<Holder<Biome>> biomeIds) throws java.security.NoSuchAlgorithmException, java.io.IOException {
         StringBuilder prints = new StringBuilder();
         for (int level = Far.MIN_LEVEL; level <= Far.MAX_LEVEL; level++) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -480,11 +487,23 @@ class FirstVisitBench {
             keys.sort(Long::compare);
             for (long key : keys) {
                 digest.update(java.nio.ByteBuffer.allocate(8).putLong(key).array());
-                BenchSupport.fingerprint(digest, columns.get(key));
+                BenchSupport.fingerprint(digest, columns.get(key), biomeIds);
             }
             prints.append(String.format(Locale.ROOT, " L%d %s", level, HexFormat.of().formatHex(digest.digest(), 0, 6)));
         }
         return prints.toString();
+    }
+
+    private static void stop(Thread thread) {
+        thread.interrupt();
+        try { thread.join(10_000); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+    }
+
+    private static void stop(ExecutorService workers) {
+        workers.shutdownNow();
+        try { workers.awaitTermination(30, TimeUnit.SECONDS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
     }
 
     private static long remaining(long deadline) { return Math.max(1, (deadline - System.nanoTime()) / 1_000_000); }
@@ -590,6 +609,9 @@ class FirstVisitBench {
         }
 
         void stop() throws InterruptedException { running = false; thread.join(); }
+
+        /** Stops it without waiting, for a visit that failed before {@link #stop}. */
+        void halt() { running = false; }
 
         @Override public String toString() {
             return String.format(Locale.ROOT, "tick stand-in (%d ticks): starts late p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, most %.1f ms; %.1f ms of work took p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, most %.1f ms",

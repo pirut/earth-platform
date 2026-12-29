@@ -139,7 +139,14 @@ class CubicBench {
         boolean offline = world != null && "true".equals(System.getProperty("earthplatform.earth.offline"));
         System.out.printf(Locale.ROOT, "%d processors, %.1f GB max heap, %d cube workers, far columns as %s%n",
                 Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory() / 1e9, threads, compact ? "compact runs" : "sections");
-        BenchSources sources = new BenchSources(offline);
+        try (BenchSources sources = new BenchSources(offline)) {
+            run(world, sources, offline, detail, relief, shore, forest, cache, threads, compact, farPerLevel, only, bare, bareCache, biomes, lookup);
+        }
+    }
+
+    private void run(Path world, BenchSources sources, boolean offline, String detail, String relief, String shore, String forest, Path cache,
+            int threads, boolean compact, int farPerLevel, String only, boolean bare, boolean bareCache, MappedRegistry<Biome> biomes,
+            HolderLookup.Provider lookup) throws Exception {
         TerrariumTileSource tiles = null;
         WorldCoverSource cover = null;
         ClimateSource climate = null;
@@ -335,10 +342,12 @@ class CubicBench {
                 }
                 long farBytes = 0, sections = 0;
                 MessageDigest levelDigest = MessageDigest.getInstance("SHA-256");
-                for (Future<FarColumn> future : made) {
-                    FarColumn column = future.get();
-                    BenchSupport.fingerprint(farDigest, column);
-                    BenchSupport.fingerprint(levelDigest, column);
+                List<FarColumn> columns = new ArrayList<>(made.size());
+                for (Future<FarColumn> future : made) columns.add(future.get());
+                double levelWall = ms(t0);
+                for (FarColumn column : columns) {
+                    BenchSupport.fingerprint(farDigest, column, biomes.asHolderIdMap());
+                    BenchSupport.fingerprint(levelDigest, column, biomes.asHolderIdMap());
                     // What the server keeps and sends: the runs where there are no sections.
                     if (column.sections.isEmpty() && column.packet != null) farBytes += column.packet.encode(biomes.asHolderIdMap()).length;
                     for (LevelChunkSection section : column.sections) {
@@ -346,7 +355,6 @@ class CubicBench {
                         sections++;
                     }
                 }
-                double levelWall = ms(t0);
                 farTotal += levelWall / n * keys.size() * threads;
                 if (farWorkers != null) System.out.printf(Locale.ROOT, "far level %d: %.1f s, %d at once at the end%n", level, levelWall / 1000, farWorkers.allowed());
                 farCount += keys.size();
@@ -364,15 +372,21 @@ class CubicBench {
             gen.detach();
         }
         if (ran == 0) throw new IllegalStateException("No place matches EARTH_BENCH_PLACE=" + only);
-        try (sources) {
-            sources.check(tiles, cover, climate, rivers);
-        }
+        sources.check(tiles, cover, climate, rivers);
         if (world == null) System.out.printf(Locale.ROOT, "%nelevation %s%nland cover %s%nclimate %s%n",
                 tiles.stats(), cover.stats(), climate.stats());
         System.out.printf(Locale.ROOT, "fingerprint of everything: %s%n", HexFormat.of().formatHex(all.digest(), 0, 8));
     }
 
-    private record Made(LevelChunkSection section, List<CompoundTag> blockEntities, List<CompoundTag> entities, List<CubeCodec.PendingTick<?>> ticks) {}
+    private record Made(LevelChunkSection section, List<CompoundTag> blockEntities, List<CompoundTag> entities,
+            List<CubeCodec.PendingTick<net.minecraft.world.level.block.Block>> blocks,
+            List<CubeCodec.PendingTick<net.minecraft.world.level.material.Fluid>> fluids) {
+        List<CubeCodec.PendingTick<?>> ticks() {
+            List<CubeCodec.PendingTick<?>> ticks = new ArrayList<>(blocks);
+            ticks.addAll(fluids);
+            return ticks;
+        }
+    }
 
     /** A cube as the server's workers make one ({@code ServerCubeWorld.generateCube}), without other mods' decorators. */
     private static Made generate(EarthGenerator gen, int x, int y, int z) {
@@ -380,9 +394,7 @@ class CubicBench {
         List<CubeCodec.PendingTick<net.minecraft.world.level.block.Block>> blocks = new ArrayList<>();
         List<CubeCodec.PendingTick<net.minecraft.world.level.material.Fluid>> fluids = new ArrayList<>();
         LevelChunkSection section = gen.generate(x, y, z, blockEntities, entities, blocks, fluids);
-        List<CubeCodec.PendingTick<?>> ticks = new ArrayList<>(blocks);
-        ticks.addAll(fluids);
-        return new Made(section, blockEntities, entities, ticks);
+        return new Made(section, blockEntities, entities, blocks, fluids);
     }
 
     /** Lays out the city under every column of cubes before they are made, so planning is timed on its own. */
@@ -411,7 +423,14 @@ class CubicBench {
                 int x = cx + offsets.dx(i), y = cy + offsets.dy(i), z = cz + offsets.dz(i);
                 blockEntities += cube.blockEntities().size();
                 entities += cube.entities().size();
-                storage.put(CubeKey.pack(x, y, z), codec.writeGenerated(x, y, z, cube.section(), cube.blockEntities()));
+                // As ServerCubeWorld writes a pregenerated cube: its starting entities and undrained ticks too.
+                CompoundTag tag = codec.writeGenerated(x, y, z, cube.section(), cube.blockEntities(), new CubeCodec.PendingTicks(cube.blocks(), cube.fluids()));
+                if (!cube.entities().isEmpty()) {
+                    net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
+                    list.addAll(cube.entities());
+                    tag.put(CubeCodec.ENTITIES, list);
+                }
+                storage.put(CubeKey.pack(x, y, z), tag);
             }
         } finally {
             storage.close();

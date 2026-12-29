@@ -24,7 +24,11 @@ python3 scripts/perf/bench.py CASE --cache DIR --repeat 2  # measured, offline
 All use seed 1234. CubicBench cases make the cubes within 12 across and 6 up and
 down of the pinned home, then the 64 nearest far columns at each of levels 1–8.
 City cases also report city plan time, cube time, the size of a real save of
-every cube made and the block entities in them.
+every cube made and the block entities in them. City plan time is measured first
+and is not part of the cube time.
+
+A measured run fails if the baseline file or its case is missing, or if the
+fingerprints differ from it. Use `--no-baseline` to record a new one.
 
 `DIR` belongs to the benchmarks: `bench.py` refuses a non-empty folder it did
 not make, and deletes the derived caches in it (`processed`, `bare-earth-v1`)
@@ -115,8 +119,9 @@ agent-created worlds with frozen settings.
 ## Dedicated loader runs
 
 Install the worldgate probe into a new pinned worktree, then add the benchmark
-bodies with `python3 scripts/perf/install_server.py "$CHECKOUT"`. This takes the
-benchmarks as they were at 9b3dc591 (the old engine cannot compile later ones), removes
+bodies with `python3 scripts/perf/install_server.py "$CHECKOUT"`. It does not
+work with the current benchmarks, which use JUnit's `@TempDir`, test helpers and
+newer engine methods that the old engine's server does not have. It removes
 JUnit discovery annotations and invokes the same methods after the dedicated
 loader starts. From the PR checkout, with JAVA_HOME and build inputs set:
 

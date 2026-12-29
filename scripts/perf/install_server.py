@@ -22,12 +22,10 @@ def install(root):
         if (dest / name).exists():
             raise FileExistsError(dest / name)
     for name in ("CubicBench.java", "FirstVisitBench.java"):
-        # The last benches that compile against this old engine; later ones use newer engine methods.
-        source = subprocess.check_output(["git", "-C", here, "show",
-                "9b3dc591:minecraft/src/test/java/io/earthplatform/minecraft/cubic/" + name], encoding="utf-8")
+        source = here.parents[1] / "minecraft/src/test/java/io/earthplatform/minecraft/cubic" / name
         # Standalone servers have no JUnit. Retain the complete method bodies,
         # including the PR's percentile reporting, while removing test discovery.
-        lines = [s for s in source.splitlines() if not s.strip().startswith(
+        lines = [s for s in source.read_text().splitlines() if not s.strip().startswith(
             ("import org.junit.", "@Test", "@EnabledIfEnvironmentVariable"))]
         (dest / name).write_text("\n".join(lines) + "\n")
     shutil.copyfile(here / "ServerBench.java", dest / "ServerBench.java")
