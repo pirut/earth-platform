@@ -13,6 +13,7 @@ import net.minecraft.core.IdMap;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** The benches size their workers as the game does, and their fingerprints cover everything a column holds. */
 class BenchSupportTest {
@@ -75,15 +76,37 @@ class BenchSupportTest {
         assertNotEquals(print(dirt, ids), print(sand, ids));
     }
 
-    /** A file stands where the save folder should be, so nothing can be written. */
     @Test
-    void aSaveThatCannotBeWrittenFailsTheRun(@org.junit.jupiter.api.io.TempDir Path folder) throws Exception {
+    void aSaveWhoseWriteFailsFailsTheRun(@TempDir Path folder) throws Exception {
+        String message = lost(new CubeStorage(folder, 30_000_000_000L, file -> {
+            throw new java.io.UncheckedIOException(new java.io.IOException("disk full"));
+        }));
+        assertTrue(message.contains("disk full"), message);
+    }
+
+    /** A folder stands where the region file should be: the storage drops edits there and does not list them as unsaved. */
+    @Test
+    void aSaveWithARegionThatCannotBeReadFailsTheRun(@TempDir Path folder) throws Exception {
+        Files.createDirectory(folder.resolve("r.0.0.0.nbt"));
+        String message = lost(new CubeStorage(folder));
+        assertTrue(message.contains("Could not read region file"), message);
+    }
+
+    @Test
+    void aSaveWithADamagedRegionFailsTheRun(@TempDir Path folder) throws Exception {
+        Files.writeString(folder.resolve("r.0.0.0.nbt"), "not a region");
+        String message = lost(new CubeStorage(folder));
+        assertTrue(message.contains("set aside"), message);
+    }
+
+    /** Saves one cube as the bench does and returns why the run does not count. */
+    private static String lost(CubeStorage storage) throws Exception {
         BenchSupport.game(false);
-        Path save = Files.writeString(folder.resolve("save"), "not a folder");
-        CubeStorage storage = new CubeStorage(save);
+        BenchSupport.Save save = BenchSupport.Save.of(storage);
         storage.put(CubeKey.pack(0, 0, 0), new net.minecraft.nbt.CompoundTag());
-        var failure = assertThrows(java.io.IOException.class, () -> BenchSupport.closeSaved(storage));
+        var failure = assertThrows(java.io.IOException.class, save::closeSaved);
         assertTrue(failure.getMessage().startsWith("The save is incomplete"), failure.getMessage());
+        return failure.getMessage();
     }
 
     private static String print(FarColumn column) throws Exception {

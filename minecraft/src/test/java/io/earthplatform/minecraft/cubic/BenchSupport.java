@@ -17,6 +17,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -117,11 +119,27 @@ final class BenchSupport {
         ((MappedRegistry<T>) registry).bindTags(tags);
     }
 
-    /** Closes a save and fails if any of it did not reach the disk: {@code close} only logs that. */
-    static void closeSaved(CubeStorage storage) throws IOException {
-        storage.close();
-        List<String> unsaved = storage.unsavedReport();
-        if (!unsaved.isEmpty()) throw new IOException("The save is incomplete, so this run does not count: " + unsaved);
+    /** A save a bench writes, watched from before its first use: {@code close} only logs what it lost. */
+    record Save(CubeStorage storage, Queue<CubeStorage.Problem> problems) {
+        static Save of(CubeStorage storage) {
+            Queue<CubeStorage.Problem> problems = new ConcurrentLinkedQueue<>();
+            storage.onProblem(problems::add);
+            return new Save(storage, problems);
+        }
+
+        /**
+         * Closes it, and fails if any of it did not reach the disk: a write that failed, or a region file that could not
+         * be read (its edits are dropped, and {@code unsavedReport} leaves it out) or was damaged and set aside.
+         */
+        void closeSaved() throws IOException {
+            storage.close();
+            List<String> lost = new ArrayList<>(storage.unsavedReport());
+            for (CubeStorage.Problem problem : problems) {
+                lost.add(problem.keptAs() == null ? "Could not read region file " + problem.file() + "; nothing was saved to it"
+                        : "Region file " + problem.file() + " was damaged and set aside as " + problem.keptAs());
+            }
+            if (!lost.isEmpty()) throw new IOException("The save is incomplete, so this run does not count: " + lost);
+        }
     }
 
     /** Blocks by state id and biomes by name. */

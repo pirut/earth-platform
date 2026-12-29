@@ -423,7 +423,7 @@ class CubicBench {
         Path save = temporary.resolve("save");
         long blockEntities = 0, entities = 0;
         long start = System.nanoTime();
-        CubeStorage storage = new CubeStorage(save);
+        BenchSupport.Save watched = BenchSupport.Save.of(new CubeStorage(save));
         try {
             for (int i = 0; i < made.size(); i++) {
                 Made cube = made.get(i);
@@ -437,10 +437,10 @@ class CubicBench {
                     list.addAll(cube.entities());
                     tag.put(CubeCodec.ENTITIES, list);
                 }
-                storage.put(CubeKey.pack(x, y, z), tag);
+                watched.storage().put(CubeKey.pack(x, y, z), tag);
             }
         } finally {
-            BenchSupport.closeSaved(storage);
+            watched.closeSaved();
         }
         double wall = ms(start);
         long bytes;
