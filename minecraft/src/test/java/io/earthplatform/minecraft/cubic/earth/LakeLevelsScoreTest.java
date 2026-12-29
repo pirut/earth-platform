@@ -350,6 +350,7 @@ class LakeLevelsScoreTest {
         int lakes = 0, lost = 0, rivers = 0, given = 0, steep = 0;
         long columns = 0, over4 = 0, over7 = 0;
         StringBuilder over = new StringBuilder();
+        long[] first = new long[8];
         StringBuilder text = new StringBuilder(String.format(Locale.ROOT, "SCORE %-20s %11s %12s %8s %8s %12s %9s%n", "", "lakes lost", "rivers given", "over 4 m", "over 7 m", "jumps over 4", "largest"));
         for (int f = 0; f < FAMILIES.length; f++) {
             int family = f;
@@ -368,11 +369,17 @@ class LakeLevelsScoreTest {
                     Boolean.getBoolean("earth.lakes.worst") ? worst : ""));
             int[] most = LIMITS[f], came = {sum[1], sum[3], sum[5], sum[6]};
             for (int k = 0; k < most.length; k++) if (came[k] > most[k]) over.append(FAMILIES[f][0]).append(": ").append(came[k]).append(" over ").append(most[k]).append(System.lineSeparator());
+            // The first fourteen keep the limits they had together; the columns of tilted ground were not counted then.
+            if (f < 14) for (int k = 0; k < sum.length; k++) if (k < 4 || k == 7 || f != 10 && f != 11) first[k] += sum[k];
             lakes += sum[0]; lost += sum[1]; rivers += sum[2]; given += sum[3]; columns += sum[4]; over4 += sum[5]; over7 += sum[6]; steep += sum[7];
         }
         text.append(String.format(Locale.ROOT, "SCORE %-20s %4d of %3d %5d of %3d %8d %8d %6d of %d, %d columns in all%n", "all", lost, lakes, given, rivers, over4, over7, steep, MAPS * FAMILIES.length, columns));
         System.out.print(text);
-        if (Long.getLong("earth.lakes.seed", 432) == 432) assertEquals("", over.toString(), text.toString());
+        if (Long.getLong("earth.lakes.seed", 432) == 432) {
+            assertEquals("", over.toString(), text.toString());
+            assertTrue(first[1] <= 8 && first[3] * 100 <= first[2] * 15 && first[7] * 100 <= MAPS * 14 * 15, text.toString());
+            assertTrue(first[5] * 1200 <= first[4] && first[6] * 5000 <= first[4], text.toString());
+        }
         // And over them all, whatever the seed. Of the rivers with a level most are necks and eddies near their own
         // height, so the columns that stand far off their water are what counts.
         assertTrue(lost * 100 <= lakes * 5 && given * 100 <= rivers * 18 && steep * 100 <= MAPS * FAMILIES.length * 12, text.toString());
