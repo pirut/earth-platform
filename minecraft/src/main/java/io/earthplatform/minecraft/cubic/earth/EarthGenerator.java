@@ -1042,10 +1042,10 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         metres = towers.shape(x, z, metres, voxel);
         double calm = 0;
-        EarthShoreV2 coast = cover == null || quick() ? null : shoreV2;
+        EarthShoreV2 coast = cover == null ? null : shoreV2(voxel);
         if (coast != null) {
             double[] smooth = new double[1];
-            metres = coast.lift(x, z, metres, voxel, smooth);
+            metres = coast.lift(x, z, metres, voxel, sample[2], smooth);
             calm = smooth[0];
         }
         double amplitude = Mth.clamp((metres - 0.5) / 4, 0, 1) * (0.6 + 1.8 * steep), detail = 0;
@@ -2452,7 +2452,8 @@ public class EarthGenerator extends SurfaceGenerator {
         // Only these full-cover answers preserve raw BUILT_UP membership. In particular, direct
         // L0 previews are not quick(), and fine full-cover reads can replace buildings with rivers
         // or stray water with land. Never fill the full-cover memo with this raw answer.
-        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL)) {
+        // Nor does shore v2's cover, whose waterline moves pixels.
+        if ((voxel & (voxel - 1)) == 0 && voxel > Math.max(RIVER_VOXEL, STRAY_VOXEL) && shoreV2(voxel) == null) {
             CoverMemo memo = coverMemo.get();
             long key = coverKey(x, z, voxel);
             int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
@@ -2499,7 +2500,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The code of a land cover pixel, or of the one shore v2 reads instead for a column. */
     private int coastCode(@Nullable EarthShoreV2 coast, int x, int z, double lat, double lon, int overview) {
         int code = cover.code(lat, lon, overview);
-        double[] pixel = coast == null ? null : coastPixel(coast, x + 0.5, z + 0.5, overview, code);
+        double[] pixel = coast == null || coast.oneSided(cover, lat, lon, overview) ? null : coastPixel(coast, x + 0.5, z + 0.5, overview, code);
         return pixel == null ? code : cover.code(pixel[0], pixel[1], overview);
     }
 
@@ -2606,7 +2607,7 @@ public class EarthGenerator extends SurfaceGenerator {
             lon = point.longitude();
         }
         int code = cover.code(lat, lon, overview);
-        if (coast != null) {
+        if (coast != null && !coast.oneSided(cover, lat, lon, overview)) {
             double[] pixel = coastPixel(coast, riverX, riverZ, overview, code);
             if (pixel != null) {
                 point = new GeoPoint(lat = pixel[0], lon = pixel[1]);
@@ -3167,7 +3168,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Whether bare ground lies among buildings, where it is a lot or yard rather than wild rock or sand. */
-    private boolean inTown(double x, double z, int voxel) {
+    boolean inTown(double x, double z, int voxel) {
         int reach = Math.max(40, voxel * 2), built = 0;
         for (int i = 0; i < 8; i += 2) if (cover(x + RING_X[i] * reach, z + RING_Z[i] * reach, voxel) == WorldCoverSource.BUILT_UP) built++;
         return built >= 2;
@@ -3194,7 +3195,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (code == WorldCoverSource.NO_DATA) return true;
         boolean wet = code == WorldCoverSource.WATER
                 || metres < -1 && (code == WorldCoverSource.WETLAND || code == WorldCoverSource.BARE || code == WorldCoverSource.MANGROVES)
-                && (shoreV2 == null || quick());
+                && shoreV2(voxel) == null;
         return wet && joinsOpenSea(x, z);
     }
 
@@ -3203,7 +3204,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * coarse mask in squares, and the land cover sees the ground.
      */
     private boolean mappedShore(int x, int z, int voxel) {
-        if (shoreV2 == null || cover == null || quick()) return false;
+        if (cover == null || shoreV2(voxel) == null) return false;
         int code = cover(x, z, voxel);
         return code != WorldCoverSource.WATER && code != WorldCoverSource.NO_DATA && code != WorldCoverSource.SNOW_AND_ICE;
     }
@@ -5946,24 +5947,68 @@ public class EarthGenerator extends SurfaceGenerator {
     /** A column's own number from 0 to 1. */
     double shoreGrain(int x, int z) { return Math.floorMod(mix(x, 0x53484F52L, z), 1024) / 1024.0; }
 
-    /** Whether no water sample of the land cover lies in a box of blocks. */
-    boolean mapsNoWater(double x0, double z0, double x1, double z1) {
-        for (int cz = Mth.floor(z0 / WATER_CELL); cz <= Mth.floor(z1 / WATER_CELL); cz++)
-            for (int cx = Mth.floor(x0 / WATER_CELL); cx <= Mth.floor(x1 / WATER_CELL); cx++) for (long word : coverWater(cx, cz)) if (word != 0) return false;
+    /**
+     * Whether a box of blocks surely holds no sea as {@link #sea} finds it. Mapped water is sea only by a water sample
+     * within two samples of it, so narrower water no sample meets is none; unmapped ground needs no sample, and is
+     * looked for pixel by pixel.
+     */
+    boolean mapsNoWater(double x0, double z0, double x1, double z1, int voxel) {
+        double beside = 2.0 * WATER_CELL / WATER_SAMPLES;
+        for (int cz = Mth.floor((z0 - beside) / WATER_CELL); cz <= Mth.floor((z1 + beside) / WATER_CELL); cz++)
+            for (int cx = Mth.floor((x0 - beside) / WATER_CELL); cx <= Mth.floor((x1 + beside) / WATER_CELL); cx++) for (long word : coverWater(cx, cz)) if (word != 0) return false;
+        double south = 90, north = -90, west = 180, east = -180;
+        int low = WorldCoverSource.MAX_OVERVIEW, high = 0;
+        for (int j = 0; j <= 2; j++) for (int i = 0; i <= 2; i++) {
+            double x = x0 + (x1 - x0) * i / 2, z = z0 + (z1 - z0) * j / 2;
+            GeoPoint point = grid.tryGeographic(x, z);
+            if (point == null) return false;
+            south = Math.min(south, point.latitude()); north = Math.max(north, point.latitude());
+            west = Math.min(west, point.longitude()); east = Math.max(east, point.longitude());
+            int overview = overview(grid.groundMetresPerBlock(x, z), voxel);
+            low = Math.min(low, overview); high = Math.max(high, overview);
+        }
+        // A point's cover is read a little to one side of it.
+        double beyond = 8.0 * (1 << high) / WorldCoverSource.PIXELS_PER_DEGREE;
+        for (int overview = low; overview <= high; overview++) {
+            int seen = cover.scanBox(south - beyond, west - beyond, north + beyond, east + beyond, overview, WorldCoverSource.NO_DATA);
+            if (seen == WorldCoverSource.NO_DATA || seen == Integer.MIN_VALUE) return false;
+        }
         return true;
     }
 
-    /** Share of the land cover's water samples that are water, on sixteen lines out to 2048 blocks: about half on an open straight coast. */
-    double openWater(double x, double z) {
+    /**
+     * Share of the sea among the land cover's water samples on sixteen lines out to 2048 blocks: about half on an open
+     * straight coast. Lakes that do not join the open sea count as land.
+     *
+     * @param tidal whether each line ends where the tide would stop ({@link #tidal}); then -1 for a point it does not cross
+     */
+    double openWater(double x, double z, boolean tidal) {
+        if (tidal && !tidal(x, z)) return -1;
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         int wet = 0;
-        for (int k = 0; k < 16; k++) for (int r = 256; r <= 2048; r += 256) {
-            int sx = Mth.floor((x + Math.cos(k * Math.PI / 8) * r) / spacing), sz = Mth.floor((z + Math.sin(k * Math.PI / 8) * r) / spacing);
-            long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
-            int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
-            if (((mask[bit >> 6] | mask[NO_SEA.length + (bit >> 6)]) >>> (bit & 63) & 1) != 0) wet++;
+        for (int k = 0; k < 16; k++) {
+            double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
+            for (int r = 256, from = 0; r <= 2048; from = r, r += 256) {
+                boolean stopped = false;
+                for (int s = from + 16; tidal && !stopped && s <= r; s += 16) stopped = !tidal(x + dx * s, z + dz * s);
+                if (stopped) break;
+                double px = x + dx * r, pz = z + dz * r;
+                int sx = Mth.floor(px / spacing), sz = Mth.floor(pz / spacing);
+                long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
+                int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
+                if ((mask[NO_SEA.length + (bit >> 6)] >>> (bit & 63) & 1) != 0
+                        || (mask[bit >> 6] >>> (bit & 63) & 1) != 0 && joinsOpenSea(Mth.floor(px), Mth.floor(pz))) wet++;
+            }
         }
         return wet / 128.0;
+    }
+
+    /** Whether the tide would cross a point: water, or sand and marsh lower than a dike, read as coarsely as the water samples. */
+    boolean tidal(double x, double z) {
+        GeoPoint point = grid.tryGeographic(x, z);
+        int code = point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW);
+        return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA
+                || (code == WorldCoverSource.BARE || marshy(code)) && plain[WATER_ZOOM].metres(x, z) <= EarthShoreV2.DIKE;
     }
 
     /**
@@ -7582,7 +7627,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
-        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".1" : SHORE_V1));
+        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".2" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + FOREST_V1);
         return stamp.toString();
     }
