@@ -75,6 +75,17 @@ class BenchSupportTest {
         assertNotEquals(print(dirt, ids), print(sand, ids));
     }
 
+    /** A file stands where the save folder should be, so nothing can be written. */
+    @Test
+    void aSaveThatCannotBeWrittenFailsTheRun(@org.junit.jupiter.api.io.TempDir Path folder) throws Exception {
+        BenchSupport.game(false);
+        Path save = Files.writeString(folder.resolve("save"), "not a folder");
+        CubeStorage storage = new CubeStorage(save);
+        storage.put(CubeKey.pack(0, 0, 0), new net.minecraft.nbt.CompoundTag());
+        var failure = assertThrows(java.io.IOException.class, () -> BenchSupport.closeSaved(storage));
+        assertTrue(failure.getMessage().startsWith("The save is incomplete"), failure.getMessage());
+    }
+
     private static String print(FarColumn column) throws Exception {
         return print(column, null);
     }

@@ -117,6 +117,13 @@ final class BenchSupport {
         ((MappedRegistry<T>) registry).bindTags(tags);
     }
 
+    /** Closes a save and fails if any of it did not reach the disk: {@code close} only logs that. */
+    static void closeSaved(CubeStorage storage) throws IOException {
+        storage.close();
+        List<String> unsaved = storage.unsavedReport();
+        if (!unsaved.isEmpty()) throw new IOException("The save is incomplete, so this run does not count: " + unsaved);
+    }
+
     /** Blocks by state id and biomes by name. */
     static void fingerprint(MessageDigest digest, LevelChunkSection section) {
         byte[] ids = new byte[4096 * 2];

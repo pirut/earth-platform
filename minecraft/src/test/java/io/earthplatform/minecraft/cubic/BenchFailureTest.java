@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
+import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.tags.TagKey;
@@ -25,15 +26,28 @@ import org.junit.jupiter.api.io.TempDir;
 class BenchFailureTest {
     @TempDir Path cache;
     private static Map<TagKey<Block>, List<Holder<Block>>> tags;
+    private static Object tagMap;
 
     /** The visit binds vanilla's tags on the shared block registry; other tests get it back as it was. */
-    @BeforeAll static void keepTags() {
+    @BeforeAll static void keepTags() throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         tags = BuiltInRegistries.BLOCK.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        tagMap = tagMapField().get(BuiltInRegistries.BLOCK);
     }
 
-    @AfterAll static void restoreTags() { BuiltInRegistries.BLOCK.bindTags(tags); }
+    /** Binding gives the old tags their blocks back but keeps the new ones as empty sets, so the map goes back too. */
+    @AfterAll static void restoreTags() throws Exception {
+        BuiltInRegistries.BLOCK.bindTags(tags);
+        tagMapField().set(BuiltInRegistries.BLOCK, tagMap);
+        assertEquals(tags.keySet(), BuiltInRegistries.BLOCK.getTagNames().collect(Collectors.toSet()));
+    }
+
+    private static java.lang.reflect.Field tagMapField() throws NoSuchFieldException {
+        var field = MappedRegistry.class.getDeclaredField("tags");
+        field.setAccessible(true);
+        return field;
+    }
 
     /** The tile is there and the one beside it is not: the tile comes out mended without it, and the run must fail. */
     @Test

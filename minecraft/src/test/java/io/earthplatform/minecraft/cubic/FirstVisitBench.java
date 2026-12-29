@@ -264,7 +264,10 @@ class FirstVisitBench {
 
         // Far columns, asked for as a client asks: in its order, at most 192 at once, the plan made again every half second.
         FarWorkers farWorkers = new FarWorkers("visit far", farBusy, farMost);
-        running.push(farWorkers::shutdownNow);
+        var farThreads = FarWorkers.class.getDeclaredField("threads");
+        farThreads.setAccessible(true);
+        ExecutorService farPool = (ExecutorService) farThreads.get(farWorkers);
+        running.push(() -> stop(farPool));
         int bx = spot[0], bz = spot[1];
         LongOpenHashSet all = new LongOpenHashSet(), wanted = new LongOpenHashSet(), inView = new LongOpenHashSet();
         Far.around(bx, bz, Far.MIN_LEVEL, key -> {
@@ -395,6 +398,8 @@ class FirstVisitBench {
             if (columns.size() >= all.size() && inFlight.get() == 0 || t > seconds || broke.get() != null) break;
             Thread.sleep(50);
         }
+        // As the wait ended: columns still in flight may finish during the joins below, too late to be in farDone.
+        int working = inFlight.get(), madeInTime = columns.size();
         double farDone = seconds(t0);
         tick.stop();
         // Whatever still runs has the rest of the time allowed, and at least a minute.
@@ -408,7 +413,7 @@ class FirstVisitBench {
             previewWorkers.awaitTermination(remaining(deadline), TimeUnit.MILLISECONDS);
         }
         List<String> incomplete = new ArrayList<>();
-        if (columns.size() < all.size()) incomplete.add("far columns " + columns.size() + " of " + all.size());
+        if (madeInTime < all.size() || working > 0) incomplete.add("far columns " + madeInTime + " of " + all.size() + ", " + working + " still being made");
         if (nearDone[0] < 0) incomplete.add("near cubes not all made");
         if (farData[0] < 0) incomplete.add("far data not fetched");
         if (standIns.size() < standInsAsked) incomplete.add("stand-ins " + standIns.size() + " of " + standInsAsked);

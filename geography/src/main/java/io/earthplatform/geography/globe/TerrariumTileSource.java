@@ -605,6 +605,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             neighbourFailures.incrementAndGet();
             return null;
         } catch (InterruptedException interrupted) {
+            neighbourFailures.incrementAndGet();
             Thread.currentThread().interrupt();
             return null;
         }

@@ -22,7 +22,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -188,188 +190,193 @@ class CubicBench {
             if (!only.isEmpty() && !place.name.toLowerCase(Locale.ROOT).startsWith(only)) continue;
             ran++;
             EarthSettings settings = EarthSettings.at(place.latitude, place.longitude);
-            EarthGenerator warm = world == null ? new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth)
-                    : openWorld(world, biomes);
-            if (detail != null) applyDetail(warm, relief, shore, forest);
-            int[] home = world == null ? warm.arrival() : warm.block(warm.settings().latitude(), warm.settings().longitude());
-            var fetched = io.earthplatform.geography.globe.Downloads.totals();
-            long t0 = System.nanoTime();
-            // As /cubes goto does: the data about the landing, then the rest while the cubes are made.
-            boolean near = System.getenv("EARTH_BENCH_NEAR") != null;
-            if (near) warm.prepareNear(home[0], home[1]); else warm.prepare(home[0], home[1]);
-            System.out.printf(Locale.ROOT, "%n== %s (block %d, %d)%nprepare (data fetch): %.0f ms, %s%n", place.name, home[0], home[1], ms(t0),
-                    io.earthplatform.geography.globe.Downloads.since(fetched));
-            fetched = io.earthplatform.geography.globe.Downloads.totals();
-            // The rest of a /cubes goto's wait: the search for a landing spot, as for a famous place.
-            var landing = CubicEvents.class.getDeclaredMethod("landing", io.earthplatform.minecraft.cubic.gen.CubeGenerator.class, int[].class, int.class, boolean.class);
-            landing.setAccessible(true);
-            t0 = System.nanoTime();
-            int[] spot = (int[]) landing.invoke(null, warm, home, 2048, true);
-            System.out.printf(Locale.ROOT, "landing spot (%d, %d): %.0f ms, %s%n", spot[0], spot[1], ms(t0), io.earthplatform.geography.globe.Downloads.since(fetched));
-            if (near) {
-                long landed = System.nanoTime();
-                var before = io.earthplatform.geography.globe.Downloads.totals();
-                Thread.ofVirtual().start(() -> {
-                    warm.prepare(home[0], home[1]);
-                    System.out.printf(Locale.ROOT, "far data: %.0f ms after landing, %s%n", ms(landed), io.earthplatform.geography.globe.Downloads.since(before));
-                });
-            }
-
-            // Cubes around a player standing on the ground, as the server loads them.
-            EarthGenerator gen = world == null ? new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth)
-                    : openWorld(world, biomes);
-            if (detail != null) applyDetail(gen, relief, shore, forest);
-            int ground = gen.surfaceY(home[0], home[1]);
-            int cx = home[0] >> 4, cy = (ground + 2) >> 4, cz = home[1] >> 4;
-            CubeOffsets offsets = CubeOffsets.of(Cubic.MAX_HORIZONTAL_RADIUS, Cubic.VERTICAL_RADIUS);
-            ExecutorService pool = Executors.newFixedThreadPool(threads);
-            boolean city = gen instanceof io.earthplatform.minecraft.cubic.earth.CityEarthGenerator;
-            if (city) planCity(gen, offsets, cx, cz, pool);
-            boolean cpuAvailable = CPU.isCurrentThreadCpuTimeSupported() && CPU.isThreadCpuTimeEnabled();
-            long[] cpuTook = new long[offsets.size()];
-            long[] took = new long[offsets.size()];
-            List<Future<Made>> futures = new ArrayList<>();
-            long gc0 = gcMillis();
-            t0 = System.nanoTime();
-            for (int i = 0; i < offsets.size(); i++) {
-                int x = cx + offsets.dx(i), y = cy + offsets.dy(i), z = cz + offsets.dz(i);
-                int index = i;
-                futures.add(pool.submit(() -> {
-                    long start = System.nanoTime(), cpu0 = cpuAvailable ? CPU.getCurrentThreadCpuTime() : -1;
-                    Made made = generate(gen, x, y, z);
-                    took[index] = System.nanoTime() - start;
-                    long cpu1 = cpuAvailable ? CPU.getCurrentThreadCpuTime() : -1;
-                    cpuTook[index] = cpu0 >= 0 && cpu1 >= cpu0 ? cpu1 - cpu0 : -1;
-                    return made;
-                }));
-            }
-            List<Made> everything = new ArrayList<>(futures.size());
-            for (Future<Made> future : futures) everything.add(future.get());
-            List<LevelChunkSection> cubes = everything.stream().map(Made::section).toList();
-            double wall = ms(t0);
-            long cubeCpu = 0;
-            boolean cpuValid = cpuAvailable;
-            for (long nanos : cpuTook) {
-                if (nanos < 0) cpuValid = false;
-                else cubeCpu += nanos;
-            }
-            if (System.getenv("EARTH_BENCH_DEPTH") != null) depths(gen, offsets, cx, cy, cz, cubes, took);
-            System.out.printf(Locale.ROOT, "cubes: %d in %.0f ms on %d threads = %.0f cubes/s (%.3f ms per cube per thread, cpu %.3f ms), gc %d ms%n",
-                    cubes.size(), wall, threads, cubes.size() / wall * 1000, wall * threads / cubes.size(), cpuValid ? cubeCpu / 1e6 / cubes.size() : Double.NaN, gcMillis() - gc0);
-            if (took.length > 0) {
-                long[] sorted = took.clone();
-                java.util.Arrays.sort(sorted);
-                int p95 = (int) Math.ceil(sorted.length * 0.95) - 1;
-                System.out.printf(Locale.ROOT, "near individual cube p95: %.3f ms (%d cubes, nearest rank)%n",
-                        sorted[p95] / 1e6, sorted.length);
-                if (cpuValid) {
-                    long[] cpuSorted = cpuTook.clone();
-                    java.util.Arrays.sort(cpuSorted);
-                    System.out.printf(Locale.ROOT, "near individual CPU p95: %.3f ms (%d cubes, nearest rank)%n",
-                            cpuSorted[p95] / 1e6, cpuSorted.length);
-                } else {
-                    System.out.println("near individual CPU p95: unavailable");
-                }
-            }
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            long bytes = 0, nonEmpty = 0;
-            for (Made made : everything) {
-                LevelChunkSection section = made.section();
-                byte[] data = CubeCodec.sectionBytes(section);
-                BenchSupport.fingerprint(digest, section);
-                BenchSupport.fingerprint(digest, made.blockEntities(), made.entities(), made.ticks());
-                bytes += data.length;
-                if (!section.hasOnlyAir()) nonEmpty++;
-            }
-            byte[] cubeHash = digest.digest();
-            all.update(cubeHash);
-            System.out.printf(Locale.ROOT, "cube network bytes: %d total, %.0f per cube, %d not empty; fingerprint %s%n",
-                    bytes, bytes / (double) cubes.size(), nonEmpty, HexFormat.of().formatHex(cubeHash, 0, 8));
-
-            // Saving and loading: NBT encode, compress, decode.
-            CubeCodec codec = new CubeCodec(biomes);
-            t0 = System.nanoTime();
-            List<CompoundTag> tags = new ArrayList<>();
-            for (int i = 0; i < 1000 && i < cubes.size(); i++) tags.add(codec.write(new Cube(0, i, 0, cubes.get(i)), lookup));
-            double write = ms(t0);
-            t0 = System.nanoTime();
-            for (CompoundTag tag : tags) codec.read(tag);
-            double read = ms(t0);
-            CompoundTag region = new CompoundTag();
-            for (int i = 0; i < tags.size(); i++) region.put(Integer.toString(i), tags.get(i));
-            java.io.ByteArrayOutputStream compressed = new java.io.ByteArrayOutputStream();
-            t0 = System.nanoTime();
-            NbtIo.writeCompressed(region, compressed);
-            double deflate = ms(t0);
-            System.out.printf(Locale.ROOT, "codec per cube: write %.3f ms, read %.3f ms, compress %.3f ms, %.0f bytes compressed%n",
-                    write / tags.size(), read / tags.size(), deflate / tags.size(), compressed.size() / (double) tags.size());
-
-            if (city) reportSave(codec, everything, offsets, cx, cy, cz);
-
-            // Far columns, nearest first at each level, as a client asks for them. EARTH_BENCH_FAR_WORKERS=1 makes them
-            // as the server does, more at once while they wait on downloads.
-            io.earthplatform.minecraft.cubic.far.FarWorkers farWorkers = "1".equals(System.getenv("EARTH_BENCH_FAR_WORKERS"))
-                    ? new io.earthplatform.minecraft.cubic.far.FarWorkers("bench far", threads, 4 * threads) : null;
-            MessageDigest farDigest = MessageDigest.getInstance("SHA-256");
-            double farTotal = 0;
-            long farCount = 0;
-            for (int level = Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_LEVEL", "" + Far.MIN_LEVEL)); level <= Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_LEVEL_MAX", "" + Far.MAX_LEVEL)); level++) {
-                int lv = level;
-                LongArrayList keys = new LongArrayList();
-                Far.around(home[0], home[1], key -> { if (Far.level(key) == lv) keys.add(key); });
-                int px = Far.column(home[0], level), pz = Far.column(home[1], level);
-                keys.sort((a, b) -> Long.compare(distance(a, px, pz), distance(b, px, pz)));
-                int n = Math.min(farPerLevel, keys.size());
-                List<Future<FarColumn>> made = new ArrayList<>();
-                java.util.concurrent.atomic.AtomicLong farCpu = new java.util.concurrent.atomic.AtomicLong();
+            Deque<Runnable> running = new ArrayDeque<>();
+            try {
+                EarthGenerator warm = world == null ? new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth)
+                        : openWorld(world, biomes);
+                running.push(warm::detach);
+                if (detail != null) applyDetail(warm, relief, shore, forest);
+                int[] home = world == null ? warm.arrival() : warm.block(warm.settings().latitude(), warm.settings().longitude());
+                var fetched = io.earthplatform.geography.globe.Downloads.totals();
+                long t0 = System.nanoTime();
+                // As /cubes goto does: the data about the landing, then the rest while the cubes are made.
+                boolean near = System.getenv("EARTH_BENCH_NEAR") != null;
+                if (near) warm.prepareNear(home[0], home[1]); else warm.prepare(home[0], home[1]);
+                System.out.printf(Locale.ROOT, "%n== %s (block %d, %d)%nprepare (data fetch): %.0f ms, %s%n", place.name, home[0], home[1], ms(t0),
+                        io.earthplatform.geography.globe.Downloads.since(fetched));
+                fetched = io.earthplatform.geography.globe.Downloads.totals();
+                // The rest of a /cubes goto's wait: the search for a landing spot, as for a famous place.
+                var landing = CubicEvents.class.getDeclaredMethod("landing", io.earthplatform.minecraft.cubic.gen.CubeGenerator.class, int[].class, int.class, boolean.class);
+                landing.setAccessible(true);
                 t0 = System.nanoTime();
-                for (int i = 0; i < n; i++) {
-                    long key = keys.getLong(i);
-                    java.util.concurrent.Callable<FarColumn> job = () -> {
-                        long cpu0 = CPU.getCurrentThreadCpuTime();
-                        FarColumn column = new FarColumn();
-                        if (compact) gen.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), column);
-                        else gen.farColumn(Far.level(key), Far.x(key), Far.z(key), column);
-                        farCpu.addAndGet(CPU.getCurrentThreadCpuTime() - cpu0);
-                        return column;
-                    };
-                    if (farWorkers == null) made.add(pool.submit(job));
-                    else {
-                        java.util.concurrent.FutureTask<FarColumn> task = new java.util.concurrent.FutureTask<>(job);
-                        farWorkers.execute(task);
-                        made.add(task);
+                int[] spot = (int[]) landing.invoke(null, warm, home, 2048, true);
+                System.out.printf(Locale.ROOT, "landing spot (%d, %d): %.0f ms, %s%n", spot[0], spot[1], ms(t0), io.earthplatform.geography.globe.Downloads.since(fetched));
+                if (near) {
+                    long landed = System.nanoTime();
+                    var before = io.earthplatform.geography.globe.Downloads.totals();
+                    Thread.ofVirtual().start(() -> {
+                        warm.prepare(home[0], home[1]);
+                        System.out.printf(Locale.ROOT, "far data: %.0f ms after landing, %s%n", ms(landed), io.earthplatform.geography.globe.Downloads.since(before));
+                    });
+                }
+
+                // Cubes around a player standing on the ground, as the server loads them.
+                EarthGenerator gen = world == null ? new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth)
+                        : openWorld(world, biomes);
+                running.push(gen::detach);
+                if (detail != null) applyDetail(gen, relief, shore, forest);
+                int ground = gen.surfaceY(home[0], home[1]);
+                int cx = home[0] >> 4, cy = (ground + 2) >> 4, cz = home[1] >> 4;
+                CubeOffsets offsets = CubeOffsets.of(Cubic.MAX_HORIZONTAL_RADIUS, Cubic.VERTICAL_RADIUS);
+                ExecutorService pool = Executors.newFixedThreadPool(threads);
+                running.push(pool::shutdownNow);
+                boolean city = gen instanceof io.earthplatform.minecraft.cubic.earth.CityEarthGenerator;
+                if (city) planCity(gen, offsets, cx, cz, pool);
+                boolean cpuAvailable = CPU.isCurrentThreadCpuTimeSupported() && CPU.isThreadCpuTimeEnabled();
+                long[] cpuTook = new long[offsets.size()];
+                long[] took = new long[offsets.size()];
+                List<Future<Made>> futures = new ArrayList<>();
+                long gc0 = gcMillis();
+                t0 = System.nanoTime();
+                for (int i = 0; i < offsets.size(); i++) {
+                    int x = cx + offsets.dx(i), y = cy + offsets.dy(i), z = cz + offsets.dz(i);
+                    int index = i;
+                    futures.add(pool.submit(() -> {
+                        long start = System.nanoTime(), cpu0 = cpuAvailable ? CPU.getCurrentThreadCpuTime() : -1;
+                        Made made = generate(gen, x, y, z);
+                        took[index] = System.nanoTime() - start;
+                        long cpu1 = cpuAvailable ? CPU.getCurrentThreadCpuTime() : -1;
+                        cpuTook[index] = cpu0 >= 0 && cpu1 >= cpu0 ? cpu1 - cpu0 : -1;
+                        return made;
+                    }));
+                }
+                List<Made> everything = new ArrayList<>(futures.size());
+                for (Future<Made> future : futures) everything.add(future.get());
+                List<LevelChunkSection> cubes = everything.stream().map(Made::section).toList();
+                double wall = ms(t0);
+                long cubeCpu = 0;
+                boolean cpuValid = cpuAvailable;
+                for (long nanos : cpuTook) {
+                    if (nanos < 0) cpuValid = false;
+                    else cubeCpu += nanos;
+                }
+                if (System.getenv("EARTH_BENCH_DEPTH") != null) depths(gen, offsets, cx, cy, cz, cubes, took);
+                System.out.printf(Locale.ROOT, "cubes: %d in %.0f ms on %d threads = %.0f cubes/s (%.3f ms per cube per thread, cpu %.3f ms), gc %d ms%n",
+                        cubes.size(), wall, threads, cubes.size() / wall * 1000, wall * threads / cubes.size(), cpuValid ? cubeCpu / 1e6 / cubes.size() : Double.NaN, gcMillis() - gc0);
+                if (took.length > 0) {
+                    long[] sorted = took.clone();
+                    java.util.Arrays.sort(sorted);
+                    int p95 = (int) Math.ceil(sorted.length * 0.95) - 1;
+                    System.out.printf(Locale.ROOT, "near individual cube p95: %.3f ms (%d cubes, nearest rank)%n",
+                            sorted[p95] / 1e6, sorted.length);
+                    if (cpuValid) {
+                        long[] cpuSorted = cpuTook.clone();
+                        java.util.Arrays.sort(cpuSorted);
+                        System.out.printf(Locale.ROOT, "near individual CPU p95: %.3f ms (%d cubes, nearest rank)%n",
+                                cpuSorted[p95] / 1e6, cpuSorted.length);
+                    } else {
+                        System.out.println("near individual CPU p95: unavailable");
                     }
                 }
-                long farBytes = 0, sections = 0;
-                MessageDigest levelDigest = MessageDigest.getInstance("SHA-256");
-                List<FarColumn> columns = new ArrayList<>(made.size());
-                for (Future<FarColumn> future : made) columns.add(future.get());
-                double levelWall = ms(t0);
-                for (FarColumn column : columns) {
-                    BenchSupport.fingerprint(farDigest, column, biomes.asHolderIdMap());
-                    BenchSupport.fingerprint(levelDigest, column, biomes.asHolderIdMap());
-                    // What the server keeps and sends: the runs where there are no sections.
-                    if (column.sections.isEmpty() && column.packet != null) farBytes += column.packet.encode(biomes.asHolderIdMap()).length;
-                    for (LevelChunkSection section : column.sections) {
-                        if (section != null) farBytes += CubeCodec.sectionBytes(section).length;
-                        sections++;
-                    }
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                long bytes = 0, nonEmpty = 0;
+                for (Made made : everything) {
+                    LevelChunkSection section = made.section();
+                    byte[] data = CubeCodec.sectionBytes(section);
+                    BenchSupport.fingerprint(digest, section);
+                    BenchSupport.fingerprint(digest, made.blockEntities(), made.entities(), made.ticks());
+                    bytes += data.length;
+                    if (!section.hasOnlyAir()) nonEmpty++;
                 }
-                farTotal += levelWall / n * keys.size() * threads;
-                if (farWorkers != null) System.out.printf(Locale.ROOT, "far level %d: %.1f s, %d at once at the end%n", level, levelWall / 1000, farWorkers.allowed());
-                farCount += keys.size();
-                System.out.printf(Locale.ROOT, "far level %d: %d of %d columns, %.2f ms per column per thread (cpu %.2f ms), %.1f sections and %.0f bytes per column; fingerprint %s%n",
-                        level, n, keys.size(), levelWall * threads / n, farCpu.get() / 1e6 / n, sections / (double) n, farBytes / (double) n,
-                        HexFormat.of().formatHex(levelDigest.digest(), 0, 8));
+                byte[] cubeHash = digest.digest();
+                all.update(cubeHash);
+                System.out.printf(Locale.ROOT, "cube network bytes: %d total, %.0f per cube, %d not empty; fingerprint %s%n",
+                        bytes, bytes / (double) cubes.size(), nonEmpty, HexFormat.of().formatHex(cubeHash, 0, 8));
+
+                // Saving and loading: NBT encode, compress, decode.
+                CubeCodec codec = new CubeCodec(biomes);
+                t0 = System.nanoTime();
+                List<CompoundTag> tags = new ArrayList<>();
+                for (int i = 0; i < 1000 && i < cubes.size(); i++) tags.add(codec.write(new Cube(0, i, 0, cubes.get(i)), lookup));
+                double write = ms(t0);
+                t0 = System.nanoTime();
+                for (CompoundTag tag : tags) codec.read(tag);
+                double read = ms(t0);
+                CompoundTag region = new CompoundTag();
+                for (int i = 0; i < tags.size(); i++) region.put(Integer.toString(i), tags.get(i));
+                java.io.ByteArrayOutputStream compressed = new java.io.ByteArrayOutputStream();
+                t0 = System.nanoTime();
+                NbtIo.writeCompressed(region, compressed);
+                double deflate = ms(t0);
+                System.out.printf(Locale.ROOT, "codec per cube: write %.3f ms, read %.3f ms, compress %.3f ms, %.0f bytes compressed%n",
+                        write / tags.size(), read / tags.size(), deflate / tags.size(), compressed.size() / (double) tags.size());
+
+                if (city) reportSave(codec, everything, offsets, cx, cy, cz);
+
+                // Far columns, nearest first at each level, as a client asks for them. EARTH_BENCH_FAR_WORKERS=1 makes them
+                // as the server does, more at once while they wait on downloads.
+                io.earthplatform.minecraft.cubic.far.FarWorkers farWorkers = "1".equals(System.getenv("EARTH_BENCH_FAR_WORKERS"))
+                        ? new io.earthplatform.minecraft.cubic.far.FarWorkers("bench far", threads, 4 * threads) : null;
+                if (farWorkers != null) running.push(farWorkers::shutdownNow);
+                MessageDigest farDigest = MessageDigest.getInstance("SHA-256");
+                double farTotal = 0;
+                long farCount = 0;
+                for (int level = Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_LEVEL", "" + Far.MIN_LEVEL)); level <= Integer.parseInt(System.getenv().getOrDefault("EARTH_BENCH_LEVEL_MAX", "" + Far.MAX_LEVEL)); level++) {
+                    int lv = level;
+                    LongArrayList keys = new LongArrayList();
+                    Far.around(home[0], home[1], key -> { if (Far.level(key) == lv) keys.add(key); });
+                    int px = Far.column(home[0], level), pz = Far.column(home[1], level);
+                    keys.sort((a, b) -> Long.compare(distance(a, px, pz), distance(b, px, pz)));
+                    int n = Math.min(farPerLevel, keys.size());
+                    List<Future<FarColumn>> made = new ArrayList<>();
+                    java.util.concurrent.atomic.AtomicLong farCpu = new java.util.concurrent.atomic.AtomicLong();
+                    t0 = System.nanoTime();
+                    for (int i = 0; i < n; i++) {
+                        long key = keys.getLong(i);
+                        java.util.concurrent.Callable<FarColumn> job = () -> {
+                            long cpu0 = CPU.getCurrentThreadCpuTime();
+                            FarColumn column = new FarColumn();
+                            if (compact) gen.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), column);
+                            else gen.farColumn(Far.level(key), Far.x(key), Far.z(key), column);
+                            farCpu.addAndGet(CPU.getCurrentThreadCpuTime() - cpu0);
+                            return column;
+                        };
+                        if (farWorkers == null) made.add(pool.submit(job));
+                        else {
+                            java.util.concurrent.FutureTask<FarColumn> task = new java.util.concurrent.FutureTask<>(job);
+                            farWorkers.execute(task);
+                            made.add(task);
+                        }
+                    }
+                    long farBytes = 0, sections = 0;
+                    MessageDigest levelDigest = MessageDigest.getInstance("SHA-256");
+                    List<FarColumn> columns = new ArrayList<>(made.size());
+                    for (Future<FarColumn> future : made) columns.add(future.get());
+                    double levelWall = ms(t0);
+                    for (FarColumn column : columns) {
+                        BenchSupport.fingerprint(farDigest, column, biomes.asHolderIdMap());
+                        BenchSupport.fingerprint(levelDigest, column, biomes.asHolderIdMap());
+                        // What the server keeps and sends: the runs where there are no sections.
+                        if (column.sections.isEmpty() && column.packet != null) farBytes += column.packet.encode(biomes.asHolderIdMap()).length;
+                        for (LevelChunkSection section : column.sections) {
+                            if (section != null) farBytes += CubeCodec.sectionBytes(section).length;
+                            sections++;
+                        }
+                    }
+                    farTotal += levelWall / n * keys.size() * threads;
+                    if (farWorkers != null) System.out.printf(Locale.ROOT, "far level %d: %.1f s, %d at once at the end%n", level, levelWall / 1000, farWorkers.allowed());
+                    farCount += keys.size();
+                    System.out.printf(Locale.ROOT, "far level %d: %d of %d columns, %.2f ms per column per thread (cpu %.2f ms), %.1f sections and %.0f bytes per column; fingerprint %s%n",
+                            level, n, keys.size(), levelWall * threads / n, farCpu.get() / 1e6 / n, sections / (double) n, farBytes / (double) n,
+                            HexFormat.of().formatHex(levelDigest.digest(), 0, 8));
+                }
+                byte[] farHash = farDigest.digest();
+                all.update(farHash);
+                System.out.printf(Locale.ROOT, "far: about %.0f s of one thread for all %d columns; fingerprint %s%n",
+                        farTotal / 1000, farCount, HexFormat.of().formatHex(farHash, 0, 8));
+            } finally {
+                running.forEach(Runnable::run);
             }
-            byte[] farHash = farDigest.digest();
-            all.update(farHash);
-            System.out.printf(Locale.ROOT, "far: about %.0f s of one thread for all %d columns; fingerprint %s%n",
-                    farTotal / 1000, farCount, HexFormat.of().formatHex(farHash, 0, 8));
-            pool.shutdown();
-            if (farWorkers != null) farWorkers.shutdownNow();
-            warm.detach();
-            gen.detach();
         }
         if (ran == 0) throw new IllegalStateException("No place matches EARTH_BENCH_PLACE=" + only);
         sources.check(tiles, cover, climate, rivers);
@@ -433,7 +440,7 @@ class CubicBench {
                 storage.put(CubeKey.pack(x, y, z), tag);
             }
         } finally {
-            storage.close();
+            BenchSupport.closeSaved(storage);
         }
         double wall = ms(start);
         long bytes;
