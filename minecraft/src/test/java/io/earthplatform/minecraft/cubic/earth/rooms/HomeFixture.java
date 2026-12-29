@@ -1,11 +1,13 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 /** Homes for the tests, turned into blocks with the same outline, wall and window rules as the city builder. */
-record HomeFixture(int index, String name, String kind, int angle, HomeShape shape) {
+record HomeFixture(int index, String name, String kind, int angle, HomeShape shape, Set<List<Integer>> walls) {
     static final int[] ANGLES = {0, 0, 10, 20, 30, 45, 63, 77, 90, 118, 135, 160};
 
     /** What the shell says about its way in: every wall block on the street, or only the entry it leaves open, as the city builder has it. */
@@ -30,6 +32,8 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
         }
         int minX = (int) Math.floor(x0) - 1, minZ = (int) Math.floor(z0) - 1;
         int w = (int) Math.ceil(x1) + 1 - minX, d = (int) Math.ceil(z1) + 1 - minZ;
+        // The wall blocks the shell really has. The shape adds the corners it finds missing.
+        Set<List<Integer>> walls = new HashSet<>();
         HomeShape.Builder b = new HomeShape.Builder(minX, minZ, w, d).floors(floors).seed(seed)
                 .use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED);
         for (int z = minZ; z < minZ + d; z++) for (int x = minX; x < minX + w; x++) {
@@ -55,6 +59,7 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
                 continue;
             }
             b.outerWall(x, z);
+            walls.add(List.of(x, z));
             if (face == street && marks == Marks.STREET) b.street(x, z);
             if (face == street && middle <= .75 && marks == Marks.ENTRY) b.entry(x, z);
             // Terraced homes share their long walls with the neighbours.
@@ -62,7 +67,7 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
             int col = Math.floorMod((int) Math.floor(along), bay);
             if (!shared && end >= 1 && col > 0 && col < bay - 1) b.window(x, z);
         }
-        return new HomeFixture((int) (seed / 7919), kind + " " + angle + "\u00b0 " + floors.length + "F #" + seed, kind, angle, b.build());
+        return new HomeFixture((int) (seed / 7919), kind + " " + angle + "\u00b0 " + floors.length + "F #" + seed, kind, angle, b.build(), walls);
     }
 
     static double[] rectangle(double w, double d) { return new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2, -w/2, d/2}; }

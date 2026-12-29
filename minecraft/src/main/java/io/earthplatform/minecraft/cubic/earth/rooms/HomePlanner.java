@@ -93,6 +93,7 @@ public final class HomePlanner {
             int across = site.step[s + 1 & 3], hung = -1, worth = -1;
             for (int k = 1; k <= thick; k++) {
                 int wall = i + step * k;
+                if (avoidable(i, step, across, thick, k)) continue;
                 int value = (site.outerWall[wall + across] ? 1 : 0) + (site.outerWall[wall - across] ? 1 : 0)
                         + (shape.entry(site.shapeIndex(wall)) ? 10 : 0);
                 if (value > worth) {
@@ -100,6 +101,7 @@ public final class HomePlanner {
                     hung = wall;
                 }
             }
+            if (hung < 0) continue;
             float score = (worth >= 10 ? 1000 : 0) + (street ? 100 : 0) + worth % 10 * 9 - thick * 4 - (site.windows[hung] & 1) * 3
                     + dice.unit() * 8;
             for (int k = 1; k <= 3 && site.inside[i - step * k]; k++) score += 2;
@@ -112,6 +114,17 @@ public final class HomePlanner {
         }
         if (entrance >= 0) for (int step = site.step[out.ordinal()], at = entrance + step; site.outerWall[at]; at += step) passage[at] = true;
     }
+
+    /** True if a door this far out could be walked round: through a gap beside the way in, or a room beside the way out. */
+    private boolean avoidable(int start, int step, int across, int thick, int door) {
+        for (int k = 1; k <= thick; k++) for (int turn = -1; turn <= 1; turn += 2) {
+            int beside = start + step * k + across * turn;
+            if (k < door && !(site.inside[beside] || site.outerWall[beside] && !shape.implied(site.shapeIndex(beside)))) return true;
+            if (k > door && site.onShape(beside) && shape.cell(site.shapeIndex(beside)) == HomeShape.INSIDE) return true;
+        }
+        return false;
+    }
+
 
     private void hangFrontDoor() {
         boolean right = dice.chance(.5f);
@@ -258,6 +271,8 @@ public final class HomePlanner {
                 if (site.x(i) % 7 == 3 && site.z(i) % 7 == 3) put(f, height - 1, i, HomeCell.light(Mount.CEILING, Side.NORTH));
             } else if ((site.x(i) + site.z(i)) % 7 == 3) for (int s = 0; s < 4; s++) {
                 int wall = i + site.step[s];
+                // With no front door to close it, the shell's entry stays open.
+                if (doorBlock < 0 && f == 0 && site.outerWall[wall] && shape.entry(site.shapeIndex(wall))) continue;
                 if (!site.outerWall[wall] || passage[wall] || (site.windows[wall] >> f & 1) != 0) continue;
                 put(f, 2, i, HomeCell.light(Mount.WALL, Side.of(s).opposite()));
                 break;

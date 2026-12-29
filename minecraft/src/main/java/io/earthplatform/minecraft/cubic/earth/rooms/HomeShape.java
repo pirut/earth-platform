@@ -9,7 +9,7 @@ public final class HomeShape {
     public final HomeUse use;
     private final int[] heights;
     private final byte[] cells;
-    private final boolean[] street, entry;
+    private final boolean[] street, entry, implied;
     // One bit per floor.
     private final int[] windows;
 
@@ -25,6 +25,7 @@ public final class HomeShape {
         street = b.street.clone();
         entry = b.entry.clone();
         windows = b.windows.clone();
+        implied = new boolean[cells.length];
         // Any block that touches the inside and is not inside itself belongs to the outer wall.
         for (int z = 0, i = 0; z < depth; z++) for (int x = 0; x < width; x++, i++) {
             if (cells[i] != OUTSIDE) continue;
@@ -32,6 +33,7 @@ public final class HomeShape {
                 int nx = x + dx, nz = z + dz;
                 if (nx >= 0 && nz >= 0 && nx < width && nz < depth && cells[nz * width + nx] == INSIDE) cells[i] = OUTER_WALL;
             }
+            implied[i] = cells[i] == OUTER_WALL;
         }
     }
 
@@ -52,6 +54,8 @@ public final class HomeShape {
     byte cell(int index) { return cells[index]; }
     boolean street(int index) { return street[index]; }
     boolean entry(int index) { return entry[index]; }
+    /** An outer wall block the caller never named. The shell may well have nothing there. */
+    boolean implied(int index) { return implied[index]; }
     int windows(int index) { return windows[index]; }
 
     /** Collects a shape block by block. Not safe to share between threads; the shape it builds is. */

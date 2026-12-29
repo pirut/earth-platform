@@ -271,33 +271,82 @@ class HomePlannerTest {
         int n = planned.size();
         System.out.printf("Of %d homes: bed %d, toilet %d, sink and stove %d, living room %d, table and chairs %d; %d of %d with upper floors sleep upstairs; %.1f block entities each; %d of %d rooms without a light%n",
                 n, bed, bath, kitchen, lounge, table, upstairs, tall, entities / (double) n, dark, rooms);
-        assertTrue(bed >= .99 * n && bath >= .98 * n && kitchen >= .97 * n && lounge >= .97 * n && table >= .99 * n && upstairs >= .97 * tall);
+        // Some of the narrowest terraces have no bed at all: it is not worth sleeping on the way up to the next floor.
+        assertTrue(bed >= .98 * n && bath >= .98 * n && kitchen >= .97 * n && lounge >= .97 * n && table >= .99 * n && upstairs >= .97 * tall);
         assertTrue(dark <= .003 * rooms);
     }
 
     @Test
     void bedroomsAreEnteredFromHallsAndLandings() {
-        int upper = 0, behind = 0, misplaced = 0, suites = 0, homes = 0;
-        for (HomeFixture home : planned()) {
+        homesAreWalkedThroughSharedRooms("street", HOMES, PLANS);
+        homesAreWalkedThroughSharedRooms("entry", ENTRY_HOMES, ENTRY_PLANS);
+    }
+
+    /** What lies behind a private room is carried up the stairs, so a flight that starts in a bedroom puts all above it behind one. */
+    private static void homesAreWalkedThroughSharedRooms(String marks, List<HomeFixture> all, List<HomePlan> plans) {
+        int upper = 0, behind = 0, misplaced = 0, suites = 0, homes = 0, middle = 0, noBed = 0;
+        for (HomeFixture home : all) {
+            HomePlan plan = plans.get(home.index());
+            if (!plan.furnished()) continue;
             homes++;
             boolean bad = false, suite = false;
-            for (int f = 0; f < plan(home).floors(); f++) {
-                HomeSurvey floor = new HomeSurvey(home.shape(), plan(home), f);
+            List<HomeSurvey> floors = HomeSurvey.of(home.shape(), plan);
+            List<List<Integer>> bedrooms = HomeSurvey.behind(floors, Room.BEDROOM), closed = HomeSurvey.behind(floors, null);
+            for (int f = 0; f < floors.size(); f++) {
+                HomeSurvey floor = floors.get(f);
                 assertTrue(floor.first >= 0, home.name() + " has no way onto floor " + f);
+                if (f < floors.size() - 1) {
+                    assertTrue(floor.foot >= 0, home.name() + " has no way up from floor " + f);
+                    for (int room : new int[]{floor.first, floor.foot})
+                        assertFalse(HomeSurvey.isPrivate(floor.type.get(room)), home.name() + " climbs through a " + floor.type.get(room) + " on floor " + f);
+                }
                 if (f > 0) {
                     upper++;
-                    if (floor.bedroomsBehindBedrooms() > 0) behind++;
+                    if (bedrooms.get(f).stream().anyMatch(r -> floor.type.get(r) == Room.BEDROOM)) behind++;
                 }
-                bad |= floor.misplaced() > 0;
-                suite |= !floor.behind(null).isEmpty();
+                if (f > 0 && f < floors.size() - 1) {
+                    middle++;
+                    boolean[] bed = {false};
+                    for (int z = home.shape().minZ; z < home.shape().minZ + home.shape().depth; z++)
+                        for (int x = home.shape().minX; x < home.shape().minX + home.shape().width; x++) {
+                            int cell = plan.at(x, f, 1, z);
+                            bed[0] |= HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.BED;
+                        }
+                    if (!bed[0]) noBed++;
+                }
+                suite |= !closed.get(f).isEmpty();
+                bad |= closed.get(f).stream().anyMatch(r -> HomeSurvey.misplaced(floor.type.get(r)));
             }
             if (bad) misplaced++;
             if (suite) suites++;
         }
-        System.out.printf("Bedroom behind a bedroom: %d of %d upper floors. Bedroom, study or living space behind a private room: %d of %d homes. A bath or store behind one: %d homes%n",
-                behind, upper, misplaced, homes, suites);
+        System.out.printf("Marked by %s. Bedroom behind a bedroom: %d of %d upper floors. Bedroom, study or living space behind a private room: %d of %d homes. A bath or store behind one: %d homes. Middle floors without a bed: %d of %d%n",
+                marks, behind, upper, misplaced, homes, suites, noBed, middle);
         assertTrue(behind <= .01 * upper, behind + " of " + upper);
         assertTrue(misplaced <= .01 * homes, misplaced + " of " + homes);
+        // The narrowest terraces have no room for a bedroom beside the landing, and nobody sleeps on the way up.
+        assertTrue(noBed <= .07 * middle, noBed + " of " + middle);
+    }
+
+    @Test
+    void nobodyGetsInRoundAClosedFrontDoor() {
+        for (HomeFixture home : HOMES) assertNoWayRound(home, plan(home));
+        for (HomeFixture home : ENTRY_HOMES) assertNoWayRound(home, ENTRY_PLANS.get(home.index()));
+    }
+
+    /** Floods in from the street at head and foot height with the front door shut. Only blocks the shell really has count as wall. */
+    private static void assertNoWayRound(HomeFixture home, HomePlan plan) {
+        HomeShape s = home.shape();
+        Set<List<Integer>> seen = new HashSet<>();
+        List<int[]> queue = new ArrayList<>(List.of(new int[]{s.minX - 1, s.minZ - 1}));
+        for (int i = 0; i < queue.size(); i++) for (Side side : Side.values()) {
+            int x = queue.get(i)[0] + side.dx, z = queue.get(i)[1] + side.dz;
+            if (x < s.minX - 1 || z < s.minZ - 1 || x > s.minX + s.width || z > s.minZ + s.depth || !seen.add(List.of(x, z))) continue;
+            assertFalse(s.inside(x, z), home.name() + " can be entered at " + x + ", " + z + " with the door shut");
+            Element e = HomeCell.element(plan.at(x, 0, 1, z));
+            boolean solid = home.walls().contains(List.of(x, z));
+            if (e == Element.PASSAGE || e == Element.EMPTY && (!solid || s.entry(x, z))) queue.add(new int[]{x, z});
+        }
     }
 
     @Test
@@ -500,6 +549,10 @@ class HomePlannerTest {
                 Element e = HomeCell.element(cell);
                 if (!plan.furnished()) assertTrue(e == Element.EMPTY || e == Element.LIGHT || e == Element.DOOR || e == Element.PASSAGE
                         || e == Element.WALL && shape.entry(x, z));
+                if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.WALL) {
+                    int bx = x - HomeCell.facing(cell).dx, bz = z - HomeCell.facing(cell).dz;
+                    assertFalse(f == 0 && shape.entry(bx, bz) && HomeCell.element(plan.at(bx, f, h, bz)) == Element.EMPTY, "a light hangs on an open entry");
+                }
             });
             if (plan.furnished()) assertTrue(new HomeWalk(shape, plan).passes(.9), "unreachable rooms in random shape " + i);
             assertEquals(0, plan.at(shape.minX - 1, 0, 1, shape.minZ));

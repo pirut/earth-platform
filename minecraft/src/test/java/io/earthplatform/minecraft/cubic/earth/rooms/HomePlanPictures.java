@@ -234,6 +234,11 @@ final class HomePlanPictures {
         // By floor filled in with wall, then by bedrooms and studies behind a private room, then by those with a bath or store there.
         List<HomeFixture> bad = new ArrayList<>(worst(s -> s.buried / (double) s.inside));
         bad.addAll(worst(s -> s.bedroomsBehindBedrooms() * 100 + s.misplaced() * 50 + s.behind(null).size()));
+        // Homes that earlier versions got wrong stay in the picture.
+        for (int index : new int[]{1417514, 3413102, 4458410, 1187863}) {
+            HomeFixture home = HomeFixture.homes(720).get(index / 7919);
+            if (bad.stream().noneMatch(b -> b.index() == home.index())) bad.add(home);
+        }
         draw(bad, 2, folder.resolve("home-plans-4.png"));
     }
 }

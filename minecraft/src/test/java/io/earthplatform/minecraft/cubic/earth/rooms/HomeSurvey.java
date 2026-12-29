@@ -18,6 +18,8 @@ final class HomeSurvey {
     final boolean[][] joined;
     /** The room people arrive in, from the street or from below. */
     int first = -1;
+    /** The room the flight to the next floor starts in, or -1. */
+    int foot = -1;
     /** Blocks of floor, of inner wall, and of wall with nothing but wall round it: space that was given up. */
     int inside, walls, buried;
     /** Wall that parts no two rooms and does not fence off the stairs: the honest measure, as it finds thick walls too. */
@@ -50,6 +52,10 @@ final class HomeSurvey {
             if (HomeCell.element(plan.at(x, floor, 0, z)) == Element.STAIR && floor > 0) {
                 Side s = HomeCell.facing(plan.at(x, floor, 0, z));
                 first = at(x + s.dx, z + s.dz);
+            }
+            if (HomeCell.element(plan.at(x, floor, 1, z)) == Element.STAIR) {
+                Side s = HomeCell.facing(plan.at(x, floor, 1, z));
+                foot = at(x - s.dx, z - s.dz);
             }
             if (floor == 0 && HomeCell.frontDoor(plan.at(x, 0, 1, z)) && HomeCell.element(plan.at(x, 0, 1, z)) == Element.DOOR) {
                 Side s = HomeCell.facing(plan.at(x, 0, 1, z));
@@ -105,7 +111,7 @@ final class HomeSurvey {
         area.add(count);
     }
 
-    private static boolean isPrivate(Room room) {
+    static boolean isPrivate(Room room) {
         return switch (room) {
             case BEDROOM, BATHROOM, TOILET, STUDY, STORE -> true;
             default -> false;
@@ -133,7 +139,33 @@ final class HomeSurvey {
         return result;
     }
 
+    /**
+     * As {@link #behind}, for a whole home: a floor whose stairs start in such a room, or behind one, lies behind it
+     * altogether. Gives the rooms of each floor.
+     */
+    static List<List<Integer>> behind(List<HomeSurvey> floors, Room kind) {
+        List<List<Integer>> result = new ArrayList<>();
+        boolean cut = false;
+        for (HomeSurvey floor : floors) {
+            List<Integer> rooms = new ArrayList<>();
+            if (cut) for (int r = 0; r < floor.type.size(); r++) rooms.add(r);
+            else rooms = floor.behind(kind);
+            result.add(rooms);
+            if (floor.foot < 0) continue;
+            Room from = floor.type.get(floor.foot);
+            cut |= rooms.contains(floor.foot) || (kind == null ? isPrivate(from) : from == kind);
+        }
+        return result;
+    }
+
+    static List<HomeSurvey> of(HomeShape shape, HomePlan plan) {
+        List<HomeSurvey> floors = new ArrayList<>();
+        for (int f = 0; f < plan.floors(); f++) floors.add(new HomeSurvey(shape, plan, f));
+        return floors;
+    }
+
     int bedroomsBehindBedrooms() { return (int) behind(Room.BEDROOM).stream().filter(r -> type.get(r) == Room.BEDROOM).count(); }
     /** Bathrooms and stores may well lie behind a bedroom. Other rooms should not lie behind anything private. */
-    int misplaced() { return (int) behind(null).stream().filter(r -> type.get(r) != Room.BATHROOM && type.get(r) != Room.TOILET && type.get(r) != Room.STORE).count(); }
+    int misplaced() { return (int) behind(null).stream().filter(r -> misplaced(type.get(r))).count(); }
+    static boolean misplaced(Room room) { return room != Room.BATHROOM && room != Room.TOILET && room != Room.STORE; }
 }

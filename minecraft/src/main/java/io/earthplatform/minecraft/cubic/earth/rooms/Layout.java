@@ -82,6 +82,7 @@ final class Layout {
         score = 0;
         for (int end : ends) if (room[end] != 0) score -= 1000;
         // Stairs nobody can reach rule it out, whatever the rooms are like.
+        flawed = true;
         if (score < 0) return;
         assign();
         rate();
@@ -356,8 +357,9 @@ final class Layout {
         boolean core = area[0] >= 14 && square[0] >= 3;
         if (floor > 0) {
             type[0] = Room.LANDING;
-            // In a narrow house the stairs come up into the bedroom, which leaves the other room for the bath.
-            boolean loft = area[0] >= 9 && square[0] >= 2 && (rooms == 1 || (floor == 1 || needsBath) && rooms == 2 && area[0] >= 11 && area[1] <= 14);
+            // In a narrow house the stairs come up into the bedroom, which leaves the other room for the bath. Only on
+            // the top floor: anywhere else people would have to walk through it to get further up.
+            boolean loft = floor == floors - 1 && area[0] >= 9 && square[0] >= 2 && (rooms == 1 || (floor == 1 || needsBath) && rooms == 2 && area[0] >= 11 && area[1] <= 14);
             if (loft) type[0] = Room.BEDROOM;
             int bath = floor == 1 || floor == 3 || rooms > 4 || needsBath ? pick(8, 2, 4, 0, 1, 0) : -1;
             // A floor with a single room is worth more as a bedroom.
@@ -534,7 +536,7 @@ final class Layout {
         int lost = -kept;
         for (int i : site.blocks) if (label[i] >= 0 && !stairs(i) && !divides(i, done)) lost++;
         score -= lost * 3 + idle() * IDLE;
-        if (lost > Math.max(lastResort ? 5 : 3, site.area * MOST_LOST)) score -= 1000;
+        if (lost > Math.max(lastResort && site.area < 45 ? 5 : 3, site.area * MOST_LOST)) score -= 1000;
     }
 
     /** Counts wall blocks that part no two rooms, such as the middle of a thick wall. */
