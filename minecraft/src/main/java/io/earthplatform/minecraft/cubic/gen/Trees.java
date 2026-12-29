@@ -26,6 +26,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.valueproviders.IntProvider;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HugeMushroomBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
@@ -319,7 +320,8 @@ final class Trees {
                 if (roll >= surface.trees() * full(kind) * 256 / 100) continue;
                 int effective = effectiveTrees(surface.trees(), gen.canopy(x, z));
                 if (effective <= 0 || roll >= effective * full(kind) * 256 / 100) continue;
-                if (ModdedBiomes.isModdedBiome(surface.biome())) {
+                boolean named = gen.onlyNamedTrees(x, z);
+                if (!named && ModdedBiomes.isModdedBiome(surface.biome())) {
                     Planted nativeTree = nativeTree(surface, x, h, z, water, r);
                     if (nativeTree != null) { trees.add(nativeTree); continue; }
                     if (nativeTrees(surface.biome()).trees.length > 0) continue;
@@ -328,11 +330,13 @@ final class Trees {
                 if (!fits(surface, kind, regional, x, h, z, water)) continue;
                 boolean aquatic = deepest(surface, kind, regional) > 0;
                 if (regional != null) {
-                    TreeShape[] grown = RegionalTrees.shapes(regional);
+                    TreeShape[] grown = gen.regionalLeavesByKind() ? RegionalTrees.shapes(regional, kind) : RegionalTrees.shapes(regional);
                     if (grown.length > 0) trees.add(sized(x, h + 1, z, grown, r, snowy(surface), false, aquatic));
                     continue;
                 }
-                ConfiguredFeature<?, ?> feature = pick(surface.biome(), kind).choose(RandomSource.create(r));
+                Pick pick = pick(surface.biome(), kind);
+                if (named) pick = named(pick, kind);
+                ConfiguredFeature<?, ?> feature = pick.choose(RandomSource.create(r));
                 if (feature == null) continue;
                 TreeShape[] grown = shapes(feature);
                 if (grown.length == 0) continue;
@@ -505,7 +509,7 @@ final class Trees {
         long r = gen.mix(x, 0x4D4F4453L, z);
         int roll = (int) (r & 0xFFFF);
         // Chances in 65536ths: attempts per chunk x 256, as for vanilla's trees.
-        if (roll >= mostAdded() * 256) return null;
+        if (roll >= mostAdded() * 256 || gen.onlyNamedTrees(x, z)) return null;
         int h = gen.surfaceY(x, z), water = gen.waterY(x, z);
         Surface surface = gen.treeCoverAt(x, z, h, water);
         Additions here = additions(surface.biome());
@@ -711,6 +715,38 @@ final class Trees {
         Own own = own(biome).orElse(null);
         if (own != null && own.family() == family) return own.pick();
         return homes.computeIfAbsent(family, this::home);
+    }
+
+    private record Named(Pick pick, Tree kind) {}
+    private final ConcurrentHashMap<Named, Pick> named = new ConcurrentHashMap<>();
+
+    /** The same trees less those without the kind's own leaves; as they are where a mod left none that has them. */
+    private Pick named(Pick pick, Tree kind) {
+        return named.computeIfAbsent(new Named(pick, kind), k -> {
+            Block leaves = Vegetation.leaves(kind).getBlock();
+            List<ConfiguredFeature<?, ?>> trees = new ArrayList<>();
+            List<Float> chances = new ArrayList<>();
+            for (int i = 0; i < pick.chances.length; i++) if (hasOnlyLeaves(pick.trees[i], leaves)) {
+                trees.add(pick.trees[i]);
+                chances.add(pick.chances[i]);
+            }
+            ConfiguredFeature<?, ?> otherwise = hasOnlyLeaves(pick.otherwise, leaves) ? pick.otherwise : null;
+            if (otherwise == null) {
+                if (trees.isEmpty()) return pick;
+                otherwise = trees.removeLast();
+                chances.removeLast();
+            }
+            float[] odds = new float[chances.size()];
+            for (int i = 0; i < odds.length; i++) odds[i] = chances.get(i);
+            return new Pick(odds, trees.toArray(ConfiguredFeature<?, ?>[]::new), otherwise);
+        });
+    }
+
+    private boolean hasOnlyLeaves(@Nullable ConfiguredFeature<?, ?> feature, Block leaves) {
+        if (feature == null) return false;
+        TreeShape[] grown = shapes(feature);
+        for (TreeShape shape : grown) if (!shape.hasOnlyLeaves(leaves)) return false;
+        return grown.length > 0;
     }
 
     /** A biome's own vanilla trees, from its vegetation features. */

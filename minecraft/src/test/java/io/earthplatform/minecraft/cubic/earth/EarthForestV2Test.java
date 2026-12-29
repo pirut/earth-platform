@@ -60,7 +60,7 @@ class EarthForestV2Test {
     @AfterAll static void restoreTags() { EarthForestPlacementTest.restoreTags(); }
 
     /** Forest everywhere on level ground under one climate, with canopy readings chosen by the test. */
-    private static final class Forest implements AutoCloseable {
+    static final class Forest implements AutoCloseable {
         final HttpServer chelsa;
         final EarthShorelineTest.SyntheticWorld world;
         final ClimateSource climate;
@@ -150,9 +150,13 @@ class EarthForestV2Test {
     @Test void missingReadingsLeaveTheForestAsItWas() throws Exception {
         try (Forest at = temperate()) {
             EarthGenerator v1 = at.generator(1, (cx, cz) -> -1), v2 = at.generator(2, (cx, cz) -> -1);
+            var before = at.trees(v1, 64);
             var trees = at.trees(v2, 64);
             assertTrue(trees.trunks() > 0);
-            assertEquals(at.trees(v1, 64), trees);
+            assertEquals(before.density(), trees.density());
+            for (int dx = -32; dx < 32; dx++) for (int dz = -32; dz < 32; dz++) assertEquals(at.surface(v1, at.x + dx, at.z + dz), at.surface(v2, at.x + dx, at.z + dz));
+            // The same trees stand in the same places; v2 only leaves out broad oaks whose leaves are another kind's.
+            assertEquals(before.trunks(), trees.trunks(), before.trunks() * 0.15, before + " / " + trees);
         }
     }
 
@@ -706,9 +710,25 @@ class EarthForestV2Test {
 
     private static final List<Long> OLD = List.of(8808659764435301343L, 2016675978134124840L, -8153337510356998324L, -4520072888167480365L);
 
-    private static long blocks(Forest at, int version) {
+    /** The same where v2's own countries are: New South Wales, Fiordland, the Alps' dwarf belt, Zambia and Kakadu; recorded on 91774f22. */
+    @Test void olderWorldsKeepTheirExactBlocksInTheCountriesToo() throws Exception {
+        List<Long> found = new ArrayList<>();
+        for (double[] p : new double[][]{{-31.88, 152.45, 15, 21, 1300, ClimateSource.CFA, 20}, {-44.8, 167.7, 8, 13, 4000, ClimateSource.CFB, 20},
+                {47.0, 11.5, 1, 10, 1400, ClimateSource.DFC, 2}, {-11.7, 24.4, 21, 24, 1300, ClimateSource.CWA, 12}, {-12.9, 132.6, 27, 30, 1400, ClimateSource.AW, 9}})
+            try (Forest at = new Forest(p[0], p[1], p[2], p[3], p[4], (int) p[5])) {
+                for (int version = 0; version <= 1; version++) found.add(blocks(at, version, p[6]));
+            }
+        assertEquals(COUNTRIES, found);
+    }
+
+    private static final List<Long> COUNTRIES = List.of(7185730893021051176L, 8306193052208035041L, -7291472859213040755L, 7785976235335407819L, -4079381200590525819L,
+            -7591565464891713990L, 5092089030792059899L, 8656026142747997545L, 8827763426450907751L, 6061169874373803784L);
+
+    private static long blocks(Forest at, int version) { return blocks(at, version, 2.0); }
+
+    private static long blocks(Forest at, int version, double stand) {
         EarthGenerator earth = at.generator(version, null);
-        earth.setStandOverride(2.0);
+        earth.setStandOverride(stand);
         int cy = earth.surfaceY(at.x, at.z) >> 4;
         long hash = 7;
         for (int i = -2; i <= 2; i++) for (int j = -2; j <= 2; j++) for (int k = 0; k <= 1; k++) {

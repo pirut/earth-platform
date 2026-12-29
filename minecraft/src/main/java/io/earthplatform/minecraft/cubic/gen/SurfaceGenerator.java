@@ -225,6 +225,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) { return null; }
 
+    /**
+     * Whether a regional species grows only those of its shapes that have its kind's leaves, so that a tree near and its
+     * crown in far terrain are one colour. Worlds made before that rule grow any.
+     */
+    protected boolean regionalLeavesByKind() { return false; }
+
+    /**
+     * Whether only the kinds of tree a column's cover names may grow on it: none that vanilla mixes among a kind, such as
+     * birch among a dark forest's oaks, and none that another mod adds.
+     */
+    protected boolean onlyNamedTrees(int x, int z) { return false; }
+
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 

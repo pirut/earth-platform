@@ -372,7 +372,64 @@ class EucalyptAndDwarfPineTest {
         }
     }
 
-    @Test void earlierSpeciesGrowAsBefore() throws Exception {
+    /** On ground rising one block a block the needles uphill lie in it; the rest must still reach the log, or they decay. */
+    @Test void dwarfPineLeavesReachTheirLogOnASlope() {
+        everyShape(List.of(Species.DWARF_PINE), (species, height, shape, blocks, label) -> {
+            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                Set<BlockPos> left = new HashSet<>();
+                for (BlockPos p : blocks.keySet()) {
+                    // The ground's top under a column, level with the block below the log at the log.
+                    double ground = -1 + (p.getX() * dx + p.getZ() * dz) / Math.max(1, Math.sqrt(dx * dx + dz * dz));
+                    if (p.equals(BlockPos.ZERO) || p.getY() > Math.round(ground)) left.add(p);
+                }
+                assertTrue(left.size() >= 3, label);
+                var queue = new ArrayDeque<BlockPos>();
+                Map<BlockPos, Integer> distance = new HashMap<>(Map.of(BlockPos.ZERO, 0));
+                left.remove(BlockPos.ZERO);
+                queue.add(BlockPos.ZERO);
+                while (!queue.isEmpty()) {
+                    BlockPos at = queue.poll();
+                    for (Direction d : Direction.values()) if (left.remove(at.relative(d))) {
+                        distance.put(at.relative(d), distance.get(at) + 1);
+                        queue.add(at.relative(d));
+                    }
+                }
+                assertTrue(left.isEmpty(), label + " rising " + dx + ", " + dz + " cuts off " + left);
+                assertTrue(Collections.max(distance.values()) <= 6, label);
+            }
+        });
+    }
+
+    /** Far terrain knows a tree by its kind alone, so what a kind may grow has to have that kind's leaves. */
+    @Test void aKindOnlyGrowsShapesWithItsOwnLeaves() {
+        for (Species species : Species.values()) {
+            int kinds = 0;
+            for (Tree kind : Tree.values()) {
+                TreeShape[] shapes = RegionalTrees.shapes(species, kind);
+                assertEquals(shapes.length > 0, RegionalTrees.grows(species, kind));
+                if (shapes.length > 0) kinds++;
+                for (TreeShape shape : shapes) shape.place(0, 0, 0, 0, 1L, false, 0, -32, -32, -32, 32, 64, 32, (x, z) -> -1, (x, y, z, state, k) -> {
+                    if (leaf(state)) assertEquals(Vegetation.leaves(kind).getBlock(), state.getBlock(), species + " as " + kind);
+                });
+            }
+            assertTrue(kinds > 0, species + " grows from no kind");
+        }
+        for (Tree kind : List.of(Tree.OAK, Tree.DARK_OAK, Tree.JUNGLE, Tree.ACACIA, Tree.SPRUCE)) {
+            assertEquals(kind == Tree.OAK, RegionalTrees.grows(Species.EUCALYPT, kind));
+            assertEquals(kind == Tree.OAK, RegionalTrees.grows(Species.MALLEE, kind));
+            assertEquals(kind == Tree.SPRUCE, RegionalTrees.grows(Species.DWARF_PINE, kind));
+        }
+    }
+
+    /** The tallest shape, with snow on it, is within what the generator looks up for: 34 blocks and two. */
+    @Test void theTallestRegionalShapeIsWithinTheLimit() {
+        for (Species species : Species.values()) for (TreeShape shape : RegionalTrees.shapes(species))
+            assertTrue(shape.height() + 1 < Trees.TALLEST, species + " " + shape.height());
+        for (int canopy : new int[]{0, 3, 20, -1}) assertEquals(canopy == 0 ? 17 : 70, Trees.effectiveTrees(70, canopy));
+    }
+
+    @Test void earlierSpeciesGrowAsBefore()
+ throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         for (Species species : Species.values()) {
             if (NEW.contains(species)) continue;

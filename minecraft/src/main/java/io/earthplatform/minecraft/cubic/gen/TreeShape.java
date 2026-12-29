@@ -163,6 +163,17 @@ final class TreeShape {
     /** How many blocks the tree stands above its origin. */
     int height() { return maxY; }
 
+    /** Whether the tree has leaves, and none but this block's. */
+    boolean hasOnlyLeaves(Block leaves) {
+        boolean any = false;
+        for (BlockState state : palette[0]) {
+            if (!(state.getBlock() instanceof LeavesBlock)) continue;
+            if (state.getBlock() != leaves) return false;
+            any = true;
+        }
+        return any;
+    }
+
     /** Whether the tree can be placed taller than it grew. */
     boolean stretches() { return split > 0; }
 

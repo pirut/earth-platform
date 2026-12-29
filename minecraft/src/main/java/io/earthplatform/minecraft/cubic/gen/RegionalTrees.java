@@ -9,6 +9,7 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CocoaBlock;
 import net.minecraft.world.level.block.LeavesBlock;
@@ -94,6 +95,23 @@ public final class RegionalTrees {
         }
         return made;
     }
+
+    private static final AtomicReferenceArray<TreeShape[]> BY_KIND = new AtomicReferenceArray<>(Species.values().length * SurfaceGenerator.Tree.values().length);
+
+    /** A species' variants that have the leaves far terrain shows for a tree kind; none where the species never has them. */
+    static TreeShape[] shapes(Species species, SurfaceGenerator.Tree kind) {
+        int id = species.ordinal() * SurfaceGenerator.Tree.values().length + kind.ordinal();
+        TreeShape[] made = BY_KIND.get(id);
+        if (made == null) {
+            Block leaves = Vegetation.leaves(kind).getBlock();
+            made = Arrays.stream(shapes(species)).filter(shape -> shape.hasOnlyLeaves(leaves)).toArray(TreeShape[]::new);
+            BY_KIND.set(id, made);
+        }
+        return made;
+    }
+
+    /** Whether any of a species' variants has the leaves far terrain shows for a tree kind. */
+    public static boolean grows(Species species, SurfaceGenerator.Tree kind) { return shapes(species, kind).length > 0; }
 
     /** How tall the shortest of a species' variants stands, in blocks. */
     public static int shortestShape(Species species) {
@@ -711,7 +729,14 @@ public final class RegionalTrees {
             }
             // Needles lie on the ground itself, below where putLeaf hangs a crown's.
             blocks.putIfAbsent(BlockPos.asLong(x, 0, z), SPRUCE_LEAVES);
-            if (random.nextInt(5) < (Math.abs(x) + Math.abs(z) <= 1 ? 3 : 1)) putLeaf(x, 1, z, SPRUCE_LEAVES);
+        }
+        // The upper needles from the middle out, each beside one nearer the log: on a slope the lower ones uphill lie in the
+        // ground, so the upper ones must reach the log over the top of it by themselves.
+        for (int ring = 1; ring <= 4; ring++) for (int z = z0; z < z0 + depth; z++) for (int x = x0; x < x0 + width; x++) {
+            if (Math.abs(x) + Math.abs(z) != ring || !blocks.containsKey(BlockPos.asLong(x, 0, z))) continue;
+            boolean held = x != 0 && blocks.containsKey(BlockPos.asLong(x - Integer.signum(x), 1, z))
+                    || z != 0 && blocks.containsKey(BlockPos.asLong(x, 1, z - Integer.signum(z)));
+            if (held && random.nextInt(5) < (ring == 1 ? 3 : 2)) putLeaf(x, 1, z, SPRUCE_LEAVES);
         }
     }
 
