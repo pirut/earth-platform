@@ -56,6 +56,16 @@ public final class CubicEvents {
         if (CubicLevel.of(level) instanceof ServerCubeWorld cubes) standIns(generator, cubes, home[0], home[1]);
     }
 
+    /**
+     * Fetches a landing's data, then sets off the horizon's stand-ins, whether or not the data could be had. Beside each
+     * other they shared the connection: over the United States the stand-ins took a third of it, and the traveller,
+     * who waits only for the landing's, stood in the old place seconds longer.
+     */
+    static void nearThenStandIns(Runnable near, Runnable standIns) {
+        try { near.run(); }
+        finally { standIns.run(); }
+    }
+
     /** Fetches the data of the far stand-ins round a place and makes them ahead of a player arriving there, off-thread. */
     private static void standIns(CubeGenerator generator, ServerCubeWorld cubes, int x, int z) {
         if (!generator.farPreviews(io.earthplatform.minecraft.cubic.far.Far.MAX_LEVEL)) return;
@@ -659,9 +669,7 @@ public final class CubicEvents {
             // A famous place lands within sight of its view, which may stand kilometres off the point: fetch about there.
             boolean famous = !Double.isNaN(viewLatitude);
             int[] centre = famous ? withinSight(target, view) : target;
-            // The horizon's stand-ins meanwhile, so they are made by the time the player lands.
-            standIns(earth, cubes, centre[0], centre[1]);
-            earth.prepareNear(centre[0], centre[1]);
+            nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1]), () -> standIns(earth, cubes, centre[0], centre[1]));
             long prepared = System.nanoTime();
             String fetched = Downloads.since(before);
             before = Downloads.totals();
