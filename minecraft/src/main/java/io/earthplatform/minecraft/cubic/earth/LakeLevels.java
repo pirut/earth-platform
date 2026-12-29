@@ -210,8 +210,14 @@ final class LakeLevels {
     }
 
     /** Entries held in memory. */
-    int cached() {
-        int held = tiles.size() + known.size();
+    int cached() { return tiles.size() + known() + held(); }
+
+    /** Parts whose answers are known. */
+    int known() { return known.size(); }
+
+    /** Answers kept for threads that wait for them. */
+    int held() {
+        int held = 0;
         for (Long2ObjectOpenHashMap<Found> found : handed) if (found != null) held += found.size();
         return held;
     }
@@ -506,7 +512,8 @@ final class LakeLevels {
                 largeFollowed.incrementAndGet();
                 Long2ObjectOpenHashMap<Found> found = settle(start, body, body.follow(Integer.MAX_VALUE));
                 again = found.get(start);
-                if (handed[stretch] == null) handed[stretch] = found; else handed[stretch].putAll(found);
+                // A copy, for threads under other locks may have been given the very same map.
+                if (handed[stretch] == null) handed[stretch] = new Long2ObjectOpenHashMap<>(found); else handed[stretch].putAll(found);
             }
             return again;
         } finally { release(stretch); }
@@ -514,11 +521,17 @@ final class LakeLevels {
 
     /** Gives a lock back, and forgets what was found under it once nobody waits. */
     private void release(int stretch) {
-        if (!turns[stretch].hasQueuedThreads()) handed[stretch] = null;
-        turns[stretch].unlock();
+        ReentrantLock turn = turns[stretch];
+        boolean kept;
+        do {
+            if (!turn.hasQueuedThreads()) handed[stretch] = null;
+            kept = handed[stretch] != null;
+            turn.unlock();
+            // The last to wait may have been interrupted meanwhile, and found the lock still held.
+        } while (kept && !turn.hasQueuedThreads() && turn.tryLock());
     }
 
-    /** Judges a body followed to its end, unless it has one answer as a whole, and keeps and returns what is found, of the part asked for at least. */
+    /** Judges a body followed to its end, unless it has one answer as a whole, and keeps and returns what is found, of the part asked for at least. Other threads may get the same map: nobody may change it. */
     private Long2ObjectOpenHashMap<Found> settle(long start, Body body, Found whole) {
         if (whole != null) {
             Long2ObjectOpenHashMap<Found> found = new Long2ObjectOpenHashMap<>();
@@ -771,10 +784,7 @@ final class LakeLevels {
             IntArrayList middle = pool(cells[0], mark, BROADER);
             mine = atOneHeight(cells, middle, mine);
             // What was cut off the pool has no say in its level.
-            int kept = ++pieces;
-            for (int k : mine) piece[k] = kept;
-            middle.removeIf((int k) -> piece[k] != kept);
-            for (int k : mine) piece[k] = mark;
+            middle = within(middle, mine, mark);
             Pool found = judge(mine, middle, turn);
             if (found.answer == SLOPES && middle.size() < mine.size()) {
                 // Lakes over necks half as wide go down like a river; the middle of a river still does.
@@ -801,6 +811,19 @@ final class LakeLevels {
                 if (fringe && !(found.answer.level() && Math.abs(middleUnder(left) - found.middle) > DROP)) for (int k : left) settled[k] = found;
                 else queue(left, waiting);
             }
+        }
+
+        /** The largest joined piece of a pool's middle that is left in the pool, or the whole pool where none is. */
+        private IntArrayList within(IntArrayList middle, IntArrayList pool, int mark) {
+            int kept = ++pieces, own = ++pieces;
+            for (int k : pool) piece[k] = kept;
+            for (int k : middle) if (piece[k] == kept) piece[k] = own;
+            int[] most = {};
+            for (int[] part : apart(middle.toIntArray(), own)) if (part.length > most.length) most = part;
+            for (int k : pool) piece[k] = mark;
+            if (most.length == 0) return pool;
+            Arrays.sort(most);
+            return IntArrayList.wrap(most);
         }
 
         /** A pool less the mouths past its broad water that lead on to other wide water: a lake without a level does not take the edge of a good one. */
@@ -846,14 +869,16 @@ final class LakeLevels {
             for (int k : elsewhere) piece[k] = far;
             for (int[] side : apart(elsewhere.toIntArray(), far)) {
                 int reach = 0, mouth = 0;
-                boolean within = false;
+                boolean within = false, ashore = false;
                 for (int k : side) {
                     reach = Math.max(reach, distance[k]);
                     within |= distance[k] == 0;
+                    for (int d = 0; d < 4; d++) ashore |= next[4 * k + d] < 0 || next[4 * k + d] >= n;
                     for (int d = 0; d < 4; d++) if (next[4 * k + d] >= 0 && next[4 * k + d] < n && piece[next[4 * k + d]] == own) { mouth++; break; }
                 }
-                // A canal round the back of an island lies within the middle, by its shape; a pit in the lake does too, but is open all round.
-                boolean leaves = within ? side.length * 2.5 >= (double) mouth * mouth : reach * 2 >= mouth * SIDEWAYS;
+                // A canal round the back of an island lies within the middle, by its shape. A pit in the lake does too, but
+                // is open all round, and bad readings amid open water are no water of their own, however few.
+                boolean leaves = within ? ashore && side.length * 2.5 >= (double) mouth * mouth : reach * 2 >= mouth * SIDEWAYS;
                 for (int k : side) piece[k] = leaves ? mark : within ? own : others;
             }
             IntArrayList kept = new IntArrayList();
@@ -1147,13 +1172,15 @@ final class LakeLevels {
             int top = distance[farthest(pool, IntArrayList.of(end), own)];
             // By distance, counted out rather than sorted.
             int[] upTo = new int[top + 2];
-            for (int k : pool) upTo[distance[k] + 1]++;
+            int reached = 0;
+            for (int k : pool) if (distance[k] != FAR) { upTo[distance[k] + 1]++; reached++; }
             for (int k = 1; k < upTo.length; k++) upTo[k] += upTo[k - 1];
             FloatArrayList[] sections = new FloatArrayList[SECTIONS];
             for (int s = 0; s < SECTIONS; s++) sections[s] = new FloatArrayList();
             for (int k : pool) {
+                if (distance[k] == FAR) continue;
                 int at = upTo[distance[k]]++;
-                if (!Float.isNaN(metres[k])) sections[(int) ((long) at * SECTIONS / pool.size())].add(metres[k]);
+                if (!Float.isNaN(metres[k])) sections[(int) ((long) at * SECTIONS / reached)].add(metres[k]);
             }
             FloatArrayList heights = new FloatArrayList();
             for (FloatArrayList section : sections) if (!section.isEmpty()) heights.add(quantile(section, 0.5));

@@ -762,4 +762,115 @@ class LakeLevelsTest {
         assertEquals(2, levels.largeFollowed());
         assertTrue(levels.cached() <= 2 * 1024 + 2, "nothing is kept once nobody waits: " + levels.cached());
     }
+
+    @Test
+    void locksDoNotShareWhatTheyHandOn() throws Exception {
+        // The middle lake lies across the line between two locks and is asked for from both sides at once. Then each lock
+        // finds a lake of its own, and stops in the ground of another while a last thread waits for what was found.
+        int[] middles = {LakeLevels.SPAN, 6000, 26000, 11000, 31000};
+        Wet lakes = (x, z) -> { for (int middle : middles) if (circle(middle, 2000, 640).at(x, z)) return true; return false; };
+        long[] parts = new long[3];
+        for (int k = 0; k < 3; k++) {
+            LakeLevels alone = Country.of(lakes, (x, z) -> 100).levels();
+            alone.at(middles[k], 2000);
+            parts[k] = alone.known();
+        }
+        CountDownLatch go = new CountDownLatch(1), stopped = new CountDownLatch(2), on = new CountDownLatch(1);
+        Set<Integer> stops = Collections.synchronizedSet(new HashSet<>());
+        LakeLevels levels = new LakeLevels((x, z) -> lakes.at(x, z) ? Water.LAKE : Water.NONE, (x, z) -> {
+            try {
+                go.await();
+                int stop = Math.abs(x - 11000) < 700 ? 0 : Math.abs(x - 31000) < 700 ? 1 : -1;
+                if (stop >= 0) {
+                    if (stops.add(stop)) stopped.countDown();
+                    on.await();
+                }
+            } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            return 100;
+        }, 1024, 1);
+        List<Thread> threads = new ArrayList<>();
+        AtomicLong right = new AtomicLong();
+        for (int x : new int[] {LakeLevels.SPAN - 200, LakeLevels.SPAN + 200, 6000, 26000, 11000, 31000, 6300, 26300}) {
+            Thread thread = new Thread(() -> { if (levels.at(x, 2000).surface() == 100) right.incrementAndGet(); });
+            threads.add(thread);
+            thread.start();
+            // Each waits before the next one comes: for the ground, for the other's answer or for its lock.
+            while (thread.getState() != Thread.State.WAITING) Thread.sleep(1);
+        }
+        go.countDown();
+        stopped.await();
+        long held = levels.held();
+        on.countDown();
+        for (Thread thread : threads) thread.join();
+        assertEquals(8, right.get());
+        assertEquals(2 * parts[0] + parts[1] + parts[2], held, "each lock holds the middle lake and its own, not the other's");
+        assertEquals(0, levels.held());
+    }
+
+    @Test
+    void nothingIsHeldForAWaiterWhoGaveUp() throws Exception {
+        Wet lake = circle(0, 0, 640);
+        for (int round = 0; round < 30; round++) {
+            java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(1), go = new java.util.concurrent.CountDownLatch(1);
+            LakeLevels levels = new LakeLevels((x, z) -> lake.at(x, z) ? Water.LAKE : Water.NONE, (x, z) -> {
+                reading.countDown();
+                try { go.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                return 100;
+            }, 1, 1);
+            Thread first = new Thread(() -> levels.at(0, 0)), second = new Thread(() -> { try { levels.at(200, 0); } catch (LakeLevels.Interrupted gaveUp) { /* as it should */ } });
+            first.start();
+            reading.await();
+            second.start();
+            while (second.getState() != Thread.State.WAITING) Thread.onSpinWait();
+            go.countDown();
+            // About when the first gives its lock back, a little sooner or later each round.
+            while (levels.known() == 0) Thread.onSpinWait();
+            for (int k = 0; k < round * 40; k++) Thread.onSpinWait();
+            second.interrupt();
+            first.join();
+            second.join();
+            assertEquals(0, levels.held(), "round " + round);
+        }
+    }
+
+    @Test
+    void aFewBadReadingsInOpenWaterLeaveNoHoleOrTower() {
+        Wet lake = circle(0, 0, 173);
+        List<int[]> patches = new ArrayList<>(List.of(new int[] {-51, 13, 24, 18, -25}));
+        Random random = new Random(432);
+        while (patches.size() < 500) {
+            int[] p = {random.nextInt(321) - 160, random.nextInt(321) - 160, 8 + random.nextInt(53), 8 + random.nextInt(53), (6 + random.nextInt(35)) * (random.nextBoolean() ? 1 : -1)};
+            if (Math.hypot(Math.abs(p[0]) + p[2] / 2.0, Math.abs(p[1]) + p[3] / 2.0) < 173 - 12) patches.add(p);
+        }
+        List<int[]> columns = columns(lake, -172, -172, 173, 173, 8);
+        for (int[] p : patches) {
+            LakeLevels levels = Country.of(lake, (x, z) -> lake.at(x, z) && Math.abs(x - p[0]) * 2 < p[2] && Math.abs(z - p[1]) * 2 < p[3] ? 100 + p[4] : 100).levels();
+            for (int[] at : columns) {
+                Answer answer = levels.at(at[0], at[1]);
+                assertTrue(answer.level() && Math.abs(answer.surface() - 100) < 0.5, Arrays.toString(p) + " at " + at[0] + "," + at[1] + ": " + answer);
+            }
+        }
+    }
+
+    @Test
+    void theWidestLakeLyingHighLeavesTheWaterBesideItItsOwnAnswer() {
+        // An arm nearly as wide to the west and a longer, narrower one to the east, both far under the lake between them.
+        Wet west = (x, z) -> Math.hypot(x - Math.clamp(x, -800, 0), z) < 80, east = (x, z) -> Math.hypot(x - Math.clamp(x, 0, 1600), z) < 62, all = either(either(west, east), circle(0, 0, 100));
+        // Read in full, so it has a level.
+        LakeLevels flat = Country.of(all, (x, z) -> x > -60 && x < 140 ? 130 : 100).levels();
+        for (int x : new int[] {-800, -200, 700, 1500}) assertEquals(100, flat.at(x, 0).surface(), 1e-6, "at " + x);
+        assertEquals(130, flat.at(40, 0).surface(), 1e-6);
+        // The arms fall.
+        Wet[] waters = {all, (x, z) -> all.at(x, z) && !(x >= 96 && x < 112 && Math.abs(z) >= 40 && Math.abs(z) < 48)};
+        LakeLevels.Ground[] grounds = {(x, z) -> x > -60 && x < 130 ? 150 : x < 0 ? 100 + 0.02 * x : 100 - 0.011 * (x - 130),
+                // And beside the lake nobody read them; what is left of the broad middle there lies in two parts.
+                (x, z) -> x > -60 && (x < 84 || x < 108 && Math.abs(z) < 24) ? 150 : x > 0 && x < 190 ? Double.NaN : x < 0 ? 100 + 0.02 * x : 100 - 0.011 * (x - 84)};
+        for (int k = 0; k < 2; k++) {
+            LakeLevels levels = Country.of(waters[k], grounds[k]).levels(), backwards = Country.of(waters[k], grounds[k]).levels();
+            assertEquals(150, levels.at(0, 0).surface(), 1e-6);
+            for (int x : new int[] {-800, 700, 1500}) assertEquals(Why.SLOPES, levels.at(x, 0).why(), "at " + x);
+            List<int[]> columns = columns(waters[k], -900, -104, 1700, 104, 11);
+            for (int[] at : columns.reversed()) assertEquals(levels.at(at[0], at[1]), backwards.at(at[0], at[1]));
+        }
+    }
 }
