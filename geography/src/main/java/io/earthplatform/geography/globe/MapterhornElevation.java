@@ -33,8 +33,10 @@ import java.util.function.Supplier;
  * so a zoom 11 without the layer would keep them. Mapterhorn's finer zooms hold more than this grid can show.
  *
  * <p>What a pixel takes depends only on its place, the survey round it and the composite there, never on its
- * tile, so neighbours agree. Zooms agree but for the source's rounding, half a metre at zoom 11: over a sea bed
- * of the composite's it moves a reading of about 1 m by up to half the depth there. Single pixels at the rim of
+ * tile, so neighbours agree. Zooms agree but for the source's rounding, a quarter of a metre at zoom 12: over a sea
+ * bed of the composite's it moves a reading of about 1 m by part of the depth there, and a place that reads just
+ * about {@link #NEAR_SEA} from 0 can be sea at one zoom and ground at another. Zoom 11, in whole metres, is read
+ * from zoom 12 where its rounding could do the same. Single pixels at the rim of
  * a hole or a pit can differ more, as {@link #reach} falls on whole pixels. Along the edge of the list the
  * source eases in over {@link #EDGE} of a zoom-12 tile, some 400 m in Germany. At the shore it does not ease:
  * the composite's false heights would come back along it.
@@ -310,9 +312,26 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         return sums[(j + span) * side + i + span] - sums[j * side + i + span] - sums[(j + span) * side + i] + sums[j * side + i];
     }
 
-    /** A tile's own heights, NaN where the server lacks the source tile; null for none at all. */
+    /**
+     * A tile's own heights, NaN where the server lacks the source tile; null for none at all. Zoom 11 comes in
+     * whole metres: where that could have moved a height across {@link #NEAR_SEA}, the tile is read from the four
+     * of zoom 12 instead. Its own heights alone decide that, so all who ask get the same.
+     */
     private float[] tile(int zoom, int x, int y) {
         List<Piece> pieces = pieces(AREAS, zoom, x, y);
+        float[] metres = tile(zoom, x, y, pieces);
+        if (zoom != MIN_ZOOM || metres == null || pieces.size() > 1 || !unsure(metres)) return metres;
+        return tile(zoom, x, y, List.of(new Piece(CELL_ZOOM, 2 * x, 2 * y), new Piece(CELL_ZOOM, 2 * x + 1, 2 * y),
+                new Piece(CELL_ZOOM, 2 * x, 2 * y + 1), new Piece(CELL_ZOOM, 2 * x + 1, 2 * y + 1)));
+    }
+
+    /** Whether half a metre, the rounding of whole metres, may part a height from its side of {@link #NEAR_SEA}. */
+    private static boolean unsure(float[] metres) {
+        for (float m : metres) if (Math.abs(Math.abs(m) - NEAR_SEA) <= .5f) return true;
+        return false;
+    }
+
+    private float[] tile(int zoom, int x, int y, List<Piece> pieces) {
         List<float[]> sources = load(pieces);
         float[] metres = null;
         for (int p = 0; p < pieces.size(); p++) {

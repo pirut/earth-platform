@@ -294,6 +294,47 @@ class MapterhornElevationTest {
                 }
             }
         }
+        // Over an old pit of the composite's, with ground at -2 m near by, both are ground.
+        tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> i == 13 && j == 248 ? 0 : i < 30 ? -1 : -2));
+        try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+            float[] tile = tileOf(-130);
+            layer.refine(15, 2 * X, 2 * Y, tile);
+            assertEquals(-1, tile[248 * SIZE + 13], 0);
+            assertEquals(-1, tile[248 * SIZE + 14], 0);
+        }
+    }
+
+    /** Zoom 11 takes one file, but the four of zoom 12 where whole metres could hide on which side of the limit a height is. */
+    @Test void zoomElevenReadsFinerTilesOnlyWhereItsRoundingDecides() throws Exception {
+        int x = 1074, y = 652;
+        TileCoverage areas = TileCoverage.load("mapterhorn-v1.txt");
+        for (int q = 0; q < 4; q++) assertTrue(areas.covers(12, 2 * x + (q & 1), 2 * y + (q >> 1)));
+        for (int q = 0; q < 4; q++) tiles.put("/12/" + (2 * x + (q & 1)) + "/" + (2 * y + (q >> 1)) + ".webp", webp((i, j) -> 1.5));
+        otherwise = 404;
+        // Inland, open sea and a clear shore are sure; heights that whole metres round to 1 or 2 are not.
+        for (double[] land : new double[][] {{300, 299, 0}, {0, 0, 0}, {3, 3, 0}, {300, 2, 1}, {0, -1, 1}, {0, 1, 1}, {0, -2, 1}}) {
+            asked.clear();
+            tiles.put("/11/" + x + "/" + y + ".webp", webp((i, j) -> i >= 200 && i < 220 && j >= 200 && j < 220 ? land[1] : land[0]));
+            try (var layer = new MapterhornElevation(base, null, true, 8, 4, Duration.ofSeconds(5))) {
+                float[] tile = tileOf(0);
+                layer.refine(11, x, y, tile);
+                List<String> own = asked.stream().filter(path -> path.startsWith("/12/") || path.equals("/11/" + x + "/" + y + ".webp")).toList();
+                assertEquals(land[2] == 1 ? 5 : 1, own.size(), land[0] + " and " + land[1] + ": " + own);
+                assertEquals(land[2] == 1 || land[0] == 0 ? 0 : land[0], tile[0], 0);
+            }
+        }
+        // A quarter the server lacks leaves today's ground, as at the edge of the list.
+        tiles.remove("/12/" + (2 * x + 1) + "/" + 2 * y + ".webp");
+        try (var layer = new MapterhornElevation(base, null, true, 8, 4, Duration.ofSeconds(5))) {
+            float[] tile = tileOf(40);
+            layer.refine(11, x, y, tile);
+            assertEquals(40, tile[SIZE - 1], 0);
+            assertEquals(1.5, tile[0], 0);
+        }
+        otherwise = 500;
+        try (var layer = new MapterhornElevation(base, null, true, 8, 4, Duration.ofSeconds(5))) {
+            assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> layer.refine(11, x, y, tileOf(40)));
+        }
     }
 
     /** Hambach's mine: the composite has the land before it, 0 or below in places, or a half dug pit. */
@@ -335,13 +376,13 @@ class MapterhornElevationTest {
 
     /** Husum's flats: ground about 0 that coarser source tiles round to 0 must not turn into the composite's at some zooms. */
     @Test void aLowCoastIsTheSameAtEveryZoom() throws Exception {
-        // A z12 cell of the list with all round it listed; heights by place: a flat at 0.34 m, one at 1.13 m that rounds to 1, a marsh at -1.6 m and the sea.
+        // A z12 cell of the list with all round it listed; heights by place: a flat at 0.34 m, one at 1.13 m that rounds to 1, water read at 1.5 m that rounds to 2, a marsh at -1.6 m and the sea.
         int cellX = 2149, cellY = 1304;
         TileCoverage areas = TileCoverage.load("mapterhorn-v1.txt");
         for (int dy = -1; dy <= 2; dy++) for (int dx = -1; dx <= 2; dx++) assertTrue(areas.covers(12, (cellX & ~1) + dx, (cellY & ~1) + dy), dx + "," + dy);
         cellX &= ~1; cellY &= ~1;
         interface Land { double at(double u, double v); }
-        Land land = (u, v) -> u < .25 ? 0 : u < .5 ? .34 : u < .75 ? 1.13 : v < .5 ? -1.6 : -.2;
+        Land land = (u, v) -> u < .25 ? 0 : u < .5 ? .34 : u < .7 ? 1.13 : u < .8 ? 1.5 : v < .5 ? -1.6 : -.2;
         for (int zoom = 11; zoom <= 14; zoom++) {
             int n = zoom == 11 ? 1 : 2, scale = 1 << (zoom - 11), far = Math.min(scale, 2);
             double step = Math.scalb(1.0, 11 - zoom), round = Math.scalb(1.0, 11 - zoom);
@@ -357,7 +398,7 @@ class MapterhornElevationTest {
                 double[][] means = new double[16][];
                 for (int zoom = 15; zoom >= 11; zoom--) {
                     // The middle of each strip, a little below the north edge, clear of what is not on the server.
-                    double[] at = {.12, .4, .65, .9};
+                    double[] at = {.12, .4, .65, .9, .75};
                     means[zoom] = new double[at.length];
                     for (int k = 0; k < at.length; k++) {
                         double px = at[k] * SIZE * (1 << (zoom - 11)), py = .06 * SIZE * (1 << (zoom - 11));
@@ -369,6 +410,8 @@ class MapterhornElevationTest {
                     // Between sea bed and ground: 0.13 m of rounding moves it 1 m, not the 5 m from one to the other.
                     assertEquals(means[15][2], means[zoom][2], 1.1, "high flat, today " + today + ", zoom " + zoom);
                     assertEquals(today < 0 ? today : .34, means[zoom][1], .51, "flat, today " + today + ", zoom " + zoom);
+                    // Open sea read as the water by Cadiz; elsewhere 1.5 m is ground.
+                    assertEquals(today == 0 ? 0 : 1.5, means[zoom][4], 0, "water at 1.5 m, today " + today + ", zoom " + zoom);
                     assertEquals(-1.6, means[zoom][3], .51, "marsh, today " + today + ", zoom " + zoom);
                 }
             }
