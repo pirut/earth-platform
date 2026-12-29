@@ -604,7 +604,7 @@ class EarthForestV2Test {
             }
         }
         for (String[] kind : new String[][]{{"cover 10 beach", "kept"}, {"cover 0 beach", "kept"}, {"cover 80 plains", "cleared"}, {"cover 0 plains", "cleared"}, {"cover 50 plains", "cleared"},
-                {"cover 10 mangrove_swamp", "kept"}, {"place 1 cover 10 swamp", "cleared"}, {"place 3 cover 10 plains", "cleared"}, {"place 4 cover 10 windswept_forest", "cleared"}, {"cover 90 snowy_plains", "cleared"}})
+                {"cover 10 mangrove_swamp", "kept"}, {"place 1 cover 10 swamp", "cleared"}, {"place 3 cover 10 plains", "cleared"}, {"place 4 cover 10 taiga", "cleared"}, {"cover 90 snowy_plains", "cleared"}})
             assertTrue(seen.entrySet().stream().anyMatch(e -> e.getKey().contains(kind[0]) && e.getKey().endsWith(kind[1]) && e.getValue() > 0), String.join(" ", kind) + " in " + seen);
         assertTrue(seen.keySet().stream().noneMatch(k -> k.contains("beach") && k.endsWith("cleared")), "a beach is no clearing");
     }
