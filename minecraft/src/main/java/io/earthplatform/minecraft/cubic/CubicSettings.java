@@ -11,6 +11,7 @@ import io.earthplatform.geography.globe.ElevationLayer;
 import io.earthplatform.geography.globe.GsiElevation;
 import io.earthplatform.geography.globe.HrdemElevation;
 import io.earthplatform.geography.globe.GaLidarElevation;
+import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.IgnElevation;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -535,7 +536,7 @@ public final class CubicSettings {
             else if (IgnElevation.DATASET_ID.equals(ids[i])) layers.add(ign());
             else if (GsiElevation.DATASET_ID.equals(ids[i])) layers.add(gsi());
             else if (SwissAlti3dElevation.ID.equals(ids[i])) layers.add(swiss());
-            else if (GaLidarElevation.ID.equals(ids[i])) layers.add(ga());
+            else if (GaLidarElevation.ID.equals(ids[i])) layers.add(ga((zoom, x, y) -> made[0].mended(zoom, x, y)));
             else if (Dgm5Elevation.ID.equals(ids[i])) layers.add(new Dgm5Elevation());
             else throw new IllegalStateException("Unsupported elevation layer '" + ids[i] + "' in '" + pin + "'");
         }
@@ -678,14 +679,14 @@ public final class CubicSettings {
 
     /**
      * Australia from Geoscience Australia, cached on disk beside the elevation tiles. It finds the sea in the tiles as
-     * they are before any layer. Its server takes seconds a block, so a few go at once.
+     * they are before any layer, read through the first world's source, as those are the same for every world that has
+     * this layer. Its server takes seconds a block, so a few go at once.
      */
-    private static synchronized GaLidarElevation ga() {
+    private static synchronized GaLidarElevation ga(GlobalElevation.Tiles composite) {
         if (ga == null) {
             Path cache = cacheFolder().resolve(GaLidarElevation.ID);
-            TerrariumTileSource composite = tiles(TerrariumTileSource.V2_ID);
             try {
-                ga = new GaLidarElevation(GaLidarElevation.GA_WCS, composite::cleaned, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                ga = new GaLidarElevation(GaLidarElevation.GA_WCS, composite, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
                         64, 6, Duration.ofSeconds(60));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the Geoscience Australia elevation cache at " + cache, failure);
