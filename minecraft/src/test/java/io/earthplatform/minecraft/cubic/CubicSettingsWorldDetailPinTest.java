@@ -89,7 +89,9 @@ class CubicSettingsWorldDetailPinTest {
         assertFalse(CubicSettings.isForestV1(null));
         assertFalse(CubicSettings.isForestV1(""));
         assertTrue(CubicSettings.isForestV1(EarthGenerator.FOREST_V1));
-        assertThrows(IllegalStateException.class, () -> CubicSettings.isForestV1("v2"));
+        assertFalse(CubicSettings.isForestV1("v2"));
+        assertEquals("v2", CubicSettings.forestVersion("v2"));
+        assertThrows(IllegalStateException.class, () -> CubicSettings.isForestV1("v3"));
     }
 
     @Test
@@ -115,7 +117,10 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinShore(props, EarthGenerator.SHORE_V2);
         assertEquals("v2", props.getProperty("earth.shore"));
         assertThrows(IllegalStateException.class, () -> CubicSettings.pinShore(new Properties(), "true"));
+        CubicSettings.pinForest(props, EarthGenerator.FOREST_V2);
+        assertEquals("v2", props.getProperty("earth.forest"));
         assertThrows(IllegalStateException.class, () -> CubicSettings.pinForest(new Properties(), "v0"));
+        assertThrows(IllegalStateException.class, () -> CubicSettings.pinForest(new Properties(), "v3"));
     }
 
     @TempDir Path tempDir;
@@ -220,7 +225,7 @@ class CubicSettingsWorldDetailPinTest {
         CubicSettings.pinEarth(streets, EarthSettings.defaults(), "", true);
         byte[] saved = Files.readAllBytes(streets.resolve("generator.properties"));
         assertEquals("streets-v4", loadProps(streets).getProperty("earth.cityStyle"));
-        assertPins(loadProps(streets), "v2", "v2", "v1");
+        assertPins(loadProps(streets), "v3", "v2", "v1");
         // Neither an older city nor a wilderness save changes under the settings.
         assertFalse(((CityEarthGenerator) open(plain)).streetCities());
         assertFalse(open(plain).shoreV2());
@@ -256,6 +261,30 @@ class CubicSettingsWorldDetailPinTest {
             byte[] kept = Files.readAllBytes(world.resolve("generator.properties"));
             assertThrows(IllegalStateException.class, () -> open(world), bad[0] + "=" + bad[1]);
             assertArrayEquals(kept, Files.readAllBytes(world.resolve("generator.properties")));
+        }
+    }
+
+    @Test
+    void unreleasedForestNeedsAnExplicitSettingAndStaysSaved() throws Exception {
+        Path plain = tempDir.resolve("plain-forest");
+        CubicSettings.pinEarth(plain, EarthSettings.defaults(), "");
+        assertPins(loadProps(plain), "v3", "v1", "v1");
+
+        System.setProperty(SYS_KEYS[2], "v2");
+        for (boolean pinFirst : new boolean[]{true, false}) {
+            System.setProperty(SYS_KEYS[2], "v2");
+            Path world = tempDir.resolve("forest-v2-" + pinFirst);
+            if (pinFirst) CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+            assertDetail(open(world), "v3", "v1", "v2");
+            assertPins(loadProps(world), "v3", "v1", "v2");
+            assertDetail(open(plain), "v3", "v1", "v1");
+            byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
+            clearPinProperties();
+            EarthGenerator reopened = open(world);
+            assertDetail(reopened, "v3", "v1", "v2");
+            assertArrayEquals(saved, Files.readAllBytes(world.resolve("generator.properties")));
+            reopened.enableForestV1();
+            assertDetail(reopened, "v3", "v1", "v1");
         }
     }
 
@@ -349,7 +378,7 @@ class CubicSettingsWorldDetailPinTest {
         int index = 0;
         for (String relief : new String[]{"", "v1", "v2", "v3"}) {
             for (String shore : new String[]{"", "v1"}) {
-                for (String forest : new String[]{"", "v1"}) {
+                for (String forest : new String[]{"", "v1", "v2"}) {
                     Path world = tempDir.resolve("historical-" + index++);
                     // Write a historical generator file directly: current creation defaults must not build this fixture.
                     Map<String, String> detail = new HashMap<>();
@@ -393,8 +422,8 @@ class CubicSettingsWorldDetailPinTest {
     @Test
     void unknownJvmValuesFailBeforeEitherCreationPathSavesAWorld() throws Exception {
         for (String key : SYS_KEYS) {
-            for (String invalid : new String[]{"v99", "true", " ", "FALSE", "v0", "v2", "v3", "v4"}) {
-                if (!key.endsWith(".forest") && invalid.equals("v2") || key.endsWith(".relief") && invalid.equals("v3")) continue;
+            for (String invalid : new String[]{"v99", "true", " ", "FALSE", "v0", "v3", "v4"}) {
+                if (key.endsWith(".relief") && invalid.equals("v3")) continue;
                 clearPinProperties();
                 System.setProperty(key, invalid);
                 for (boolean pinFirst : new boolean[]{true, false}) {
@@ -413,8 +442,8 @@ class CubicSettingsWorldDetailPinTest {
     void unknownSavedPinsRemainStrictIncludingFalse() throws Exception {
         setPinProperties("false", "false", "false");
         for (String key : new String[]{"earth.relief", "earth.shore", "earth.forest"}) {
-            for (String invalid : new String[]{"v99", "true", "false", " ", "v0", "v2", "v3", "v4"}) {
-                if (!key.equals("earth.forest") && invalid.equals("v2") || key.equals("earth.relief") && invalid.equals("v3")) continue;
+            for (String invalid : new String[]{"v99", "true", "false", " ", "v0", "v3", "v4"}) {
+                if (key.equals("earth.relief") && invalid.equals("v3")) continue;
                 Path world = tempDir.resolve("bad-saved-" + key + "-" + invalid);
                 writeEarthProperties(world, Map.of(key, invalid));
                 byte[] saved = Files.readAllBytes(world.resolve("generator.properties"));
@@ -436,7 +465,8 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals("v3".equals(relief), earth.reliefV3());
         assertEquals(!shore.isEmpty(), earth.shoreV1(), "v2 keeps v1's rules");
         assertEquals("v2".equals(shore), earth.shoreV2());
-        assertEquals("v1".equals(forest), earth.forestV1());
+        assertEquals(!forest.isEmpty(), earth.forestV1(), "v2 keeps v1's rules");
+        assertEquals("v2".equals(forest), earth.forestV2());
         String stamp = "";
         if (!relief.isEmpty()) stamp = "relief=" + relief;
         if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + shore;
