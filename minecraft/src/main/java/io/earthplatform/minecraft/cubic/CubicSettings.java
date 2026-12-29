@@ -212,7 +212,9 @@ public final class CubicSettings {
                 String shore = shoreVersion(properties.getProperty("earth.shore", ""), file);
                 if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
                 else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
-                if (forestV1(properties.getProperty("earth.forest", ""), file)) earth.enableForestV1();
+                String forest = forestVersion(properties.getProperty("earth.forest", ""), file);
+                if (EarthGenerator.FOREST_V1.equals(forest)) earth.enableForestV1();
+                else if (EarthGenerator.FOREST_V2.equals(forest)) earth.enableForestV2();
                 yield earth;
             }
             default -> throw new IllegalStateException("Unknown cubic generator '" + id + "' in " + file);
@@ -333,14 +335,8 @@ public final class CubicSettings {
         if (CityEarthGenerator.Style.STREETS_V4.pin().equals(value)) return CityEarthGenerator.Style.STREETS_V4;
         throw new IllegalStateException("Unsupported earth.cityStyle '" + value + "' in -Dearthplatform.earth.cityStyle");
     }
-    /** New worlds use forest v1 unless explicitly off. */
-    static String forestSetting() { return detailV1Property("earthplatform.earth.forest", "earth.forest", EarthGenerator.FOREST_V1); }
-
-    private static String detailV1Property(String systemProperty, String pinKey, String expected) {
-        String value = newWorldDetailSetting(systemProperty, expected);
-        if (value.isEmpty() || expected.equals(value)) return value;
-        throw new IllegalStateException("Unsupported " + pinKey + " '" + value + "' in -D" + systemProperty);
-    }
+    /** New worlds use forest v1 unless explicitly set to the unreleased v2, or off. */
+    static String forestSetting() { return forestVersion(newWorldDetailSetting("earthplatform.earth.forest", EarthGenerator.FOREST_V1)); }
 
     /** Only absent JVM properties choose defaults; explicit empty values retain their historical off behavior. */
     private static String newWorldDetailSetting(String systemProperty, String defaultVersion) {
@@ -357,12 +353,9 @@ public final class CubicSettings {
         String version = shoreVersion(value);
         if (!version.isEmpty()) properties.setProperty("earth.shore", version);
     }
-    static void pinForest(Properties properties, String value) { pinOptInV1(properties, "earth.forest", value, EarthGenerator.FOREST_V1); }
-
-    private static void pinOptInV1(Properties properties, String key, String value, String expected) {
-        if (value == null || value.isEmpty()) return;
-        if (!expected.equals(value)) throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
-        properties.setProperty(key, expected);
+    static void pinForest(Properties properties, String value) {
+        String version = forestVersion(value);
+        if (!version.isEmpty()) properties.setProperty("earth.forest", version);
     }
 
     static String reliefVersion(String value) {
@@ -377,15 +370,15 @@ public final class CubicSettings {
         throw new IllegalStateException("Unsupported earth.shore '" + value + "'");
     }
 
+    static String forestVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (EarthGenerator.FOREST_V1.equals(value) || EarthGenerator.FOREST_V2.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.forest '" + value + "'");
+    }
+
     static boolean isReliefV1(String value) { return EarthGenerator.RELIEF_V1.equals(reliefVersion(value)); }
     static boolean isShoreV1(String value) { return EarthGenerator.SHORE_V1.equals(shoreVersion(value)); }
-    static boolean isForestV1(String value) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1); }
-
-    private static boolean parseV1Pin(String key, String value, String expected) {
-        if (value == null || value.isEmpty()) return false;
-        if (expected.equals(value)) return true;
-        throw new IllegalStateException("Unsupported " + key + " '" + value + "'");
-    }
+    static boolean isForestV1(String value) { return EarthGenerator.FOREST_V1.equals(forestVersion(value)); }
 
     private static String reliefVersion(String value, Path file) {
         try { return reliefVersion(value); }
@@ -395,11 +388,9 @@ public final class CubicSettings {
         try { return shoreVersion(value); }
         catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.shore '" + value + "' in " + file, failure); }
     }
-    private static boolean forestV1(String value, Path file) { return parseV1Pin("earth.forest", value, EarthGenerator.FOREST_V1, file); }
-
-    private static boolean parseV1Pin(String key, String value, String expected, Path file) {
-        try { return parseV1Pin(key, value, expected); }
-        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported " + key + " '" + value + "' in " + file, failure); }
+    private static String forestVersion(String value, Path file) {
+        try { return forestVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.forest '" + value + "' in " + file, failure); }
     }
 
     private static void store(Path folder, Properties properties) throws IOException {

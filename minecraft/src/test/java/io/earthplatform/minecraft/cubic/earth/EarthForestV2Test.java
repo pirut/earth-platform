@@ -1,0 +1,306 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.IntBinaryOperator;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** {@code earth.forest=v2}: clearings the canopy map shows inside mapped forest, and the tree line. */
+class EarthForestV2Test {
+    private static final int KELVIN = 2732;
+
+    @BeforeAll static void boot() throws Exception { EarthForestPlacementTest.boot(); }
+    @AfterAll static void restoreTags() { EarthForestPlacementTest.restoreTags(); }
+
+    /** Forest everywhere on level ground under one climate, with canopy readings chosen by the test. */
+    private static final class Forest implements AutoCloseable {
+        final HttpServer chelsa;
+        final EarthShorelineTest.SyntheticWorld world;
+        final ClimateSource climate;
+        final double latitude;
+        /** The middle of a 16-block canopy column near home, where the test's clearing is centred. */
+        final int x, z;
+
+        Forest(double latitude, double longitude, double mean, double warmest, double rain, int koppen) throws Exception {
+            this.latitude = latitude;
+            chelsa = EarthForestPlacementTest.chelsa((int) (KELVIN + mean * 10), (int) (KELVIN + warmest * 10), (int) (rain * 10), koppen);
+            world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude,
+                    (dx, dz) -> EarthForestPlacementTest.HEIGHT, (dx, dz) -> WorldCoverSource.TREE_COVER);
+            climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10));
+            x = (world.homeX >> 4 << 4) + 8;
+            z = (world.homeZ >> 4 << 4) + 8;
+        }
+
+        EarthGenerator generator(int version, IntBinaryOperator canopy) {
+            EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(latitude, 9.3),
+                    world.tiles, world.cover, climate, null);
+            earth.customTrees(true);
+            earth.setCanopyReadings(canopy);
+            if (version == 1) earth.enableForestV1();
+            if (version == 2) earth.enableForestV2();
+            return earth;
+        }
+
+        /** 20 m of canopy with a 40-block square of another reading: its middle three columns each way. */
+        IntBinaryOperator hole(int metres) {
+            return (cx, cz) -> Math.abs((cx << 4) + 8 - x) <= 20 && Math.abs((cz << 4) + 8 - z) <= 20 ? metres : 20;
+        }
+
+        /** Trunks in the {@code width} blocks square round the clearing's middle. */
+        EarthForestPlacementTest.Count trees(EarthGenerator earth, int width) {
+            return EarthForestPlacementTest.near(earth, x - width / 2, x + width / 2 - 1, z - width / 2, z + width / 2);
+        }
+
+        Surface surface(EarthGenerator earth, int x, int z) {
+            int[] at = new int[2];
+            earth.ground(x, z, at);
+            return earth.surface(x, z, at[0], at[1], 0, 1, null);
+        }
+
+        @Override public void close() {
+            climate.close();
+            world.close();
+            chelsa.stop(0);
+        }
+    }
+
+    private static Forest temperate() throws Exception { return new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB); }
+    private static Forest boreal() throws Exception { return new Forest(62, 9.3, -4, 14, 600, ClimateSource.DFC); }
+
+    @Test void aFortyBlockClearingInTallForestHasNoTrunksInItsMiddle() throws Exception {
+        try (Forest at = temperate()) {
+            var v1 = at.trees(at.generator(1, at.hole(0)), 24);
+            assertTrue(v1.trunks() > 0, "the fixture is wooded without v2: " + v1);
+            EarthGenerator earth = at.generator(2, at.hole(0));
+            assertEquals(0, at.trees(earth, 24).trunks());
+            Surface meadow = at.surface(earth, at.x, at.z);
+            assertTrue(meadow.trees() == 0 && meadow.grass() > 0 && meadow.top().is(Blocks.GRASS_BLOCK), meadow.toString());
+            // The forest round it stands as v1 grows it.
+            for (int d = -200; d <= 200; d += 7) if (Math.abs(d) > 48) {
+                Surface old = at.surface(at.generator(1, at.hole(0)), at.x + d, at.z);
+                assertEquals(old, at.surface(earth, at.x + d, at.z), "at " + d);
+            }
+            // The clearing shows in the distance too, wherever a canopy reading is used.
+            int[] ground = new int[2];
+            earth.ground(at.x, at.z, ground);
+            for (int voxel : new int[]{2, 4, 8}) assertEquals(0, earth.surface(at.x, at.z, ground[0], ground[1], 0, voxel, null).trees());
+            assertTrue(earth.surface(at.x, at.z, ground[0], ground[1], 0, 16, null).trees() > 0, "coarser levels have no reading yet");
+        }
+    }
+
+    @Test void missingReadingsLeaveTheForestAsItWas() throws Exception {
+        try (Forest at = temperate()) {
+            EarthGenerator v1 = at.generator(1, (cx, cz) -> -1), v2 = at.generator(2, (cx, cz) -> -1);
+            var trees = at.trees(v2, 64);
+            assertTrue(trees.trunks() > 0);
+            assertEquals(at.trees(v1, 64), trees);
+        }
+    }
+
+    @Test void theNorthClearsToBorealGroundAndKeepsItsLowForest() throws Exception {
+        try (Forest at = boreal()) {
+            EarthGenerator clearing = at.generator(2, at.hole(0));
+            assertEquals(0, at.trees(clearing, 24).trunks());
+            Surface ground = at.surface(clearing, at.x, at.z);
+            assertTrue(ground.biome().is(Biomes.TAIGA), ground.toString());
+            assertTrue(ground.top().is(Blocks.GRASS_BLOCK) || ground.top().is(Blocks.MOSS_BLOCK) || ground.top().is(Blocks.PODZOL), ground.toString());
+
+            EarthGenerator v1 = at.generator(1, (cx, cz) -> 2), v2 = at.generator(2, (cx, cz) -> 2);
+            var before = at.trees(v1, 96);
+            var low = at.trees(v2, 96);
+            assertTrue(low.trunks() > 0, "2 m of canopy in the taiga is forest");
+            assertTrue(low.density() > before.density() * 0.4 && low.density() < before.density() * 0.6, before + " / " + low);
+            // Low even beside tall trees, whose height the readings round it would lend it.
+            int x = at.x + 12;
+            EarthGenerator beside = at.generator(2, at.hole(2));
+            assertTrue(at.surface(beside, x, at.z).trees() > 0, at.surface(beside, x, at.z).toString());
+            assertTrue(beside.canopy(x, at.z) >= 1 && beside.canopy(x, at.z) <= 5, "aims for " + beside.canopy(x, at.z));
+            assertTrue(at.generator(1, at.hole(2)).canopy(x, at.z) > 10);
+        }
+    }
+
+    @Test void aBitterlyColdClearingLiesUnderSnowLikeTheForestRoundIt() throws Exception {
+        try (Forest at = new Forest(62, 9.3, -12, 14, 400, ClimateSource.DFD)) {
+            Surface ground = at.surface(at.generator(2, at.hole(0)), at.x, at.z);
+            assertEquals(0, ground.trees());
+            assertTrue(ground.biome().is(Biomes.SNOWY_PLAINS), ground.toString());
+        }
+    }
+
+    @Test void noTreeGrowsUnderSixDegreesOfSummer() throws Exception {
+        try (Forest at = new Forest(50.3, 9.3, -2, 5, 1200, ClimateSource.ET)) {
+            assertTrue(at.trees(at.generator(1, (cx, cz) -> 10), 96).trunks() > 0);
+            for (int reading : new int[]{10, -1}) assertEquals(new EarthForestPlacementTest.Count(0, 0), at.trees(at.generator(2, (cx, cz) -> reading), 96));
+        }
+        try (Forest at = new Forest(50.3, 9.3, -1, 7, 1200, ClimateSource.ET)) {
+            assertTrue(at.trees(at.generator(2, (cx, cz) -> 10), 96).trunks() > 0, "tall trees stand down to seven");
+        }
+    }
+
+    /** The surface of mapped cover at home with a canopy reading, for a climate handed in rather than read. */
+    private static Surface covered(Forest at, int version, int code, int reading, double steep, int metres, EarthGenerator.Local local) {
+        return at.generator(version, (cx, cz) -> reading).covered(code, at.x, at.z, EarthGenerator.SEA + metres, local, steep, 50, 0, 1);
+    }
+
+    private static Surface wood(Forest at, int version, int reading, double steep, int metres, EarthGenerator.Local local) {
+        return covered(at, version, WorldCoverSource.TREE_COVER, reading, steep, metres, local);
+    }
+
+    private static final EarthGenerator.Local MILD = new EarthGenerator.Local(ClimateZone.OCEANIC, 10, 17, 1000, ClimateSource.CFB);
+
+    @Test void steepSlopesThinButNeverClear() throws Exception {
+        try (Forest at = temperate()) {
+            int before = wood(at, 1, 0, 1.0, 300, MILD).trees(), after = wood(at, 2, 0, 1.0, 300, MILD).trees();
+            assertTrue(before > 10);
+            assertEquals(before / 2.0, after, 0.6);
+            assertEquals(0, wood(at, 2, 0, 0.7, 300, MILD).trees());
+            EarthGenerator.Local taiga = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -4, 13, 600, ClimateSource.DFC);
+            assertTrue(wood(at, 2, 0, 1.0, 300, taiga).trees() > 0);
+        }
+    }
+
+    @Test void densityRisesFromHalfToFullBetweenThreeAndFiveMetres() throws Exception {
+        try (Forest at = temperate()) {
+            int full = wood(at, 1, 20, 0.1, 300, MILD).trees();
+            assertEquals(0, wood(at, 2, 2, 0.1, 300, MILD).trees());
+            assertEquals(full * 0.5, wood(at, 2, 3, 0.1, 300, MILD).trees(), 0.6);
+            assertEquals(full * 0.75, wood(at, 2, 4, 0.1, 300, MILD).trees(), 0.6);
+            assertEquals(wood(at, 1, 5, 0.1, 300, MILD), wood(at, 2, 5, 0.1, 300, MILD));
+        }
+    }
+
+    @Test void tallForestNearTheTreeLineIsMadeOfTheMapsOwnKinds() throws Exception {
+        // Broadleaf country: Mercator keeps x and z near this place whatever climate the test hands in.
+        double[] mix = new double[2];
+        assertTrue(ForestTypes.get().at(LEAFY_LAT, LEAFY_LON, mix) && mix[0] < 0.01, "needle share " + mix[0]);
+        EarthGenerator.Local high = new EarthGenerator.Local(ClimateZone.TUNDRA, 1, 8, 1200, ClimateSource.ET);
+        try (Forest at = new Forest(LEAFY_LAT, LEAFY_LON, 10, 18, 1200, ClimateSource.CFB)) {
+            for (int reading : new int[]{12, 5, 4, -1}) {
+                EarthGenerator v1 = at.generator(1, (cx, cz) -> reading), v2 = at.generator(2, (cx, cz) -> reading);
+                v1.enableForestTypes();
+                v2.enableForestTypes();
+                Surface before = v1.covered(WorldCoverSource.TREE_COVER, at.x, at.z, EarthGenerator.SEA + 1200, high, 0.1, 50, 0, 1);
+                Surface after = v2.covered(WorldCoverSource.TREE_COVER, at.x, at.z, EarthGenerator.SEA + 1200, high, 0.1, 50, 0, 1);
+                assertEquals(10, before.spruce());
+                if (reading >= 5) {
+                    assertEquals(0, after.spruce(), after.toString());
+                    assertTrue(after.trees() > before.trees() * 3 / 2, before + " / " + after);
+                } else assertEquals(10, after.spruce());
+                if (reading < 0) assertEquals(before, after);
+            }
+        }
+    }
+
+    private static final double LEAFY_LAT = 44.0, LEAFY_LON = 12.5;
+
+    @Test void lowGrowthOnCoolMountainsIsTheDwarfBeltAndInTheTaigaIsForest() throws Exception {
+        try (Forest at = temperate()) {
+            for (double warmest : new double[]{7, 9.5, 10.8}) {
+                ClimateZone zone = ClimateZone.of(ClimateSource.DFC, 1, warmest);
+                Surface belt = wood(at, 2, 2, 0.1, 1700, new EarthGenerator.Local(zone, 1, warmest, 1400, ClimateSource.DFC));
+                assertTrue(belt.trees() == 0 && belt.ferns() && belt.grass() > 0 && belt.top().is(Blocks.GRASS_BLOCK), warmest + ": " + belt);
+                assertTrue(wood(at, 2, 6, 0.1, 1700, new EarthGenerator.Local(zone, 1, warmest, 1400, ClimateSource.DFC)).trees() > 0);
+            }
+            // Taimyr and northern Quebec have summers as cool, and their low larch and spruce are the forest itself.
+            EarthGenerator.Local edge = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -12, 10, 300, ClimateSource.DFC);
+            assertTrue(wood(at, 2, 2, 0.1, 60, edge).trees() > 0);
+            assertTrue(wood(at, 2, 2, 0.1, 1700, edge).trees() > 0);
+        }
+    }
+
+    @Test void thinWoodlandOfDryCountryClearsOnlyWhereItReadsBare() throws Exception {
+        try (Forest at = temperate()) {
+            EarthGenerator.Local cerrado = new EarthGenerator.Local(ClimateZone.TROPICAL_DRY, 22, 24, 1500, ClimateSource.AW);
+            EarthGenerator.Local dehesa = new EarthGenerator.Local(ClimateZone.MEDITERRANEAN, 16, 25, 600, ClimateSource.CSA);
+            for (EarthGenerator.Local local : List.of(cerrado, dehesa)) {
+                int before = wood(at, 1, 2, 0.1, 300, local).trees();
+                assertEquals(before / 2.0, wood(at, 2, 2, 0.1, 300, local).trees(), 0.6, local.toString());
+                assertEquals(0, wood(at, 2, 0, 0.1, 300, local).trees(), local.toString());
+            }
+            EarthGenerator.Local pinyon = new EarthGenerator.Local(ClimateZone.COLD_STEPPE, 9, 20, 350, ClimateSource.BSK);
+            assertTrue(wood(at, 2, 0, 0.1, 300, pinyon).trees() > 0, "steppe woods read bare where they stand");
+            EarthGenerator.Local highDry = new EarthGenerator.Local(ClimateZone.COLD_STEPPE, 5, 10, 350, ClimateSource.BSK);
+            assertTrue(wood(at, 2, 2, 0.1, 3400, highDry).trees() > 0, "nor does juniper on dry plateaus make way for dwarf pine");
+            EarthGenerator.Local cascades = new EarthGenerator.Local(ClimateZone.MEDITERRANEAN, 4, 13, 2000, ClimateSource.CSB);
+            assertEquals(0, wood(at, 2, 2, 0.1, 300, cascades).trees(), "mountain conifers have real meadows");
+        }
+    }
+
+    @Test void highMeadowsGrowSpruceOnlyWhereSomethingStands() throws Exception {
+        EarthGenerator.Local alp = new EarthGenerator.Local(ClimateZone.CONTINENTAL, 3, 12, 1500, ClimateSource.DFB);
+        try (Forest at = temperate()) {
+            for (int reading : new int[]{0, 2, 3, 12, -1}) {
+                Surface before = covered(at, 1, WorldCoverSource.GRASSLAND, reading, 0.1, 1600, alp);
+                Surface after = covered(at, 2, WorldCoverSource.GRASSLAND, reading, 0.1, 1600, alp);
+                assertEquals(12, before.trees());
+                assertEquals(reading >= 0 && reading < 3 ? 0 : 12, after.trees(), "at " + reading + " m");
+                assertEquals(before.biome(), after.biome());
+            }
+        }
+    }
+
+    @Test void aClearingIsTheSameWhicheverCubeOrThreadAsksFirst() throws Exception {
+        try (Forest at = temperate()) {
+            EarthGenerator one = at.generator(2, at.hole(0)), many = at.generator(2, at.hole(0));
+            int cy = one.surfaceY(at.x, at.z) >> 4;
+            // Cubes across the clearing and past its edges on every side.
+            List<int[]> cubes = new ArrayList<>();
+            for (int i = -3; i <= 3; i++) for (int j = -3; j <= 3; j++) for (int k = 0; k <= 1; k++) cubes.add(new int[]{(at.x >> 4) + i, cy + k, (at.z >> 4) + j});
+            List<LevelChunkSection> forward = new ArrayList<>();
+            for (int[] c : cubes) forward.add(one.generate(c[0], c[1], c[2]));
+            List<int[]> backward = new ArrayList<>(cubes);
+            Collections.reverse(backward);
+            List<LevelChunkSection> shuffled = new ArrayList<>();
+            try (var pool = Executors.newFixedThreadPool(8)) {
+                List<Future<LevelChunkSection>> jobs = new ArrayList<>();
+                for (int[] c : backward) jobs.add(pool.submit(() -> many.generate(c[0], c[1], c[2])));
+                for (var job : jobs) shuffled.add(job.get());
+            }
+            Collections.reverse(shuffled);
+            for (int c = 0; c < cubes.size(); c++) for (int i = 0; i < 4096; i++) {
+                int x = i & 15, y = i >> 8, z = i >> 4 & 15;
+                assertEquals(forward.get(c).getBlockState(x, y, z), shuffled.get(c).getBlockState(x, y, z), "cube " + c + " block " + i);
+            }
+        }
+    }
+
+    /** Recorded on the commit before v2, with 2 m of canopy everywhere, which v2 would clear. */
+    @Test void olderAndUnpinnedWorldsKeepTheirExactBlocks() throws Exception {
+        try (Forest at = temperate(); Forest north = boreal()) {
+            assertEquals(OLD, List.of(blocks(at, 0), blocks(at, 1), blocks(north, 0), blocks(north, 1)));
+            assertFalse(OLD.contains(blocks(at, 2)), "the readings matter to v2");
+        }
+    }
+
+    private static final List<Long> OLD = List.of(8808659764435301343L, 2016675978134124840L, -8153337510356998324L, -4520072888167480365L);
+
+    private static long blocks(Forest at, int version) {
+        EarthGenerator earth = at.generator(version, null);
+        earth.setStandOverride(2.0);
+        int cy = earth.surfaceY(at.x, at.z) >> 4;
+        long hash = 7;
+        for (int i = -2; i <= 2; i++) for (int j = -2; j <= 2; j++) for (int k = 0; k <= 1; k++) {
+            LevelChunkSection cube = earth.generate((at.x >> 4) + i, cy + k, (at.z >> 4) + j);
+            for (int b = 0; b < 4096; b++) hash = hash * 31 + cube.getBlockState(b & 15, b >> 8, b >> 4 & 15).toString().hashCode();
+        }
+        return hash;
+    }
+}

@@ -54,17 +54,26 @@ A world saves its elevation sources at creation. Bare-earth corrections follow t
 
 ### World detail
 
-New worlds enable all three ground and forest detail modes without JVM arguments: relief `v2`, shore `v1` and forest `v1`. The flags are independent and have no toggle in the settings files or on the config screen. Use `false` to leave one mode out of a new world. Relief also accepts `v1` or `v2`; shore accepts `v1` or the experimental `v2`; forest accepts `v1`. An explicit empty value keeps the previous off behavior. Any other value stops world creation with an error.
+New worlds enable all three ground and forest detail modes without JVM arguments: relief `v2`, shore `v1` and forest `v1`. The flags are independent and have no toggle in the settings files or on the config screen. Use `false` to leave one mode out of a new world. Relief also accepts `v1` or `v2`; shore accepts `v1` or the experimental `v2`; forest accepts `v1` or the unreleased `v2`. An explicit empty value keeps the previous off behavior. Any other value stops world creation with an error.
 
 | Flag | Default | What the mode does in a new world | Read in |
 | --- | --- | --- | --- |
 | `earthplatform.earth.relief` | `v2` | On dry, natural ground (trees, shrubs, grass, bare, moss and lichen) more than 4 blocks above sea level, shows cliffs, rock outcrops, scree and, in drier country, coarse dirt in hollows, chosen from the surveyed slope and shape, with rock types from the lithology map where the world has it. Changes materials only, not heights. Skips towns, ground next to water and layered-rock country | `CubicSettings`, `ReliefRock` |
 | `earthplatform.earth.shore` | `v1` | Makes lakes and rivers shallow by the bank and deeper gradually, and picks lake, river and sea beds (sand, gravel, clay, mud, rock; coral in warm, shallow, gently sloping sea) from depth, temperature and slope. Freezing water and glacial and warm-lagoon lakes keep their usual beds | `CubicSettings`, `ShoreRules` |
-| `earthplatform.earth.forest` | `v1` | Varies forests with climate, season type, slope and nearby open land: tree density, some ground cover, the mix of tree kinds, regional tree shapes, and canopy height where the canopy map has one. Forest margins next to open land are thinner and lower | `CubicSettings`, `EarthForestRules` |
+| `earthplatform.earth.forest` | `v1` | Varies forests with climate, season type, slope and nearby open land: tree density, some ground cover, the mix of tree kinds, regional tree shapes, and canopy height where the canopy map has one. Forest margins next to open land are thinner and lower | `CubicSettings`, `EarthForestRules`, `EarthForestV2` |
 
 `-Dearthplatform.earth.relief=v2` uses the same material rules as v1, but requires sustained steep rise on both uphill intervals before placing scree below a face. It also reads a column's slope no steeper than the sustained flanks around it, and weakens ribs and hollows by as much as the inner gradient differs from those flanks. This reduces false scree, outcrops and soil patches at survey joins, without extra elevation samples or height changes. It does not detect every join. On curved ground, especially features running diagonally to the grid, v2 can read gentler than v1 and show fewer materials. V1 keeps its original behavior.
 
 `-Dearthplatform.earth.shore=v2` is experimental and is never chosen by default. It starts out identical to v1. Its rules may change until the first public release that offers it, when they freeze, so ground made with it before then can stop matching newly made ground in the same world.
+
+`-Dearthplatform.earth.forest=v2` is unreleased, is never chosen by default and may still change until the first public release that offers it, so ground made with it before then can stop matching newly made ground in the same world. It keeps all of v1 and adds:
+
+- **Clearings in mapped forest.** Whether trees stand is decided by the canopy height map right at the column, not by the tallest of nine readings around it, which still sets how tall trees are. Under 3 m is a meadow without trees; between 5 and 3 m the trees thin from full to half. Ground without a reading is unchanged. Slopes steeper than about 45° only thin, because shade makes them read low.
+- **Naturally thin or low forest.** In subarctic, subpolar and tundra climates, savanna and warm dry-summer country, only a reading under 1 m clears; 1 to 3 m keeps half the trees, and low ones in the cold. Woods in desert and steppe climates thin but never clear.
+- **A tree line.** No trees where the warmest quarter averages under 6 °C. On mountains above 1,000 m, where it averages 6 to 11 °C and the canopy reads 1 to 3 m, grass and ferns stand in for dwarf pine. Forest of 5 m and more in tundra climates follows the forest type map at normal density.
+- **High meadows.** Mapped subalpine grass grows its scattered spruce only where the canopy reads 3 m or more, or has no reading.
+
+The clearings show up to 8-block voxels, as far as the canopy map is read. Coarser distant levels still show closed forest there.
 
 For example, `-Dearthplatform.earth.shore=false` disables shore detail for new worlds while keeping the relief and forest defaults. Each choice is saved when a world is made (`earth.relief`, `earth.shore`, `earth.forest`); disabled modes have no pin. Reopening a world uses its saved pins regardless of the current JVM flags. Existing worlds with missing or empty pins keep those modes off, saved relief `v1` and `v2` keep their respective behavior, and unknown saved values still stop loading with an error. A saved value of `false` is not supported; the opt-out applies only to the JVM flag when creating a world.
 
