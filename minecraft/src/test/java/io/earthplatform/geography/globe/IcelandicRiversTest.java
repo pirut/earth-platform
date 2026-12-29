@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -15,6 +23,8 @@ class IcelandicRiversTest {
     private static final double[] SCALES = {1, 1.265, 2};
     private static final GeoPoint SELJALANDSFOSS = new GeoPoint(63.6156, -19.9889);
     private static final GeoPoint SKOGAFOSS = new GeoPoint(63.5321, -19.5114);
+    /** Mercator metres per stored step of the bundled data. */
+    private static final double UNIT = 4;
 
     private static IcelandicRivers.Nearest at(GlobeProjection grid, GeoPoint point, double radius) {
         double[] block = grid.toBlock(point);
@@ -104,14 +114,14 @@ class IcelandicRiversTest {
     }
 
     @Test void theBundledDataLoadsWhole() {
-        assertEquals(88_907, IcelandicRivers.lineCount());
-        assertEquals(1_225_382, IcelandicRivers.vertexCount());
+        assertEquals(113_741, IcelandicRivers.lineCount());
+        assertEquals(1_313_519, IcelandicRivers.vertexCount());
         assertEquals(1_362, IcelandicRivers.waterfallCount());
     }
 
-    @Test void twoThreadsCanLoadItTogether() throws Exception {
-        // A loader of its own, so the data is not already in memory from another test.
-        ClassLoader fresh = new ClassLoader(getClass().getClassLoader()) {
+    /** A loader of its own for the river classes, so that nothing is already in memory from another test. */
+    private static ClassLoader fresh(boolean withData) {
+        return new ClassLoader(IcelandicRiversTest.class.getClassLoader()) {
             @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
                 if (!name.startsWith("io.earthplatform.geography.")) return super.loadClass(name, resolve);
                 synchronized (getClassLoadingLock(name)) {
@@ -125,9 +135,25 @@ class IcelandicRiversTest {
                     }
                 }
             }
+
+            @Override public java.net.URL getResource(String name) {
+                return !withData && name.endsWith(".bin.gz") ? null : super.getResource(name);
+            }
+
+            @Override public InputStream getResourceAsStream(String name) {
+                return !withData && name.endsWith(".bin.gz") ? null : super.getResourceAsStream(name);
+            }
         };
-        var count = fresh.loadClass(IcelandicRivers.class.getName()).getDeclaredMethod("vertexCount");
-        count.setAccessible(true);
+    }
+
+    private static java.lang.reflect.Method method(Class<?> type, String name, Class<?>... parameters) throws Exception {
+        var method = type.getDeclaredMethod(name, parameters);
+        method.setAccessible(true);
+        return method;
+    }
+
+    @Test void twoThreadsCanLoadItTogether() throws Exception {
+        var count = method(fresh(true).loadClass(IcelandicRivers.class.getName()), "vertexCount");
         CountDownLatch start = new CountDownLatch(1);
         try (var threads = Executors.newFixedThreadPool(2)) {
             Future<Object> first = threads.submit(() -> { start.await(); return count.invoke(null); });
@@ -136,5 +162,120 @@ class IcelandicRiversTest {
             assertEquals(IcelandicRivers.vertexCount(), first.get());
             assertEquals(IcelandicRivers.vertexCount(), second.get());
         }
+    }
+
+    @Test void aMissingDataFileIsAnOrdinaryExceptionEveryTime() throws Exception {
+        var preload = method(fresh(false).loadClass(IcelandicRivers.class.getName()), "preload");
+        for (int i = 0; i < 2; i++) {
+            var thrown = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> preload.invoke(null));
+            assertInstanceOf(IllegalStateException.class, thrown.getCause());
+            assertTrue(thrown.getCause().getMessage().contains(IcelandicRivers.ID), thrown.getCause().getMessage());
+        }
+    }
+
+    @Test void nothingLoadsForNaNOrForNorway() throws Exception {
+        ClassLoader loader = fresh(true);
+        Class<?> rivers = loader.loadClass(IcelandicRivers.class.getName());
+        Class<?> projection = loader.loadClass(GlobeProjection.class.getName());
+        Object mercator = loader.loadClass(MercatorGrid.class.getName()).getConstructor(double.class).newInstance(1.0);
+        Object dymaxion = loader.loadClass(BteDymaxionProjection.class.getName()).getConstructor(double.class)
+                .newInstance(1.0);
+        var contains = rivers.getMethod("contains", projection, double.class, double.class, int.class);
+        var nearest = rivers.getMethod("nearest", projection, double.class, double.class, double.class);
+        var falls = rivers.getMethod("waterfalls", projection, double.class, double.class, double.class, double.class);
+        for (Object grid : new Object[]{mercator, dymaxion}) {
+            assertEquals(false, contains.invoke(null, grid, Double.NaN, 0.0, 1));
+            assertEquals(java.util.Optional.empty(), nearest.invoke(null, grid, 0.0, Double.NaN, 100.0));
+            assertEquals(java.util.List.of(), falls.invoke(null, grid, Double.NaN, 0.0, 1.0, 1.0));
+        }
+        for (double longitude : new double[]{12, 23}) {
+            double[] norway = new BteDymaxionProjection().toBlock(65, longitude);
+            assertEquals(java.util.List.of(), falls.invoke(null, dymaxion, norway[0] - 5_000, norway[1] - 5_000,
+                    norway[0] + 5_000, norway[1] + 5_000));
+        }
+        assertEquals(false, method(rivers, "isLoaded").invoke(null));
+    }
+
+    /** The same answer whatever the thread's Mercator shortcut was last primed with. */
+    @Test void containsDoesNotDependOnEarlierQueries() {
+        for (double scale : SCALES) {
+            MercatorGrid grid = new MercatorGrid(scale);
+            var river = at(grid, SELJALANDSFOSS, 100);
+            for (int voxel : new int[]{4, 8}) {
+                for (double out = 0; out < voxel * 1.5; out += 0.01) {
+                    double x = river.x() - river.downstreamZ() * out, z = river.z() + river.downstreamX() * out;
+                    grid.groundMetresPerBlock(x, z + 1900 / scale);
+                    boolean north = IcelandicRivers.contains(grid, x, z, voxel);
+                    grid.groundMetresPerBlock(x, z - 1900 / scale);
+                    assertEquals(north, IcelandicRivers.contains(grid, x, z, voxel), voxel + " " + out);
+                }
+            }
+        }
+    }
+
+    @Test void pointsWellOutsideABankAreDry() {
+        for (double scale : SCALES) {
+            MercatorGrid grid = new MercatorGrid(scale);
+            for (GeoPoint dry : new GeoPoint[]{new GeoPoint(63.8834, -21.2596), new GeoPoint(63.8377, -17.4514),
+                    new GeoPoint(65.5662, -20.3598), new GeoPoint(64.3247, -15.3256)}) {
+                double[] block = grid.toBlock(dry);
+                assertFalse(IcelandicRivers.contains(grid, block[0], block[1], 1), dry.toString());
+                assertTrue(IcelandicRivers.covering(grid, block[0], block[1]).isEmpty(), dry.toString());
+            }
+        }
+    }
+
+    @Test void nearestSearchesAsFarAsItsRadiusFromOutsideIceland() {
+        MercatorGrid grid = new MercatorGrid(1);
+        double[] atSea = grid.toBlock(new GeoPoint(65.5, -25.5));
+        assertTrue(IcelandicRivers.nearest(grid, atSea[0], atSea[1], 100_000).isPresent());
+        assertTrue(IcelandicRivers.nearest(grid, atSea[0], atSea[1], 1_000).isEmpty());
+    }
+
+    /** Follows the lines downstream from the river at {@code from} until one ends within 1.5 km of {@code mouth}. */
+    private static void assertRunsTo(String name, GeoPoint from, GeoPoint mouth) {
+        MercatorGrid grid = new MercatorGrid(1);
+        Map<Long, List<Integer>> starting = new HashMap<>();
+        for (int line = 0; line < IcelandicRivers.lineCount(); line++)
+            starting.computeIfAbsent(IcelandicRivers.end(line, false), key -> new ArrayList<>()).add(line);
+        double[] start = grid.toBlock(from), goal = grid.toBlock(mouth);
+        // The widest channel within 800 m: the river, not a brook beside it.
+        IcelandicRivers.Nearest river = null;
+        double step = 20 / grid.groundMetresPerBlock(start[0], start[1]);
+        for (int east = -40; east <= 40; east++) {
+            for (int south = -40; south <= 40; south++) {
+                var here = IcelandicRivers.covering(grid, start[0] + east * step, start[1] + south * step).orElse(null);
+                if (here != null && (river == null
+                        || here.widthMetres().orElse(0) > river.widthMetres().orElse(0))) river = here;
+            }
+        }
+        assertNotNull(river, name);
+        Deque<Integer> open = new ArrayDeque<>(List.of(river.line()));
+        Set<Integer> seen = new HashSet<>(open);
+        double closest = Double.POSITIVE_INFINITY;
+        while (!open.isEmpty()) {
+            long end = IcelandicRivers.end(open.poll(), true);
+            // Stored steps are Mercator metres divided by the data's unit, which block coordinates of scale 1 are not.
+            double x = (int) (end >> 32) * UNIT, z = (int) end * UNIT;
+            closest = Math.min(closest, Math.hypot(x - goal[0], z - goal[1])
+                    * grid.groundMetresPerBlock(goal[0], goal[1]));
+            if (closest < 1500) return;
+            for (int next : starting.getOrDefault(end, List.of())) if (seen.add(next)) open.add(next);
+        }
+        fail(name + " stops " + Math.round(closest) + " m from its mouth");
+    }
+
+    @Test void theGreatRiversRunToTheSea() {
+        GeoPoint olfusa = new GeoPoint(63.8871, -21.2166);
+        assertRunsTo("Thjorsa", new GeoPoint(63.9302, -20.6446), new GeoPoint(63.7795, -20.7935));
+        assertRunsTo("Olfusa", new GeoPoint(63.93661, -21.07994), olfusa);
+        assertRunsTo("Hvita", new GeoPoint(64.3261, -20.1199), olfusa);
+        assertRunsTo("Skjalfandafljot", new GeoPoint(65.6828, -17.5502), new GeoPoint(65.9838, -17.5757));
+        assertRunsTo("Jokulsa a Fjollum", new GeoPoint(65.8146, -16.3846), new GeoPoint(66.2051, -16.4762));
+        assertRunsTo("Markarfljot", new GeoPoint(63.70, -19.70), new GeoPoint(63.5316, -20.0614));
+        assertRunsTo("Skafta", new GeoPoint(63.79, -18.06), new GeoPoint(63.6607, -17.7965));
+        // Lagarfljot is mostly a lake on the map: the river into it, and the river out of it to the sea.
+        assertRunsTo("Jokulsa i Fljotsdal", new GeoPoint(65.06848, -14.86327), new GeoPoint(65.0755, -14.8322));
+        assertRunsTo("Lagarfljot", new GeoPoint(65.63, -14.33), new GeoPoint(65.6681, -14.2785));
     }
 }
