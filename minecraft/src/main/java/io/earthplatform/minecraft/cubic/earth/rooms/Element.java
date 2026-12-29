@@ -26,5 +26,10 @@ public enum Element {
      * Free space. Clear the block, whatever the shell has there, such as a column in the middle of the building.
      * A furnished plan answers this, not EMPTY, for every free block inside.
      */
-    AIR
+    AIR,
+    /**
+     * A full block of glass beside the front door, where a wall would cover a window. Never a pane: a pane is too thin to
+     * stop people walking round the door.
+     */
+    GLASS
 }

@@ -90,23 +90,25 @@ public final class HomePlanner {
                 at += step;
             }
             if (thick == 0 || site.outerWall[at] || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
-            int across = site.step[s + 1 & 3], hung = -1, worth = -1, open = 0;
+            int across = site.step[s + 1 & 3], hung = -1, worth = Integer.MIN_VALUE, open = 0, shaded = 0;
             for (int k = 1; k <= thick; k++) {
                 int wall = i + step * k;
                 if (avoidable(i, step, across, thick, k)) continue;
                 int gaps = (solid(wall + across) ? 0 : 1) + (solid(wall - across) ? 0 : 1);
+                int shades = (shades(wall + across) ? 1 : 0) + (shades(wall - across) ? 1 : 0);
                 int value = (site.outerWall[wall + across] ? 1 : 0) + (site.outerWall[wall - across] ? 1 : 0)
-                        + (shape.entry(site.shapeIndex(wall)) ? 10 : 0) + 3 * (2 - gaps);
+                        + (shape.entry(site.shapeIndex(wall)) ? 40 : 0) - 3 * gaps - 3 * shades;
                 if (value > worth) {
                     worth = value;
                     hung = wall;
                     open = gaps;
+                    shaded = shades;
                 }
             }
             if (hung < 0) continue;
             int jambs = (site.outerWall[hung + across] ? 1 : 0) + (site.outerWall[hung - across] ? 1 : 0);
-            // A gap beside the door can be walled up, but a place without one looks better.
-            float score = (shape.entry(site.shapeIndex(hung)) ? 1000 : 0) + (street ? 100 : 0) + jambs * 9 - open * 40 - thick * 4 - (site.windows[hung] & 1) * 3
+            // A gap beside the door can be closed, but a place without one looks better, above all without one before a window.
+            float score = (shape.entry(site.shapeIndex(hung)) ? 1000 : 0) + (street ? 300 : 0) + jambs * 9 - open * 40 - shaded * 45 - thick * 4 - (site.windows[hung] & 1) * 3
                     + dice.unit() * 8;
             for (int k = 1; k <= 3 && site.inside[i - step * k]; k++) score += 2;
             if (score > best) {
@@ -124,6 +126,8 @@ public final class HomePlanner {
         for (int k = 1; k <= thick; k++) for (int turn = -1; turn <= 1; turn += 2) {
             int beside = start + step * k + across * turn;
             if (k < door && !solid(beside)) return true;
+            // Nothing can be put beside a door on the edge of the box.
+            if (k == door && !site.onShape(beside)) return true;
             if (k > door && site.onShape(beside) && shape.cell(site.shapeIndex(beside)) == HomeShape.INSIDE) return true;
         }
         return false;
@@ -131,6 +135,18 @@ public final class HomePlanner {
 
     /** True for the inside, and for outer wall the shell is known to have. */
     private boolean solid(int cell) { return site.inside[cell] || site.outerWall[cell] && !shape.implied(site.shapeIndex(cell)); }
+
+    /** True if closing this gap would cover the only open face of a ground floor window. */
+    private boolean shades(int gap) {
+        if (solid(gap)) return false;
+        for (int step : site.step) {
+            int pane = gap + step, faces = 0;
+            if (site.inside[pane] || !solid(pane) || (site.windows[pane] & 1) == 0) continue;
+            for (int s : site.step) if (!solid(pane + s)) faces++;
+            if (faces == 1) return true;
+        }
+        return false;
+    }
 
     private void hangFrontDoor() {
         boolean right = dice.chance(.5f);
@@ -142,8 +158,9 @@ public final class HomePlanner {
         // A shut door is a thin panel on the outer face of its block, so from an open side people could step in behind it.
         for (int turn = 1; turn <= 3; turn += 2) {
             int beside = doorBlock + site.step[out.ordinal() + turn & 3];
-            if (solid(beside) || !site.onShape(beside) || shape.entry(site.shapeIndex(beside))) continue;
-            for (int h = 1; h <= 2; h++) put(0, h, beside, HomeCell.WALL);
+            if (solid(beside) || site.outerWall[beside] && shape.entry(site.shapeIndex(beside))) continue;
+            short fill = shades(beside) ? HomeCell.GLASS : HomeCell.WALL;
+            for (int h = 1; h <= 2; h++) put(0, h, beside, fill);
         }
     }
 

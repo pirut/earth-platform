@@ -53,7 +53,7 @@ final class HomeWalk {
                 // The shell may have a column anywhere the plan does not speak up.
                 : HomeCell.passable(cell) && HomeCell.element(cell) != Element.EMPTY;
         if (shape.outerWall(x, z)) return HomeCell.element(cell) == Element.DOOR || HomeCell.element(cell) == Element.PASSAGE;
-        return y > 0 && HomeCell.element(cell) != Element.WALL;
+        return y > 0 && HomeCell.element(cell) != Element.WALL && HomeCell.element(cell) != Element.GLASS;
     }
 
     /** Something to stand on: a floor block, or a stair block's upper step. */

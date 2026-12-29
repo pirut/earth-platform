@@ -135,7 +135,7 @@ class HomePlannerTest {
                 while (f < plan.floors() && y >= base[f + 1]) f++;
                 if (y < ground) continue;
                 int cell = plan.at(x, f, y - base[Math.min(f, plan.floors())], z);
-                if (HomeCell.element(cell) == Element.WALL && !s.inside(x, z)) walls.add(List.of(x, y, z));
+                if ((HomeCell.element(cell) == Element.WALL || HomeCell.element(cell) == Element.GLASS) && !s.inside(x, z)) walls.add(List.of(x, y, z));
                 if (HomeCell.element(cell) == Element.DOOR) {
                     int upper = HomeCell.upperHalf(cell) ? 1 : 0;
                     List<Object> door = List.of("door", HomeCell.facing(cell), HomeCell.hingeRight(cell), HomeCell.frontDoor(cell), x, y - upper, z);
@@ -228,7 +228,7 @@ class HomePlannerTest {
                     Element back = HomeCell.element(plan.at(bx, f, h, bz));
                     assertTrue(back == Element.WALL || s.outerWall(bx, bz) && back == Element.EMPTY && (f > 0 || !s.entry(bx, bz)), where + " hangs on nothing");
                 } else if (e == Element.LIGHT) assertTrue(h >= 3);
-                if (e != Element.EMPTY && e != Element.DOOR && e != Element.PASSAGE && !(e == Element.WALL && (s.entry(x, z) || besideFrontDoor(plan, x, f, h, z))))
+                if (e != Element.EMPTY && e != Element.DOOR && e != Element.PASSAGE && !(e == Element.WALL && s.entry(x, z)) && !((e == Element.WALL || e == Element.GLASS) && besideFrontDoor(plan, x, f, h, z)))
                     assertTrue(s.inside(x, z), where + " is outside");
                 // The shell may have a column here, so the plan has to speak up for every block.
                 if (s.inside(x, z) && h > 0) assertNotEquals(Element.EMPTY, e, where + " is left to the shell");
@@ -345,7 +345,84 @@ class HomePlannerTest {
     }
 
     @Test
+    void noWindowIsWalledOver() {
+        int[] street = coveredWindows(HOMES, PLANS), entry = coveredWindows(ENTRY_HOMES, ENTRY_PLANS);
+        System.out.printf("Homes with a ground floor window whose only open face is walled up: %d with street marks, %d with entry marks. Homes with that gap glazed instead: %d and %d%n",
+                street[0], entry[0], street[1], entry[1]);
+        assertEquals(0, street[0]);
+        assertEquals(0, entry[0]);
+        assertTrue(entry[1] > 0, "no home tries the glass");
+    }
+
+    /** Homes with a window that has lost its last open face to wall, and homes that got glass. A face is open if the shell has nothing there. */
+    private static int[] coveredWindows(List<HomeFixture> homes, List<HomePlan> plans) {
+        int[] n = new int[2];
+        for (HomeFixture home : homes) {
+            HomeShape s = home.shape();
+            HomePlan plan = plans.get(home.index());
+            boolean covered = false, glazed = false;
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) for (int h = 1; h <= 2; h++) {
+                Element e = HomeCell.element(plan.at(x, 0, h, z));
+                if (e == Element.GLASS) {
+                    glazed = true;
+                    assertTrue(besideFrontDoor(plan, x, 0, h, z) && !home.walls().contains(List.of(x, z)), home.name() + " has glass in the wrong place");
+                }
+                if (e != Element.EMPTY || !s.window(x, 0, z) || !home.walls().contains(List.of(x, z))) continue;
+                int faces = 0, shut = 0;
+                for (Side side : Side.values()) {
+                    int px = x + side.dx, pz = z + side.dz;
+                    if (s.inside(px, pz) || home.walls().contains(List.of(px, pz))) continue;
+                    faces++;
+                    if (HomeCell.element(plan.at(px, 0, h, pz)) == Element.WALL) shut++;
+                }
+                covered |= shut > 0 && shut == faces;
+            }
+            if (covered) n[0]++;
+            if (glazed) n[1]++;
+        }
+        return n;
+    }
+
+    /** A room with one block of wall round it. */
+    private static HomeShape.Builder box(int minX, int minZ, int width, int depth, int x0, int x1, int z0, int z1) {
+        HomeShape.Builder b = new HomeShape.Builder(minX, minZ, width, depth).floors(3);
+        for (int z = Math.max(minZ, z0 - 1); z <= Math.min(minZ + depth - 1, z1 + 1); z++) for (int x = Math.max(minX, x0 - 1); x <= Math.min(minX + width - 1, x1 + 1); x++)
+            if (x >= x0 && x <= x1 && z >= z0 && z <= z1) b.inside(x, z); else b.outerWall(x, z);
+        return b;
+    }
+
+    @Test
+    void anEntryMarkOutsideTheWallDoesNotLeaveTheGapOpen() {
+        for (int seed = 0; seed < 50; seed++) {
+            // One block of porch in front of the wall holds the door. The marks beside it lie on open ground.
+            HomeShape s = box(0, 0, 12, 13, 2, 9, 3, 10).outerWall(5, 1).entry(4, 1).entry(5, 1).entry(6, 1).seed(seed).build();
+            HomePlan plan = HomePlanner.plan(s);
+            assertEquals(Element.DOOR, HomeCell.element(plan.at(5, 0, 1, 1)));
+            for (int x = 4; x <= 6; x += 2) for (int h = 1; h <= 2; h++) assertEquals(Element.WALL, HomeCell.element(plan.at(x, 0, h, 1)), "beside the door");
+        }
+    }
+
+    @Test
+    void theFrontDoorKeepsOffTheEdgeOfTheBox() {
+        for (int seed = 0; seed < 50; seed++) {
+            // The room runs up to the west edge of the box, and the only entry is in that corner.
+            HomeShape s = box(0, 0, 9, 10, 0, 7, 1, 8).entry(0, 0).seed(seed).build();
+            HomePlan plan = HomePlanner.plan(s);
+            int[] doors = {0};
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (h != 1 || HomeCell.element(cell) != Element.DOOR || !HomeCell.frontDoor(cell)) return;
+                doors[0]++;
+                Side right = HomeCell.facing(cell).right();
+                for (int turn = -1; turn <= 1; turn += 2)
+                    assertTrue(x + right.dx * turn >= 0 && x + right.dx * turn < 9 && z + right.dz * turn >= 0 && z + right.dz * turn < 10, "door on the edge");
+            });
+            assertEquals(1, doors[0]);
+        }
+    }
+
+    @Test
     void nobodyGetsInRoundAClosedFrontDoor() {
+
         List<String> street = new ArrayList<>(), entry = new ArrayList<>();
         for (HomeFixture home : HOMES) {
             String way = wayRound(home, plan(home));
@@ -592,7 +669,7 @@ class HomePlannerTest {
             each(shape, plan, (x, f, h, z, cell) -> {
                 Element e = HomeCell.element(cell);
                 if (!plan.furnished()) assertTrue(e == Element.EMPTY || e == Element.LIGHT || e == Element.DOOR || e == Element.PASSAGE
-                        || e == Element.WALL && (shape.entry(x, z) || besideFrontDoor(plan, x, f, h, z)));
+                        || e == Element.WALL && shape.entry(x, z) || (e == Element.WALL || e == Element.GLASS) && besideFrontDoor(plan, x, f, h, z));
                 if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.WALL) {
                     int bx = x - HomeCell.facing(cell).dx, bz = z - HomeCell.facing(cell).dz;
                     assertFalse(f == 0 && shape.entry(bx, bz) && HomeCell.element(plan.at(bx, f, h, bz)) == Element.EMPTY, "a light hangs on an open entry");

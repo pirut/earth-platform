@@ -97,12 +97,13 @@ public final class HomeShape {
         /** An outer wall block facing the street. The front door goes in one of these if no entry is marked. */
         public Builder street(int x, int z) { street[index(x, z)] = true; return this; }
         /**
-         * An outer wall block the shell leaves open for its own entrance. The front door goes in one of these if the
+         * An outer wall block the shell leaves open for its own entrance. Pass it to outerWall as well. The front door goes in one of these if the
          * wall allows it, and the plan closes the rest with WALL, so no hole is left beside the door.
          */
         public Builder entry(int x, int z) { entry[index(x, z)] = true; return this; }
-        /** An outer wall block that is glass on every floor. */
+        /** An outer wall block that is glass on every floor. Pass it to outerWall as well. */
         public Builder window(int x, int z) { windows[index(x, z)] = -1; return this; }
+        /** An outer wall block that is glass on one floor. Pass it to outerWall as well. */
         public Builder window(int x, int floor, int z) { windows[index(x, z)] |= 1 << floor; return this; }
         /** One height per floor, from the ground up, each counted from floor block to floor block. */
         public Builder floors(int... heights) { this.heights = heights.clone(); return this; }

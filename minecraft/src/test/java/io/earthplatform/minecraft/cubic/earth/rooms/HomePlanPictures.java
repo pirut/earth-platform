@@ -121,6 +121,9 @@ final class HomePlanPictures {
             g.fillRect(px, py, CELL, CELL);
             g.setColor(new Color(0x4a3520));
             arrow(g, px, py, HomeCell.facing(stair));
+        } else if (e == Element.GLASS) {
+            g.setColor(GLASS);
+            g.fillRect(px, py, CELL, CELL);
         } else if (e == Element.WALL) {
             g.setColor(INNER);
             g.fillRect(px, py, CELL, CELL);
