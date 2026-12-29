@@ -44,15 +44,23 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
         return new double[]{blockX(point), blockZ(point)};
     }
 
+    /** Projected metres between the fixed rows that {@link #latitude} expands around. */
+    private static final double ROW_METRES = 1024;
+
     /**
-     * Per-thread Z-row cache with 2nd-order Taylor expansion around {@code zLat}: within 2,000 projected metres
-     * of the cached base (outside the polar band {@code |lat| > 80°}) the latitude error is {@code < 3e-10°},
-     * eliminating {@code atan(exp)} calls across warped coordinates.
+     * Per-thread cache of the last few fixed rows, each with a 2nd-order Taylor expansion of latitude around it, and
+     * of the last scale factor. Within {@value #ROW_METRES} / 2 projected metres of a row (outside the polar band
+     * {@code |lat| > 80°}) the latitude error is {@code < 3e-10°}, eliminating {@code atan(exp)} calls across warped
+     * coordinates. The rows are fixed, not whichever was asked first, so an answer depends on {@code z} and
+     * {@code metresPerBlock} alone: a last digit that changed with what a thread had asked before decided ties in the
+     * rules above, and the same place then came out differently from one run to the next.
      */
     private static final class RowCache {
-        double mpbLat = Double.NaN, zLat = Double.NaN, lat, dLatDz, halfD2LatDz2;
-        double mpbScale = Double.NaN, zScale = Double.NaN, scale, dScaleDz, halfD2ScaleDz2;
+        final Row[] rows = new Row[4];
+        double mpbScale = Double.NaN, zScale = Double.NaN, scale;
     }
+
+    private record Row(double mpb, double z, double lat, double dLatDz, double halfD2LatDz2) {}
 
     private static final ThreadLocal<RowCache> ROW_CACHE = ThreadLocal.withInitial(RowCache::new);
 
@@ -64,25 +72,21 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
     /** Latitude in degrees for continuous block coordinate {@code z}, row-cached per thread (NaN outside coverage). */
     public double latitude(double z) {
         if (!inBounds(z)) return Double.NaN;
+        double number = Math.rint(z * metresPerBlock / ROW_METRES), base = number * ROW_METRES / metresPerBlock;
         RowCache cache = ROW_CACHE.get();
-        if (cache.mpbLat == metresPerBlock) {
-            double dz = z - cache.zLat;
-            if (dz == 0.0) return cache.lat;
-            if (Math.abs(dz * metresPerBlock) < 2000.0 && Math.abs(cache.lat) <= 80.0) {
-                return cache.lat + dz * (cache.dLatDz + dz * cache.halfD2LatDz2);
-            }
+        int slot = (int) number & 3;
+        Row row = cache.rows[slot];
+        if (row == null || row.z != base || row.mpb != metresPerBlock) {
+            double invR = metresPerBlock / RADIUS;
+            double phi = 2 * Math.atan(Math.exp(-base * invR)) - Math.PI / 2;
+            double cosPhi = Math.cos(phi);
+            double sinPhi = Math.sin(phi);
+            cache.rows[slot] = row = new Row(metresPerBlock, base, Math.toDegrees(phi), -Math.toDegrees(invR * cosPhi),
+                    -0.5 * Math.toDegrees(invR * invR * sinPhi * cosPhi));
         }
-        double invR = metresPerBlock / RADIUS;
-        double phi = 2 * Math.atan(Math.exp(-z * invR)) - Math.PI / 2;
-        double lat = Math.toDegrees(phi);
-        double cosPhi = Math.cos(phi);
-        double sinPhi = Math.sin(phi);
-        cache.mpbLat = metresPerBlock;
-        cache.zLat = z;
-        cache.lat = lat;
-        cache.dLatDz = -Math.toDegrees(invR * cosPhi);
-        cache.halfD2LatDz2 = -0.5 * Math.toDegrees(invR * invR * sinPhi * cosPhi);
-        return lat;
+        if (Math.abs(row.lat) > 80.0) return Math.toDegrees(2 * Math.atan(Math.exp(-z * (metresPerBlock / RADIUS))) - Math.PI / 2);
+        double dz = z - base;
+        return row.lat + dz * (row.dLatDz + dz * row.halfD2LatDz2);
     }
 
     /** Canonical [-180, 180) longitude in degrees for continuous block coordinate {@code x}, with zero allocation. */
@@ -109,24 +113,14 @@ public record MercatorGrid(double metresPerBlock) implements GlobeProjection {
     /** Centre of the integer block column, matching how a voxel at (x, z) occupies [x, x+1). */
     @Override public GeoPoint blockCentre(long x, long z) { return geographic(x + 0.5, z + 0.5); }
 
-    /** Mercator scale factor sec(latitude): projected metres per ground metre at this Z (row-cached per thread). */
+    /** Mercator scale factor sec(latitude): projected metres per ground metre at this Z (the last one kept per thread). */
     public double scaleFactor(double z) {
         RowCache cache = ROW_CACHE.get();
-        if (cache.mpbScale == metresPerBlock) {
-            double dz = z - cache.zScale;
-            if (dz == 0.0) return cache.scale;
-            if (Math.abs(dz * metresPerBlock) < 2000.0 && cache.scale <= 6.0) {
-                return cache.scale + dz * (cache.dScaleDz + dz * cache.halfD2ScaleDz2);
-            }
-        }
-        double invR = metresPerBlock / RADIUS;
-        double u = z * invR;
-        double scale = Math.cosh(u);
+        if (cache.zScale == z && cache.mpbScale == metresPerBlock) return cache.scale;
+        double scale = Math.cosh(z * (metresPerBlock / RADIUS));
         cache.mpbScale = metresPerBlock;
         cache.zScale = z;
         cache.scale = scale;
-        cache.dScaleDz = Math.sinh(u) * invR;
-        cache.halfD2ScaleDz2 = 0.5 * scale * invR * invR;
         return scale;
     }
 
