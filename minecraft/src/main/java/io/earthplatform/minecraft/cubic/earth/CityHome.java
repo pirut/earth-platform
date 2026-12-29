@@ -264,15 +264,8 @@ final class CityHome {
             int x = x0 + i % wide, z = z0 + i / wide;
             CityBuilding.Slice s = columns[i];
             if (taken[i]) shape.taken(x, z);
-            else if (s == null) {
-                // Slanted walls can put the first free block two steps from the wall.
-                for (Side side : SIDES) if (wall(columns, i, wide, side, 1) || wall(columns, i, wide, side, 2)) {
-                    Porch porch = ground.porch(x, z, side);
-                    if (porch == null) shape.barred(x, z, side);
-                    else if (porch.built()) shape.steps(x, z, side, porch.length());
-                }
-            } else if (!s.edge() || enclosed(columns, taken, i, wide)) shape.inside(x, z);
-            else {
+            else if (s != null && (!s.edge() || enclosed(columns, taken, i, wide))) shape.inside(x, z);
+            else if (s != null) {
                 shape.outerWall(x, z);
                 if (s.face() == street && !s.corner()) shape.street(x, z);
                 for (int f = 0; f < floors; f++) for (int h = 1; h <= 2; h++)
@@ -281,13 +274,10 @@ final class CityHome {
         }
         int[] heights = new int[floors];
         java.util.Arrays.fill(heights, home.storey);
-        return shape.floors(heights).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
-    }
-
-    /** Whether the home has a column this many blocks back from the way a side leads. */
-    private static boolean wall(CityBuilding.Slice[] columns, int i, int wide, Side side, int back) {
-        int x = i % wide - side.dx * back, z = i / wide - side.dz * back;
-        return x >= 0 && z >= 0 && x < wide && z * wide + x < columns.length && columns[z * wide + x] != null;
+        return shape.floors(heights).ways((x, z, out) -> {
+            Porch porch = ground.porch(x, z, out);
+            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() : 0;
+        }).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
     }
 
     /**

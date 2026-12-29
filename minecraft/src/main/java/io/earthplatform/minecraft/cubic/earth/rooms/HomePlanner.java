@@ -128,7 +128,7 @@ public final class HomePlanner {
                 thick++;
                 at += step;
             }
-            if (thick == 0 || barred || site.outerWall[at] || site.onShape(at) && (shape.barred(site.shapeIndex(at), s) || barred(at + step)) || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
+            if (thick == 0 || barred || site.outerWall[at] || barred(at) || site.onShape(at) && barred(at + step) || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
             int across = site.step[s + 1 & 3], hung = -1, worth = Integer.MIN_VALUE, open = 0, shaded = 0;
             for (int k = 1; k <= thick; k++) {
                 int wall = i + step * k;
@@ -148,11 +148,13 @@ public final class HomePlanner {
             int jambs = (site.outerWall[hung + across] ? 1 : 0) + (site.outerWall[hung - across] ? 1 : 0);
             // A gap beside the door can be closed, but a place without one looks better, above all without one before a window.
             float score = (shape.entry(site.shapeIndex(hung)) ? 1000 : 0) + (street ? 300 : 0) + jambs * 9 - open * 40 - shaded * 45 - thick * 4 - (site.windows[hung] & 1) * 3
-                    // Steps are fine if the ground asks for them, but a door on the level is easier.
-                    - (site.onShape(at) ? shape.steps(site.shapeIndex(at), s) * 15 : 0)
                     + dice.unit() * 8;
             for (int k = 1; k <= 3 && site.inside[i - step * k]; k++) score += 2;
-            if (score > best) {
+            if (score <= best) continue;
+            // Steps are fine if the ground asks for them, but a door on the level is easier.
+            int steps = shape.ways.steps(shape.minX + site.x(at) - 1, shape.minZ + site.z(at) - 1, Side.of(s));
+            score -= steps * 15;
+            if (steps != HomeShape.Ways.NONE && score > best) {
                 best = score;
                 entrance = i;
                 out = Side.of(s);

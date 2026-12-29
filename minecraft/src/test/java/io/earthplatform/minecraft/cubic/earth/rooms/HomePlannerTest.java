@@ -741,10 +741,8 @@ class HomePlannerTest {
             HomeShape.Builder b = box(0, 0, 14, 14, 2, 11, 2, 11).seed(seed);
             for (int x = 0; x < 14; x++) {
                 b.street(x, 1).street(x, 12);
-                b.steps(x, 0, Side.NORTH, 3);
-                if (!south) b.barred(x, 13, Side.SOUTH);
             }
-            for (int z = 0; z < 14; z++) b.barred(0, z, Side.WEST).barred(13, z, Side.EAST);
+            b.ways((x, z, out) -> out == Side.NORTH ? 3 : out == Side.SOUTH && south ? 0 : HomeShape.Ways.NONE);
             HomePlan plan = HomePlanner.plan(b.build());
             int door = 0;
             for (int x = 0; x < 14; x++) for (int z : new int[]{1, 12}) if (HomeCell.element(plan.at(x, 0, 1, z)) == Element.DOOR) door = z;

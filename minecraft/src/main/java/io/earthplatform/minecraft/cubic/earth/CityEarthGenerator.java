@@ -491,12 +491,14 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities,
             List<CompoundTag> entities, List<CubeCodec.PendingTick<Block>> blocks, List<CubeCodec.PendingTick<Fluid>> fluids) {
-        // The server thread asks for its rooms before anything else, as it has to come back if they are not there. The plan
-        // and the rooms are held from here on, so neither can be dropped while the cube is made.
-        CityPlan early = streetCities() ? plan(cx, cz) : null;
+        // The server thread asks for its rooms before anything else, as it has to come back if they are not there. A worker makes
+        // the ground first, which the plan then need not work out again.
+        CityPlan early = streetCities() && roomWorkers() != null ? plan(cx, cz) : null;
         List<CityRooms> rooms = early == null ? List.of() : early.rooms(cy << 4, (cy << 4) + 15);
         LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blocks, fluids);
         CityPlan layout = early == null ? plan(cx, cz) : early;
+        // Held until the cube is done, so none is dropped halfway.
+        if (early == null && streetCities()) rooms = layout.rooms(cy << 4, (cy << 4) + 15);
         if (stamp(section, layout, cy, CitySampling.NEAR)) {
             if (!blockEntities.isEmpty()) blockEntities.removeIf(tag -> overwritten(layout, cx, cz,
                     tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
