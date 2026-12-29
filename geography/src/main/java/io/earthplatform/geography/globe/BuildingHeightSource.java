@@ -247,6 +247,14 @@ public final class BuildingHeightSource implements AutoCloseable {
         return new Stats(files.downloads.get(), files.diskHits.get(), files.failures.get());
     }
 
+    /** How many callers wait for a table piece or tile that another one is reading, for tests. */
+    int joined() {
+        int callers = 0;
+        for (CompletableFuture<?> load : pieceLoads.values()) callers += load.getNumberOfDependents();
+        for (CompletableFuture<?> load : tileLoads.values()) callers += load.getNumberOfDependents();
+        return callers;
+    }
+
     @Override public void close() { files.close(); }
 
     // Places ---------------------------------------------------------------------------------------
@@ -328,7 +336,12 @@ public final class BuildingHeightSource implements AutoCloseable {
             if (!INTERRUPTED.equals(missing.getMessage())) throw missing;
             // The dead load may not have been taken away yet; it must not be joined again.
             flights.computeIfPresent(key, (same, dead) -> dead.isCompletedExceptionally() ? null : dead);
-            return files.singleFlight(flights, key, load, what);
+            try {
+                return files.singleFlight(flights, key, load, what);
+            } catch (MissingTerrainException again) {
+                if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException(INTERRUPTED);
+                throw again;
+            }
         }
     }
 
