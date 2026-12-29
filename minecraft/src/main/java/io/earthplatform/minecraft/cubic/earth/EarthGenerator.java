@@ -5852,6 +5852,56 @@ public class EarthGenerator extends SurfaceGenerator {
         return (Math.abs(dx) + Math.abs(dz)) / BROAD / 2.4;
     }
 
+    /**
+     * The ground's rise per run over {@link #BROAD} blocks each way, whichever way it faces, as {@link EarthForestV2} asks
+     * it: from the survey's finest tiles at every voxel, so near and far levels open the same meadows. 0 where the reading
+     * leaves nothing to ask.
+     */
+    private double shadeSlope(int x, int z, double reading) {
+        if (reading < 0 || reading >= EarthForestV2.OPEN) return 0;
+        GlobalElevation dem = elevation[zoom(1)];
+        double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
+        double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
+        return Math.sqrt(dx * dx + dz * dz) / (2 * BROAD);
+    }
+
+    /** What {@link EarthForestV2} lets stand on a column mapped as forest, given its {@link #openStand}. */
+    private EarthForestV2.Stand standing(int x, int z, int y, Local local, double reading) {
+        return EarthForestV2.stand(reading, shadeSlope(x, z, reading), y - SEA, local, denseConifers(x, z, local, reading));
+    }
+
+    /**
+     * Whether a dry-summer mountain carries dense conifers, as the Cascades do, by its rain or the forest type map, rather
+     * than open oak, as on Spain's high plateau.
+     */
+    private boolean denseConifers(int x, int z, Local local, double reading) {
+        if (local.zone() != ClimateZone.MEDITERRANEAN || reading < 0 || reading >= EarthForestV2.OPEN || local.temperature() >= EarthForestV2.CONIFER_MEAN) return false;
+        if (local.rain() > EarthForestV2.CONIFER_RAIN) return true;
+        if (forestTypes == null) return false;
+        ColumnMemo memo = frayedMemo(x, z);
+        double[] mix = forestMix.get();
+        return memo.frayValid && forestTypes.at(memo.frayLat, memo.frayLon, mix) && mix[0] >= 0.5;
+    }
+
+    /**
+     * Whether forest v2 keeps every tree off a column mapped as forest, other mods' too. Asks what {@link #covered} asks.
+     * The high meadows it opens need no mention: their biome's own trees follow the surface's.
+     */
+    private boolean cleared(int x, int z) {
+        if (!forestV2 || cover == null) return false;
+        int code = groundCover(x, z, 1);
+        if (code == WorldCoverSource.BUILT_UP || code == WorldCoverSource.BARE && inTown(x, z, 1)) {
+            if (cities()) return false;
+            code = townWild(x, z, 1);
+        }
+        int y = surfaceY(x, z);
+        Local local = local(x, z, y);
+        if (code == WorldCoverSource.NO_DATA) code = typical(local.zone());
+        if (code != WorldCoverSource.TREE_COVER || standing(x, z, y, local, openStand(x, z, 1)) == EarthForestV2.Stand.FOREST) return false;
+        int eco = ecoregion(x, z);
+        return eco == 0 || y > SEA + 4 || Ecoregions.get().biome(eco) != Ecoregions.MANGROVE;
+    }
+
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         Surface column = columnSurface(x, z, y, water, slope, voxel, imageryGround);
@@ -6334,8 +6384,14 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         boolean ground = code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.SHRUBLAND
                 || code == WorldCoverSource.WETLAND || code == PARKLAND;
+        // Forest v2 asks the canopy map once a column, before the wet woods below, which open where it reads bare as other woods do.
+        boolean mappedForest = forestV2 && code == WorldCoverSource.TREE_COVER;
+        double reading = mappedForest ? openStand(x, z, voxel) : -1;
+        EarthForestV2.Stand stand = mappedForest ? standing(x, z, y, local, reading) : EarthForestV2.Stand.FOREST;
+        boolean wooded = stand == EarthForestV2.Stand.FOREST;
         if (eco != 0 && ground && !cliff && level(steep, 0.4, x, z, voxel) && t >= 10) {
             int biome = Ecoregions.get().biome(eco);
+            // Mangroves are left alone: dwarf mangrove a metre or two tall, as in Florida Bay, is the real forest there.
             if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return covered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
             if (biome == Ecoregions.FLOODED_GRASSLAND) {
                 // A frost-free marsh coast, as the Everglades' Florida Bay and Ten Thousand Islands: mangrove islands among the creeks.
@@ -6348,7 +6404,8 @@ public class EarthGenerator extends SurfaceGenerator {
                         patches.getValue(px / 90.0 + 41.7, pz / 90.0 - 8.3) + patches.getValue(px / 23.0 - 5.1, pz / 23.0 + 17.9) * 0.3))
                     return new Surface(modded.marsh, POOL, MUD, 0, 0, 0, 0, 0, false);
                 // Open marsh with tree islands where the map has trees.
-                if (code == WorldCoverSource.TREE_COVER) return new Surface(modded.wetland, patch > 0.45 ? MUD : GRASS, DIRT, 12, 0, 0, 400, 420, false);
+                if (code == WorldCoverSource.TREE_COVER && wooded)
+                    return EarthForestV2.thinned(new Surface(modded.wetland, patch > 0.45 ? MUD : GRASS, DIRT, 12, 0, 0, 400, 420, false), EarthForestV2.density(reading));
                 // Sawgrass prairie: grey-brown sedge over marl and peat that lies bare much of the dry season, and no trees.
                 return new Surface(modded.marsh, patch > 0.1 ? MUD : GRASS, DIRT, 0, 0, 0, 520, 540, false);
             }
@@ -6358,25 +6415,25 @@ public class EarthGenerator extends SurfaceGenerator {
                 // in the Carolinas' low country and on the Paraná delta.
                 // Not on a barrier island or the low strip behind a beach: open-sea coast stays coastal woods, not mud.
                 if (y < SEA + 40 && steep < 0.25 && patch > -0.2 && !seaWithin(x, z, BEACH_REACH, voxel) && floodplain(x, z))
-                    return new Surface(modded.bayou, patch > 0.5 ? MUD : GRASS, DIRT, 45, 0, 0, 260, 280, false);
+                    return EarthForestV2.stocked(new Surface(modded.bayou, patch > 0.5 ? MUD : GRASS, DIRT, 45, 0, 0, 260, 280, false), stand, reading);
                 // Warm temperate savanna woods: tall pines standing apart over grass, as in the South's longleaf flatwoods.
-                if (biome == Ecoregions.TEMPERATE_GRASSLAND) return new Surface(plains, GRASS, DIRT, 30, 10, 0, 300, 320, false);
+                if (biome == Ecoregions.TEMPERATE_GRASSLAND) return EarthForestV2.stocked(new Surface(plains, GRASS, DIRT, 30, 10, 0, 300, 320, false), stand, reading);
             }
         }
         // Boreal peatland, as the Hudson Bay Lowlands and the West Siberian mires: dark moss, peat and pools, a few small spruces.
-        if (!cliff && rocky == null && peatland(code, x, z, local, eco)) return peat(code, x, z, patch, voxel, local, modded);
+        if (!cliff && rocky == null && peatland(code, x, z, local, eco)) {
+            Surface mire = peat(code, x, z, patch, voxel, local, modded);
+            // A mire's few small spruces are as thin as low readings make a forest, so they are only ever cleared.
+            return wooded && !(forestV2 && EarthForestV2.aboveTreeLine(local)) ? mire : EarthForestV2.treeless(mire);
+        }
         switch (code) {
             case WorldCoverSource.TREE_COVER -> {
                 // Forest climbs steep slopes, rooted in duff and stony soil; only the steepest faces are bare.
                 if (steep > 1.7) return rock(x, z, y, voxel);
-                double reading = forestV2 ? openStand(x, z, voxel) : -1;
-                if (forestV2) {
-                    EarthForestV2.Stand stand = EarthForestV2.stand(reading, steep, y - SEA, local);
-                    if (stand != EarthForestV2.Stand.FOREST) {
-                        if (cliff || rocky != null) return rock(x, z, y, voxel);
-                        return stand == EarthForestV2.Stand.DWARF ? EarthForestV2.dwarfBelt(modded, GRASS, DIRT)
-                                : clearing(x, z, y, local, patch, moor, roll, voxel, modded);
-                    }
+                if (!wooded) {
+                    // A clearing below the tree line lies on ground gentle over a couple of dozen blocks: its steps are not outcrops.
+                    if (EarthForestV2.aboveTreeLine(local) && (cliff || rocky != null)) return rock(x, z, y, voxel);
+                    return clearing(x, z, y, local, stand == EarthForestV2.Stand.DWARF, patch, moor, roll, voxel, modded);
                 }
                 Surface s = forest(local, patch, x, z, y, voxel, modded);
                 if (steep > 1.3 && crag < (steep - 1.3) * 2 - 0.3) return new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false);
@@ -6387,9 +6444,13 @@ public class EarthGenerator extends SurfaceGenerator {
                     Surface wood = EarthForestRules.modulateForestSurface(
                             s, local, steep, patch, carbon, openNeighbors, evergreen, modded,
                             GRASS, DIRT, PODZOL);
+                    if (!forestV2 || reading < 0 || reading >= EarthForestV2.FULL) return wood;
+                    // Old growth's own trees are giants, too tall for low taiga; its ground stays.
+                    if (reading < EarthForestV2.OPEN && wood.biome() == oldTaiga && EarthForestV2.cold(zone))
+                        wood = new Surface(taiga, wood.top(), wood.under(), wood.trees(), wood.spruce(), wood.birch(), wood.grass(), wood.flowers(), wood.ferns(), wood.broadleaf(), wood.scrub());
                     // Low subpolar birch was made sparse by its height already.
                     boolean sparse = (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && standHeight(x, z, voxel) <= 6;
-                    return forestV2 && !sparse ? EarthForestV2.thinned(wood, EarthForestV2.density(reading)) : wood;
+                    return sparse ? wood : EarthForestV2.thinned(wood, EarthForestV2.density(reading));
                 }
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
                 if (steep > 0.8) return new Surface(s.biome(), patch > 0.35 ? PODZOL : GRASS, DIRT, s.trees() * 3 / 4, s.spruce(), s.birch(),
@@ -6551,7 +6612,8 @@ public class EarthGenerator extends SurfaceGenerator {
                 return new Surface(steep > 0.75 ? frozenPeaks : snowySlopes, top, PACKED_ICE, 0, 0, 0, 0, 0, false);
             }
             case WorldCoverSource.WETLAND -> {
-                if (t < 0) return new Surface(snowyPlains, patch > 0.25 ? MOSS : GRASS, DIRT, 2, 10, 0, 300, 310, true);
+                boolean treeless = forestV2 && EarthForestV2.aboveTreeLine(local);
+                if (t < 0) return new Surface(snowyPlains, patch > 0.25 ? MOSS : GRASS, DIRT, treeless ? 0 : 2, 10, 0, 300, 310, true);
                 boolean geothermal = modded.hotSprings != swamp && maps != null
                         && (EarthMaps.volcanic(rock(x, z)) || rock(x, z) == EarthMaps.ACID_VOLCANIC);
                 // Marshes, such as the Pantanal, the Mississippi's and the Danube's deltas, are open reed beds and sedge with a few
@@ -6559,7 +6621,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (steep < 0.25 && pooled(x, z, voxel, 0.62, (px, pz) ->
                         patches.getValue(px / 40.0 - 17.3, pz / 40.0 + 5.9) + patches.getValue(px / 11.0 + 2.2, pz / 11.0 - 9.4) * 0.25))
                     return new Surface(geothermal ? modded.hotSprings : modded.marsh, POOL, MUD, 0, 0, 0, 0, 0, false);
-                int trees = y <= SEA + 3 || forestV2 && EarthForestV2.aboveTreeLine(local) ? 0 : t >= 18 ? 1 : 3;
+                int trees = y <= SEA + 3 || treeless ? 0 : t >= 18 ? 1 : 3;
                 Holder<Biome> wetBiome = geothermal ? modded.hotSprings : trees == 0 ? modded.marsh : modded.wetland;
                 return new Surface(wetBiome, patch > 0.4 ? MUD : GRASS, DIRT, trees, 0, 0, 520, 540, t < 18);
             }
@@ -6688,23 +6750,35 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Ground mapped as forest with no trees on it, in worlds pinned to forest v2: the climate's meadow, or open boreal
-     * ground, under snow where the woods round it are.
+     * Ground mapped as forest with no trees on it, in worlds pinned to forest v2: the climate's meadow, open boreal ground
+     * or the dwarf belt, under snow where the woods that would stand there are.
      */
-    private Surface clearing(int x, int z, int y, Local local, double patch, boolean moor, int roll, int voxel, ModdedBiomes modded) {
-        boolean snowy = local.zone() == ClimateZone.SUBARCTIC ? local.temperature() < SNOWY_TAIGA
-                : (local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE) && coldSnowy(x, z, local);
+    private Surface clearing(int x, int z, int y, Local local, boolean dwarf, double patch, boolean moor, int roll, int voxel, ModdedBiomes modded) {
+        boolean above = EarthForestV2.aboveTreeLine(local);
+        boolean snowy = above ? coldSnowy(x, z, local)
+                : local.temperature() < 0 && forest(local, patch, x, z, y, voxel, modded).biome().value().getBaseTemperature() < 0.15f;
         if (snowy) return new Surface(snowyPlains, borealGround(GRASS, patch), DIRT, 0, 0, 0, 160, 170, false);
-        return EarthForestV2.treeless(grassland(GRASS, x, z, y, local, patch, moor, roll, null, voxel, modded));
+        if (dwarf) return EarthForestV2.dwarfBelt(modded, GRASS, DIRT);
+        return EarthForestV2.treeless(grassland(GRASS, x, z, y, above ? local : woodClimate(local), patch, moor, roll, null, true, voxel, modded));
     }
 
-    /** Open grass in a climate: savanna, steppe, meadow, prairie or moor. */
+    /** A forest v2 column's climate for its woods: up to the tree line, near-tundra grows what the taiga does. */
+    private static Local woodClimate(Local local) {
+        return local.zone() != ClimateZone.TUNDRA && local.zone() != ClimateZone.ICE ? local
+                : new Local(ClimateZone.SUBARCTIC, local.temperature(), local.warmest(), local.rain(), local.koppen());
+    }
+
     private Surface grassland(BlockState top, int x, int z, int y, Local local, double patch, boolean moor, int roll, @Nullable BlockState rocky, int voxel, ModdedBiomes modded) {
+        return grassland(top, x, z, y, local, patch, moor, roll, rocky, false, voxel, modded);
+    }
+
+    /** Open grass in a climate: savanna, steppe, meadow, prairie or moor. {@code cleared} where the caller takes its trees off anyway. */
+    private Surface grassland(BlockState top, int x, int z, int y, Local local, double patch, boolean moor, int roll, @Nullable BlockState rocky, boolean cleared, int voxel, ModdedBiomes modded) {
         if (moor) return moor(WorldCoverSource.GRASSLAND, x, z, local, patch, roll, rocky, voxel, modded);
         // Subalpine meadows among conifers.
         if (subalpine(y, local) && top == GRASS && !montaneGrassland(x, z)) {
             Surface meadow = new Surface(modded.firClearing, top, DIRT, 12, 10, 0, 300, 340, true);
-            double reading = forestV2 ? openStand(x, z, voxel) : -1;
+            double reading = forestV2 && !cleared ? openStand(x, z, voxel) : -1;
             return reading >= 0 && reading < EarthForestV2.OPEN ? EarthForestV2.treeless(meadow) : meadow;
         }
         return switch (local.zone()) {
@@ -7536,13 +7610,14 @@ public class EarthGenerator extends SurfaceGenerator {
         if (forestV1) {
             double steep = quick() ? 0.0 : broadSteep(x, z);
             int openNeighbors = forestEdgeOpen(x, z, 1);
-            return EarthForestRules.chooseRegionalTreeV1(
+            RegionalTrees.Species species = EarthForestRules.chooseRegionalTreeV1(
                     local == null ? null : local.zone(),
                     local == null ? Double.NaN : local.temperature(),
                     local == null ? Double.NaN : local.warmest(),
                     local == null ? Double.NaN : local.rain(),
                     local == null ? ClimateSource.NO_DATA : local.koppen(),
                     ecoBiome, realm, coastal, sandy, lowland, steep, openNeighbors, surface.biome(), kind, chance);
+            return forestV2 && species != null && EarthForestV2.tooTall(species, modulatedCanopy(x, z, 1)) ? null : species;
         }
         return chooseRegionalTree(local == null ? null : local.zone(), local == null ? Double.NaN : local.temperature(),
                 ecoBiome, realm, coastal, sandy, lowland, surface.biome(), kind, chance);
@@ -7661,7 +7736,8 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** How tall the trees round a column stand, in metres; -1 where there is no map or it has no reading. */
     @Override protected int canopy(int x, int z) {
-        return modulatedCanopy(x, z, 1);
+        // The tallest reading near a clearing is its neighbours' trees; no mod's tree grows in it for them.
+        return cleared(x, z) ? 0 : modulatedCanopy(x, z, 1);
     }
 
     @Override protected int farCanopy(int x, int z, int voxel) {
@@ -7677,7 +7753,10 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!forestV1 || height == 0) return (int) Math.round(height);
         Local local = local(x, z, surfaceY(x, z));
         double steep = voxel <= 4 ? broadSteep(x, z) : 0.0;
-        if (forestV2) height = EarthForestV2.height(height, openStand(x, z, voxel), steep, local);
+        if (forestV2) {
+            double reading = openStand(x, z, voxel);
+            height = EarthForestV2.height(height, reading, shadeSlope(x, z, reading), local);
+        }
         int openNeighbors = voxel <= 8 ? forestEdgeOpen(x, z, voxel) : 0;
         double noise = 0.75 * patches.getValue(x / 47.0 + 13.1, z / 47.0 - 29.7)
                 + 0.25 * (((mix(x, 0x43414E50L, z) & 1023) / 511.5) - 1.0);
@@ -7809,7 +7888,7 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The forest of a climate: rainforest, bamboo, dry tropical woodland, pine, oak, birch, dark oak, cherry or taiga. */
     private Surface forest(Local local, double patch, int x, int z, int y, int voxel, ModdedBiomes modded) {
-        if (forestV2 && EarthForestV2.aboveTreeLine(local)) return clearing(x, z, y, local, patch, false, 0, voxel, modded);
+        if (forestV2 && EarthForestV2.aboveTreeLine(local)) return clearing(x, z, y, local, false, patch, false, 0, voxel, modded);
         // Giant sequoias and coast redwoods among old conifers, on duff, in the real groves.
         if (sequoias(x, z, y, voxel)) {
             boolean redwood = canopy == null || local.rain() < 1500 || local.temperature() >= 10.5;
@@ -7823,9 +7902,9 @@ public class EarthGenerator extends SurfaceGenerator {
             if (height >= 0 && height <= 6)
                 return new Surface(modded.grassland, GRASS, DIRT, height < 2 ? 0 : 18, 3, 7, 200, 220, true);
         }
-        // Real forest near the treeline is the kinds the forest type map shows, as thick as the taiga's, not a scatter of spruce.
-        if (forestV2 && (local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE) && openStand(x, z, voxel) >= EarthForestV2.FULL)
-            local = new Local(ClimateZone.SUBARCTIC, local.temperature(), local.warmest(), local.rain(), local.koppen());
+        // Forest near the treeline is the taiga's and the forest type map's kinds whatever the canopy map reads, or reads not:
+        // the reading only thins it, so neither snow nor kind changes round a clearing or with the distance.
+        if (forestV2) local = woodClimate(local);
         double t = local.temperature();
         Surface typed = typed(local, patch, x, z, modded);
         if (typed != null) return typed;

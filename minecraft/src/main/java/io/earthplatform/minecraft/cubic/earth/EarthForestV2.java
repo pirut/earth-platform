@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -24,13 +25,15 @@ final class EarthForestV2 {
     static final double DWARF_HEIGHT = 1000, DWARF_MEAN = -4;
     /** Canopy readings, in metres: under {@code BARE} nothing stands, under {@code OPEN} no trees do, from {@code FULL} it is forest. */
     static final double BARE = 1, OPEN = 3, FULL = 5;
-    /** Steepness from which a low reading is as likely shade as open ground, as on Milford Sound's walls. */
-    static final double SHADED_STEEP = 0.8;
+    /** Rise per run, over a couple of dozen blocks, from which a low reading is as likely shade as open ground, as on Milford Sound's walls: 44 degrees. */
+    static final double SHADED_SLOPE = 0.96;
     /** Tallest a tree aims to stand where the taiga reads under {@link #OPEN}, in metres. */
     static final double LOW_FOREST_HEIGHT = 4;
 
     /** Yearly mean, in °C, under which a dry-summer climate's forest is mountain conifers, as {@link EarthGenerator} grows it. */
     static final double CONIFER_MEAN = 12;
+    /** Rain in a year, in mm, over which those conifers are dense, as {@link EarthGenerator} has them; under it the forest type map says. */
+    static final double CONIFER_RAIN = 900;
 
     /** What stands on ground the land cover maps as forest. */
     enum Stand {
@@ -49,12 +52,14 @@ final class EarthForestV2 {
      * What stands on a column mapped as forest.
      *
      * @param reading the canopy round the column in metres, not the tallest near it; negative where unknown
+     * @param slope   the ground's rise per run over a couple of dozen blocks, the same however near the column is seen
      * @param metres  the ground's height above the sea
+     * @param dense   whether dry-summer mountains grow dense conifers here, with real meadows between
      */
-    static Stand stand(double reading, double steep, double metres, EarthGenerator.Local local) {
+    static Stand stand(double reading, double slope, double metres, EarthGenerator.Local local, boolean dense) {
         if (aboveTreeLine(local)) return Stand.CLEARING;
-        if (reading < 0 || reading >= OPEN || steep > SHADED_STEEP) return Stand.FOREST;
-        double under = clearsUnder(local);
+        if (reading < 0 || reading >= OPEN || slope > SHADED_SLOPE) return Stand.FOREST;
+        double under = clearsUnder(local, dense);
         if (under > 0 && reading >= BARE && dwarfClimate(metres, local)) return Stand.DWARF;
         return reading < under ? Stand.CLEARING : Stand.FOREST;
     }
@@ -70,12 +75,11 @@ final class EarthForestV2 {
      * maquis where a dry season is long. Over 4 km squares that was 45% of the mapped forest in Yakutia, 42% in a Spanish
      * dehesa and 11 to 41% in the cerrado. Desert and steppe woods read bare even where they stand, so they never clear.
      */
-    static double clearsUnder(EarthGenerator.Local local) {
+    static double clearsUnder(EarthGenerator.Local local, boolean dense) {
         return switch (local.zone()) {
             case SUBARCTIC, SUBPOLAR_OCEANIC, TUNDRA, ICE, TROPICAL_DRY -> BARE;
             case HOT_DESERT, COLD_DESERT, HOT_STEPPE, COLD_STEPPE -> 0;
-            // Dry-summer mountains, as the Cascades, carry dense conifers with real meadows between.
-            case MEDITERRANEAN -> local.temperature() < CONIFER_MEAN ? OPEN : BARE;
+            case MEDITERRANEAN -> dense ? OPEN : BARE;
             default -> OPEN;
         };
     }
@@ -94,9 +98,12 @@ final class EarthForestV2 {
         return density >= 1 || s.trees() <= 0 ? s : withTrees(s, Math.max(1, (int) Math.round(s.trees() * density)));
     }
 
+    /** A forest's surface with the trees a reading leaves it. */
+    static Surface stocked(Surface s, Stand stand, double reading) { return stand == Stand.FOREST ? thinned(s, density(reading)) : treeless(s); }
+
     static Surface treeless(Surface s) { return s.trees() == 0 ? s : withTrees(s, 0); }
 
-    private static Surface withTrees(Surface s, int trees) {
+    static Surface withTrees(Surface s, int trees) {
         return new Surface(s.biome(), s.top(), s.under(), trees, s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
     }
 
@@ -109,8 +116,27 @@ final class EarthForestV2 {
     }
 
     /** How tall trees aim to stand, in metres, given the tallest reading near them and the one round them: low in thin taiga. */
-    static double height(double tallest, double reading, double steep, EarthGenerator.Local local) {
-        boolean low = reading >= 0 && reading < OPEN && steep <= SHADED_STEEP && cold(local.zone());
+    static double height(double tallest, double reading, double slope, EarthGenerator.Local local) {
+        boolean low = reading >= 0 && reading < OPEN && slope <= SHADED_SLOPE && cold(local.zone());
         return low ? Math.min(tallest, LOW_FOREST_HEIGHT) : tallest;
+    }
+
+    /** Height under which a stand is low, in metres: as tall as vanilla's ordinary trees. */
+    static final int LOW_STAND = 8;
+
+    /**
+     * Whether a regional tree's shortest shape stands well over the height a low stand aims for, in metres, so that one of
+     * vanilla's smaller shapes fits better. Palms stay: nothing else roots in sand.
+     */
+    static boolean tooTall(RegionalTrees.Species species, int target) {
+        int shortest = switch (species) {
+            case PALM -> 0;
+            case CYPRESS, FLAT_ACACIA -> 8;
+            case BAOBAB, BROADLEAF_OAK, TALL_BIRCH -> 10;
+            case STONE_PINE -> 11;
+            case BOREAL_PINE -> 12;
+            case RAINFOREST_CANOPY -> 16;
+        };
+        return target >= 0 && target < LOW_STAND && shortest > target * 1.25;
     }
 }
