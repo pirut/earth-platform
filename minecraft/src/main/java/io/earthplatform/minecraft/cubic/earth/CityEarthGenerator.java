@@ -59,6 +59,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final CitySource source;
     private final Style style;
     private final CityHeightSource heights;
+    @Nullable private final BuildingHeightMap skyline;
     private final ThreadLocal<FarJob> farJob = new ThreadLocal<>();
     private final boolean detailed;
     private final CityBridges bridges;
@@ -102,12 +103,21 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
                               @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
                               @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style) {
+        this(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth, world, online, style, null);
+    }
+
+    /** @param skyline measured building heights for the far skyline of streets-v4; older styles and null keep the inferred one */
+    public CityEarthGenerator(long seed, Registry<Biome> biomes, EarthSettings settings, TerrariumTileSource tiles,
+                              @Nullable WorldCoverSource cover, @Nullable ClimateSource climate, @Nullable ImagerySource imagery,
+                              @Nullable RiverMap rivers, @Nullable BareEarth bareEarth, Path world, boolean online, Style style,
+                              @Nullable BuildingHeightMap skyline) {
         super(seed, biomes, settings, tiles, cover, climate, imagery, rivers, bareEarth);
         this.style = java.util.Objects.requireNonNull(style);
         source = style.atLeast(Style.HORIZON_V3)
                 ? new CitySource(world, grid(), online, CityRegions::at, style.atLeast(Style.STREETS_V4))
                 : new CitySource(world, grid(), online);
-        this.heights = style.atLeast(Style.STREETS_V4) ? CityHeightSource.streets(grid(), world, online) : CityHeightSource.INFERRED;
+        this.skyline = style.atLeast(Style.STREETS_V4) ? skyline : null;
+        this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.cityClimate = climate;
@@ -117,7 +127,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override protected boolean cities() { return true; }
     @Override public String credits() { return super.credits() + ". Cities & Roads: " + CitySource.CREDIT
             + (detailed ? ". Roof data: public domain U.S. Geological Survey 3DEP" : "")
-            + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : ""); }
+            + (horizonCities() ? ". Country boundaries: Natural Earth (public domain)" : "")
+            + (skyline != null ? ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)" : ""); }
     @Override public String farFingerprint() {
         String legacy = super.farFingerprint() + ",cities=" + CitySource.ID + ",cityLod=2";
         return legacy + switch (style) {
@@ -125,13 +136,20 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=" + heights.stamp();
         };
     }
     @Override public void prepareNear(int x, int z) {
         MinecraftServer current = server;
-        if (streetCities() && (current == null || !current.isSameThread())) CityArrival.prefetch(source, x, z);
-        super.prepareNear(x, z);
+        if (skyline != null) skyline.hold();
+        try {
+            if (streetCities() && (current == null || !current.isSameThread())) CityArrival.prefetch(source, x, z);
+            super.prepareNear(x, z);
+        } finally { if (skyline != null) skyline.release(); }
+    }
+    private boolean onTick() {
+        MinecraftServer current = server;
+        return current != null && current.isSameThread();
     }
     @Override public void attach(ServerLevel level) {
         server = level.getServer();
@@ -602,6 +620,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
+            if (!preview && job.horizon != null) job.horizon.prepare();
             return job;
         } catch (RuntimeException | Error failure) {
             restoreFarJob(job.previous);

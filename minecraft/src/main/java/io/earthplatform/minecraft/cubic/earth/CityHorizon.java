@@ -65,7 +65,10 @@ public final class CityHorizon {
     };
 
     private final EarthGenerator generator;
-    private final CityHeightSource heights;
+    private CityHeightSource heights;
+    private final int cx, cz;
+    /** Whether {@link #heights} is this column's own by now, and whether the column will be kept. */
+    private boolean asked, kept;
     private final int level;
     private final int voxel;
     private final int half;
@@ -92,6 +95,8 @@ public final class CityHorizon {
     CityHorizon(EarthGenerator generator, int level, int cx, int cz, CityHeightSource heights) {
         this.generator = generator;
         this.heights = heights;
+        this.cx = cx;
+        this.cz = cz;
         this.level = level;
         boolean valid = generator != null
                 && level >= Far.FINEST_LEVEL && level <= Far.MAX_LEVEL
@@ -132,6 +137,28 @@ public final class CityHorizon {
         }
     }
 
+    /**
+     * Gets the heights for a column that will be kept, before any of it is made, or throws {@code MissingTerrainException}
+     * when they are not to be had yet. Quick stand-ins skip this and use what is in memory. A column with nothing
+     * built in it asks for nothing.
+     */
+    void prepare() {
+        kept = true;
+        if (!active || level < 4 || !heights.loads()) return;
+        ensureScratch();
+        // From level 4 a macro cell is one voxel, so what is looked up here is not looked up again by raise.
+        for (int j = -1; j <= Far.SIZE; j++) for (int i = -1; i <= Far.SIZE; i++)
+            if (macroIsBuilt((x0 >> macroShift) + i, (z0 >> macroShift) + j)) { heights(); return; }
+    }
+
+    private CityHeightSource heights() {
+        if (!asked) {
+            asked = true;
+            heights = heights.column(level, cx, cz, kept);
+        }
+        return heights;
+    }
+
     /** Raises dry qualifying ESA {@code BUILT_UP} cells in-place and remembers their roof choice. */
     public void raise(int x, int z, int[] sample) {
         if (!active || sample == null || sample.length < 2) return;
@@ -161,13 +188,14 @@ public final class CityHorizon {
         int sw = macroIsBuilt(mx - rs, mz + rs) ? 1 : 0;
 
         int ring1 = n + s + e + w + ne + nw + se + sw;
-        if (ring1 < 3) return;
+        // A village or a lone block has few built-up neighbours, as a road through fields has; measured buildings tell them apart.
+        if (ring1 < 3 && !heights().stands(x, z)) return;
         if (ring1 == 3) {
             boolean twoAxes = (e + w) >= 1 && (n + s) >= 1;
             int diag = ne + nw + se + sw;
             boolean nonCollinearDiag = diag >= 2
                     && !(diag == 2 && ((ne == 1 && sw == 1) || (nw == 1 && se == 1)));
-            if (!twoAxes && !nonCollinearDiag) return;
+            if (!twoAxes && !nonCollinearDiag && !heights().stands(x, z)) return;
         }
 
         double localFrac;
@@ -212,7 +240,7 @@ public final class CityHorizon {
             density = 0.25 * localFrac + 0.45 * nearFrac + 0.30 * broadFrac;
         }
 
-        int lift = heights.lift(x, z, voxel, computeLift(x, z, density, voxel));
+        int lift = heights().lift(x, z, voxel, computeLift(x, z, density, voxel));
         if (lift <= 0) return;
         sample[0] += lift;
 

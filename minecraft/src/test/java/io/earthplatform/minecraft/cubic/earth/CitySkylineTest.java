@@ -1,0 +1,315 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.BuildingHeightMap;
+import io.earthplatform.geography.globe.BuildingHeightSource;
+import io.earthplatform.geography.globe.GlobeProjection;
+import io.earthplatform.geography.globe.HeightMapFixture;
+import io.earthplatform.geography.globe.MercatorGrid;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
+import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.IntBinaryOperator;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** The measured skyline of streets-v4 on made-up maps of heights and land cover. */
+class CitySkylineTest {
+    private static final double LAT = 49.5, LON = 10.5;
+    @TempDir Path folder;
+
+    @BeforeAll static void boot() throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+    }
+
+    private static SyntheticWorld land(IntBinaryOperator cover) throws Exception {
+        return new SyntheticWorld(EarthShorelineTest.biomes, LAT, LON, (x, z) -> 20, cover);
+    }
+
+    private static SyntheticWorld builtUp() throws Exception { return land((x, z) -> WorldCoverSource.BUILT_UP); }
+
+    private CityEarthGenerator city(SyntheticWorld land, CityEarthGenerator.Style style, BuildingHeightMap heights) {
+        return new CityEarthGenerator(1234L, EarthShorelineTest.biomes, land.generator.settings(), land.tiles, land.cover,
+                null, null, null, null, folder.resolve("world"), false, style, heights);
+    }
+
+    private CityEarthGenerator streets(SyntheticWorld land, BuildingHeightMap heights) {
+        return city(land, CityEarthGenerator.Style.STREETS_V4, heights);
+    }
+
+    private static int column(int block, int level) { return Math.floorDiv(block, Far.SIZE << level); }
+
+    private static FarColumn far(CityEarthGenerator city, int level, int cx, int cz) {
+        FarColumn out = new FarColumn();
+        city.farColumn(level, cx, cz, out);
+        return out;
+    }
+
+    private static FarColumn preview(CityEarthGenerator city, int level, int cx, int cz) {
+        FarColumn out = new FarColumn();
+        city.farPreview(level, cx, cz, out);
+        return out;
+    }
+
+    /** Tries again while heights are on their way, as the far server does. */
+    private static FarColumn awaited(CityEarthGenerator city, int level, int cx, int cz) throws InterruptedException {
+        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
+            try { return far(city, level, cx, cz); }
+            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+        }
+    }
+
+    /** Blocks, drops and where the column starts, as one number. */
+    private static long digest(FarColumn column) {
+        long hash = column.bottom * 31L + Arrays.hashCode(column.drops);
+        var sections = column.packet != null && column.sections.isEmpty()
+                ? column.packet.materialize(EarthShorelineTest.biomes.asHolderIdMap()) : column.sections;
+        for (LevelChunkSection section : sections) for (int i = 0; i < 4096; i++)
+            hash = hash * 1_000_003 + (section == null ? 0 : Block.getId(section.getBlockState(i & 15, i >> 8, i >> 4 & 15)));
+        return hash;
+    }
+
+    /** How far each cell of a column is raised, 0 for not at all, row by row. */
+    private static int[] lifts(CityEarthGenerator city, CityHeightSource heights, int level, int cx, int cz) {
+        CityHorizon horizon = new CityHorizon(city, level, cx, cz, heights);
+        horizon.prepare();
+        int v = 1 << level, x0 = cx * 16 * v + v / 2, z0 = cz * 16 * v + v / 2;
+        int[] out = new int[256], sample = new int[2];
+        for (int i = 0; i < 256; i++) {
+            sample[0] = 0;
+            sample[1] = EarthGenerator.DRY;
+            horizon.raise(x0 + i % 16 * v, z0 + i / 16 * v, sample);
+            out[i] = sample[0];
+        }
+        return out;
+    }
+
+    private int[] lifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException {
+        CityEarthGenerator city = streets(land, map);
+        CityHeightSource heights = new CitySkyline(city.grid(), map, () -> false);
+        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
+            try { return lifts(city, heights, level, column(land.homeX, level), column(land.homeZ, level)); }
+            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+        }
+    }
+
+    @Test void aColumnIsMadeOnlyFromMeasuredHeightsAndAStandInMeanwhile() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 300 + (x * 31 + y * 17) % 900);
+             var map = server.map(folder.resolve("cache"), true)) {
+            server.down = true;
+            CityEarthGenerator city = streets(land, map), inferred = streets(land, null);
+            for (int level = 4; level <= 8; level++) {
+                int cx = column(land.homeX, level), cz = column(land.homeZ, level), l = level;
+                assertThrows(MissingTerrainException.class, () -> far(city, l, cx, cz));
+                assertThrows(MissingTerrainException.class, () -> city.farColumnCompact(l, cx, cz, new FarColumn()));
+                assertEquals(digest(preview(inferred, level, cx, cz)), digest(preview(city, level, cx, cz)), "stand-in at level " + level);
+            }
+            server.up();
+            for (int level = 4; level <= 8; level++) {
+                int cx = column(land.homeX, level), cz = column(land.homeZ, level);
+                long measured = digest(awaited(city, level, cx, cz));
+                assertNotEquals(digest(far(inferred, level, cx, cz)), measured);
+                assertNotEquals(digest(preview(inferred, level, cx, cz)), digest(preview(city, level, cx, cz)), "stand-ins follow at level " + level);
+                assertEquals(measured, digest(far(city, level, cx, cz)));
+            }
+        }
+    }
+
+    @Test void columnsAreTheSameInAnyOrderAndOnAnyThread() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 50 + (x * 131 + y * 717) % 2000)) {
+            List<int[]> columns = new ArrayList<>();
+            for (int level = 4; level <= 7; level++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++)
+                columns.add(new int[] {level, column(land.homeX, level) + i, column(land.homeZ, level) + j});
+            List<Long> forward = new ArrayList<>(), backward = new ArrayList<>(), together = new ArrayList<>();
+            try (var map = server.map(folder.resolve("one"), true)) {
+                CityEarthGenerator city = streets(land, map);
+                for (int[] c : columns) forward.add(digest(awaited(city, c[0], c[1], c[2])));
+            }
+            try (var map = server.map(folder.resolve("two"), true)) {
+                CityEarthGenerator city = streets(land, map);
+                for (int[] c : columns.reversed()) backward.add(digest(awaited(city, c[0], c[1], c[2])));
+                Collections.reverse(backward);
+            }
+            try (var map = server.map(folder.resolve("three"), true); var threads = Executors.newFixedThreadPool(4)) {
+                CityEarthGenerator city = streets(land, map);
+                List<Future<Long>> made = new ArrayList<>();
+                for (int[] c : columns) made.add(threads.submit(() -> digest(awaited(city, c[0], c[1], c[2]))));
+                for (var each : made) together.add(each.get());
+            }
+            assertEquals(forward, backward);
+            assertEquals(forward, together);
+        }
+    }
+
+    @Test void lowMapsStayLowAndTowersStayTall() throws Exception {
+        try (var land = builtUp(); var low = HeightMapFixture.town((x, y) -> 60);
+             var map = low.map(folder.resolve("low"), true)) {
+            for (int level = 0; level <= 8; level++) {
+                int[] lifts = level < 4 ? previewLifts(land, map, level) : lifts(land, map, level);
+                for (int lift : lifts) assertTrue(lift >= 3 && lift <= 9, "six metres drawn as " + lift + " at level " + level);
+            }
+        }
+        // A lone tower's cell in ten by ten of three-storey houses.
+        try (var land = builtUp(); var towers = HeightMapFixture.town((x, y) -> x % 10 == 0 && y % 10 == 0 ? 2000 : 100);
+             var map = towers.map(folder.resolve("towers"), true)) {
+            for (int level = 4; level <= 8; level++) {
+                int[] lifts = lifts(land, map, level);
+                int highest = Arrays.stream(lifts).max().orElseThrow();
+                double typical = Arrays.stream(lifts).sorted().skip(128).findFirst().orElseThrow();
+                assertTrue(highest <= 200, "taller than the tower: " + highest);
+                assertTrue(highest >= (level <= 5 ? 190 : 50), "the tower is lost at level " + level + ": " + highest);
+                if (level <= 6) assertTrue(typical <= 20, "a slab at level " + level + ": " + typical);
+            }
+        }
+    }
+
+    private int[] previewLifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException {
+        lifts(land, map, 4);
+        CityEarthGenerator city = streets(land, map);
+        return lifts(city, new CitySkyline(city.grid(), map, () -> false), level, column(land.homeX, level), column(land.homeZ, level));
+    }
+
+    @Test void unevenLotsKeepTheMapsAverage() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 300); var map = server.map(folder.resolve("cache"), true)) {
+            for (int level = 4; level <= 6; level++) {
+                int[] lifts = lifts(land, map, level);
+                assertEquals(30, Arrays.stream(lifts).average().orElseThrow(), 5, "level " + level);
+                assertTrue(Arrays.stream(lifts).distinct().count() > 5, "a flat plate at level " + level);
+            }
+        }
+    }
+
+    @Test void builtUpLandTheMapDoesNotHaveIsASmallTown() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> HeightMapFixture.NOTHING); var map = server.map(folder.resolve("cache"), true)) {
+            for (int level = 4; level <= 8; level++)
+                for (int lift : lifts(land, map, level)) assertTrue(lift >= 4 && lift <= 7, lift + " at level " + level);
+        }
+    }
+
+    @Test void waterAndOpenLandAreNeitherRaisedNorAskedAbout() throws Exception {
+        for (int cover : new int[] {WorldCoverSource.WATER, WorldCoverSource.GRASSLAND, WorldCoverSource.TREE_COVER}) {
+            try (var land = land((x, z) -> cover); var server = HeightMapFixture.town((x, y) -> 1000); var map = server.map(folder.resolve("cache"), true)) {
+                CityEarthGenerator city = streets(land, map), without = streets(land, null);
+                for (int level = 4; level <= 8; level++) {
+                    int cx = column(land.homeX, level), cz = column(land.homeZ, level);
+                    assertEquals(digest(far(without, level, cx, cz)), digest(far(city, level, cx, cz)), "cover " + cover);
+                    assertEquals(digest(preview(without, level, cx, cz)), digest(preview(city, level, cx, cz)));
+                }
+                assertEquals(0, server.requests.get(), "cover " + cover);
+            }
+        }
+    }
+
+    /** One built-up cell alone is a road or a stray reading, unless the map has buildings there. */
+    @Test void aLoneBlockIsRaisedOnlyWhereTheMapHasOne() throws Exception {
+        for (int decimetres : new int[] {200, HeightMapFixture.NOTHING}) {
+            try (var land = land((x, z) -> Math.abs(x) <= 40 && Math.abs(z) <= 40 ? WorldCoverSource.BUILT_UP : WorldCoverSource.GRASSLAND);
+                 var server = HeightMapFixture.town((x, y) -> decimetres); var map = server.map(folder.resolve("lone" + decimetres), true)) {
+                assertEquals(decimetres > 0, Arrays.stream(lifts(land, map, 6)).anyMatch(lift -> lift > 0));
+            }
+        }
+    }
+
+    @Test void anOfflineWorldAsksNobody() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), false)) {
+            CityEarthGenerator city = streets(land, map);
+            int cx = column(land.homeX, 6), cz = column(land.homeZ, 6);
+            assertThrows(MissingTerrainException.class, () -> far(city, 6, cx, cz));
+            assertEquals(digest(preview(streets(land, null), 6, cx, cz)), digest(preview(city, 6, cx, cz)));
+            assertEquals(0, server.requests.get());
+        }
+    }
+
+    @Test void olderStylesNeverLookAtTheMap() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            CityEarthGenerator v3 = city(land, CityEarthGenerator.Style.HORIZON_V3, map), plain = city(land, CityEarthGenerator.Style.HORIZON_V3, null);
+            for (int level = 4; level <= 8; level++) {
+                int cx = column(land.homeX, level), cz = column(land.homeZ, level);
+                assertEquals(digest(far(plain, level, cx, cz)), digest(far(v3, level, cx, cz)));
+                assertEquals(digest(preview(plain, level, cx, cz)), digest(preview(v3, level, cx, cz)));
+            }
+            assertEquals(0, server.requests.get());
+            assertEquals(plain.farFingerprint(), v3.farFingerprint());
+            assertEquals(plain.credits(), v3.credits());
+            CityEarthGenerator v4 = streets(land, map);
+            assertTrue(v4.farFingerprint().endsWith(",skyline=" + CitySkyline.STAMP), v4.farFingerprint());
+            assertTrue(v4.credits().contains(BuildingHeightSource.ATTRIBUTION + " (heights modified)"));
+        }
+    }
+
+    /** Heights change halfway across the map; each projection must put the step at the same longitude. */
+    @Test void heightsLieWhereTheyShouldInBothProjections() throws Exception {
+        try (var server = HeightMapFixture.town((x, y) -> x < 600 ? 60 : 1500); var map = server.map(folder.resolve("cache"), true)) {
+            for (GlobeProjection grid : List.of(new MercatorGrid(1 / Math.cos(Math.toRadians(LAT))), new BteDymaxionProjection())) {
+                double[] home = grid.toBlock(LAT, LON);
+                for (int level = 4; level <= 8; level++) {
+                    int cx = column((int) Math.floor(home[0]), level), cz = column((int) Math.floor(home[1]), level), v = 1 << level, seen = 0;
+                    CityHeightSource heights = awaited(new CitySkyline(grid, map, () -> false), level, cx, cz);
+                    for (int i = 0; i < 256; i++) {
+                        int x = cx * 16 * v + i % 16 * v + v / 2, z = cz * 16 * v + i / 16 * v + v / 2;
+                        GeoPoint at = grid.tryGeographic(x + 0.5, z + 0.5);
+                        double east = (at.longitude() - LON) * 111195 * Math.cos(Math.toRadians(LAT));
+                        // A cell and the neighbourhood it leans on reach some 200 m.
+                        if (Math.abs(east) < 250 + v) continue;
+                        int lift = heights.lift(x, z, v, -1);
+                        assertTrue(heights.stands(x, z));
+                        if (east < 0) assertTrue(lift >= 3 && lift <= 9, grid.id() + " " + level + " west " + lift);
+                        else assertTrue(lift >= 60 && lift <= 200, grid.id() + " " + level + " east " + lift);
+                        seen++;
+                    }
+                    if (level >= 6) assertTrue(seen > 50, "seen " + seen);
+                }
+            }
+            CityHeightSource off = new CitySkyline(new BteDymaxionProjection(), map, () -> false).column(4, 195_312, 195_312, true);
+            assertEquals(17, off.lift(50_000_000, 50_000_000, 16, 17), "off the flat map there is no place to look up");
+        }
+    }
+
+    @Test void aColumnAcrossTheDateLineHasHeightsOnBothSides() throws Exception {
+        try (var server = new HeightMapFixture(-180, 0.1, 3600, 520, (x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            MercatorGrid grid = new MercatorGrid(1);
+            int edge = (int) (grid.worldWidthBlocks() / 2), level = 8, cx = column(edge, level), cz = column((int) grid.toBlock(10, 0)[1], level);
+            CityHeightSource heights = awaited(new CitySkyline(grid, map, () -> false), level, cx, cz);
+            for (int i = 0; i < 16; i++) {
+                int lift = heights.lift(cx * 4096 + i * 256 + 128, cz * 4096 + 128, 256, -1);
+                assertTrue(lift >= 20 && lift <= 60, "lift " + lift);
+            }
+        }
+    }
+
+    @Test void theServerThreadNeverWaits() throws Exception {
+        try (var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            map.hold();
+            MercatorGrid grid = new MercatorGrid(1 / Math.cos(Math.toRadians(LAT)));
+            double[] home = grid.toBlock(LAT, LON);
+            int cx = column((int) home[0], 5), cz = column((int) home[1], 5);
+            CitySkyline skyline = new CitySkyline(grid, map, () -> true);
+            assertThrows(MissingTerrainException.class, () -> skyline.column(5, cx, cz, true));
+            long began = System.nanoTime();
+            for (int i = 0; i < 20; i++) assertThrows(MissingTerrainException.class, () -> skyline.column(5, cx + 3, cz, true));
+            assertTrue(System.nanoTime() - began < 1_000_000_000L);
+        }
+    }
+
+    private static CityHeightSource awaited(CitySkyline skyline, int level, int cx, int cz) throws InterruptedException {
+        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
+            try { return skyline.column(level, cx, cz, true); }
+            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+        }
+    }
+}

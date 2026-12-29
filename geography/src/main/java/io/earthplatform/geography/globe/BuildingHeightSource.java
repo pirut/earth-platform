@@ -286,12 +286,12 @@ public final class BuildingHeightSource implements AutoCloseable {
     }
 
     /** The one rule for which map column holds a longitude. It may be past the map's last. */
-    private static long column(double mapWest, double cellWidth, double longitude) {
+    static long column(double mapWest, double cellWidth, double longitude) {
         return (long) Math.floor(eastOf(mapWest, longitude) / cellWidth);
     }
 
     /** The one rule for which map row holds a latitude. */
-    private static long row(double mapNorth, double cellHeight, double latitude) {
+    static long row(double mapNorth, double cellHeight, double latitude) {
         return (long) Math.floor((mapNorth - latitude) / cellHeight);
     }
 

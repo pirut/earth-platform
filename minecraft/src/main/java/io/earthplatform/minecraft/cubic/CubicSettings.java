@@ -1,6 +1,8 @@
 package io.earthplatform.minecraft.cubic;
 
 import io.earthplatform.geography.globe.BareEarth;
+import io.earthplatform.geography.globe.BuildingHeightMap;
+import io.earthplatform.geography.globe.BuildingHeightSource;
 import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
@@ -83,6 +85,7 @@ public final class CubicSettings {
     private static RiverMap rivers, riversV2;
     private static final Map<String, RiverMap> riversAndStreamsByKey = new HashMap<>();
     private static ImagerySource imagery;
+    private static BuildingHeightMap buildingHeights;
     /** Test-only override for {@link #cacheFolder()} so headless unit tests can exercise {@link #open}. */
     static volatile Path cacheFolderOverride;
 
@@ -162,7 +165,8 @@ public final class CubicSettings {
                 EarthGenerator earth = cities.isEmpty()
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
                         : new CityEarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground,
-                                folder, !Boolean.getBoolean("earthplatform.earth.offline"), style);
+                                folder, !Boolean.getBoolean("earthplatform.earth.offline"), style,
+                                style.atLeast(CityEarthGenerator.Style.STREETS_V4) ? buildingHeights() : null);
                 if (cavesId.isEmpty()) earth.legacyCaves();
                 String faces = properties.getProperty("earth.alpineFaces", "");
                 if (!faces.isEmpty()) {
@@ -615,6 +619,7 @@ public final class CubicSettings {
     static int blocksKept() { return (int) Math.clamp(Runtime.getRuntime().maxMemory() / 32 / (1 << 20), 48, 256); }
     static int coverKept() { return (int) Math.clamp(maxHeapMb() / 32L, 48L, 256L); }
     static int copernicusKept() { return (int) Math.clamp(maxHeapMb() / 128L, 12L, 64L); }
+    static int heightSheetsKept() { return (int) Math.clamp(maxHeapMb() / 64L, 48L, 128L); }
     static int drainageKept() { return (int) Math.clamp(maxHeapMb() / 64L, 24L, 128L); }
 
     /** Antarctica from REMA, cached on disk beside the elevation tiles. */
@@ -708,6 +713,7 @@ public final class CubicSettings {
         if (surfaceWater != null) { surfaceWater.close(); surfaceWater = null; }
         if (canopy != null) { canopy.close(); canopy = null; }
         if (imagery != null) { imagery.close(); imagery = null; }
+        if (buildingHeights != null) { buildingHeights.close(); buildingHeights = null; }
         if (copernicus != null) { copernicus.close(); copernicus = null; }
         if (rema != null) { rema.close(); rema = null; }
         if (hrdem != null) { hrdem.close(); hrdem = null; }
@@ -800,6 +806,22 @@ public final class CubicSettings {
             }
         }
         return cover;
+    }
+
+    /**
+     * Building heights for the far skyline of streets-v4 worlds, shared by every one in this game and cached on disk
+     * beside the elevation tiles. No other world opens it.
+     */
+    public static synchronized BuildingHeightMap buildingHeights() {
+        if (buildingHeights == null) {
+            Path cache = cacheFolder();
+            try {
+                buildingHeights = new BuildingHeightMap(BuildingHeightSource.wsf3d(cache, !Boolean.getBoolean("earthplatform.earth.offline")), heightSheetsKept());
+            } catch (IOException failure) {
+                throw new UncheckedIOException("Could not open the building height cache in " + cache, failure);
+            }
+        }
+        return buildingHeights;
     }
 
     /** The {@code earth.hydrology} pin for new Earth worlds. */

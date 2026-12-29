@@ -12,7 +12,9 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default and looks the same as `horizon-v3` for now. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+
+Its distant skyline (far levels 4–8 and quick previews) uses measured building heights from DLR's [WSF 3D](https://download.geoservice.dlr.de/WSF3D/files/global/) map, one value for each cell of about 90 m, so Midtown has towers and Edam does not. The map is from about 2012, it doesn't say which building in a cell is the tall one, and the lots drawn in a cell are made up around its value. Built-up land the map doesn't have is drawn as a small town, 4 to 7 blocks tall. Until the heights of a place have arrived, its quick preview shows the `horizon-v3` skyline and the final far terrain waits. DLR's server can be slow: with it out of reach, or offline without a cache, far terrain over cities stays a preview.
 
 ## Camera stops
 
@@ -41,7 +43,7 @@ For a longer Midtown flyover, make a separate Web Mercator world with home **40.
 
 ## What comes from the map
 
-OpenStreetMap supplies footprints, available heights, streets and bridge tags through OpenFreeMap. The generator fills gaps in heights, chooses materials and builds the windows, entrances, floors and roofs. The streets follow the game terrain. A mapped tunnel is omitted at the surface. Building interiors are shells with floors. Some streets and buildings are missing from the source, and terrain and maps can disagree, especially along shorelines. In horizon-v3, final mapped cities appear at far levels 1–3. Levels 4–8 and temporary previews across levels use raised district silhouettes inferred from ESA WorldCover built-up density, without street downloads. Coarse cells do not guarantee small settlements or individual buildings.
+OpenStreetMap supplies footprints, available heights, streets and bridge tags through OpenFreeMap. The generator fills gaps in heights, chooses materials and builds the windows, entrances, floors and roofs. The streets follow the game terrain. A mapped tunnel is omitted at the surface. Building interiors are shells with floors. Some streets and buildings are missing from the source, and terrain and maps can disagree, especially along shorelines. In horizon-v3, final mapped cities appear at far levels 1–3. Levels 4–8 and temporary previews across levels use raised district silhouettes inferred from ESA WorldCover built-up density, without street downloads; streets-v4 takes its heights from a map instead (above). Coarse cells do not guarantee small settlements or individual buildings.
 
 Mapped roads use signed one-way directions and ramps where available. Markings and widths follow regional assumptions informed by road-design guidance; OpenFreeMap samples do not provide actual lane counts or widths. The bundled Natural Earth 1:10m country map selects traffic rules, with approximate coasts and borders. See [road design](ROAD-DESIGN.md) for details. No DOT or OpenStreetMap data is bundled.
 

@@ -130,6 +130,18 @@ License: [Public Data License 1.0](https://www.digital.go.jp/resources/open_data
 Zanaga, D., Van De Kerchove, R., Daems, D., et al. (2022). ESA WorldCover 10 m 2021 v200. https://doi.org/10.5281/zenodo.7254221
 License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3.
 
+## Building heights far away: WSF 3D (downloaded while you play)
+
+**What it gives Earth Platform:** How tall the buildings are in every city on Earth, on a grid of about 90 m, for the distant skyline of worlds with the `streets-v4` city style.
+
+**Thank you** to the German Aerospace Center (DLR) and the World Settlement Footprint team for measuring the height of the world's cities and sharing the map openly.
+
+**Attribution and license:**
+
+World Settlement Footprint (WSF) 3D Building Height © DLR, version V02.
+Esch, T., Brzoska, E., Dech, S., et al. (2022). World Settlement Footprint 3D - A first three-dimensional survey of the global building stock. *Remote Sensing of Environment* 270, 112877. https://doi.org/10.1016/j.rse.2021.112877
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: heights modified. Each cell's height is split into uneven lots with one taller building, leans on the cells around it and is merged for coarse distant terrain, so no roof is a measured one.
+
 ## Climate: CHELSA
 
 **What it gives Earth Platform:** The real climate of every place, which picks its biomes: jungle, savanna, taiga, tundra and everything between.
