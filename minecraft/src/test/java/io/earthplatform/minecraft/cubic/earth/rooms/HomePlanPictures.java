@@ -9,7 +9,10 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.function.ToDoubleFunction;
 import javax.imageio.ImageIO;
 
 /** Draws floor plans, so a person can judge whether they look like homes. */
@@ -45,6 +48,7 @@ final class HomePlanPictures {
             case COUNTER -> new Color(0xb8b2a6);
             case PLANT -> new Color(0x4b9a4b);
             case FLOOR_LAMP -> new Color(0xf2b705);
+            case RAILING -> new Color(0x5a3a1c);
             default -> new Color(0x9a6b3f);
         };
     }
@@ -80,7 +84,7 @@ final class HomePlanPictures {
             g.drawString(text, x + 16, y);
             x += 26 + g.getFontMetrics().stringWidth(text);
         }
-        g.drawString("blue: window   arrow: stairs up   black: floor opening   yellow dot: light", x + 6, y);
+        g.drawString("blue: window   arrow: stairs up   black: floor opening   yellow dot: light   thin bar: railing", x + 6, y);
         g.dispose();
         Files.createDirectories(file.toAbsolutePath().getParent());
         ImageIO.write(image, "png", file.toFile());
@@ -158,6 +162,10 @@ final class HomePlanPictures {
         int gap = kind.walkable() ? 0 : kind == Furniture.CHAIR || kind == Furniture.COFFEE_TABLE || kind == Furniture.PLANT || kind == Furniture.TOILET ? 3 : 1;
         int l = joined[3] ? 0 : gap, r = joined[1] ? 0 : gap, t = joined[0] ? 0 : gap, b = joined[2] ? 0 : gap;
         g.setColor(colour(kind));
+        if (kind == Furniture.RAILING) {
+            g.fillRect(px + (side == Side.EAST ? CELL - 4 : 0), py + (side == Side.SOUTH ? CELL - 4 : 0), side.dx != 0 ? 4 : CELL, side.dz != 0 ? 4 : CELL);
+            return;
+        }
         if (kind == Furniture.PLANT || kind == Furniture.TOILET || kind == Furniture.FLOOR_LAMP) g.fillOval(px + l, py + t, CELL - l - r, CELL - t - b);
         else g.fillRect(px + l, py + t, CELL - l - r, CELL - t - b);
         Side back = side.opposite();
@@ -205,9 +213,27 @@ final class HomePlanPictures {
                 HomeFixture.of("town house 12x10", HomeFixture.rectangle(12, 10), 0, 1, false, 3, 22, 4, 3, 3, 3));
     }
 
+    /** The five homes of the measured set that fare worst, found afresh each time. */
+    static List<HomeFixture> worst(ToDoubleFunction<HomeSurvey> measure) {
+        record Rated(HomeFixture home, double worst) {}
+        List<Rated> all = new ArrayList<>();
+        for (HomeFixture home : HomeFixture.homes(720)) {
+            HomePlan plan = HomePlanner.plan(home.shape());
+            if (!plan.furnished()) continue;
+            double most = 0;
+            for (int f = 0; f < plan.floors(); f++) most = Math.max(most, measure.applyAsDouble(new HomeSurvey(home.shape(), plan, f)));
+            all.add(new Rated(home, most));
+        }
+        return all.stream().sorted(Comparator.comparingDouble(Rated::worst).reversed()).limit(5).map(Rated::home).toList();
+    }
+
     public static void main(String[] args) throws IOException {
         Path folder = Path.of(args[0]);
         List<HomeFixture> all = samples();
         for (int i = 0; i < 3; i++) draw(all.subList(i * 4, i * 4 + 4), 2, folder.resolve("home-plans-" + (i + 1) + ".png"));
+        // By floor filled in with wall, then by bedrooms and studies behind a private room, then by those with a bath or store there.
+        List<HomeFixture> bad = new ArrayList<>(worst(s -> s.buried / (double) s.inside));
+        bad.addAll(worst(s -> s.bedroomsBehindBedrooms() * 100 + s.misplaced() * 50 + s.behind(null).size()));
+        draw(bad, 2, folder.resolve("home-plans-4.png"));
     }
 }

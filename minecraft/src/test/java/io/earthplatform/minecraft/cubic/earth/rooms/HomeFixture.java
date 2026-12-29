@@ -8,8 +8,15 @@ import java.util.Random;
 record HomeFixture(int index, String name, String kind, int angle, HomeShape shape) {
     static final int[] ANGLES = {0, 0, 10, 20, 30, 45, 63, 77, 90, 118, 135, 160};
 
+    /** What the shell says about its way in: every wall block on the street, or only the entry it leaves open, as the city builder has it. */
+    enum Marks { STREET, ENTRY }
+
     /** An outline in metres round its own middle, turned, then read at the middle of each block. */
     static HomeFixture of(String kind, double[] outline, int angle, int street, boolean terraced, int bay, long seed, int... floors) {
+        return of(Marks.STREET, kind, outline, angle, street, terraced, bay, seed, floors);
+    }
+
+    static HomeFixture of(Marks marks, String kind, double[] outline, int angle, int street, boolean terraced, int bay, long seed, int... floors) {
         double cos = Math.cos(Math.toRadians(angle)), sin = Math.sin(Math.toRadians(angle));
         double[] ring = new double[outline.length];
         double x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
@@ -26,7 +33,7 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
         HomeShape.Builder b = new HomeShape.Builder(minX, minZ, w, d).floors(floors).seed(seed)
                 .use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED);
         for (int z = minZ; z < minZ + d; z++) for (int x = minX; x < minX + w; x++) {
-            double px = x + .5, pz = z + .5, closest = 1e9, along = 0, end = 0;
+            double px = x + .5, pz = z + .5, closest = 1e9, along = 0, end = 0, middle = 0;
             boolean in = false;
             int face = 0;
             for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
@@ -38,6 +45,7 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
                     closest = far;
                     along = t * length;
                     end = Math.min(along, length - along);
+                    middle = Math.abs(along - length / 2);
                     face = i / 2;
                 }
             }
@@ -47,7 +55,8 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
                 continue;
             }
             b.outerWall(x, z);
-            if (face == street) b.street(x, z);
+            if (face == street && marks == Marks.STREET) b.street(x, z);
+            if (face == street && middle <= .75 && marks == Marks.ENTRY) b.entry(x, z);
             // Terraced homes share their long walls with the neighbours.
             boolean shared = terraced && (face & 1) != (street & 1);
             int col = Math.floorMod((int) Math.floor(along), bay);
@@ -70,7 +79,9 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
     }
 
     /** The set the pass marks are measured on: the sizes real homes come in, not just the easy ones. */
-    static List<HomeFixture> homes(int count) {
+    static List<HomeFixture> homes(int count) { return homes(count, Marks.STREET); }
+
+    static List<HomeFixture> homes(int count, Marks marks) {
         Random random = new Random(20260);
         List<HomeFixture> homes = new ArrayList<>();
         for (int i = 0; i < count; i++) {
@@ -78,12 +89,12 @@ record HomeFixture(int index, String name, String kind, int angle, HomeShape sha
             int[] heights = storeys(floors, random.nextInt(5));
             long seed = i * 7919L + 13;
             switch (i % 3) {
-                case 0 -> homes.add(of("rectangle", rectangle(9 + random.nextInt(9), 8 + random.nextInt(6)), angle, 1, false, bay, seed, heights));
+                case 0 -> homes.add(of(marks, "rectangle", rectangle(9 + random.nextInt(9), 8 + random.nextInt(6)), angle, 1, false, bay, seed, heights));
                 case 1 -> {
                     int w = 12 + random.nextInt(7), d = 11 + random.nextInt(5);
-                    homes.add(of("L shape", ell(w, d, 4 + random.nextInt(w - 10), 3 + random.nextInt(d - 9)), angle, 1, false, bay, seed, heights));
+                    homes.add(of(marks, "L shape", ell(w, d, 4 + random.nextInt(w - 10), 3 + random.nextInt(d - 9)), angle, 1, false, bay, seed, heights));
                 }
-                default -> homes.add(of("terrace", rectangle(6 + random.nextInt(3), 9 + random.nextInt(6)), angle, 1, true, bay, seed, heights));
+                default -> homes.add(of(marks, "terrace", rectangle(6 + random.nextInt(3), 9 + random.nextInt(6)), angle, 1, true, bay, seed, heights));
             }
         }
         return homes;

@@ -9,6 +9,10 @@ import java.util.Arrays;
  */
 final class Layout {
     private static final int MAX = 16;
+    /** The share of a floor that may be given up. */
+    private static final float MOST_LOST = .06f;
+    /** What a wall block that parts nothing costs. */
+    private static final float IDLE = 1.2f;
 
     final Site site;
     final int floor;
@@ -30,14 +34,24 @@ final class Layout {
     final boolean[] gap;
     /** The stairs this was made for. */
     Stairs owner;
+    /** Set if no lower floor has a bathroom. */
+    boolean needsBath;
+    /** Set when nothing better was found. In the narrowest houses the stairs always cut a few blocks off. */
+    boolean lastResort;
+    /** Fit for use, but worth a few more tries: a bathroom or bedroom is missing, or a bedroom leads to another. */
+    boolean flawed;
 
     private final byte[] label, squares;
-    private final int[] queue, contact = new int[MAX * MAX];
+    /** The step that led to a block. */
+    private final int[] came;
+    private final int[] queue, contact = new int[MAX * MAX], loose = new int[MAX * MAX];
     private final int[] left = new int[MAX], right = new int[MAX], top = new int[MAX], bottom = new int[MAX];
     /** By label. There can be more labels than rooms: cuts under way still add theirs after the limit is met. */
     private final int[] sides = new int[128];
     private final boolean[] seen;
     private int labels;
+    /** Inner wall blocks that end on a window. */
+    private int blinded;
 
     Layout(Site site, int floor) {
         this.site = site;
@@ -46,6 +60,7 @@ final class Layout {
         label = new byte[site.size];
         squares = new byte[site.size];
         queue = new int[site.size];
+        came = new int[site.size];
         seen = new boolean[site.size];
         gap = new boolean[site.size];
         windows = site.windows;
@@ -55,18 +70,23 @@ final class Layout {
 
     boolean window(int cell) { return (windows[cell] >> floor & 1) != 0; }
 
-    /** Divides the floor afresh. The home needs a clear block at every end of the stairs and inside the front door. */
-    void divide(Stairs stairs, int entrance, Dice dice) {
+    /** Divides the floor afresh, and stops early once it cannot score more than the mark to beat. The home needs a clear block at every end of the stairs and inside the front door. */
+    void divide(Stairs stairs, int entrance, Dice dice, float beat) {
         byte[] use = stairs.use[floor];
         int[] ends = stairs.ends[floor];
         core(use, ends, entrance, dice);
         for (int round = 0; round < 3 && absorb(use, ends, entrance); round++) {}
+        if (dice.chance(floor > 0 ? .85f : .3f) && corridors(use, ends, entrance)) absorb(use, ends, entrance);
         walls(use);
         findRooms(entrance >= 0 ? entrance : ends[0]);
         score = 0;
         for (int end : ends) if (room[end] != 0) score -= 1000;
+        // Stairs nobody can reach rule it out, whatever the rooms are like.
+        if (score < 0) return;
         assign();
         rate();
+        // From here on the score only goes down.
+        if (score > beat) connect(beat);
     }
 
     private void core(byte[] use, int[] ends, int entrance, Dice dice) {
@@ -175,6 +195,51 @@ final class Layout {
         return changed;
     }
 
+    /** Lengthens the core with a passage one block wide to every room that does not touch it. */
+    private boolean corridors(byte[] use, int[] ends, int entrance) {
+        // Most layouts need none.
+        long all = 0, beside = 0;
+        for (int i : site.blocks) if (label[i] > 0) {
+            long bit = 1L << label[i];
+            all |= bit;
+            if ((beside & bit) == 0) for (int s : site.step) if (label[i + s] == 0) beside |= bit;
+        }
+        if (all == beside) return false;
+        int start = entrance >= 0 ? entrance : ends[0], count = 0, head = 0;
+        long touched = 0;
+        Arrays.fill(seen, false);
+        seen[start] = true;
+        came[start] = 0;
+        queue[count++] = start;
+        // Blocks of the core first, then outward, so the first block met of any room is the nearest.
+        for (int k = 0; k < count; k++) for (int s : site.step) {
+            int next = queue[k] + s;
+            if (label[next] != 0 || seen[next] || use[next] != Stairs.NONE) continue;
+            seen[next] = true;
+            came[next] = 0;
+            queue[count++] = next;
+        }
+        for (int k = 0; k < count; k++) for (int s : site.step) if (label[queue[k] + s] > 0) touched |= 1L << label[queue[k] + s];
+        boolean changed = false;
+        while (head < count) {
+            int at = queue[head++];
+            for (int s : site.step) {
+                int next = at + s;
+                if (label[next] < 0 || seen[next] || use[next] != Stairs.NONE) continue;
+                seen[next] = true;
+                came[next] = s;
+                queue[count++] = next;
+                int to = label[next];
+                if (to == 0 || (touched >> to & 1) != 0) continue;
+                touched |= 1L << to;
+                changed = true;
+                // One step into the room, so that its door has a wall on both sides.
+                for (int b = next; came[b] != 0; b -= came[b]) label[b] = 0;
+            }
+        }
+        return changed;
+    }
+
     /** Where two rooms meet, the later one gives up a block for the wall. */
     private void walls(byte[] use) {
         for (int i : site.blocks) {
@@ -199,6 +264,8 @@ final class Layout {
         }
         // The largest square each room holds says more about its use than its area.
         Arrays.fill(contact, 0);
+        Arrays.fill(loose, 0);
+        blinded = 0;
         for (int i : site.blocks) {
             int r = room[i];
             if (r >= 0) {
@@ -208,12 +275,15 @@ final class Layout {
                 squares[i] = (byte) Math.min(s, 100);
                 if (s > square[r]) square[r] = s;
             } else {
+                boolean wall = !stairs(i);
+                if (wall && (site.beside[i] >> floor & 1) != 0) blinded++;
                 for (int s = 1; s <= 2; s++) {
                     int a = room[i - site.step[s]], b = room[i + site.step[s]];
-                    if (a >= 0 && b >= 0 && a != b && doorway(i, s)) {
-                        contact[a * MAX + b]++;
-                        contact[b * MAX + a]++;
-                    }
+                    if (a < 0 || b < 0 || a == b) continue;
+                    int[] kind = doorway(i, s) ? contact : opening(i, s) ? loose : null;
+                    if (kind == null) continue;
+                    kind[a * MAX + b]++;
+                    kind[b * MAX + a]++;
                 }
             }
         }
@@ -247,8 +317,14 @@ final class Layout {
         return jamb(cell + across) && jamb(cell - across);
     }
 
+    /** True if this wall block could at least be left out, for a way through with no door in it. */
+    boolean opening(int cell, int side) {
+        int across = site.step[side + 1 & 3];
+        return !stairs(cell) && !stairs(cell + across) && !stairs(cell - across);
+    }
+
     // Stairs have no room either, but nobody can hang a door on them.
-    private boolean jamb(int cell) { return room[cell] < 0 && (!site.inside[cell] || !stairs(cell)); }
+    private boolean jamb(int cell) { return room[cell] < 0 && (site.inside[cell] ? !stairs(cell) : site.outerWall[cell]); }
 
     private boolean stairs(int cell) { return owner.use[floor][cell] != Stairs.NONE; }
 
@@ -281,9 +357,9 @@ final class Layout {
         if (floor > 0) {
             type[0] = Room.LANDING;
             // In a narrow house the stairs come up into the bedroom, which leaves the other room for the bath.
-            boolean loft = area[0] >= 9 && square[0] >= 2 && (rooms == 1 || floor == 1 && rooms == 2 && area[0] >= 11 && area[1] <= 14);
+            boolean loft = area[0] >= 9 && square[0] >= 2 && (rooms == 1 || (floor == 1 || needsBath) && rooms == 2 && area[0] >= 11 && area[1] <= 14);
             if (loft) type[0] = Room.BEDROOM;
-            int bath = floor == 1 || floor == 3 || rooms > 4 ? pick(8, 2, 4, 0, 1, 0) : -1;
+            int bath = floor == 1 || floor == 3 || rooms > 4 || needsBath ? pick(8, 2, 4, 0, 1, 0) : -1;
             // A floor with a single room is worth more as a bedroom.
             if (bath >= 0 && (rooms > 2 || loft)) type[bath] = Room.BATHROOM;
             int beds = loft ? 1 : 0;
@@ -381,7 +457,10 @@ final class Layout {
             score -= cost;
         }
         if (floor == 0) score -= (kitchens == 0 ? 25 : 0) + (lounges == 0 ? 25 : 0) + (baths == 0 ? 9 : 0);
-        if (floor == 1 || site.shape.floors() == 1) score -= baths == 0 ? 22 : 0;
+        boolean bath = baths > 0 || floor != 1 && !needsBath && site.shape.floors() > 1;
+        flawed = !bath || beds == 0 && (floor > 0 || site.shape.floors() == 1);
+        if (!bath) score -= 22;
+        score -= blinded * .5f;
         if (floor > 0 || site.shape.floors() == 1) score -= beds == 0 ? 25 : 0;
         // Only small houses do without a kitchen of their own.
         if (floor == 0 && dining >= 0 && (type[dining] == Room.STUDIO || type[dining] == Room.GREAT_ROOM)) {
@@ -392,21 +471,25 @@ final class Layout {
         if (floor > 0) score += Math.min(beds, 4) * 5;
         else score += Math.min(rooms, 6) * 2;
         score += 30f * open / site.area;
-        connect();
     }
 
-    /** Decides which room each room is entered from, halls first and never through a bathroom if it can be helped. */
-    private void connect() {
+    /**
+     * Decides which room each room is entered from, halls first. A small room that can only be reached through a
+     * bedroom becomes that bedroom's bathroom or dressing room. Leaving out more than a few blocks of floor
+     * because no way in can be made rules the layout out.
+     */
+    private void connect(float beat) {
         Arrays.fill(from, -1);
         order[0] = 0;
         reached = 1;
-        int done = 1;
+        int done = 1, suites = 0;
         while (true) {
             int a = -1, b = -1;
             float least = 1000;
             for (int k = 0; k < reached; k++) for (int r = 0; r < rooms; r++) {
-                if ((done >> r & 1) != 0 || contact[order[k] * MAX + r] == 0) continue;
-                float cost = passing(type[order[k]], type[r]) - Math.min(contact[order[k] * MAX + r], 4) * .1f;
+                int doors = contact[order[k] * MAX + r];
+                if ((done >> r & 1) != 0 || doors == 0 && loose[order[k] * MAX + r] == 0) continue;
+                float cost = passing(type[order[k]], type[r]) - Math.min(doors, 4) * .1f + (doors == 0 ? 4 : 0);
                 if (cost < least) {
                     least = cost;
                     a = order[k];
@@ -414,12 +497,78 @@ final class Layout {
                 }
             }
             if (a < 0) break;
+            if (closed(type[a]) && (type[b] == Room.BEDROOM || type[b] == Room.STUDY)) {
+                boolean wasBed = type[b] == Room.BEDROOM;
+                if (type[a] == Room.BATHROOM && !closed(type[from[a]]) && area[a] >= 8 && square[a] >= 2 && area[b] >= 4 && area[b] <= 14) {
+                    // Better to walk through the bedroom to the bath than the other way round.
+                    type[a] = Room.BEDROOM;
+                    type[b] = Room.BATHROOM;
+                    suites |= 1 << a;
+                    least = 8;
+                } else if (type[a] == Room.BEDROOM && (suites >> a & 1) == 0 && area[b] >= 4 && area[b] <= 14 && square[b] >= 2) {
+                    type[b] = Room.BATHROOM;
+                    suites |= 1 << a;
+                    least = 8;
+                } else if (area[b] <= 14) {
+                    type[b] = Room.STORE;
+                    least = 9 + Math.max(0, area[b] - 5) * 1.5f;
+                } else if (type[b] == Room.BEDROOM) flawed = true;
+                if (wasBed && floor > 0 && type[a] != Room.BEDROOM && type[b] != Room.BEDROOM) score -= 5;
+            }
             from[b] = a;
             order[reached++] = b;
             done |= 1 << b;
             score -= Math.max(0, least);
         }
-        for (int r = 0; r < rooms; r++) if ((done >> r & 1) == 0) score -= 6 + area[r] * 3;
+        if (floor > 0 || site.shape.floors() == 1) {
+            boolean bed = false;
+            for (int k = 0; k < reached; k++) bed |= type[order[k]] == Room.BEDROOM || type[order[k]] == Room.STUDIO;
+            if (!bed) {
+                flawed = true;
+                score -= 30;
+            }
+        }
+        if (score <= beat) return;
+        int kept = 0;
+        for (int k = 0; k < reached; k++) kept += area[order[k]];
+        int lost = -kept;
+        for (int i : site.blocks) if (label[i] >= 0 && !stairs(i) && !divides(i, done)) lost++;
+        score -= lost * 3 + idle() * IDLE;
+        if (lost > Math.max(lastResort ? 5 : 3, site.area * MOST_LOST)) score -= 1000;
+    }
+
+    /** Counts wall blocks that part no two rooms, such as the middle of a thick wall. */
+    private int idle() {
+        int count = 0, down = site.stride;
+        for (int i : site.blocks) {
+            if (room[i] >= 0 || stairs(i)) continue;
+            int one = -1;
+            boolean needed = false;
+            for (int row = i - down; row <= i + down && !needed; row += down) for (int c = row - 1; c <= row + 1; c++) {
+                int r = room[c];
+                if (r < 0 ? stairs(c) : one >= 0 && r != one) {
+                    needed = true;
+                    break;
+                }
+                if (r >= 0) one = r;
+            }
+            if (!needed) count++;
+        }
+        return count;
+    }
+
+    /** True for a wall block beside a room that is kept, so it is there to part rooms. */
+    private boolean divides(int cell, int kept) {
+        if (room[cell] >= 0) return false;
+        for (int s : site.step) if (room[cell + s] >= 0 && (kept >> room[cell + s] & 1) != 0) return true;
+        return false;
+    }
+
+    private static boolean closed(Room room) {
+        return switch (room) {
+            case BEDROOM, STUDY, BATHROOM, TOILET, STORE -> true;
+            default -> false;
+        };
     }
 
     private static float passing(Room a, Room b) {
@@ -427,9 +576,9 @@ final class Layout {
             case HALL, LANDING -> 0;
             case LIVING, GREAT_ROOM, STUDIO, DINING -> b == Room.TOILET || b == Room.BATHROOM ? 2 : 1;
             case KITCHEN -> b == Room.BEDROOM || b == Room.BATHROOM ? 5 : b == Room.STUDY ? 3 : 1.5f;
-            case STUDY -> 9;
-            case BEDROOM -> b == Room.BATHROOM || b == Room.STORE ? 5 : 14;
-            case BATHROOM, TOILET, STORE -> 30;
+            case BEDROOM -> b == Room.BATHROOM || b == Room.STORE ? 5 : 45;
+            case STUDY -> b == Room.STORE ? 6 : 45;
+            case BATHROOM, TOILET, STORE -> 60;
         };
     }
 

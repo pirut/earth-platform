@@ -13,6 +13,8 @@ final class Site {
     final boolean[] outerWall;
     /** One bit per floor. */
     final int[] windows;
+    /** The floors on which a block has a window right beside it, one bit each. */
+    final int[] beside;
     private final short[] xs, zs;
     /** Every block of the inside, in reading order. */
     int[] blocks = {};
@@ -31,6 +33,7 @@ final class Site {
         }
         outerWall = new boolean[size];
         windows = new int[size];
+        beside = new int[size];
         int[] piece = new int[size], queue = new int[size];
         for (int z = 0, i = 0; z < shape.depth; z++) for (int x = 0; x < shape.width; x++, i++) {
             int at = (z + 1) * stride + x + 1;
@@ -66,6 +69,7 @@ final class Site {
         int listed = 0;
         if (best > 0) for (int i = 0; i < size; i++) if (piece[i] == best) {
             blocks[listed++] = i;
+            for (int s : step) beside[i] |= windows[i + s];
             inside[i] = true;
             minX = Math.min(minX, x(i));
             maxX = Math.max(maxX, x(i));

@@ -49,7 +49,9 @@ final class HomeWalk {
     boolean clear(int x, int y, int z) {
         int cell = cell(x, y, z);
         if (y < 0 || y >= base[base.length - 1]) return false;
-        if (shape.inside(x, z)) return slab(y) ? HomeCell.element(cell) == Element.OPENING : HomeCell.passable(cell);
+        if (shape.inside(x, z)) return slab(y) ? HomeCell.element(cell) == Element.OPENING
+                // The shell may have a column anywhere the plan does not speak up.
+                : HomeCell.passable(cell) && HomeCell.element(cell) != Element.EMPTY;
         if (shape.outerWall(x, z)) return HomeCell.element(cell) == Element.DOOR || HomeCell.element(cell) == Element.PASSAGE;
         return y > 0;
     }

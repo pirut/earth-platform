@@ -4,7 +4,10 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
 public enum Element {
     /** Nothing planned: keep what the building shell has there. */
     EMPTY,
-    /** A solid inner wall, also used to fill the space under a flight of stairs. */
+    /**
+     * A solid inner wall, also used to fill the space under a flight of stairs. In the outer wall it closes an
+     * entry block the front door does not need: use the shell's own wall there.
+     */
     WALL,
     /** Half of a two-block door. The front door stands in the outer wall. */
     DOOR,
@@ -17,5 +20,10 @@ public enum Element {
     /** A light, fixed as {@link HomeCell#mount} says. */
     LIGHT,
     /** One block of a piece of furniture. */
-    FURNITURE
+    FURNITURE,
+    /**
+     * Free space. Clear the block, whatever the shell has there, such as a column in the middle of the building.
+     * A furnished plan answers this, not EMPTY, for every free block inside.
+     */
+    AIR
 }

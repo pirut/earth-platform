@@ -36,7 +36,9 @@ public enum Furniture {
     PLANT(1, 1, 1),
     /** Rugs lie on the floor and are walked on. */
     RUG(2, 2, 1),
-    BIG_RUG(3, 2, 1);
+    BIG_RUG(3, 2, 1),
+    /** Stops people walking into the stair opening it faces. A fence in the game. */
+    RAILING(1, 1, 1);
 
     private static final Furniture[] ALL = values();
     public final int width, depth, height;
@@ -55,6 +57,13 @@ public enum Furniture {
     static Furniture of(int index) { return ALL[index]; }
     public int parts() { return width * depth * height; }
     public boolean walkable() { return this == RUG || this == BIG_RUG; }
+    /** True if a lamp can stand on it. These must be placed as blocks with a flat top at full height. */
+    public boolean flat() {
+        return switch (this) {
+            case NIGHTSTAND, DESK, SMALL_TABLE, TABLE, BIG_TABLE, COUNTER -> true;
+            default -> false;
+        };
+    }
     public boolean tall() { return height > 1; }
 
     /** Blocks east from part 0 to this part. */

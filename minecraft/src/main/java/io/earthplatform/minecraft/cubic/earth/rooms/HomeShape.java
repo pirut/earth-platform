@@ -9,7 +9,7 @@ public final class HomeShape {
     public final HomeUse use;
     private final int[] heights;
     private final byte[] cells;
-    private final boolean[] street;
+    private final boolean[] street, entry;
     // One bit per floor.
     private final int[] windows;
 
@@ -23,6 +23,7 @@ public final class HomeShape {
         heights = b.heights;
         cells = b.cells.clone();
         street = b.street.clone();
+        entry = b.entry.clone();
         windows = b.windows.clone();
         // Any block that touches the inside and is not inside itself belongs to the outer wall.
         for (int z = 0, i = 0; z < depth; z++) for (int x = 0; x < width; x++, i++) {
@@ -40,6 +41,7 @@ public final class HomeShape {
 
     public boolean inside(int x, int z) { return cell(x, z) == INSIDE; }
     public boolean outerWall(int x, int z) { return cell(x, z) == OUTER_WALL; }
+    public boolean entry(int x, int z) { return outerWall(x, z) && entry[index(x, z)]; }
     public boolean window(int x, int floor, int z) { return outerWall(x, z) && (windows[index(x, z)] >> floor & 1) != 0; }
 
     private byte cell(int x, int z) {
@@ -49,13 +51,14 @@ public final class HomeShape {
     private int index(int x, int z) { return (z - minZ) * width + x - minX; }
     byte cell(int index) { return cells[index]; }
     boolean street(int index) { return street[index]; }
+    boolean entry(int index) { return entry[index]; }
     int windows(int index) { return windows[index]; }
 
     /** Collects a shape block by block. Not safe to share between threads; the shape it builds is. */
     public static final class Builder {
         private final int minX, minZ, width, depth;
         private final byte[] cells;
-        private final boolean[] street;
+        private final boolean[] street, entry;
         private final int[] windows;
         private int[] heights = {};
         private long seed;
@@ -70,6 +73,7 @@ public final class HomeShape {
             this.depth = depth;
             cells = new byte[Math.multiplyExact(width, depth)];
             street = new boolean[cells.length];
+            entry = new boolean[cells.length];
             windows = new int[cells.length];
         }
 
@@ -83,8 +87,13 @@ public final class HomeShape {
         public Builder inside(int x, int z) { cells[index(x, z)] = INSIDE; return this; }
         /** Only needed where the outer wall is more than one block thick; the rest is worked out. */
         public Builder outerWall(int x, int z) { cells[index(x, z)] = OUTER_WALL; return this; }
-        /** An outer wall block facing the street. Mark only the entrance to fix where the front door goes. */
+        /** An outer wall block facing the street. The front door goes in one of these if no entry is marked. */
         public Builder street(int x, int z) { street[index(x, z)] = true; return this; }
+        /**
+         * An outer wall block the shell leaves open for its own entrance. The front door goes in one of these if the
+         * wall allows it, and the plan closes the rest with WALL, so no hole is left beside the door.
+         */
+        public Builder entry(int x, int z) { entry[index(x, z)] = true; return this; }
         /** An outer wall block that is glass on every floor. */
         public Builder window(int x, int z) { windows[index(x, z)] = -1; return this; }
         public Builder window(int x, int floor, int z) { windows[index(x, z)] |= 1 << floor; return this; }

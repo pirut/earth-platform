@@ -1,5 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth.rooms;
 
+import java.util.Arrays;
+
 /**
  * Plans the inside of detached and terraced homes. Pure and free of shared state: call it from any thread.
  *
@@ -8,60 +10,63 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
  * block of its room can still be walked to, so nothing is ever shut in.
  */
 public final class HomePlanner {
-    private static final int MAX_FLOORS = 8, MIN_HEIGHT = 3, MAX_HEIGHT = 8, MIN_AREA = 16, MAX_AREA = 900;
-    private static final int MAX_PLANE = 1 << 18, MAX_BLOCKS = 1 << 20;
-    private static final int PLACES = 3, FIRST_TRIES = 4, MORE_TRIES = 8;
+    private static final int MAX_FLOORS = 8, MIN_HEIGHT = 3, MAX_HEIGHT = 8, MIN_AREA = 16, MAX_AREA = 900, MAX_SIDE = 128;
+    private static final int PLACES = 3, FIRST_TRIES = 4, MORE_TRIES = 8, LAST_TRIES = 30, MAX_WALL = 4;
 
     private final HomeShape shape;
     private final Site site;
     private final Dice dice;
     private final int[] layers;
-    private final short[] cells;
-    private final byte[] rooms;
+    /** A furnished home's blocks and rooms, or null while nothing but a few entries is needed. */
+    private short[] cells;
+    private byte[] rooms;
+    private long[] few = new long[16];
+    private int fewCount;
     /** The free block inside the front door, or -1, and the side the door leads out to. */
     private int entrance = -1;
     private Side out;
     private int doorBlock = -1;
+    /** The outer wall blocks the front door and the way through to it take up. */
+    private final boolean[] passage;
 
     private HomePlanner(HomeShape shape) {
         this.shape = shape;
         site = new Site(shape);
         dice = new Dice(shape.seed ^ 0x486f6d65506c616eL);
         layers = new int[shape.floors() + 1];
-        for (int f = 0; f < shape.floors(); f++) layers[f + 1] = layers[f] + Math.clamp(shape.floorHeight(f), 0, 64);
-        int plane = shape.width * shape.depth;
-        cells = new short[plane * layers[shape.floors()]];
-        rooms = new byte[plane * shape.floors()];
+        for (int f = 0; f < shape.floors(); f++) layers[f + 1] = layers[f] + shape.floorHeight(f);
+        passage = new boolean[site.size];
     }
 
     /**
-     * Never throws and never returns null. A shape it cannot plan gives an open-plan result with the reason, and
-     * one far too big for a home gives a plan with no floors at all.
+     * Never throws and never returns null. A shape it cannot plan gives an open-plan result with the reason. A
+     * building that is no home, or far too big for one, is refused before any work is done and holds next to nothing.
      */
     public static HomePlan plan(HomeShape shape) {
-        // Refuse a box no home could fill before making any arrays for it.
-        long plane = (long) shape.width * shape.depth, height = 0;
-        for (int f = 0; f < shape.floors(); f++) height += Math.clamp(shape.floorHeight(f), 1, 64);
-        if (plane > MAX_PLANE || plane * height > MAX_BLOCKS)
-            return new HomePlan(shape, new int[1], new short[0], new byte[0], HomePlan.Reason.TOO_LARGE);
-        return new HomePlanner(shape).run();
+        HomePlan.Reason reason = refuse(shape);
+        return reason == HomePlan.Reason.NONE ? new HomePlanner(shape).run()
+                : new HomePlan(shape, new int[1], null, null, new long[0], reason);
     }
 
-    private HomePlan run() {
-        HomePlan.Reason reason = check();
-        if (cells.length > 0 && site.area > 0) findEntrance();
-        if (reason == HomePlan.Reason.NONE && entrance < 0) reason = HomePlan.Reason.NO_ENTRANCE;
-        if (reason == HomePlan.Reason.NONE && !furnish()) reason = HomePlan.Reason.NO_STAIRS;
-        if (reason != HomePlan.Reason.NONE && cells.length > 0) openPlan();
-        if (doorBlock >= 0) hangFrontDoor();
-        return new HomePlan(shape, layers, cells, rooms, reason);
-    }
-
-    private HomePlan.Reason check() {
+    private static HomePlan.Reason refuse(HomeShape shape) {
         if (shape.use != HomeUse.DETACHED && shape.use != HomeUse.TERRACED) return HomePlan.Reason.NOT_A_HOME;
         if (shape.floors() < 1 || shape.floors() > MAX_FLOORS) return HomePlan.Reason.FLOORS;
         for (int f = 0; f < shape.floors(); f++)
             if (shape.floorHeight(f) < MIN_HEIGHT || shape.floorHeight(f) > MAX_HEIGHT) return HomePlan.Reason.FLOORS;
+        return shape.width > MAX_SIDE || shape.depth > MAX_SIDE ? HomePlan.Reason.TOO_LARGE : HomePlan.Reason.NONE;
+    }
+
+    private HomePlan run() {
+        HomePlan.Reason reason = check();
+        if (site.area > 0 && reason != HomePlan.Reason.TOO_LARGE) findEntrance();
+        if (reason == HomePlan.Reason.NONE && entrance < 0) reason = HomePlan.Reason.NO_ENTRANCE;
+        if (reason == HomePlan.Reason.NONE) reason = furnish();
+        if (reason != HomePlan.Reason.NONE && reason != HomePlan.Reason.TOO_LARGE) openPlan();
+        if (doorBlock >= 0) hangFrontDoor();
+        return new HomePlan(shape, layers, cells, rooms, cells == null ? HomePlan.pack(few, fewCount) : null, reason);
+    }
+
+    private HomePlan.Reason check() {
         if (site.area + site.scraps < MIN_AREA) return HomePlan.Reason.TOO_SMALL;
         // Slanted walls pinch off a block or two at the corners. More than that is two buildings.
         if (site.scraps * 12 > site.area) return HomePlan.Reason.BROKEN;
@@ -70,66 +75,98 @@ public final class HomePlanner {
         return site.largestSquare(site.inside, new byte[site.size]) < 3 ? HomePlan.Reason.TOO_THIN : HomePlan.Reason.NONE;
     }
 
-    /** Picks an outer wall block with the inside on one side and open air on the other, on the street if there is one. */
+    /**
+     * Picks an outer wall block with the inside on one side and open air on the other: in the entry the shell
+     * leaves open if that can be done, or else on the street if there is one.
+     */
     private void findEntrance() {
         float best = Float.NEGATIVE_INFINITY;
-        for (int i : site.blocks) {
-            for (int s = 0; s < 4; s++) {
-                int step = site.step[s], thick = 0, at = i + step;
-                boolean street = false;
-                while (thick < 3 && site.outerWall[at]) {
-                    street |= shape.street(site.shapeIndex(at));
-                    thick++;
-                    at += step;
-                }
-                if (thick == 0 || site.outerWall[at] || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
-                int across = site.step[s + 1 & 3], hung = -1, jambs = -1;
-                for (int k = 1; k <= thick; k++) {
-                    int wall = i + step * k, sides = (site.outerWall[wall + across] ? 1 : 0) + (site.outerWall[wall - across] ? 1 : 0);
-                    if (sides > jambs) {
-                        jambs = sides;
-                        hung = wall;
-                    }
-                }
-                float score = (street ? 100 : 0) + jambs * 9 - thick * 4 - (site.windows[hung] & 1) * 3 + dice.unit() * 8;
-                for (int k = 1; k <= 3 && site.inside[i - step * k]; k++) score += 2;
-                if (score > best) {
-                    best = score;
-                    entrance = i;
-                    out = Side.of(s);
-                    doorBlock = hung;
+        for (int i : site.blocks) for (int s = 0; s < 4; s++) {
+            int step = site.step[s], thick = 0, at = i + step;
+            boolean street = false;
+            while (thick < MAX_WALL && site.outerWall[at]) {
+                street |= shape.street(site.shapeIndex(at));
+                thick++;
+                at += step;
+            }
+            if (thick == 0 || site.outerWall[at] || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
+            int across = site.step[s + 1 & 3], hung = -1, worth = -1;
+            for (int k = 1; k <= thick; k++) {
+                int wall = i + step * k;
+                int value = (site.outerWall[wall + across] ? 1 : 0) + (site.outerWall[wall - across] ? 1 : 0)
+                        + (shape.entry(site.shapeIndex(wall)) ? 10 : 0);
+                if (value > worth) {
+                    worth = value;
+                    hung = wall;
                 }
             }
+            float score = (worth >= 10 ? 1000 : 0) + (street ? 100 : 0) + worth % 10 * 9 - thick * 4 - (site.windows[hung] & 1) * 3
+                    + dice.unit() * 8;
+            for (int k = 1; k <= 3 && site.inside[i - step * k]; k++) score += 2;
+            if (score > best) {
+                best = score;
+                entrance = i;
+                out = Side.of(s);
+                doorBlock = hung;
+            }
         }
+        if (entrance >= 0) for (int step = site.step[out.ordinal()], at = entrance + step; site.outerWall[at]; at += step) passage[at] = true;
     }
 
     private void hangFrontDoor() {
-        if (layers[1] - layers[0] < 3) return;
-        int step = site.step[out.ordinal()];
         boolean right = dice.chance(.5f);
-        for (int at = entrance + step; site.onShape(at) && site.outerWall[at]; at += step) for (int h = 1; h <= 2; h++)
-            put(0, h, at, at == doorBlock ? HomeCell.door(out.opposite(), h == 2, right, true) : HomeCell.PASSAGE);
+        for (int at = 0; at < site.size; at++) {
+            if (!site.outerWall[at] || !passage[at] && !shape.entry(site.shapeIndex(at))) continue;
+            for (int h = 1; h <= 2; h++) put(0, h, at, at == doorBlock ? HomeCell.door(out.opposite(), h == 2, right, true)
+                    : passage[at] ? HomeCell.PASSAGE : HomeCell.WALL);
+        }
     }
 
     void put(int floor, int height, int cell, short value) {
-        cells[(layers[floor] + height) * shape.width * shape.depth + site.shapeIndex(cell)] = value;
+        int index = (layers[floor] + height) * shape.width * shape.depth + site.shapeIndex(cell);
+        if (cells != null) cells[index] = value;
+        else {
+            if (fewCount == few.length) few = Arrays.copyOf(few, fewCount * 2);
+            few[fewCount++] = (long) index << 32 | value & 0xffff;
+        }
     }
 
-    /** True for the outer wall block just past the entrance, on the way out. */
-    boolean leadsOut(int cell) { return cell == entrance + site.step[out.ordinal()]; }
+    /** True for an outer wall block that the way to the front door runs through. */
+    boolean leadsOut(int cell) { return passage[cell]; }
 
-    private boolean furnish() {
+    private HomePlan.Reason furnish() {
         int floors = shape.floors();
-        Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(1, site.size)} : Stairs.find(site, entrance, dice, PLACES);
+        // If the first few staircases leave rooms nobody can get into, look further before giving up.
+        for (int round = 0; round < 2; round++) {
+            Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(1, site.size)}
+                    : Stairs.find(site, entrance, dice, round == 0 ? PLACES : PLACES * 3);
+            if (places.length == 0) return HomePlan.Reason.NO_STAIRS;
+            Furnisher[] done = divide(places, round);
+            if (done == null) continue;
+            int plane = shape.width * shape.depth;
+            cells = new short[plane * layers[floors]];
+            rooms = new byte[plane * floors];
+            for (Furnisher furnisher : done) writeWalls(furnisher.layout, furnisher.stairs, furnisher.floor);
+            writeStairs(done[0].stairs);
+            for (Furnisher furnisher : done) furnisher.run();
+            return HomePlan.Reason.NONE;
+        }
+        return HomePlan.Reason.NO_ROOMS;
+    }
+
+    /** Divides every floor and hangs the doors, or gives null if that cannot be done well enough. */
+    private Furnisher[] divide(Stairs[] places, int round) {
+        int floors = shape.floors();
         Layout[] best = new Layout[floors], trial = new Layout[floors];
         Stairs stairs = null;
         float most = -500;
         for (Stairs place : places) {
             float total = place.score;
-            // Two floors are enough to judge a staircase by.
-            for (int f = 0; f < Math.min(floors, 2); f++) {
-                trial[f] = tryFloor(place, f, trial[f], floors == 1 ? FIRST_TRIES * 4 : FIRST_TRIES);
+            // Two floors are enough to judge a staircase by, unless that has failed once.
+            for (int f = 0; f < (round == 0 ? Math.min(floors, 2) : floors); f++) {
+                trial[f] = tryFloor(place, f, trial[f], floors == 1 ? FIRST_TRIES * 4 : FIRST_TRIES * (round * 2 + 1), 0, false, round > 0);
                 total += trial[f].score;
+                if (total < -500) break;
             }
             if (total <= most) continue;
             most = total;
@@ -137,34 +174,47 @@ public final class HomePlanner {
             Layout[] swap = best;
             best = trial;
             trial = swap;
+            // The second time round any staircase that works will do.
+            if (round > 0) break;
         }
-        if (stairs == null) return false;
+        if (stairs == null) return null;
+        Furnisher[] done = new Furnisher[floors];
+        boolean bath = false;
         for (int f = 0; f < floors; f++) {
-            best[f] = tryFloor(stairs, f, best[f], f < 2 ? MORE_TRIES : FIRST_TRIES + MORE_TRIES);
-            if (best[f].score < -500) return false;
+            // The first floor up is where a bathroom goes. If it found no room there, a higher floor has to.
+            best[f] = tryFloor(stairs, f, best[f], f < 2 ? MORE_TRIES : FIRST_TRIES + MORE_TRIES,
+                    LAST_TRIES, f > 0 && !bath, round > 0);
+            if (best[f].score < -500) return null;
+            done[f] = new Furnisher(this, site, best[f], stairs, f, entrance, dice);
+            if (!done[f].hangDoors()) return null;
+            for (int r = 0; r < best[f].rooms; r++) bath |= best[f].type[r] == Room.BATHROOM || best[f].type[r] == Room.TOILET;
         }
-        for (int f = 0; f < floors; f++) new Furnisher(this, site, best[f], stairs, f, entrance, dice).run();
-        for (int f = 0; f < floors; f++) writeWalls(best[f], stairs, f);
-        writeStairs(stairs);
-        return true;
+        return done;
     }
 
     private final Layout[] spares = new Layout[MAX_FLOORS];
 
-    /** Keeps the better of what is there and some fresh tries. A layout that belongs to other stairs is not reused. */
-    private Layout tryFloor(Stairs stairs, int floor, Layout have, int tries) {
+    /**
+     * Keeps the better of what is there and some fresh tries, and goes on a while if the best is still flawed.
+     * A layout that belongs to other stairs is not reused.
+     */
+    private Layout tryFloor(Stairs stairs, int floor, Layout have, int tries, int extra, boolean bath, boolean lastResort) {
         Layout best = have, other = spares[floor];
         if (best == null) best = new Layout(site, floor);
         if (other == null) other = new Layout(site, floor);
-        if (best.owner != stairs) {
+        if (best.owner != stairs || best.needsBath != bath) {
             best.owner = stairs;
             best.score = Float.NEGATIVE_INFINITY;
         }
         other.owner = stairs;
+        best.needsBath = bath;
+        other.needsBath = bath;
+        best.lastResort = lastResort;
+        other.lastResort = lastResort;
         // Small floors are quick to divide and hard to divide well.
         tries = tries * Math.clamp(100 / site.area, 1, 3);
-        for (int k = 0; k < tries; k++) {
-            other.divide(stairs, floor == 0 ? entrance : -1, dice);
+        for (int k = 0; k < tries || k < tries + extra && best.flawed; k++) {
+            other.divide(stairs, floor == 0 ? entrance : -1, dice, best.score);
             if (other.score > best.score) {
                 Layout swap = best;
                 best = other;
@@ -182,8 +232,8 @@ public final class HomePlanner {
             int cell = (i / shape.width + 1) * site.stride + i % shape.width + 1;
             int room = layout.room[cell];
             if (room >= 0) rooms[floor * plane + i] = (byte) (layout.type[room].ordinal() + 1);
-            else if (!site.inside[cell] || stairs.use[floor][cell] == Stairs.NONE)
-                for (int h = layout.gap[cell] ? 3 : 1; h < height; h++) put(floor, h, cell, HomeCell.WALL);
+            boolean wall = room < 0 && (!site.inside[cell] || stairs.use[floor][cell] == Stairs.NONE);
+            for (int h = 1; h < height; h++) put(floor, h, cell, wall && (h >= 3 || !layout.gap[cell]) ? HomeCell.WALL : HomeCell.AIR);
         }
     }
 
@@ -201,19 +251,16 @@ public final class HomePlanner {
     }
 
     private void openPlan() {
-        for (int f = 0; f < shape.floors(); f++) {
-            int height = layers[f + 1] - layers[f];
-            if (height < 3) continue;
-            for (int i = 0; i < site.size; i++) {
-                if (!site.inside[i] || i == entrance) continue;
-                if (height > 3) {
-                    if (site.x(i) % 7 == 3 && site.z(i) % 7 == 3) put(f, height - 1, i, HomeCell.light(Mount.CEILING, Side.NORTH));
-                } else if ((site.x(i) + site.z(i)) % 7 == 3) for (int s = 0; s < 4; s++) {
-                    int wall = i + site.step[s];
-                    if (!site.outerWall[wall] || wall == doorBlock || (site.windows[wall] >> f & 1) != 0) continue;
-                    put(f, 2, i, HomeCell.light(Mount.WALL, Side.of(s).opposite()));
-                    break;
-                }
+        for (int f = 0; f < shape.floors(); f++) for (int i : site.blocks) {
+            if (i == entrance) continue;
+            int height = shape.floorHeight(f);
+            if (height > 3) {
+                if (site.x(i) % 7 == 3 && site.z(i) % 7 == 3) put(f, height - 1, i, HomeCell.light(Mount.CEILING, Side.NORTH));
+            } else if ((site.x(i) + site.z(i)) % 7 == 3) for (int s = 0; s < 4; s++) {
+                int wall = i + site.step[s];
+                if (!site.outerWall[wall] || passage[wall] || (site.windows[wall] >> f & 1) != 0) continue;
+                put(f, 2, i, HomeCell.light(Mount.WALL, Side.of(s).opposite()));
+                break;
             }
         }
     }
