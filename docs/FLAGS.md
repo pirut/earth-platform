@@ -54,6 +54,8 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 
 A world saves its elevation sources at creation. Bare-earth corrections follow that selection for current worlds. Worlds from before DGM5 keep the legacy correction baseline. Changing a flag does not upgrade existing terrain.
 
+The Copernicus fill's rules are part of that choice. New worlds save `glo30-fill-v4`, which takes a mapped lake from Copernicus where the elevation tiles disagree with it and Copernicus holds the lake level. Worlds saved with `glo30-fill-v1`, `v2` or `v3` keep the heights they were made with.
+
 ### World detail
 
 New worlds enable all three ground and forest detail modes without JVM arguments: relief `v2`, shore `v1` and forest `v1`. The flags are independent and have no toggle in the settings files or on the config screen. Use `false` to leave one mode out of a new world. Relief also accepts `v1` or `v2`; shore accepts `v1` or the experimental `v2`; forest accepts `v1`. An explicit empty value keeps the previous off behavior. Any other value stops world creation with an error.

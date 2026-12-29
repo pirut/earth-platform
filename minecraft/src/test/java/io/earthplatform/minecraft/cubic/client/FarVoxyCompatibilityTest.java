@@ -53,6 +53,21 @@ class FarVoxyCompatibilityTest {
                 material = vec4(p.lightMap, 0.0, 1.0);
             }
             """;
+    // Bliss's shape: the unsigned customId compared with a const int, which GLSL before 4.00 only takes with an extension.
+    private static final String BLISS = """
+            layout(location = 0) out vec4 color;
+            const int GLOWING = 10001;
+            void voxy_emitFragment(VoxyFragmentParameters parameters) {
+                color = parameters.sampledColour;
+                if (parameters.customId == GLOWING) color.rgb = vec3(1.0);
+            }
+            """;
+    private static final String OLD_HEADER = """
+            #version 150 core
+            #extension GL_ARB_shader_bit_encoding : enable
+            #extension GL_ARB_explicit_attrib_location : enable
+            #define EARTH_INDEXED
+            """;
     private static final String MAKEUP = """
             layout(location = 0) out vec4 color;
             layout(location = 1) out vec4 material;
@@ -123,22 +138,38 @@ class FarVoxyCompatibilityTest {
     @EnabledIfEnvironmentVariable(named = "EARTH_GLSLANG", matches = ".+")
     void linksAllVoxyFixtureLayouts(@TempDir Path dir) throws Exception {
         String glslang = System.getenv("EARTH_GLSLANG");
-        Path vertex = Files.writeString(dir.resolve("far.vert"), FarShaders.packVertex(HEADER, null));
+        Path vertex = dir.resolve("far.vert");
         Path fragment = dir.resolve("far.frag");
         Path output = dir.resolve("glslang.log");
-        for (String fixture : List.of(PHOTON, COMPLEMENTARY, MAKEUP)) {
-            for (String source : List.of(FarShaders.packFragment(HEADER, fixture, true),
-                    FarShaders.packNearFragment(HEADER, fixture, FarGpu.NO_FADE),
-                    FarShaders.packPrepassFragment(HEADER, fixture, FarGpu.NO_FADE),
-                    FarShaders.packShadeFragment(HEADER, fixture, FarGpu.NO_FADE))) {
-                Files.writeString(fragment, source);
-                Process validator = new ProcessBuilder(glslang, "-l", vertex.toString(), fragment.toString())
-                        .redirectErrorStream(true).redirectOutput(output.toFile()).start();
-                if (!validator.waitFor(15, TimeUnit.SECONDS)) {
-                    validator.destroyForcibly();
-                    throw new AssertionError("glslang did not finish");
+        for (String header : List.of(HEADER, OLD_HEADER)) {
+            Files.writeString(vertex, FarShaders.packVertex(header, null));
+            for (String fixture : List.of(PHOTON, COMPLEMENTARY, MAKEUP, BLISS)) {
+                for (String source : List.of(FarShaders.packFragment(header, fixture, true),
+                        FarShaders.packNearFragment(header, fixture, FarGpu.NO_FADE),
+                        FarShaders.packPrepassFragment(header, fixture, FarGpu.NO_FADE),
+                        FarShaders.packShadeFragment(header, fixture, FarGpu.NO_FADE))) {
+                    Files.writeString(fragment, source);
+                    Process validator = new ProcessBuilder(glslang, "-l", vertex.toString(), fragment.toString())
+                            .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+                    if (!validator.waitFor(15, TimeUnit.SECONDS)) {
+                        validator.destroyForcibly();
+                        throw new AssertionError("glslang did not finish");
+                    }
+                    assertEquals(0, validator.exitValue(),
+                            "glslang failed for " + header.lines().findFirst().orElse("") + " and fixture:\n" + fixture + "\n" + Files.readString(output));
                 }
-                assertEquals(0, validator.exitValue(), "glslang failed for fixture:\n" + fixture + "\n" + Files.readString(output));
+            }
+        }
+    }
+
+    @Test void allowsUnsignedComparisonsBeforeGlsl400() {
+        String line = "#extension GL_ARB_gpu_shader5 : enable\n";
+        for (String version : List.of("150", "330", "400", "410", "460")) {
+            String header = "#version " + version + " core\n#define EARTH_INDEXED\n";
+            for (String source : List.of(FarShaders.packFragment(header, PHOTON, true),
+                    FarShaders.packNearFragment(header, PHOTON, FarGpu.NO_FADE),
+                    FarShaders.packShadeFragment(header, PHOTON, FarGpu.NO_FADE))) {
+                assertEquals(Integer.parseInt(version) < 400, source.contains(line), source);
             }
         }
     }

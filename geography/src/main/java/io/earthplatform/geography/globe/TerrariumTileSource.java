@@ -399,12 +399,26 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
     private final LruMap<Long, float[]> cleanMemory = new LruMap<>(64);
     private static final int CLEAN_KEEP = 48;
 
-    public float[] cleaned(int zoom, int x, int y) {
-        if (parent != null) return parent.cleaned(zoom, x, y);
+    public float[] cleaned(int zoom, int x, int y) { return check(zoom, x, y).values(); }
+
+    /** As {@link #cleaned}, with whether the tile was mended with every neighbour it should have. */
+    public GlobalElevation.Reading check(int zoom, int x, int y) {
+        if (parent != null) return parent.check(zoom, x, y);
         // No layer checks coarser tiles. One would cover many reference tiles below, so it is refused rather than missed.
         if (zoom < REFERENCE_ZOOM) throw new IllegalArgumentException("Cleaned tiles are read at zoom " + REFERENCE_ZOOM + " and finer, not " + zoom);
         var read = cleanedReading(zoom, x, y);
         if (!read.clean()) unmendedChecks.add(key(REFERENCE_ZOOM, x >> (zoom - REFERENCE_ZOOM), y >> (zoom - REFERENCE_ZOOM)));
+        return read;
+    }
+
+    /**
+     * {@link #cleaned}, for a layer whose own tiles must not be made from one mended without a neighbour: that one is
+     * missing, as a tile not had yet is, until the neighbour can be read.
+     */
+    public float[] mended(int zoom, int x, int y) {
+        if (parent != null) return parent.mended(zoom, x, y);
+        var read = cleanedReading(zoom, x, y);
+        if (!read.clean()) throw new MissingTerrainException("Elevation tile " + zoom + "/" + x + "/" + y + " lacks a neighbour");
         return read.values();
     }
 

@@ -6,9 +6,11 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -21,30 +23,39 @@ import java.util.Set;
  * takes the nearest pixel for any other grid, so tiles read blocks of {@value #BLOCK} pixels that lie exactly on that grid
  * or on every second, fourth or eighth pixel of it (the levels), and sample them bilinearly themselves. Blocks don't follow
  * the tiles, so neighbouring tiles share them: a request takes the service seconds however small it is. Tiles of zoom 15
- * read level 0, down to zoom 12 and level {@value #MASK_LEVEL}; coarser ones keep the composite.
+ * read level 0, down to level {@value #MASK_LEVEL} for zoom 12 and {@value #MIN_ZOOM}; coarser ones keep the composite.
  *
  * <p>The service marks nothing as missing: open sea, gaps in a survey and the land between surveys are all exactly 0,
  * which is taken as no data. Where the lidar ends on land it eases into the composite over {@value #EASE} m, by the distance
  * to the nearest such gap at level {@value #MASK_LEVEL}, the same for tiles of every zoom. Where it ends at the sea it does
- * not: the composite is 0 there too, and its rooftops would come back along every quay. Slits a pixel or two wide between
- * two surveys are filled across.
+ * not: the composite is 0 there too, and its rooftops would come back along every quay. Past its last pixel there, by no more
+ * than a pixel of that level, it still takes the composite's height down to its own. Slits a pixel or two wide between two
+ * surveys are filled across.
+ *
+ * <p>The service's name holds a year, so a new edition may replace it. Its tiles then wait, with a pause between tries, and
+ * only blocks already on disk are read: point {@link #GA_WCS} at the new service if it still has the 2015 grid (compare
+ * DescribeCoverage with the constants here) and blocks from both agree; a grid or data that changed needs an id of its own.
  */
 public final class GaLidarElevation extends MercatorTileLayer {
     public static final String ID = "ga-lidar5-v1";
     public static final String ATTRIBUTION = "Australia: © Commonwealth of Australia (Geoscience Australia) 2015, "
             + "DEM of Australia derived from LiDAR 5 metre grid, CC BY 4.0, resampled by Earth Platform";
     public static final URI GA_WCS = URI.create("https://services.ga.gov.au/gis/services/DEM_LiDAR_5m_2025/MapServer/WCSServer");
-    public static final int MIN_ZOOM = 12;
+    public static final int MIN_ZOOM = 11;
     /** The grid's north-west corner and its pixel, in degrees, as the service describes them. */
     static final double WEST = 114.09855219640832, NORTH = -9.86608416402494, ACROSS = 5.5063478185957097e-05, DOWN = 5.16012325277870332e-05;
+    /** The whole raster's size in those pixels; the service refuses a block that lies wholly outside it. */
+    static final int COLUMNS = 718_787, ROWS = 651_083;
     /** Pixels along a block's side. */
     static final int BLOCK = 512;
-    /** The level tiles of zoom 12 read, and every tile finds the lidar's edges on: pixels about 45 m across. */
+    /** The level tiles of zoom 12 and 11 read, and every tile finds the lidar's edges on: pixels about 45 m across. */
     static final int MASK_LEVEL = 3;
     /** Metres over which the lidar eases into the composite where it ends on land. */
     static final double EASE = 240;
     /** Widest slit filled across, in pixels of the level read. */
     private static final int SLIT = 3;
+    /** Pixels of the level read round a tile: a slit's, and those that show whether there is data all round a place. */
+    private static final int DETAIL_MARGIN = SLIT + 2;
     /** Pixels of the mask's level read round a tile: {@link #EASE} metres of them where they are narrowest, and a slit's. */
     private static final int MASK_MARGIN = 11;
     /** No ground lies outside these; a value that does is damage. */
@@ -57,7 +68,8 @@ public final class GaLidarElevation extends MercatorTileLayer {
 
     /**
      * @param service           the coverage service's URI, without a query
-     * @param composite         the tiles as they are before any layer, which tell sea from land where the lidar has nothing
+     * @param composite         the tiles as they are before any layer, which tell sea from land where the lidar has nothing; it
+     *                          must fail rather than give a tile that is not whole, as {@link TerrariumTileSource#mended} does
      * @param cacheRoot         optional disk cache directory, or null for memory only
      * @param allowNetwork      false reads only the disk cache
      * @param maxBlocksInMemory decoded blocks kept (1 MiB each)
@@ -91,7 +103,7 @@ public final class GaLidarElevation extends MercatorTileLayer {
         return new Window(level, left, top, right - left + 1, bottom - top + 1);
     }
 
-    private static Window detail(int zoom, int x, int y) { return window(level(zoom), zoom, x, y, SLIT); }
+    private static Window detail(int zoom, int x, int y) { return level(zoom) == MASK_LEVEL ? mask(zoom, x, y) : window(level(zoom), zoom, x, y, DETAIL_MARGIN); }
     private static Window mask(int zoom, int x, int y) { return window(MASK_LEVEL, zoom, x, y, MASK_MARGIN); }
 
     @Override List<Piece> pieces(int zoom, int x, int y) {
@@ -100,10 +112,14 @@ public final class GaLidarElevation extends MercatorTileLayer {
         return new ArrayList<>(pieces);
     }
 
+    /** The blocks of a window that lie in the raster at all. */
     private List<Piece> pieces(Window window) {
         List<Piece> pieces = new ArrayList<>();
-        for (int row = Math.max(0, Math.floorDiv(window.top, BLOCK)); row <= Math.floorDiv(window.top + window.height - 1, BLOCK); row++)
-            for (int column = Math.max(0, Math.floorDiv(window.left, BLOCK)); column <= Math.floorDiv(window.left + window.width - 1, BLOCK); column++)
+        int side = BLOCK << window.level;
+        int bottom = Math.min((ROWS - 1) / side, Math.floorDiv(window.top + window.height - 1, BLOCK));
+        int right = Math.min((COLUMNS - 1) / side, Math.floorDiv(window.left + window.width - 1, BLOCK));
+        for (int row = Math.max(0, Math.floorDiv(window.top, BLOCK)); row <= bottom; row++)
+            for (int column = Math.max(0, Math.floorDiv(window.left, BLOCK)); column <= right; column++)
                 pieces.add(piece(window.level, column, row));
         return pieces;
     }
@@ -147,7 +163,7 @@ public final class GaLidarElevation extends MercatorTileLayer {
             throw new IOException("not the block asked for");
         float[] metres = new float[BLOCK * BLOCK];
         Arrays.fill(metres, Float.NaN);
-        int side = level.block(), blocks = BLOCK / side;
+        int side = level.block(), blocks = BLOCK / side, heights = 0, damaged = 0;
         for (int b = 0; b < blocks * blocks; b++) {
             // A block of nothing but zeros is left out of the file.
             if (level.offsets()[b] == 0 && level.counts()[b] == 0) continue;
@@ -157,37 +173,44 @@ public final class GaLidarElevation extends MercatorTileLayer {
             float[] values = CogBlocks.decode(raw, side, header.bigEndian(), 1, false);
             for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
                 float v = values[j * side + i];
-                if (v != 0 && v >= LOWEST && v <= HIGHEST) metres[(b / blocks * side + j) * BLOCK + b % blocks * side + i] = v;
+                if (v == 0) continue;
+                if (v >= LOWEST && v <= HIGHEST) {
+                    metres[(b / blocks * side + j) * BLOCK + b % blocks * side + i] = v;
+                    heights++;
+                } else damaged++;
             }
         }
+        // A few bad pixels are the surveys' own. A block of them is the server's, and must not be kept as a place without data.
+        if (damaged > heights && damaged > BLOCK * BLOCK / 100) throw new IOException(damaged + " heights that can't be");
         return metres;
     }
 
     @Override public void refine(int zoom, int x, int y, float[] values) {
         if (!reads(zoom, x, y)) return;
-        // Every block at once, so the tile waits for the slowest; the windows below then find them in memory.
-        load(pieces(zoom, x, y));
+        // Every block at once, so the tile waits for the slowest.
+        List<Piece> pieces = pieces(zoom, x, y);
+        List<float[]> loaded = load(pieces);
+        Map<Piece, float[]> blocks = new HashMap<>();
+        for (int p = 0; p < pieces.size(); p++) blocks.put(pieces.get(p), loaded.get(p));
         Window fine = detail(zoom, x, y), wide = mask(zoom, x, y);
-        float[] near = read(fine), around = read(wide);
+        float[] around = read(wide, blocks), near = fine.equals(wide) ? around : read(fine, blocks);
         if (near == null && around == null) return;
-        if (near != null) fillSlits(near, fine.width, fine.height);
         if (around != null) fillSlits(around, wide.width, wide.height);
+        if (near != null && near != around) fillSlits(near, fine.width, fine.height);
         lay(zoom, x, y, values, fine, near, wide, around, around == null ? null : ease(wide, around));
     }
 
     /** A window's pixels out of its blocks, NaN where there is no data; null when there is none at all. */
-    private float[] read(Window window) {
-        List<Piece> pieces = pieces(window);
-        List<float[]> blocks = load(pieces);
+    private float[] read(Window window, Map<Piece, float[]> blocks) {
         float[] out = null;
-        for (int p = 0; p < pieces.size(); p++) {
-            float[] block = blocks.get(p);
+        for (Piece piece : pieces(window)) {
+            float[] block = blocks.get(piece);
             if (block == null) continue;
             if (out == null) {
                 out = new float[window.width * window.height];
                 Arrays.fill(out, Float.NaN);
             }
-            int left = pieces.get(p).x() * BLOCK - window.left, top = pieces.get(p).y() * BLOCK - window.top;
+            int left = piece.x() * BLOCK - window.left, top = piece.y() * BLOCK - window.top;
             int from = Math.max(0, left), to = Math.min(window.width, left + BLOCK);
             for (int j = Math.max(0, top); j < Math.min(window.height, top + BLOCK); j++)
                 System.arraycopy(block, (j - top) * BLOCK + from - left, out, j * window.width + from, to - from);
@@ -225,35 +248,38 @@ public final class GaLidarElevation extends MercatorTileLayer {
     /** How much of the lidar each pixel of the mask's window takes: 0 where it ends on land, 1 from {@link #EASE} m inside. Null for 1 everywhere. */
     private float[] ease(Window window, float[] metres) {
         int width = window.width, height = window.height;
-        List<int[]> ends = new ArrayList<>();
-        for (int j = 0; j < height; j++) for (int i = 0; i < width; i++)
-            if (Float.isNaN(metres[j * width + i]) && land(WEST + (window.left + i + 0.5) * window.across(), NORTH - (window.top + j + 0.5) * window.down()))
-                ends.add(new int[] {i, j});
-        if (ends.isEmpty()) return null;
-        double north = window.down() * 111_000, east = window.across() * 111_320 * Math.cos(Math.toRadians(NORTH - (window.top + height / 2.0) * window.down()));
-        double[] nearest = new double[width * height];
-        Arrays.fill(nearest, EASE);
-        int down = (int) Math.ceil(EASE / north), across = (int) Math.ceil(EASE / east);
-        for (int[] end : ends)
-            for (int j = Math.max(0, end[1] - down); j <= Math.min(height - 1, end[1] + down); j++)
-                for (int i = Math.max(0, end[0] - across); i <= Math.min(width - 1, end[0] + across); i++)
-                    nearest[j * width + i] = Math.min(nearest[j * width + i], Math.hypot((i - end[0]) * east, (j - end[1]) * north));
-        float[] weights = new float[width * height];
-        for (int at = 0; at < weights.length; at++) {
-            double t = nearest[at] / EASE;
-            weights[at] = (float) (t * t * (3 - 2 * t));
+        boolean[] ends = null;
+        Map<Long, float[]> tiles = new HashMap<>();
+        for (int at = 0; at < metres.length; at++) {
+            // The gap nearest any data touches some, so the rest, open sea for the most part, need no looking up.
+            if (!Float.isNaN(metres[at]) || !touches(metres, width, height, at % width, at / width)) continue;
+            if (!land(WEST + (window.left + at % width + 0.5) * window.across(), NORTH - (window.top + at / width + 0.5) * window.down(), tiles)) continue;
+            if (ends == null) ends = new boolean[metres.length];
+            ends[at] = true;
         }
-        return weights;
+        if (ends == null) return null;
+        // Row by row, so tiles above and below each other agree where they meet.
+        double[] across = new double[height];
+        for (int j = 0; j < height; j++) across[j] = window.across() * 111_320 * Math.cos(Math.toRadians(NORTH - (window.top + j + 0.5) * window.down()));
+        return LayerEdge.weights(ends, across, window.down() * 111_000, EASE);
+    }
+
+    private static boolean touches(float[] metres, int width, int height, int column, int row) {
+        for (int j = Math.max(0, row - 1); j <= Math.min(height - 1, row + 1); j++)
+            for (int i = Math.max(0, column - 1); i <= Math.min(width - 1, column + 1); i++)
+                if (!Float.isNaN(metres[j * width + i])) return true;
+        return false;
     }
 
     /** Whether the composite has land at a place and all round it, a pixel of zoom {@value #SEA_ZOOM} (about 60 m) each way. */
-    private boolean land(double longitude, double latitude) {
+    private boolean land(double longitude, double latitude, Map<Long, float[]> tiles) {
         long size = (long) SIZE << SEA_ZOOM;
         long column = (long) Math.floor((longitude + 180) / 360 * size);
         double sine = Math.sin(Math.toRadians(latitude));
         long row = (long) Math.floor((0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) * size);
         for (long r = row - 1; r <= row + 1; r++) for (long c = column - 1; c <= column + 1; c++) {
-            float[] tile = composite.tile(SEA_ZOOM, (int) (c / SIZE), (int) (r / SIZE));
+            int tx = (int) (c / SIZE), ty = (int) (r / SIZE);
+            float[] tile = tiles.computeIfAbsent((long) ty << 32 | tx, key -> composite.tile(SEA_ZOOM, tx, ty));
             if (tile[(int) (r % SIZE) * SIZE + (int) (c % SIZE)] == 0) return false;
         }
         return true;
@@ -261,27 +287,45 @@ public final class GaLidarElevation extends MercatorTileLayer {
 
     private static void lay(int zoom, int x, int y, float[] values, Window fine, float[] near, Window wide, float[] around, float[] weights) {
         double world = (double) SIZE * (1L << zoom);
-        float[] metres = new float[SIZE * SIZE];
         for (int j = 0; j < SIZE; j++) {
             double latitude = latitude(world, (double) y * SIZE + j + 0.5);
             for (int i = 0; i < SIZE; i++) {
                 int at = j * SIZE + i;
                 double longitude = ((double) x * SIZE + i + 0.5) / world * 360 - 180;
-                double value = near == null ? Double.NaN : bilinear(near, fine, longitude, latitude);
+                float own = values[at];
+                double source = bilinear(near, fine, longitude, latitude, 0.5);
                 // A gap too wide for the pixels read here but not on the mask's level, where the lidar does not ease off round it.
-                if (Double.isNaN(value) && around != null) value = bilinear(around, wide, longitude, latitude);
-                if (!Double.isNaN(value) && weights != null) {
-                    double weight = bilinear(weights, wide, longitude, latitude);
-                    value = values[at] + weight * (value - values[at]);
+                if (Double.isNaN(source)) source = bilinear(around, wide, longitude, latitude, 0.5);
+                boolean past = Double.isNaN(source);
+                if (past) {
+                    // Just past the last pixel with data: the composite's rooftops come down to it, and nothing is raised.
+                    source = bilinear(near, fine, longitude, latitude, 0);
+                    if (Double.isNaN(source)) source = bilinear(around, wide, longitude, latitude, 0);
+                    if (!(source < own)) continue;
                 }
-                metres[at] = (float) value;
+                // The lidar has no bathymetry; the composite's stays.
+                if (source <= 0 && own < 0) continue;
+                // Exactly 0 is open sea to the generator, and stays sea unless the lidar has data all round it and stands
+                // well above the sea there, filling the composite's voids inland but not its coasts.
+                if (own == 0 && (past || source < VOID_ABOVE_SEA || !whole(near, fine, longitude, latitude) && !whole(around, wide, longitude, latitude))) continue;
+                double weight = weights == null ? 1 : bilinear(weights, wide, longitude, latitude, 0);
+                float out = (float) (own + weight * (source - own));
+                values[at] = out == 0 ? Float.MIN_VALUE : out;
             }
         }
-        blend(values, metres);
     }
 
-    /** Bilinear over the pixels with data round a place, NaN where they carry no more than half of it. */
-    private static double bilinear(float[] metres, Window window, double longitude, double latitude) {
+    /** Whether the sixteen pixels round a place all have data. */
+    private static boolean whole(float[] metres, Window window, double longitude, double latitude) {
+        if (metres == null) return false;
+        int i = (int) Math.floor(window.column(longitude)), j = (int) Math.floor(window.row(latitude));
+        for (int dj = -1; dj <= 2; dj++) for (int di = -1; di <= 2; di++) if (Float.isNaN(metres[(j + dj) * window.width + i + di])) return false;
+        return true;
+    }
+
+    /** Bilinear over the pixels with data round a place, NaN where they carry no more than {@code least} of it. */
+    private static double bilinear(float[] metres, Window window, double longitude, double latitude, double least) {
+        if (metres == null) return Double.NaN;
         double fx = window.column(longitude), fy = window.row(latitude), sum = 0, share = 0;
         int i = (int) Math.floor(fx), j = (int) Math.floor(fy);
         for (int dj = 0; dj <= 1; dj++) for (int di = 0; di <= 1; di++) {
@@ -291,6 +335,6 @@ public final class GaLidarElevation extends MercatorTileLayer {
             sum += w * v;
             share += w;
         }
-        return share > 0.5 ? sum / share : Double.NaN;
+        return share > least ? sum / share : Double.NaN;
     }
 }

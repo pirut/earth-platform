@@ -65,6 +65,8 @@ public final class CopernicusSource implements AutoCloseable {
         final long[] keys = {-1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L};
         final Block[] blocks = new Block[SLOTS];
         int cursor;
+        /** Times this thread was told a square has no file only because the server refused it. */
+        long refused;
     }
 
     /** A decoded block, cut to the part inside the image: {@code width} x {@code height} metres. */
@@ -86,6 +88,12 @@ public final class CopernicusSource implements AutoCloseable {
         this.maxBlocksInMemory = maxBlocksInMemory;
         this.files = new RangeFiles("Copernicus elevation", DATASET_ID, "earth-copernicus-io", maxConcurrentTransfers, timeout);
     }
+
+    /**
+     * How often this thread has read a square as having no file on the strength of a 403 alone, which may heal. Work
+     * between two equal answers read only squares that stand as they were: there, or confirmed to have no file.
+     */
+    long refused() { return recent.get().refused; }
 
     /** Whether the degree square holding a point has a file; squares of open ocean have none. */
     public boolean covers(double latitude, double longitude) {
@@ -234,23 +242,28 @@ public final class CopernicusSource implements AutoCloseable {
     }
 
     private Header header(int square) {
+        Header header = known(square);
+        if (header == Header.FORBIDDEN) recent.get().refused++;
+        return header;
+    }
+
+    /** A square's header, {@link Header#FORBIDDEN} while a 403 is believed, which reads as {@link Header#MISSING} does. */
+    private Header known(int square) {
         CompletableFuture<Header> known = headers.get(square);
         // Every read asks for its square's header: skip the wait once it is in.
         if (known != null && known.isDone() && !known.isCompletedExceptionally()) return known.join();
         if (isForbiddenCached(square)) {
             Path cached = cacheRoot == null ? null : cacheRoot.resolve(name(south(square), west(square)) + ".header");
-            if (cached == null || !Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return Header.MISSING;
+            if (cached == null || !Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return Header.FORBIDDEN;
         }
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(square, mine);
         if (shared == null) {
             try {
                 Header loaded = readHeader(square);
+                mine.complete(loaded);
                 if (loaded == Header.FORBIDDEN) {
-                    mine.complete(Header.MISSING);
                     // Do not pin 403 forever in headers: rely on forbiddenUntil so it self-heals after TTL.
                     headers.remove(square, mine);
-                } else {
-                    mine.complete(loaded);
                 }
             } catch (Throwable failure) {
                 files.failures.incrementAndGet();

@@ -11,6 +11,7 @@ import io.earthplatform.geography.globe.ElevationLayer;
 import io.earthplatform.geography.globe.GsiElevation;
 import io.earthplatform.geography.globe.HrdemElevation;
 import io.earthplatform.geography.globe.GaLidarElevation;
+import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.IgnElevation;
 import io.earthplatform.geography.globe.IslandsDemElevation;
 import io.earthplatform.geography.globe.GlobeProjection;
@@ -459,7 +460,7 @@ public final class CubicSettings {
 
     private static String baselineElevation() {
         String pin = TerrariumTileSource.V2_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.GEOID_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.LAKE_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.rema"))) pin += "+" + RemaElevation.DATASET_ID;
@@ -531,6 +532,13 @@ public final class CubicSettings {
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER, true, 512));
             }
+            else if (CopernicusFill.LAKE_ID.equals(ids[i])) {
+                WorldCoverSource cover = cover();
+                layers.add(new CopernicusFill(copernicus(), CopernicusFill.Tiles.of(() -> made[0]),
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.WATER, 512));
+            }
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());
             else if (HrdemElevation.DATASET_ID.equals(ids[i])) layers.add(hrdem());
@@ -538,8 +546,8 @@ public final class CubicSettings {
             else if (IgnElevation.DATASET_ID.equals(ids[i])) layers.add(ign());
             else if (GsiElevation.DATASET_ID.equals(ids[i])) layers.add(gsi());
             else if (SwissAlti3dElevation.ID.equals(ids[i])) layers.add(swiss());
-            else if (GaLidarElevation.ID.equals(ids[i])) layers.add(ga());
-            else if (IslandsDemElevation.ID.equals(ids[i])) layers.add(islands());
+            else if (GaLidarElevation.ID.equals(ids[i])) layers.add(ga((zoom, x, y) -> made[0].mended(zoom, x, y)));
+            else if (IslandsDemElevation.ID.equals(ids[i])) layers.add(islands((zoom, x, y) -> made[0].mended(zoom, x, y)));
             else if (Dgm5Elevation.ID.equals(ids[i])) layers.add(new Dgm5Elevation());
             else throw new IllegalStateException("Unsupported elevation layer '" + ids[i] + "' in '" + pin + "'");
         }
@@ -682,14 +690,14 @@ public final class CubicSettings {
 
     /**
      * Australia from Geoscience Australia, cached on disk beside the elevation tiles. It finds the sea in the tiles as
-     * they are before any layer. Its server takes seconds a block, so a few go at once.
+     * they are before any layer, read through the first world's source, as those are the same for every world that has
+     * this layer. Its server takes seconds a block, so a few go at once.
      */
-    private static synchronized GaLidarElevation ga() {
+    private static synchronized GaLidarElevation ga(GlobalElevation.Tiles composite) {
         if (ga == null) {
             Path cache = cacheFolder().resolve(GaLidarElevation.ID);
-            TerrariumTileSource composite = tiles(TerrariumTileSource.V2_ID);
             try {
-                ga = new GaLidarElevation(GaLidarElevation.GA_WCS, composite::cleaned, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                ga = new GaLidarElevation(GaLidarElevation.GA_WCS, composite, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
                         64, 6, Duration.ofSeconds(60));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the Geoscience Australia elevation cache at " + cache, failure);
@@ -698,13 +706,12 @@ public final class CubicSettings {
         return ga;
     }
 
-    /** Iceland from ÍslandsDEM, cached on disk beside the elevation tiles. It finds the sea in the tiles as they are before any layer. */
-    private static synchronized IslandsDemElevation islands() {
+    /** Iceland from ÍslandsDEM, cached on disk beside the elevation tiles. It finds the sea as {@link #ga} does. */
+    private static synchronized IslandsDemElevation islands(GlobalElevation.Tiles composite) {
         if (islands == null) {
             Path cache = cacheFolder().resolve(IslandsDemElevation.ID);
-            TerrariumTileSource composite = tiles(TerrariumTileSource.V2_ID);
             try {
-                islands = new IslandsDemElevation(IslandsDemElevation.SHEETS, IslandsDemElevation.COUNTRY, composite::cleaned, cache,
+                islands = new IslandsDemElevation(IslandsDemElevation.SHEETS, IslandsDemElevation.COUNTRY, composite, cache,
                         !Boolean.getBoolean("earthplatform.earth.offline"), blocksKept(), 6, Duration.ofSeconds(60));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the ÍslandsDEM elevation cache at " + cache, failure);
@@ -775,13 +782,14 @@ public final class CubicSettings {
     /**
      * Resolves which elevation pin {@link #bareEarth(String)} computes bare-earth fields from. Pre-DGM5 legacy
      * pins stay frozen on {@link #legacyBaseline()}; any pin containing {@value Dgm5Elevation#ID},
-     * {@value TerrariumTileSource#V2_ID}, or {@value CopernicusFill#GEOID_ID} passes through directly.
+     * {@value TerrariumTileSource#V2_ID}, {@value CopernicusFill#GEOID_ID} or {@value CopernicusFill#LAKE_ID} passes through directly.
      */
     static String bareEarthPin(String pin) {
         for (String token : pin.split("\\+")) {
             if (Dgm5Elevation.ID.equals(token)
                     || TerrariumTileSource.V2_ID.equals(token)
-                    || CopernicusFill.GEOID_ID.equals(token)) {
+                    || CopernicusFill.GEOID_ID.equals(token)
+                    || CopernicusFill.LAKE_ID.equals(token)) {
                 return pin;
             }
         }
@@ -791,15 +799,16 @@ public final class CubicSettings {
     /**
      * Resolves the {@link BareEarth} disk cache directory for an elevation pin. Legacy v1 pins keep the
      * existing {@value BareEarth#ID} folder; non-legacy pins (using {@value TerrariumTileSource#V2_ID} or
-     * {@value CopernicusFill#GEOID_ID}) use a namespaced subfolder so v1 and v2 caches never cross-contaminate.
+     * {@value CopernicusFill#GEOID_ID}) use a namespaced subfolder so v1 and v2 caches never cross-contaminate, and
+     * {@value CopernicusFill#LAKE_ID} its own beside them.
      */
     static Path bareEarthCache(Path cacheRoot, String elevationPin) {
         Path base = cacheRoot.resolve(BareEarth.ID);
         boolean hasV2 = false, hasGeoid = false;
         for (String token : elevationPin.split("\\+")) {
             if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
-                    || UsgsElevation.DETAILED_ID.equals(token) || GaLidarElevation.ID.equals(token)
-                    || IslandsDemElevation.ID.equals(token)) base = base.resolve(token);
+                    || UsgsElevation.DETAILED_ID.equals(token) || CopernicusFill.LAKE_ID.equals(token)
+                    || GaLidarElevation.ID.equals(token) || IslandsDemElevation.ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }

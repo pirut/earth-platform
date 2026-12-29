@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.DoubleBinaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +38,7 @@ class GaLidarElevationTest {
     private final Set<String> asked = ConcurrentHashMap.newKeySet();
     /** Metres at a longitude and latitude; 0 where there is no data, as the service answers. */
     private volatile DoubleBinaryOperator ground = GaLidarElevationTest::slope;
+    private final AtomicInteger requests = new AtomicInteger();
     private volatile int status = 200;
     private volatile byte[] instead;
     private volatile int cutTo = Integer.MAX_VALUE;
@@ -49,6 +51,7 @@ class GaLidarElevationTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             asked.add(exchange.getRequestURI().getQuery());
+            requests.incrementAndGet();
             byte[] body = instead != null ? instead : tiff(query(exchange.getRequestURI().getQuery()));
             body = Arrays.copyOf(body, Math.min(cutTo, body.length));
             // The service sends a coverage in chunks, without a length.
@@ -78,7 +81,7 @@ class GaLidarElevationTest {
 
     @Test void everyZoomReadsTheGroundAndCoarseTilesAreLeftAlone() throws Exception {
         try (var layer = layer("a", true)) {
-            for (int zoom = 12; zoom <= 15; zoom++) {
+            for (int zoom = 11; zoom <= 15; zoom++) {
                 int tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
                 float[] values = filled(COMPOSITE);
                 layer.refine(zoom, tx, ty, values);
@@ -89,7 +92,7 @@ class GaLidarElevationTest {
             }
             int before = asked.size();
             float[] coarse = filled(COMPOSITE);
-            layer.refine(11, x(11, LONGITUDE), y(11, LATITUDE), coarse);
+            layer.refine(10, x(10, LONGITUDE), y(10, LATITUDE), coarse);
             assertArrayEquals(filled(COMPOSITE), coarse);
             assertEquals(before, asked.size(), "a coarse tile asks for nothing");
         }
@@ -155,8 +158,137 @@ class GaLidarElevationTest {
             float[] values = new float[SIZE * SIZE];
             for (int at = 0; at < values.length; at++) values[at] = at % SIZE < 128 ? COMPOSITE : 0;
             layer.refine(zoom, tx, ty, values);
-            assertEquals(3, values[100 * SIZE + 120], 0.01, "a quay's rooftops don't come back along the shore");
+            for (int i = 0; i < 128; i++) assertEquals(3, values[100 * SIZE + i], 0.01, "a quay's rooftops don't come back along the shore, pixel " + i);
             for (int i = 128; i < SIZE; i++) assertEquals(0, values[100 * SIZE + i], 0, "sea at pixel " + i);
+        }
+    }
+
+    @Test void aNarrowPierStandsAtItsOwnHeight() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        for (int wide : new int[] {3, 6}) {
+            double west = longitude(zoom, tx, 119.5), east = longitude(zoom, tx, 119.5 + wide), quay = latitude(zoom, ty, 60);
+            DoubleBinaryOperator dry = (longitude, latitude) -> latitude > quay || longitude > west && longitude < east ? 1 : 0;
+            ground = (longitude, latitude) -> 3 * dry.applyAsDouble(longitude, latitude);
+            composite = (z, x, y) -> sampled(z, x, y, (longitude, latitude) -> COMPOSITE * dry.applyAsDouble(longitude, latitude));
+            try (var layer = layer("pier" + wide, true)) {
+                float[] values = composite.tile(zoom, tx, ty);
+                layer.refine(zoom, tx, ty, values);
+                for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++)
+                    assertEquals(j < 60 || i >= 120 && i < 120 + wide ? 3 : 0, values[j * SIZE + i], 0.01, wide + " wide, pixel " + i + "," + j);
+            }
+        }
+    }
+
+    @Test void aShoreAcrossTileBordersHasNoCliffOnThem() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        // Through the corner four tiles share, from the south-west to the north-east.
+        double cornerX = longitude(zoom, tx + 1, -0.5), cornerY = latitude(zoom, ty + 1, -0.5), slope = 1 / Math.cos(Math.toRadians(cornerY));
+        for (double lean : new double[] {0.4, 1, 2.5}) {
+            DoubleBinaryOperator dry = (longitude, latitude) -> (latitude - cornerY) * slope > lean * (longitude - cornerX) ? 1 : 0;
+            ground = (longitude, latitude) -> 3 * dry.applyAsDouble(longitude, latitude);
+            composite = (z, x, y) -> sampled(z, x, y, (longitude, latitude) -> COMPOSITE * dry.applyAsDouble(longitude, latitude));
+            try (var layer = layer("lean" + lean, true)) {
+                for (int dy = 0; dy <= 1; dy++) for (int dx = 0; dx <= 1; dx++) {
+                    float[] before = composite.tile(zoom, tx + dx, ty + dy), values = before.clone();
+                    layer.refine(zoom, tx + dx, ty + dy, values);
+                    for (int at = 0; at < values.length; at++)
+                        assertEquals(before[at] == 0 ? 0 : 3, values[at], 0.01, "lean " + lean + ", tile " + dx + "," + dy + ", pixel " + at % SIZE + "," + at / SIZE);
+                }
+            }
+        }
+    }
+
+    @Test void whereTheLidarEndsOnLandTilesAgreeAcrossBothBorders() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        double cornerX = longitude(zoom, tx + 1, -0.5), cornerY = latitude(zoom, ty + 1, -0.5);
+        ground = (longitude, latitude) -> latitude - cornerY > longitude - cornerX ? 7 : 0;
+        try (var layer = layer("a", true)) {
+            float[] whole = new float[4 * SIZE * SIZE];
+            for (int dy = 0; dy <= 1; dy++) for (int dx = 0; dx <= 1; dx++) {
+                float[] tile = refined(layer, zoom, tx + dx, ty + dy);
+                for (int j = 0; j < SIZE; j++) System.arraycopy(tile, j * SIZE, whole, (dy * SIZE + j) * 2 * SIZE + dx * SIZE, SIZE);
+            }
+            for (int j = 0; j < 2 * SIZE - 1; j++) for (int i = 0; i < 2 * SIZE - 1; i++) {
+                float v = whole[j * 2 * SIZE + i];
+                assertEquals(v, whole[j * 2 * SIZE + i + 1], 3.5, "east of " + i + "," + j);
+                assertEquals(v, whole[(j + 1) * 2 * SIZE + i], 3.5, "south of " + i + "," + j);
+            }
+        }
+    }
+
+    @Test void theSeaBedStaysAndAVoidInlandIsFilled() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        try (var layer = layer("a", true)) {
+            ground = (longitude, latitude) -> -1;
+            float[] bed = filled(-12);
+            layer.refine(zoom, tx, ty, bed);
+            assertArrayEquals(filled(-12), bed);
+        }
+        try (var layer = layer("b", true)) {
+            ground = (longitude, latitude) -> 140;
+            float[] hole = filled(0);
+            layer.refine(zoom, tx, ty, hole);
+            assertArrayEquals(filled(140), hole, 0.01f);
+        }
+    }
+
+    @Test void theSeaIsNotLookedUpPixelByPixel() throws Exception {
+        int zoom = 15, tx = x(zoom, LONGITUDE), ty = y(zoom, LATITUDE);
+        double shore = longitude(zoom, tx, 127.5);
+        ground = (longitude, latitude) -> longitude < shore ? 3 : 0;
+        AtomicInteger looked = new AtomicInteger();
+        composite = (z, x, y) -> {
+            looked.incrementAndGet();
+            return sampled(z, x, y, (longitude, latitude) -> longitude < shore ? COMPOSITE : 0);
+        };
+        try (var layer = layer("a", true)) { refined(layer, zoom, tx, ty); }
+        assertTrue(looked.get() <= 4, looked + " tiles looked up");
+    }
+
+    @Test void nothingIsAskedForPastTheRastersEnds() throws Exception {
+        double south = GaLidarElevation.NORTH - GaLidarElevation.ROWS * GaLidarElevation.DOWN, east = GaLidarElevation.WEST + GaLidarElevation.COLUMNS * GaLidarElevation.ACROSS;
+        try (var layer = layer("a", true)) {
+            for (int zoom : new int[] {11, 12, 15}) for (double[] place : new double[][] {{146.9, south - 0.05}, {146.9, south + 0.001}, {east + 0.05, -30}, {east - 0.001, -30}})
+                for (var piece : layer.pieces(zoom, x(zoom, place[0]), y(zoom, place[1]))) {
+                    double[] box = Arrays.stream(query(piece.uri().getQuery()).get("BBOX").split(",")).mapToDouble(Double::parseDouble).toArray();
+                    assertTrue(box[0] < east && box[3] > south, "the service refuses " + piece.uri());
+                }
+            // Listed, as its zoom 12 cell reaches into the raster, but itself all past the end: its answers were once waited for without end.
+            int tx = x(15, 146.9), ty = y(15, -43.51);
+            assertTrue(layer.covers(15, tx, ty));
+            status = 404;
+            assertArrayEquals(filled(COMPOSITE), refined(layer, 15, tx, ty));
+            assertEquals(Set.of(), asked);
+        }
+    }
+
+    @Test void aBlockOfNothingButDamageIsNotAPlaceWithoutData() throws Exception {
+        int tx = x(15, LONGITUDE), ty = y(15, LATITUDE);
+        for (double damage : new double[] {Double.NaN, 9999, -3.4e38}) {
+            ground = (longitude, latitude) -> damage;
+            try (var layer = layer("damage" + damage, true)) {
+                assertUnmade(layer, tx, ty, "all " + damage);
+                assertNothingKept(temp.resolve("damage" + damage));
+                ground = GaLidarElevationTest::slope;
+                assertEquals(slope(longitude(15, tx, 0), latitude(15, ty, 0)), refined(layer, 15, tx, ty)[0], 0.05);
+            }
+        }
+        // One bad pixel in the open sea is the survey's own, and the place is still settled.
+        double pit = GaLidarElevation.WEST + (Math.floor((longitude(15, tx, 100) - GaLidarElevation.WEST) / GaLidarElevation.ACROSS) + 0.5) * GaLidarElevation.ACROSS;
+        ground = (longitude, latitude) -> Math.abs(longitude - pit) < GaLidarElevation.ACROSS / 4 ? Double.NaN : 0;
+        try (var layer = layer("pit", true)) { assertArrayEquals(filled(COMPOSITE), refined(layer, 15, tx, ty)); }
+    }
+
+    @Test void aFailingServerIsLeftAloneForAWhile() throws Exception {
+        MercatorTileLayer.refusedNanos = Duration.ofMinutes(1).toNanos();
+        int tx = x(15, LONGITUDE), ty = y(15, LATITUDE);
+        status = 500;
+        try (var layer = layer("a", true)) {
+            assertUnmade(layer, tx, ty, "a failure");
+            int blocks = asked.size(), before = requests.get();
+            for (int again = 0; again < 5; again++) assertUnmade(layer, tx, ty, "a failure a moment ago");
+            assertEquals(blocks, asked.size());
+            assertEquals(before, requests.get(), "a block that failed is not asked for again at once");
         }
     }
 
@@ -236,6 +368,46 @@ class GaLidarElevationTest {
         }
     }
 
+    /** The sea is looked for in the composite; one of its tiles mended without a neighbour can show land where there is sea. */
+    @Test void aCompositeTileWithoutItsNeighbourIsWaitedForAndHeals() throws Exception {
+        // A listed tile in the middle of a zoom 11 tile whose seams are mended with a neighbour's pixels.
+        TileCoverage list = TileCoverage.load(GaLidarElevation.ID + ".txt");
+        Set<String> all = new java.util.HashSet<>();
+        int rx = x(11, 141), ry = y(11, -25);
+        for (; all.isEmpty(); rx++) {
+            if (rx > x(11, 153)) { rx = x(11, 141); ry++; }
+            if (list.covers(15, rx * 16 + 8, ry * 16 + 8)) TileSeams.seamNeighbours(11, rx, ry, (z, x, y) -> all.add(z + "/" + x + "/" + y));
+        }
+        int zoom = 15, reference = --rx, below = ry, tx = rx * 16 + 8, ty = ry * 16 + 8;
+        double shore = longitude(zoom, tx, 127.5);
+        ground = (longitude, latitude) -> longitude < shore ? 3 : 0;
+        Set<String> missing = ConcurrentHashMap.newKeySet();
+        server.createContext("/tiles/", exchange -> {
+            String[] name = exchange.getRequestURI().getPath().substring(7).replace(".png", "").split("/");
+            byte[] png = TerrariumTileSource.encode(sampled(Integer.parseInt(name[0]), Integer.parseInt(name[1]), Integer.parseInt(name[2]), (longitude, latitude) -> longitude < shore ? COMPOSITE : 0));
+            boolean lacking = missing.contains(String.join("/", name));
+            exchange.sendResponseHeaders(lacking ? 404 : 200, lacking ? -1 : png.length);
+            if (!lacking) exchange.getResponseBody().write(png);
+            exchange.close();
+        });
+        missing.add(all.iterator().next());
+        TerrariumTileSource[] made = new TerrariumTileSource[1];
+        composite = (z, x, y) -> made[0].mended(z, x, y);
+        try (var layer = layer("lidar", true);
+             var tiles = new TerrariumTileSource(service.resolve("/tiles/"), temp.resolve("tiles"), true, 16, 4, Duration.ofSeconds(5), List.of(layer), true)
+                     .withProcessedCache(temp.resolve("processed"), "pin")) {
+            made[0] = tiles;
+            assertThrows(MissingTerrainException.class, () -> tiles.mended(11, reference, below));
+            assertThrows(MissingTerrainException.class, () -> tiles.tile(zoom, tx, ty));
+            assertNothingKept(temp.resolve("processed"));
+            missing.clear();
+            float[] healed = tiles.tile(zoom, tx, ty);
+            assertEquals(3, healed[100 * SIZE + 127], 0.05);
+            assertEquals(0, healed[100 * SIZE + 129], 0);
+            assertTrue(Files.isRegularFile(temp.resolve("processed").resolve(zoom + "/" + tx + "/" + ty + ".ptile")), "a whole tile is kept again");
+        }
+    }
+
     private static void assertUnmade(GaLidarElevation layer, int tx, int ty, String why) {
         float[] values = filled(COMPOSITE);
         assertThrows(MissingTerrainException.class, () -> layer.refine(15, tx, ty, values), why);
@@ -260,6 +432,13 @@ class GaLidarElevationTest {
     private static float[] filled(float metres) {
         float[] tile = new float[SIZE * SIZE];
         Arrays.fill(tile, metres);
+        return tile;
+    }
+
+    /** A tile of the composite with heights by place. */
+    private static float[] sampled(int zoom, int x, int y, DoubleBinaryOperator metres) {
+        float[] tile = new float[SIZE * SIZE];
+        for (int at = 0; at < tile.length; at++) tile[at] = (float) metres.applyAsDouble(longitude(zoom, x, at % SIZE), latitude(zoom, y, at / SIZE));
         return tile;
     }
 

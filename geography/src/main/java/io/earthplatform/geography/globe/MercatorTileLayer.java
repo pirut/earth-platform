@@ -51,7 +51,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     private final Map<String, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
     private final LruMap<String, float[]> memory = new LruMap<>(32);
     private final int kept;
-    /** When a tile that a source which {@link #alwaysAnswers} refused may be asked for again. */
+    /** When a tile that a source which {@link #alwaysAnswers} refused, or failed to send, may be asked for again. */
     private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
     /** How long that is; shorter in tests. */
     static volatile long refusedNanos = Duration.ofSeconds(30).toNanos();
@@ -249,8 +249,15 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " tile " + piece.file() + " not cached and network access is disabled");
         Long until = refusedUntil.get(piece.file());
-        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " refused " + piece.uri() + " a moment ago");
-        byte[] bytes = alwaysAnswers() ? files.fetch(piece.uri(), 0, MAX_BYTES) : files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
+        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " failed to send " + piece.uri() + " a moment ago");
+        byte[] bytes;
+        try {
+            bytes = alwaysAnswers() ? files.fetch(piece.uri(), 0, MAX_BYTES) : files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
+        } catch (MissingTerrainException failed) {
+            // Such a service answers every tile at one path, so HostBackoff never counts enough of them to call it down.
+            if (alwaysAnswers()) pause(piece);
+            throw failed;
+        }
         if (bytes == null && alwaysAnswers()) throw refused(piece, "a refusal");
         float[] decoded;
         try {
@@ -277,9 +284,13 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
 
     /** The tile is asked for again, but not before {@link #refusedNanos}, so a server answering wrongly is not flooded. */
     private MissingTerrainException refused(Piece piece, String answer) {
+        pause(piece);
+        return new MissingTerrainException(what + " answered " + piece.uri() + " with " + answer);
+    }
+
+    private void pause(Piece piece) {
         if (refusedUntil.size() >= 4096) refusedUntil.clear();
         refusedUntil.put(piece.file(), System.nanoTime() + refusedNanos);
-        return new MissingTerrainException(what + " answered " + piece.uri() + " with " + answer);
     }
 
     private static byte[] gzipped(byte[] bytes) throws IOException {
