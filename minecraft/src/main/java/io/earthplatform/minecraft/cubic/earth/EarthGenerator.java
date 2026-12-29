@@ -36,9 +36,11 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -7930,6 +7932,11 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final double NEAR_REACH = 3500;
     /** How far from its point a famous place's landing may be searched for, and a little more. */
     private static final double LANDING_REACH = 2300;
+    /** How far round a place the water survey reads. */
+    private static final double WATER_REACH = 8800;
+
+    /** How far round a place the cubes' rock layers look for dry country, and no further than the climate fetched for them. */
+    private double dryReach(int x, int z) { return Math.min(24000, NEAR_REACH + Strata.dryReach(grid.groundMetresPerBlock(x, z))); }
 
     /**
      * Fetches only what the cubes about a point and the search for a landing there read, so a
@@ -7991,20 +7998,26 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // The search for a landing reads the ground this far out at the finest zoom: fetched here together, not one by one.
         zooms.merge(zoom(1), LANDING_REACH, Math::max);
-        zooms.merge(WATER_ZOOM, 8800.0, Math::max);
+        // Tiles read as they are, without the ground under towns: a traveller waits for no more than is read there.
+        Map<Integer, Double> plainZooms = new TreeMap<>();
+        (near ? plainZooms : zooms).merge(WATER_ZOOM, WATER_REACH, Math::max);
+        // The rock layers look for dry country by the climate at these tiles' heights, as far as the climate below.
+        if (near && climate != null) plainZooms.put(FAR_ZOOM, dryReach(x, z));
         // Open sea in the detail tiles reads the bathymetry's coarser zoom, which towers and the shore ask for at once.
-        zooms.merge(GlobalElevation.BATHYMETRY_ZOOM, 8800.0, Math::max);
-        for (Map.Entry<Integer, Double> entry : zooms.entrySet()) {
-            int zoom = entry.getKey();
-            double reach = entry.getValue();
-            collectTiles(zoom, x, z, reach, (tx, ty) -> {
-                Tile tile = new Tile(zoom, tx, ty);
-                add.accept("elevation " + tile.zoom + "/" + tile.x + "/" + tile.y, () -> {
-                    try { ground.tile(tile.zoom, tile.x, tile.y); }
-                    catch (RuntimeException failure) { missed.accept("elevation tile " + tile.zoom + "/" + tile.x + "/" + tile.y, failure); }
-                });
-            });
-        }
+        zooms.merge(GlobalElevation.BATHYMETRY_ZOOM, WATER_REACH, Math::max);
+        Set<Tile> asked = new HashSet<>();
+        java.util.function.BiConsumer<Map<Integer, Double>, GlobalElevation.Tiles> addTiles = (reaches, source) -> reaches.forEach((zoom, reach) ->
+                collectTiles(zoom, x, z, reach, (tx, ty) -> {
+                    Tile tile = new Tile(zoom, tx, ty);
+                    if (!asked.add(tile)) return;
+                    add.accept("elevation " + tile.zoom + "/" + tile.x + "/" + tile.y, () -> {
+                        try { source.tile(tile.zoom, tile.x, tile.y); }
+                        catch (RuntimeException failure) { missed.accept("elevation tile " + tile.zoom + "/" + tile.x + "/" + tile.y, failure); }
+                    });
+                }));
+        addTiles.accept(zooms, ground);
+        // Those the ground was asked for are read on the way to it.
+        addTiles.accept(plainZooms, tiles::tile);
         if (climate != null) {
             // The cubes and the search for a landing read climate only where their rock layers look for dry country,
             // a zone's reach past the ground they stand on: all of that at once, as piece by piece it comes in far
@@ -8014,9 +8027,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // The far levels read climate across their whole square, and their rock layers look a zone's reach past
             // that: some 230 rows of each variable, which came in one request each as the columns needed them. The
             // rows of the levels nearest the player first, which are made first.
-            double dry = Strata.dryReach(grid.groundMetresPerBlock(x, z));
-            double[] reaches = !far ? new double[] {Math.min(24000, NEAR_REACH + dry)}
-                    : new double[] {24000, Math.max(24000, (Far.outer() + 1) * (double) Far.width(Far.MAX_LEVEL) + dry)};
+            double[] reaches = !far ? new double[] {dryReach(x, z)}
+                    : new double[] {24000, Math.max(24000, (Far.outer() + 1) * (double) Far.width(Far.MAX_LEVEL) + Strata.dryReach(grid.groundMetresPerBlock(x, z)))};
             add.accept("climate", () -> {
                 try {
                     for (double reach : reaches) {
