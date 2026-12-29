@@ -455,7 +455,7 @@ public final class CubicSettings {
 
     private static String baselineElevation() {
         String pin = TerrariumTileSource.V2_ID;
-        if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.GEOID_ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.LAKE_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.hrdem"))) pin += "+" + HrdemElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.3dep"))) pin += "+" + UsgsElevation.DETAILED_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.rema"))) pin += "+" + RemaElevation.DATASET_ID;
@@ -524,6 +524,13 @@ public final class CubicSettings {
                 layers.add(new CopernicusFill(copernicus(), (zoom, x, y) -> made[0].cleaned(zoom, x, y),
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER, true, 512));
+            }
+            else if (CopernicusFill.LAKE_ID.equals(ids[i])) {
+                WorldCoverSource cover = cover();
+                layers.add(new CopernicusFill(copernicus(), CopernicusFill.Tiles.of(() -> made[0]),
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER,
+                        (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.WATER, 512));
             }
             else if (UsgsElevation.Reading.of(ids[i]) != null) layers.add(usgs(UsgsElevation.Reading.of(ids[i])));
             else if (RemaElevation.DATASET_ID.equals(ids[i])) layers.add(rema());
@@ -732,13 +739,14 @@ public final class CubicSettings {
     /**
      * Resolves which elevation pin {@link #bareEarth(String)} computes bare-earth fields from. Pre-DGM5 legacy
      * pins stay frozen on {@link #legacyBaseline()}; any pin containing {@value Dgm5Elevation#ID},
-     * {@value TerrariumTileSource#V2_ID}, or {@value CopernicusFill#GEOID_ID} passes through directly.
+     * {@value TerrariumTileSource#V2_ID}, {@value CopernicusFill#GEOID_ID} or {@value CopernicusFill#LAKE_ID} passes through directly.
      */
     static String bareEarthPin(String pin) {
         for (String token : pin.split("\\+")) {
             if (Dgm5Elevation.ID.equals(token)
                     || TerrariumTileSource.V2_ID.equals(token)
-                    || CopernicusFill.GEOID_ID.equals(token)) {
+                    || CopernicusFill.GEOID_ID.equals(token)
+                    || CopernicusFill.LAKE_ID.equals(token)) {
                 return pin;
             }
         }
@@ -748,14 +756,15 @@ public final class CubicSettings {
     /**
      * Resolves the {@link BareEarth} disk cache directory for an elevation pin. Legacy v1 pins keep the
      * existing {@value BareEarth#ID} folder; non-legacy pins (using {@value TerrariumTileSource#V2_ID} or
-     * {@value CopernicusFill#GEOID_ID}) use a namespaced subfolder so v1 and v2 caches never cross-contaminate.
+     * {@value CopernicusFill#GEOID_ID}) use a namespaced subfolder so v1 and v2 caches never cross-contaminate, and
+     * {@value CopernicusFill#LAKE_ID} its own beside them.
      */
     static Path bareEarthCache(Path cacheRoot, String elevationPin) {
         Path base = cacheRoot.resolve(BareEarth.ID);
         boolean hasV2 = false, hasGeoid = false;
         for (String token : elevationPin.split("\\+")) {
             if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
-                    || UsgsElevation.DETAILED_ID.equals(token)) base = base.resolve(token);
+                    || UsgsElevation.DETAILED_ID.equals(token) || CopernicusFill.LAKE_ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }
