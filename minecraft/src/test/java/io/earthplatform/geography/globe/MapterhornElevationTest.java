@@ -156,27 +156,175 @@ class MapterhornElevationTest {
         for (float metres : tile) assertTrue(metres >= 94.7 && metres <= 178.1);
     }
 
+    /** A tile's bytes as Mapterhorn makes them, but uncompressed: a lossless WebP of 512 pixels, each the literal of its codes. */
+    private static byte[] webp(Height height) {
+        // One group of codes: green, red and blue of eight bits each, alpha of one symbol, and one distance symbol.
+        var bits = new Object() {
+            final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            int held, count;
+            void put(int value, int size) {
+                for (int i = 0; i < size; i++) {
+                    held |= (value >> i & 1) << count;
+                    if (++count == 8) { out.write(held); held = count = 0; }
+                }
+            }
+            /** 256 symbols of eight bits, the rest of the alphabet unused. */
+            void bytes(int alphabet) {
+                put(0, 1);
+                // Lengths of code lengths, in the order 17 18 0 1 2 3 4 5 16 6 7 8: 0 and 8 take one bit each.
+                put(12 - 4, 4);
+                for (int symbol : new int[] {17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8}) put(symbol == 0 || symbol == 8 ? 1 : 0, 3);
+                put(0, 1);
+                for (int symbol = 0; symbol < alphabet; symbol++) put(symbol < 256 ? 1 : 0, 1);
+            }
+            void one(int symbol) { put(1, 1); put(0, 1); put(1, 1); put(symbol, 8); }
+        };
+        bits.put(0x2F, 8);
+        bits.put(SOURCE - 1, 14);
+        bits.put(SOURCE - 1, 14);
+        bits.put(0, 1 + 3 + 1 + 1 + 1);
+        bits.bytes(256 + 24);
+        bits.bytes(256);
+        bits.bytes(256);
+        bits.one(255);
+        bits.one(0);
+        for (int j = 0; j < SOURCE; j++) for (int i = 0; i < SOURCE; i++) {
+            int value = (int) Math.round((height.at(i, j) + 32768) * 256);
+            for (int channel : new int[] {value >> 8 & 255, value >> 16, value & 255}) bits.put(Integer.reverse(channel) >>> 24, 8);
+        }
+        bits.put(0, 7);
+        byte[] image = bits.out.toByteArray();
+        int padded = image.length + (image.length & 1);
+        var file = java.nio.ByteBuffer.allocate(20 + padded).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        file.put("RIFF".getBytes()).putInt(12 + padded).put("WEBPVP8L".getBytes()).putInt(image.length).put(image);
+        return file.array();
+    }
+
+    private interface Height { double at(int i, int j); }
+
+    private static float[] tileOf(float metres) {
+        float[] tile = new float[SIZE * SIZE];
+        Arrays.fill(tile, metres);
+        return tile;
+    }
+
     /** The made tile: 300 m, but a block of zeros, a single zero, and two heights no ground has. */
-    @Test void seaStaysTodaysAndLoneFaultsAreMended() throws Exception {
+    @Test void aHoleHighInlandIsTodaysAndLoneFaultsAreMended() throws Exception {
         byte[] made = LosslessWebpTest.fixture("ground-300");
         float[] source = MapterhornElevation.decode(made);
-        assertTrue(Float.isNaN(source[130 * SOURCE + 80]), "a block of zeros is the sea");
-        assertTrue(Float.isNaN(source[100 * SOURCE + 40]), "to its corner");
-        assertEquals(300, source[99 * SOURCE + 40], "and no further");
-        assertEquals(0, source[300 * SOURCE + 300], "a lone zero is ground");
         assertEquals(300, source[20 * SOURCE + 400], "9500 m is a fault");
         assertEquals(300, source[21 * SOURCE + 430], "and so is -900 m");
-
         tiles.put("/14/" + X + "/" + Y + ".webp", made);
         try (var layer = layer(true)) {
-            for (float today : new float[] {200, 0, -40}) {
-                float[] tile = new float[SIZE * SIZE];
-                Arrays.fill(tile, today);
+            // High land stays in the hole, sea and sea bed stay sea, low land goes down to the sea.
+            for (float[] today : new float[][] {{200, 200}, {900, 900}, {0, 0}, {-40, -40}, {8, 0}}) {
+                float[] tile = tileOf(today[0]);
                 layer.refine(15, 2 * X, 2 * Y, tile);
-                assertEquals(today, tile[130 * SIZE + 80], 0, "sea, sea bed and today's ground stay where the source has none");
-                // Right up to the shore the source is taken whole: today's false heights do not come back along it.
                 for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++)
-                    assertEquals(j >= 100 && j < 160 && i >= 40 && i < 120 ? today : 300, tile[j * SIZE + i], 0, i + "," + j);
+                    assertEquals(j >= 100 && j < 160 && i >= 40 && i < 120 ? today[1] : 300, tile[j * SIZE + i], 1e-6, today[0] + " at " + i + "," + j);
+            }
+            // Between low and high the land gives way without a step of the rule's own.
+            float[] slope = new float[SIZE * SIZE];
+            for (int at = 0; at < slope.length; at++) slope[at] = at % SIZE;
+            layer.refine(15, 2 * X, 2 * Y, slope);
+            for (int i = 41; i < 120; i++) assertTrue(slope[130 * SIZE + i] - slope[130 * SIZE + i - 1] < 3, "at " + i);
+            float[] lone = tileOf(900);
+            layer.refine(15, 2 * X + 1, 2 * Y + 1, lone);
+            assertEquals(900, lone[44 * SIZE + 44], 1e-6, "a lone 0 on high ground");
+        }
+    }
+
+    /** Hambach's mine: the composite has the land before it, 0 or below in places, or a half dug pit. */
+    @Test void aPitBelowTheSeaIsTheSurveys() throws Exception {
+        byte[] made = LosslessWebpTest.fixture("pit");
+        float[] source = MapterhornElevation.decode(made);
+        assertEquals(0, source[300 * SOURCE + 400]);
+        assertEquals(-165, source[300 * SOURCE + 401]);
+        tiles.put("/14/" + X + "/" + Y + ".webp", made);
+        try (var layer = layer(true)) {
+            for (float today : new float[] {90, .53f, 0, -.01f, -142}) for (int q = 0; q < 4; q++) {
+                float[] tile = tileOf(today);
+                layer.refine(15, 2 * X + (q & 1), 2 * Y + (q >> 1), tile);
+                for (int at = 0; at < tile.length; at++) {
+                    int i = (q & 1) * SIZE + at % SIZE, j = (q >> 1) * SIZE + at / SIZE;
+                    float wanted = i == 400 && j == 300 ? -165 : source[j * SOURCE + i];
+                    assertEquals(wanted, tile[at], 2.1, "today " + today + " at " + i + "," + j);
+                }
+            }
+        }
+    }
+
+    /** Ground that slopes through 0 where the composite still has a mine is ground; a fjord's shore is not. */
+    @Test void aFilledPitIsNoSeaBed() throws Exception {
+        // Low ground, but no reading below -10 that alone would tell it for a pit.
+        Height slope = (i, j) -> Math.max(-8, (i - 128) * .5);
+        tiles.put("/14/" + X + "/" + Y + ".webp", webp(slope));
+        tiles.put("/14/" + (X + 1) + "/" + Y + ".webp", webp((i, j) -> Math.max(0, i - 128) * .5));
+        try (var layer = layer(true)) {
+            float[] pit = tileOf(-130), fjord = tileOf(-130);
+            layer.refine(15, 2 * X, 2 * Y, pit);
+            layer.refine(15, 2 * X + 2, 2 * Y, fjord);
+            for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++) {
+                assertEquals(slope.at(i, j), pit[j * SIZE + i], 1e-6, i + "," + j);
+                if (i <= 128) assertEquals(-130, fjord[j * SIZE + i], "sea bed at " + i + "," + j);
+            }
+        }
+    }
+
+    /** Husum's flats: ground about 0 that coarser source tiles round to 0 must not turn into the composite's at some zooms. */
+    @Test void aLowCoastIsTheSameAtEveryZoom() throws Exception {
+        // A z12 cell of the list with all round it listed; heights by place: a flat at 0.34 m, one at 1.13 m that rounds to 1, a marsh at -1.6 m and the sea.
+        int cellX = 2149, cellY = 1304;
+        TileCoverage areas = TileCoverage.load("mapterhorn-v1.txt");
+        for (int dy = -1; dy <= 2; dy++) for (int dx = -1; dx <= 2; dx++) assertTrue(areas.covers(12, (cellX & ~1) + dx, (cellY & ~1) + dy), dx + "," + dy);
+        cellX &= ~1; cellY &= ~1;
+        interface Land { double at(double u, double v); }
+        Land land = (u, v) -> u < .25 ? 0 : u < .5 ? .34 : u < .75 ? 1.13 : v < .5 ? -1.6 : -.2;
+        for (int zoom = 11; zoom <= 14; zoom++) {
+            int n = zoom == 11 ? 1 : 2, scale = 1 << (zoom - 11), far = Math.min(scale, 2);
+            double step = Math.scalb(1.0, 11 - zoom), round = Math.scalb(1.0, 11 - zoom);
+            for (int ty = 0; ty < far; ty++) for (int tx = 0; tx < scale; tx++) {
+                int x = tx, y = ty;
+                tiles.put("/" + zoom + "/" + ((cellX >> 1) * scale + tx) + "/" + ((cellY >> 1) * scale + ty) + ".webp",
+                        webp((i, j) -> Math.round(land.at((x + (i + .5) / SOURCE) * step, (y + (j + .5) / SOURCE) * step) / round) * round));
+            }
+        }
+        otherwise = 404;
+        try (var layer = layer(true)) {
+            for (float today : new float[] {-4, 0, 4}) {
+                double[][] means = new double[16][];
+                for (int zoom = 15; zoom >= 11; zoom--) {
+                    // The middle of each strip, a little below the north edge, clear of what is not on the server.
+                    double[] at = {.12, .4, .65, .9};
+                    means[zoom] = new double[at.length];
+                    for (int k = 0; k < at.length; k++) {
+                        double px = at[k] * SIZE * (1 << (zoom - 11)), py = .06 * SIZE * (1 << (zoom - 11));
+                        float[] tile = tileOf(today);
+                        layer.refine(zoom, (cellX >> 1 << (zoom - 11)) + (int) px / SIZE, (cellY >> 1 << (zoom - 11)) + (int) py / SIZE, tile);
+                        means[zoom][k] = tile[(int) py % SIZE * SIZE + (int) px % SIZE];
+                    }
+                    assertEquals(Math.min(today, 0), means[zoom][0], .51, "sea, today " + today + ", zoom " + zoom);
+                    // Between sea bed and ground: 0.13 m of rounding moves it 1 m, not the 5 m from one to the other.
+                    assertEquals(means[15][2], means[zoom][2], 1.1, "high flat, today " + today + ", zoom " + zoom);
+                    assertEquals(today < 0 ? today : .34, means[zoom][1], .51, "flat, today " + today + ", zoom " + zoom);
+                    assertEquals(-1.6, means[zoom][3], .51, "marsh, today " + today + ", zoom " + zoom);
+                }
+            }
+        }
+    }
+
+    /** Copenhagen's quay: zeros on both sides of a source tile's border get the same answer, whichever tile is asked for. */
+    @Test void zerosAcrossASourceTilesBorderAgree() throws Exception {
+        // North tile: ground at 0.5 m that ends in two rows of zeros; south tile: a row of zeros, then a hole or ground.
+        for (double below : new double[] {.5, 0, 6}) for (float today : new float[] {8, 30, 200}) {
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> j >= 510 ? 0 : i < 200 ? .5 : 6));
+            tiles.put("/14/" + X + "/" + (Y + 1) + ".webp", webp((i, j) -> j < 1 ? 0 : below));
+            try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+                float[] north = tileOf(today), south = tileOf(today);
+                layer.refine(15, 2 * X, 2 * Y + 1, north);
+                layer.refine(15, 2 * X, 2 * Y + 2, south);
+                for (int i = 0; i < SIZE; i++)
+                    assertEquals(north[255 * SIZE + i], south[i], 1e-6, "below " + below + ", today " + today + ", column " + i);
             }
         }
     }
@@ -204,6 +352,13 @@ class MapterhornElevationTest {
             assertFalse(layer.replaces(() -> layer.plan(15, 0, 0)), "outside the list");
             Object lone = layer.plan(15, 2 * X + 1, 2 * Y + 1);
             assertFalse(layer.replaces(() -> lone), "a pixel at sea level");
+            // Ground clearly below the sea needs nothing under it either.
+            tiles.put("/14/" + (X + 1) + "/" + Y + ".webp", webp((i, j) -> -1.75 - i / 256));
+            Object low = layer.plan(15, 2 * X + 2, 2 * Y);
+            assertTrue(layer.replaces(() -> low));
+            float[] tile = tileOf(0);
+            layer.refine(15, 2 * X + 2, 2 * Y, tile, low);
+            for (float metres : tile) assertEquals(-1.75, metres, 1e-6);
         }
     }
 

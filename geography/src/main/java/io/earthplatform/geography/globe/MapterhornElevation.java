@@ -32,9 +32,18 @@ import java.util.function.Supplier;
  * is the coarsest {@link BareEarth} changes: it finds rooftops in zoom 12, where this layer has none left,
  * so a zoom 11 without the layer would keep them. Mapterhorn's finer zooms hold more than this grid can show.
  *
- * <p>What a pixel takes depends only on where it lies, never on its tile, so neighbours and zooms agree.
- * Along the edge of the list the source eases in over {@link #EDGE} of a zoom-12 tile, some 400 m in
- * Germany. At the shore it does not ease: the composite's false heights would come back along it.
+ * <p>What a pixel takes depends only on its place, the survey round it and the composite there, never on its
+ * tile, so neighbours agree. Zooms agree but for the source's rounding, half a metre at zoom 11: over a sea bed
+ * of the composite's it moves a reading of about 1 m by up to half the depth there. Single pixels at the rim of
+ * a hole or a pit can differ more, as {@link #reach} falls on whole pixels. Along the edge of the list the
+ * source eases in over {@link #EDGE} of a zoom-12 tile, some 400 m in Germany. At the shore it does not ease:
+ * the composite's false heights would come back along it.
+ *
+ * <p>Mapterhorn writes 0 for the sea, for a place without data, and for ground at sea level alike. A reading
+ * more than {@link #NEAR_SEA} from 0 is ground and always wins. One nearer is ground too beside a deep pit, or
+ * where low ground meets 0 over an old pit of the composite's. Elsewhere the composite's sea bed stays, and
+ * gives way bit by bit from {@link #AT_SEA} to {@link #NEAR_SEA}; its land gives way unless the survey has a
+ * hole there and the land is too high to be sea ({@link #hole}).
  *
  * <p>A listed tile the server lacks (404) leaves the composite. Any other answer that is not a sound tile
  * fails the places that need it until it is asked for again, and nothing else.
@@ -43,21 +52,33 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     public static final String DATASET_ID = "mapterhorn-v1";
     public static final String ATTRIBUTION = """
         Ground heights: merged by Mapterhorn (https://mapterhorn.com/attribution), resampled and blended by Earth Platform, from
-        Austria: BEV - Bundesamt für Eich- und Vermessungswesen; geoland.at; Land Burgenland; Land Oberösterreich; Land Salzburg (CC BY 4.0);
+        Austria: BEV - Bundesamt für Eich- und Vermessungswesen; geoland.at, Land Kärnten - data.gv.at; Land Burgenland; Land Oberösterreich; Land Salzburg (CC BY 4.0);
         Czechia: ČÚZK - Land Survey Office (CC BY 4.0);
         Denmark: Klimadatastyrelsen, Danmarks Højdemodel (CC BY 4.0);
         Finland: National Land Survey of Finland, Elevation model 2 m, 2025 (CC BY 4.0);
-        Germany: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0; Bayerische Vermessungsverwaltung - www.geodaten.bayern.de (CC BY 4.0);
-        Geoportal Berlin (dl-de/zero-2-0); © GeoBasis-DE/LGB, dl-de/by-2-0; Landesamt GeoInformation Bremen (CC BY 4.0);
-        Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung, dl-de/by-2-0; Hessische Verwaltung für Bodenmanagement
-        und Geoinformation (dl-de/zero-2-0); © GeoBasis-DE/M-V 2025 (CC BY 4.0); LGLN 2025 (CC BY 4.0); Geobasis NRW (dl-de/zero-2-0);
-        © GeoBasis-DE / LVermGeoRP 2025, dl-de/by-2-0; © GeoBasis DE/LVGL-SL 2025, dl-de/by-2-0; GeoSN, dl-de/by-2-0;
-        © GeoBasis-DE / LVermGeo ST, dl-de/by-2-0; © GeoBasis-DE/LVermGeo SH/CC BY 4.0; © GDI-Th, dl-de/by-2-0;
+        Germany: Baden-Württemberg: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0, https://www.lgl-bw.de/Produkte/3D-Produkte/Digitale-Gelaendemodelle/;
+        Bavaria: Bayerische Vermessungsverwaltung - www.geodaten.bayern.de (CC BY 4.0);
+        Berlin: Geoportal Berlin, ATKIS DGM (dl-de/zero-2-0);
+        Brandenburg: © GeoBasis-DE/LGB, dl-de/by-2-0, https://data.geobasis-bb.de/geobasis/daten/dgm/tif/;
+        Bremen: Landesamt GeoInformation Bremen (CC BY 4.0);
+        Hamburg: Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV), dl-de/by-2-0, https://metaver.de/trefferanzeige?docuuid=A39B4E86-15E2-4BF7-BA82-66F9913D5640;
+        Hesse: Hessische Verwaltung für Bodenmanagement und Geoinformation (dl-de/zero-2-0);
+        Mecklenburg-Vorpommern: © GeoBasis-DE/M-V 2025 (CC BY 4.0);
+        Lower Saxony: LGLN 2025 (CC BY 4.0);
+        North Rhine-Westphalia: Geobasis NRW (dl-de/zero-2-0);
+        Rhineland-Palatinate: © GeoBasis-DE / LVermGeoRP 2025, dl-de/by-2-0, https://lvermgeo.rlp.de/geodaten-geoshop/open-data;
+        Saarland: © GeoBasis DE/LVGL-SL 2025, dl-de/by-2-0, https://www.shop.lvgl.saarland.de/cloud/index.php/s/wWELJP3D5aRsrqi?path=%2FOD_DGM1_tiff_LK;
+        Saxony: GeoSN, dl-de/by-2-0, https://www.geodaten.sachsen.de/downloadbereich-digitale-hoehenmodelle-4851.html;
+        Saxony-Anhalt: © GeoBasis-DE / LVermGeo ST, dl-de/by-2-0, https://www.lvermgeo.sachsen-anhalt.de/de/gdp-dgm-dom-lsa.html;
+        Schleswig-Holstein: © GeoBasis-DE/LVermGeo SH/CC BY 4.0;
+        Thuringia: © GDI-Th, dl-de/by-2-0, https://tlbg.thueringen.de/geobasisdaten/3d-informationen/digitale-gelaendemodelle;
         Luxembourg: Administration du cadastre et de la topographie (CC0);
         New Zealand: sourced from the LINZ Data Service and licensed for reuse under CC BY 4.0;
         Norway: © Kartverket (CC BY 4.0);
         Spain: MDT02, MDT05 and LiDAR 3rd coverage, CC BY 4.0 scne.es;
         sea and lakes: Copernicus DEM GLO-30.
+        Licences: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ ; dl-de/by-2-0 https://www.govdata.de/dl-de/by-2-0 ;
+        dl-de/zero-2-0 https://www.govdata.de/dl-de/zero-2-0
         """;
     public static final URI TILES = URI.create("https://tiles.mapterhorn.com/");
     public static final int MIN_ZOOM = 11;
@@ -66,8 +87,17 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     static final int SOURCE_SIZE = 2 * SIZE;
     /** The part of a listed tile, from an edge with one not listed, over which the source eases in. */
     static final double EDGE = 1.0 / 16;
-    /** Metres the source must read where the composite has exactly 0 for that 0 to be a void, not sea. */
-    private static final double VOID_ABOVE_SEA = UsgsElevation.VOID_ABOVE_SEA;
+    /**
+     * Metres from 0 within which a reading may be the sea, a hole or ground. Over a sea bed it counts for nothing up
+     * to {@link #AT_SEA} and whole from here on. Between lies a step of the coarsest source tiles' heights, 1 m, so
+     * that their rounding cannot turn sea into ground.
+     */
+    static final float NEAR_SEA = 1.5f;
+    private static final float AT_SEA = .5f;
+    /** A reading below this near by is a pit's or a polder's, dug below any sea bed the composite could have right. */
+    private static final float DEEP = -10;
+    /** In a hole the composite's land gives way whole up to the first of these heights, and stays whole from the second on. */
+    private static final float SEA_LAND = 10, HIGH_LAND = 50;
     /** No ground lies outside these; a value that does is damage. */
     private static final float LOWEST = -500, HIGHEST = 9000;
     /** The most damaged pixels a tile is mended from; one with more is not used. */
@@ -96,12 +126,20 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
      * What the layer has for a tile.
      *
      * @param metres its heights, NaN where the source has none; null for none at all
+     * @param near   what each height near 0 is: 0 for none of these, {@link #SHORE}, {@link #HOLE}, either with {@link #NO_BED}
      * @param shares how much of them each pixel takes, or null for all
      * @param whole  whether they alone decide every pixel
      */
-    private record Readings(float[] metres, float[] shares, boolean whole) {
-        static final Readings NONE = new Readings(null, null, false);
+    private record Readings(float[] metres, byte[] near, float[] shares, boolean whole) {
+        static final Readings NONE = new Readings(null, null, null, false);
     }
+
+    /** Near 0 with ground's uneven heights round it: the composite's sea and sea bed stay, its land gives way. */
+    private static final byte SHORE = 1;
+    /** Near 0 with nothing round it that tells it from open sea or missing data. */
+    private static final byte HOLE = 2;
+    /** Added to either where ground clearly below the sea is near by: a composite deeper than {@link #DEEP} there is an old pit. */
+    private static final byte NO_BED = 2;
 
     /**
      * @param base             URI prefix of the tiles, {@link #TILES}
@@ -126,7 +164,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
 
     @Override public Object plan(int zoom, int x, int y) { return read(zoom, x, y); }
 
-    /** Low ground is left out: there the composite's sea and sea bed may stay, as {@link #refine} finds them. */
+    /** Not where a height is so near 0 that {@link #refine} looks at what the tile held. */
     @Override public boolean replaces(Supplier<Object> plan) { return plan.get() instanceof Readings ahead && ahead.whole; }
 
     @Override public void refine(int zoom, int x, int y, float[] values) { refine(zoom, x, y, values, null); }
@@ -137,8 +175,9 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         for (int at = 0; at < values.length; at++) {
             float metres = readings.metres[at], own = values[at], share = readings.shares == null ? 1 : readings.shares[at];
             if (Float.isNaN(metres) || share <= 0) continue;
-            // The source has no bathymetry, and exactly 0 is open sea to the generator: both stay, but for a void of 0 high inland.
-            if (own < 0 && metres <= 0 || own == 0 && metres < VOID_ABOVE_SEA) continue;
+            byte near = readings.near[at];
+            if (near != 0 && own <= 0 && !(near > NO_BED && own < DEEP)) metres = own + smooth((Math.abs(metres) - AT_SEA) / (NEAR_SEA - AT_SEA)) * (metres - own);
+            if ((near == HOLE || near == HOLE + NO_BED) && own > 0) metres = hole(metres, own);
             float result = share == 1 ? metres : own + share * (metres - own);
             values[at] = result == 0 ? Float.MIN_VALUE : result;
         }
@@ -154,22 +193,131 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         return pieces.size() == 4 ? List.of(new Piece(zoom, x, y)) : pieces;
     }
 
+    /** Ground where the survey has a hole: the composite's if high, sea level if low, and between the two without a step. */
+    private static float hole(float metres, float own) {
+        return metres + smooth((own - SEA_LAND) / (HIGH_LAND - SEA_LAND)) * (own - metres);
+    }
+
+    /** From 0 to 1 without a kink at either end. */
+    private static float smooth(float t) {
+        t = Math.clamp(t, 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+
+    /** Pixels round a place that tell what a height near 0 there is: 1/64 of a zoom-12 tile, some 100 m in Germany. */
+    private static int reach(int zoom) { return Math.max(2, 1 << Math.max(0, zoom - 10)); }
+
     private Readings read(int zoom, int x, int y) {
         if (!covers(zoom, x, y)) return Readings.NONE;
+        float[] metres = tile(zoom, x, y);
+        if (metres == null) return Readings.NONE;
+        byte[] near = new byte[metres.length];
+        boolean whole = true, any = false;
+        int reach = reach(zoom), left = SIZE, right = -1, top = SIZE, bottom = -1;
+        for (int at = 0; at < metres.length; at++) {
+            whole &= Math.abs(metres[at]) > NEAR_SEA;
+            if (!(Math.abs(metres[at]) <= NEAR_SEA)) continue;
+            any = true;
+            left = Math.min(left, at % SIZE);
+            right = Math.max(right, at % SIZE);
+            top = Math.min(top, at / SIZE);
+            bottom = Math.max(bottom, at / SIZE);
+        }
+        if (any) judge(around(zoom, x, y, metres, reach, left < reach, right >= SIZE - reach, top < reach, bottom >= SIZE - reach), reach, metres, near);
+        float[] shares = share(AREAS, zoom, x, y);
+        return new Readings(metres, near, shares, whole && shares == null);
+    }
+
+    /** A tile's heights and {@code reach} pixels of those round it on the sides wanted; NaN where there are none. */
+    private float[] around(int zoom, int x, int y, float[] metres, int reach, boolean west, boolean east, boolean north, boolean south) {
+        int width = SIZE + 2 * reach, across = 1 << zoom;
+        float[] out = new float[width * width];
+        Arrays.fill(out, Float.NaN);
+        List<int[]> wanted = new ArrayList<>();
+        for (int dy = north ? -1 : 0; dy <= (south ? 1 : 0); dy++) for (int dx = west ? -1 : 0; dx <= (east ? 1 : 0); dx++)
+            if ((dx != 0 || dy != 0) && covers(zoom, Math.floorMod(x + dx, across), y + dy)) wanted.add(new int[] {dx, dy});
+        List<float[]> tiles = new ArrayList<>(Collections.nCopies(wanted.size(), null));
+        List<Runnable> reads = new ArrayList<>();
+        for (int n = 0; n < wanted.size(); n++) {
+            int at = n;
+            int[] side = wanted.get(n);
+            reads.add(() -> tiles.set(at, tile(zoom, Math.floorMod(x + side[0], across), y + side[1])));
+        }
+        if (reads.size() == 1) reads.get(0).run();
+        else if (!reads.isEmpty()) RangeFiles.all(reads);
+        wanted.add(new int[] {0, 0});
+        tiles.add(metres);
+        for (int n = 0; n < tiles.size(); n++) {
+            float[] tile = tiles.get(n);
+            if (tile == null) continue;
+            int left = reach + wanted.get(n)[0] * SIZE, top = reach + wanted.get(n)[1] * SIZE, from = Math.max(0, left), to = Math.min(width, left + SIZE);
+            for (int row = Math.max(0, top); row < Math.min(width, top + SIZE); row++)
+                System.arraycopy(tile, (row - top) * SIZE + from - left, out, row * width + from, to - from);
+        }
+        return out;
+    }
+
+    /**
+     * Tells what the heights near 0 are by those within {@code reach}, and mends lone zeros in ground below the sea.
+     *
+     * @param wide the tile's heights with {@code reach} more on every side
+     */
+    private static void judge(float[] wide, int reach, float[] metres, byte[] near) {
+        int width = SIZE + 2 * reach, side = width + 1, span = 2 * reach + 1;
+        // Counts of deep heights, of those near 0 but not it, and of those clearly below it, from summed-area tables.
+        int[] deep = new int[side * side], uneven = new int[side * side], low = new int[side * side];
+        for (int j = 0; j < width; j++) for (int i = 0; i < width; i++) {
+            float m = wide[j * width + i];
+            int at = (j + 1) * side + i + 1;
+            add(deep, at, side, m < DEEP);
+            add(uneven, at, side, m != 0 && Math.abs(m) <= NEAR_SEA);
+            add(low, at, side, m < -NEAR_SEA);
+        }
+        float[] nine = new float[9];
+        for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++) {
+            int at = j * SIZE + i;
+            float m = metres[at];
+            if (!(Math.abs(m) <= NEAR_SEA)) continue;
+            if (m == 0) {
+                int count = 0;
+                for (int v = -1; v <= 1; v++) for (int u = -1; u <= 1; u++) {
+                    float n = wide[(j + reach + v) * width + i + reach + u];
+                    if (!Float.isNaN(n)) nine[count++] = n;
+                }
+                Arrays.sort(nine, 0, count);
+                if (nine[count / 2] < -AT_SEA) {
+                    metres[at] = nine[count / 2];
+                    continue;
+                }
+            }
+            if (count(deep, side, i, j, span) > 0) continue;
+            near[at] = count(uneven, side, i, j, span) > 0 ? SHORE : HOLE;
+            if (count(low, side, i, j, span) > 0) near[at] += NO_BED;
+        }
+    }
+
+    private static void add(int[] sums, int at, int side, boolean one) {
+        sums[at] = sums[at - 1] + sums[at - side] - sums[at - side - 1] + (one ? 1 : 0);
+    }
+
+    private static int count(int[] sums, int side, int i, int j, int span) {
+        return sums[(j + span) * side + i + span] - sums[j * side + i + span] - sums[(j + span) * side + i] + sums[j * side + i];
+    }
+
+    /** A tile's own heights, NaN where the server lacks the source tile; null for none at all. */
+    private float[] tile(int zoom, int x, int y) {
         List<Piece> pieces = pieces(AREAS, zoom, x, y);
         List<float[]> sources = load(pieces);
-        float[] metres = new float[SIZE * SIZE];
-        Arrays.fill(metres, Float.NaN);
-        for (int p = 0; p < pieces.size(); p++)
-            if (sources.get(p) != null) lay(metres, zoom, x, y, pieces.get(p), sources.get(p));
-        boolean any = false, whole = true;
-        for (float v : metres) {
-            any |= !Float.isNaN(v);
-            whole &= v >= VOID_ABOVE_SEA;
+        float[] metres = null;
+        for (int p = 0; p < pieces.size(); p++) {
+            if (sources.get(p) == null) continue;
+            if (metres == null) {
+                metres = new float[SIZE * SIZE];
+                Arrays.fill(metres, Float.NaN);
+            }
+            lay(metres, zoom, x, y, pieces.get(p), sources.get(p));
         }
-        if (!any) return Readings.NONE;
-        float[] shares = share(AREAS, zoom, x, y);
-        return new Readings(metres, shares, whole && shares == null);
+        return metres;
     }
 
     /** The part of a tile a source tile holds, each pixel the mean of the source's pixels in it. */
@@ -180,12 +328,9 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         int left = zoom < piece.zoom ? (piece.x & 1) * side : 0, top = zoom < piece.zoom ? (piece.y & 1) * side : 0;
         for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
             float sum = 0;
-            int count = 0;
-            for (int v = 0; v < each; v++) for (int u = 0; u < each; u++) {
-                float m = source[(fromY + j * each + v) * SOURCE_SIZE + fromX + i * each + u];
-                if (!Float.isNaN(m)) { sum += m; count++; }
-            }
-            if (2 * count > each * each) metres[(top + j) * SIZE + left + i] = sum / count;
+            for (int v = 0; v < each; v++) for (int u = 0; u < each; u++)
+                sum += source[(fromY + j * each + v) * SOURCE_SIZE + fromX + i * each + u];
+            metres[(top + j) * SIZE + left + i] = sum / (each * each);
         }
     }
 
@@ -216,7 +361,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     }
 
     /**
-     * Heights from a lossless WebP: red times 256, green and 1/256 of blue, less 32768; NaN for the sea.
+     * Heights from a lossless WebP: red times 256, green and 1/256 of blue, less 32768.
      * A few heights no ground has are mended from those beside them; a tile with many is refused.
      */
     static float[] decode(byte[] webp) throws IOException {
@@ -230,11 +375,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         }
         if (damaged > MOST_DAMAGED) throw new IOException(damaged + " heights that no ground has");
         if (damaged > 0) mend(metres);
-        float[] out = metres.clone();
-        for (int j = 0, at = 0; j < SOURCE_SIZE; j++)
-            for (int i = 0; i < SOURCE_SIZE; i++, at++)
-                if (metres[at] == 0 && zeros(metres, i, j)) clear(out, i, j);
-        return out;
+        return metres;
     }
 
     /** Fills pixels without a height with the mean of the nearest that have one. */
@@ -252,34 +393,17 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         }
     }
 
-    /**
-     * Whether a pixel and all around it read exactly 0. Mapterhorn writes 0 for the sea and where it has no data
-     * alike, and both are the composite's; a lone 0 is ground that happens to lie there.
-     */
-    private static boolean zeros(float[] metres, int i, int j) {
-        for (int y = Math.max(0, j - 1); y <= Math.min(SOURCE_SIZE - 1, j + 1); y++)
-            for (int x = Math.max(0, i - 1); x <= Math.min(SOURCE_SIZE - 1, i + 1); x++)
-                if (metres[y * SOURCE_SIZE + x] != 0) return false;
-        return true;
-    }
-
-    private static void clear(float[] out, int i, int j) {
-        for (int y = Math.max(0, j - 1); y <= Math.min(SOURCE_SIZE - 1, j + 1); y++)
-            for (int x = Math.max(0, i - 1); x <= Math.min(SOURCE_SIZE - 1, i + 1); x++)
-                out[y * SOURCE_SIZE + x] = Float.NaN;
-    }
-
     /** The source tiles, read at once; null for one the server lacks. */
     private List<float[]> load(List<Piece> pieces) {
         List<float[]> out = new ArrayList<>(Collections.nCopies(pieces.size(), null));
         if (pieces.size() == 1) {
-            out.set(0, tile(pieces.get(0)));
+            out.set(0, source(pieces.get(0)));
             return out;
         }
         List<Runnable> loads = new ArrayList<>();
         for (int p = 0; p < pieces.size(); p++) {
             int at = p;
-            loads.add(() -> out.set(at, tile(pieces.get(at))));
+            loads.add(() -> out.set(at, source(pieces.get(at))));
         }
         RangeFiles.all(loads);
         return out;
@@ -287,7 +411,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
 
     private static final float[] NONE = new float[0];
 
-    private float[] tile(Piece piece) {
+    private float[] source(Piece piece) {
         String key = piece.file();
         synchronized (memory) {
             float[] hit = memory.get(key);
