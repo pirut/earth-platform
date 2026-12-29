@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
+import java.util.function.BiPredicate;
 import java.util.function.IntFunction;
 
 /**
@@ -46,6 +47,8 @@ final class FloatCogs implements AutoCloseable {
 
     /** Each file's ETag, in a dataset whose files are all known to exist; null for any other. */
     private final IntFunction<String> versions;
+    /** Whether a file of such a dataset lies where it should. */
+    private final BiPredicate<Integer, Header> placed;
     /** The lowest and highest a height in such a dataset can be. */
     private final float lowest, highest;
     /** How long a known file that was refused is not asked for again. */
@@ -129,7 +132,7 @@ final class FloatCogs implements AutoCloseable {
     FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, float noData,
               Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
               int skipLevels, String expectedETag) throws IOException {
-        this(what, datasetId, threadName, base, names, null, noData, 0, 0, cacheRoot, allowNetwork,
+        this(what, datasetId, threadName, base, names, null, null, noData, 0, 0, cacheRoot, allowNetwork,
                 maxBlocksInMemory, maxConcurrentTransfers, timeout, skipLevels, expectedETag);
     }
 
@@ -137,18 +140,21 @@ final class FloatCogs implements AutoCloseable {
      * @param versions each file's ETag. Such files are all known to exist and to be readable: one that is refused, missing or
      *                 damaged is a server in trouble, so its reads throw {@link MissingTerrainException} and are tried
      *                 again, rather than reading as no data. So do those of one with another ETag, and of no other file.
+     * @param placed   whether a file's header puts it on the grid it should be on: one that doesn't is damaged, and not kept
      * @param lowest   the lowest a height can be, and {@code highest} the highest: a block mostly of others is damaged
      */
-    FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData, float lowest, float highest,
+    FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions,
+              BiPredicate<Integer, Header> placed, float noData, float lowest, float highest,
               Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
-        this(what, datasetId, threadName, base, names, Objects.requireNonNull(versions), noData, lowest, highest, cacheRoot, allowNetwork,
+        this(what, datasetId, threadName, base, names, Objects.requireNonNull(versions), Objects.requireNonNull(placed), noData, lowest, highest, cacheRoot, allowNetwork,
                 maxBlocksInMemory, maxConcurrentTransfers, timeout, 0, null);
     }
 
-    private FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData, float lowest, float highest,
-                      Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
+    private FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions,
+                      BiPredicate<Integer, Header> placed, float noData, float lowest, float highest, Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
                       int skipLevels, String expectedETag) throws IOException {
         this.versions = versions;
+        this.placed = placed;
         this.lowest = lowest;
         this.highest = highest;
         if (skipLevels < 0 || skipLevels > 4) throw new IllegalArgumentException("Unsupported " + what + " levels skipped: " + skipLevels);
@@ -516,6 +522,7 @@ final class FloatCogs implements AutoCloseable {
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 Header header = CogHeader.parse(Pieces.of(DiskCache.read(cached)), skipLevels, true);
+                if (!placed.test(file, header)) throw new IOException("not on its grid");
                 files.diskHits.incrementAndGet();
                 return header;
             } catch (IOException | RuntimeException corrupt) {
@@ -537,6 +544,7 @@ final class FloatCogs implements AutoCloseable {
             pieces.add(offset, read.bytes());
             try {
                 Header header = CogHeader.parse(pieces, skipLevels, true);
+                if (!placed.test(file, header)) throw new IOException("not on its grid");
                 if (cached != null) DiskCache.save(cached, pieces.bytes());
                 return header;
             } catch (HeaderTooShort need) {

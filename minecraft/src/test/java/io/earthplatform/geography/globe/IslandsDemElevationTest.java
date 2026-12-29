@@ -45,7 +45,7 @@ class IslandsDemElevationTest {
     private volatile GlobalElevation.Tiles composite = (z, x, y) -> filled(30);
     private volatile int status = 206;
     private volatile String edition = "\"one\"";
-    private volatile boolean breakHeaders, breakBlocks, login;
+    private volatile boolean breakHeaders, breakBlocks, login, shifted;
     /** A file uploaded again: part of its name, or null. */
     private volatile String replaced;
     private volatile int longest = Integer.MAX_VALUE;
@@ -170,6 +170,40 @@ class IslandsDemElevationTest {
         }
     }
 
+    @Test void aPitBelowTheSeaHasNoWallsWhereTheOldHeightCrossesZero() throws Exception {
+        ground = (east, north) -> -40;
+        float[] old = {5, 0, -1, -39, -40, -45};
+        try (var layer = layer("a", true)) {
+            for (int zoom : new int[] {15, 12}) {
+                float[] values = new float[SIZE * SIZE], expected = new float[SIZE * SIZE];
+                for (int at = 0; at < values.length; at++) {
+                    values[at] = old[at % SIZE / 4 % old.length];
+                    expected[at] = Math.min(-40, values[at]);
+                }
+                Object plan = layer.plan(zoom, x(zoom), y(zoom));
+                assertFalse(layer.replaces(() -> plan), "an older height deeper than the model's stays");
+                layer.refine(zoom, x(zoom), y(zoom), values, plan);
+                assertArrayEquals(expected, values, 0.01f, "zoom " + zoom);
+            }
+        }
+    }
+
+    @Test void aHarbourKeepsItsDepthBesideAQuay() throws Exception {
+        int zoom = 15, tx = x(zoom), ty = y(zoom);
+        for (double water : new double[] {-1.9, 0.4}) try (var layer = layer("a" + water, true)) {
+            ground = (east, north) -> east < EAST ? 3 : water;
+            double[] at = new double[2];
+            for (float old : new float[] {-12, 0}) {
+                float[] values = refined(layer, zoom, tx, ty, old);
+                for (int i = 0; i < values.length; i++) {
+                    place(zoom, tx, ty, i % SIZE, i / SIZE, at);
+                    if (at[0] < EAST - 3) assertEquals(3, values[i], 1e-3);
+                    if (at[0] > EAST + 3) assertEquals(old, values[i], 0, "water at " + water);
+                }
+            }
+        }
+    }
+
     @Test void aGapOnLandHasNoCliffAndTheShoreNoRamp() throws Exception {
         int zoom = 15, tx = x(zoom), ty = y(zoom);
         ground = (east, north) -> east < EAST ? 6 : Double.NaN;
@@ -223,6 +257,31 @@ class IslandsDemElevationTest {
         }
     }
 
+    /** The right version, but its header puts it elsewhere: kept, it would make the place wait for ever. */
+    @Test void aHeaderOffItsGridIsNotKeptAndIsAskedForAgain() throws Exception {
+        for (int zoom : new int[] {15, 12}) {
+            String cache = "grid" + zoom;
+            shifted = true;
+            try (var layer = layer(cache, true)) {
+                assertUnmade(layer, zoom, "off its grid");
+                assertNothingKept(temp.resolve(cache));
+                shifted = false;
+                assertNotEquals(30, refined(layer, zoom, x(zoom), y(zoom), 30)[0]);
+            }
+            // Kept by an earlier run.
+            List<Path> headers;
+            try (var files = Files.walk(temp.resolve(cache))) { headers = files.filter(file -> file.toString().endsWith(".header")).toList(); }
+            assertFalse(headers.isEmpty());
+            for (Path file : headers) DiskCache.save(file, header(2, 25_000, 25_000, 0, 0, 49 * 49));
+            try (var layer = layer(cache, true)) {
+                assertNotEquals(30, refined(layer, zoom, x(zoom), y(zoom), 30)[0]);
+            }
+            try (var layer = layer(cache, false)) {
+                assertNotEquals(30, refined(layer, zoom, x(zoom), y(zoom), 30)[0], "the healthy header is on the disk again");
+            }
+        }
+    }
+
     @Test void anotherEditionIsNotRead() throws Exception {
         edition = "\"two\"";
         try (var layer = layer("a", true)) {
@@ -263,8 +322,8 @@ class IslandsDemElevationTest {
     }
 
     @Test void aRefusedFileIsLeftAloneForAWhile() throws Exception {
-        for (Runnable trouble : new Runnable[] {() -> login = true, () -> status = 404, () -> status = 500, () -> breakBlocks = true}) {
-            login = breakBlocks = false;
+        for (Runnable trouble : new Runnable[] {() -> login = true, () -> status = 404, () -> status = 500, () -> breakBlocks = true, () -> shifted = true}) {
+            login = breakBlocks = shifted = false;
             status = 206;
             trouble.run();
             HostBackoff.clear(base);
@@ -441,7 +500,7 @@ class IslandsDemElevationTest {
             north = 480_000;
         }
         int across = Math.ceilDiv(width, BLOCK);
-        if (from == 0) return breakHeaders ? new byte[length] : header(pixel, width, height, west, north, across * Math.ceilDiv(height, BLOCK));
+        if (from == 0) return breakHeaders ? new byte[length] : header(pixel, width, height, shifted ? west + 100 : west, north, across * Math.ceilDiv(height, BLOCK));
         assertEquals(SLOT, length);
         int block = (int) (from - HEADER);
         byte[] out = block(pixel, west + block % across * BLOCK * (double) pixel, north - block / across * BLOCK * (double) pixel);

@@ -43,6 +43,11 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
     public static final int MIN_ZOOM = 9;
     /** Metres above the sea under which the model is taken to be reading water where the composite has the sea or its bed. */
     static final double SHORE = 1;
+    /**
+     * Metres below which the model is taken to be reading ground, as in a quarry. The tide falls about 2.5 m under the sea's mean
+     * in Breiðafjörður, and the model's readings of the water round the whole coast spread to about twice that.
+     */
+    static final double TIDE = -5;
     /** Metres over which the model eases into the composite where it ends on land. */
     static final double EASE = 40;
     private static final float NO_DATA = -Float.MAX_VALUE, LOWEST = -100, HIGHEST = 2300;
@@ -78,11 +83,18 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
         this.composite = composite;
         this.versions = versions;
         this.sheets = new FloatCogs("ÍslandsDEM elevation", ID, "earth-islands-io", sheets,
-                file -> "IslandsDEMv1.0_2x2m_zmasl_isn2016_" + number(file) + ".tif", file -> versions.get(number(file)), NO_DATA, LOWEST, HIGHEST,
+                file -> "IslandsDEMv1.0_2x2m_zmasl_isn2016_" + number(file) + ".tif", file -> versions.get(number(file)),
+                (file, header) -> placed(header, 2, file % ACROSS * SHEET, file / ACROSS * SHEET), NO_DATA, LOWEST, HIGHEST,
                 cacheRoot, allowNetwork, maxBlocksInMemory, maxConcurrentTransfers, timeout);
         this.country = new FloatCogs("ÍslandsDEM elevation", ID, "earth-iceland-io", country,
-                file -> "IslandsDEMv1.0_" + pixel(file) + "m_isn2016_zmasl.tif", file -> versions.get(pixel(file)), NO_DATA, LOWEST, HIGHEST,
+                file -> "IslandsDEMv1.0_" + pixel(file) + "m_isn2016_zmasl.tif", file -> versions.get(pixel(file)),
+                (file, header) -> placed(header, COUNTRY_PIXELS[file], 0, 0), NO_DATA, LOWEST, HIGHEST,
                 cacheRoot, allowNetwork, Math.min(32, maxBlocksInMemory), maxConcurrentTransfers, timeout);
+    }
+
+    /** Whether a file has pixels of {@code pixel} metres and its corner so far east and south of the country's. */
+    private static boolean placed(FloatCogs.Header header, int pixel, double east, double south) {
+        return header.pixelX() == pixel && header.pixelY() == pixel && Math.abs(header.x0() - WEST - east) <= 0.01 && Math.abs(NORTH - south - header.y0()) <= 0.01;
     }
 
     private static String number(int sheet) { return (sheet < 10 ? "0" : "") + sheet; }
@@ -130,10 +142,13 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
         for (int at = 0; at < values.length; at++) {
             double height = r.heights[at];
             float own = values[at], weight = r.weights == null ? 1 : r.weights[at];
-            // Water the model holds: the composite's sea and bathymetry stay.
-            if (Double.isNaN(height) || own <= 0 && height < SHORE) continue;
+            if (Double.isNaN(height)) continue;
+            // Water the model holds: the composite's sea and bathymetry stay. Lower ground is a pit, and wins over whatever the
+            // composite has above it; a deeper bed stays, as the few such readings there are lie at the shore.
+            boolean pit = height < TIDE;
+            if (own <= 0 && height < SHORE && !(pit && height < own)) continue;
             // A sea the composite should not have is replaced whole: easing would only bring part of it back.
-            float result = (float) (own <= 0 || weight == 1 ? height : own + weight * (height - own));
+            float result = (float) (own <= 0 && !pit || weight == 1 ? height : own + weight * (height - own));
             values[at] = result == 0 ? Float.MIN_VALUE : result;
         }
     }
@@ -199,9 +214,7 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
     /** Copies what a window has of a file whose first pixel is the country's {@code column} and {@code row}, or, without a source to fill, notes its blocks. */
     private static void pixels(FloatCogs.Reader reader, int file, Window window, int column, int row, float[] source) {
         FloatCogs.Grid grid = reader.grid(file, 0, WEST + (column + 0.5) * window.spacing, NORTH - (row + 0.5) * window.spacing);
-        if (grid == null || grid.pixelX() != window.spacing || grid.pixelY() != window.spacing
-                || Math.abs(grid.header().x0() - WEST - (double) column * window.spacing) > 0.01 || Math.abs(NORTH - (double) row * window.spacing - grid.header().y0()) > 0.01)
-            throw new MissingTerrainException("ÍslandsDEM file " + file + " is not on the grid it was");
+        if (grid == null) throw new MissingTerrainException("ÍslandsDEM file " + file + " has no pixels");
         int left = Math.max(0, window.left - column), right = Math.min(grid.level().width(), window.left + window.width - column);
         int top = Math.max(0, window.top - row), bottom = Math.min(grid.level().height(), window.top + window.height - row);
         if (left >= right || top >= bottom) return;
