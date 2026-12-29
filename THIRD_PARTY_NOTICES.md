@@ -52,6 +52,8 @@ Switzerland and Liechtenstein. [swissALTI3D](https://www.swisstopo.admin.ch/en/h
 - DGM1 for Baden-Württemberg from [LGL](https://www.lgl-bw.de/), dl-de/by-2-0.
 - [RGEAlti](https://geoservices.ign.fr/rgealti#telechargement5m), Institut National de l’information géographique et forestière, original data updated July 2023.
 
+Australia: [DEM of Australia derived from LiDAR 5 Metre Grid](https://pid.geoscience.gov.au/dataset/ga/89644), © Commonwealth of Australia (Geoscience Australia) 2015, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Streamed by `geography/.../globe/GaLidarElevation` from https://services.ga.gov.au/gis/services/DEM_LiDAR_5m_2025/MapServer/WCSServer for visited places inside `ga-lidar5-v1.txt`, cached on disk; off with `-Dearthplatform.earth.ga=false`. Changes: resampled by Earth Platform to its own grid, narrow gaps filled, and eased into the surrounding terrain where a survey ends.
+
 Helgoland: ATKIS DGM5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (Quelle verändert). Resampled by Earth Platform from the [Schleswig-Holstein OpenGBD portal](https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-dgm5.html).
 
 ## Separately installed shader inputs
