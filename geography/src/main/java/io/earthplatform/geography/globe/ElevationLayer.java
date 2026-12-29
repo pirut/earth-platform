@@ -20,6 +20,13 @@ public interface ElevationLayer {
      */
     default boolean covers(int zoom, int x, int y) { return true; }
 
+    /**
+     * Whether this layer reads {@link TerrariumTileSource#cleaned} tiles and keeps what it works out from them.
+     * The source does not save this layer's tiles round one that lacked a neighbour; a layer that reads them and
+     * does not say so here lets such tiles be saved.
+     */
+    default boolean checksComposite() { return false; }
+
     /** Whether {@link #prefetch} performs real work (defaults to {@code true} for custom layers). */
     default boolean usesPrefetch() { return true; }
 

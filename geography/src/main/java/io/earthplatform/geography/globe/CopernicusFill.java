@@ -281,6 +281,8 @@ public final class CopernicusFill implements ElevationLayer {
 
     @Override public boolean usesPlan() { return false; }
 
+    @Override public boolean checksComposite() { return true; }
+
     @Override public void refine(int zoom, int x, int y, float[] values) { apply(values, zoom, x, y); }
 
     /** The checks {@link #apply} asks first, and the Copernicus blocks under the tile's corners and middle where they weigh anything. */
