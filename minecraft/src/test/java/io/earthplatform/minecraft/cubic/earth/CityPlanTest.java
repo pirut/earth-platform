@@ -42,17 +42,17 @@ class CityPlanTest {
             var centre = block.sample(15.5,8.5,1);
             assertTrue(centre.roof() <= 84);
             var roof = block.sample(8.5,6.5,1);
-            assertTrue(roof.state(roof.roof(),1).is(Blocks.STONE_BRICKS));
-            assertEquals(roof.state(roof.roof(),1), roof.state(roof.roof(),4));
+            assertTrue(roof.state(roof.roof(), 1, CitySampling.NEAR).is(Blocks.STONE_BRICKS));
+            assertEquals(roof.state(roof.roof(), 1, CitySampling.NEAR), roof.state(roof.roof(), 4, CitySampling.FAR));
         }
         var lower = new CityBuilding(new Building(1,rings,90,0,"beige"),1234,temperate);
         var upper = new CityBuilding(new Building(2,rings,210,90,"beige"),1234,temperate);
         for (int x=2; x<28; x++) {
             var a = lower.sample(x+.5,.5,1);
             var b = upper.sample(x+.5,.5,1);
-            assertEquals(a.state(64+19,1),b.state(64+90+19,1));
+            assertEquals(a.state(64+19, 1, CitySampling.NEAR),b.state(64+90+19, 1, CitySampling.NEAR));
         }
-        assertNull(plan(0,temperate,List.of(new Building(2,rings,210,90,"beige"))).cells[0].state(100,1));
+        assertNull(plan(0,temperate,List.of(new Building(2,rings,210,90,"beige"))).cells[0].state(100, 1, CitySampling.NEAR));
     }
 
     @Test void bridgeKeepsWaterAndGradesItsApproachesAcrossChunks() {
@@ -68,13 +68,13 @@ class CityPlanTest {
                 var c = p.cells[128+i];
                 assertTrue(Math.abs(c.top() - previous) <= 1);
                 assertEquals(x+i >= 12 && x+i < 36, c.overWater());
-                assertFalse(c.state(c.top(),1).isAir());
+                assertFalse(c.state(c.top(), 1, CitySampling.NEAR).isAir());
                 previous = c.top();
             }
             if (x == 16) {
                 assertEquals(69, p.cells[128+6].top());
-                assertNull(p.cells[128+6].state(64,1), "water below the deck should survive");
-                assertTrue(p.cells[128+8].state(64,1).is(Blocks.STONE_BRICKS), "pier reaches the bed");
+                assertNull(p.cells[128+6].state(64, 1, CitySampling.NEAR), "water below the deck should survive");
+                assertTrue(p.cells[128+8].state(64, 1, CitySampling.NEAR).is(Blocks.STONE_BRICKS), "pier reaches the bed");
             }
         }
         Road untagged = new Road(0,8.5,48,8.5,"secondary",false,false,false,0,0,0);
@@ -90,11 +90,11 @@ class CityPlanTest {
         var b = plan(0,new Plain(),List.of(upper,outer),road);
         assertFalse(a.cells[128].open());
         assertTrue(a.cells[128+15].open());
-        assertTrue(a.cells[128+15].state(64,1).is(Blocks.GRAY_CONCRETE));
+        assertTrue(a.cells[128+15].state(64, 1, CitySampling.NEAR).is(Blocks.GRAY_CONCRETE));
         assertTrue(a.highest >= 135);
         for (int i=0; i<256; i++) for (int y=64; y<=140; y++)
-            assertEquals(a.cells[i] == null ? null : a.cells[i].state(y,1),
-                    b.cells[i] == null ? null : b.cells[i].state(y,1));
+            assertEquals(a.cells[i] == null ? null : a.cells[i].state(y, 1, CitySampling.NEAR),
+                    b.cells[i] == null ? null : b.cells[i].state(y, 1, CitySampling.NEAR));
     }
 
     @Test void distantCliffKeepsTheRoofInsideTheSectionBudget() {
@@ -135,12 +135,12 @@ class CityPlanTest {
             @Override public int land(int x,int z) { return 64 + x/6; }
         };
         var p = plan(0,slope,List.of(),street,cross);
-        assertTrue(p.cells[128].state(64,1).is(Blocks.YELLOW_TERRACOTTA));
-        assertTrue(p.cells[128+8].state(65,1).is(Blocks.GRAY_CONCRETE));
+        assertTrue(p.cells[128].state(64, 1, CitySampling.NEAR).is(Blocks.YELLOW_TERRACOTTA));
+        assertTrue(p.cells[128+8].state(65, 1, CitySampling.NEAR).is(Blocks.GRAY_CONCRETE));
         for (int x=0; x<16; x++) {
             var c = p.cells[128+x];
             assertEquals(x >= 3 && x <= 13 ? 65 : 64+x/6, c.top());
-            assertTrue(c.state(c.top()+1,1).isAir());
+            assertTrue(c.state(c.top()+1, 1, CitySampling.NEAR).isAir());
         }
     }
 }

@@ -95,7 +95,7 @@ class CityFarOverlayTest {
             for (int row = Math.max(0, (layout.lowest - base) >> level);
                  row <= Math.min(last, high + (layout.clearance >> level)); row++) {
                 int y = row == high ? roof : base + row * step + (step >> 1);
-                BlockState state = c.state(y, step);
+                BlockState state = c.state(y, step, CitySampling.FAR);
                 if (state == null) continue;
                 int sy = row >> 4;
                 LevelChunkSection section = sy < out.sections.size() ? out.sections.get(sy) : null;
@@ -170,8 +170,8 @@ class CityFarOverlayTest {
                 new FarSurfacePacket.Run(96, Blocks.AIR.defaultBlockState()));
         compact.packet = new FarSurfacePacket(1, 0, 96, compact.drops, biome,
                 Collections.nCopies(16, biome), Collections.nCopies(256, runs));
-        assertNull(p.cells[0].state(71, 2), "the raised part keeps its underpass");
-        assertTrue(p.cells[13 * 16].state(71, 2).isAir(), "air above the road clears canopy");
+        assertNull(p.cells[0].state(71, 2, CitySampling.FAR), "the raised part keeps its underpass");
+        assertTrue(p.cells[13 * 16].state(71, 2, CitySampling.FAR).isAir(), "air above the road clears canopy");
         parity(1, p, compact);
     }
 

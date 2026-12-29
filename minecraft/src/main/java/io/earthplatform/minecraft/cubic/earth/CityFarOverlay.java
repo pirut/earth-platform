@@ -95,7 +95,7 @@ final class CityFarOverlay {
                 }
                 if (row >= low && row < end) {
                     int y = row == high ? city.top() : base + row * step + (step >> 1);
-                    BlockState replacement = city.state(y, step);
+                    BlockState replacement = city.state(y, step, CitySampling.FAR);
                     if (replacement != null) {
                         state = replacement;
                         if (!state.isAir()) {

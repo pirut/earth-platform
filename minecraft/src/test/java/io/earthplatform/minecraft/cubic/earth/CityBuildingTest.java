@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.MercatorGrid;
 import java.util.ArrayList;
@@ -9,6 +10,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -55,7 +57,139 @@ class CityBuildingTest {
     }
 
     private record Face(CityBuilding.Slice s, int voxel) {
-        BlockState at(int y) { return s.state(y, voxel); }
+        BlockState at(int y) { return s.state(y, voxel, CitySampling.FAR); }
+    }
+
+    @Test void slicesKeepTheirExactBlockAndTheWayOut() {
+        var rings = List.of(new double[]{-9, 4, 31, 4, 31, 28, -9, 28}, new double[]{4, 12, 4, 20, 18, 20, 18, 12});
+        var b = new CityBuilding(new Building(5, rings, 12, 0, ""), 1234, WARM);
+        assertNull(b.rooms(), "only streets-v4 has rooms");
+        int seen = 0;
+        for (int x = -9; x < 31; x++) for (int z = 4; z < 28; z++) {
+            var s = b.sample(x + .5, z + .5, 1);
+            if (s == null) continue;
+            seen++;
+            assertEquals(x, s.x());
+            assertEquals(z, s.z());
+            int out = (int) Math.ceil(s.inset());
+            int ox = x + out * s.wall().getStepX(), oz = z + out * s.wall().getStepZ();
+            String way = "from " + x + "," + z + " " + s.wall() + " " + s.inset() + " leads to " + ox + "," + oz;
+            double outer = Math.min(Math.min(x + 9.5, 30.5 - x), Math.min(z - 3.5, 27.5 - z));
+            if ((x < 4 || x >= 18) && (z < 12 || z >= 20) && s.inset() < outer - 1e-9) {
+                // Nearest to a courtyard corner: no straight way through, so the longer leg towards it.
+                double dx = (x < 4 ? 4 : 18) - x - .5, dz = (z < 12 ? 12 : 20) - z - .5;
+                assertEquals(Math.max(Math.abs(dx), Math.abs(dz)), dx * s.wall().getStepX() + dz * s.wall().getStepZ(), 1e-9, way);
+            } else assertTrue(ox < -9 || ox >= 31 || oz < 4 || oz >= 28 || ox >= 4 && ox < 18 && oz >= 12 && oz < 20, way);
+        }
+        assertEquals(40 * 24 - 14 * 8, seen);
+    }
+
+    private static List<double[]> reversed(List<double[]> rings) {
+        List<double[]> out = new ArrayList<>();
+        for (double[] ring : rings) {
+            double[] back = new double[ring.length];
+            for (int i = 0; i < ring.length; i += 2) {
+                back[i] = ring[ring.length - 2 - i];
+                back[i+1] = ring[ring.length - 1 - i];
+            }
+            out.add(back);
+        }
+        return out;
+    }
+
+    @Test void aBlockOnTheWallFacesOutWhicheverWayTheRingRuns() {
+        // Walls through block centres, with a courtyard.
+        List<double[]> outer = List.of(new double[]{.5, .5, 20.5, .5, 20.5, 16.5, .5, 16.5}),
+                court = List.of(new double[]{6.5, 6.5, 12.5, 6.5, 12.5, 10.5, 6.5, 10.5});
+        assertTrue(CityBuilding.clockwise(outer.getFirst()));
+        for (var a : List.of(outer, reversed(outer))) for (var b : List.of(court, reversed(court))) {
+            var building = new CityBuilding(new Building(5, List.of(a.getFirst(), b.getFirst()), 12, 0, ""), 1234, WARM);
+            int seen = 0;
+            for (Object[] wall : new Object[][]{{10, 0, Direction.NORTH}, {10, 16, Direction.SOUTH}, {0, 8, Direction.WEST},
+                    {20, 8, Direction.EAST}, {9, 6, Direction.SOUTH}, {9, 10, Direction.NORTH}, {6, 8, Direction.EAST}, {12, 8, Direction.WEST}}) {
+                var s = building.sample((int) wall[0] + .5, (int) wall[1] + .5, 1);
+                if (s == null) continue; // on the far side of a half-open edge
+                seen++;
+                assertEquals(0, s.inset());
+                assertEquals(wall[2], s.wall(), wall[0] + "," + wall[1]);
+            }
+            assertEquals(4, seen);
+        }
+    }
+
+    /** A streets-v4 map of a fixed set of buildings and one street, which notes what it was asked. */
+    private static final class Streets implements CityPlan.Terrain {
+        final List<Building> buildings;
+        final List<int[]> asked = new ArrayList<>();
+        Streets(List<Building> buildings) { this.buildings = buildings; }
+        @Override public int land(int x, int z) { return 64; }
+        @Override public int water(int x, int z) { return -100; }
+        @Override public double latitude(int x, int z) { return 52; }
+        @Override public int realm(int x, int z) { return Ecoregions.PALEARCTIC; }
+        @Override public double scale(int x, int z) { return 1; }
+        @Override public boolean detailedCities() { return true; }
+        @Override public boolean streetCities() { return true; }
+        @Override public CitySource.Features nearby(int x0, int z0, int width) {
+            asked.add(new int[]{x0, z0, width});
+            return new CitySource.Features(buildings, List.of(new CitySource.Road(-50, -6, 300, -6, "residential", false, false, false, 0, 0, 0)));
+        }
+    }
+
+    @Test void roomsCanTellATerraceAndItsStreet() {
+        var row = new ArrayList<Building>();
+        for (int i = 0; i < 3; i++) row.add(new Building(10 + i, box(i * 7, 0, 7, 12), 9, 0, ""));
+        var map = new Streets(row);
+        var middle = new CityBuilding(row.get(1), 1234, map);
+        assertTrue(map.asked.isEmpty(), "only rooms pay for the surroundings");
+        assertSame(middle, middle.whole());
+        assertTrue(middle.house);
+        assertEquals(3, middle.storey);
+        assertEquals(Math.abs(middle.az), 1, "the longest wall is the one shared with next door");
+        var around = middle.nearby(16);
+        assertEquals(List.of(10L, 12L), around.buildings().stream().map(Building::id).toList());
+        assertEquals(1, around.roads().size());
+        assertArrayEquals(new int[]{-9, -16, 44}, map.asked.getFirst());
+        // A slice says what stands there without making or asking rooms.
+        var s = middle.sample(10.5, 6.5, 1);
+        assertTrue(s.shell(middle.bottom + 1).isAir());
+        assertFalse(s.shell(middle.bottom).isAir());
+        // A large building is covered in pieces the map accepts, each neighbour once.
+        map.asked.clear();
+        assertEquals(3, new CityBuilding(new Building(99, box(0, 0, 700, 40), 20, 0, ""), 1234, map).nearby(20).buildings().size());
+        assertEquals(10, map.asked.size());
+        covers(map.asked, -20, -20, 720, 60);
+        // The same on its side, one too thin for a window of its own depth, and one larger than a window both ways.
+        for (int[] size : new int[][]{{40, 700}, {300, 4}, {4, 300}, {700, 600}, {5, 5}}) {
+            map.asked.clear();
+            new CityBuilding(new Building(99, box(0, 0, size[0], size[1]), 20, 0, ""), 1234, map).nearby(20);
+            covers(map.asked, -20, -20, size[0] + 20, size[1] + 20);
+        }
+    }
+
+    /** The windows reach every block of an area, and beyond it only where the smallest window is larger than the area. */
+    private static void covers(List<int[]> windows, int x0, int z0, int x1, int z1) {
+        for (int[] w : windows) {
+            assertTrue(w[2] <= 256 && w[0] >= x0 && w[1] >= z0);
+            assertTrue(w[0] + w[2] <= Math.max(x1, x0 + 64) && w[1] + w[2] <= Math.max(z1, z0 + 64), java.util.Arrays.toString(w));
+        }
+        for (int z = z0; z < z1; z++) for (int x = x0; x < x1; x++) {
+            int px = x, pz = z;
+            assertTrue(windows.stream().anyMatch(w -> px >= w[0] && px < w[0] + w[2] && pz >= w[1] && pz < w[1] + w[2]), x + ", " + z);
+        }
+    }
+
+    @Test void towerPartsShareTheirWholeBuilding() {
+        var lot = new Building(7, box(0, 0, 60, 40), 80, 0, "");
+        var podium = new CityBuilding(new Building(8, lot.rings(), 20, 0, "", lot), 1234, new Streets(List.of(lot)));
+        var tower = new CityBuilding(new Building(9, box(20, 8, 18, 24), 80, 20, "", lot), 1234, new Streets(List.of(lot)));
+        for (var part : List.of(podium, tower)) {
+            assertEquals(7, part.whole().id);
+            assertSame(lot.rings(), part.whole().rings);
+            assertEquals(part.whole().storey, part.storey);
+            assertTrue(part.nearby(8).buildings().isEmpty(), "the building itself is not its neighbour");
+        }
+        assertEquals(podium.whole().ax, tower.whole().ax);
+        assertEquals(podium.whole().mid, tower.whole().mid);
     }
 
     @Test void legacyIgnoresTheNewHooksAndDetailAloneKeepsTheStyle() {
@@ -79,7 +213,7 @@ class CityBuildingTest {
                             if (p == null) continue;
                             assertEquals(p.roof(), q.roof());
                             assertEquals(p.eave(), q.eave());
-                            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, voxel), q.state(y, voxel));
+                            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, voxel, CitySampling.FAR), q.state(y, voxel, CitySampling.FAR));
                         }
                     }
                 }
@@ -137,7 +271,7 @@ class CityBuildingTest {
             }
             for (double u = .5; u < 26; u++) for (double v = .5; v < 18; v++) {
                 var s = b.sample(x + u, z + v, 1);
-                assertFalse(s.state(s.roof(), 1).is(Blocks.LIGHT_BLUE_STAINED_GLASS), "no skylight grid");
+                assertFalse(s.state(s.roof(), 1, CitySampling.NEAR).is(Blocks.LIGHT_BLUE_STAINED_GLASS), "no skylight grid");
             }
         }
     }
@@ -159,7 +293,7 @@ class CityBuildingTest {
         for (int x = 2; x < 24; x++) {
             var a = lower.sample(x + .5, .5, 1);
             var b = upper.sample(x + .5, .5, 1);
-            assertSame(a.state(64 + 19, 1), b.state(64 + 90 + 19, 1));
+            assertSame(a.state(64 + 19, 1, CitySampling.NEAR), b.state(64 + 90 + 19, 1, CitySampling.NEAR));
         }
     }
 
@@ -176,7 +310,7 @@ class CityBuildingTest {
             var q = b.sample(x, z, 1);
             assertEquals(p.roof(), q.roof());
             assertEquals(p.eave(), q.eave());
-            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, 1), q.state(y, 1));
+            for (int y = p.bottom(); y <= p.roof(); y++) assertSame(p.state(y, 1, CitySampling.NEAR), q.state(y, 1, CitySampling.NEAR));
         }
     }
 
@@ -209,7 +343,7 @@ class CityBuildingTest {
             assertEquals(whole.ground, podium.ground);
             assertEquals(whole.ground + 6, podium.top);
             BlockState distant = whole.sample(whole.minX + 4.5, whole.minZ + .5, 8)
-                    .state(whole.ground + 2, 8);
+                    .state(whole.ground + 2, 8, CitySampling.FAR);
             for (Building part : parts) {
                 assertSame(lot, part.parent());
                 var b = new CityBuilding(part, 1234, slope);
@@ -221,10 +355,10 @@ class CityBuildingTest {
                 for (double x = b.minX + .5; x < b.maxX; x++) {
                     var face = b.sample(x, b.minZ + .5, 1);
                     if (face == null) continue;
-                    assertSame(distant, face.state(b.bottom + 2, 8), "shared distant facade");
+                    assertSame(distant, face.state(b.bottom + 2, 8, CitySampling.FAR), "shared distant facade");
                     if (colour.equals("#4f81bd")) {
                         Block glass = warm ? Blocks.LIGHT_BLUE_STAINED_GLASS : Blocks.CYAN_STAINED_GLASS;
-                        for (int y = b.bottom + 1; y <= b.bottom + 4; y++) glazing |= face.state(y, 1).is(glass);
+                        for (int y = b.bottom + 1; y <= b.bottom + 4; y++) glazing |= face.state(y, 1, CitySampling.NEAR).is(glass);
                     }
                     if (part.base() > 0) {
                         var support = podium.sample(x, b.minZ + .5, 1);
@@ -232,7 +366,7 @@ class CityBuildingTest {
                         assertEquals(podium.top, b.bottom);
                         for (int y = podium.top - 1; y <= b.bottom + 1; y++) {
                             var stack = y <= podium.top ? support : face;
-                            assertFalse(stack.state(y, 1).isAir(), "continuous bearing at " + x + "," + y);
+                            assertFalse(stack.state(y, 1, CitySampling.NEAR).isAir(), "continuous bearing at " + x + "," + y);
                         }
                     }
                 }
@@ -248,8 +382,8 @@ class CityBuildingTest {
                     assertEquals(podium.top, deck.roof());
                     assertEquals(podium.top, deck.eave());
                     assertEquals(0, deck.kit());
-                    assertFalse(deck.state(podium.top, 1).isAir());
-                    assertFalse(deck.state(podium.top, 1).is(Blocks.LIGHT_BLUE_STAINED_GLASS));
+                    assertFalse(deck.state(podium.top, 1, CitySampling.NEAR).isAir());
+                    assertFalse(deck.state(podium.top, 1, CitySampling.NEAR).is(Blocks.LIGHT_BLUE_STAINED_GLASS));
                 }
             }
         }
@@ -265,7 +399,7 @@ class CityBuildingTest {
                 for (int voxel : new int[]{1, 4}) {
                     var s = b.sample(x, z, voxel);
                     if (s == null) continue;
-                    for (int y = s.bottom(); y <= s.roof(); y++) assertEquals(0, s.state(y, voxel).getLightEmission());
+                    for (int y = s.bottom(); y <= s.roof(); y++) assertEquals(0, s.state(y, voxel, CitySampling.FAR).getLightEmission());
                 }
             }
         }

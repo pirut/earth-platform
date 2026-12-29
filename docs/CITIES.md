@@ -10,6 +10,10 @@
 
 New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their existing style and three final mapped levels. Worlds with Cities & Roads off remain unchanged. The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
 
+### Experimental: streets-v4
+
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default and looks the same as `horizon-v3` for now. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

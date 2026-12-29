@@ -7,7 +7,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.List;
+import java.util.concurrent.Executor;
 import java.util.function.Function;
+import javax.annotation.Nullable;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -28,6 +31,13 @@ final class CityPlan {
         default CityBridges bridges() { return null; }
         default boolean detailedCities() { return false; }
         default boolean horizonCities() { return false; }
+        default boolean streetCities() { return false; }
+        /** Mapped buildings and roads about a building being furnished. Never asked for in styles before streets-v4. */
+        @Nullable default CitySource.Features nearby(int x0, int z0, int width) { return null; }
+        /** Who plans a building's rooms if this thread must never wait, as the server thread; null to plan them here. */
+        @Nullable default Executor roomWorkers() { return null; }
+        /** Interiors plug in at {@link CityRooms}; only tests replace this. */
+        default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
@@ -443,7 +453,7 @@ final class CityPlan {
         boolean replaced(int y) { return y >= low && y <= Math.max(ground + 32, top + 2); }
 
         /** A null state leaves the original terrain or the water under a bridge in place. */
-        BlockState state(int y, int voxel) {
+        BlockState state(int y, int voxel, CitySampling purpose) {
             if (parkEdge && y > Math.max(top,ground)+4) return null;
             if (shore != null && road == null && parts == null && bridge == null && suspension == null)
                 return shore.state(y, voxel);
@@ -468,7 +478,7 @@ final class CityPlan {
             }
             if (parts != null) {
                 for (var p : parts) {
-                    if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel);
+                    if (y >= p.bottom() && y <= p.roof()) return p.state(y, voxel, purpose);
                     if (p.bottom() == p.building().ground && y < p.bottom() && y >= ground)
                         return STONE_BRICKS.defaultBlockState();
                 }
@@ -488,6 +498,13 @@ final class CityPlan {
                 return shoreState(y, voxel);
             if (shore != null && road != null && parts == null && y < roadBed) return shoreState(y, voxel);
             return AIR.defaultBlockState();
+        }
+
+        /** The data of a block entity a building's rooms placed at this height, empty if they gave none, or null if they didn't place it. */
+        @Nullable CompoundTag blockEntity(int y, BlockState placed) {
+            if (parts != null) for (var p : parts)
+                if (y >= p.bottom() && y <= p.roof()) return p.blockEntity(y, placed);
+            return null;
         }
 
         private BlockState shoreState(int y, int voxel) {

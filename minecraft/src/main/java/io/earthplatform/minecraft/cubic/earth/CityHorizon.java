@@ -65,6 +65,7 @@ public final class CityHorizon {
     };
 
     private final EarthGenerator generator;
+    private final CityHeightSource heights;
     private final int level;
     private final int voxel;
     private final int half;
@@ -85,7 +86,12 @@ public final class CityHorizon {
     private byte[] macroBuilt;
 
     public CityHorizon(EarthGenerator generator, int level, int cx, int cz) {
+        this(generator, level, cx, cz, CityHeightSource.INFERRED);
+    }
+
+    CityHorizon(EarthGenerator generator, int level, int cx, int cz, CityHeightSource heights) {
         this.generator = generator;
+        this.heights = heights;
         this.level = level;
         boolean valid = generator != null
                 && level >= Far.FINEST_LEVEL && level <= Far.MAX_LEVEL
@@ -206,7 +212,8 @@ public final class CityHorizon {
             density = 0.25 * localFrac + 0.45 * nearFrac + 0.30 * broadFrac;
         }
 
-        int lift = computeLift(x, z, density, voxel);
+        int lift = heights.lift(x, z, voxel, computeLift(x, z, density, voxel));
+        if (lift <= 0) return;
         sample[0] += lift;
 
         if (slot >= 0) {
