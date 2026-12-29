@@ -39,12 +39,30 @@ class ZstdTest {
         assertThrows(IOException.class, () -> Zstd.decompress(run, 10));
     }
 
+    @Test void aFrameEndsWhereItsBytesDoAndItsChecksumHolds() throws IOException {
+        int sums = 0;
+        for (String name : new String[] {"terrain-1", "terrain-9", "terrain-19", "skewed", "words", "zeros", "empty"}) {
+            byte[] whole = frame(name);
+            int size = name.startsWith("terrain") ? SIDE * SIDE * 4 : name.equals("skewed") ? 5000 : name.equals("words") ? 140_000 : name.equals("zeros") ? 300_000 : 0;
+            assertThrows(IOException.class, () -> Zstd.decompress(Arrays.copyOf(whole, whole.length + 1), size), name);
+            byte[] unused = whole.clone();
+            unused[4] |= 0x10;
+            assertThrows(IOException.class, () -> Zstd.decompress(unused, size), name);
+            if ((whole[4] & 4) == 0) continue;
+            sums++;
+            byte[] other = whole.clone();
+            other[other.length - 1] ^= 1;
+            assertThrows(IOException.class, () -> Zstd.decompress(other, size), name);
+        }
+        assertTrue(sums > 0, "a fixture has a checksum");
+    }
+
     @Test void damageIsAnIoExceptionAndNothingElse() throws IOException {
         Random random = new Random(20261229);
         for (String name : new String[] {"terrain-1", "terrain-9", "terrain-19", "skewed", "words", "zeros", "empty"}) {
             byte[] whole = frame(name);
             int size = name.startsWith("terrain") ? SIDE * SIDE * 4 : name.equals("skewed") ? 5000 : name.equals("words") ? 140_000 : name.equals("zeros") ? 300_000 : 0;
-            for (int cut = 0; cut < whole.length - 4; cut += 1 + whole.length / 300) {
+            for (int cut = 0; cut < whole.length; cut += 1 + whole.length / 300) {
                 byte[] part = Arrays.copyOf(whole, cut);
                 assertThrows(IOException.class, () -> Zstd.decompress(part, size), name + " cut to " + cut);
             }

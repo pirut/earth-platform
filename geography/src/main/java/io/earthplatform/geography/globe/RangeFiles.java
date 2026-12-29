@@ -172,7 +172,10 @@ final class RangeFiles implements AutoCloseable {
         return fetchResult(uri, offset, length, expectedETag);
     }
 
-    /** As {@link #fetchResult(URI, long, int)}, from the edition of the file with the ETag given, or any for null. */
+    /**
+     * As {@link #fetchResult(URI, long, int)}, from the edition of the file with the ETag given, or any for null. An answer
+     * with another ETag, as a login page or a file uploaded again gives, fails this read alone: the terrain waits.
+     */
     FetchResult fetchResult(URI uri, long offset, int length, String expectedETag) throws IOException, InterruptedException {
         DataWaits.before();
         try { return transfer(uri, offset, length, expectedETag); }
@@ -209,8 +212,9 @@ final class RangeFiles implements AutoCloseable {
                         // A mutable mosaic can get a completely different block directory on update.
                         // Never combine its new ranges with an earlier edition's cached offsets.
                         if (expectedETag != null && !expectedETag.equals(response.headers().firstValue("ETag").orElse(""))) {
-                            editionChanged = new EditionChanged(what + " edition changed at " + uri);
                             drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
+                            if (this.expectedETag == null) throw new MissingTerrainException(what + " server answered " + uri + " with something else, or another edition");
+                            editionChanged = new EditionChanged(what + " edition changed at " + uri);
                             throw editionChanged;
                         }
                         byte[] body = readBoundedBody(

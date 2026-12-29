@@ -1,5 +1,6 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.MissingTerrainException;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -11,8 +12,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Iceland from ÍslandsDEM v1.0, the national elevation model at 2 m, laid over the composite, dataset id {@value #ID}. The
@@ -22,12 +27,12 @@ import java.util.Map;
  *
  * <p>Tiles of zoom 14 and 15 read the 2 m model, in 70 sheets of 50 km square of which only the blocks a tile touches are
  * fetched; coarser ones read the same model at 10, 20 or 50 m from whole-country files. Each file's version is kept in
- * {@code islandsdem-v1.txt}: a file that changes is no longer read, and a file that cannot be read leaves its tiles unmade
- * rather than made without it.
+ * {@code islandsdem-v1.txt}: a file that changed, or cannot be read, leaves its own tiles unmade rather than made without it,
+ * and is asked for again after a pause.
  *
  * <p>Unlike the other national layers this one writes over pixels of exactly 0, the generator's open sea, because that is
  * what the composite's error leaves on land. The model holds nothing over open sea, so the sea stays. Water it does hold, in
- * harbours and river mouths, reads within a tide of 0, and there the composite's sea is kept ({@link #SHORE}).
+ * harbours and river mouths, reads within a tide of 0, and there the composite's sea and sea bed are kept ({@link #SHORE}).
  */
 public final class IslandsDemElevation implements ElevationLayer, AutoCloseable {
     public static final String ID = "islandsdem-v1";
@@ -36,11 +41,11 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
     public static final URI SHEETS = URI.create("https://gis.lmi.is/gisdata/public/IslandsDEM/v1.0/");
     public static final URI COUNTRY = URI.create("https://ftp.lmi.is/gisdata/raster/");
     public static final int MIN_ZOOM = 9;
-    /** Metres above the sea under which the model is taken to be reading water where the composite has open sea. */
+    /** Metres above the sea under which the model is taken to be reading water where the composite has the sea or its bed. */
     static final double SHORE = 1;
     /** Metres over which the model eases into the composite where it ends on land. */
     static final double EASE = 40;
-    private static final float NO_DATA = -Float.MAX_VALUE;
+    private static final float NO_DATA = -Float.MAX_VALUE, LOWEST = -100, HIGHEST = 2300;
     private static final int SIZE = TerrariumTileSource.TILE_SIZE, SEA_ZOOM = 11;
     /** The sheets' north-west corner, their side, and how many stand in a row. */
     private static final double WEST = 2_440_000, NORTH = 480_000, SHEET = 50_000;
@@ -56,7 +61,8 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
     /**
      * @param sheets            URI prefix of the 2 m sheets
      * @param country           URI prefix of the whole-country files
-     * @param composite         the tiles as they are before any layer, which tell sea from land where the model has nothing
+     * @param composite         the tiles as they are before any layer, which tell sea from land where the model has nothing; it
+     *                          must fail rather than give a tile that is not whole, as {@link TerrariumTileSource#mended} does
      * @param cacheRoot         optional disk cache directory, or null for memory only
      * @param allowNetwork      false reads only the disk cache
      * @param maxBlocksInMemory decoded blocks kept (1 MiB each)
@@ -72,10 +78,10 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
         this.composite = composite;
         this.versions = versions;
         this.sheets = new FloatCogs("ÍslandsDEM elevation", ID, "earth-islands-io", sheets,
-                file -> "IslandsDEMv1.0_2x2m_zmasl_isn2016_" + number(file) + ".tif", file -> versions.get(number(file)), NO_DATA,
+                file -> "IslandsDEMv1.0_2x2m_zmasl_isn2016_" + number(file) + ".tif", file -> versions.get(number(file)), NO_DATA, LOWEST, HIGHEST,
                 cacheRoot, allowNetwork, maxBlocksInMemory, maxConcurrentTransfers, timeout);
         this.country = new FloatCogs("ÍslandsDEM elevation", ID, "earth-iceland-io", country,
-                file -> "IslandsDEMv1.0_" + pixel(file) + "m_isn2016_zmasl.tif", file -> versions.get(pixel(file)), NO_DATA,
+                file -> "IslandsDEMv1.0_" + pixel(file) + "m_isn2016_zmasl.tif", file -> versions.get(pixel(file)), NO_DATA, LOWEST, HIGHEST,
                 cacheRoot, allowNetwork, Math.min(32, maxBlocksInMemory), maxConcurrentTransfers, timeout);
     }
 
@@ -107,22 +113,27 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
         return south < 66.65 && north > 63.25 && east > -24.75 && west < -13.2;
     }
 
-    private record Readings(double[] heights, float[] weights) {
-        static final Readings NONE = new Readings(null, null);
+    /** @param whole whether the model alone decides every pixel, whatever the tile holds */
+    private record Readings(double[] heights, float[] weights, boolean whole) {
+        static final Readings NONE = new Readings(null, null, false);
     }
 
     @Override public Object plan(int zoom, int x, int y) { return read(zoom, x, y); }
+    @Override public boolean replaces(Supplier<Object> plan) { return plan.get() instanceof Readings ahead && ahead.whole; }
+    /** All but those of the coast. */
+    @Override public boolean replacesMost() { return true; }
+
     @Override public void refine(int zoom, int x, int y, float[] values) { refine(zoom, x, y, values, null); }
     @Override public void refine(int zoom, int x, int y, float[] values, Object plan) {
         Readings r = plan instanceof Readings p ? p : read(zoom, x, y);
         if (r.heights == null) return;
         for (int at = 0; at < values.length; at++) {
             double height = r.heights[at];
-            float own = values[at];
+            float own = values[at], weight = r.weights == null ? 1 : r.weights[at];
             // Water the model holds: the composite's sea and bathymetry stay.
-            if (Double.isNaN(height) || own <= 0 && height < (own == 0 ? SHORE : 0)) continue;
+            if (Double.isNaN(height) || own <= 0 && height < SHORE) continue;
             // A sea the composite should not have is replaced whole: easing would only bring part of it back.
-            float result = (float) (own <= 0 ? height : own + r.weights[at] * (height - own));
+            float result = (float) (own <= 0 || weight == 1 ? height : own + weight * (height - own));
             values[at] = result == 0 ? Float.MIN_VALUE : result;
         }
     }
@@ -139,10 +150,11 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
         SwissAlti3dElevation.positions((double) SIZE * (1L << zoom), x, y, east, north, IslandsDemElevation::project);
         int spacing = zoom >= 14 ? 2 : zoom == 13 ? 10 : zoom >= 11 ? 20 : 50;
         Window window = window(spacing, east, north);
-        double[] source = new double[window.width * window.height];
-        Arrays.fill(source, Double.NaN);
+        float[] source = new float[window.width * window.height];
+        Arrays.fill(source, Float.NaN);
         if (!(spacing == 2 ? readSheets(window, source) : readCountry(window, source))) return Readings.NONE;
-        return interpolate(zoom, east, north, window, source, ease(window, source));
+        // Among pixels wider than the whole of it there is nothing to ease over.
+        return interpolate(zoom, east, north, window, source, EASE < spacing ? null : ease(window, source));
     }
 
     private static Window window(int spacing, double[] east, double[] north) {
@@ -160,7 +172,7 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
     }
 
     /** Fills a window from the sheets it touches; false when it touches none. */
-    private boolean readSheets(Window window, double[] source) {
+    private boolean readSheets(Window window, float[] source) {
         int side = (int) SHEET / window.spacing;
         List<Integer> touched = new ArrayList<>();
         for (int row = Math.max(0, Math.floorDiv(window.top, side)); row <= Math.floorDiv(window.top + window.height - 1, side); row++)
@@ -169,108 +181,91 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
         if (touched.isEmpty()) return false;
         sheets.headers(touched);
         FloatCogs.Reader reader = sheets.reader();
-        for (boolean want : new boolean[] {true, false}) {
-            for (int sheet : touched) {
-                int column = sheet % ACROSS * side - window.left, row = sheet / ACROSS * side - window.top;
-                pixels(reader, sheet, window, Math.max(0, column), Math.min(window.width, column + side), Math.max(0, row), Math.min(window.height, row + side), source, want);
-            }
-            if (want) reader.load();
-        }
+        for (int sheet : touched) pixels(reader, sheet, window, sheet % ACROSS * side, sheet / ACROSS * side, null);
+        reader.load();
+        for (int sheet : touched) pixels(reader, sheet, window, sheet % ACROSS * side, sheet / ACROSS * side, source);
         return true;
     }
 
-    private boolean readCountry(Window window, double[] source) {
+    private boolean readCountry(Window window, float[] source) {
         int file = Arrays.binarySearch(COUNTRY_PIXELS, window.spacing);
         FloatCogs.Reader reader = country.reader();
-        pixels(reader, file, window, 0, window.width, 0, window.height, source, true);
+        pixels(reader, file, window, 0, 0, null);
         reader.load();
-        pixels(reader, file, window, 0, window.width, 0, window.height, source, false);
+        pixels(reader, file, window, 0, 0, source);
         return true;
     }
 
-    /** Notes the blocks of some of a window's pixels in one file, or reads them. */
-    private static void pixels(FloatCogs.Reader reader, int file, Window window, int left, int right, int top, int bottom, double[] source, boolean want) {
-        for (int row = top; row < bottom; row++) for (int column = left; column < right; column++) {
-            double east = window.east(column), north = window.north(row);
-            FloatCogs.Grid grid = reader.grid(file, 0, east, north);
-            if (grid == null) continue;
-            if (want) reader.wantMetres(grid, east, north);
-            else {
-                double height = reader.metres(grid, east, north);
-                // Beyond Iceland's lowest and highest ground: no data, or damage.
-                if (height > -100 && height < 2300) source[row * window.width + column] = height;
-            }
+    /** Copies what a window has of a file whose first pixel is the country's {@code column} and {@code row}, or, without a source to fill, notes its blocks. */
+    private static void pixels(FloatCogs.Reader reader, int file, Window window, int column, int row, float[] source) {
+        FloatCogs.Grid grid = reader.grid(file, 0, WEST + (column + 0.5) * window.spacing, NORTH - (row + 0.5) * window.spacing);
+        if (grid == null || grid.pixelX() != window.spacing || grid.pixelY() != window.spacing
+                || Math.abs(grid.header().x0() - WEST - (double) column * window.spacing) > 0.01 || Math.abs(NORTH - (double) row * window.spacing - grid.header().y0()) > 0.01)
+            throw new MissingTerrainException("ÍslandsDEM file " + file + " is not on the grid it was");
+        int left = Math.max(0, window.left - column), right = Math.min(grid.level().width(), window.left + window.width - column);
+        int top = Math.max(0, window.top - row), bottom = Math.min(grid.level().height(), window.top + window.height - row);
+        if (left >= right || top >= bottom) return;
+        if (source == null) {
+            reader.wantPixels(grid, left, top, right, bottom);
+            return;
         }
+        int first = (top + row - window.top) * window.width + left + column - window.left;
+        reader.pixels(grid, left, top, right, bottom, source, first, window.width);
+        // Beyond Iceland's lowest and highest ground: no data, or damage.
+        for (int j = top; j < bottom; j++, first += window.width) for (int at = first; at < first + right - left; at++)
+            if (!(source[at] >= LOWEST && source[at] <= HIGHEST)) source[at] = Float.NaN;
     }
 
     /** How much of the model each pixel takes: 0 where it ends on land, 1 from {@link #EASE} m inside. Null for 1 everywhere. */
-    private float[] ease(Window window, double[] source) {
+    private float[] ease(Window window, float[] source) {
         int width = window.width, height = window.height;
-        float far = (float) (EASE / window.spacing);
-        float[] nearest = null;
-        Map<Long, Boolean> known = new HashMap<>();
+        // Where the model ends, as pixels of the composite's zoom 11, and the tiles that tell which of those are land.
+        Map<Integer, Long> gaps = new HashMap<>();
+        Map<Long, float[]> tiles = new ConcurrentHashMap<>();
+        Set<Long> wanted = new HashSet<>();
         double[] place = new double[2];
         for (int at = 0; at < source.length; at++) {
-            if (!Double.isNaN(source[at])) continue;
             // Only a gap beside data matters, and most are the open sea's.
-            if (!beside(source, width, height, at)) continue;
+            if (!Float.isNaN(source[at]) || !beside(source, width, height, at)) continue;
             geographic(window.east(at % width), window.north(at / width), place);
-            if (!land(place[0], place[1], known)) continue;
-            if (nearest == null) {
-                nearest = new float[source.length];
-                Arrays.fill(nearest, far);
-            }
-            nearest[at] = 0;
+            long size = (long) SIZE << SEA_ZOOM, column = (long) Math.floor((place[1] + 180) / 360 * size);
+            double sine = Math.sin(Math.toRadians(place[0]));
+            long row = (long) Math.floor((0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) * size);
+            gaps.put(at, row << 32 | column);
+            for (long r : new long[] {row - 1, row + 1}) for (long c : new long[] {column - 1, column + 1}) wanted.add(r / SIZE << 32 | c / SIZE);
         }
-        if (nearest == null) return null;
-        // Distances in pixels, along rows, columns and diagonals, in a pass down and a pass up.
-        float diagonal = (float) Math.sqrt(2);
-        for (int j = 0; j < height; j++) for (int i = 0; i < width; i++) {
-            int at = j * width + i;
-            float d = nearest[at];
-            if (i > 0) d = Math.min(d, nearest[at - 1] + 1);
-            if (j > 0) d = Math.min(d, nearest[at - width] + 1);
-            if (j > 0 && i > 0) d = Math.min(d, nearest[at - width - 1] + diagonal);
-            if (j > 0 && i < width - 1) d = Math.min(d, nearest[at - width + 1] + diagonal);
-            nearest[at] = d;
-        }
-        for (int j = height - 1; j >= 0; j--) for (int i = width - 1; i >= 0; i--) {
-            int at = j * width + i;
-            float d = nearest[at];
-            if (i < width - 1) d = Math.min(d, nearest[at + 1] + 1);
-            if (j < height - 1) d = Math.min(d, nearest[at + width] + 1);
-            if (j < height - 1 && i < width - 1) d = Math.min(d, nearest[at + width + 1] + diagonal);
-            if (j < height - 1 && i > 0) d = Math.min(d, nearest[at + width - 1] + diagonal);
-            nearest[at] = d;
-        }
-        for (int at = 0; at < nearest.length; at++) {
-            float t = nearest[at] / far;
-            nearest[at] = t * t * (3 - 2 * t);
-        }
-        return nearest;
+        if (gaps.isEmpty()) return null;
+        List<Runnable> loads = new ArrayList<>();
+        for (long key : wanted) loads.add(() -> tiles.put(key, composite.tile(SEA_ZOOM, (int) key, (int) (key >> 32))));
+        if (loads.size() == 1) loads.get(0).run();
+        else RangeFiles.all(loads);
+        boolean[] ends = new boolean[source.length];
+        boolean any = false;
+        Map<Long, Boolean> known = new HashMap<>();
+        for (var gap : gaps.entrySet()) any |= ends[gap.getKey()] = known.computeIfAbsent(gap.getValue(), pixel -> land(pixel >> 32, pixel & 0xFFFFFFFFL, tiles));
+        if (!any) return null;
+        double[] across = new double[height];
+        Arrays.fill(across, window.spacing);
+        return LayerEdge.weights(ends, across, window.spacing, EASE);
     }
 
-    private static boolean beside(double[] source, int width, int height, int at) {
+    private static boolean beside(float[] source, int width, int height, int at) {
         int column = at % width, row = at / width;
-        return column > 0 && !Double.isNaN(source[at - 1]) || column < width - 1 && !Double.isNaN(source[at + 1])
-                || row > 0 && !Double.isNaN(source[at - width]) || row < height - 1 && !Double.isNaN(source[at + width]);
+        return column > 0 && !Float.isNaN(source[at - 1]) || column < width - 1 && !Float.isNaN(source[at + 1])
+                || row > 0 && !Float.isNaN(source[at - width]) || row < height - 1 && !Float.isNaN(source[at + width]);
     }
 
-    /** Whether the composite has land at a place and all round it, a pixel of zoom {@value #SEA_ZOOM} (about 33 m) each way. */
-    private boolean land(double latitude, double longitude, Map<Long, Boolean> known) {
-        long size = (long) SIZE << SEA_ZOOM, column = (long) Math.floor((longitude + 180) / 360 * size);
-        double sine = Math.sin(Math.toRadians(latitude));
-        long row = (long) Math.floor((0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) * size);
-        return known.computeIfAbsent(row << 32 | column, key -> {
-            for (long r = row - 1; r <= row + 1; r++) for (long c = column - 1; c <= column + 1; c++)
-                if (composite.tile(SEA_ZOOM, (int) (c / SIZE), (int) (r / SIZE))[(int) (r % SIZE) * SIZE + (int) (c % SIZE)] <= 0) return false;
-            return true;
-        });
+    /** Whether the composite has land at a pixel of zoom {@value #SEA_ZOOM} (about 33 m) and at all those round it. */
+    private static boolean land(long row, long column, Map<Long, float[]> tiles) {
+        for (long r = row - 1; r <= row + 1; r++) for (long c = column - 1; c <= column + 1; c++)
+            if (tiles.get(r / SIZE << 32 | c / SIZE)[(int) (r % SIZE) * SIZE + (int) (c % SIZE)] <= 0) return false;
+        return true;
     }
 
-    private static Readings interpolate(int zoom, double[] east, double[] north, Window window, double[] source, float[] ease) {
+    private static Readings interpolate(int zoom, double[] east, double[] north, Window window, float[] source, float[] ease) {
         double[] heights = new double[east.length];
-        float[] weights = new float[east.length];
+        float[] weights = ease == null ? null : new float[east.length];
+        boolean whole = true;
         // A tile's pixels of zoom 14 are two of the model's across: each takes the mean of four places in it, a quarter of it off its middle.
         double[] offsets = zoom == 14 || zoom == 11 || zoom == 9 ? new double[] {-0.5, 0.5} : new double[] {0};
         for (int at = 0; at < east.length; at++) {
@@ -284,18 +279,19 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
                 read++;
             }
             heights[at] = read * 2 > offsets.length * offsets.length ? sum / read : Double.NaN;
-            weights[at] = ease == null ? 1 : ease[(int) Math.round(fy) * window.width + (int) Math.round(fx)];
+            if (ease != null) weights[at] = ease[(int) Math.round(fy) * window.width + (int) Math.round(fx)];
+            whole &= heights[at] >= SHORE && (ease == null || weights[at] == 1);
         }
-        return new Readings(heights, weights);
+        return new Readings(heights, weights, whole);
     }
 
     /** Bilinear over the pixels with data round a place, NaN where they carry no more than half of it. */
-    private static double bilinear(double[] source, int width, double fx, double fy) {
+    private static double bilinear(float[] source, int width, double fx, double fy) {
         int i = (int) Math.floor(fx), j = (int) Math.floor(fy);
         double tx = fx - i, ty = fy - j, sum = 0, share = 0;
         for (int dj = 0; dj <= 1; dj++) for (int di = 0; di <= 1; di++) {
-            double v = source[(j + dj) * width + i + di];
-            if (Double.isNaN(v)) continue;
+            float v = source[(j + dj) * width + i + di];
+            if (Float.isNaN(v)) continue;
             double w = (di == 0 ? 1 - tx : tx) * (dj == 0 ? 1 - ty : ty);
             sum += w * v;
             share += w;

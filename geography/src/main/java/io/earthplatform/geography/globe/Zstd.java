@@ -10,7 +10,7 @@ import java.util.Arrays;
  * Zstandard decompression (RFC 8878) of one frame whose size is known beforehand, as a block of a GeoTIFF is. Written for
  * this mod, which ships no libraries, and for bytes from the network: nothing is allocated by a size the input states beyond
  * the output's own, everything is read and written through bounds-checked arrays, and damaged input is an
- * {@link IOException}. Dictionaries are not supported, and a frame's checksum is skipped.
+ * {@link IOException}, noticed by the frame's checksum where it has one. Dictionaries are not supported.
  */
 final class Zstd {
     private static final int MAGIC = 0xFD2FB528, MAX_BLOCK = 128 << 10, MAX_HUFFMAN_BITS = 11;
@@ -67,7 +67,7 @@ final class Zstd {
         if ((int) little(4) != MAGIC) throw damaged("not a frame");
         int descriptor = in[at++] & 0xFF;
         boolean single = (descriptor & 0x20) != 0;
-        if ((descriptor & 8) != 0) throw damaged("reserved bit");
+        if ((descriptor & 0x18) != 0) throw damaged("reserved bits");
         if (!single) at++;
         if (little(new int[] {0, 1, 2, 4}[descriptor & 3]) != 0) throw new IOException("Zstandard dictionaries are not supported");
         int sizeBytes = new int[] {single ? 1 : 0, 2, 4, 8}[descriptor >>> 6];
@@ -100,7 +100,41 @@ final class Zstd {
             }
         } while (!last);
         if (done != out.length) throw damaged("only " + done + " of " + out.length + " bytes");
+        if ((descriptor & 4) != 0 && (int) little(4) != (int) hash(out)) throw damaged("checksum");
+        if (at != in.length) throw damaged("bytes after the frame");
     }
+
+    // The checksum is the low half of XXH64, of seed 0.
+    private static final long P1 = 0x9E3779B185EBCA87L, P2 = 0xC2B2AE3D27D4EB4FL, P3 = 0x165667B19E3779F9L, P4 = 0x85EBCA77C2B2AE63L, P5 = 0x27D4EB2F165667C5L;
+
+    private static long hash(byte[] data) {
+        int at = 0;
+        long hash = P5;
+        if (data.length >= 32) {
+            long a = P1 + P2, b = P2, c = 0, d = -P1;
+            for (; at <= data.length - 32; at += 32) {
+                a = round(a, (long) LONGS.get(data, at));
+                b = round(b, (long) LONGS.get(data, at + 8));
+                c = round(c, (long) LONGS.get(data, at + 16));
+                d = round(d, (long) LONGS.get(data, at + 24));
+            }
+            hash = Long.rotateLeft(a, 1) + Long.rotateLeft(b, 7) + Long.rotateLeft(c, 12) + Long.rotateLeft(d, 18);
+            for (long lane : new long[] {a, b, c, d}) hash = (hash ^ round(0, lane)) * P1 + P4;
+        }
+        hash += data.length;
+        for (; at <= data.length - 8; at += 8) hash = Long.rotateLeft(hash ^ round(0, (long) LONGS.get(data, at)), 27) * P1 + P4;
+        if (at <= data.length - 4) {
+            long word = data[at] & 0xFFL | (data[at + 1] & 0xFFL) << 8 | (data[at + 2] & 0xFFL) << 16 | (data[at + 3] & 0xFFL) << 24;
+            hash = Long.rotateLeft(hash ^ word * P1, 23) * P2 + P3;
+            at += 4;
+        }
+        for (; at < data.length; at++) hash = Long.rotateLeft(hash ^ (data[at] & 0xFF) * P5, 11) * P1;
+        hash = (hash ^ hash >>> 33) * P2;
+        hash = (hash ^ hash >>> 29) * P3;
+        return hash ^ hash >>> 32;
+    }
+
+    private static long round(long lane, long word) { return Long.rotateLeft(lane + word * P2, 31) * P1; }
 
     private void block(int end) throws IOException {
         readLiterals(end);

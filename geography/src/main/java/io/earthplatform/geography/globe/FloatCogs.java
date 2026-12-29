@@ -46,6 +46,8 @@ final class FloatCogs implements AutoCloseable {
 
     /** Each file's ETag, in a dataset whose files are all known to exist; null for any other. */
     private final IntFunction<String> versions;
+    /** The lowest and highest a height in such a dataset can be. */
+    private final float lowest, highest;
     /** How long a known file that was refused is not asked for again. */
     private static final long REFUSED_NANOS = TimeUnit.SECONDS.toNanos(30);
 
@@ -127,25 +129,28 @@ final class FloatCogs implements AutoCloseable {
     FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, float noData,
               Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
               int skipLevels, String expectedETag) throws IOException {
-        this(what, datasetId, threadName, base, names, null, noData, cacheRoot, allowNetwork,
+        this(what, datasetId, threadName, base, names, null, noData, 0, 0, cacheRoot, allowNetwork,
                 maxBlocksInMemory, maxConcurrentTransfers, timeout, skipLevels, expectedETag);
     }
 
     /**
      * @param versions each file's ETag. Such files are all known to exist and to be readable: one that is refused, missing or
      *                 damaged is a server in trouble, so its reads throw {@link MissingTerrainException} and are tried
-     *                 again, rather than reading as no data. One with another ETag throws {@link RangeFiles.EditionChanged}.
+     *                 again, rather than reading as no data. So do those of one with another ETag, and of no other file.
+     * @param lowest   the lowest a height can be, and {@code highest} the highest: a block mostly of others is damaged
      */
-    FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData,
+    FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData, float lowest, float highest,
               Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
-        this(what, datasetId, threadName, base, names, Objects.requireNonNull(versions), noData, cacheRoot, allowNetwork,
+        this(what, datasetId, threadName, base, names, Objects.requireNonNull(versions), noData, lowest, highest, cacheRoot, allowNetwork,
                 maxBlocksInMemory, maxConcurrentTransfers, timeout, 0, null);
     }
 
-    private FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData,
+    private FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData, float lowest, float highest,
                       Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
                       int skipLevels, String expectedETag) throws IOException {
         this.versions = versions;
+        this.lowest = lowest;
+        this.highest = highest;
         if (skipLevels < 0 || skipLevels > 4) throw new IllegalArgumentException("Unsupported " + what + " levels skipped: " + skipLevels);
         this.skipLevels = skipLevels;
         this.what = what;
@@ -245,6 +250,27 @@ final class FloatCogs implements AutoCloseable {
                     wantR0 = (row / size) * size;
                     wantR1 = Math.min(wantR0 + size, level.height) - 1;
                 }
+            }
+        }
+
+        /** Notes the blocks that hold a rectangle of a grid's pixels, columns {@code left} up to {@code right} and rows {@code top} up to {@code bottom}. */
+        void wantPixels(Grid grid, int left, int top, int right, int bottom) {
+            int size = grid.level.block;
+            for (int row = top / size; row * size < bottom; row++) for (int column = left / size; column * size < right; column++)
+                wanted.putIfAbsent(key(grid, index(grid, column * size, row * size)), grid);
+        }
+
+        /** Copies that rectangle as the file has it, no data and all, its first pixel to {@code at} and each row {@code stride} after the one before. */
+        void pixels(Grid grid, int left, int top, int right, int bottom, float[] out, int at, int stride) {
+            int size = grid.level.block;
+            for (int row = top / size; row * size < bottom; row++) for (int column = left / size; column * size < right; column++) {
+                int index = index(grid, column * size, row * size);
+                long key = key(grid, index);
+                float[] block = recent.held.get(key);
+                if (block == null) block = block(grid, index, key);
+                int from = Math.max(left, column * size), to = Math.min(right, (column + 1) * size);
+                for (int j = Math.max(top, row * size); j < Math.min(bottom, (row + 1) * size); j++)
+                    System.arraycopy(block, (j - row * size) * size + from - column * size, out, at + (j - top) * stride + from - left, to - from);
             }
         }
 
@@ -497,15 +523,13 @@ final class FloatCogs implements AutoCloseable {
             }
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " " + name + " not cached and network access is disabled");
-        Long until = forbiddenUntil.get(file);
-        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " " + name + " was refused a moment ago");
         Pieces pieces = new Pieces();
         long offset = 0;
         int length = HEADER_BYTES;
         String trouble = "damaged";
-        // A directory, its arrays and its georeferencing may each lie elsewhere; a server that answers short would be asked for ever.
+        // A directory, its arrays and its georeferencing may each lie elsewhere.
         for (int part = 0; part < 16; part++) {
-            RangeFiles.FetchResult read = fetch(file, offset, length);
+            RangeFiles.FetchResult read = fetchKnown(file, offset, length);
             if (!read.isOk()) {
                 trouble = "refused";
                 break;
@@ -516,6 +540,11 @@ final class FloatCogs implements AutoCloseable {
                 if (cached != null) DiskCache.save(cached, pieces.bytes());
                 return header;
             } catch (HeaderTooShort need) {
+                // Asked for already, and not sent: asking again would gain nothing.
+                if (need.offset >= offset && need.offset + need.length <= offset + length) {
+                    trouble = "cut short";
+                    break;
+                }
                 offset = need.offset;
                 length = (int) Math.min(Math.max(need.length, HEADER_BYTES), MAX_HEADER_BYTES + 1);
                 if (offset < 0 || need.length > MAX_HEADER_BYTES || pieces.size() + length > MAX_HEADER_BYTES * 4L) break;
@@ -524,9 +553,23 @@ final class FloatCogs implements AutoCloseable {
                 break;
             }
         }
-        forbiddenUntil.put(file, System.nanoTime() + Math.min(forbiddenTtlNanos, REFUSED_NANOS));
+        pause(file);
         throw new MissingTerrainException(what + " " + name + " is " + trouble);
     }
+
+    /** Part of a file known to exist, whose failure leaves that file alone for a while. */
+    private RangeFiles.FetchResult fetchKnown(int file, long offset, int length) throws IOException, InterruptedException {
+        Long until = forbiddenUntil.get(file);
+        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " " + names.apply(file) + " was refused a moment ago");
+        try {
+            return fetch(file, offset, length);
+        } catch (MissingTerrainException failed) {
+            pause(file);
+            throw failed;
+        }
+    }
+
+    private void pause(int file) { forbiddenUntil.put(file, System.nanoTime() + Math.min(forbiddenTtlNanos, REFUSED_NANOS)); }
 
     private Header readHeader(int file) throws IOException, InterruptedException {
         if (versions != null) return readKnownHeader(file);
@@ -603,7 +646,7 @@ final class FloatCogs implements AutoCloseable {
         Path cached = cached(name, "/" + grid.overview + "/" + index + ".lzw");
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
-                float[] decoded = decode(DiskCache.read(cached), grid);
+                float[] decoded = checked(decode(DiskCache.read(cached), grid));
                 files.diskHits.incrementAndGet();
                 return decoded;
             } catch (IOException corrupt) {
@@ -618,12 +661,31 @@ final class FloatCogs implements AutoCloseable {
         }
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized " + what + " block in " + name);
         if (!allowNetwork) throw new MissingTerrainException(what + " block of " + name + " not cached and network access is disabled");
-        RangeFiles.FetchResult result = fetch(grid.file, offset, (int) count);
+        RangeFiles.FetchResult result = versions == null ? fetch(grid.file, offset, (int) count) : fetchKnown(grid.file, offset, (int) count);
         byte[] raw = result.isOk() ? result.bytes() : null;
-        if (raw == null || raw.length != count) throw new MissingTerrainException(what + " block of " + name + " is missing");
-        float[] decoded = decode(raw, grid);
+        float[] decoded;
+        try {
+            if (raw == null || raw.length != count) throw new MissingTerrainException(what + " block of " + name + " is missing");
+            decoded = checked(decode(raw, grid));
+        } catch (IOException | MissingTerrainException useless) {
+            if (versions != null) pause(grid.file);
+            throw useless;
+        }
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
+    }
+
+    /** A block of a dataset whose range is known, as it is; one mostly of heights outside it is refused, before either cache has it. */
+    private float[] checked(float[] block) throws IOException {
+        if (versions == null) return block;
+        int heights = 0, damaged = 0;
+        for (float v : block) {
+            if (v == noData) continue;
+            if (v >= lowest && v <= highest) heights++;
+            else damaged++;
+        }
+        if (damaged > heights && damaged > block.length / 100) throw new IOException(damaged + " heights that can't be");
+        return block;
     }
 
     static float[] decode(byte[] raw, Grid grid) throws IOException {

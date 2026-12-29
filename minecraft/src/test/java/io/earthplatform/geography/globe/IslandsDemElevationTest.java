@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.DoubleBinaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,12 +39,16 @@ class IslandsDemElevationTest {
     private HttpServer server;
     private URI base;
     private final Set<String> asked = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger requests = new AtomicInteger();
     /** Metres at an east and north, NaN where the model has nothing. */
     private volatile DoubleBinaryOperator ground = IslandsDemElevationTest::slope;
     private volatile GlobalElevation.Tiles composite = (z, x, y) -> filled(30);
     private volatile int status = 206;
     private volatile String edition = "\"one\"";
-    private volatile boolean breakHeaders, breakBlocks;
+    private volatile boolean breakHeaders, breakBlocks, login;
+    /** A file uploaded again: part of its name, or null. */
+    private volatile String replaced;
+    private volatile int longest = Integer.MAX_VALUE;
     private double latitude, longitude;
 
     @BeforeEach void serve() throws Exception {
@@ -55,12 +60,22 @@ class IslandsDemElevationTest {
         server.createContext("/", exchange -> {
             String name = exchange.getRequestURI().getPath().substring(1), range = exchange.getRequestHeaders().getFirst("Range").substring(6);
             asked.add(name + " " + range);
+            requests.incrementAndGet();
             long from = Long.parseLong(range.split("-")[0]);
             int length = (int) (Long.parseLong(range.split("-")[1]) - from + 1);
+            if (login) {
+                byte[] page = "<html>Sign in to this network</html>".getBytes(StandardCharsets.US_ASCII);
+                exchange.sendResponseHeaders(200, page.length);
+                exchange.getResponseBody().write(page);
+                exchange.close();
+                return;
+            }
             byte[] body = status == 206 ? part(name, from, length) : "no".getBytes(StandardCharsets.US_ASCII);
-            exchange.getResponseHeaders().set("ETag", edition);
+            if (body.length > longest) body = Arrays.copyOf(body, longest);
+            exchange.getResponseHeaders().set("ETag", replaced != null && name.contains(replaced) ? "\"two\"" : edition);
             exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + (from + body.length - 1) + "/9000000000");
-            exchange.sendResponseHeaders(status, body.length);
+            // A server that sends less than it was asked for does so with a whole answer.
+            exchange.sendResponseHeaders(longest < Integer.MAX_VALUE ? 200 : status, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
         });
@@ -143,10 +158,15 @@ class IslandsDemElevationTest {
                         assertEquals(6, deep[j * SIZE + i], 1e-4);
                         land++;
                     } else if (at[0] > EAST - 80) assertEquals(0, sea[j * SIZE + i], 0);
-                    if (at[0] > EAST + 120) assertEquals(-12, deep[j * SIZE + i], 0);
+                    if (at[0] > EAST - 80) assertEquals(-12, deep[j * SIZE + i], 0, "a harbour keeps its bed");
                 }
                 assertTrue(land > 0, "the tile holds some of the town");
             }
+            // The coarse tiles whose depths the finer ones take their sea bed from.
+            ground = (east, north) -> 0.4;
+        }
+        try (var layer = layer("bed", true)) {
+            for (int zoom : new int[] {9, 10}) assertArrayEquals(filled(-12), refined(layer, zoom, x(zoom), y(zoom), -12), "zoom " + zoom);
         }
     }
 
@@ -206,14 +226,159 @@ class IslandsDemElevationTest {
     @Test void anotherEditionIsNotRead() throws Exception {
         edition = "\"two\"";
         try (var layer = layer("a", true)) {
-            float[] values = filled(30);
-            assertThrows(RangeFiles.EditionChanged.class, () -> {
-                // The header's failure is reported by the read that needs it.
-                layer.refine(15, x(15), y(15), values);
-            });
-            assertArrayEquals(filled(30), values);
+            assertUnmade(layer, 15, "another edition");
             assertNothingKept(temp.resolve("a"));
         }
+    }
+
+    @Test void aLoginPageMakesTheTileWaitAndNothingElseIsLost() throws Exception {
+        serveTiles(Set.of(), (z, x, y) -> filled(30));
+        int tx = x(15), ty = y(15);
+        login = true;
+        try (var layer = layer("a", true); var tiles = tiles(layer)) {
+            assertThrows(MissingTerrainException.class, () -> tiles.tile(15, tx, ty));
+            assertNothingKept(temp.resolve("a"));
+            assertNothingKept(temp.resolve("processed"));
+            login = false;
+            double[] at = new double[2];
+            place(15, tx, ty, 100, 100, at);
+            assertEquals(slope(at[0], at[1]), tiles.tile(15, tx, ty)[100 * SIZE + 100], 0.05);
+        }
+    }
+
+    @Test void oneSheetUploadedAgainStopsNoOther() throws Exception {
+        serveTiles(Set.of(), (z, x, y) -> filled(30));
+        replaced = "_57.tif";
+        int ty = y(15), across = x(15), west = across - 3;
+        try (var layer = layer("a", true); var tiles = tiles(layer)) {
+            assertThrows(MissingTerrainException.class, () -> tiles.tile(15, across, ty));
+            double[] at = new double[2];
+            place(15, west, ty, 100, 100, at);
+            assertTrue(at[0] < EAST);
+            assertEquals(slope(at[0], at[1]), tiles.tile(15, west, ty)[100 * SIZE + 100], 0.05, "the sheet beside it still reads");
+            assertThrows(MissingTerrainException.class, () -> tiles.tile(15, across, ty));
+            replaced = null;
+            assertNotEquals(30, tiles.tile(15, across, ty)[100 * SIZE + 100]);
+        }
+    }
+
+    @Test void aRefusedFileIsLeftAloneForAWhile() throws Exception {
+        for (Runnable trouble : new Runnable[] {() -> login = true, () -> status = 404, () -> status = 500, () -> breakBlocks = true}) {
+            login = breakBlocks = false;
+            status = 206;
+            trouble.run();
+            HostBackoff.clear(base);
+            asked.clear();
+            try (var layer = layer("pause" + trouble.hashCode(), true)) {
+                layer.refusedFor(Duration.ofMinutes(1).toNanos());
+                assertUnmade(layer, 12, "trouble");
+                int once = requests.get();
+                for (int again = 0; again < 4; again++) assertUnmade(layer, 12, "trouble a moment ago");
+                assertEquals(once, requests.get());
+            }
+        }
+    }
+
+    @Test void aServerThatSendsTooLittleIsNotAskedAgainAndAgain() throws Exception {
+        longest = 100;
+        try (var layer = layer("a", true)) {
+            assertUnmade(layer, 12, "a cut header");
+            assertTrue(requests.get() <= 2, requests + " requests");
+        }
+    }
+
+    @Test void impossibleHeightsAreNotKept() throws Exception {
+        for (double wrong : new double[] {9999, Double.POSITIVE_INFINITY}) {
+            ground = (east, north) -> wrong;
+            try (var layer = layer("wrong" + wrong, true)) {
+                assertUnmade(layer, 12, "all " + wrong);
+                ground = IslandsDemElevationTest::slope;
+                assertNotEquals(30, refined(layer, 12, x(12), y(12), 30)[0]);
+            }
+        }
+    }
+
+    /** Inland the model decides every pixel, so what the layers before it would have downloaded stays where it is. */
+    @Test void insideTheModelNoEarlierLayerIsAsked() throws Exception {
+        serveTiles(Set.of(), (z, x, y) -> filled(30));
+        AtomicInteger ahead = new AtomicInteger(), laid = new AtomicInteger();
+        ElevationLayer before = new ElevationLayer() {
+            @Override public String id() { return "before"; }
+            @Override public boolean usesPlan() { return false; }
+            @Override public void prefetch(int zoom, int x, int y) { ahead.incrementAndGet(); }
+            @Override public void refine(int zoom, int x, int y, float[] values) { laid.incrementAndGet(); Arrays.fill(values, 44); }
+        };
+        try (var layer = layer("a", true); var alone = tiles(layer); var both = tiles(before, layer)) {
+            for (int zoom = 9; zoom <= 15; zoom++) assertArrayEquals(alone.tile(zoom, x(zoom), y(zoom)), both.tile(zoom, x(zoom), y(zoom)), "zoom " + zoom);
+            assertEquals(0, laid.get());
+            assertEquals(0, ahead.get());
+        }
+        // At the sea it does not.
+        ground = (east, north) -> east < EAST ? 6 : Double.NaN;
+        try (var layer = layer("b", true); var both = tiles(before, layer)) {
+            assertEquals(44, both.tile(15, x(15), y(15) + 1)[SIZE - 1], 0);
+            assertEquals(1, laid.get());
+            for (int i = 0; i < 100 && ahead.get() == 0; i++) Thread.sleep(20);
+            assertEquals(1, ahead.get());
+        }
+    }
+
+    @Test void coarsePixelsAskNothingOfTheComposite() throws Exception {
+        ground = (east, north) -> east < EAST ? 6 : Double.NaN;
+        AtomicInteger looked = new AtomicInteger();
+        composite = (z, x, y) -> { looked.incrementAndGet(); return filled(30); };
+        try (var layer = layer("a", true)) {
+            for (int zoom : new int[] {9, 10}) refined(layer, zoom, x(zoom), y(zoom), 30);
+            assertEquals(0, looked.get());
+            refined(layer, 12, x(12), y(12), 30);
+            assertTrue(looked.get() > 0 && looked.get() <= 4, looked + " tiles looked up");
+        }
+    }
+
+    /** The sea is looked for in the composite; one of its tiles mended without a neighbour can show land where there is sea. */
+    @Test void aCompositeTileWithoutItsNeighbourIsWaitedForAndHeals() throws Exception {
+        Set<String> missing = ConcurrentHashMap.newKeySet();
+        serveTiles(missing, (z, x, y) -> filled(30));
+        TerrariumTileSource[] made = new TerrariumTileSource[1];
+        composite = (z, x, y) -> made[0].mended(z, x, y);
+        try (var layer = layer("a", true); var tiles = tiles(layer)) {
+            made[0] = tiles;
+            // A tile whose seam is mended with a neighbour's pixels.
+            int rx = 899, ry = y(11);
+            for (boolean lacks = false; !lacks; ) {
+                missing.clear();
+                if (++rx > 935) { rx = 900; ry--; }
+                TileSeams.seamNeighbours(11, rx, ry, (z, x, y) -> missing.add(z + "/" + x + "/" + y));
+                if (missing.isEmpty()) continue;
+                try { tiles.mended(11, rx, ry); } catch (MissingTerrainException one) { lacks = true; }
+            }
+            int tx = rx * 2, ty = ry * 2;
+            double[] shore = new double[2];
+            place(12, tx, ty, 128, 128, shore);
+            ground = (east, north) -> east < shore[0] ? 6 : Double.NaN;
+            assertThrows(MissingTerrainException.class, () -> tiles.tile(12, tx, ty));
+            assertNothingKept(temp.resolve("processed"));
+            missing.clear();
+            assertEquals(6, tiles.tile(12, tx, ty)[128 * SIZE + 60], 1e-3);
+            assertTrue(Files.isRegularFile(temp.resolve("processed").resolve("12/" + tx + "/" + ty + ".ptile")), "a whole tile is kept again");
+        }
+    }
+
+    private void serveTiles(Set<String> missing, GlobalElevation.Tiles heights) {
+        server.createContext("/tiles/", exchange -> {
+            String name = exchange.getRequestURI().getPath().substring(7).replace(".png", "");
+            String[] at = name.split("/");
+            byte[] png = TerrariumTileSource.encode(heights.tile(Integer.parseInt(at[0]), Integer.parseInt(at[1]), Integer.parseInt(at[2])));
+            boolean lacking = missing.contains(name);
+            exchange.sendResponseHeaders(lacking ? 404 : 200, lacking ? -1 : png.length);
+            if (!lacking) exchange.getResponseBody().write(png);
+            exchange.close();
+        });
+    }
+
+    private TerrariumTileSource tiles(ElevationLayer... layers) throws IOException {
+        return new TerrariumTileSource(base.resolve("tiles/"), temp.resolve("tiles"), true, 16, 4, Duration.ofSeconds(20), List.of(layers), true)
+                .withProcessedCache(temp.resolve("processed"), String.join("+", Arrays.stream(layers).map(ElevationLayer::id).toList()));
     }
 
     private void assertUnmade(IslandsDemElevation layer, int zoom, String why) {
