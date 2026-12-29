@@ -1,0 +1,4 @@
+// The benchmarks need a game's heap; Gradle's test worker default is far smaller and trips the memory-pressure limits.
+allprojects {
+    tasks.withType(Test).configureEach { maxHeapSize = System.getenv('EARTH_BENCH_HEAP') ?: '4g' }
+}

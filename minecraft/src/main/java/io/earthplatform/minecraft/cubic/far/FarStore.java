@@ -20,6 +20,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -93,11 +94,7 @@ public final class FarStore implements AutoCloseable {
     private final LinkedHashMap<Long, PendingOp> pendingPuts = new LinkedHashMap<>();
     private final ArrayDeque<PendingOp> pendingRemoves = new ArrayDeque<>();
     private final AtomicBoolean drainScheduled = new AtomicBoolean();
-    /** Bounded per-key removal epochs with monotonic floor so long sessions cannot leak unbounded epoch entries. */
-    private final Object epochLock = new Object();
-    private final Long2IntOpenHashMap epochs = new Long2IntOpenHashMap();
-    private int epochFloor = 0;
-    private int maxEpoch = 0;
+    private final Epochs epochs = new Epochs();
     /** Keys taken out whose empty record is not written yet, which read as absent meanwhile. */
     private final Map<Long, Integer> removing = new ConcurrentHashMap<>();
     private final AtomicLong hits = new AtomicLong(), misses = new AtomicLong(), puts = new AtomicLong();
@@ -109,6 +106,44 @@ public final class FarStore implements AutoCloseable {
     private long storedBytes, writtenSinceTrim;
 
     private record PendingOp(long key, int epoch, boolean remove, boolean preFramed, @Nullable byte[] bytes, @Nullable Supplier<byte[]> supplier) {}
+
+    /**
+     * How often the ground under each key changed this session. Whoever makes a column reads its key's epoch before
+     * reading the ground, and the column is kept only while that is still the key's epoch. Bounded, with a monotonic
+     * floor, so long sessions cannot leak entries.
+     */
+    static final class Epochs {
+        private final Long2IntOpenHashMap changed = new Long2IntOpenHashMap();
+        /** The epoch of every key not in {@link #changed}; higher than any given out before it was last raised. */
+        private int floor = 0;
+        private int highest = 0;
+
+        Epochs() { changed.defaultReturnValue(-1); }
+
+        synchronized int of(long key) { return Math.max(floor, changed.get(key)); }
+
+        synchronized void bump(long key) {
+            int next = of(key) + 1;
+            if (next < 0) next = 1;
+            if (next > highest) highest = next;
+            if (changed.size() >= MAX_EPOCHS && !changed.containsKey(key)) {
+                reset();
+                next = floor;
+            }
+            changed.put(key, next);
+        }
+
+        /** Every key's ground may have changed. */
+        synchronized void reset() {
+            int advanced = highest + 1;
+            if (advanced < 0) advanced = 1;
+            floor = highest = advanced;
+            changed.clear();
+            changed.trim();
+        }
+
+        synchronized int tracked() { return changed.size(); }
+    }
 
     private record PreparedWrite(long key, boolean remove, @Nullable byte[] recordBytes, int packedLength) {}
 
@@ -122,7 +157,6 @@ public final class FarStore implements AutoCloseable {
         this.limit = limit;
         this.stamp = stamp;
         this.log = log;
-        this.epochs.defaultReturnValue(-1);
         writer.execute(this::open);
     }
 
@@ -133,6 +167,8 @@ public final class FarStore implements AutoCloseable {
     public void empty() {
         if (closed) return;
         ready = false;
+        // Columns still being made were made from the ground as it was before: they must not come in afterwards.
+        epochs.reset();
         writer.execute(() -> {
             List<PendingOp> droppedRemoves;
             synchronized (writeLock) {
@@ -241,7 +277,9 @@ public final class FarStore implements AutoCloseable {
     /**
      * Walks the store directory to populate {@link #existingRegions} (when {@code populateIndex} is true) and,
      * if {@link #limit} is positive and exceeded, deletes the files used longest ago until the store fits in
-     * nine tenths of its limit. {@code keep}, if non-null, is the region just written and is skipped.
+     * nine tenths of its limit. {@code keep}, if non-null, is the region just written and is skipped. An open file
+     * counts by its region's own size: Windows lists a file at the size it had when it was last closed, so a session's
+     * new files were all listed as empty and the store grew past its limit until the world was opened again.
      */
     private void scanExistingAndTrim(@Nullable Path keep, boolean populateIndex) throws IOException {
         if (!Files.isDirectory(directory)) return;
@@ -262,8 +300,9 @@ public final class FarStore implements AutoCloseable {
                         Map.Entry<Long, Region> entry = live.get(file);
                         long used = entry != null ? entry.getValue().usedMillis : attributes.lastModifiedTime().toMillis();
                         long nano = entry != null ? entry.getValue().used : Long.MIN_VALUE;
-                        files.add(new Kept(file, rk, attributes.size(), used, nano));
-                        total[0] += attributes.size();
+                        long size = entry != null ? entry.getValue().sizeOnDisk(attributes.size()) : attributes.size();
+                        files.add(new Kept(file, rk, size, used, nano));
+                        total[0] += size;
                     }
                 }
                 return FileVisitResult.CONTINUE;
@@ -279,14 +318,19 @@ public final class FarStore implements AutoCloseable {
         for (Kept kept : files) {
             if (total[0] <= target) break;
             if (kept.file.equals(keep)) continue;
-            Map.Entry<Long, Region> entry = live.get(kept.file);
-            if (entry != null) {
-                existingRegions.remove(entry.getKey());
-                entry.getValue().delete();
-                regions.remove(entry.getKey(), entry.getValue());
+            // Another program (a backup, a virus scanner) can hold a file: it still counts, and a later trim tries again.
+            Region region = kept.regionKey == null ? null : regionByKey(kept.regionKey);
+            if (region != null && region.file.equals(kept.file)) {
+                // Through its region even if it was closed when listed: a reader may have opened it since.
+                existingRegions.remove(kept.regionKey);
+                if (!region.delete()) {
+                    existingRegions.add(kept.regionKey);
+                    continue;
+                }
+                regions.remove(kept.regionKey, region);
             } else {
-                if (kept.regionKey != null) existingRegions.remove(kept.regionKey);
-                Files.deleteIfExists(kept.file);
+                try { Files.deleteIfExists(kept.file); }
+                catch (IOException held) { continue; }
             }
             total[0] -= kept.size;
             removed++;
@@ -307,35 +351,11 @@ public final class FarStore implements AutoCloseable {
     /** How often a key has been taken out so far; given to {@link #put} with a column made from the ground as it is now. */
     public int epoch(long key) {
         if (Far.level(key) < Far.MIN_LEVEL) return 0;
-        synchronized (epochLock) {
-            int value = epochs.get(key);
-            return value < 0 ? epochFloor : Math.max(epochFloor, value);
-        }
-    }
-
-    private void bumpEpoch(long key) {
-        synchronized (epochLock) {
-            int current = epochs.get(key);
-            int next = (current < 0 ? epochFloor : Math.max(epochFloor, current)) + 1;
-            if (next < 0) next = 1;
-            if (next > maxEpoch) maxEpoch = next;
-            if (epochs.size() >= MAX_EPOCHS && !epochs.containsKey(key)) {
-                int advanced = maxEpoch + 1;
-                if (advanced < 0) advanced = 1;
-                epochFloor = advanced;
-                maxEpoch = advanced;
-                epochs.clear();
-                epochs.trim();
-                next = advanced;
-            }
-            epochs.put(key, next);
-        }
+        return epochs.of(key);
     }
 
     /** For tests: current tracked entries in the bounded epoch map. */
-    int trackedEpochs() {
-        synchronized (epochLock) { return epochs.size(); }
-    }
+    int trackedEpochs() { return epochs.tracked(); }
 
     /** Any thread. The column kept for a key, as it was given to {@link #put}, or null. */
     @Nullable public byte[] get(long key) {
@@ -385,9 +405,10 @@ public final class FarStore implements AutoCloseable {
     /** Any thread. Takes a column out, as when the ground under it changed; it reads as absent from now on. */
     public void remove(long key) {
         if (closed || Far.level(key) < Far.MIN_LEVEL) return;
-        bumpEpoch(key);
         removing.merge(key, 1, Integer::sum);
         synchronized (writeLock) {
+            // Together with taking its place in the queue, so no column of the new epoch gets in before the removal.
+            epochs.bump(key);
             pendingPuts.remove(key);
             pendingRemoves.addLast(new PendingOp(key, 0, true, false, null, null));
         }
@@ -396,6 +417,8 @@ public final class FarStore implements AutoCloseable {
 
     private void enqueuePut(PendingOp op) {
         synchronized (writeLock) {
+            // Already out of date: it must not take the place of a newer column still waiting to be written.
+            if (epoch(op.key) != op.epoch) return;
             pendingPuts.remove(op.key);
             pendingPuts.put(op.key, op);
             if (pendingPuts.size() > MAX_PENDING_PUTS) {
@@ -742,14 +765,17 @@ public final class FarStore implements AutoCloseable {
                 int totalBytes = 0;
                 List<byte[]> toWrite = new ArrayList<>(batch.size());
                 List<PreparedWrite> applied = new ArrayList<>(batch.size());
+                Set<Long> adding = new HashSet<>();
                 for (PreparedWrite w : batch) {
                     if (w.remove) {
-                        if (!index.containsKey(w.key)) continue;
+                        // One put earlier in this batch is not in the index yet, and must go all the same.
+                        if (!index.containsKey(w.key) && !adding.contains(w.key)) continue;
                         byte[] tombstone = frameTombstone(w.key);
                         toWrite.add(tombstone);
                         applied.add(w);
                         totalBytes += tombstone.length;
                     } else if (w.recordBytes != null) {
+                        adding.add(w.key);
                         toWrite.add(w.recordBytes);
                         applied.add(w);
                         totalBytes += w.recordBytes.length;
@@ -855,12 +881,21 @@ public final class FarStore implements AutoCloseable {
             index = null;
         }
 
-        void delete() {
+        /** The file's size now; {@code listed}, what its folder says, is right only while the file is closed. */
+        long sizeOnDisk(long listed) {
+            rwLock.readLock().lock();
+            try { return channel != null ? size : listed; }
+            finally { rwLock.readLock().unlock(); }
+        }
+
+        /** Whether the file is gone; one that another program holds stays, and is tried again the next time. */
+        boolean delete() {
             rwLock.writeLock().lock();
             try {
                 closeLocked();
                 try { Files.deleteIfExists(file); }
-                catch (IOException ignored) { /* it is dropped again the next time it fails */ }
+                catch (IOException held) { return false; }
+                return true;
             } finally {
                 rwLock.writeLock().unlock();
             }
