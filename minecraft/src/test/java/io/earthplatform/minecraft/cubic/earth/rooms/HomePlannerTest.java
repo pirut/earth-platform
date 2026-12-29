@@ -383,6 +383,79 @@ class HomePlannerTest {
         return n;
     }
 
+    @Test
+    void aWindowBesideAWalledUpScrapGetsGlass() {
+        // The corner at 96, -57 is cut off from the home, so the plan fills it, and the gap at 98, -57 is the window's last open face.
+        HomeFixture home = HomeFixture.of(HomeFixture.Marks.ENTRY, "L", HomeFixture.ell(10, 13, 6.82, 7.9), 11, 4, false, 4, 127L, 4);
+        HomePlan plan = HomePlanner.plan(home.shape());
+        assertTrue(plan.furnished() && home.shape().window(97, 0, -57) && home.shape().inside(96, -57));
+        for (int h = 1; h <= 2; h++) {
+            assertEquals(Element.WALL, HomeCell.element(plan.at(96, 0, h, -57)));
+            assertEquals(Element.GLASS, HomeCell.element(plan.at(98, 0, h, -57)));
+        }
+        assertEquals(0, darkened(home, plan).size());
+    }
+
+    @Test
+    void noWindowGoesDarkOnRandomOutlines() {
+        Random random = new Random(4252);
+        int[] homes = new int[2], furnished = new int[2], glazed = new int[2];
+        List<String> dark = new ArrayList<>(), ways = new ArrayList<>();
+        for (int i = 0; i < 6000; i++) {
+            double w = 7 + random.nextDouble() * 12, d = 7 + random.nextDouble() * 9;
+            double cutW = 1.5 + random.nextDouble() * (w - 4), cutD = 1.5 + random.nextDouble() * (d - 4), stem = 3 + random.nextDouble() * (w - 4), at = random.nextDouble() * (w - stem);
+            double[] outline = switch (i % 3) {
+                case 0 -> HomeFixture.rectangle(w, d);
+                case 1 -> HomeFixture.ell(w, d, cutW, cutD);
+                default -> new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2 - cutD, -w/2 + at + stem, d/2 - cutD, -w/2 + at + stem, d/2, -w/2 + at, d/2, -w/2 + at, d/2 - cutD, -w/2, d/2 - cutD};
+            };
+            int angle = random.nextInt(360), street = random.nextInt(outline.length / 2), bay = 3 + random.nextInt(2);
+            boolean terraced = i % 3 == 0 && random.nextBoolean();
+            long seed = random.nextInt(1 << 30);
+            int[] floors = HomeFixture.storeys(1 + random.nextInt(4), random.nextInt(5));
+            for (HomeFixture.Marks marks : HomeFixture.Marks.values()) {
+                HomeFixture home = HomeFixture.of(marks, i % 3 == 0 ? "rectangle" : i % 3 == 1 ? "L" : "T", outline, angle, street, terraced, bay, seed, floors);
+                HomePlan plan = HomePlanner.plan(home.shape());
+                int m = marks.ordinal();
+                homes[m]++;
+                if (plan.furnished()) furnished[m]++;
+                boolean[] glass = {false};
+                each(home.shape(), plan, (x, f, h, z, cell) -> glass[0] |= HomeCell.element(cell) == Element.GLASS);
+                if (glass[0]) glazed[m]++;
+                for (String window : darkened(home, plan)) dark.add(marks + " " + home.name() + " " + window);
+                String way = plan.floors() == 0 ? null : wayRound(home, plan);
+                if (way != null) ways.add(marks + " " + way);
+            }
+        }
+        System.out.printf("Random outlines, street and entry marks: %s tried, %s furnished, %s with glass. Windows gone dark: %d. Ways round the door: %d %s%n",
+                Arrays.toString(homes), Arrays.toString(furnished), Arrays.toString(glazed), dark.size(), ways.size(), ways.stream().limit(3).toList());
+        assertTrue(dark.isEmpty(), () -> dark.size() + " windows, such as " + dark.subList(0, Math.min(5, dark.size())));
+        assertTrue(ways.isEmpty());
+    }
+
+    /**
+     * Ground floor windows that looked outdoors in the bare shell and no longer do. Goes only by the blocks the shell
+     * and the finished plan put in the world: anything but glass and thin air blocks a view.
+     */
+    private static List<String> darkened(HomeFixture home, HomePlan plan) {
+        HomeShape s = home.shape();
+        List<String> dark = new ArrayList<>();
+        for (List<Integer> wall : home.walls()) for (int h = 1; h <= 2; h++) {
+            int x = wall.get(0), z = wall.get(1);
+            if (!s.window(x, 0, z) || s.entry(x, z) || HomeCell.element(plan.at(x, 0, h, z)) != Element.EMPTY) continue;
+            int before = 0, after = 0;
+            for (Side side : Side.values()) {
+                int px = x + side.dx, pz = z + side.dz;
+                if (s.inside(px, pz) || home.walls().contains(List.of(px, pz))) continue;
+                before++;
+                Element e = HomeCell.element(plan.at(px, 0, h, pz));
+                if (e == Element.EMPTY || e == Element.AIR || e == Element.PASSAGE || e == Element.GLASS) after++;
+            }
+            if (before > 0 && after == 0) dark.add("window " + x + ", " + h + ", " + z);
+        }
+        return dark;
+    }
+
     /** A room with one block of wall round it. */
     private static HomeShape.Builder box(int minX, int minZ, int width, int depth, int x0, int x1, int z0, int z1) {
         HomeShape.Builder b = new HomeShape.Builder(minX, minZ, width, depth).floors(3);

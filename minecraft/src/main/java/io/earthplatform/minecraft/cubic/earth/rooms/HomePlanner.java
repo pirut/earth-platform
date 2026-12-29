@@ -95,7 +95,7 @@ public final class HomePlanner {
                 int wall = i + step * k;
                 if (avoidable(i, step, across, thick, k)) continue;
                 int gaps = (solid(wall + across) ? 0 : 1) + (solid(wall - across) ? 0 : 1);
-                int shades = (shades(wall + across) ? 1 : 0) + (shades(wall - across) ? 1 : 0);
+                int shades = (shades(wall + across) ? 1 : 0) + (shades(wall - across) ? 1 : 0) + (shades(wall) ? 1 : 0);
                 int value = (site.outerWall[wall + across] ? 1 : 0) + (site.outerWall[wall - across] ? 1 : 0)
                         + (shape.entry(site.shapeIndex(wall)) ? 40 : 0) - 3 * gaps - 3 * shades;
                 if (value > worth) {
@@ -136,13 +136,14 @@ public final class HomePlanner {
     /** True for the inside, and for outer wall the shell is known to have. */
     private boolean solid(int cell) { return site.inside[cell] || site.outerWall[cell] && !shape.implied(site.shapeIndex(cell)); }
 
-    /** True if closing this gap would cover the only open face of a ground floor window. */
+    /** True if a wall or door in this gap would cover the only open face of a ground floor window. */
     private boolean shades(int gap) {
         if (solid(gap)) return false;
         for (int step : site.step) {
             int pane = gap + step, faces = 0;
             if (site.inside[pane] || !solid(pane) || (site.windows[pane] & 1) == 0) continue;
-            for (int s : site.step) if (!solid(pane + s)) faces++;
+            // A scrap cut off from the home is no open face: the plan fills it.
+            for (int s : site.step) if (!solid(pane + s) && !(site.onShape(pane + s) && shape.cell(site.shapeIndex(pane + s)) == HomeShape.INSIDE)) faces++;
             if (faces == 1) return true;
         }
         return false;
