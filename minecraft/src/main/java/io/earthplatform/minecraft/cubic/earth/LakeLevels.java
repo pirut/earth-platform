@@ -215,7 +215,7 @@ final class LakeLevels {
     /** Parts whose answers are known. */
     int known() { return known.size(); }
 
-    /** Answers kept for threads that wait for them. */
+    /** Answers kept for threads that wait for them. For tests and reports only: read without the locks, so the count may be stale. */
     int held() {
         int held = 0;
         for (Long2ObjectOpenHashMap<Found> found : handed) if (found != null) held += found.size();
@@ -869,16 +869,21 @@ final class LakeLevels {
             for (int k : elsewhere) piece[k] = far;
             for (int[] side : apart(elsewhere.toIntArray(), far)) {
                 int reach = 0, mouth = 0;
-                boolean within = false, ashore = false;
+                boolean within = false, ashore = false, on = false;
                 for (int k : side) {
                     reach = Math.max(reach, distance[k]);
                     within |= distance[k] == 0;
                     for (int d = 0; d < 4; d++) ashore |= next[4 * k + d] < 0 || next[4 * k + d] >= n;
+                    for (int d = 0; d < 4; d++) {
+                        int other = next[4 * k + d];
+                        on |= other >= 0 && other < n && piece[other] != own && piece[other] != others && piece[other] != piece[k];
+                    }
                     for (int d = 0; d < 4; d++) if (next[4 * k + d] >= 0 && next[4 * k + d] < n && piece[next[4 * k + d]] == own) { mouth++; break; }
                 }
                 // A canal round the back of an island lies within the middle, by its shape. A pit in the lake does too, but
                 // is open all round, and bad readings amid open water are no water of their own, however few.
-                boolean leaves = within ? ashore && side.length * 2.5 >= (double) mouth * mouth : reach * 2 >= mouth * SIDEWAYS;
+                // Outside the middle too: what leaves lies at a shore or an island, or leads on to water past the pool.
+                boolean leaves = within ? ashore && side.length * 2.5 >= (double) mouth * mouth : (ashore || on) && reach * 2 >= mouth * SIDEWAYS;
                 for (int k : side) piece[k] = leaves ? mark : within ? own : others;
             }
             IntArrayList kept = new IntArrayList();

@@ -842,7 +842,10 @@ class LakeLevelsTest {
             int[] p = {random.nextInt(321) - 160, random.nextInt(321) - 160, 8 + random.nextInt(53), 8 + random.nextInt(53), (6 + random.nextInt(35)) * (random.nextBoolean() ? 1 : -1)};
             if (Math.hypot(Math.abs(p[0]) + p[2] / 2.0, Math.abs(p[1]) + p[3] / 2.0) < 173 - 12) patches.add(p);
         }
-        List<int[]> columns = columns(lake, -172, -172, 173, 173, 8);
+        patchesLeaveNoMark(lake, columns(lake, -172, -172, 173, 173, 8), patches);
+    }
+
+    private static void patchesLeaveNoMark(Wet lake, List<int[]> columns, List<int[]> patches) {
         for (int[] p : patches) {
             LakeLevels levels = Country.of(lake, (x, z) -> lake.at(x, z) && Math.abs(x - p[0]) * 2 < p[2] && Math.abs(z - p[1]) * 2 < p[3] ? 100 + p[4] : 100).levels();
             for (int[] at : columns) {
@@ -850,6 +853,21 @@ class LakeLevelsTest {
                 assertTrue(answer.level() && Math.abs(answer.surface() - 100) < 0.5, Arrays.toString(p) + " at " + at[0] + "," + at[1] + ": " + answer);
             }
         }
+    }
+
+    @Test
+    void badReadingsInTheSmallerHalfOfALakeLeaveNoHoleOrTower() {
+        // Two round basins, and two joined by a wide band. The patches lie in the smaller basin, away from the middle of the pool.
+        Wet basins = either(circle(-150, 0, 173), circle(101, 0, 112));
+        patchesLeaveNoMark(basins, columns(basins, -323, -173, 213, 173, 8), List.of(new int[] {110, 0, 48, 48, 21}));
+        Wet lake = either(either(circle(0, 0, 200), circle(220, 0, 135)), (x, z) -> x >= 0 && x < 220 && Math.abs(z) < 135);
+        List<int[]> patches = new ArrayList<>(List.of(new int[] {280, 0, 44, 44, -25}, new int[] {280, 0, 44, 44, 25}));
+        Random random = new Random(432);
+        while (patches.size() < 300) {
+            int[] p = {220 + random.nextInt(135), random.nextInt(261) - 130, 8 + random.nextInt(49), 8 + random.nextInt(49), (6 + random.nextInt(35)) * (random.nextBoolean() ? 1 : -1)};
+            if (Math.hypot(p[0] - 220 + p[2] / 2.0, Math.abs(p[1]) + p[3] / 2.0) < 135 - 12) patches.add(p);
+        }
+        patchesLeaveNoMark(lake, columns(lake, -200, -200, 355, 200, 8), patches);
     }
 
     @Test
