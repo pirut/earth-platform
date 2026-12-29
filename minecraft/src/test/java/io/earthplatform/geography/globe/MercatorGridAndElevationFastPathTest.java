@@ -100,19 +100,26 @@ class MercatorGridAndElevationFastPathTest {
             for (double z : rows) {
                 double[] alone = onNewThread(() -> ask(grid, z));
                 for (double metres : new double[]{-1900.0, -700.0, -512.0, -3.5, 0.25, 40.0, 512.0, 600.0, 1900.0, 4096.0}) {
-                    double[] after = onNewThread(() -> {
+                    String at = " at z " + z + " mpb " + mpb;
+                    assertSameBits(alone, onNewThread(() -> {
                         ask(grid, z + metres / mpb);
+                        return ask(grid, z);
+                    }), at + " after a row " + metres + " m away");
+                    // Apart from the row above: another scale between would push that row out and hide it.
+                    assertSameBits(alone, onNewThread(() -> {
                         ask(other, z);
                         // Zero's other sign compares equal to it, so the two share a cache entry.
                         if (z == 0) ask(grid, -z);
                         return ask(grid, z);
-                    });
-                    for (int i = 0; i < alone.length; i++)
-                        assertEquals(Double.doubleToLongBits(alone[i]), Double.doubleToLongBits(after[i]),
-                                "answer " + i + " at z " + z + " mpb " + mpb + " after a row " + metres + " m away");
+                    }), at + " after another scale");
                 }
             }
         }
+    }
+
+    private static void assertSameBits(double[] alone, double[] after, String where) {
+        for (int i = 0; i < alone.length; i++)
+            assertEquals(Double.doubleToLongBits(alone[i]), Double.doubleToLongBits(after[i]), "answer " + i + where);
     }
 
     /** Latitude, scale, and both again through {@code geographic} and the ground size of a block. */
