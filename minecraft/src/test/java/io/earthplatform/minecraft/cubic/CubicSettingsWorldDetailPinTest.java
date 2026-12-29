@@ -230,11 +230,11 @@ class CubicSettingsWorldDetailPinTest {
         assertFalse(switched.shoreV2(), "choosing v1 leaves v2, as it does for relief");
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
-        for (String token : new String[]{"cityStyle=streets-v4", "shore=v2", "cityHeights=city-heights-3dep-v1",
+        for (String token : new String[]{"cityStyle=streets-v4", "shore=v2.1", "cityHeights=city-heights-3dep-v1",
                 "roadRules=v1", "countries=EPC3", "skyline=v1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2"), city.farFingerprint());
+                .replace("shore=v1", "shore=v2.1"), city.farFingerprint());
         assertEquals(open(plain).credits(), city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
@@ -432,7 +432,7 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals("v1".equals(forest), earth.forestV1());
         String stamp = "";
         if (!relief.isEmpty()) stamp = "relief=" + relief;
-        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + shore;
+        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.1" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
