@@ -225,6 +225,10 @@ class CubicSettingsWorldDetailPinTest {
         clearPinProperties();
         CityEarthGenerator city = assertInstanceOf(CityEarthGenerator.class, open(streets));
         assertTrue(city.streetCities() && city.horizonCities() && city.detailedCities() && city.shoreV2());
+        EarthGenerator switched = open(streets);
+        switched.enableShoreV1();
+        assertFalse(switched.shoreV2(), "choosing v1 leaves v2, as it does for relief");
+        assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
         for (String token : new String[]{"cityStyle=streets-v4", "shore=v2", "cityHeights=city-heights-3dep-v1",
                 "roadRules=v1", "countries=EPC3", "skyline=v1"})

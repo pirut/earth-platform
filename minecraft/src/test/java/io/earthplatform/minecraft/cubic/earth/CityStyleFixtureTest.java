@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Registry;
 import net.minecraft.nbt.CompoundTag;
@@ -330,8 +331,9 @@ class CityStyleFixtureTest {
         @Override CompoundTag blockEntity(int x, int y, int z, BlockState placed) {
             asked.incrementAndGet();
             assertTrue(placed.is(Blocks.CHEST));
+            if (Math.floorMod(y, 5) == 1) return null;
             CompoundTag tag = new CompoundTag();
-            // A tag of the wrong kind must be dropped, never saved beside a chest.
+            // A tag of the wrong kind must never be saved beside a chest.
             tag.putString("id", Math.floorMod(y, 5) == 0 ? "minecraft:sign" : "minecraft:chest");
             tag.putString("asked", x + "," + y + "," + z);
             return tag;
@@ -365,7 +367,7 @@ class CityStyleFixtureTest {
                 List<CompoundTag> tags = new ArrayList<>();
                 var cube = city.generate(c[0], c[1], c[2], tags, new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
                 Map<String, CompoundTag> at = new HashMap<>();
-                for (CompoundTag tag : tags) if (tag.contains("asked"))
+                for (CompoundTag tag : tags) if (tag.getString("id").equals("minecraft:chest"))
                     assertNull(at.put(tag.getInt("x") + "," + tag.getInt("y") + "," + tag.getInt("z"), tag));
                 for (int i = 0; i < 4096; i++) {
                     BlockState state = cube.getBlockState(i & 15, i >> 8, i >> 4 & 15);
@@ -374,10 +376,10 @@ class CityStyleFixtureTest {
                     chests++;
                     facings.add(state.getValue(ChestBlock.FACING));
                     CompoundTag tag = at.remove(x + "," + y + "," + z);
-                    if (Math.floorMod(y, 5) == 0) assertNull(tag);
+                    assertNotNull(tag, "a chest without a tag is invisible");
+                    if (Math.floorMod(y, 5) <= 1) assertEquals(Set.of("id", "x", "y", "z"), tag.getAllKeys());
                     else {
                         tagged++;
-                        assertEquals("minecraft:chest", tag.getString("id"));
                         assertEquals(x + "," + y + "," + z, tag.getString("asked"));
                     }
                 }
@@ -386,6 +388,21 @@ class CityStyleFixtureTest {
             assertTrue(asked.get() > 0 && tagged > 100 && chests > tagged, chests + " chests, " + tagged + " with data");
             assertEquals(4, facings.size(), "oriented states reach the cube");
         }
+    }
+
+    @Test void everyRoomBlockGetsATagOfItsOwnKind() {
+        BlockPos pos = new BlockPos(-5, 70, 900);
+        Map.of(Blocks.RED_BED, "bed", Blocks.CHEST, "chest", Blocks.TRAPPED_CHEST, "trapped_chest", Blocks.OAK_SIGN, "sign",
+                Blocks.WHITE_BANNER, "banner", Blocks.FURNACE, "furnace", Blocks.BARREL, "barrel").forEach((block, id) -> {
+            CompoundTag wrong = new CompoundTag();
+            wrong.putString("id", "minecraft:beacon");
+            for (CompoundTag made : List.of(new CompoundTag(), wrong)) {
+                CompoundTag tag = CityEarthGenerator.blockEntityTag(block.defaultBlockState(), made, pos);
+                assertEquals("minecraft:" + id, tag.getString("id"));
+                assertEquals(List.of(-5, 70, 900), List.of(tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
+            }
+        });
+        assertNull(CityEarthGenerator.blockEntityTag(Blocks.STONE.defaultBlockState(), new CompoundTag(), pos));
     }
 
     @Test void olderStylesNeverMakeRoomsOrUses() throws Exception {
@@ -420,6 +437,15 @@ class CityStyleFixtureTest {
                 assertTrue(inferred[0] > 0, "the fixture is built up at level " + level);
                 assertEquals(List.of(x, z, voxel, inferred[0]), asked);
                 assertEquals(123, fixed[0]);
+                // No lift, no building: the ground keeps its own surface.
+                var ground = streets.surface(x, z, 0, EarthGenerator.DRY, 0);
+                for (int none : new int[]{0, -4}) {
+                    int[] flat = {0, EarthGenerator.DRY};
+                    CityHorizon horizon = new CityHorizon(streets, level, c, c, (hx, hz, v, lift) -> none);
+                    horizon.raise(x, z, flat);
+                    assertEquals(0, flat[0]);
+                    assertSame(ground, horizon.surface(x, z, 0, EarthGenerator.DRY, 0, ground));
+                }
             }
         }
     }

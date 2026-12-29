@@ -9,10 +9,32 @@ public enum CityUse {
     /** Nothing on the map says, and neither does the building's shape. Always the answer in styles before streets-v4. */
     UNKNOWN;
 
-    /** The use an OpenMapTiles {@code poi} feature gives the building it stands in, or UNKNOWN when it says nothing. */
+    /**
+     * The use an OpenMapTiles {@code poi} feature gives the building it stands in, or UNKNOWN when it says nothing. The
+     * subclass is the mapped tag itself, so it wins where the broader class would mislead: a post box is not a post office.
+     */
     static CityUse ofPoi(String kind, String subclass) {
-        CityUse exact = poi(subclass);
-        return exact != UNKNOWN ? exact : poi(kind);
+        if (kind.equals("office")) return OFFICE; // a university's office is not a university
+        return switch (subclass) {
+            case "post_box", "parcel_locker", "artwork", "ruins" -> UNKNOWN;
+            case "books" -> RETAIL;
+            default -> {
+                CityUse exact = poi(subclass);
+                yield exact != UNKNOWN ? exact : kind.equals("stadium") && !subclass.isEmpty() ? UNKNOWN : poi(kind);
+            }
+        };
+    }
+
+    /**
+     * Whether such a point names the whole building, not one of the tenants it may share it with. A place of worship is
+     * known by its class: its subclass is the religion.
+     */
+    static boolean whole(String kind, String subclass) {
+        return kind.equals("place_of_worship") || !kind.equals("office") && switch (subclass.isEmpty() ? kind : subclass) {
+            case "hospital", "school", "kindergarten", "college", "university", "place_of_worship", "town_hall", "townhall",
+                    "hotel", "hostel", "motel", "museum", "theatre", "cinema", "stadium" -> true;
+            default -> false;
+        };
     }
 
     private static CityUse poi(String name) {

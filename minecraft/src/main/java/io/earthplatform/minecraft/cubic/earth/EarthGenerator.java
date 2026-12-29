@@ -644,7 +644,7 @@ public class EarthGenerator extends SurfaceGenerator {
     public boolean reliefV1() { return reliefV1; }
     public void enableReliefV2() { reliefV2 = true; reliefV1 = false; }
     public boolean reliefV2() { return reliefV2; }
-    public void enableShoreV1() { shoreV1 = true; }
+    public void enableShoreV1() { shoreV1 = true; shoreV2 = false; }
     /** Whether shore v1's rules apply, as they do in v2 too. */
     public boolean shoreV1() { return shoreV1; }
     public void enableShoreV2() { shoreV1 = shoreV2 = true; }

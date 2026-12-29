@@ -2,7 +2,10 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 
-/** Ground materials of worlds pinned to {@code earth.shore=v2}, which start from v1's. <b>Beaches plug in here.</b> */
+/**
+ * Ground materials of worlds pinned to {@code earth.shore=v2}, which start from v1's. <b>Beach materials plug in here.</b>
+ * This covers surface materials only. Ground heights, water depth and where the coast runs stay in {@link EarthGenerator}.
+ */
 final class EarthShoreV2 {
     private EarthShoreV2() {}
 

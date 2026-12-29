@@ -405,8 +405,14 @@ public final class CitySource {
             Building whole = lot.edges == 0 ? lot.building : join(lot, pieces);
             double[] outline = whole.rings.getFirst();
             // Measure at the whole footprint's centre: this lot's own centre depends on the side that asked.
-            Rectangle2D box = area(List.of(outline)).getBounds2D();
-            double scale = projection.groundMetresPerBlock(box.getCenterX(), box.getCenterY());
+            double west = outline[0], east = west, north = outline[1], south = north;
+            for (int i = 2; i < outline.length; i += 2) {
+                west = Math.min(west, outline[i]);
+                east = Math.max(east, outline[i]);
+                north = Math.min(north, outline[i + 1]);
+                south = Math.max(south, outline[i + 1]);
+            }
+            double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
             long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
             return whole.withUse(CityUses.of(pieces, squareMetres, whole.height, whole.base));
         }

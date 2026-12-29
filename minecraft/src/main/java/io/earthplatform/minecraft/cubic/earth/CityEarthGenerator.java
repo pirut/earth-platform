@@ -27,6 +27,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -105,7 +107,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         source = style.atLeast(Style.HORIZON_V3)
                 ? new CitySource(world, grid(), online, CityRegions::at, style.atLeast(Style.STREETS_V4))
                 : new CitySource(world, grid(), online);
-        this.heights = style.atLeast(Style.STREETS_V4) ? CityHeightSource.streets() : CityHeightSource.INFERRED;
+        this.heights = style.atLeast(Style.STREETS_V4) ? CityHeightSource.streets(grid(), world, online) : CityHeightSource.INFERRED;
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
         this.cityClimate = climate;
@@ -150,6 +152,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         var made = source.query(x0, z0, width, true);
         var raced = shoreContext.putIfAbsent(key, made);
         return raced == null ? made : raced;
+    }
+    @Override public CitySource.Features nearby(int x0, int z0, int width) {
+        MinecraftServer current = server;
+        if (current != null && current.isSameThread())
+            throw new MissingTerrainException("Awaiting the surroundings of a building at " + x0 + ", " + z0);
+        return source.query(x0, z0, width);
     }
     @Override public int surveyedHeight(CitySource.Building feature) { return detailed ? CityHeights.height(feature, grid()) : 0; }
 
@@ -488,17 +496,32 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
                 BlockState state = section.getBlockState(i & 15, y, i >> 4);
                 if (!state.hasBlockEntity()) continue;
                 CompoundTag made = cell.blockEntity((cy << 4) + y, state);
-                if (made == null) continue;
-                ResourceLocation id = ResourceLocation.tryParse(made.getString("id"));
-                BlockEntityType<?> type = id == null ? null : BuiltInRegistries.BLOCK_ENTITY_TYPE.get(id);
-                if (type == null || !type.isValid(state)) continue;
-                CompoundTag tag = made.copy(); // a plan's own tags are shared between workers
-                tag.putInt("x", (cx << 4) + (i & 15));
-                tag.putInt("y", (cy << 4) + y);
-                tag.putInt("z", (cz << 4) + (i >> 4));
-                out.add(tag);
+                CompoundTag tag = made == null ? null
+                        : blockEntityTag(state, made, new BlockPos((cx << 4) + (i & 15), (cy << 4) + y, (cz << 4) + (i >> 4)));
+                if (tag != null) out.add(tag);
             }
         }
+    }
+
+    /**
+     * A room's tag at its own block. Without a tag clients have no block entity and draw no bed, chest, sign or banner, so
+     * one that is missing its id or meant for another block becomes the bare tag of a new one.
+     */
+    @Nullable static CompoundTag blockEntityTag(BlockState state, CompoundTag made, BlockPos pos) {
+        ResourceLocation id = ResourceLocation.tryParse(made.getString("id"));
+        BlockEntityType<?> type = made.contains("id") && id != null ? BuiltInRegistries.BLOCK_ENTITY_TYPE.get(id) : null;
+        CompoundTag tag;
+        if (type != null && type.isValid(state)) tag = made.copy(); // a plan's own tags are shared between workers
+        else {
+            BlockEntity fresh = state.getBlock() instanceof EntityBlock block ? block.newBlockEntity(pos, state) : null;
+            if (fresh == null) return null;
+            tag = new CompoundTag();
+            tag.putString("id", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(fresh.getType()).toString());
+        }
+        tag.putInt("x", pos.getX());
+        tag.putInt("y", pos.getY());
+        tag.putInt("z", pos.getZ());
+        return tag;
     }
 
     private static boolean overwritten(CityPlan plan, int cx, int cz, BlockPos pos) {

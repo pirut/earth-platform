@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.MercatorGrid;
 import java.util.ArrayList;
@@ -9,6 +10,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -80,6 +82,96 @@ class CityBuildingTest {
             } else assertTrue(ox < -9 || ox >= 31 || oz < 4 || oz >= 28 || ox >= 4 && ox < 18 && oz >= 12 && oz < 20, way);
         }
         assertEquals(40 * 24 - 14 * 8, seen);
+    }
+
+    private static List<double[]> reversed(List<double[]> rings) {
+        List<double[]> out = new ArrayList<>();
+        for (double[] ring : rings) {
+            double[] back = new double[ring.length];
+            for (int i = 0; i < ring.length; i += 2) {
+                back[i] = ring[ring.length - 2 - i];
+                back[i+1] = ring[ring.length - 1 - i];
+            }
+            out.add(back);
+        }
+        return out;
+    }
+
+    @Test void aBlockOnTheWallFacesOutWhicheverWayTheRingRuns() {
+        // Walls through block centres, with a courtyard.
+        List<double[]> outer = List.of(new double[]{.5, .5, 20.5, .5, 20.5, 16.5, .5, 16.5}),
+                court = List.of(new double[]{6.5, 6.5, 12.5, 6.5, 12.5, 10.5, 6.5, 10.5});
+        assertTrue(CityBuilding.clockwise(outer.getFirst()));
+        for (var a : List.of(outer, reversed(outer))) for (var b : List.of(court, reversed(court))) {
+            var building = new CityBuilding(new Building(5, List.of(a.getFirst(), b.getFirst()), 12, 0, ""), 1234, WARM);
+            int seen = 0;
+            for (Object[] wall : new Object[][]{{10, 0, Direction.NORTH}, {10, 16, Direction.SOUTH}, {0, 8, Direction.WEST},
+                    {20, 8, Direction.EAST}, {9, 6, Direction.SOUTH}, {9, 10, Direction.NORTH}, {6, 8, Direction.EAST}, {12, 8, Direction.WEST}}) {
+                var s = building.sample((int) wall[0] + .5, (int) wall[1] + .5, 1);
+                if (s == null) continue; // on the far side of a half-open edge
+                seen++;
+                assertEquals(0, s.inset());
+                assertEquals(wall[2], s.wall(), wall[0] + "," + wall[1]);
+            }
+            assertEquals(4, seen);
+        }
+    }
+
+    /** A streets-v4 map of a fixed set of buildings and one street, which notes what it was asked. */
+    private static final class Streets implements CityPlan.Terrain {
+        final List<Building> buildings;
+        final List<int[]> asked = new ArrayList<>();
+        Streets(List<Building> buildings) { this.buildings = buildings; }
+        @Override public int land(int x, int z) { return 64; }
+        @Override public int water(int x, int z) { return -100; }
+        @Override public double latitude(int x, int z) { return 52; }
+        @Override public int realm(int x, int z) { return Ecoregions.PALEARCTIC; }
+        @Override public double scale(int x, int z) { return 1; }
+        @Override public boolean detailedCities() { return true; }
+        @Override public boolean streetCities() { return true; }
+        @Override public CitySource.Features nearby(int x0, int z0, int width) {
+            asked.add(new int[]{x0, z0, width});
+            return new CitySource.Features(buildings, List.of(new CitySource.Road(-50, -6, 300, -6, "residential", false, false, false, 0, 0, 0)));
+        }
+    }
+
+    @Test void roomsCanTellATerraceAndItsStreet() {
+        var row = new ArrayList<Building>();
+        for (int i = 0; i < 3; i++) row.add(new Building(10 + i, box(i * 7, 0, 7, 12), 9, 0, ""));
+        var map = new Streets(row);
+        var middle = new CityBuilding(row.get(1), 1234, map);
+        assertTrue(map.asked.isEmpty(), "only rooms pay for the surroundings");
+        assertSame(middle, middle.whole());
+        assertTrue(middle.house);
+        assertEquals(3, middle.storey);
+        assertEquals(Math.abs(middle.az), 1, "the longest wall is the one shared with next door");
+        var around = middle.nearby(16);
+        assertEquals(List.of(10L, 12L), around.buildings().stream().map(Building::id).toList());
+        assertEquals(1, around.roads().size());
+        assertArrayEquals(new int[]{-9, -16, 44}, map.asked.getFirst());
+        // A slice says what stands there without making or asking rooms.
+        var s = middle.sample(10.5, 6.5, 1);
+        assertTrue(s.shell(middle.bottom + 1).isAir());
+        assertFalse(s.shell(middle.bottom).isAir());
+        // A large building is covered in pieces the map accepts, each neighbour once.
+        map.asked.clear();
+        assertEquals(3, new CityBuilding(new Building(99, box(0, 0, 700, 40), 20, 0, ""), 1234, map).nearby(20).buildings().size());
+        assertEquals(9, map.asked.size());
+        for (int[] window : map.asked) assertTrue(window[2] <= 256);
+    }
+
+    @Test void towerPartsShareTheirWholeBuilding() {
+        var lot = new Building(7, box(0, 0, 60, 40), 80, 0, "");
+        var podium = new CityBuilding(new Building(8, lot.rings(), 20, 0, "", lot), 1234, new Streets(List.of(lot)));
+        var tower = new CityBuilding(new Building(9, box(20, 8, 18, 24), 80, 20, "", lot), 1234, new Streets(List.of(lot)));
+        for (var part : List.of(podium, tower)) {
+            assertEquals(7, part.whole().id);
+            assertSame(lot.rings(), part.whole().rings);
+            assertEquals(part.whole().storey, part.storey);
+            assertTrue(part.nearby(8).buildings().isEmpty(), "the building itself is not its neighbour");
+        }
+        assertEquals(podium.whole().ax, tower.whole().ax);
+        assertEquals(podium.whole().mid, tower.whole().mid);
     }
 
     @Test void legacyIgnoresTheNewHooksAndDetailAloneKeepsTheStyle() {

@@ -11,7 +11,8 @@ import static io.earthplatform.geography.globe.CityTile.EXTENT;
 
 /** The points of interest and land use of one city tile, in its own integer grid, and the rule that reads a building's use from them. */
 final class CityUses {
-    record Poi(int x, int y, CityUse use) {}
+    /** {@code whole} marks a use that names the whole building, see {@link CityUse#whole}. */
+    record Poi(int x, int y, CityUse use, boolean whole) {}
     record Zone(List<int[]> rings, CityUse use) {}
     /** A footprint as one tile maps it. A building on a tile edge has a piece in each tile it reaches. */
     record Piece(int tx, int ty, List<int[]> rings, CityUses uses) {
@@ -27,24 +28,43 @@ final class CityUses {
     private static final int BIN = 8;
     private final Map<Long, List<Poi>> pois = new HashMap<>();
     private final List<Zone> zones;
+    /** West, north, east and south of each zone, to pass over most of them without reading their outlines. */
+    private final int[][] zoneBounds;
 
     CityUses(List<Poi> points, List<Zone> zones) {
         for (Poi p : points) pois.computeIfAbsent(bin(p.x >> BIN, p.y >> BIN), k -> new ArrayList<>(2)).add(p);
         this.zones = List.copyOf(zones);
+        zoneBounds = new int[zones.size()][];
+        for (int i = 0; i < zoneBounds.length; i++) {
+            zoneBounds[i] = new int[]{Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+            bounds(zones.get(i).rings, zoneBounds[i]);
+        }
+    }
+
+    /** The land use at a point of this tile's grid, or {@code best} if that comes earlier. */
+    private CityUse land(double x, double y, CityUse best) {
+        for (int i = 0; i < zoneBounds.length; i++) {
+            int[] b = zoneBounds[i];
+            if (x < b[0] || y < b[1] || x > b[2] || y > b[3]) continue;
+            Zone zone = zones.get(i);
+            if (zone.use.ordinal() < best.ordinal() && contains(zone.rings, x, y)) best = zone.use;
+        }
+        return best;
     }
 
     /**
      * The use of one whole building. Every piece that owns part of the footprint contributes its tile's evidence, and
      * a point repeated in two tiles' overlap counts once, so the answer doesn't depend on which piece was found first.
      * Points inside the footprint decide by count, then the land it stands on, then its size; ties take the
-     * earlier {@link CityUse}.
+     * earlier {@link CityUse}. Points that name the whole building are counted alone if there are any, so a hotel stays a
+     * hotel however many bars it holds.
      */
     static CityUse of(List<Piece> found, long squareMetres, int height, int base) {
         List<Piece> pieces = found.stream().filter(Piece::owns).toList();
         if (pieces.isEmpty()) pieces = found;
         record Seen(long x, long y, CityUse use) {}
         Set<Seen> seen = new HashSet<>();
-        int[] votes = new int[CityUse.values().length];
+        int[] votes = new int[CityUse.values().length], wholeVotes = votes.clone();
         double west = Double.MAX_VALUE, north = west, east = -west, south = -west;
         for (Piece shape : pieces) {
             int[] b = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
@@ -59,16 +79,22 @@ final class CityUses {
                 for (int i = b[0] + dx >> BIN; i <= b[2] + dx >> BIN; i++) for (int j = b[1] + dy >> BIN; j <= b[3] + dy >> BIN; j++)
                     for (Poi p : source.uses.pois.getOrDefault(bin(i, j), List.of()))
                         if (contains(shape.rings, p.x - dx, p.y - dy)
-                                && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use))) votes[p.use.ordinal()]++;
+                                && seen.add(new Seen(world(source.tx, p.x), world(source.ty, p.y), p.use)))
+                            (p.whole ? wholeVotes : votes)[p.use.ordinal()]++;
             }
         }
-        CityUse best = CityUse.UNKNOWN;
-        for (CityUse use : CityUse.values()) if (votes[use.ordinal()] > votes[best.ordinal()]) best = use;
+        CityUse best = most(wholeVotes);
+        if (best == CityUse.UNKNOWN) best = most(votes);
         if (best != CityUse.UNKNOWN) return best;
         double x = (west + east) / 2, y = (north + south) / 2;
-        for (Piece source : pieces) for (Zone zone : source.uses.zones)
-            if (zone.use.ordinal() < best.ordinal() && contains(zone.rings, x - world(source.tx, 0), y - world(source.ty, 0))) best = zone.use;
+        for (Piece source : pieces) best = source.uses.land(x - world(source.tx, 0), y - world(source.ty, 0), best);
         return best != CityUse.UNKNOWN ? best : CityUse.fallback(squareMetres, height, base);
+    }
+
+    private static CityUse most(int[] votes) {
+        CityUse best = CityUse.UNKNOWN;
+        for (CityUse use : CityUse.values()) if (votes[use.ordinal()] > votes[best.ordinal()]) best = use;
+        return best;
     }
 
     private static long bin(int x, int y) { return (long) x << 32 ^ (y & 0xffffffffL); }

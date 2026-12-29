@@ -120,6 +120,37 @@ class CityUseTest {
         }
     }
 
+    private static byte[] tagged(String kind, String subclass, int... points) {
+        return CityFixture.layer("poi", 1, new String[]{"class", kind, "subclass", subclass}, points);
+    }
+
+    @Test void oneTenantOrStreetObjectDoesNotRenameTheBuilding() throws Exception {
+        byte[] tall = CityFixture.building(30, box(100, 100, 130, 130)), homes = landuse("residential", 0, 0, 300, 300);
+        byte[] shops = tagged("shop", "shoes", 105, 105, 106, 120, 120, 106);
+        record Case(CityUse expected, byte[]... layers) {}
+        for (Case c : List.of(
+                new Case(CityUse.LODGING, tagged("lodging", "hotel", 110, 110), tagged("restaurant", "restaurant", 105, 105),
+                        tagged("bar", "bar", 106, 105), tagged("cafe", "cafe", 107, 105)),
+                new Case(CityUse.RETAIL, tagged("grocery", "supermarket", 110, 110), tagged("post", "parcel_locker", 105, 105)),
+                new Case(CityUse.RETAIL, tagged("shop", "mall", 110, 110), shops, tagged("dentist", "dentist", 112, 112)),
+                new Case(CityUse.HOME, homes, tagged("art_gallery", "artwork", 110, 110)),
+                new Case(CityUse.HOME, homes, tagged("post", "post_box", 110, 110)),
+                new Case(CityUse.CIVIC, homes, tagged("post", "post_office", 110, 110)),
+                new Case(CityUse.RETAIL, homes, tagged("library", "books", 110, 110)),
+                new Case(CityUse.RETAIL, shops, tagged("library", "library", 110, 110)),
+                new Case(CityUse.RETAIL, shops, tagged("art_gallery", "gallery", 110, 110)),
+                new Case(CityUse.RETAIL, shops, tagged("hospital", "clinic", 110, 110)),
+                // Its subclass is the religion.
+                new Case(CityUse.WORSHIP, shops, tagged("place_of_worship", "christian", 110, 110)),
+                new Case(CityUse.OFFICE, shops, tagged("office", "university", 101, 101, 102, 102, 103, 103, 104, 104)),
+                // Two names for the whole building: most, then the earlier.
+                new Case(CityUse.HEALTH, tagged("museum", "museum", 110, 110), tagged("hospital", "hospital", 111, 111)),
+                new Case(CityUse.CULTURE, tagged("museum", "museum", 110, 110, 109, 109), tagged("hospital", "hospital", 111, 111)))) {
+            byte[] tile = CityFixture.join(tall, CityFixture.join(c.layers));
+            assertEquals(c.expected, only(source(world(new byte[0], tile), true), 62, 62, 8));
+        }
+    }
+
     @Test void partsInheritTheirParentsUse() {
         List<double[]> rings = List.of(new double[]{0,0, 9,0, 9,9});
         var whole = new CitySource.Building(1, rings, 50, 0, "", null, CityUse.OFFICE);

@@ -31,6 +31,8 @@ final class CityPlan {
         default boolean detailedCities() { return false; }
         default boolean horizonCities() { return false; }
         default boolean streetCities() { return false; }
+        /** Mapped buildings and roads about a building being furnished. Never asked for in styles before streets-v4. */
+        @Nullable default CitySource.Features nearby(int x0, int z0, int width) { return null; }
         default boolean warmCoast(int x, int z) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
@@ -493,7 +495,7 @@ final class CityPlan {
             return AIR.defaultBlockState();
         }
 
-        /** The data of a block entity a building's rooms placed at this height, or null. Near cubes only. */
+        /** The data of a block entity a building's rooms placed at this height, empty if they gave none, or null if they didn't place it. */
         @Nullable CompoundTag blockEntity(int y, BlockState placed) {
             if (parts != null) for (var p : parts)
                 if (y >= p.bottom() && y <= p.roof()) return p.blockEntity(y, placed);

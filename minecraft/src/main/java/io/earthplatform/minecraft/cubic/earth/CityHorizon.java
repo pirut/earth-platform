@@ -213,6 +213,7 @@ public final class CityHorizon {
         }
 
         int lift = heights.lift(x, z, voxel, computeLift(x, z, density, voxel));
+        if (lift <= 0) return;
         sample[0] += lift;
 
         if (slot >= 0) {
