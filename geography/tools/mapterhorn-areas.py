@@ -336,6 +336,8 @@ def check(folder):
                 listed += 1
                 if (x + k % 16, y + k // 16) not in cells:
                     problems.append("12/%d/%d now holds a survey that is not allowed" % (x + k % 16, y + k // 16))
+    if not listed:
+        problems.append("No list on standard input")
     if problems:
         raise SystemExit("\n".join(problems))
     print(listed, "tiles hold only allowed surveys")
