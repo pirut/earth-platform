@@ -10,6 +10,7 @@ import io.earthplatform.geography.globe.ImagerySource;
 import io.earthplatform.geography.globe.ElevationLayer;
 import io.earthplatform.geography.globe.GsiElevation;
 import io.earthplatform.geography.globe.HrdemElevation;
+import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.IgnElevation;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -68,6 +69,7 @@ public final class CubicSettings {
     private static HrdemElevation hrdem, detailedHrdem;
     private static SwissAlti3dElevation swiss;
     private static IgnElevation ign;
+    private static GaLidarElevation ga;
     private static GsiElevation gsi;
     /** 3DEP by each way of reading it a world may pin. */
     private static final UsgsElevation[] usgs = new UsgsElevation[UsgsElevation.Reading.values().length];
@@ -428,11 +430,11 @@ public final class CubicSettings {
     /**
      * The elevation pin for new worlds: the Terrarium composite, then the layers laid over it, joined
      * by '+'. The Copernicus fill, Canada from HRDEM, the United States from 3DEP, Antarctica from REMA,
-     * France from IGN, Japan from GSI and Switzerland from swisstopo are on unless the game runs with
+     * France from IGN, Japan from GSI, Switzerland from swisstopo and Australia from Geoscience Australia are on unless the game runs with
      * {@code -Dearthplatform.earth.copernicus=false}, {@code -Dearthplatform.earth.hrdem=false},
      * {@code -Dearthplatform.earth.3dep=false}, {@code -Dearthplatform.earth.rema=false},
-     * {@code -Dearthplatform.earth.ign=false}, {@code -Dearthplatform.earth.gsi=false}
-     * or {@code -Dearthplatform.earth.swiss=false}. Each national
+     * {@code -Dearthplatform.earth.ign=false}, {@code -Dearthplatform.earth.gsi=false},
+     * {@code -Dearthplatform.earth.swiss=false} or {@code -Dearthplatform.earth.ga=false}. Each national
      * source covers only its own country, so their order matters only at a border: 3DEP follows HRDEM,
      * and the United States keeps 3DEP.
      */
@@ -462,6 +464,7 @@ public final class CubicSettings {
         if (!"false".equals(System.getProperty("earthplatform.earth.ign"))) pin += "+" + IgnElevation.DATASET_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.gsi"))) pin += "+" + GsiElevation.DATASET_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.swiss"))) pin += "+" + SwissAlti3dElevation.ID;
+        if (!"false".equals(System.getProperty("earthplatform.earth.ga"))) pin += "+" + GaLidarElevation.ID;
         return pin;
     }
 
@@ -532,6 +535,7 @@ public final class CubicSettings {
             else if (IgnElevation.DATASET_ID.equals(ids[i])) layers.add(ign());
             else if (GsiElevation.DATASET_ID.equals(ids[i])) layers.add(gsi());
             else if (SwissAlti3dElevation.ID.equals(ids[i])) layers.add(swiss());
+            else if (GaLidarElevation.ID.equals(ids[i])) layers.add(ga());
             else if (Dgm5Elevation.ID.equals(ids[i])) layers.add(new Dgm5Elevation());
             else throw new IllegalStateException("Unsupported elevation layer '" + ids[i] + "' in '" + pin + "'");
         }
@@ -672,6 +676,24 @@ public final class CubicSettings {
         return ign;
     }
 
+    /**
+     * Australia from Geoscience Australia, cached on disk beside the elevation tiles. It finds the sea in the tiles as
+     * they are before any layer. Its server takes seconds a block, so a few go at once.
+     */
+    private static synchronized GaLidarElevation ga() {
+        if (ga == null) {
+            Path cache = cacheFolder().resolve(GaLidarElevation.ID);
+            TerrariumTileSource composite = tiles(TerrariumTileSource.V2_ID);
+            try {
+                ga = new GaLidarElevation(GaLidarElevation.GA_WCS, composite::cleaned, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                        64, 6, Duration.ofSeconds(60));
+            } catch (IOException failure) {
+                throw new UncheckedIOException("Could not open the Geoscience Australia elevation cache at " + cache, failure);
+            }
+        }
+        return ga;
+    }
+
     /** Japan from GSI, cached on disk beside the elevation tiles. Its server is far from most players, so many tiles go at once. */
     public static synchronized GsiElevation gsi() {
         if (gsi == null) {
@@ -707,6 +729,7 @@ public final class CubicSettings {
         if (detailedHrdem != null) { detailedHrdem.close(); detailedHrdem = null; }
         if (swiss != null) { swiss.close(); swiss = null; }
         if (ign != null) { ign.close(); ign = null; }
+        if (ga != null) { ga.close(); ga = null; }
         if (gsi != null) { gsi.close(); gsi = null; }
         for (int i = 0; i < usgs.length; i++) {
             if (usgs[i] != null) { usgs[i].close(); usgs[i] = null; }
@@ -755,7 +778,7 @@ public final class CubicSettings {
         boolean hasV2 = false, hasGeoid = false;
         for (String token : elevationPin.split("\\+")) {
             if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
-                    || UsgsElevation.DETAILED_ID.equals(token)) base = base.resolve(token);
+                    || UsgsElevation.DETAILED_ID.equals(token) || GaLidarElevation.ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }

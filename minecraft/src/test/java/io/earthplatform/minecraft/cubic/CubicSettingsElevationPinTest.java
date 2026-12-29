@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.Dgm5Elevation;
+import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import java.nio.file.Path;
@@ -53,6 +54,42 @@ class CubicSettingsElevationPinTest {
         assertEquals(v2NoDgm5, CubicSettings.bareEarthPin(v2NoDgm5), "terrarium-v2 pin without DGM5 passes through");
         assertEquals(geoidNoDgm5, CubicSettings.bareEarthPin(geoidNoDgm5), "glo30-fill-v3 pin without DGM5 passes through");
         assertEquals(bothNoDgm5, CubicSettings.bareEarthPin(bothNoDgm5), "terrarium-v2+glo30-fill-v3 pin without DGM5 passes through");
+    }
+
+    /** Pins saved by earlier builds, whole: a world on one must keep reading exactly these sources. */
+    private static final String[] SAVED = {
+            "terrarium-v1",
+            "terrarium-v1+glo30-fill-v1",
+            "terrarium-v1+glo30-fill-v2+hrdem-2m-v1+3dep-13-v3+rema-v2.0+ign-rgealti-v1+gsi-dem-v1",
+            "terrarium-v1+glo30-fill-v2+hrdem-2m-v1+3dep-13-v3+rema-v2.0+ign-rgealti-v1+gsi-dem-v1+dgm5-helgoland-v1",
+            "terrarium-v2+glo30-fill-v3+hrdem-2m-v2+3dep-13-v4+rema-v2.0+ign-rgealti-v1+gsi-dem-v1+swissalti3d-v1+dgm5-helgoland-v1",
+    };
+
+    @Test
+    void savedPinsReadOnlyTheirOwnSourcesAndTheirOwnCaches(@org.junit.jupiter.api.io.TempDir Path temp) {
+        assertTrue(CubicSettings.elevation().endsWith("+" + GaLidarElevation.ID + "+" + Dgm5Elevation.ID), CubicSettings.elevation());
+        assertFalse(CubicSettings.legacyBaseline().contains(GaLidarElevation.ID));
+        Path prevOverride = CubicSettings.cacheFolderOverride;
+        String prevOffline = System.getProperty("earthplatform.earth.offline");
+        try {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = temp;
+            System.setProperty("earthplatform.earth.offline", "true");
+            Path current = CubicSettings.bareEarthCache(temp, CubicSettings.baseElevationPin(CubicSettings.elevation()));
+            for (String pin : SAVED) {
+                java.util.List<String> ids = new java.util.ArrayList<>(java.util.List.of(pin.split("\\+")));
+                ids.removeFirst();
+                assertEquals(ids, CubicSettings.tiles(pin).layers().stream().map(io.earthplatform.geography.globe.ElevationLayer::id).toList(), pin);
+                assertFalse(CubicSettings.bareEarthPin(pin).contains(GaLidarElevation.ID), pin);
+                assertNotEquals(current, CubicSettings.bareEarthCache(temp, CubicSettings.baseElevationPin(CubicSettings.bareEarthPin(pin))), pin);
+            }
+            assertTrue(CubicSettings.tiles(CubicSettings.elevation()).layers().stream().anyMatch(GaLidarElevation.class::isInstance));
+        } finally {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = prevOverride;
+            if (prevOffline == null) System.clearProperty("earthplatform.earth.offline");
+            else System.setProperty("earthplatform.earth.offline", prevOffline);
+        }
     }
 
     @Test

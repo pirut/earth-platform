@@ -342,6 +342,7 @@ class EngineTogglesTest {
             Map.entry("earth.rema", ELEVATION_LAYER),
             Map.entry("earth.ign", ELEVATION_LAYER),
             Map.entry("earth.gsi", ELEVATION_LAYER),
+            Map.entry("earth.ga", ELEVATION_LAYER),
             Map.entry("earth.swiss", ELEVATION_LAYER),
             Map.entry("iris.overworld", "command-line escape hatch for packs that need the Earth dimension ID"),
             Map.entry("far.replaySnapshots", "escape hatch for Flashback recordings only: keeps far columns so its snapshots can carry them; on by default only when Flashback is installed"),
