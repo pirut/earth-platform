@@ -209,6 +209,7 @@ public final class CubicSettings {
                 String relief = reliefVersion(properties.getProperty("earth.relief", ""), file);
                 if (EarthGenerator.RELIEF_V1.equals(relief)) earth.enableReliefV1();
                 else if (EarthGenerator.RELIEF_V2.equals(relief)) earth.enableReliefV2();
+                else if (EarthGenerator.RELIEF_V3.equals(relief)) earth.enableReliefV3();
                 String shore = shoreVersion(properties.getProperty("earth.shore", ""), file);
                 if (EarthGenerator.SHORE_V1.equals(shore)) earth.enableShoreV1();
                 else if (EarthGenerator.SHORE_V2.equals(shore)) earth.enableShoreV2();
@@ -322,8 +323,8 @@ public final class CubicSettings {
         catch (NumberFormatException invalid) { return SurfaceGenerator.DEFAULT_LAVA_DEPTH; }
     }
 
-    /** New worlds use relief v2 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
-    static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V2)); }
+    /** New worlds use relief v3 unless explicitly set to v1, v2 or off. Saved pins never use this default. */
+    static String reliefSetting() { return reliefVersion(newWorldDetailSetting("earthplatform.earth.relief", EarthGenerator.RELIEF_V3)); }
     /** New worlds use shore v1 unless explicitly set to the experimental v2, or off. */
     static String shoreSetting() { return shoreVersion(newWorldDetailSetting("earthplatform.earth.shore", EarthGenerator.SHORE_V1)); }
     /** New city worlds use horizon-v3 unless explicitly set to the experimental streets-v4. Older styles are for saves that have them. */
@@ -367,7 +368,7 @@ public final class CubicSettings {
 
     static String reliefVersion(String value) {
         if (value == null || value.isEmpty()) return "";
-        if (EarthGenerator.RELIEF_V1.equals(value) || EarthGenerator.RELIEF_V2.equals(value)) return value;
+        if (EarthGenerator.RELIEF_V1.equals(value) || EarthGenerator.RELIEF_V2.equals(value) || EarthGenerator.RELIEF_V3.equals(value)) return value;
         throw new IllegalStateException("Unsupported earth.relief '" + value + "'");
     }
 

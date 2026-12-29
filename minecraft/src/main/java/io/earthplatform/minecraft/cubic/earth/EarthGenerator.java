@@ -151,12 +151,14 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
     public static final String RELIEF_V1 = "v1";
     public static final String RELIEF_V2 = "v2";
+    /** V2's rules and {@link MountainGround}: quiet glaciers, and no orange sheets of soil in summer-dry country. */
+    public static final String RELIEF_V3 = "v3";
     public static final String SHORE_V1 = "v1";
     /** Experimental: v1's rules and {@link EarthShoreV2}. Never a default, and may change until its first public release. */
     public static final String SHORE_V2 = "v2";
     public static final String FOREST_V1 = "v1";
     boolean reliefV1, reliefV2, shoreV1, forestV1;
-    private boolean shoreV2;
+    private boolean shoreV2, reliefV3;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -640,10 +642,13 @@ public class EarthGenerator extends SurfaceGenerator {
     public void enableAlpineFaces() { alpineFaces = true; }
     public boolean alpineFaces() { return alpineFaces; }
 
-    public void enableReliefV1() { reliefV1 = true; reliefV2 = false; }
+    public void enableReliefV1() { reliefV1 = true; reliefV2 = reliefV3 = false; }
     public boolean reliefV1() { return reliefV1; }
-    public void enableReliefV2() { reliefV2 = true; reliefV1 = false; }
+    public void enableReliefV2() { reliefV2 = true; reliefV1 = reliefV3 = false; }
+    /** Whether relief v2's rules apply, as they do in v3 too. */
     public boolean reliefV2() { return reliefV2; }
+    public void enableReliefV3() { enableReliefV2(); reliefV3 = true; }
+    public boolean reliefV3() { return reliefV3; }
     public void enableShoreV1() { shoreV1 = true; shoreV2 = false; }
     /** Whether shore v1's rules apply, as they do in v2 too. */
     public boolean shoreV1() { return shoreV1; }
@@ -5968,6 +5973,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
+            if (reliefV3 && rock == null && !built) ground = summerDrySoil(ground, mapped, local, x, z, voxel);
             return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
         }
         if (t < -8) {
@@ -6511,6 +6517,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 double drift = alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch;
                 if (exposedFace(alpineFaces, y, face, drift)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
+                    if (y < SEA + 600 && reliefV3) return glacier(x, z, y, 1, voxel);
                     if (y < SEA + 600) return new Surface(frozenPeaks, BLUE_ICE, PACKED_ICE, 0, 0, 0, 0, 0, false);
                     BlockState exposed = faceRock(x, z, y, voxel, alpineFaces && voxel >= 8 ? 0 : rockKind(x, z), 0.1);
                     return new Surface(stonyPeaks, exposed, STONE, 0, 0, 0, 0, 0, false);
@@ -6523,6 +6530,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
                 // following the climate's contour.
                 double melt = ICE_MELT + (alpineFaces ? 1.5 * Mth.clamp((y - SEA - 600) / 900.0, 0, 1) : 0);
+                if (reliefV3) return glacier(x, z, y, Mth.clamp((local.warmest() - melt) / GLACIER_MELT + 0.25, 0, 1), voxel);
                 if (local.warmest() + 2 * patch > melt) {
                     BlockState ice = patch > 0.55 ? BLUE_ICE : patch > ICE_SNOW ? PACKED_ICE : SNOW_BLOCK;
                     return new Surface(frozenPeaks, ice, PACKED_ICE, 0, 0, 0, 0, 0, false);
@@ -6584,6 +6592,57 @@ public class EarthGenerator extends SurfaceGenerator {
      * snow, and the patch value under which old snow lies on that ice.
      */
     private static final double ICE_MELT = 3, ICE_SNOW = -0.4;
+
+    /** Degrees of summer warmth from a glacier's first bare ice to its last snow. */
+    private static final double GLACIER_MELT = 2.5;
+
+    /** Relief v3's glacier: {@link MountainGround#glacier} with the flow, slope and edges read here. */
+    private Surface glacier(int x, int z, int y, double melt, int voxel) {
+        // Ice flows down its broad slope, whatever small humps the survey shows on it.
+        GlobalElevation dem = survey(WATER_ZOOM);
+        double dx = dem.metres(x + 96.5, z + 0.5) - dem.metres(x - 95.5, z + 0.5), dz = dem.metres(x + 0.5, z + 96.5) - dem.metres(x + 0.5, z - 95.5);
+        double fall = Math.hypot(dx, dz), slope = fall / (192 * grid.groundMetresPerBlock(x, z));
+        double flowX = fall < 1e-6 ? 1 : -dx / fall, flowZ = fall < 1e-6 ? 0 : -dz / fall, edge = 0;
+        for (int ring = 0; ring < 3 && edge == 0 && melt > 0; ring++) {
+            int reach = Math.max(18 << ring, voxel);
+            for (int k = ring & 1; k < 8 && edge == 0; k += 2) {
+                int code = cover(x + (int) (RING_X[k] * reach), z + (int) (RING_Z[k] * reach), voxel);
+                if (code != WorldCoverSource.SNOW_AND_ICE && code != WorldCoverSource.WATER) edge = 1 - ring * 0.4;
+            }
+        }
+        // Beside its walls ice runs along them, though its surface falls away to them: take most of the part toward the
+        // near ground out of the flow. At the snout, where that is all of it, the direction stays.
+        double wallX = 0, wallZ = 0;
+        if (melt > 0) for (int k = 0; k < 16; k++) {
+            int reach = Math.max(k < 8 ? 72 : 144, voxel), code = cover(x + (int) (RING_X[k & 7] * reach), z + (int) (RING_Z[k & 7] * reach), voxel);
+            if (code != WorldCoverSource.SNOW_AND_ICE) { wallX += RING_X[k & 7]; wallZ += RING_Z[k & 7]; }
+        }
+        double wall = Math.hypot(wallX, wallZ);
+        if (wall > 0.5) {
+            double into = Math.min(0.85, wall / 3) * (flowX * wallX + flowZ * wallZ) / (wall * wall);
+            flowX -= into * wallX;
+            flowZ -= into * wallZ;
+            double length = Math.hypot(flowX, flowZ);
+            flowX /= length;
+            flowZ /= length;
+        }
+        BlockState top = MountainGround.glacier(patches::getValue, x, z, flowX, flowZ, slope, melt, edge, edge > 0 && volcanic(x, z), voxel);
+        // Snow falls on frozen peaks and covers whatever block lies there: bare ice and rock need a biome without it.
+        return new Surface(top == SNOW_BLOCK ? slope > 0.75 ? frozenPeaks : snowySlopes : stonyPeaks, top, PACKED_ICE, 0, 0, 0, 0, 0, false);
+    }
+
+    /**
+     * Relief v3's soil for a summer-dry (Mediterranean) column whose top is bare earth, whichever rule laid it there.
+     * Land that is red from orbit keeps its colour. Woods keep the floor their own rules give them.
+     */
+    Surface summerDrySoil(Surface s, int code, Local local, int x, int z, int voxel) {
+        if (local.zone() != ClimateZone.MEDITERRANEAN || !ReliefRock.natural(code) || code == WorldCoverSource.TREE_COVER
+                || s.top() != COARSE_DIRT && s.top() != DIRT && !s.top().is(Blocks.PACKED_MUD)) return s;
+        if (maps == null ? oldRegion(x, z, OldRegions::redRock) : redness(x, z) > 0.1) return s;
+        BlockState top = MountainGround.soil(patches::getValue, x, z, maps != null && EarthMaps.granitic(rock(x, z)), !parched(local),
+                code != WorldCoverSource.BARE, (mix(x, 0x534F494CL, z) >>> 11) * 0x1.0p-53, voxel);
+        return top == s.top() ? s : new Surface(s.biome(), top, s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    }
 
     /** Whether a snow and ice column lies within some metres of ground the map does not show as snow and ice. */
     private boolean snowEdge(int x, int z, int voxel, int metres) {
@@ -7462,7 +7521,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
-        if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
+        if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 ? SHORE_V2 : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + FOREST_V1);
