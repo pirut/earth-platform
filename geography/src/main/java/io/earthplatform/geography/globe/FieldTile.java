@@ -23,6 +23,8 @@ final class FieldTile {
     private static final int CELLS = 16, SORTED_FROM = 192;
     /** Cells listed for each edge, on average, past which sorting costs more memory than it saves time. */
     private static final int MAX_PER_EDGE = 8;
+    /** How far from empty a cut ring must be; less is rounding, in the cut points, of one that is. */
+    private static final double ROUNDING = 1e-9;
 
     /** x, y pairs, and for each point whether the line to the next one was drawn by the cut. */
     record Ring(double[] points, boolean[] cut) {}
@@ -233,7 +235,7 @@ final class FieldTile {
      */
     static Ring clip(double[] ring) {
         // Asked before the cut as well, while the points are whole numbers and a slanted line shows exactly.
-        if (onOneLine(ring)) return null;
+        if (onOneLine(ring, 0)) return null;
         boolean[] cut = new boolean[ring.length / 2];
         for (int side = 0; side < 4; side++) {
             int axis = side & 1;
@@ -274,18 +276,36 @@ final class FieldTile {
             cut = Arrays.copyOf(made, n / 2);
         }
         // A ring that only ran along the outside is left against the square's sides, covering nothing.
-        return onOneLine(ring) || emptyAlongSides(ring) ? null : new Ring(ring, cut);
+        return flat(ring) || onOneLine(ring, ROUNDING) || emptyAlongSides(ring) ? null : new Ring(ring, cut);
     }
 
-    /** Whether every point is on the line through the first two that differ. */
-    private static boolean onOneLine(double[] ring) {
+    /** Whether the ring is no wider or no higher than rounding, as one that only touched a corner is. */
+    private static boolean flat(double[] ring) {
+        double x0 = ring[0], x1 = ring[0], y0 = ring[1], y1 = ring[1];
+        for (int i = 2; i < ring.length; i += 2) {
+            x0 = Math.min(x0, ring[i]);
+            x1 = Math.max(x1, ring[i]);
+            y0 = Math.min(y0, ring[i + 1]);
+            y1 = Math.max(y1, ring[i + 1]);
+        }
+        return x1 - x0 < ROUNDING || y1 - y0 < ROUNDING;
+    }
+
+    /**
+     * Whether no point is more than {@code slack}, as a cross product, off the line from the first to the one
+     * farthest from it. The farthest, because two cut points can differ by rounding alone and give no line.
+     */
+    private static boolean onOneLine(double[] ring, double slack) {
         double dx = 0, dy = 0;
         for (int i = 2; i < ring.length; i += 2) {
             double x = ring[i] - ring[0], y = ring[i + 1] - ring[1];
-            if (dx == 0 && dy == 0) {
+            if (x * x + y * y > dx * dx + dy * dy) {
                 dx = x;
                 dy = y;
-            } else if (dx * y != dy * x) return false;
+            }
+        }
+        for (int i = 2; i < ring.length; i += 2) {
+            if (Math.abs(dx * (ring[i + 1] - ring[1]) - dy * (ring[i] - ring[0])) > slack) return false;
         }
         return true;
     }

@@ -668,6 +668,21 @@ class FieldShapesTest {
         assertEquals(1, ring(100, 100, 300, 300, 300, 100, 100, 300).fields.size(), "a bow tie");
     }
 
+    @Test void ringsThatOnlyTouchACornerAreDropped() throws Exception {
+        // Cut, each is left a few 1e-16 wide by rounding, round the corner point.
+        assertTrue(ring(7, -7, -18, 18, -64, -64).fields.isEmpty());
+        assertTrue(ring(-1, 1, 48, -48, -11, -58).fields.isEmpty());
+        for (int k = 1; k <= 64; k++) {
+            for (int m = 1; m <= 64; m++) assertTrue(ring(k, -k, -m, m, -64, -64).fields.isEmpty(), k + " " + m);
+        }
+        // A spike with no area coming in from outside.
+        assertTrue(ring(-120, -50, -100, -50, 4, 23, 108, 96, 4, 23, -100, -50, -120, -30).fields.isEmpty(), "a spike");
+        // Real fields that reach only just past the same corner stay, down to a few 1e-4 of a unit.
+        FieldTile.Field thin = ring(-3999, 4000, 1, -1, -64, -64).fields.get(0);
+        assertTrue(thin.contains(5e-5, 5e-5));
+        assertEquals(1, ring(-126, 127, 128, -129, -129, -129).fields.size());
+    }
+
     @Test void anAreaWiderThanTheWorldIsRefused(@TempDir Path cache) throws Exception {
         try (FieldFixture.Server server = new FieldFixture.Server(twoTiles());
              FieldShapes shapes = new FieldShapes(server.uri, cache, true, Duration.ofSeconds(5), 0)) {
