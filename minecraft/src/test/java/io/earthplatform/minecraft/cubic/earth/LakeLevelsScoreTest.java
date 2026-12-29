@@ -56,6 +56,27 @@ class LakeLevelsScoreTest {
         double noise, cos, sin, moveX, moveZ;
         int seed;
 
+        /**
+         * The surface a column ought to have. On tilted ground nobody can tell a lake's true height;
+         * it should lie as low as its lowest shore, that it may not stand over it, and a river follows its ground.
+         */
+        double truth(Shape shape, double u, double v, int x, int z) {
+            double drawn = shape.surface(u, v);
+            if (!tilted) return drawn;
+            if (!lakes.contains(shape)) return survey.reads(u, v, drawn, x, z);
+            return lows.computeIfAbsent(shape, own -> {
+                double low = Double.MAX_VALUE;
+                for (Shape lake : lakes) {
+                    Oval o = (Oval) lake;
+                    // A bay is one lake with the lake it opens to.
+                    if (o != own && (o.level != ((Oval) own).level || o.outside(((Oval) own).u, ((Oval) own).v) > ((Oval) own).a)) continue;
+                    for (double t = 0; t < 2 * Math.PI; t += 0.05) low = Math.min(low, survey.reads(o.u + o.a * Math.cos(t), o.v + o.b * Math.sin(t), o.level, 0, 0));
+                }
+                return low;
+            });
+        }
+        private final java.util.Map<Shape, Double> lows = new java.util.HashMap<>();
+
         double u(int x, int z) { return (x - moveX) * cos + (z - moveZ) * sin; }
         double v(int x, int z) { return (z - moveZ) * cos - (x - moveX) * sin; }
 
@@ -144,6 +165,18 @@ class LakeLevelsScoreTest {
         d.noise = in(r, 0, 1);
     }
 
+    private static void beside(Drawing d, Random r, double gap) {
+        double bad = in(r, 200, 350), good = in(r, 80, 150), width = in(r, 16, 48);
+        int kind = r.nextInt(3);
+        double depth = in(r, 20, 40);
+        d.unknown.add(new Oval(0, 0, bad, bad, 100));
+        d.lakes.add(new Oval(bad + gap + good, 0, good, good, 100));
+        if (gap > 0) d.rivers.add(new River(new double[] {bad - 4, 0, bad + gap + 4, 0}, width, 100, 100));
+        d.noise = in(r, 0, 1.5);
+        d.survey = (u, v, truth, x, z) -> Math.hypot(u, v) >= bad || d.lakes.getFirst().outside(u, v) < 0 ? truth
+                : kind == 0 ? truth - depth + 4 * random(x, z, 7) : kind == 1 ? truth + (random(x >> 5, z >> 5, 8) - 0.5) * 120 : Double.NaN;
+    }
+
     private static final Object[][] FAMILIES = {
             {"lake, outlet", (Family) (d, r) -> lakeWithRivers(d, r, false, true)},
             {"lake, inlet", (Family) (d, r) -> lakeWithRivers(d, r, true, false)},
@@ -204,17 +237,7 @@ class LakeLevelsScoreTest {
                 d.islands.add(new Oval(off * Math.cos(angle), off * Math.sin(angle), radius, radius, 104));
                 tilt(d, r);
             }},
-            {"beside a bad lake", (Family) (d, r) -> {
-                double bad = in(r, 200, 350), good = in(r, 80, 150), gap = in(r, 60, 250), width = in(r, 16, 48);
-                int kind = r.nextInt(3);
-                double depth = in(r, 20, 40);
-                d.unknown.add(new Oval(0, 0, bad, bad, 100));
-                d.lakes.add(new Oval(bad + gap + good, 0, good, good, 100));
-                d.rivers.add(new River(new double[] {bad - 4, 0, bad + gap + 4, 0}, width, 100, 100));
-                d.noise = in(r, 0, 1.5);
-                d.survey = (u, v, truth, x, z) -> Math.hypot(u, v) >= bad ? truth : kind == 0 ? truth - depth + 4 * random(x, z, 7)
-                        : kind == 1 ? truth + (random(x >> 5, z >> 5, 8) - 0.5) * 120 : Double.NaN;
-            }},
+            {"beside a bad lake", (Family) (d, r) -> beside(d, r, in(r, 60, 250))},
             {"flat, bad readings", (Family) (d, r) -> {
                 double a = in(r, 80, 260), b = a * in(r, 0.5, 1), share = in(r, 0.13, 0.4), off = in(r, 8, 40) * (r.nextInt(3) == 0 ? 1 : -1);
                 boolean patch = r.nextBoolean();
@@ -223,7 +246,30 @@ class LakeLevelsScoreTest {
                     double inward = Math.hypot(u / a, v / b);
                     return inward < 1 && (patch ? inward < Math.sqrt(share) : random(x, z, 9) < share) ? truth + off : truth;
                 };
-            }}};
+            }},
+            {"tilted, rivers", (Family) (d, r) -> {
+                int which = r.nextInt(3);
+                lakeWithRivers(d, r, which != 0, which != 1);
+                // The survey is wrong over the lake; along the rivers it stays off by as much as where they meet it.
+                double half = in(r, 4, 9), a = ((Oval) d.lakes.getFirst()).a, angle = in(r, 0, 2 * Math.PI);
+                d.survey = (u, v, truth, x, z) -> truth + half * Math.clamp((u * Math.cos(angle) + v * Math.sin(angle)) / a, -1, 1);
+                d.tilted = true;
+                d.noise = in(r, 0, 1);
+            }},
+            {"tilted, two lakes", (Family) (d, r) -> { chain(d, r, 2); tilt(d, r); }},
+            {"river, two mouths", (Family) (d, r) -> {
+                double width = in(r, 16, 80), arm = in(r, 6, 12) * width, tail = in(r, 6, 12) * width, slope = in(r, 5, 20) / (arm + tail), spread = in(r, 0.35, 0.9);
+                d.rivers.add(new River(new double[] {0, 0, tail, 0}, width, 100, 100 + slope * tail));
+                for (int side = -1; side <= 1; side += 2)
+                    d.rivers.add(new River(new double[] {0, 0, -arm * Math.cos(spread), side * arm * Math.sin(spread)}, width * in(r, 0.7, 1), 100, 100 - slope * arm));
+                d.noise = in(r, 0, 1.5);
+            }},
+            {"touching a bad lake", (Family) (d, r) -> beside(d, r, -in(r, 4, 20))}};
+
+    /** For each family the most lakes lost, rivers given a level, and columns over four and over seven metres off: a little over what the rule does now. */
+    private static final int[][] LIMITS = {
+            {0, 3, 50, 0}, {0, 1, 50, 0}, {0, 1, 50, 0}, {0, 1, 50, 0}, {1, 7, 1100, 120}, {3, 13, 1500, 270}, {0, 5, 50, 0}, {0, 11, 100, 0}, {0, 1, 50, 0}, {0, 1, 50, 0},
+            {7, 0, 1500, 0}, {1, 0, 50, 0}, {0, 0, 50, 0}, {0, 0, 50, 0}, {1, 5, 3500, 2500}, {14, 26, 6500, 3600}, {0, 2, 50, 0}, {0, 0, 50, 0}};
 
     /** What came of one map. */
     private record Score(int lakes, int lost, int rivers, int given, int columns, int over4, int over7, double jump) {}
@@ -258,6 +304,8 @@ class LakeLevelsScoreTest {
         double[] above = new double[size];
         Arrays.fill(above, Double.NaN);
         int[] wet = new int[d.lakes.size()], level = new int[wet.length];
+        double[] heights = new double[wet.length];
+        for (int k = 0; k < wet.length; k++) heights[k] = d.truth(d.lakes.get(k), 0, 0, 0, 0);
         int columns = 0, over4 = 0, over7 = 0, own = 0, given = 0;
         double jump = 0;
         for (int j = 0; j < size; j++) {
@@ -269,19 +317,19 @@ class LakeLevelsScoreTest {
                 double here = Double.NaN;
                 if (shape != null && !d.unknown.contains(shape)) {
                     Answer answer = levels.at(x, z);
-                    double truth = shape.surface(u, v);
+                    double truth = d.truth(shape, u, v, x, z);
                     // Without a level the world keeps today's rule, which follows the ground; on tilted ground neither is the truth.
                     here = answer.level() ? answer.surface() : d.tilted ? Double.NaN : truth;
                     columns++;
                     int lake = d.lakes.indexOf(shape);
                     if (lake >= 0) {
                         wet[lake]++;
-                        if (answer.level()) level[lake]++;
-                    } else if (d.lakes.stream().allMatch(o -> Math.abs(o.surface(0, 0) - truth) > 4)) {
+                        if (answer.level() && Math.abs(answer.surface() - truth) <= 4) level[lake]++;
+                    } else if (Arrays.stream(heights).allMatch(o -> Math.abs(o - truth) > 4)) {
                         own++;
                         if (answer.level()) given++;
                     }
-                    if (answer.level() && !d.tilted) {
+                    if (answer.level()) {
                         if (Math.abs(answer.surface() - truth) > 4) over4++;
                         if (Math.abs(answer.surface() - truth) > 7) over7++;
                     }
@@ -291,7 +339,7 @@ class LakeLevelsScoreTest {
                 left = above[i] = here;
             }
         }
-        // A lake keeps its level if four fifths of it have one; a river, away from the lakes' heights, has none if nine tenths have none.
+        // A lake keeps its level if four fifths of it lie within four metres of the truth; a river, away from the lakes' heights, has none if nine tenths have none.
         int lost = 0;
         for (int k = 0; k < wet.length; k++) if (level[k] < 0.8 * wet[k]) lost++;
         return new Score(wet.length, lost, own > 40 ? 1 : 0, own > 40 && given > 0.1 * own ? 1 : 0, columns, over4, over7, jump);
@@ -301,6 +349,7 @@ class LakeLevelsScoreTest {
     void lakesKeepOneLevelAndRiversGetNone() {
         int lakes = 0, lost = 0, rivers = 0, given = 0, steep = 0;
         long columns = 0, over4 = 0, over7 = 0;
+        StringBuilder over = new StringBuilder();
         StringBuilder text = new StringBuilder(String.format(Locale.ROOT, "SCORE %-20s %11s %12s %8s %8s %12s %9s%n", "", "lakes lost", "rivers given", "over 4 m", "over 7 m", "jumps over 4", "largest"));
         for (int f = 0; f < FAMILIES.length; f++) {
             int family = f;
@@ -317,14 +366,16 @@ class LakeLevelsScoreTest {
             }
             text.append(String.format(Locale.ROOT, "SCORE %-20s %4d of %3d %5d of %3d %8d %8d %6d of %2d %9.1f%s%n", FAMILIES[f][0], sum[1], sum[0], sum[3], sum[2], sum[5], sum[6], sum[7], MAPS, jump,
                     Boolean.getBoolean("earth.lakes.worst") ? worst : ""));
+            int[] most = LIMITS[f], came = {sum[1], sum[3], sum[5], sum[6]};
+            for (int k = 0; k < most.length; k++) if (came[k] > most[k]) over.append(FAMILIES[f][0]).append(": ").append(came[k]).append(" over ").append(most[k]).append(System.lineSeparator());
             lakes += sum[0]; lost += sum[1]; rivers += sum[2]; given += sum[3]; columns += sum[4]; over4 += sum[5]; over7 += sum[6]; steep += sum[7];
         }
         text.append(String.format(Locale.ROOT, "SCORE %-20s %4d of %3d %5d of %3d %8d %8d %6d of %d, %d columns in all%n", "all", lost, lakes, given, rivers, over4, over7, steep, MAPS * FAMILIES.length, columns));
         System.out.print(text);
-        // A little over what the rule does now. Of the rivers with a level most
-        // are necks and eddies near their own height, so the columns that stand far off their water are what counts.
-        assertTrue(lost <= 8, text.toString());
-        assertTrue(given * 100 <= rivers * 15 && steep * 100 <= MAPS * FAMILIES.length * 15, text.toString());
-        assertTrue(over4 * 1200 <= columns && over7 * 5000 <= columns, text.toString());
+        if (Long.getLong("earth.lakes.seed", 432) == 432) assertEquals("", over.toString(), text.toString());
+        // And over them all, whatever the seed. Of the rivers with a level most are necks and eddies near their own
+        // height, so the columns that stand far off their water are what counts.
+        assertTrue(lost * 100 <= lakes * 5 && given * 100 <= rivers * 18 && steep * 100 <= MAPS * FAMILIES.length * 12, text.toString());
+        assertTrue(over4 * 100 <= columns && over7 * 500 <= columns, text.toString());
     }
 }

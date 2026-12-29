@@ -329,6 +329,7 @@ class LakeLevelsTest {
             LakeLevels both = Country.of(either(west, east), ground).levels();
             fits(both, either(west, east), ground, -300, -300, 240, 300, 7);
             fits(both, either(west, east), ground, 260, -300, 800, 300, 7);
+            fits(both, either(west, east), ground, 240, -300, 260, 300, 12 + 2 * rough);
         }
     }
 
@@ -414,6 +415,10 @@ class LakeLevelsTest {
         LakeLevels levels = Country.of(river, ground).levels();
         fits(levels, river, ground, 0, -50, 3000, 50, 2);
         for (int x = 4; x < 3000; x += 24) if (Math.abs(x - 1500) > 700) assertEquals(Why.SLOPES, levels.at(x, 4).why(), "at " + x);
+        // A falling stretch may take the level while its ground reads within 1.5 m of it: 625 blocks here, and a few cells.
+        int farthest = 0;
+        for (int x = 4; x < 3000; x += 8) if (levels.at(x, 4).level()) farthest = Math.max(farthest, Math.abs(x - 1500));
+        assertTrue(farthest <= 660, "the bend's level runs " + farthest + " blocks");
     }
 
     @Test
@@ -664,5 +669,97 @@ class LakeLevelsTest {
         Country sea = new Country((x, z) -> x < 300 && z < 300 ? Water.SEA : Water.LAKE, (x, z) -> 5);
         sea.levels().at(299, 303);
         assertTrue(sea.waterReads.get() < 2000, "read " + sea.waterReads.get());
+    }
+
+    @Test
+    void aLakeOnClimbingGroundKeepsItsLevelWhateverJoinsIt() {
+        // The lake of #329 with a stream out of its low side, however long; and over a neck beside a larger level lake.
+        LakeLevels.Ground ground = (x, z) -> 23.5 + 7.5 * Math.clamp(x / 75.0, -1, 1);
+        for (int stream : new int[] {0, 600, 1200, 3000}) {
+            LakeLevels levels = Country.of(either(circle(0, 0, 75), river(-60 - stream, -60, 24)), ground).levels();
+            for (int x = -40; x <= 60; x += 10) {
+                Answer answer = levels.at(x, 0);
+                assertTrue(answer.level() && answer.surface() >= 15 && answer.surface() <= 19, stream + " of stream: " + answer);
+            }
+        }
+        LakeLevels both = Country.of(either(either(circle(0, 0, 75), river(-300, -60, 24)), circle(-420, 0, 150)), ground).levels();
+        assertEquals(16, both.at(-420, 0).surface(), 1e-6);
+        assertEquals(17, both.at(20, 0).surface(), 2);
+    }
+
+    @Test
+    void aRiverOfTwoMouthsHasNoLevel() {
+        Wet arms = (x, z) -> x > 0 && x < 600 && Math.abs(Math.abs(z) - x * 0.6) < 40, water = either(arms, river(-500, 20, 64));
+        LakeLevels levels = Country.of(water, (x, z) -> 190 - x * 0.01).levels();
+        for (int[] at : columns(water, -500, -400, 600, 400, 17)) assertFalse(levels.at(at[0], at[1]).level(), at[0] + "," + at[1]);
+    }
+
+    @Test
+    void aGoodLakeTouchingABadOneKeepsItsLevel() {
+        Wet bad = circle(0, 0, 300), good = circle(380, 0, 90), water = either(bad, good);
+        LakeLevels.Ground[] grounds = {(x, z) -> good.at(x, z) || !bad.at(x, z) ? 100 : 70 + noise(x, z, 2),
+                (x, z) -> good.at(x, z) || !bad.at(x, z) ? 100 : 100 + noise(x >> 5, z >> 5, 60), (x, z) -> good.at(x, z) || !bad.at(x, z) ? 100 : Double.NaN};
+        for (LakeLevels.Ground ground : grounds) {
+            LakeLevels levels = Country.of(water, ground).levels();
+            assertFalse(levels.at(0, 0).level());
+            for (int x = 330; x < 460; x += 10) assertEquals(100, levels.at(x, 0).surface(), 1e-6, "at " + x);
+        }
+    }
+
+    @Test
+    void aLakeNobodyMeasuredTakesNoLevelThroughAChannel() {
+        // The one without readings is the smaller, then the larger.
+        for (int[] radius : new int[][] {{300, 120}, {120, 300}}) for (int gap : new int[] {16, 40, 80, 200}) {
+            int to = radius[0] + gap;
+            Wet read = circle(0, 0, radius[0]), unread = circle(to + radius[1], 0, radius[1]), water = either(either(read, unread), river(radius[0] - 10, to + 10, 48));
+            LakeLevels levels = Country.of(water, (x, z) -> unread.at(x, z) ? Double.NaN : 100).levels();
+            for (int[] at : columns(read, -300, -300, radius[0] - 40, 300, 7)) assertEquals(100, levels.at(at[0], at[1]).surface(), 1e-6);
+            int given = 0;
+            // But for the few cells at the mouth.
+            for (int[] at : columns(unread, to + 60, -300, to + 600, 300, 7)) if (levels.at(at[0], at[1]).why() != Why.UNREAD) given++;
+            assertEquals(0, given, "the unread lake is " + radius[1] + " wide, " + gap + " off");
+        }
+    }
+
+    @Test
+    void waterAcrossAnIslandDoesNotAnswerForANarrowArm() {
+        // A canal round the back of a long island one cell wide, joined to the lake at both ends, lies far lower halfway.
+        Wet lake = (x, z) -> x >= 0 && x < 1600 && z >= 0 && z < 400, canal = (x, z) -> x >= 0 && x < 1600 && z >= 408 && z < 416 || (x >= 0 && x < 8 || x >= 1592 && x < 1600) && z >= 400 && z < 416;
+        LakeLevels.Ground ground = (x, z) -> z < 408 ? 100 : 100 - Math.max(0, 700 - Math.abs(x - 800)) * 0.03;
+        LakeLevels levels = Country.of(either(lake, canal), ground).levels();
+        assertEquals(100, levels.at(800, 200).surface(), 1e-6);
+        for (int x = 4; x < 1600; x += 8) {
+            Answer own = levels.at(x, 412);
+            if (own.level()) assertEquals(ground.metres(x, 412), own.surface(), 5.5, "at " + x);
+        }
+        // Nor does the canal's low shore draw a rough lake down.
+        LakeLevels rough = Country.of(either(lake, canal), (x, z) -> ground.metres(x, z) + noise(x, z, 3)).levels();
+        assertEquals(97, rough.at(800, 200).surface(), 2.5);
+    }
+
+    @Test
+    void anotherLakeDoesNotTakeAnAnswerStillAwaited() throws Exception {
+        // Three wait in turn at one lock: for the first lake, a second and the first again. The cache holds next to nothing.
+        Wet west = circle(2000, 2000, 700), east = circle(6000, 2000, 700);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        Country country = new Country((x, z) -> either(west, east).at(x, z) ? Water.LAKE : Water.NONE, (x, z) -> {
+            try { go.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            return 100;
+        });
+        LakeLevels levels = new LakeLevels(country.map, country.ground, 1024, 1);
+        List<Thread> threads = new java.util.ArrayList<>();
+        AtomicLong right = new AtomicLong();
+        for (int x : new int[] {2000, 6000, 1500, 6300}) {
+            Thread thread = new Thread(() -> { if (levels.at(x, 2000).surface() == 100) right.incrementAndGet(); });
+            threads.add(thread);
+            thread.start();
+            // The first is in the ground, each other in the queue.
+            while (threads.size() == 1 ? country.groundReads.get() == 0 : thread.getState() != Thread.State.WAITING) Thread.sleep(1);
+        }
+        go.countDown();
+        for (Thread thread : threads) thread.join();
+        assertEquals(4, right.get());
+        assertEquals(2, levels.largeFollowed());
+        assertTrue(levels.cached() <= 2 * 1024 + 2, "nothing is kept once nobody waits: " + levels.cached());
     }
 }
