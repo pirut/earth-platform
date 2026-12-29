@@ -294,6 +294,11 @@ class EarthShorelineTest {
         final java.util.concurrent.atomic.AtomicInteger terrariumRequests = new java.util.concurrent.atomic.AtomicInteger();
         /** Zoom of the deepest elevation tile requested; coarse previews must stay at preview-level zooms. */
         final java.util.concurrent.atomic.AtomicInteger maxTerrariumZoom = new java.util.concurrent.atomic.AtomicInteger();
+        /** Every elevation tile asked for, as zoom/x/y, and how often. */
+        final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> terrariumAsked = new ConcurrentHashMap<>();
+        /** Told of each elevation tile asked for (zoom/x/y) before it is served, and may hold it up; false refuses it. */
+        volatile java.util.function.Predicate<String> terrariumGate = key -> true;
+        final URI terrariumBase, coverBase;
         private final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
         private final byte[] tiffHeader;
         private final int[][] blockMeta; // [globalId] -> {overview, tileRow, tileCol}
@@ -327,8 +332,10 @@ class EarthShorelineTest {
             server.start();
 
             URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            this.tiles = new TerrariumTileSource(base.resolve("terrarium/"), null, true, 128, 8, Duration.ofSeconds(10), List.of());
-            this.cover = new WorldCoverSource(base.resolve("worldcover/"), null, true, 64, 8, Duration.ofSeconds(10));
+            this.terrariumBase = base.resolve("terrarium/");
+            this.tiles = new TerrariumTileSource(terrariumBase, null, true, 128, 8, Duration.ofSeconds(10), List.of());
+            this.coverBase = base.resolve("worldcover/");
+            this.cover = new WorldCoverSource(coverBase, null, true, 64, 8, Duration.ofSeconds(10));
             this.generator = new EarthGenerator(1234L, biomeRegistry, settings, tiles, cover, null, null);
         }
 
@@ -342,6 +349,13 @@ class EarthShorelineTest {
             try { maxTerrariumZoom.accumulateAndGet(Integer.parseInt(path.substring("/terrarium/".length()).split("/")[0]), Math::max); }
             catch (RuntimeException ignored) { }
             String key = path.substring("/terrarium/".length());
+            String tile = key.replace(".png", "");
+            terrariumAsked.computeIfAbsent(tile, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+            if (!terrariumGate.test(tile)) {
+                exchange.sendResponseHeaders(503, -1);
+                exchange.close();
+                return;
+            }
             byte[] png = pngCache.computeIfAbsent(key, this::renderTerrariumTile);
             exchange.getResponseHeaders().set("Content-Type", "image/png");
             exchange.sendResponseHeaders(200, png.length);
@@ -383,7 +397,16 @@ class EarthShorelineTest {
             }
         }
 
+        /** Blocks rendered and sent at once; a test's heap is small. */
+        private final java.util.concurrent.Semaphore coverAtOnce = new java.util.concurrent.Semaphore(3);
+
         private void serveWorldCover(HttpExchange exchange) throws IOException {
+            coverAtOnce.acquireUninterruptibly();
+            try { serveCover(exchange); }
+            finally { coverAtOnce.release(); }
+        }
+
+        private void serveCover(HttpExchange exchange) throws IOException {
             String path = exchange.getRequestURI().getPath();
             if (!path.endsWith("/" + squareName)) {
                 exchange.sendResponseHeaders(404, -1);
@@ -408,7 +431,8 @@ class EarthShorelineTest {
             }
             exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + (start + slice.length - 1) + "/" + (HEADER_OFFSET + (long) blockMeta.length * BLOCK_BYTES));
             exchange.sendResponseHeaders(206, slice.length);
-            exchange.getResponseBody().write(slice);
+            // A piece at a time: the server copies whole what it is given, and many megabytes of blocks are asked for at once.
+            for (int at = 0; at < slice.length; at += 16384) exchange.getResponseBody().write(slice, at, Math.min(16384, slice.length - at));
             exchange.close();
         }
 

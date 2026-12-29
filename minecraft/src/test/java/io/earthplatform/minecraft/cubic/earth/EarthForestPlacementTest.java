@@ -152,7 +152,7 @@ class EarthForestPlacementTest {
     }
 
     /** A wet, cool CHELSA everywhere: oceanic, 10 C mean, 18 C warmest quarter, 2,200 mm of rain. */
-    private static HttpServer chelsa() throws Exception {
+    static HttpServer chelsa() throws Exception {
         var make = Class.forName("io.earthplatform.geography.globe.GlobeTest")
                 .getDeclaredMethod("syntheticClimate", int.class, Map.class);
         make.setAccessible(true);
