@@ -114,9 +114,10 @@ public final class FarServer {
     private final FarWorkers workers = new FarWorkers("Earth far terrain", WORKERS, MOST_WORKERS);
     /**
      * Columns made or read this session, the ones used longest ago going first once they pass {@link #CACHE_BYTES}.
-     * It was 8,192 columns emptied whenever it filled, less than half of one player's far view.
+     * At some 10 KB for a column of runs that is about half of one player's far view at the default detail; the rest
+     * is read from the {@link FarStore}, or made again without one.
      */
-    private final Recent cache = new Recent();
+    final Recent cache = new Recent(CACHE_BYTES);
     /** Keeps {@link Recent#shed} registered for as long as this server is alive. */
     @SuppressWarnings("unused")
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(this::shed);
@@ -147,22 +148,25 @@ public final class FarServer {
 
     /**
      * Immutable in-memory far column: retains the live {@link FarSurfacePacket} or {@link LevelChunkSection}s
-     * for zero-copy singleplayer handoff via {@link LocalPipe}, and lazily encodes {@link CubePayloads.FarColumnData}
-     * bytes only when sending to a remote player or persisting to {@link FarStore}.
+     * for zero-copy singleplayer handoff via {@link LocalPipe}. The {@link CubePayloads.FarColumnData} bytes are kept
+     * only once a remote player needs them; {@link FarStore} gets its own, which are not kept.
      */
-    private static final class Entry {
+    static final class Entry {
         final long key;
         final int bottom;
         final short[] drops;
         final boolean preview;
         @Nullable final FarSurfacePacket packet;
         @Nullable final LevelChunkSection[] sections;
-        private final int estimatedBytes;
+        /** Roughly what the packet or the sections take in memory. */
+        private final int directBytes;
         @Nullable private volatile CubePayloads.FarColumnData wire;
+        /** What {@link Recent} counts this column as, 0 while it does not hold it; guarded by its stripe. */
+        private int charged;
 
         private Entry(long key, int bottom, short[] drops, boolean preview,
                       @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections,
-                      @Nullable CubePayloads.FarColumnData wire, int estimatedBytes) {
+                      @Nullable CubePayloads.FarColumnData wire) {
             this.key = key;
             this.bottom = bottom;
             this.drops = drops;
@@ -170,28 +174,40 @@ public final class FarServer {
             this.packet = packet;
             this.sections = sections;
             this.wire = wire;
-            this.estimatedBytes = estimatedBytes;
+            this.directBytes = directBytes(packet, sections);
         }
 
         static Entry ofPacket(long key, int bottom, short[] drops, FarSurfacePacket packet, boolean preview) {
-            int est = 528 + packet.runCount() * 6 + 64;
-            return new Entry(key, bottom, drops, preview, packet, null, null, est);
+            return new Entry(key, bottom, drops, preview, packet, null, null);
         }
 
         static Entry ofSections(long key, int bottom, short[] drops, LevelChunkSection[] sections, boolean preview) {
-            int nonNull = 0;
-            for (LevelChunkSection s : sections) if (s != null) nonNull++;
-            int est = 528 + sections.length * 4 + nonNull * 3072;
-            return new Entry(key, bottom, drops, preview, null, sections, null, est);
+            return new Entry(key, bottom, drops, preview, null, sections, null);
         }
 
-        static Entry fromWire(CubePayloads.FarColumnData wire, @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections) {
-            return new Entry(wire.key(), wire.bottom(), wire.drops(), wire.preview(), packet, sections, wire, wire.size());
+        /** Keeps the wire form only if there is no other or {@code keepWire}: it is made again if a remote player asks. */
+        static Entry fromWire(CubePayloads.FarColumnData wire, @Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections, boolean keepWire) {
+            return new Entry(wire.key(), wire.bottom(), wire.drops(), wire.preview(), packet, sections,
+                    keepWire || packet == null && sections == null ? wire : null);
         }
 
+        private static int directBytes(@Nullable FarSurfacePacket packet, @Nullable LevelChunkSection[] sections) {
+            // Its runs and offsets, and its own copy of the drops.
+            if (packet != null) return packet.rawRuns().length * Long.BYTES + packet.rawOffsets().length * Integer.BYTES + DROPS_BYTES + 256;
+            if (sections == null) return 0;
+            int bytes = sections.length * Integer.BYTES;
+            // The packed blocks and biomes, then the section's objects and palettes round them.
+            for (LevelChunkSection s : sections) if (s != null) bytes += s.getSerializedSize() + 400;
+            return bytes;
+        }
+
+        private static final int DROPS_BYTES = 256 * Short.BYTES;
+
+        /** Roughly what is held in memory; it grows when the wire form is kept, and {@link FarServer#wire} tells {@link Recent}. */
         int size() {
             CubePayloads.FarColumnData w = wire;
-            return w != null ? w.size() : estimatedBytes;
+            // The wire form's size counts the drops, which it shares.
+            return directBytes + (w != null ? w.size() : DROPS_BYTES + 16);
         }
 
         boolean hasDirect() { return packet != null || sections != null; }
@@ -206,82 +222,137 @@ public final class FarServer {
             return w == null ? 0L : FarPrints.of(w);
         }
 
-        /** Lazily encodes wire bytes once (synchronized so PalettedContainer.write never runs concurrently). */
+        boolean encoded() { return wire != null; }
+
+        /** The wire form, encoded once and kept from then on. */
         CubePayloads.FarColumnData wire(IdMap<Holder<Biome>> biomeIds) {
             CubePayloads.FarColumnData ready = wire;
             if (ready != null) return ready;
+            synchronized (this) { return wire = encode(biomeIds); }
+        }
+
+        /** The wire form, not kept if it was not already (synchronized so PalettedContainer.write never runs concurrently). */
+        CubePayloads.FarColumnData encode(IdMap<Holder<Biome>> biomeIds) {
             synchronized (this) {
-                ready = wire;
+                CubePayloads.FarColumnData ready = wire;
                 if (ready != null) return ready;
                 if (packet != null) {
                     try {
                         byte[] encoded = packet.encode(biomeIds);
-                        return wire = new CubePayloads.FarColumnData(key, bottom, List.of(), drops, encoded, preview);
+                        return new CubePayloads.FarColumnData(key, bottom, List.of(), drops, encoded, preview);
                     } catch (IOException tooLong) {
                         List<LevelChunkSection> materialized = packet.materialize(biomeIds);
                         List<byte[]> bytes = new ArrayList<>(materialized.size());
                         for (LevelChunkSection s : materialized) bytes.add(s == null ? EMPTY_BYTES : CubeCodec.sectionBytes(s));
-                        return wire = new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
+                        return new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
                     }
                 }
                 List<byte[]> bytes = new ArrayList<>(sections == null ? 0 : sections.length);
                 if (sections != null) {
                     for (LevelChunkSection s : sections) bytes.add(s == null ? EMPTY_BYTES : CubeCodec.sectionBytes(s));
                 }
-                return wire = new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
+                return new CubePayloads.FarColumnData(key, bottom, bytes, drops, preview);
             }
         }
     }
 
     /** Any thread. Finished columns sharded across 16 LRU stripes so far workers never contend on one lock. */
-    private static final class Recent {
+    static final class Recent {
         private static final int STRIPES = 16;
         private static final int STRIPE_MASK = STRIPES - 1;
-        private static final long STRIPE_BYTES = CACHE_BYTES / STRIPES;
 
-        private static final class Stripe {
+        private final class Stripe {
             final java.util.LinkedHashMap<Long, Entry> columns = new java.util.LinkedHashMap<>(64, 0.75F, true);
-            long bytes;
+            /** Always the sum of what the columns held are charged; only {@link #charge} changes it. */
+            private long bytes;
+
+            private void charge(Entry column, int size) {
+                bytes += size - column.charged;
+                column.charged = size;
+            }
 
             synchronized Entry get(long key) { return columns.get(key); }
 
-            synchronized void put(long key, Entry column) {
+            synchronized void put(long key, Entry column, int epoch) {
+                if (epochs.of(key) != epoch) return;
                 Entry old = columns.put(key, column);
-                bytes += column.size() - (old == null ? 0 : old.size());
-                trim(MemoryPressure.high() ? STRIPE_BYTES / 4 : STRIPE_BYTES);
+                if (old != null) charge(old, 0);
+                charge(column, column.size());
+                shed();
             }
 
-            synchronized void shed() { trim(MemoryPressure.high() ? STRIPE_BYTES / 4 : STRIPE_BYTES); }
+            /** A column held may have changed size. */
+            synchronized void recharge(Entry column) {
+                if (column.charged == 0) return;
+                charge(column, column.size());
+                shed();
+            }
 
-            private void trim(long most) {
+            synchronized void shed() {
+                long most = MemoryPressure.high() ? stripeBytes / 4 : stripeBytes;
                 for (var it = columns.values().iterator(); bytes > most && columns.size() > 1; ) {
-                    bytes -= it.next().size();
+                    charge(it.next(), 0);
                     it.remove();
                 }
             }
 
             synchronized void remove(long key) {
+                epochs.bump(key);
                 Entry old = columns.remove(key);
-                if (old != null) bytes -= old.size();
+                if (old != null) charge(old, 0);
+            }
+
+            synchronized void clear() {
+                for (Entry column : columns.values()) charge(column, 0);
+                columns.clear();
+            }
+
+            synchronized void audit(long[] sums) {
+                sums[0] += bytes;
+                for (Entry column : columns.values()) {
+                    sums[1] += column.charged;
+                    sums[2] += column.size();
+                }
             }
 
             synchronized boolean containsKey(long key) { return columns.containsKey(key); }
             synchronized int size() { return columns.size(); }
         }
 
+        private final long stripeBytes;
+        /** Kept here and not only by the {@link FarStore}, which level 0 and development builds go without. */
+        private final FarStore.Epochs epochs = new FarStore.Epochs();
         private final Stripe[] stripes = new Stripe[STRIPES];
 
-        Recent() {
+        Recent(long mostBytes) {
+            stripeBytes = mostBytes / STRIPES;
             for (int i = 0; i < STRIPES; i++) stripes[i] = new Stripe();
         }
 
         private Stripe stripe(long key) { return stripes[(int) HashCommon.mix(key) & STRIPE_MASK]; }
 
         Entry get(long key) { return stripe(key).get(key); }
-        void put(long key, Entry column) { stripe(key).put(key, column); }
+        /** To be read before the ground a column is made from, or the disk it is read from, and given to {@link #put}. */
+        int epoch(long key) { return epochs.of(key); }
+        /** Keeps a column, unless its key was taken out since {@code epoch} was read: its ground has changed since. */
+        void put(long key, Entry column, int epoch) { stripe(key).put(key, column, epoch); }
+        /** Counts a column by its size as it is now, if it is held. */
+        void recharge(Entry column) { stripe(column.key).recharge(column); }
         /** Drops columns at once when memory runs short, rather than on the next one stored. */
         void shed() { for (Stripe s : stripes) s.shed(); }
+        /** The ground under a column changed. */
         void remove(long key) { stripe(key).remove(key); }
+        /** The ground may have changed anywhere. */
+        void clear() {
+            epochs.reset();
+            for (Stripe s : stripes) s.clear();
+        }
+        /** For tests: the running total, the sum of what the columns held are charged, and the sum of their sizes now. */
+        long[] audit() {
+            long[] sums = new long[3];
+            for (Stripe s : stripes) s.audit(sums);
+            return sums;
+        }
         boolean containsKey(long key) { return stripe(key).containsKey(key); }
         int size() {
             int total = 0;
@@ -355,6 +426,7 @@ public final class FarServer {
                 Entry data = column.sections.isEmpty() && column.packet != null
                         ? Entry.ofPacket(key, column.bottom, column.drops, column.packet, true)
                         : Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), true);
+                if (anyRemote()) data.wire(biomeIds);
                 previewCache.put(key, data);
                 previewsMade.add(data);
             } catch (RuntimeException failure) {
@@ -547,6 +619,8 @@ public final class FarServer {
         Session(UUID id) { this.id = id; }
         /** Columns asked for and not yet taken by a far worker, best first; locked on itself. */
         final FarSchedule waiting = new FarSchedule();
+        /** Its player is sent encoded columns: the far workers encode them, not the server's tick. */
+        volatile boolean remote;
         /** Its player left the world: columns still queued for it are for nobody. */
         volatile boolean gone;
         final LongOpenHashSet queued = new LongOpenHashSet();
@@ -714,7 +788,8 @@ public final class FarServer {
             }
             session.queued.add(key);
             Entry cached = cache.get(key);
-            if (cached != null) session.outgoing.add(cached);
+            // One not encoded yet goes by a far worker for a remote player, which encodes it.
+            if (cached != null && (!session.remote || cached.encoded())) session.outgoing.add(cached);
             else if (SCHEDULE) {
                 synchronized (session.waiting) { session.waiting.put(key, zoomed); }
                 workers.execute(nextColumn);
@@ -750,12 +825,19 @@ public final class FarServer {
         Session session = sessions.get(player.getUUID());
         if (session == null) {
             sessions.put(player.getUUID(), session = new Session(player.getUUID()));
+            session.remote = !LocalPipe.isLocal(player, player.serverLevel().dimension());
             Session[] updated = java.util.Arrays.copyOf(lanes, lanes.length + 1);
             updated[updated.length - 1] = session;
             lanes = updated;
             if (generator instanceof EarthGenerator earth) Platform.INSTANCE.sendToPlayer(player, new CubePayloads.EarthScale(earth.grid().metresPerBlock(), previews, earth.grid().id()));
         }
         return session;
+    }
+
+    /** Any thread. Whether any player here is sent encoded columns. */
+    private boolean anyRemote() {
+        for (Session session : lanes) if (session.remote) return true;
+        return false;
     }
 
     /** Whether cubes near players are waiting to be made; far columns then run no more than {@link #WORKERS} at once. */
@@ -779,7 +861,7 @@ public final class FarServer {
             }
             long start = System.nanoTime();
             try {
-                Entry column = make(key, player != null);
+                Entry column = make(key, player != null, session != null ? session.remote : anyRemote());
                 // Most saved edits (grass spreading, a placed torch) change nothing at a voxel's size.
                 if (player != null || !prints.remadeSame(key)) made.add(new Made(player, column));
                 else unchanged.incrementAndGet();
@@ -844,25 +926,41 @@ public final class FarServer {
             editIndexLock.writeLock().unlock();
         }
         if (store != null) store.empty();
+        cache.clear();
     }
 
     /** The ground under a column changed: it is made again when next wanted, not taken from memory or the disk. */
     private void forget(long key) {
-        cache.remove(key);
+        // The store first: a column read from it after the cache's epoch moved on would pass for a new one.
         if (store != null && Far.level(key) >= Far.MIN_LEVEL) store.remove(key);
+        cache.remove(key);
     }
 
-    private Entry make(long key, boolean useCache) throws IOException {
+    /** A column's wire form, encoded on first use, which changes what the cache counts it as. */
+    CubePayloads.FarColumnData wire(Entry entry) {
+        boolean first = !entry.encoded();
+        CubePayloads.FarColumnData wire = entry.wire(biomeIds);
+        if (first) cache.recharge(entry);
+        return wire;
+    }
+
+    private Entry make(long key, boolean useCache) throws IOException { return make(key, useCache, anyRemote()); }
+
+    /** {@code remote} if it is to be sent encoded, which is then done here rather than on the server's tick. */
+    Entry make(long key, boolean useCache, boolean remote) throws IOException {
         if (useCache) {
             Entry cached = cache.get(key);
-            if (cached != null) return cached;
-            Entry kept = kept(key);
+            if (cached != null) {
+                if (remote) wire(cached);
+                return cached;
+            }
+            Entry kept = kept(key, remote);
             if (kept != null) return kept;
         }
         int level = Far.level(key);
         boolean disk = store != null && level >= Far.MIN_LEVEL;
         // Read before the ground is: a column whose ground changes while it is made is then not kept.
-        int epoch = disk ? store.epoch(key) : 0;
+        int epoch = disk ? store.epoch(key) : 0, cacheEpoch = cache.epoch(key);
         FarColumn column = new FarColumn();
         if (PACKETS) generator.farColumnCompact(level, Far.x(key), Far.z(key), column);
         else generator.farColumn(level, Far.x(key), Far.z(key), column);
@@ -877,10 +975,11 @@ public final class FarServer {
         }
         (runs != null ? madeRuns : madeDense).incrementAndGet();
         if (prints.isPending(key)) prints.made(key, data.print());
-        cache.put(key, data);
+        if (remote) data.wire(biomeIds);
+        cache.put(key, data, cacheEpoch);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         if (disk) {
-            store.put(key, epoch, stored(data.wire(biomeIds)));
+            store.put(key, epoch, stored(data.encode(biomeIds)));
         }
         return data;
     }
@@ -1005,8 +1104,9 @@ public final class FarServer {
     }
 
     /** The column kept on disk for a key, or null; one that can't be read back is made again. */
-    @Nullable private Entry kept(long key) {
+    @Nullable private Entry kept(long key, boolean remote) {
         if (store == null || Far.level(key) < Far.MIN_LEVEL) return null;
+        int cacheEpoch = cache.epoch(key);
         byte[] bytes = store.get(key);
         if (bytes == null) return null;
         CubePayloads.FarColumnData wire;
@@ -1034,9 +1134,9 @@ public final class FarServer {
             store.remove(key);
             return null;
         }
-        Entry data = Entry.fromWire(wire, packet, sections);
+        Entry data = Entry.fromWire(wire, packet, sections, remote);
         if (prints.isPending(key)) prints.made(key, data.print());
-        cache.put(key, data);
+        cache.put(key, data, cacheEpoch);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         return data;
     }
@@ -1296,6 +1396,7 @@ public final class FarServer {
             session.bz = player.getBlockZ();
             ResourceKey<Level> dimension = player.serverLevel().dimension();
             boolean local = LocalPipe.isLocal(player, dimension);
+            session.remote = !local;
             int previewLimit = local ? LOCAL_PREVIEWS_PER_TICK : PREVIEWS_PER_TICK;
             int sendLimit = local ? LOCAL_SEND_PER_TICK : SEND_PER_TICK;
             int bytes = Throttle.allowance(player), n = 0;
@@ -1338,7 +1439,7 @@ public final class FarServer {
 
     private int sendEntry(ServerPlayer player, ResourceKey<Level> dimension, boolean local, Entry entry) {
         if (local && entry.hasDirect() && LocalPipe.sendFar(dimension, entry.toLocal())) return 0;
-        CubePayloads.FarColumnData wire = entry.wire(biomeIds);
+        CubePayloads.FarColumnData wire = wire(entry);
         Platform.INSTANCE.sendToPlayer(player, wire);
         return wire.size();
     }

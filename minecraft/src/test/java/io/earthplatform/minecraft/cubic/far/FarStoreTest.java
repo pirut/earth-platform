@@ -7,8 +7,11 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -185,10 +188,110 @@ class FarStoreTest {
         store.empty();
         store.flush();
         assertNull(store.get(key));
-        store.put(key, 0, column(2, 300));
+        store.put(key, store.epoch(key), column(2, 300));
         store.flush();
         assertArrayEquals(column(2, 300), store.get(key));
         store.close();
+    }
+
+    @Test void aColumnMadeBeforeTheStoreWasEmptiedIsNotKept(@TempDir Path directory) {
+        long key = Far.key(2, 1, 1), edited = Far.key(2, 2, 2);
+        FarStore store = open(directory, "a", 0);
+        store.remove(edited);
+        int before = store.epoch(key), beforeEdited = store.epoch(edited);
+        store.empty();
+        store.flush();
+        store.put(key, before, column(1, 300));
+        store.put(edited, beforeEdited, column(2, 300));
+        store.flush();
+        assertNull(store.get(key), "made from ground that was lost");
+        assertNull(store.get(edited), "nor one whose key had an epoch of its own");
+        store.close();
+    }
+
+    @Test void aStaleColumnDoesNotTakeThePlaceOfANewerOneStillWaiting(@TempDir Path directory) throws Exception {
+        long key = Far.key(2, 1, 1);
+        FarStore store = open(directory, "a", 0);
+        CountDownLatch writing = new CountDownLatch(1), go = new CountDownLatch(1);
+        store.put(Far.key(2, 9, 9), 0, () -> {
+            writing.countDown();
+            try { go.await(); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+            return column(9, 300);
+        });
+        writing.await();
+        int before = store.epoch(key);
+        store.remove(key);
+        store.put(key, store.epoch(key), column(2, 300));
+        store.put(key, before, column(1, 300));
+        store.put(key, before, () -> column(1, 300)); // encoded by the writer, so not checked before it is queued
+        go.countDown();
+        store.flush();
+        assertArrayEquals(column(2, 300), store.get(key));
+        store.close();
+    }
+
+    @Test void aColumnWhoseGroundChangesWhileItIsEncodedIsNotKept(@TempDir Path directory) {
+        long key = Far.key(2, 1, 1);
+        FarStore store = open(directory, "a", 0);
+        store.put(key, store.epoch(key), () -> { store.remove(key); return column(1, 300); });
+        store.flush();
+        assertNull(store.get(key));
+        store.close();
+        FarStore again = open(directory, "a", 0);
+        assertNull(again.get(key), "nor is it on disk");
+        again.close();
+    }
+
+    @Test void aColumnTakenOutInTheBatchThatWritesItIsGone(@TempDir Path directory) throws Exception {
+        long a = Far.key(2, 1, 1), b = Far.key(2, 2, 2);
+        FarStore store = open(directory, "a", 0);
+        CountDownLatch writing = new CountDownLatch(1), go = new CountDownLatch(1);
+        // Holds the writer inside a batch until both columns wait, so that batch takes them and the removal.
+        store.put(Far.key(2, 9, 9), 0, () -> {
+            writing.countDown();
+            try { go.await(); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+            return column(9, 300);
+        });
+        writing.await();
+        store.put(a, 0, column(1, 300));
+        store.put(b, 0, () -> { store.remove(a); return column(2, 300); });
+        go.countDown();
+        store.flush();
+        assertNull(store.get(a), "taken out after it was prepared");
+        assertArrayEquals(column(2, 300), store.get(b));
+        store.close();
+        FarStore again = open(directory, "a", 0);
+        assertNull(again.get(a), "nor does it come back from disk");
+        assertArrayEquals(column(2, 300), again.get(b));
+        again.close();
+    }
+
+    /** Java's old file API opens without sharing deletes on Windows, as backup programs and virus scanners do. */
+    @Test @EnabledOnOs(OS.WINDOWS) void aFileAnotherProgramHoldsStillCountsAndTheNextOldestGoes(@TempDir Path directory) throws Exception {
+        FarStore store = open(directory, "a", 400_000);
+        for (int i = 0; i < 2; i++) {
+            store.put(Far.key(2, i * 64 + 1, 1), 0, column(i + 1, 150_000));
+            store.flush();
+        }
+        try (var held = new java.io.RandomAccessFile(directory.resolve("2").resolve("0.0.far").toFile(), "r")) {
+            for (int i = 2; i < 8; i++) {
+                store.put(Far.key(2, i * 64 + 1, 1), 0, column(i + 1, 150_000));
+                store.flush();
+            }
+            long total = 0;
+            for (Path file : files(directory)) total += Files.size(file);
+            assertTrue(total <= 650_000, "got " + total);
+            assertArrayEquals(column(1, 150_000), store.get(Far.key(2, 1, 1)), "the held file is still used");
+            assertNull(store.get(Far.key(2, 65, 1)), "the next oldest went in its place");
+        }
+        store.close();
+        // Held while the world opens, over the limit: the store still works.
+        try (var held = new java.io.RandomAccessFile(directory.resolve("2").resolve("0.0.far").toFile(), "r")) {
+            Files.setLastModifiedTime(directory.resolve("2").resolve("0.0.far"), java.nio.file.attribute.FileTime.fromMillis(1_000_000));
+            FarStore again = open(directory, "a", 200_000);
+            assertArrayEquals(column(1, 150_000), again.get(Far.key(2, 1, 1)));
+            again.close();
+        }
     }
 
     @Test void aColumnRoundTripsThroughItsStoredForm() {
