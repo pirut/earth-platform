@@ -78,7 +78,14 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
     /** Tiles' raw values being read, so a tile and its neighbours' seams wanting the same one fetch it once. */
     private final Map<Long, CompletableFuture<float[]>> rawInFlight = new ConcurrentHashMap<>();
     /** Cleaned pre-layer tiles being built, so concurrent repair/Copernicus checks share one read. */
-    private final Map<Long, CompletableFuture<float[]>> cleanInFlight = new ConcurrentHashMap<>();
+    private final Map<Long, CompletableFuture<GlobalElevation.Reading>> cleanInFlight = new ConcurrentHashMap<>();
+    /**
+     * Tiles {@link #cleaned} handed to a layer without a neighbour. A layer keeps what it works out from them, so
+     * layered tiles round them are not saved by this source.
+     */
+    private final Set<Long> unmendedChecks = ConcurrentHashMap.newKeySet();
+    /** Zoom {@link #REFERENCE_ZOOM} tiles either side of an unmended one that a layer's check of it may reach. */
+    private static final int CHECK_REACH = 8;
     /** Better sources laid over the composite, in order; see {@link ElevationLayer}. */
     private final java.util.List<ElevationLayer> layers;
     private final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), memoryHits = new AtomicLong(), failures = new AtomicLong();
@@ -254,9 +261,20 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
             refine(layer, zoom, x, y, values, plans.get(i), clean);
         }
+        if (!unmendedChecks.isEmpty() && checkedUnmended(zoom, x, y, extraLayer)) clean[0] = false;
         TileRepair.repairImpossibleDepths(values);
         if (zoom >= TileDespike.SPIKE_ZOOM) TileDespike.despike(values, zoom, y, v2);
         return values;
+    }
+
+    private boolean checkedUnmended(int zoom, int x, int y, ElevationLayer extraLayer) {
+        if (zoom < REFERENCE_ZOOM || extraLayer == null && layers.stream().noneMatch(layer -> layer.covers(zoom, x, y))) return false;
+        int tx = x >> (zoom - REFERENCE_ZOOM), ty = y >> (zoom - REFERENCE_ZOOM), across = 1 << REFERENCE_ZOOM;
+        for (long check : unmendedChecks) {
+            int dx = Math.abs((int) (check >>> 29 & 0x1fffffff) - tx), dy = Math.abs((int) (check & 0x1fffffff) - ty);
+            if (Math.min(dx, across - dx) <= CHECK_REACH && dy <= CHECK_REACH) return true;
+        }
+        return false;
     }
 
     /**
@@ -272,22 +290,24 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         if (!v2) {
             float[] reference;
             try {
-                reference = tile(REFERENCE_ZOOM, rx, ry);
+                var read = reading(REFERENCE_ZOOM, rx, ry);
+                if (!read.clean()) clean[0] = false;
+                reference = read.values();
             } catch (MissingTerrainException missing) {
-                if (clean != null) clean[0] = false;
+                clean[0] = false;
                 return;
             }
             TileRepair.repair(values, reference, shift, x, y);
             return;
         }
-        float[] reference = cleaned(REFERENCE_ZOOM, rx, ry);
+        float[] reference = use(cleanedReading(REFERENCE_ZOOM, rx, ry), clean);
         int span = TILE_SIZE >> shift;
         int ox = (x & ((1 << shift) - 1)) * span, oy = (y & ((1 << shift) - 1)) * span;
         if (ox >= 2 && ox + span + 2 <= TILE_SIZE && oy >= 2 && oy + span + 2 <= TILE_SIZE) {
             TileRepair.repair(values, reference, shift, x, y);
             return;
         }
-        repairWithBorder(values, reference, rx, ry, shift, span, ox, oy);
+        repairWithBorder(values, reference, rx, ry, shift, span, ox, oy, clean);
     }
 
     /**
@@ -297,7 +317,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
      * the source row while still wrapping X into east/west neighbours; transient neighbour misses propagate
      * {@link MissingTerrainException} so callers retry rather than caching a clamped tile.
      */
-    private void repairWithBorder(float[] values, float[] reference, int rx, int ry, int shift, int span, int ox, int oy) {
+    private void repairWithBorder(float[] values, float[] reference, int rx, int ry, int shift, int span, int ox, int oy, boolean[] clean) {
         int pad = 2, side = span + 2 * pad;
         float[] patch = new float[side * side];
         float[][] neighbours = new float[9][];
@@ -326,7 +346,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 int slot = (dy + 1) * 3 + (dx + 1);
                 if (!tried[slot]) {
                     tried[slot] = true;
-                    neighbours[slot] = cleaned(REFERENCE_ZOOM, Math.floorMod(rx + dx, refTiles), ny);
+                    neighbours[slot] = use(cleanedReading(REFERENCE_ZOOM, Math.floorMod(rx + dx, refTiles), ny), clean);
                 }
                 patch[pj * side + pk] = neighbours[slot][ly * TILE_SIZE + lx];
             }
@@ -345,7 +365,13 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         float[] kept;
         synchronized (cleanMemory) { kept = cleanMemory.get(key(zoom, x, y)); }
         if (kept != null) return kept.clone();
-        float[] values = TileMending.mend(TileSeams.seams(StrayZeros.strayZeros(raw(zoom, x, y), zoom, x, y, this::neighbour), zoom, x, y, this::neighbour), zoom, y);
+        // A neighbour there should be and isn't: the tile is mended as best it can be, to use but not to keep.
+        Neighbours neighbours = (nz, nx, ny) -> {
+            float[] tile = neighbour(nz, nx, ny);
+            if (tile == null && ny >= 0 && ny < 1 << nz) clean[0] = false;
+            return tile;
+        };
+        float[] values = TileMending.mend(TileSeams.seams(StrayZeros.strayZeros(raw(zoom, x, y), zoom, x, y, neighbours), zoom, x, y, neighbours), zoom, y);
         if (zoom > REFERENCE_ZOOM + 1) repair(values, zoom, x, y, clean);
         return values;
     }
@@ -354,33 +380,47 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
      * A tile cleaned as {@link #read} leaves it, before any {@link ElevationLayer}, for a layer that must
      * compare against the composite as it was. Kept a while, as the Copernicus checks of a degree square's
      * parts overlap and would otherwise clean the same tiles again; the array is shared and must not be modified.
+     * One mended without a neighbour is not kept, so it is mended again when next asked for.
      */
     private final LruMap<Long, float[]> cleanMemory = new LruMap<>(64);
     private static final int CLEAN_KEEP = 48;
 
     public float[] cleaned(int zoom, int x, int y) {
         if (parent != null) return parent.cleaned(zoom, x, y);
+        var read = cleanedReading(zoom, x, y);
+        if (!read.clean()) unmendedChecks.add(key(zoom, x, y));
+        return read.values();
+    }
+
+    private static float[] use(GlobalElevation.Reading read, boolean[] clean) {
+        if (!read.clean()) clean[0] = false;
+        return read.values();
+    }
+
+    private GlobalElevation.Reading cleanedReading(int zoom, int x, int y) {
         checkTile(zoom, x, y);
         long key = key(zoom, x, y);
         synchronized (cleanMemory) {
             float[] kept = cleanMemory.get(key);
-            if (kept != null) return kept;
+            if (kept != null) return new GlobalElevation.Reading(kept, true);
         }
         MemoryPressure.enterHeavy();
         try {
-            CompletableFuture<float[]> mine = new CompletableFuture<>();
-            CompletableFuture<float[]> shared = cleanInFlight.putIfAbsent(key, mine);
+            CompletableFuture<GlobalElevation.Reading> mine = new CompletableFuture<>();
+            CompletableFuture<GlobalElevation.Reading> shared = cleanInFlight.putIfAbsent(key, mine);
             if (shared == null) {
                 try {
                     // Its seams' neighbours start beside it, as early() starts a whole tile's: one after another they kept
                     // a Copernicus check, and every tile of a new place behind it, waiting four downloads longer.
                     earlyNeighbours(zoom, x, y);
-                    float[] values = read(zoom, x, y, null);
-                    synchronized (cleanMemory) {
+                    boolean[] clean = {true};
+                    float[] values = read(zoom, x, y, clean);
+                    if (clean[0]) synchronized (cleanMemory) {
                         cleanMemory.putAndTrim(key, values, maxCleanInMemory);
                     }
-                    mine.complete(values);
-                    return values;
+                    var result = new GlobalElevation.Reading(values, clean[0]);
+                    mine.complete(result);
+                    return result;
                 } catch (Throwable failure) {
                     failures.incrementAndGet();
                     mine.completeExceptionally(failure);
