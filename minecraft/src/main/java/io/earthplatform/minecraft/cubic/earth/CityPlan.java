@@ -39,6 +39,20 @@ final class CityPlan {
         @Nullable default CitySource.Features nearby(int x0, int z0, int width) { return null; }
         /** Who plans a building's rooms if this thread must never wait, as the server thread; null to plan them here. */
         @Nullable default Executor roomWorkers() { return null; }
+        /** Where room plans are kept within a limit; null to keep each as long as its building. */
+        @Nullable default RoomPlans roomPlans() { return null; }
+        /**
+         * The height of the block people stand on once roads and shore are laid, or {@link #NO_FOOTING} in water, under a bridge
+         * or at a lamp post. Buildings are left out. The same whichever cube asks. Only for streets-v4.
+         */
+        default int footing(int x, int z) {
+            int land = land(x, z);
+            return water(x, z) > land ? NO_FOOTING : land;
+        }
+        /** Whether cars drive over a block. */
+        default boolean carriageway(int x, int z) { return false; }
+        /** Whether a building up to this roof is left out in a column: in open water, or where a suspension bridge takes its place. */
+        default boolean cleared(int x, int z, int roof) { return water(x, z) > land(x, z) + 2; }
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
@@ -46,6 +60,7 @@ final class CityPlan {
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
 
+    static final int NO_FOOTING = Integer.MIN_VALUE;
     static final CityPlan EMPTY = new CityPlan();
     final Cell[] cells = new Cell[256];
     int highest = Integer.MIN_VALUE;
@@ -55,19 +70,21 @@ final class CityPlan {
     private CityPlan() {}
 
     /**
-     * For a thread that must not plan rooms itself: asks for those of every building in these heights at once, and throws if
-     * any are missing. Otherwise each attempt at a cube would ask for the next home only, one attempt per home.
+     * The rooms of every building in these heights, to hold on to while a cube is made, so none is dropped halfway. Asks for all
+     * of them before it throws if any are missing; otherwise a thread that can't plan them itself would ask for one home per attempt.
      */
-    void awaitRooms(int y0, int y1) {
+    List<CityRooms> rooms(int y0, int y1) {
         Set<CityBuilding> asked = new HashSet<>();
+        List<CityRooms> held = new ArrayList<>();
         MissingTerrainException missing = null;
         for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
             CityBuilding building = part.building();
             if (building.bottom > y1 || building.top < y0 || !asked.add(building)) continue;
-            try { building.rooms(); }
+            try { held.add(building.takeRooms()); }
             catch (MissingTerrainException pending) { missing = pending; }
         }
         if (missing != null) throw missing;
+        return held;
     }
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
@@ -89,6 +106,7 @@ final class CityPlan {
         private final CitySource.Features features;
         private CityShore.Input shore;
         private boolean shoreReady;
+        private List<CitySource.Building> homes;
 
         PlacementInput(int x, int z, CitySource.Features features) {
             x0 = x & ~15; z0 = z & ~15;
@@ -113,41 +131,62 @@ final class CityPlan {
 
     private static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                                   Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
+        return build(lay(x0, z0, step, terrain, features, target, input), terrain, resolve, target, input);
+    }
+
+    /** The roads, bridges and shore of one chunk before its buildings. It never changes, so many threads can build on it. */
+    static final class Ground {
+        private final int x0, z0, step;
+        private final CitySource.Features features;
+        private final List<CityBridges.Span> spans;
+        private final boolean shore;
+        private final Cell[] cells;
+
+        private Ground(int x0, int z0, int step, CitySource.Features features, List<CityBridges.Span> spans, boolean shore, Cell[] cells) {
+            this.x0 = x0; this.z0 = z0; this.step = step;
+            this.features = features;
+            this.spans = spans;
+            this.shore = shore;
+            this.cells = cells;
+        }
+
+        private Cell finished(Terrain terrain, int x, int z) {
+            Cell cell = cells[(z - z0)*16 + x - x0];
+            if (cell == null) return null;
+            cell = new Cell(cell);
+            return cell.finish(terrain, x, z, 1) ? cell : null;
+        }
+        int footing(Terrain terrain, int x, int z) {
+            Cell cell = finished(terrain, x, z);
+            if (cell != null) return cell.footing();
+            int land = terrain.land(x, z);
+            return terrain.water(x, z) > land ? NO_FOOTING : land;
+        }
+        boolean carriageway(int x, int z) {
+            Cell cell = cells[(z - z0)*16 + x - x0];
+            return cell != null && cell.road != null && !cell.road.verge() && cell.road.rank >= 3;
+        }
+        boolean spanned(int x, int z, int roof) {
+            Cell cell = cells[(z - z0)*16 + x - x0];
+            return cell != null && cell.suspension != null && roof >= cell.suspension.deck - 2;
+        }
+    }
+
+    static Ground ground(int x0, int z0, Terrain terrain, CitySource.Features features) { return lay(x0, z0, 1, terrain, features, -1, null); }
+
+    static CityPlan build(Ground ground, Terrain terrain, Function<CitySource.Building, CityBuilding> resolve) {
+        return build(ground, terrain, resolve, -1, null);
+    }
+
+    private static Ground lay(int x0, int z0, int step, Terrain terrain, CitySource.Features features, int target, PlacementInput input) {
         int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX;
         int minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
         CityBridges bridges = terrain.bridges();
         List<CityBridges.Span> spans = bridges == null || !CityBridges.candidate(features) ? List.of() : bridges.spans(x0, z0, step*16, terrain);
         CityShore.Column[] shore = !terrain.detailedCities() ? null : input == null
                 ? CityShore.plan(x0, z0, step, terrain, features, target) : input.shore(terrain, target);
-        if (features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null) return EMPTY;
         CityPlan plan = new CityPlan();
-        // A corrected water surface can sit six blocks below the old false shore.
-        if (shore != null) plan.clearance = 40;
         double half = (step >> 1) + .5;
-        for (var f : features.buildings()) {
-            if (spans.stream().anyMatch(span -> span.owns(f))) continue;
-            CityBuilding b = resolve.apply(f);
-            // Thin parts of taller buildings should not vanish just because the coarser grid
-            // happens to miss their centre. This also preserves sub-metre spires at full scale.
-            // A gap beside the front door of a home can be closed one block outside its walls.
-            int out = b.home && step == 1 ? 1 : 0;
-            int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step) - out);
-            int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step) + out);
-            int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step) - out);
-            int z2 = Math.min(maxZ, (int)Math.floor((b.maxZ-z0-half)/step) + out);
-            for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
-                CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
-                if (sample != null) plan.cell(x, z).add(sample);
-            }
-            if (f.height() >= 36 && (b.maxX-b.minX < step || b.maxZ-b.minZ < step)) {
-                double cx = (b.minX+b.maxX)*.5, cz = (b.minZ+b.maxZ)*.5;
-                int x = (int)Math.floor((cx-x0)/step), z = (int)Math.floor((cz-z0)/step);
-                if (x >= minX && z >= minZ && x <= maxX && z <= maxZ) {
-                    var cap = b.sample(cx, cz, step);
-                    if (cap != null) plan.cell(x,z).add(cap);
-                }
-            }
-        }
         double measuredScale = terrain.scale(x0 + step*8, z0 + step*8);
         double scale = terrain.horizonCities() ? measuredScale : Math.clamp(measuredScale, .55, 2.5);
         List<Road> roads = features.roads();
@@ -203,8 +242,70 @@ final class CityPlan {
             CityBridges.Slice sample = span.sample(x0+x*step, z0+z*step, step);
             if (sample != null) plan.cell(x,z).suspension = sample;
         }
+        if (shore != null) for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++)
+            if (shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
+        return new Ground(x0, z0, step, features, spans, shore != null, plan.cells);
+    }
+
+    private static CityPlan build(Ground ground, Terrain terrain, Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
+        int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX;
+        int minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
+        int x0 = ground.x0, z0 = ground.z0, step = ground.step;
+        CitySource.Features features = ground.features;
+        List<CityBridges.Span> spans = ground.spans;
+        List<CitySource.Building> buildings = features.buildings();
+        if (step == 1 && terrain.streetCities()) {
+            List<CitySource.Building> homes = input != null && input.homes != null ? input.homes : nearHomes(ground, terrain);
+            if (input != null) input.homes = homes;
+            if (!homes.isEmpty()) {
+                homes = new ArrayList<>(homes);
+                homes.addAll(0, buildings);
+                buildings = homes;
+            }
+        }
+        if (buildings.isEmpty() && features.roads().isEmpty() && spans.isEmpty() && !ground.shore) return EMPTY;
+        CityPlan plan = new CityPlan();
+        for (int i = 0; i < 256; i++) if (ground.cells[i] != null) plan.cells[i] = new Cell(ground.cells[i]);
+        // A corrected water surface can sit six blocks below the old false shore.
+        if (ground.shore) plan.clearance = 40;
+        double half = (step >> 1) + .5;
+        for (var f : buildings) {
+            if (spans.stream().anyMatch(span -> span.owns(f))) continue;
+            CityBuilding b = resolve.apply(f);
+            // Thin parts of taller buildings should not vanish just because the coarser grid
+            // happens to miss their centre. This also preserves sub-metre spires at full scale.
+            // A gap beside the front door of a home can be closed one block outside its walls.
+            int out = b.home && step == 1 ? 1 : 0;
+            int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step) - out);
+            int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step) + out);
+            int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step) - out);
+            int z2 = Math.min(maxZ, (int)Math.floor((b.maxZ-z0-half)/step) + out);
+            for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
+                CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
+                if (sample != null) plan.cell(x, z).add(sample);
+            }
+            if (b.home && step == 1) {
+                CityHome.Porch porch = b.porch();
+                for (int k = 0; k < porch.length(); k++) {
+                    int x = porch.x(k) - x0, z = porch.z(k) - z0;
+                    if (x < minX || z < minZ || x > maxX || z > maxZ) continue;
+                    Cell cell = plan.cell(x, z);
+                    // Two homes can want the same block. Steps come before a level doorstep, then the lower id.
+                    if (cell.porch != null && (cell.porch.built() != porch.built() ? cell.porch.built() : cell.porch.home().id < b.id)) continue;
+                    cell.porch = porch;
+                    cell.pace = k;
+                }
+            }
+            if (f.height() >= 36 && (b.maxX-b.minX < step || b.maxZ-b.minZ < step)) {
+                double cx = (b.minX+b.maxX)*.5, cz = (b.minZ+b.maxZ)*.5;
+                int x = (int)Math.floor((cx-x0)/step), z = (int)Math.floor((cz-z0)/step);
+                if (x >= minX && z >= minZ && x <= maxX && z <= maxZ) {
+                    var cap = b.sample(cx, cz, step);
+                    if (cap != null) plan.cell(x,z).add(cap);
+                }
+            }
+        }
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
-            if (shore != null && shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
             Cell c = plan.cells[cell];
             if (c == null) continue;
             int x = x0 + (cell & 15)*step + (step>>1), z = z0 + (cell >> 4)*step + (step>>1);
@@ -226,6 +327,21 @@ final class CityPlan {
             plan.lowest = Math.min(plan.lowest, c.low);
         }
         return plan.highest == Integer.MIN_VALUE ? EMPTY : plan;
+    }
+
+    /**
+     * Homes outside a chunk that may have something in it all the same: the steps to their front door, or a bit of wall beside it.
+     * The chunk's own list stops at its edge, and what else reads that list has to go on doing so.
+     */
+    private static List<CitySource.Building> nearHomes(Ground ground, Terrain terrain) {
+        CitySource.Features around = terrain.nearby(ground.x0 - CityHome.REACH, ground.z0 - CityHome.REACH, 16 + 2 * CityHome.REACH);
+        if (around == null) return List.of();
+        Set<Long> known = new HashSet<>();
+        for (CitySource.Building b : ground.features.buildings()) known.add(b.id());
+        List<CitySource.Building> homes = new ArrayList<>();
+        for (CitySource.Building b : around.buildings())
+            if (b.base() == 0 && b.height() < CityMassing.MIN_HEIGHT && !known.contains(b.id())) homes.add(b);
+        return homes;
     }
 
     private Cell cell(int x, int z) {
@@ -343,17 +459,37 @@ final class CityPlan {
         private Street road, bridge;
         private CityBridges.Slice suspension;
         private CityShore.Column shore;
+        /** What leads to a home's front door here, and how many blocks out from the wall that is. */
+        private CityHome.Porch porch;
+        private int pace;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge;
         private int nodeX, nodeZ;
+        Cell() {}
+        /** A cell with the same roads, bridges and shore, and nothing else yet. */
+        private Cell(Cell laid) {
+            road = laid.road;
+            bridge = laid.bridge;
+            suspension = laid.suspension;
+            shore = laid.shore;
+            junction = laid.junction;
+            crossing = laid.crossing;
+            intersection = laid.intersection;
+            nodeX = laid.nodeX;
+            nodeZ = laid.nodeZ;
+        }
+        private int footing() {
+            if (bridge != null || suspension != null || lamp) return NO_FOOTING;
+            return road != null ? roadY : shore != null ? shore.footing() : wet ? NO_FOOTING : ground;
+        }
         int top() { return top; }
         boolean keepsVegetation() {
             return shore != null && shore.keepsVegetation() && road == null && bridge == null
-                    && parts == null && suspension == null;
+                    && porch == null && parts == null && suspension == null;
         }
         int mappedWater() { return shore == null ? Integer.MIN_VALUE : shore.waterLevel(); }
         boolean overWater() { return shore != null ? shore.overWater() : wet && (bridge != null || suspension != null); }
-        boolean open() { return (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
+        boolean open() { return porch == null && (shore == null || road != null || parts != null || shore.open()) && suspension == null && !lamp && parts == null && bridge == null && (road == null || ground == roadY); }
 
         private void add(CityBuilding.Slice slice) {
             if (parts == null) parts = new ArrayList<>(1);
@@ -400,7 +536,7 @@ final class CityPlan {
         private boolean finish(Terrain t, int x, int z, int step) {
             // A footpath reaching the promenade must not punch through the face of the seawall.
             if (shore != null && shore.quayEdge() && road != null && (road.rank <= 2 || road.verge())) road = null;
-            if (shore != null && road == null && parts == null && bridge == null && suspension == null) {
+            if (shore != null && road == null && parts == null && bridge == null && suspension == null && porch == null) {
                 ground = top = shore.top();
                 low = shore.low();
                 return true;
@@ -426,6 +562,19 @@ final class CityPlan {
                         .thenComparing(Comparator.comparingInt(CityBuilding.Slice::roof).reversed())
                         .thenComparingLong(s -> s.building().id));
                 if (parts.getLast().building().ground == parts.getLast().bottom()) road = null;
+            }
+            if (porch != null) {
+                if (parts != null || bridge != null || suspension != null) porch = null;
+                // Steps take the place of the road. It keeps what stands over it clear by itself.
+                else if (porch.built()) road = null;
+                else if (road != null) porch = null;
+                if (porch != null) {
+                    top = porch.y(pace);
+                    low = Math.min(top, ground);
+                    if (shore != null) low = Math.min(low, shore.low());
+                    if (!porch.built() && shore != null) top = Math.max(top, shore.top());
+                    return true;
+                }
             }
             if (wet && road != null) {
                 if (road.design != null) crossing = false;
@@ -476,6 +625,7 @@ final class CityPlan {
         /** A null state leaves the original terrain or the water under a bridge in place. */
         BlockState state(int y, int voxel, CitySampling purpose) {
             if (parkEdge && y > Math.max(top,ground)+4) return null;
+            if (porch != null) return porchState(y, voxel);
             if (shore != null && road == null && parts == null && bridge == null && suspension == null)
                 return shore.state(y, voxel);
             if (shore != null && y < structureLow) return shoreState(y, voxel);
@@ -526,6 +676,15 @@ final class CityPlan {
             if (parts != null) for (var p : parts)
                 if (y >= p.bottom() && y <= p.roof()) return p.blockEntity(y, placed);
             return null;
+        }
+
+        /** Steps, or a cut into the slope, from the ground up; before a level door only the room to stand in front of it. */
+        private BlockState porchState(int y, int voxel) {
+            int step = porch.y(pace);
+            if (!porch.built()) return y > step && y <= step + 3 ? AIR.defaultBlockState() : shoreState(y, voxel);
+            if (y == step) return porch.block(pace);
+            if (y > step) return y <= Math.max(ground, step) + 32 ? AIR.defaultBlockState() : null;
+            return y > ground ? STONE_BRICKS.defaultBlockState() : shoreState(y, voxel);
         }
 
         private BlockState shoreState(int y, int voxel) {

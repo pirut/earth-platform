@@ -685,6 +685,76 @@ class HomePlannerTest {
     }
 
     @Test
+    void openPlanHomesHaveNoDarkSpotHoweverNarrow() {
+        int homes = 0, lamps = 0;
+        for (int i = 0; i < 4000; i++) {
+            Random random = new Random(i);
+            // Two to six blocks inside, too narrow for rooms, in any place on the map; some bent, some with a scrap cut off.
+            int w = 1 + i % 6, d = 3 + random.nextInt(22), x0 = random.nextInt(40) - 20, z0 = random.nextInt(40) - 20, bend = random.nextInt(4);
+            HomeShape.Builder b = new HomeShape.Builder(x0, z0, w + 2 + bend, d + 2).seed(random.nextLong()).floors(HomeFixture.storeys(1 + random.nextInt(3), i % 5));
+            for (int z = 0; z < d; z++) for (int x = 0; x < w; x++) {
+                if (random.nextInt(9) == 0 && i % 3 == 0) continue;
+                b.inside(x0 + 1 + x + (z > d / 2 ? bend : 0), z0 + 1 + z);
+            }
+            if (i % 4 != 0) for (int z = 0; z < d + 2; z++) b.street(x0, z0 + z);
+            HomeShape s = b.build();
+            HomePlan plan = HomePlanner.plan(s);
+            if (plan.furnished()) continue;
+            homes++;
+            for (int f = 0; f < plan.floors(); f++) {
+                int tall = plan.floorHeight(f), layer = s.width * s.depth;
+                int[] light = new int[layer * tall];
+                List<Integer> queue = new ArrayList<>();
+                for (int h = 1; h < tall; h++) for (int k = 0; k < layer; k++) {
+                    int cell = plan.at(s.minX + k % s.width, f, h, s.minZ + k / s.width);
+                    if (HomeCell.element(cell) != Element.LIGHT) continue;
+                    lamps++;
+                    light[h * layer + k] = 14;
+                    queue.add(h * layer + k);
+                }
+                for (int q = 0; q < queue.size(); q++) {
+                    int at = queue.get(q), h = at / layer, x = s.minX + at % layer % s.width, z = s.minZ + at % layer / s.width;
+                    for (int way = 0; way < 6; way++) {
+                        int nh = h + (way == 4 ? 1 : way == 5 ? -1 : 0), nx = x + (way < 4 ? Side.of(way).dx : 0), nz = z + (way < 4 ? Side.of(way).dz : 0);
+                        if (nh < 1 || nh >= tall || !s.inside(nx, nz) || HomeCell.element(plan.at(nx, f, nh, nz)) == Element.WALL) continue;
+                        int next = (nh * layer) + (nz - s.minZ) * s.width + nx - s.minX;
+                        if (light[next] >= light[at] - 1) continue;
+                        light[next] = light[at] - 1;
+                        queue.add(next);
+                    }
+                }
+                for (int k = 0; k < layer; k++) {
+                    int x = s.minX + k % s.width, z = s.minZ + k / s.width;
+                    // A scrap beside the front door can be walled up.
+                    if (s.inside(x, z) && HomeCell.element(plan.at(x, f, 1, z)) != Element.WALL) assertTrue(light[layer + k] > 0, "dark at " + x + ", " + z + " of home " + i);
+                }
+            }
+        }
+        System.out.println("Open-plan homes: " + homes + " with " + lamps + " lights, none dark");
+        assertTrue(homes > 1500, homes + " homes");
+    }
+
+    @Test
+    void aDoorOnTheLevelIsBetterThanStepsAndStepsAreBetterThanNoDoor() {
+        // Street on both long sides. North needs three steps, south none.
+        for (int seed = 0; seed < 40; seed++) for (boolean south : new boolean[]{true, false}) {
+            HomeShape.Builder b = box(0, 0, 14, 14, 2, 11, 2, 11).seed(seed);
+            for (int x = 0; x < 14; x++) {
+                b.street(x, 1).street(x, 12);
+                b.steps(x, 0, Side.NORTH, 3);
+                if (!south) b.barred(x, 13, Side.SOUTH);
+            }
+            for (int z = 0; z < 14; z++) b.barred(0, z, Side.WEST).barred(13, z, Side.EAST);
+            HomePlan plan = HomePlanner.plan(b.build());
+            int door = 0;
+            for (int x = 0; x < 14; x++) for (int z : new int[]{1, 12}) if (HomeCell.element(plan.at(x, 0, 1, z)) == Element.DOOR) door = z;
+            assertEquals(south ? 12 : 1, door, "seed " + seed);
+            assertEquals(south ? Side.SOUTH : Side.NORTH, plan.out());
+            assertEquals(south ? 13 : 0, plan.outZ());
+        }
+    }
+
+    @Test
     void buildingsFarTooBigForAHomeAreRefusedBeforeAnyWork() {
         int[][] sizes = {{600, 600}, {222, 6}, {6, 222}, {129, 20}, {40_000, 3}, {3, 40_000}, {70_000, 5}};
         for (int[] size : sizes) {

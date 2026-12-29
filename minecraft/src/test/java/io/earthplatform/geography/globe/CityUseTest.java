@@ -80,6 +80,34 @@ class CityUseTest {
         bothSides(CityUse.UNKNOWN, world(CityFixture.join(west, poi("hospital", 4020, 190)), east), -40, 30, 75);
     }
 
+    @Test void aBuildingOnATileEdgeHasOneOutlineFromEitherSide() throws Exception {
+        int[][][] copies = {
+                // Straight: the west has it whole, the east is cut at its overlap.
+                {box(4030, 100, 4110, 120), box(-64, 100, 14, 120)},
+                // Slanted, so the cut puts rounded points on the walls.
+                {{4028, 100, 4118, 118, 4116, 130, 4026, 112}, {-64, 101, 22, 118, 20, 130, -64, 113}},
+                // The east has it whole.
+                {{4080, 100, 4160, 116, 4160, 137, 4076, 120}, {-16, 100, 104, 124, 100, 144, -20, 120}},
+                // Neither has.
+                {{4000, 100, 4160, 120, 4160, 140, 3998, 120}, {-64, 104, 104, 125, 102, 145, -64, 124}},
+        };
+        for (int i = 0; i < copies.length; i++) {
+            Path world = world(CityFixture.building(9, copies[i][0]), CityFixture.building(9, copies[i][1]));
+            Set<String> outlines = new HashSet<>();
+            for (int[] order : new int[][]{{-20, 1}, {1, -20}}) {
+                CitySource source = source(world, true);
+                for (int x : order) {
+                    var found = source.query(x, 58, 20).buildings();
+                    assertEquals(1, found.size());
+                    assertEquals(1, found.getFirst().rings().size());
+                    assertTrue(found.getFirst().rings().getFirst().length <= 12, "points where the tile was cut: " + Arrays.toString(found.getFirst().rings().getFirst()));
+                    outlines.add(found.getFirst().id() + Arrays.toString(found.getFirst().rings().getFirst()));
+                }
+            }
+            assertEquals(1, outlines.size(), "case " + i + ": " + outlines);
+        }
+    }
+
     @Test void identicalFootprintsShareEvidenceMappedOnOneSideOnly() throws Exception {
         // Small enough for both tiles to hold it whole, so joining changes nothing about its shape.
         byte[] west = CityFixture.building(30, box(4066, 100, 4126, 160)), east = CityFixture.building(30, box(-30, 100, 30, 160));

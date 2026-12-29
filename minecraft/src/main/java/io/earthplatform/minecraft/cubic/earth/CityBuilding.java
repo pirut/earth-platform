@@ -8,7 +8,6 @@ import io.earthplatform.geography.globe.RotatingCache;
 import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
-import io.earthplatform.minecraft.cubic.earth.rooms.HomeShape;
 import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -18,6 +17,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import javax.annotation.Nullable;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -124,20 +124,22 @@ final class CityBuilding {
     final CityUse use;
     final long seed;
     private final boolean streets;
-    // Only streets-v4 keeps these two, for its rooms.
+    // Only streets-v4 keeps these, for its rooms.
     private final CityPlan.Terrain terrain;
     private final CityBuilding split;
-    private volatile CityRooms rooms;
+    /** The rooms for as long as {@link RoomPlans} or a cube being made holds them. */
+    private volatile WeakReference<CityRooms> rooms;
+    /** The rooms where nothing limits them, and of a building that has none. */
+    private volatile CityRooms own;
     /** A home in streets-v4, see {@link CityHome#is}. Its front door faces the street, and its rooms are planned. */
     final boolean home;
-    private volatile HomePlan door;
-    /** What the planner is told. A near cube wants the door and right after that the rooms, so it is kept for that long. */
-    private volatile WeakReference<HomeShape> shape = new WeakReference<>(null);
+    private volatile CityHome.Front entrance;
     // Shared, as few of the many buildings are being planned at any moment.
     private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
     private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
     static final int MAX_REQUESTED = 16;
-    /** Buildings the planner failed on. The same building can be made again after it leaves the cache. */
+    /** The first buildings the planner failed on. The same building can be made again after it leaves the cache. */
+    private static final int MOST_LOGGED = 256;
     private static final Set<Long> LOGGED = ConcurrentHashMap.newKeySet();
 
     /**
@@ -180,21 +182,47 @@ final class CityBuilding {
      */
     @Nullable CityRooms rooms() {
         if (!streets) return null;
-        CityRooms plan = rooms;
+        CityRooms plan = own;
         if (plan != null) return plan;
+        WeakReference<CityRooms> kept = rooms;
+        plan = kept == null ? null : kept.get();
+        if (plan != null) return plan;
+        // Nothing to plan, and nothing worth a worker.
+        if (!home) return own = new CityRooms(this, null);
         Executor workers = terrain.roomWorkers();
         if (workers == null) return planRooms();
-        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) workers.execute(() -> {
-            try { planRooms(); }
-            catch (MissingTerrainException pending) { /* A later request can retry. */ }
-            finally { REQUESTED.remove(this); }
-        });
+        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
+            try {
+                workers.execute(() -> {
+                    try { keep(planRooms(), true); }
+                    catch (MissingTerrainException pending) { /* A later request can retry. */ }
+                    finally { REQUESTED.remove(this); }
+                });
+            } catch (RuntimeException refused) {
+                REQUESTED.remove(this);
+                if (!(refused instanceof RejectedExecutionException)) throw refused;
+            }
+        }
         throw new MissingTerrainException("Awaiting the rooms of building " + id);
+    }
+
+    /** {@link #rooms()} for a cube that is about to be made and holds on to them until it is. */
+    CityRooms takeRooms() {
+        CityRooms plan = rooms();
+        keep(plan, terrain.roomWorkers() != null);
+        return plan;
+    }
+
+    private void keep(CityRooms plan, boolean awaited) {
+        RoomPlans plans = terrain.roomPlans();
+        if (plans == null || !home) return;
+        if (awaited) plans.await(plan); else plans.use(plan);
     }
 
     private CityRooms planRooms() {
         return RotatingCache.singleFlight(PLANNING, this, () -> {
-            CityRooms plan = rooms;
+            WeakReference<CityRooms> kept = rooms;
+            CityRooms plan = own != null ? own : kept == null ? null : kept.get();
             if (plan == null) {
                 try { plan = terrain.planRooms(this); }
                 catch (MissingTerrainException pending) { throw pending; }
@@ -203,43 +231,53 @@ final class CityBuilding {
                     logOnce(bug);
                     plan = new CityRooms(this, null);
                 }
-                rooms = plan;
+                RoomPlans plans = terrain.roomPlans();
+                if (plans == null) own = plan;
+                else {
+                    plans.use(plan);
+                    rooms = new WeakReference<>(plan);
+                }
             }
             return plan;
         });
     }
 
     /**
-     * The front door of a home, on the ground floor of the plan with what goes with it. Worked out on first use, as only
-     * views at full size show it. Two threads may both do so; they get the same.
+     * The front door of a home and what leads to it. Worked out on first use, as only views at full size show them. Two
+     * threads may both do so; they get the same.
      */
-    HomePlan door() {
-        HomePlan found = door;
+    CityHome.Front front() {
+        CityHome.Front found = entrance;
         if (found != null) return found;
-        try { found = CityHome.door(this); }
-        catch (MissingTerrainException pending) { throw pending; }
+        try {
+            CityHome.Start start = new CityHome.Start(this);
+            found = start.front();
+            // A near cube wants the rooms right after the door. A zoomed or far view never does.
+            RoomPlans plans = terrain.roomPlans();
+            if (plans != null) plans.begun(this, start);
+        } catch (MissingTerrainException pending) { throw pending; }
         catch (RuntimeException bug) {
             logOnce(bug);
-            found = HomePlan.NOTHING;
+            found = CityHome.Front.NONE;
         }
-        return door = found;
+        return entrance = found;
     }
 
-    HomeShape homeShape() {
-        HomeShape made = shape.get();
-        if (made == null) shape = new WeakReference<>(made = CityHome.shape(this));
-        return made;
+    HomePlan door() { return front().door(); }
+    CityHome.Porch porch() { return front().porch(); }
+
+    /** What {@link #front} has worked out already, if it is still there, or a fresh start. The caller has it to itself. */
+    CityHome.Start takeStart() {
+        RoomPlans plans = terrain.roomPlans();
+        CityHome.Start start = plans == null ? null : plans.take(this);
+        return start != null ? start : new CityHome.Start(this);
     }
 
     private void logOnce(RuntimeException bug) {
-        if (LOGGED.add(id)) LOG.error("Could not plan the home in building {}; it stays a plain building", id, bug);
+        if (LOGGED.size() < MOST_LOGGED && LOGGED.add(id)) LOG.error("Could not plan the home in building {}; it stays a plain building", id, bug);
     }
 
-    /** Whether people can walk between a block outside and the ground floor, give or take a step up or a short drop. */
-    boolean level(int x, int z) {
-        int land = terrain.land(x, z);
-        return land >= terrain.water(x, z) && land <= bottom + 1 && land >= bottom - 3;
-    }
+    CityPlan.Terrain terrain() { return terrain; }
 
     Block glazing() { return palette.glazing; }
     Block floor() { return palette.floor; }
@@ -354,7 +392,7 @@ final class CityBuilding {
         coastal = detailed && terrain.warmCoast(x, z);
         // The balconies of warm coast blocks run through their upper rooms.
         home = streets && feature.base() == 0 && !tower && !(coastal && !house)
-                && CityHome.is(use, CityHome.area(outline) * scale * scale, (h + 1) / 3, house);
+                && CityHome.is(use, CityHome.area(outline) * scale * scale, nominal && surveyed == 0 ? (h - 2) / 3 : CityHome.storeys(h), house);
         if (!coastal) {
             look = 0;
             form = 0;
@@ -582,11 +620,11 @@ final class CityBuilding {
             return building.block(this, y, 1).defaultBlockState();
         }
         BlockState state(int y, int voxel, CitySampling purpose) {
-            BlockState shell = voxel == 1 ? shell(y) : building.block(this, y, voxel).defaultBlockState();
-            if (purpose != CitySampling.NEAR) return shell;
-            CityRooms rooms = building.rooms();
-            return rooms == null ? shell
-                    : rooms.state(x, y, z, Math.floorDiv(y - building.bottom, building.storey), wall, inset, shell);
+            if (purpose == CitySampling.NEAR) {
+                CityRooms rooms = building.rooms();
+                if (rooms != null) return rooms.state(this, y);
+            }
+            return voxel == 1 ? shell(y) : building.block(this, y, voxel).defaultBlockState();
         }
         @Nullable CompoundTag blockEntity(int y, BlockState placed) {
             CityRooms rooms = building.rooms();

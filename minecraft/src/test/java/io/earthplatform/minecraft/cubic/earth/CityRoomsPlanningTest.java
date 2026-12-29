@@ -12,6 +12,7 @@ import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.SharedConstants;
@@ -34,7 +35,8 @@ class CityRoomsPlanningTest {
         final Queue<Runnable> jobs = new ArrayDeque<>();
         final AtomicInteger plans = new AtomicInteger();
         final CountDownLatch asked = new CountDownLatch(1), arrived = new CountDownLatch(1);
-        volatile boolean missing;
+        volatile boolean missing, refusing;
+        RoomPlans kept;
 
         @Override public int land(int x, int z) { return 64; }
         @Override public int water(int x, int z) { return -100; }
@@ -42,7 +44,12 @@ class CityRoomsPlanningTest {
         @Override public double scale(int x, int z) { return 1; }
         @Override public boolean detailedCities() { return true; }
         @Override public boolean streetCities() { return true; }
-        @Override public Executor roomWorkers() { return Thread.currentThread() == server ? jobs::add : null; }
+        @Override public Executor roomWorkers() { return Thread.currentThread() == server ? this::queue : null; }
+        private void queue(Runnable job) {
+            if (refusing) throw new RejectedExecutionException("The workers are shutting down");
+            jobs.add(job);
+        }
+        @Override public RoomPlans roomPlans() { return kept; }
         @Override public CityRooms planRooms(CityBuilding building) {
             assertNotSame(server, Thread.currentThread());
             assertFalse(Thread.holdsLock(building));
@@ -164,12 +171,110 @@ class CityRoomsPlanningTest {
         java.util.Map<Long, CityBuilding> made = new java.util.concurrent.ConcurrentHashMap<>();
         CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(0, 0, 1, town, new CitySource.Features(street, List.of()),
                 b -> made.computeIfAbsent(b.id(), id -> new CityBuilding(b, 1234, town)))).join();
-        plan.awaitRooms(-64, -49);
+        plan.rooms(-64, -49);
         assertTrue(town.jobs.isEmpty(), "a cube far below needs no rooms");
-        assertThrowsExactly(MissingTerrainException.class, () -> plan.awaitRooms(64, 79));
+        assertThrowsExactly(MissingTerrainException.class, () -> plan.rooms(64, 79));
         assertEquals(4, town.jobs.size());
         town.work();
-        plan.awaitRooms(64, 79);
+        plan.rooms(64, 79);
         assertEquals(4, town.plans.get());
+    }
+
+    @Test void aRefusedRequestCanBeMadeAgain() {
+        Town town = new Town();
+        town.arrived.countDown();
+        town.refusing = true;
+        List<CityBuilding> street = new ArrayList<>();
+        // More than fit in the queue: were a refused one still counted, the last could never ask.
+        for (int i = 0; i < CityBuilding.MAX_REQUESTED + 1; i++) street.add(town.building(200 + i));
+        for (CityBuilding home : street) awaits(home);
+        assertTrue(town.jobs.isEmpty());
+        town.refusing = false;
+        CityBuilding last = street.getLast();
+        awaits(last);
+        assertEquals(1, town.jobs.size());
+        town.work();
+        assertNotNull(last.rooms());
+    }
+
+    @Test void aBuildingThatIsNoHomeNeverTakesAWorker() {
+        Town town = new Town();
+        CityBuilding shed = new CityBuilding(new Building(300, List.of(new double[]{0,0, 4,0, 4,4, 0,4}), 4, 0, ""), 1234, town);
+        assertFalse(shed.home);
+        assertNull(shed.rooms().plan);
+        assertTrue(town.jobs.isEmpty());
+        assertEquals(0, town.plans.get());
+    }
+
+    /** Rooms of a given size without a plan. */
+    private static CityRooms sized(Town town, int id, int bytes) {
+        return new CityRooms(town.building(id), null) {
+            @Override int bytes() { return bytes; }
+        };
+    }
+
+    @Test void plansStayWithinTheirLimitAndTheLastUsedStayLongest() {
+        Town town = new Town();
+        RoomPlans plans = new RoomPlans(1000);
+        List<CityRooms> all = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            CityRooms next = sized(town, i, 200);
+            all.add(next);
+            plans.use(next);
+            // One home every cube uses.
+            plans.use(all.getFirst());
+            assertTrue(plans.bytes() <= 1000 && plans.bytes() == 200L * plans.size(), plans.bytes() + " bytes");
+            assertTrue(next.kept && all.getFirst().kept);
+        }
+        assertEquals(5, plans.size());
+        CityRooms huge = sized(town, 99, 5000);
+        plans.use(huge);
+        assertTrue(huge.kept, "a home over the limit is still there for its own cube");
+        plans.use(all.getFirst());
+        plans.shed();
+        assertEquals(0, plans.bytes());
+        assertEquals(0, plans.size());
+        assertFalse(huge.kept);
+    }
+
+    @Test void aCubeOfManyHomesIsMadeHoweverShortMemoryIs() {
+        Town town = new Town();
+        town.arrived.countDown();
+        // Not even room for one home.
+        town.kept = new RoomPlans(1);
+        List<Building> street = new ArrayList<>();
+        int homes = CityBuilding.MAX_REQUESTED + 4;
+        for (int i = 0; i < homes; i++) street.add(new Building(i + 1, List.of(new double[]{i*4,0, i*4+4,0, i*4+4,12, i*4,12}), 9, 0, ""));
+        java.util.Map<Long, CityBuilding> made = new java.util.concurrent.ConcurrentHashMap<>();
+        List<CityPlan> plans = new ArrayList<>();
+        // Every cube along the street, asked for by turns as the server does.
+        for (int cx = 0; cx * 4 < homes; cx++) {
+            int x = cx * 16;
+            plans.add(CompletableFuture.supplyAsync(() -> CityPlan.build(x, 0, 1, town, new CitySource.Features(street, List.of()),
+                    b -> made.computeIfAbsent(b.id(), id -> new CityBuilding(b, 1234, town)))).join());
+        }
+        int ticks = 0;
+        for (List<CityPlan> waiting = plans; !waiting.isEmpty(); ticks++) {
+            assertTrue(ticks < 10, "asked for and dropped over and over");
+            List<CityPlan> next = new ArrayList<>();
+            for (CityPlan plan : waiting) try { assertFalse(plan.rooms(64, 79).isEmpty()); } catch (MissingTerrainException pending) { next.add(plan); }
+            town.work();
+            town.kept.shed();
+            System.gc();
+            waiting = next;
+        }
+        assertEquals(homes, town.plans.get(), "each once");
+    }
+
+    @Test void aWorkerHoldsTheRoomsItIsUsing() {
+        Town town = new Town();
+        town.arrived.countDown();
+        town.kept = new RoomPlans(1);
+        CityBuilding a = town.building(1), b = town.building(2);
+        CityRooms first = CompletableFuture.supplyAsync(a::takeRooms).join();
+        CompletableFuture.runAsync(b::takeRooms).join();
+        assertFalse(first.kept, "dropped for the next home");
+        assertSame(first, CompletableFuture.supplyAsync(a::rooms).join(), "but not from under a cube that has it");
+        assertEquals(2, town.plans.get());
     }
 }

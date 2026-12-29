@@ -12,6 +12,9 @@ public final class HomeShape {
     private final boolean[] street, entry, implied, barred, taken;
     // One bit per floor.
     private final int[] windows;
+    // Four bits per side: the steps a front door needs there, or NO_WAY.
+    private final short[] steps;
+    private static final int NO_WAY = 15;
 
     private HomeShape(Builder b) {
         minX = b.minX;
@@ -27,6 +30,7 @@ public final class HomeShape {
         barred = b.barred.clone();
         taken = b.taken.clone();
         windows = b.windows.clone();
+        steps = b.steps.clone();
         implied = new boolean[cells.length];
         // Any block that touches the inside and is not inside itself belongs to the outer wall.
         for (int z = 0, i = 0; z < depth; z++) for (int x = 0; x < width; x++, i++) {
@@ -48,6 +52,12 @@ public final class HomeShape {
     public boolean entry(int x, int z) { return outerWall(x, z) && entry[index(x, z)]; }
     public boolean window(int x, int floor, int z) { return outerWall(x, z) && (windows[index(x, z)] >> floor & 1) != 0; }
 
+    int area() {
+        int count = 0;
+        for (byte cell : cells) if (cell == INSIDE) count++;
+        return count;
+    }
+
     private byte cell(int x, int z) {
         return x < minX || z < minZ || x - minX >= width || z - minZ >= depth ? OUTSIDE : cells[index(x, z)];
     }
@@ -60,6 +70,10 @@ public final class HomeShape {
     boolean implied(int index) { return implied[index]; }
     boolean barred(int index) { return barred[index] || taken[index]; }
     boolean taken(int index) { return taken[index]; }
+    /** Whether no front door may lead to a block this way, whatever the block is good for otherwise. */
+    boolean barred(int index, int side) { return barred(index) || steps(index, side) == NO_WAY; }
+    /** Blocks of steps outside a front door that leads to a block this way. */
+    int steps(int index, int side) { return steps[index] >> 4 * side & 15; }
     int windows(int index) { return windows[index]; }
 
     /** Collects a shape block by block. Not safe to share between threads; the shape it builds is. */
@@ -68,6 +82,7 @@ public final class HomeShape {
         private final byte[] cells;
         private final boolean[] street, entry, barred, taken;
         private final int[] windows;
+        private final short[] steps;
         private int[] heights = {};
         private long seed;
         private HomeUse use = HomeUse.DETACHED;
@@ -85,6 +100,7 @@ public final class HomeShape {
             barred = new boolean[cells.length];
             taken = new boolean[cells.length];
             windows = new int[cells.length];
+            steps = new short[cells.length];
         }
 
         private int index(int x, int z) {
@@ -109,6 +125,13 @@ public final class HomeShape {
         public Builder entry(int x, int z) { entry[index(x, z)] = true; return this; }
         /** A block people can't walk through, such as high ground or water. No front door leads to it. */
         public Builder barred(int x, int z) { barred[index(x, z)] = true; return this; }
+        /** A block a front door may not lead to in this direction, as the ground beyond is no way to go. */
+        public Builder barred(int x, int z, Side out) { return steps(x, z, out, NO_WAY); }
+        /** How many blocks of steps it takes to get from a front door that leads out to this block to the ground. The caller builds them. */
+        public Builder steps(int x, int z, Side out, int count) {
+            steps[index(x, z)] = (short) (steps[index(x, z)] & ~(15 << 4 * out.ordinal()) | Math.min(count, NO_WAY) << 4 * out.ordinal());
+            return this;
+        }
         /** A block another building stands on. No front door leads to it, and it is as good as a wall beside one. */
         public Builder taken(int x, int z) { taken[index(x, z)] = true; return this; }
         /** An outer wall block that is glass on every floor. Pass it to outerWall as well. */

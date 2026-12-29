@@ -253,6 +253,42 @@ public final class CitySource {
     private static final int URBAN_BUILDINGS = 4;
     private record Piece(int x, int z, Lot lot) {}
 
+    /** One tile's copy of a building on or near its edge, with its reach in the tile's own grid. Only for a source that reads uses. */
+    private static final class Copy {
+        static final Comparator<Copy> ORDER = Comparator.<Copy>comparingInt(c -> c.ty).thenComparingInt(c -> c.tx)
+                .thenComparingInt(c -> c.west).thenComparingInt(c -> c.north).thenComparingInt(c -> c.east).thenComparingInt(c -> c.south)
+                .thenComparing(c -> c.lot.raw.rings().getFirst(), Arrays::compare);
+        final int tx, ty, west, north, east, south;
+        final Lot lot;
+        final CityUses uses;
+
+        Copy(int tx, int ty, Lot lot, CityUses uses) {
+            this.tx = tx;
+            this.ty = ty;
+            this.lot = lot;
+            this.uses = uses;
+            int[] b = reach(lot.raw);
+            west = b[0]; north = b[1]; east = b[2]; south = b[3];
+        }
+
+        /**
+         * Whether this copy is the building as it was mapped: no tile cut it, and its middle is in this tile, so of several
+         * whole copies one is chosen. If any tile holds a building whole, the one with its middle does.
+         */
+        boolean whole() {
+            return west > -BUFFER && north > -BUFFER && east < EXTENT + BUFFER && south < EXTENT + BUFFER
+                    && west + east >= 0 && west + east < 2 * EXTENT && north + south >= 0 && north + south < 2 * EXTENT;
+        }
+        /** Whether nothing of another copy sticks out, give or take the rounding. */
+        boolean covers(Copy c) {
+            int dx = (c.tx - tx) * EXTENT, dz = (c.ty - ty) * EXTENT;
+            return c.west + dx >= west - 2 && c.north + dz >= north - 2 && c.east + dx <= east + 2 && c.south + dz <= south + 2;
+        }
+        boolean owns() { return west < EXTENT && east > 0 && north < EXTENT && south > 0; }
+         public boolean equals(Object o) { return o instanceof Copy c && tx == c.tx && ty == c.ty && ORDER.compare(this, c) == 0; }
+         public int hashCode() { return 31 * (31 * tx + ty) + west; }
+    }
+
     private final class Index {
         final int tx, ty;
         final String edition;
@@ -398,11 +434,20 @@ public final class CitySource {
         // Read a neighbour only for a footprint crossing a tile edge. MVT's overlap makes
         // the same building share positive area, unlike adjoining houses along a party wall.
         Building join(Lot lot) {
-            if (!uses) return join(lot, null);
-            List<CityUses.Piece> pieces = new ArrayList<>(2);
-            pieces.add(new CityUses.Piece(tx, ty, lot.raw.rings(), evidence));
+            if (!uses) return joinAsAsked(lot);
             // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
-            Building whole = lot.edges == 0 ? lot.building : join(lot, pieces);
+            Copy own = new Copy(tx, ty, lot, evidence);
+            List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
+            Copy owner = copies.stream().filter(Copy::whole).min(Copy.ORDER).orElse(null);
+            // Uses are read from where the owner reaches, or a point beside the building could count from one side only.
+            if (owner != null && !owner.equals(own)) copies = owner.lot.edges == 0 ? List.of(owner) : copies(owner);
+            copies = copies.stream().sorted(Copy.ORDER).toList();
+            // Were a tile cut closer than the usual overlap, another copy would reach further.
+            if (owner != null) {
+                Copy most = owner;
+                if (!copies.stream().allMatch(most::covers)) owner = null;
+            }
+            Building whole = owner != null ? owner.lot.building : union(copies);
             double[] outline = whole.rings.getFirst();
             // Measure at the whole footprint's centre: this lot's own centre depends on the side that asked.
             double west = outline[0], east = west, north = outline[1], south = north;
@@ -414,11 +459,62 @@ public final class CitySource {
             }
             double scale = projection.groundMetresPerBlock((west + east) / 2, (north + south) / 2);
             long squareMetres = Math.round(areaSize(outline) / 2 * scale * scale);
-            return whole.withUse(CityUses.of(pieces, squareMetres, whole.height, whole.base));
+            return whole.withUse(CityUses.of(copies.stream().map(c -> new CityUses.Piece(c.tx, c.ty, c.lot.raw.rings(), c.uses)).toList(),
+                    squareMetres, whole.height, whole.base));
         }
 
-        /** Adds each matching piece from other tiles to {@code pieces}, when given. */
-        private Building join(Lot lot, List<CityUses.Piece> pieces) {
+        /** Every copy of a building in the tiles about it, itself first, found over the edges each copy crosses. */
+        private List<Copy> copies(Copy first) {
+            List<Copy> found = new ArrayList<>(4);
+            found.add(first);
+            Map<Long, BitSet> matched = new HashMap<>();
+            for (int k = 0; k < found.size() && k < 64; k++) {
+                Copy copy = found.get(k);
+                for (int edge = WEST; edge <= SOUTH; edge <<= 1) {
+                    if ((copy.lot.edges & edge) == 0) continue;
+                    int dx = edge == WEST ? -1 : edge == EAST ? 1 : 0, dz = edge == NORTH ? -1 : edge == SOUTH ? 1 : 0;
+                    int u = copy.tx + dx, v = copy.ty + dz;
+                    if (v < 0 || v >= SIDE || Math.abs(u - first.tx) > 2 || Math.abs(v - first.ty) > 2) continue;
+                    CityTiles.Snapshot neighbour = tiles.at(u, v);
+                    if (!edition.equals(neighbour.edition())) continue;
+                    BitSet seen = matched.computeIfAbsent(key(u, v), n -> new BitSet());
+                    var candidates = neighbour.tile().buildings;
+                    for (int i = 0; i < candidates.size(); i++) {
+                        var other = candidates.get(i);
+                        if (seen.get(i) || other.height() != first.lot.raw.height() || other.base() != first.lot.raw.base()
+                                || !Objects.equals(other.colour(), first.lot.raw.colour()) || !touches(other.rings().getFirst(), dx, dz)
+                                || !sameGround(copy.lot.raw, other, dx, dz)) continue;
+                        Lot part = lot(u, v, other);
+                        if (part == null) continue;
+                        seen.set(i);
+                        Copy made = new Copy(u, v, part, neighbour.tile().uses);
+                        if (!found.contains(made)) found.add(made);
+                    }
+                }
+            }
+            return found;
+        }
+
+        /** Reads a building that no tile holds whole from its parts, always in the same order so the result is the same to the last bit. */
+        private Building union(List<Copy> copies) {
+            // A copy that only repeats a neighbour's ground can't be seen from there, and adds nothing.
+            List<Copy> parts = copies.stream().filter(Copy::owns).toList();
+            if (parts.isEmpty()) parts = copies;
+            Copy first = parts.getFirst();
+            Building house = first.lot.building;
+            if (parts.size() == 1) return house;
+            Area merged = new Area();
+            for (Copy part : parts) merged.add(area(part.lot.building.rings));
+            double unit = first.lot.bounds.getWidth() / Math.max(1, first.east - first.west);
+            List<double[]> rings = new ArrayList<>();
+            // Cutting at a tile's overlap rounds the ends of the cut, which leaves small kinks and slits where it was.
+            for (double[] ring : outlines(merged)) if (areaSize(ring) > 8 * unit * unit) rings.add(straightened(ring, .75 * unit));
+            return rings.isEmpty() ? house : new Building(identity(area(rings).getBounds2D(), house.height, house.base),
+                    rings, house.height, house.base, house.colour);
+        }
+
+        /** The join of styles before streets-v4: what comes out can depend on the tile that asks. Saved worlds keep it. */
+        private Building joinAsAsked(Lot lot) {
             Building house = lot.building;
             Area merged = area(house.rings);
             boolean changed = false;
@@ -455,7 +551,6 @@ public final class CitySource {
                         if (same.isEmpty()) continue;
                         seen.set(i);
                         queue.add(new Piece(u, v, part));
-                        if (pieces != null) pieces.add(new CityUses.Piece(u, v, other.rings(), neighbour.tile().uses));
                         if (!Arrays.equals(part.building.rings.getFirst(), house.rings.getFirst())) {
                             merged.add(next);
                             changed = true;
@@ -482,6 +577,81 @@ public final class CitySource {
             z |= dz > 0 ? ring[i+1] <= BUFFER : ring[i+1] >= EXTENT - BUFFER;
         }
         return x && z;
+    }
+
+    /** West, north, east and south. */
+    private static int[] reach(CityTile.Building b) {
+        int[] r = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        for (int[] ring : b.rings()) for (int i = 0; i < ring.length; i += 2) {
+            r[0] = Math.min(r[0], ring[i]); r[1] = Math.min(r[1], ring[i+1]);
+            r[2] = Math.max(r[2], ring[i]); r[3] = Math.max(r[3], ring[i+1]);
+        }
+        return r;
+    }
+
+    /**
+     * Whether two footprints from neighbouring tiles are the same building: where both tiles have the map, each has to cover
+     * at least half of what the other does. A house next door shares a wall, or a sliver where the cut was rounded.
+     */
+    private static boolean sameGround(CityTile.Building a, CityTile.Building b, int dx, int dz) {
+        int[] p = reach(a), q = reach(b);
+        int ox = dx * EXTENT, oz = dz * EXTENT;
+        if (q[0] + ox >= p[2] || q[2] + ox <= p[0] || q[1] + oz >= p[3] || q[3] + oz <= p[1]) return false;
+        double west = Math.max(0, dx) * EXTENT - BUFFER, east = Math.min(0, dx) * EXTENT + EXTENT + BUFFER;
+        double north = Math.max(0, dz) * EXTENT - BUFFER, south = Math.min(0, dz) * EXTENT + EXTENT + BUFFER;
+        Area both = new Area(new Rectangle2D.Double(west, north, east - west, south - north));
+        Area first = area(shifted(a, 0, 0)), second = area(shifted(b, ox, oz));
+        first.intersect(both);
+        second.intersect(both);
+        double larger = Math.max(size(first), size(second));
+        first.intersect(second);
+        return larger > 0 && size(first) * 2 >= larger;
+    }
+
+    private static List<double[]> shifted(CityTile.Building b, int dx, int dz) {
+        List<double[]> rings = new ArrayList<>(b.rings().size());
+        for (int[] ring : b.rings()) {
+            double[] line = new double[ring.length];
+            for (int i = 0; i < ring.length; i += 2) {
+                line[i] = ring[i] + dx;
+                line[i+1] = ring[i+1] + dz;
+            }
+            rings.add(line);
+        }
+        return rings;
+    }
+
+    /** Twice an area, with its holes taken off. */
+    private static double size(Area area) {
+        double value = 0, x = 0, z = 0, startX = 0, startZ = 0;
+        double[] xy = new double[6];
+        for (var it = area.getPathIterator(null); !it.isDone(); it.next()) {
+            int kind = it.currentSegment(xy);
+            if (kind == PathIterator.SEG_CLOSE) { xy[0] = startX; xy[1] = startZ; }
+            if (kind == PathIterator.SEG_MOVETO) { startX = xy[0]; startZ = xy[1]; }
+            else value += x * xy[1] - xy[0] * z;
+            x = xy[0]; z = xy[1];
+        }
+        return Math.abs(value);
+    }
+
+    /** A ring without the points that lie on the line between their neighbours, give or take. */
+    private static double[] straightened(double[] ring, double slack) {
+        double[] out = new double[ring.length];
+        int n = 0, last = ring.length - 2;
+        for (int i = 0; i < ring.length; i += 2) {
+            double x = ring[i], z = ring[i+1];
+            double px = n == 0 ? ring[last] : out[n-2], pz = n == 0 ? ring[last+1] : out[n-1];
+            int next = i == last ? 0 : i + 2;
+            double qx = i == last && n > 0 ? out[0] : ring[next], qz = i == last && n > 0 ? out[1] : ring[next+1];
+            double dx = qx - px, dz = qz - pz, len = dx*dx + dz*dz, t = len == 0 ? 0 : ((x-px)*dx + (z-pz)*dz) / len;
+            // Nor the same point twice, as where two cuts meet.
+            if (t > 0 && t < 1 && Math.hypot(x - px - t*dx, z - pz - t*dz) < slack || Math.hypot(x - px, z - pz) < slack / 100
+                    || i == last && Math.hypot(x - qx, z - qz) < slack / 100) continue;
+            out[n++] = x;
+            out[n++] = z;
+        }
+        return n >= 6 ? Arrays.copyOf(out, n) : ring;
     }
 
     private static int cell(double x) { return (int) Math.floor(x / 64); }

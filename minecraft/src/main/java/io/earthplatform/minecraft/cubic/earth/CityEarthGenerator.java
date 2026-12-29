@@ -5,6 +5,7 @@ import io.earthplatform.geography.globe.*;
 import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import java.lang.ref.Reference;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,9 +73,14 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityBuilding> buildings = new RotatingCache<>(32768);
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
+    /** Streets-v4 only: chunks before their buildings, as a front door has to know the finished ground in chunks not made yet. */
+    private final RotatingCache<Long, CityPlan.Ground> grounds = new RotatingCache<>(1024);
+    private final RoomPlans roomPlans = new RoomPlans(RoomPlans.LIMIT);
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
+        roomPlans.shed();
         plans.shed();
+        grounds.shed();
         buildings.shed();
         massings.shed();
         districts.shed();
@@ -342,7 +348,22 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     private CityPlan make(int cx, int cz, int level) {
         int step = 1 << level, width = 16 * step, x = cx*width, z = cz*width;
+        if (level == 0 && streetCities()) return CityPlan.build(ground(cx, cz), this, this::building);
         return CityPlan.build(x, z, step, this, features(x, z, width), this::building);
+    }
+
+    private CityPlan.Ground ground(int cx, int cz) {
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        CityPlan.Ground cached = grounds.get(key);
+        if (cached != null) return cached;
+        CityPlan.Ground made = CityPlan.ground(cx * 16, cz * 16, this, features(cx * 16, cz * 16, 16)), raced = grounds.putIfAbsent(key, made);
+        return raced == null ? made : raced;
+    }
+    @Override public RoomPlans roomPlans() { return roomPlans; }
+    @Override public int footing(int x, int z) { return ground(x >> 4, z >> 4).footing(this, x, z); }
+    @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
+    @Override public boolean cleared(int x, int z, int roof) {
+        return CityPlan.Terrain.super.cleared(x, z, roof) || ground(x >> 4, z >> 4).spanned(x, z, roof);
     }
 
     private CityPlan plan(int cx, int cz) {
@@ -470,9 +491,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities,
             List<CompoundTag> entities, List<CubeCodec.PendingTick<Block>> blocks, List<CubeCodec.PendingTick<Fluid>> fluids) {
-        if (streetCities() && roomWorkers() != null) plan(cx, cz).awaitRooms(cy << 4, (cy << 4) + 15);
+        // The server thread asks for its rooms before anything else, as it has to come back if they are not there. The plan
+        // and the rooms are held from here on, so neither can be dropped while the cube is made.
+        CityPlan early = streetCities() ? plan(cx, cz) : null;
+        List<CityRooms> rooms = early == null ? List.of() : early.rooms(cy << 4, (cy << 4) + 15);
         LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blocks, fluids);
-        CityPlan layout = plan(cx, cz);
+        CityPlan layout = early == null ? plan(cx, cz) : early;
         if (stamp(section, layout, cy, CitySampling.NEAR)) {
             if (!blockEntities.isEmpty()) blockEntities.removeIf(tag -> overwritten(layout, cx, cz,
                     tag.getInt("x"), tag.getInt("y"), tag.getInt("z")));
@@ -489,6 +513,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             // After the filters above, which drop what the city replaced and would take these too.
             if (streetCities()) furnish(section, layout, cx, cy, cz, blockEntities);
         }
+        Reference.reachabilityFence(rooms);
         return section;
     }
 
