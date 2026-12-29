@@ -16,6 +16,10 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 Its distant skyline (far levels 4–8 and quick previews) uses measured building heights from DLR's [WSF 3D](https://download.geoservice.dlr.de/WSF3D/files/global/) map, one value for each cell of about 90 m, so Midtown has towers and Edam does not. The map is from about 2012, it doesn't say which building in a cell is the tall one, and the lots drawn in a cell are made up around its value. Built-up land the map doesn't have is drawn as a small town, 4 to 7 blocks tall. Until the heights of a place have arrived, its quick preview shows the `horizon-v3` skyline and the final far terrain waits. DLR's server can be slow: with it out of reach, or offline without a cache, far terrain over cities stays a preview.
 
+![New York from the harbour, drawn offline: the old skyline, the new one and the mapped buildings](images/skyline-new-york-harbour.png)
+
+`CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

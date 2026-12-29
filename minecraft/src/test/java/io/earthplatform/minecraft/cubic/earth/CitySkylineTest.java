@@ -99,12 +99,22 @@ class CitySkylineTest {
         return out;
     }
 
-    private int[] lifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException {
+    private int[] lifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException { return lifts(land, map, level, 0); }
+
+    /** The columns up to {@code around} columns from home. */
+    private int[] lifts(SyntheticWorld land, BuildingHeightMap map, int level, int around) throws InterruptedException {
         CityEarthGenerator city = streets(land, map);
         CityHeightSource heights = new CitySkyline(city.grid(), map, () -> false);
         for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
-            try { return lifts(city, heights, level, column(land.homeX, level), column(land.homeZ, level)); }
-            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+            try {
+                int[] all = {};
+                for (int j = -around; j <= around; j++) for (int i = -around; i <= around; i++) {
+                    int[] one = lifts(city, heights, level, column(land.homeX, level) + i, column(land.homeZ, level) + j);
+                    all = Arrays.copyOf(all, all.length + 256);
+                    System.arraycopy(one, 0, all, all.length - 256, 256);
+                }
+                return all;
+            } catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
         }
     }
 
@@ -168,9 +178,10 @@ class CitySkylineTest {
         try (var land = builtUp(); var towers = HeightMapFixture.town((x, y) -> x % 10 == 0 && y % 10 == 0 ? 2000 : 100);
              var map = towers.map(folder.resolve("towers"), true)) {
             for (int level = 4; level <= 8; level++) {
-                int[] lifts = lifts(land, map, level);
+                // Towers stand some 900 m apart, further than the finest columns are wide.
+                int[] lifts = lifts(land, map, level, level == 4 ? 3 : level == 5 ? 1 : 0);
                 int highest = Arrays.stream(lifts).max().orElseThrow();
-                double typical = Arrays.stream(lifts).sorted().skip(128).findFirst().orElseThrow();
+                double typical = Arrays.stream(lifts).sorted().skip(lifts.length / 2).findFirst().orElseThrow();
                 assertTrue(highest <= 200, "taller than the tower: " + highest);
                 assertTrue(highest >= (level <= 5 ? 190 : 50), "the tower is lost at level " + level + ": " + highest);
                 if (level <= 6) assertTrue(typical <= 20, "a slab at level " + level + ": " + typical);

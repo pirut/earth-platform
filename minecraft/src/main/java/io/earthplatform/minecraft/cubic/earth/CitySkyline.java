@@ -106,7 +106,7 @@ final class CitySkyline implements CityHeightSource {
         private final BuildingHeightMap.Cells cells;
         private final Cell[] memo;
         /** Web Mercator's rows have one latitude each and its columns one longitude. */
-        private final boolean straight = grid.isWebMercator();
+        private final MercatorGrid mercator = grid instanceof MercatorGrid m ? m : null;
         private final double metresEast, metresSouth;
         private double longitude, latitude, atX = Double.NaN, atZ = Double.NaN;
 
@@ -154,15 +154,12 @@ final class CitySkyline implements CityHeightSource {
             return cell.others * (1 - SPREAD + 2 * SPREAD * roll);
         }
 
-        /**
-         * Finds a place's latitude and longitude. {@link MercatorGrid} answers from a row it worked out before, a hair
-         * apart from one thread to the next; a lot on the edge of a cell must fall on the same side for all of them.
-         */
+        /** Finds a place's latitude and longitude, or says that it has none. */
         private boolean at(double x, double z) {
-            if (straight) {
-                if (x != atX) longitude = GeoPoint.wrapLongitude((atX = x) / grid.worldWidthBlocks() * 360);
-                if (z != atZ) latitude = Math.toDegrees(Math.atan(Math.sinh(-2 * Math.PI * (atZ = z) / grid.worldWidthBlocks())));
-                return true;
+            if (mercator != null) {
+                if (x != atX) longitude = mercator.longitude(atX = x);
+                if (z != atZ) latitude = mercator.latitude(atZ = z);
+                return !Double.isNaN(latitude);
             }
             GeoPoint p = grid.tryGeographic(x, z);
             if (p == null) return false;
@@ -193,7 +190,7 @@ final class CitySkyline implements CityHeightSource {
                 // From the row's own latitude, so that it does not matter which lot asked first.
                 double ground = cell.cosine = Math.cos(Math.toRadians(cells.latitude(row)));
                 // A lot far wider than a tower still has one: the tower then covers as much ground as the lot.
-                double radius = cell.radius = Math.max(TOWER_RADIUS, 0.5642 * LOT * (straight ? grid.metresPerBlock() * ground : grid.metresPerBlock()));
+                double radius = cell.radius = Math.max(TOWER_RADIUS, 0.5642 * LOT * (mercator != null ? grid.metresPerBlock() * ground : grid.metresPerBlock()));
                 double share = Math.min(0.6, Math.PI * radius * radius / (metresEast * ground * metresSouth));
                 cell.others = Math.max(LEAST * typical, (typical - share * cell.tower) / (1 - share));
                 cell.towerEast = metresEast * (0.25 + 0.5 * hash01(column, row, SALT_TOWER_X));

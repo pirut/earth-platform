@@ -262,7 +262,7 @@ class CitySkylineBench {
     /** Where mapped buildings (level 3) give way to the skyline (level 4): the same square made both ways. */
     @Test void theSeamWithTheNearCity() throws Exception {
         try (Ground ground = new Ground()) {
-            System.out.println("| City | | Mean over the square | 99th percentile | Highest roof |");
+            System.out.println("| City | | Mean over the square | Mean of roofs | 99th percentile | Highest roof |");
             for (Place place : PLACES) {
                 CityEarthGenerator after = ground.city(place, ground.heights), before = ground.city(place, null);
                 double[] centre = after.grid().toBlock(place.latitude, place.longitude);
@@ -278,8 +278,8 @@ class CitySkylineBench {
                         for (double roof : roofs(made, level, flat)) all.add(roof);
                     }
                     Collections.sort(all);
-                    System.out.printf("| %s | %s | %.1f | %.0f | %.0f |%n", place.name, which == 0 ? "near city, level 3" : which == 1 ? "level 4 before" : "level 4 after",
-                            all.stream().mapToDouble(d -> d).average().orElse(0), all.get(all.size() * 99 / 100), all.getLast());
+                    System.out.printf("| %s | %s | %.1f | %.1f | %.0f | %.0f |%n", place.name, which == 0 ? "near city, level 3" : which == 1 ? "level 4 before" : "level 4 after",
+                            all.stream().mapToDouble(d -> d).average().orElse(0), all.stream().mapToDouble(d -> d).filter(d -> d > 0).average().orElse(0), all.get(all.size() * 99 / 100), all.getLast());
                 }
             }
         }
@@ -354,7 +354,7 @@ class CitySkylineBench {
     private static int levelAt(double distance) { return distance < 5600 ? 4 : distance < 11200 ? 5 : distance < 22400 ? 6 : 7; }
 
     private static void draw(Ground ground, Place eye, double bearing, double degrees, String file, String title, String mapped, List<Truth> truths) throws Exception {
-        int width = 1600, height = 250, band = 26;
+        int width = 1600, height = 300, band = 26;
         CityEarthGenerator city = ground.city(eye, null);
         double[] at = city.grid().toBlock(eye.latitude, eye.longitude);
         Skyline before = new Skyline(city, null), after = new Skyline(city, ground.heights);
@@ -369,7 +369,7 @@ class CitySkylineBench {
             g.drawString(row == 0 ? "Before (and horizon-v3)" : row == 1 ? "After" : mapped, 8, top + 18);
             for (int px = 0; px < width; px++) {
                 double angle = Math.toRadians(bearing) + Math.atan((px - width / 2.0) / focal), stretch = Math.cos(angle - Math.toRadians(bearing));
-                int filled = height, horizon = (int) (height * 0.66);
+                int filled = height, horizon = (int) (height * 0.72);
                 int[] pixels = new int[height];
                 for (int y = 0; y < height; y++) pixels[y] = mix(0x7FA8D8, 0xD5E3F0, Math.min(1, y / (double) horizon));
                 for (double d = NEAREST; d < FARTHEST && filled > 0; d += Math.max(4, d / 800)) {
