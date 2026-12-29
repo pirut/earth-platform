@@ -169,12 +169,17 @@ final class RangeFiles implements AutoCloseable {
 
     /** Typed range read distinguishing 200/206 bytes from 404 (not found) and 403 (forbidden). */
     FetchResult fetchResult(URI uri, long offset, int length) throws IOException, InterruptedException {
+        return fetchResult(uri, offset, length, expectedETag);
+    }
+
+    /** As {@link #fetchResult(URI, long, int)}, from the edition of the file with the ETag given, or any for null. */
+    FetchResult fetchResult(URI uri, long offset, int length, String expectedETag) throws IOException, InterruptedException {
         DataWaits.before();
-        try { return transfer(uri, offset, length); }
+        try { return transfer(uri, offset, length, expectedETag); }
         finally { DataWaits.after(); }
     }
 
-    private FetchResult transfer(URI uri, long offset, int length) throws IOException, InterruptedException {
+    private FetchResult transfer(URI uri, long offset, int length, String expectedETag) throws IOException, InterruptedException {
         if (offset < 0 || length <= 0 || offset > Long.MAX_VALUE - (long) length) {
             throw new IllegalArgumentException("Invalid range " + offset + "+" + length);
         }

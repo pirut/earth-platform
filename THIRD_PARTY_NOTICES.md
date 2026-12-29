@@ -54,6 +54,8 @@ Switzerland and Liechtenstein. [swissALTI3D](https://www.swisstopo.admin.ch/en/h
 
 Australia: [DEM of Australia derived from LiDAR 5 Metre Grid](https://pid.geoscience.gov.au/dataset/ga/89644), © Commonwealth of Australia (Geoscience Australia) 2015, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Streamed by `geography/.../globe/GaLidarElevation` from https://services.ga.gov.au/gis/services/DEM_LiDAR_5m_2025/MapServer/WCSServer for visited places inside `ga-lidar5-v1.txt`, cached on disk; off with `-Dearthplatform.earth.ga=false`. Changes: resampled by Earth Platform to its own grid, narrow gaps filled, and eased into the surrounding terrain where a survey ends.
 
+Iceland: ÍslandsDEM v1.0, Natural Science Institute of Iceland (Náttúrufræðistofnun), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), resampled by Earth Platform. Streamed by `geography/.../globe/IslandsDemElevation` from https://gis.lmi.is/gisdata/public/IslandsDEM/v1.0/ and https://ftp.lmi.is/gisdata/raster/ for visited places, cached on disk; off with `-Dearthplatform.earth.islands=false`. Changes: resampled to Earth Platform's own grid, and eased into the surrounding terrain where the model ends on land. Its Zstandard blocks are read by `geography/.../globe/Zstd`, written for Earth Platform from RFC 8878; no library is shipped for it.
+
 Helgoland: ATKIS DGM5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (Quelle verändert). Resampled by Earth Platform from the [Schleswig-Holstein OpenGBD portal](https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-dgm5.html).
 
 ## Separately installed shader inputs

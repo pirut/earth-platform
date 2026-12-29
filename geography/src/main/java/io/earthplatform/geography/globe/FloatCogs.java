@@ -13,7 +13,8 @@ import java.util.function.IntFunction;
 
 /**
  * A set of tiled GeoTIFFs of one float band, read with HTTP range requests: in square tiles,
- * LZW-compressed or not, with or without the floating-point predictor, with halving overviews,
+ * LZW-compressed or not, with or without the floating-point predictor, with halving overviews (or, in datasets read by
+ * known versions, compressed with Zstandard),
  * classic TIFF or BigTIFF. Most are cloud-optimised, their directories first, but some keep them
  * at the end of the file, and those read too. Files are numbered by their dataset and named by
  * it; a file that does not exist reads as no data.
@@ -42,6 +43,11 @@ final class FloatCogs implements AutoCloseable {
     private final int skipLevels;
     static final long FORBIDDEN_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
     private static final int MAX_FORBIDDEN_ENTRIES = 16_384;
+
+    /** Each file's ETag, in a dataset whose files are all known to exist; null for any other. */
+    private final IntFunction<String> versions;
+    /** How long a known file that was refused is not asked for again. */
+    private static final long REFUSED_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     private final RangeFiles files;
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
@@ -121,6 +127,25 @@ final class FloatCogs implements AutoCloseable {
     FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, float noData,
               Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
               int skipLevels, String expectedETag) throws IOException {
+        this(what, datasetId, threadName, base, names, null, noData, cacheRoot, allowNetwork,
+                maxBlocksInMemory, maxConcurrentTransfers, timeout, skipLevels, expectedETag);
+    }
+
+    /**
+     * @param versions each file's ETag. Such files are all known to exist and to be readable: one that is refused, missing or
+     *                 damaged is a server in trouble, so its reads throw {@link MissingTerrainException} and are tried
+     *                 again, rather than reading as no data. One with another ETag throws {@link RangeFiles.EditionChanged}.
+     */
+    FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData,
+              Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+        this(what, datasetId, threadName, base, names, Objects.requireNonNull(versions), noData, cacheRoot, allowNetwork,
+                maxBlocksInMemory, maxConcurrentTransfers, timeout, 0, null);
+    }
+
+    private FloatCogs(String what, String datasetId, String threadName, URI base, IntFunction<String> names, IntFunction<String> versions, float noData,
+                      Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout,
+                      int skipLevels, String expectedETag) throws IOException {
+        this.versions = versions;
         if (skipLevels < 0 || skipLevels > 4) throw new IllegalArgumentException("Unsupported " + what + " levels skipped: " + skipLevels);
         this.skipLevels = skipLevels;
         this.what = what;
@@ -138,9 +163,9 @@ final class FloatCogs implements AutoCloseable {
 
     /** One overview of one file: where its pixels lie and where each block is. */
     record Level(int width, int height, int block, long[] offsets, long[] counts) {}
-    record Header(Level[] levels, double x0, double y0, double pixelX, double pixelY, boolean bigEndian, int predictor, boolean compressed) {
-        static final Header MISSING = new Header(new Level[0], 0, 0, 0, 0, false, 1, true);
-        static final Header FORBIDDEN = new Header(new Level[0], 0, 0, 0, 0, false, 1, true);
+    record Header(Level[] levels, double x0, double y0, double pixelX, double pixelY, boolean bigEndian, int predictor, boolean compressed, boolean zstd) {
+        static final Header MISSING = new Header(new Level[0], 0, 0, 0, 0, false, 1, true, false);
+        static final Header FORBIDDEN = new Header(new Level[0], 0, 0, 0, 0, false, 1, true, false);
         int overviews() { return levels.length; }
     }
     /** An overview of the file that holds a point. */
@@ -423,7 +448,7 @@ final class FloatCogs implements AutoCloseable {
         // Asked for every pixel read: a header already read is returned at once, without naming the file.
         CompletableFuture<Header> known = headers.get(file);
         if (known != null && known.isDone() && !known.isCompletedExceptionally()) return known.join();
-        if (isForbiddenCached(file)) {
+        if (versions == null && isForbiddenCached(file)) {
             Path cached = cached(names.apply(file), ".header");
             if (cached == null || !Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return Header.MISSING;
         }
@@ -453,7 +478,58 @@ final class FloatCogs implements AutoCloseable {
         return cacheRoot == null ? null : cacheRoot.resolve(name.replace(".tif", "") + suffix);
     }
 
+    private RangeFiles.FetchResult fetch(int file, long offset, int length) throws IOException, InterruptedException {
+        URI uri = base.resolve(names.apply(file));
+        return versions == null ? files.fetchResult(uri, offset, length) : files.fetchResult(uri, offset, length, versions.apply(file));
+    }
+
+    /** The header of a file known to exist: read, or the terrain that needs it waits. */
+    private Header readKnownHeader(int file) throws IOException, InterruptedException {
+        String name = names.apply(file);
+        Path cached = cached(name, ".header");
+        if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Header header = CogHeader.parse(Pieces.of(DiskCache.read(cached)), skipLevels, true);
+                files.diskHits.incrementAndGet();
+                return header;
+            } catch (IOException | RuntimeException corrupt) {
+                Files.deleteIfExists(cached);
+            }
+        }
+        if (!allowNetwork) throw new MissingTerrainException(what + " " + name + " not cached and network access is disabled");
+        Long until = forbiddenUntil.get(file);
+        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " " + name + " was refused a moment ago");
+        Pieces pieces = new Pieces();
+        long offset = 0;
+        int length = HEADER_BYTES;
+        String trouble = "damaged";
+        // A directory, its arrays and its georeferencing may each lie elsewhere; a server that answers short would be asked for ever.
+        for (int part = 0; part < 16; part++) {
+            RangeFiles.FetchResult read = fetch(file, offset, length);
+            if (!read.isOk()) {
+                trouble = "refused";
+                break;
+            }
+            pieces.add(offset, read.bytes());
+            try {
+                Header header = CogHeader.parse(pieces, skipLevels, true);
+                if (cached != null) DiskCache.save(cached, pieces.bytes());
+                return header;
+            } catch (HeaderTooShort need) {
+                offset = need.offset;
+                length = (int) Math.min(Math.max(need.length, HEADER_BYTES), MAX_HEADER_BYTES + 1);
+                if (offset < 0 || need.length > MAX_HEADER_BYTES || pieces.size() + length > MAX_HEADER_BYTES * 4L) break;
+            } catch (IOException | RuntimeException damaged) {
+                trouble = "damaged: " + damaged.getMessage();
+                break;
+            }
+        }
+        forbiddenUntil.put(file, System.nanoTime() + Math.min(forbiddenTtlNanos, REFUSED_NANOS));
+        throw new MissingTerrainException(what + " " + name + " is " + trouble);
+    }
+
     private Header readHeader(int file) throws IOException, InterruptedException {
+        if (versions != null) return readKnownHeader(file);
         String name = names.apply(file);
         Path cached = cached(name, ".header"), missing = cached(name, ".none");
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
@@ -474,7 +550,7 @@ final class FloatCogs implements AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " " + name + " not cached and network access is disabled");
         if (isForbiddenCached(file)) return Header.FORBIDDEN;
-        RangeFiles.FetchResult startResult = files.fetchResult(base.resolve(name), 0, HEADER_BYTES);
+        RangeFiles.FetchResult startResult = fetch(file, 0, HEADER_BYTES);
         if (startResult.isNotFound()) {
             if (missing != null) DiskCache.save(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
             return Header.MISSING;
@@ -507,7 +583,7 @@ final class FloatCogs implements AutoCloseable {
                     TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + "; leaving it out", need);
                     return Header.MISSING;
                 }
-                RangeFiles.FetchResult moreResult = files.fetchResult(base.resolve(name), need.offset, length);
+                RangeFiles.FetchResult moreResult = fetch(file, need.offset, length);
                 if (moreResult.isForbidden()) {
                     throw new MissingTerrainException(what + " " + name + " temporarily forbidden while reading header (HTTP 403)");
                 }
@@ -542,7 +618,8 @@ final class FloatCogs implements AutoCloseable {
         }
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized " + what + " block in " + name);
         if (!allowNetwork) throw new MissingTerrainException(what + " block of " + name + " not cached and network access is disabled");
-        byte[] raw = files.fetch(base.resolve(name), offset, (int) count);
+        RangeFiles.FetchResult result = fetch(grid.file, offset, (int) count);
+        byte[] raw = result.isOk() ? result.bytes() : null;
         if (raw == null || raw.length != count) throw new MissingTerrainException(what + " block of " + name + " is missing");
         float[] decoded = decode(raw, grid);
         if (cached != null) DiskCache.save(cached, raw);
@@ -550,6 +627,7 @@ final class FloatCogs implements AutoCloseable {
     }
 
     static float[] decode(byte[] raw, Grid grid) throws IOException {
+        if (grid.header.zstd) return CogBlocks.zstd(raw, grid.level.block, grid.header.bigEndian, grid.header.predictor);
         return CogBlocks.decode(raw, grid.level.block, grid.header.bigEndian, grid.header.predictor, grid.header.compressed);
     }
 
