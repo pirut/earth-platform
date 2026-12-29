@@ -220,8 +220,16 @@ class MapterhornElevationTest {
             for (float[] today : new float[][] {{200, 200}, {900, 900}, {0, 0}, {-40, -40}, {8, 0}}) {
                 float[] tile = tileOf(today[0]);
                 layer.refine(15, 2 * X, 2 * Y, tile);
-                for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++)
-                    assertEquals(j >= 100 && j < 160 && i >= 40 && i < 120 ? today[1] : 300, tile[j * SIZE + i], 1e-6, today[0] + " at " + i + "," + j);
+                for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++) {
+                    boolean hole = j >= 100 && j < 160 && i >= 40 && i < 120;
+                    float got = tile[j * SIZE + i];
+                    // Sea is exactly 0 and stays so to the bit; ground lowered to 0 must not read as sea.
+                    if (hole && today[0] <= 0) assertEquals(Float.floatToRawIntBits(today[0]), Float.floatToRawIntBits(got), today[0] + " at " + i + "," + j);
+                    else {
+                        assertEquals(hole ? today[1] : 300, got, 1e-6, today[0] + " at " + i + "," + j);
+                        assertNotEquals(0f, got, "ground at " + i + "," + j);
+                    }
+                }
             }
             // Between low and high the land gives way without a step of the rule's own.
             float[] slope = new float[SIZE * SIZE];
@@ -231,6 +239,60 @@ class MapterhornElevationTest {
             float[] lone = tileOf(900);
             layer.refine(15, 2 * X + 1, 2 * Y + 1, lone);
             assertEquals(900, lone[44 * SIZE + 44], 1e-6, "a lone 0 on high ground");
+        }
+    }
+
+    /** The generator's view: where both have sea, its depth and its share of sea are the same with the layer as without. */
+    @Test void theSeaKeepsItsDepthAndItsShare() throws Exception {
+        // Survey heights, the sea to the west of column 128: open sea with a little noise, a fjord's wall, a harbour's quay.
+        Map<String, Height> coasts = Map.of(
+                "open sea", (i, j) -> i % 7 == 0 ? .25 : i % 11 == 0 ? -.5 : 0,
+                "open sea read as the water in New Zealand", (i, j) -> -1 + (i % 3) * .125,
+                "open sea read as the water in Spain", (i, j) -> .625 + (j % 5) * .125,
+                "open sea read as the water by Cadiz", (i, j) -> 1.5,
+                "fjord", (i, j) -> Math.max(0, i - 127) * 3,
+                "harbour", (i, j) -> i < 128 ? (i + j) % 5 == 0 ? .125 : 0 : 3);
+        for (var coast : coasts.entrySet()) {
+            Height survey = coast.getValue();
+            boolean open = coast.getKey().startsWith("open sea");
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp(survey));
+            try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+                float[] today = new float[SIZE * SIZE], deep = tileOf(-14.5f);
+                for (int at = 0; at < today.length; at++) today[at] = open || at % SIZE < 128 ? 0 : 12;
+                float[] laid = today.clone();
+                layer.refine(15, 2 * X, 2 * Y, laid);
+                var grid = MercatorGrid.UNIT;
+                var without = new GlobalElevation(grid, (zoom, x, y) -> zoom == 15 ? today : deep, 15);
+                var with = new GlobalElevation(grid, (zoom, x, y) -> zoom == 15 ? laid : deep, 15);
+                double[] a = new double[3], b = new double[3];
+                double pixel = grid.blocksPerPixel(15), west = -grid.worldWidthBlocks() / 2;
+                for (int j = 4; j < 252; j += 3) for (int i = 4; i < 126; i++) {
+                    double x = west + (2.0 * X * SIZE + i + .5) * pixel, z = west + (2.0 * Y * SIZE + j + .5) * pixel;
+                    String at = coast.getKey() + " at " + i + "," + j;
+                    assertEquals(without.sample(x, z, a), with.sample(x, z, b), at);
+                    assertEquals(-14.5, with.metres(x, z), 1e-4, at);
+                    assertArrayEquals(a, b, at);
+                    assertEquals(1, b[2], 1e-9, at);
+                }
+                if (!open) {
+                    with.sample(west + (2.0 * X * SIZE + 180.5) * pixel, west + (2.0 * Y * SIZE + 100.5) * pixel, b);
+                    assertEquals(0, b[2], 1e-9, coast.getKey() + ": land is no sea");
+                }
+            }
+        }
+    }
+
+    /** A lone 0 in ground a little below the sea is mended, then judged like the ground beside it. */
+    @Test void aMendedZeroIsNoPillarOnTheSeaBed() throws Exception {
+        for (double ground : new double[] {-.6, -1, -1.4, -3}) {
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> i == 13 && j == 248 ? 0 : ground));
+            try (var layer = new MapterhornElevation(base, null, true, 8, 2, Duration.ofSeconds(5))) {
+                for (float today : new float[] {-9.73f, -2, 0, 5}) {
+                    float[] tile = tileOf(today);
+                    layer.refine(15, 2 * X, 2 * Y, tile);
+                    assertEquals(tile[248 * SIZE + 14], tile[248 * SIZE + 13], "ground " + ground + ", today " + today);
+                }
+            }
         }
     }
 

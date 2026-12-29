@@ -41,8 +41,9 @@ import java.util.function.Supplier;
  *
  * <p>Mapterhorn writes 0 for the sea, for a place without data, and for ground at sea level alike. A reading
  * more than {@link #NEAR_SEA} from 0 is ground and always wins. One nearer is ground too beside a deep pit, or
- * where low ground meets 0 over an old pit of the composite's. Elsewhere the composite's sea bed stays, and
- * gives way bit by bit from {@link #AT_SEA} to {@link #NEAR_SEA}; its land gives way unless the survey has a
+ * where low ground meets 0 over an old pit of the composite's. Elsewhere the composite's open sea stays
+ * exactly 0, as some surveys read the water's own height there; its sea bed stays too, and gives way bit by bit
+ * from {@link #AT_SEA} to {@link #NEAR_SEA}; its land gives way unless the survey has a
  * hole there and the land is too high to be sea ({@link #hole}).
  *
  * <p>A listed tile the server lacks (404) leaves the composite. Any other answer that is not a sound tile
@@ -176,7 +177,12 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             float metres = readings.metres[at], own = values[at], share = readings.shares == null ? 1 : readings.shares[at];
             if (Float.isNaN(metres) || share <= 0) continue;
             byte near = readings.near[at];
-            if (near != 0 && own <= 0 && !(near > NO_BED && own < DEEP)) metres = own + smooth((Math.abs(metres) - AT_SEA) / (NEAR_SEA - AT_SEA)) * (metres - own);
+            if (near != 0 && own <= 0 && !(near > NO_BED && own < DEEP)) {
+                // The composite's sea wins, and stays as it was: exactly 0 tells open sea from ground at sea level.
+                // Some surveys read the water: at -1 m in the Cook Strait, at 1.5 m by Cadiz. So open sea needs clear ground to give way.
+                if (Math.abs(metres) <= AT_SEA || own == 0 && metres > -NEAR_SEA) continue;
+                metres = own + smooth((Math.abs(metres) - AT_SEA) / (NEAR_SEA - AT_SEA)) * (metres - own);
+            }
             if ((near == HOLE || near == HOLE + NO_BED) && own > 0) metres = hole(metres, own);
             float result = share == 1 ? metres : own + share * (metres - own);
             values[at] = result == 0 ? Float.MIN_VALUE : result;
@@ -287,7 +293,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
                 Arrays.sort(nine, 0, count);
                 if (nine[count / 2] < -AT_SEA) {
                     metres[at] = nine[count / 2];
-                    continue;
+                    if (metres[at] < -NEAR_SEA) continue;
                 }
             }
             if (count(deep, side, i, j, span) > 0) continue;
