@@ -11,7 +11,9 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -33,6 +35,23 @@ class PhotonCompatTest {
     @Test void tellsHarmonicsInMatricesFromArrays() {
         assertTrue(PhotonCompat.harmonicsInMatrices("mat3 sh_coeff_order_2(vec3 direction) {}\nstruct sh3 {\n    mat3 f1;\n};\n"));
         assertFalse(PhotonCompat.harmonicsInMatrices("float[9] sh_coeff_order_2(vec3 direction) {}\nvec3 sh_evaluate(vec3[9] f, vec3 direction) {}\n"));
+    }
+
+    /** Iris takes an option only at a value from the pack's own list, on a real pack when EARTH_PHOTON_ZIP names one. */
+    @Test void givesCloudOptionsValuesThePackOffers() throws Exception {
+        String zip = System.getenv("EARTH_PHOTON_ZIP");
+        assumeTrue(zip != null && Files.isRegularFile(Path.of(zip)));
+        try (FileSystem pack = FileSystems.newFileSystem(URI.create("jar:" + Path.of(zip).toUri()), Map.of())) {
+            String settings = Files.readString(pack.getPath("shaders/settings.glsl"));
+            for (int height = 1; height <= 12_000; height += 50) {
+                for (var option : PhotonClouds.earth(Map.of(), height).entrySet()) {
+                    var line = Pattern.compile("(?m)^\\s*#define " + option.getKey() + " \\S+\\s*//\\s*\\[([^\\]]*)\\]").matcher(settings);
+                    assertTrue(line.find(), "no option list for " + option.getKey());
+                    assertTrue(List.of(line.group(1).trim().split("\\s+")).contains(option.getValue()),
+                            option.getKey() + " " + option.getValue() + " at cloud height " + height);
+                }
+            }
+        }
     }
 
     /** Runs the edits on a real Photon (v1.3b or v1.4) when EARTH_PHOTON_ZIP names one. */
