@@ -1,0 +1,62 @@
+{
+  "visit": [
+    "cubes: 3217, fingerprint f7576afa764cb43f",
+    "far fingerprints: L1 2d8c6c74ec72 L2 fa561c716115 L3 993a679f6bc9 L4 0fea095afcb8 L5 b79ff92a5945 L6 88a32ea89ac7 L7 d9237052cef8 L8 f9a005376578",
+    "stand-in fingerprints: L1 ddb48afacb7b L2 06eda7b12858 L3 7c7c50c374e1 L4 69486cd3d223 L5 48f6e21a75b8 L6 a195a79aa1f4 L7 c5ec3ef98209 L8 77b6426ab131"
+  ],
+  "wilderness": [
+    "cube network bytes: 483bc2d86597e5d1",
+    "far level 1: c3bcedcb38e9589a",
+    "far level 2: 80865644eb88b284",
+    "far level 3: 6b43db423267e6d0",
+    "far level 4: 563a4ca8a8376bdc",
+    "far level 5: cdb169a3e3bc1aba",
+    "far level 6: a8d9dd37ecca6dd7",
+    "far level 7: 8f60dc1e7ccc0d51",
+    "far level 8: 3e716065e57c814e",
+    "far: b19775f14e950be4",
+    "fingerprint of everything: 777eba05f02e80a4"
+  ],
+  "city-v1": [
+    "cube network bytes: 77246616353d2006",
+    "city save: block entities 236, entities 0",
+    "far level 1: 071bb5ed6960a3ac",
+    "far level 2: 5041d62be025e5d4",
+    "far level 3: 9bdde891d3b2de56",
+    "far level 4: 212ea69792d19fce",
+    "far level 5: e7465271a06f8220",
+    "far level 6: 11cd640c55a83814",
+    "far level 7: c56e9ed9ade0586a",
+    "far level 8: 9948ff5c538fa0e4",
+    "far: 909e622f2354ed47",
+    "fingerprint of everything: 628160ec4a0dba5d"
+  ],
+  "city-waterfront-v2": [
+    "cube network bytes: adef920160ae7a10",
+    "city save: block entities 236, entities 0",
+    "far level 1: ab701f69d5295e2a",
+    "far level 2: c6a2237d1b900059",
+    "far level 3: 9aeb7d5bb4bcd4f4",
+    "far level 4: 212ea69792d19fce",
+    "far level 5: e7465271a06f8220",
+    "far level 6: 11cd640c55a83814",
+    "far level 7: c56e9ed9ade0586a",
+    "far level 8: 9948ff5c538fa0e4",
+    "far: 1bcc2d133f08e677",
+    "fingerprint of everything: f9ee2ca405d06755"
+  ],
+  "city-horizon-v3": [
+    "cube network bytes: ba0fc2656adf8730",
+    "city save: block entities 236, entities 0",
+    "far level 1: b5c106315a3c8bf0",
+    "far level 2: c8c5219e30317d50",
+    "far level 3: 9511299935bd77cc",
+    "far level 4: 18219d763b9cd777",
+    "far level 5: 6ec232c388ea3273",
+    "far level 6: 018a7b33c95828c8",
+    "far level 7: 6a1f72437e4c3de4",
+    "far level 8: 0310200a2268c676",
+    "far: 7fb1525c0fb85110",
+    "fingerprint of everything: 3c3da471630b3085"
+  ]
+}

@@ -396,9 +396,9 @@ class CityShoreTest {
         var path = new CitySource.Road(-10,8.5,7.5,8.5,"path",false,false,false,0,0,0);
         var plan = CityPlan.build(0,0,1,terrain,features(map((x,z) -> x>=8 ? OCEAN : GRASS),path),
                 b -> new CityBuilding(b,1234,terrain));
-        assertTrue(plan.cells[8*16+7].state(SEA+2,1).is(Blocks.SMOOTH_SANDSTONE));
-        assertTrue(plan.cells[8*16+7].state(SEA,1).is(Blocks.SANDSTONE));
-        assertTrue(plan.cells[8*16+4].state(SEA+3,1).is(Blocks.STONE_BRICKS));
+        assertTrue(plan.cells[8*16+7].state(SEA+2, 1, CitySampling.NEAR).is(Blocks.SMOOTH_SANDSTONE));
+        assertTrue(plan.cells[8*16+7].state(SEA, 1, CitySampling.NEAR).is(Blocks.SANDSTONE));
+        assertTrue(plan.cells[8*16+4].state(SEA+3, 1, CitySampling.NEAR).is(Blocks.STONE_BRICKS));
     }
 
     @Test void capRemainsContinuousBetweenSeparatedUrbanLotsAndStopsAtNaturalSand() {
@@ -455,24 +455,24 @@ class CityShoreTest {
         for (int x : new int[]{2,7}) {
             var cell = plan.cells[x];
             assertTrue(cell.keepsVegetation());
-            assertTrue(cell.state(SEA+3,1).is(x == 2 ? Blocks.GRASS_BLOCK : Blocks.MOSS_BLOCK));
-            assertNull(cell.state(SEA+4,1));
-            assertNull(cell.state(SEA+15,1));
+            assertTrue(cell.state(SEA+3, 1, CitySampling.NEAR).is(x == 2 ? Blocks.GRASS_BLOCK : Blocks.MOSS_BLOCK));
+            assertNull(cell.state(SEA+4, 1, CitySampling.NEAR));
+            assertNull(cell.state(SEA+15, 1, CitySampling.NEAR));
         }
         assertFalse(plan.cells[12].keepsVegetation());
-        assertTrue(plan.cells[12].state(SEA+4,1).isAir());
-        assertNull(plan.cells[12].state(SEA+15,1),"branches may extend over the lot");
+        assertTrue(plan.cells[12].state(SEA+4, 1, CitySampling.NEAR).isAir());
+        assertNull(plan.cells[12].state(SEA+15, 1, CitySampling.NEAR),"branches may extend over the lot");
         var path = new CitySource.Road(-32,8.5,48,8.5,"path",true,false,false,0,0,0);
         var park = CityPlan.build(0,0,1,terrain,features(map((x,z) -> GRASS),path),
                 b -> new CityBuilding(b,1234,terrain));
         var crossing = park.cells[8*16+8];
         assertFalse(crossing.keepsVegetation());
-        assertTrue(crossing.state(SEA+7,1).isAir(),"four clear blocks above the pavement");
-        assertNull(crossing.state(SEA+8,1),"path must not shear off higher branches");
+        assertTrue(crossing.state(SEA+7, 1, CitySampling.NEAR).isAir(),"four clear blocks above the pavement");
+        assertNull(crossing.state(SEA+8, 1, CitySampling.NEAR),"path must not shear off higher branches");
         var beside = CityPlan.build(0,0,1,terrain,features(map((x,z) -> x<0 ? GRASS : PARKING)),
                 b -> new CityBuilding(b,1234,terrain));
-        assertNull(beside.cells[0].state(SEA+12,1),"park across a chunk edge");
-        assertTrue(beside.cells[15].state(SEA+12,1).isAir(),"isolated parking still clears");
+        assertNull(beside.cells[0].state(SEA+12, 1, CitySampling.NEAR),"park across a chunk edge");
+        assertTrue(beside.cells[15].state(SEA+12, 1, CitySampling.NEAR).isAir(),"isolated parking still clears");
         assertTrue(CityShore.nearPark(map((x,z) -> x<0 && z<0 ? GRASS : PARKING),3,3));
     }
 

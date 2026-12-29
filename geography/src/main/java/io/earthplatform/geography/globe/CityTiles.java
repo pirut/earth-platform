@@ -32,6 +32,8 @@ final class CityTiles {
     private final Path path;
     private final URI planet;
     private final boolean online;
+    /** Whether tiles are read with their building uses. Files on disk are the same either way. */
+    private final boolean uses;
     private final RotatingCache<Long, Snapshot> loaded = new RotatingCache<>(32);
     private final ConcurrentHashMap<Long, CompletableFuture<Snapshot>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(loaded::shed);
@@ -42,10 +44,13 @@ final class CityTiles {
 
     record Snapshot(String edition, CityTile tile) {}
 
-    CityTiles(Path path, URI planet, boolean online) {
+    CityTiles(Path path, URI planet, boolean online) { this(path, planet, online, false); }
+
+    CityTiles(Path path, URI planet, boolean online, boolean uses) {
         this.path = path;
         this.planet = planet;
         this.online = online;
+        this.uses = uses;
     }
 
     Snapshot at(int x, int y) {
@@ -81,7 +86,7 @@ final class CityTiles {
                 int size = in.readInt();
                 byte[] data = bounded(in, MAX_BYTES);
                 if (data.length != size) throw new IOException("Incomplete city snapshot");
-                return new Snapshot(version, CityTile.read(data));
+                return new Snapshot(version, CityTile.read(data, uses));
             } catch (IOException corrupt) {
                 // Only repair a damaged payload if its original edition can still be identified.
                 // Never overwrite a snapshot with a different map, or discard it on a read error.
@@ -101,7 +106,7 @@ final class CityTiles {
             version = refreshed;
             data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
         }
-        CityTile tile = CityTile.read(data);
+        CityTile tile = CityTile.read(data, uses);
         Files.createDirectories(file.getParent());
         ensureNotice();
         Path temp = Files.createTempFile(file.getParent(), "map-", ".part");

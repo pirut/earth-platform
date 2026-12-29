@@ -59,6 +59,9 @@ import java.util.concurrent.*;
  * blunder, and becomes what Copernicus has, with the ground joined to it that stands clear above Copernicus
  * too. Sea stacks and the feet of sea cliffs stand under higher land Copernicus has beside them, and low
  * skerries it lacks are under that height: they stay as they were.
+ *
+ * <p>Worlds pinned to {@value #LAKE_ID} do all that {@value #GEOID_ID} does, but take the regional shift from dry land
+ * alone, and give a mapped lake to Copernicus whole where the two are at odds over it: see {@link LakeSurfaces}.
  */
 public final class CopernicusFill implements ElevationLayer {
     /** Pinned in a world's {@code earth.elevation}; reads {@link CopernicusSource#DATASET_ID}. */
@@ -70,6 +73,8 @@ public final class CopernicusFill implements ElevationLayer {
      * orthometric sea-level datum so high-resolution cliffs and canyons stay intact instead of being replaced by GLO-30.
      */
     public static final String GEOID_ID = "glo30-fill-v3";
+    /** {@value #GEOID_ID} that treats each mapped lake as one thing: see {@link LakeSurfaces}. */
+    public static final String LAKE_ID = "glo30-fill-v4";
     /** Coarsest zoom filled. Coarser zooms carry the bathymetry and stay as they are. */
     static final int MIN_ZOOM = 11;
     /**
@@ -193,13 +198,29 @@ public final class CopernicusFill implements ElevationLayer {
     private static final double EARTH_CIRCUMFERENCE = 40_075_016.7;
 
     /** The composite's tiles as they were before any layer, such as {@link TerrariumTileSource#cleaned}. */
-    public interface Tiles { float[] tile(int zoom, int x, int y); }
+    public interface Tiles {
+        float[] tile(int zoom, int x, int y);
+
+        /** The tile, and whether it is what it will always be: not one mended without a neighbour that could not be had. */
+        default GlobalElevation.Reading reading(int zoom, int x, int y) { return new GlobalElevation.Reading(tile(zoom, x, y), true); }
+
+        /** The tiles of a source, which is asked for only once they are read. */
+        static Tiles of(java.util.function.Supplier<TerrariumTileSource> source) {
+            return new Tiles() {
+                @Override public float[] tile(int zoom, int x, int y) { return source.get().cleaned(zoom, x, y); }
+                @Override public GlobalElevation.Reading reading(int zoom, int x, int y) { return source.get().check(zoom, x, y); }
+            };
+        }
+    }
 
     /** Whether the land cover maps snow or ice at a latitude and longitude, read at about the check's pixels. */
     public interface Ice { boolean at(double latitude, double longitude); }
 
     /** Whether the land cover maps trees at a latitude and longitude, read at about the check's pixels. */
     public interface Wooded { boolean at(double latitude, double longitude); }
+
+    /** Whether the land cover maps water at a latitude and longitude, read at about the check's pixels. */
+    public interface Water { boolean at(double latitude, double longitude); }
 
     /** Parts a degree square is checked in, along each side, so a place's first tiles wait on a sixteenth of it. */
     static final int PARTS = 4;
@@ -244,6 +265,8 @@ public final class CopernicusFill implements ElevationLayer {
     private final Ice ice;
     /** Null for no {@link #coarseUnder} rule. */
     private final Wooded wooded;
+    /** Null before {@value #LAKE_ID}. */
+    private final Water water;
     private final boolean geoid;
     private final int maxParts;
     private final LruMap<Long, Part> parts = new LruMap<>(64);
@@ -264,22 +287,34 @@ public final class CopernicusFill implements ElevationLayer {
      *               under Copernicus takes Copernicus (see {@link #coarseUnder}); null leaves such land as the tiles have it
      */
     public CopernicusFill(CopernicusSource dem, Tiles tiles, Ice ice, Wooded wooded, boolean geoid, int maxParts) {
+        this(dem, tiles, ice, wooded, null, geoid, maxParts);
+    }
+
+    /** @param water where the land cover has water: {@value #LAKE_ID}, which is {@value #GEOID_ID} with level lakes */
+    public CopernicusFill(CopernicusSource dem, Tiles tiles, Ice ice, Wooded wooded, Water water, int maxParts) {
+        this(dem, tiles, ice, wooded, java.util.Objects.requireNonNull(water), true, maxParts);
+    }
+
+    private CopernicusFill(CopernicusSource dem, Tiles tiles, Ice ice, Wooded wooded, Water water, boolean geoid, int maxParts) {
         this.dem = dem;
         this.tiles = tiles;
         this.ice = ice;
         this.wooded = geoid ? wooded : null;
+        this.water = water;
         this.geoid = geoid;
         this.maxParts = maxParts;
     }
 
     @Override public String id() {
-        if (geoid) return GEOID_ID;
+        if (geoid) return water == null ? GEOID_ID : LAKE_ID;
         return ice == null ? DATASET_ID : ICE_ID;
     }
 
     @Override public boolean covers(int zoom, int x, int y) { return zoom >= MIN_ZOOM; }
 
     @Override public boolean usesPlan() { return false; }
+
+    @Override public boolean checksComposite() { return true; }
 
     @Override public void refine(int zoom, int x, int y, float[] values) { apply(values, zoom, x, y); }
 
@@ -909,15 +944,8 @@ public final class CopernicusFill implements ElevationLayer {
                             continue;
                         }
                         for (int sc = 0; sc < fSCols; sc++) {
-                            canon[rowOff + sc] = Float.NaN;
                             double lon = CopernicusSource.wrap((fSxMin + sc) / (double) DATUM_SAMPLE_GRID);
-                            double cop = dem.metres(lat, lon, CHECK_OVERVIEW);
-                            if (Double.isNaN(cop) || !(cop > SEA_CRUMB)) continue;
-                            double t = terrarium.metres(lat, lon);
-                            if (!(t > 0)) continue;
-                            double d = t - cop;
-                            if (Math.abs(d) > MAX_DATUM_OFFSET) continue;
-                            canon[rowOff + sc] = (float) d;
+                            canon[rowOff + sc] = landDifference(terrarium, lat, lon);
                         }
                     }
                 });
@@ -970,7 +998,7 @@ public final class CopernicusFill implements ElevationLayer {
                     double tAdj = t > 0f ? t - d : t;
                     if (t > 0f) difference[i] = (float) (tAdj - cop);
                     else if (Math.abs(cop) <= SEA_CRUMB) difference[i] = 0f;
-                    adjLandDiff[i] = t > 0f && cop > SEA_CRUMB ? (float) (tAdj - cop) : Float.NaN;
+                    adjLandDiff[i] = t > 0f && cop > SEA_CRUMB && !(water != null && beyondSrtm(lat) > 0 && Math.abs(lat) < 90 && water.at(lat, lon)) ? (float) (tAdj - cop) : Float.NaN;
                     if (Math.abs(cop) <= SEA_CRUMB) {
                         if (t == 0f) {
                             seaDiff[i] = 0f;
@@ -1031,6 +1059,8 @@ public final class CopernicusFill implements ElevationLayer {
         Window coarse = wooded != null && beyondSrtm(south + 1.0 - (double) row0 / height, south + 1.0 - (double) (row0 + rows) / height)
                 ? trees(landWindow, south, west, width, height, row0, column0, across, down, m) : null;
         float[] landBlunder = geoid && fullDatum != null ? landBlunders(south, west, width, height, row0, column0, rows, columns, m, copernicus, fullDatum, landWindow) : null;
+        float[] lakes = water == null ? null : LakeSurfaces.choose(new LakeSources(sampleDatum ? fullDatum : null, sampleDatum, gyMin, gyMax, gxMin, gxMax),
+                south, west, height, width, row0, column0, rows, columns);
         byte[] weights = new byte[rows * columns];
         byte[] offshoreVoid = null, landVoidWeights = null;
         boolean any = false, anyOffshoreVoid = false, anyLandVoid = false;
@@ -1153,6 +1183,9 @@ public final class CopernicusFill implements ElevationLayer {
                 if (landBlunder != null && weight < 1 && !negOverSea)
                     for (int j = pr - 1; j <= pr + 1; j++) for (int k = pc - 1; k <= pc + 1; k++)
                         weight = Math.max(weight, landBlunder[j * across + k]);
+                // A lake at odds is Copernicus's whole. The sea is not its, and what Copernicus has near the sea's level fades to it.
+                if (lakes != null && rawCop == rawCop)
+                    weight = Math.max(weight, lakes[r * columns + c] * ramp(Math.abs(rawCop), SEA_CRUMB, LakeSurfaces.SEA));
                 int quantised = (int) Math.round(weight * 255);
                 weights[r * columns + c] = (byte) quantised;
                 any |= quantised > 0;
@@ -1206,7 +1239,7 @@ public final class CopernicusFill implements ElevationLayer {
     private static boolean beyondSrtm(double north, double south) { return north > DATUM_NORTH_FROM || south < -DATUM_SOUTH_FROM; }
 
     /** How far outside SRTM a latitude lies: 0 inside it, 1 a degree past its edge's taper. */
-    private static double beyondSrtm(double latitude) {
+    static double beyondSrtm(double latitude) {
         return Math.max(ramp(latitude, DATUM_NORTH_FROM, DATUM_NORTH_TO), ramp(-latitude, DATUM_SOUTH_FROM, DATUM_SOUTH_TO));
     }
 
@@ -1431,32 +1464,7 @@ public final class CopernicusFill implements ElevationLayer {
                         if (d == d) sample[n++] = d;
                     }
                 }
-                if (n < MIN_LAND_SAMPLES) continue;
-                Arrays.sort(sample, 0, n);
-                double median = (n & 1) == 1 ? sample[n / 2] : 0.5 * (sample[n / 2 - 1] + sample[n / 2]);
-                double absMedian = Math.abs(median);
-                double minAgree = median > 0 ? OFFSET_AGREE : NEGATIVE_OFFSET_AGREE;
-                double maxDisagree = median > 0 ? OFFSET_DISAGREE : NEGATIVE_OFFSET_DISAGREE;
-                if (absMedian <= minAgree) continue;
-                int q1 = n / 4, q3 = n - q1;
-                // Reject windows mixing strong opposing signs across the interquartile range.
-                if (median > 0 ? sample[q1] < -OFFSET_AGREE : sample[q3 - 1] > OFFSET_AGREE) continue;
-                double sum = 0;
-                for (int k = q1; k < q3; k++) sum += sample[k];
-                double trimmed = sum / (q3 - q1);
-                if (Math.signum(trimmed) != Math.signum(median)) continue;
-                double absTrimmed = Math.abs(trimmed);
-                if (absTrimmed <= minAgree) continue;
-                for (int k = 0; k < n; k++) dev[k] = (float) Math.abs(sample[k] - median);
-                Arrays.sort(dev, 0, n);
-                double mad = (n & 1) == 1 ? dev[n / 2] : 0.5 * (dev[n / 2 - 1] + dev[n / 2]);
-                // Semi-IQR catches bimodal step boundaries (>50% shifted, ~40% aligned) where MAD alone collapses to 0.
-                double spread = Math.max(mad, 0.5 * (sample[q3 - 1] - sample[q1]));
-                double offsetWeight = ramp(absTrimmed, minAgree, maxDisagree);
-                double madAllow = Math.max(DATUM_MAD_MIN, DATUM_MAD_SHARE * absTrimmed);
-                double madReject = Math.max(DATUM_MAD_MAX, DATUM_MAD_REJECT_SHARE * absTrimmed);
-                double coherence = 1.0 - ramp(spread, madAllow, madReject);
-                float nodeDatum = (float) (trimmed * offsetWeight * coherence * latBand);
+                float nodeDatum = (float) (regional(sample, dev, n) * latBand);
                 if (nodeDatum != 0f) {
                     if (coverState == null) coverState = new byte[covRows * covCols];
                     if (!nodeCovered(gy, gx, minS, maxS, minW, covCols, coverState)) continue;
@@ -1466,6 +1474,36 @@ public final class CopernicusFill implements ElevationLayer {
             }
         }
         return anyDatum ? new DatumGrid(gyMin, gxMin, cRows, cCols, coarse) : null;
+    }
+
+    /** The regional shift, before its latitude's share, that {@code n} land samples agree on; 0 where they do not. Sorts them. */
+    private static double regional(float[] sample, float[] dev, int n) {
+        if (n < MIN_LAND_SAMPLES) return 0;
+        Arrays.sort(sample, 0, n);
+        double median = (n & 1) == 1 ? sample[n / 2] : 0.5 * (sample[n / 2 - 1] + sample[n / 2]);
+        double absMedian = Math.abs(median);
+        double minAgree = median > 0 ? OFFSET_AGREE : NEGATIVE_OFFSET_AGREE;
+        double maxDisagree = median > 0 ? OFFSET_DISAGREE : NEGATIVE_OFFSET_DISAGREE;
+        if (absMedian <= minAgree) return 0;
+        int q1 = n / 4, q3 = n - q1;
+        // Reject windows mixing strong opposing signs across the interquartile range.
+        if (median > 0 ? sample[q1] < -OFFSET_AGREE : sample[q3 - 1] > OFFSET_AGREE) return 0;
+        double sum = 0;
+        for (int k = q1; k < q3; k++) sum += sample[k];
+        double trimmed = sum / (q3 - q1);
+        if (Math.signum(trimmed) != Math.signum(median)) return 0;
+        double absTrimmed = Math.abs(trimmed);
+        if (absTrimmed <= minAgree) return 0;
+        for (int k = 0; k < n; k++) dev[k] = (float) Math.abs(sample[k] - median);
+        Arrays.sort(dev, 0, n);
+        double mad = (n & 1) == 1 ? dev[n / 2] : 0.5 * (dev[n / 2 - 1] + dev[n / 2]);
+        // Semi-IQR catches bimodal step boundaries (>50% shifted, ~40% aligned) where MAD alone collapses to 0.
+        double spread = Math.max(mad, 0.5 * (sample[q3 - 1] - sample[q1]));
+        double offsetWeight = ramp(absTrimmed, minAgree, maxDisagree);
+        double madAllow = Math.max(DATUM_MAD_MIN, DATUM_MAD_SHARE * absTrimmed);
+        double madReject = Math.max(DATUM_MAD_MAX, DATUM_MAD_REJECT_SHARE * absTrimmed);
+        double coherence = 1.0 - ramp(spread, madAllow, madReject);
+        return trimmed * offsetWeight * coherence;
     }
 
     /** Whether every Copernicus 1° square touching global lattice node {@code (gy, gx)} has coverage, queried lazily. */
@@ -1490,8 +1528,166 @@ public final class CopernicusFill implements ElevationLayer {
         return true;
     }
 
+    /**
+     * Regional shifts at nodes of the {@value #DATUM_GRID} lattice that lakes asked for, by {@link LakeSources#key}, shared by the
+     * parts. Only those whose every read was whole: one that met a refused square of Copernicus, or a tile mended
+     * without a neighbour, is good for the check that asked, and the next works it out again.
+     */
+    private final LruMap<Long, Float> shifts = new LruMap<>(64);
+    private static final int MAX_SHIFTS = 1 << 15;
+
+    /**
+     * What lakes are weighed by. The regional shift is what {@link #estimateDatum} has in every part, worked out node by
+     * node where it is asked: a lake is weighed whole, and may run far past the part being checked. For one thread.
+     */
+    private final class LakeSources implements LakeSurfaces.Sources {
+        private final Map<Long, Float> samples = new java.util.HashMap<>(), nodes = new java.util.HashMap<>();
+        /** Samples of nodes that a read not whole went into, and whether the node being worked out has one. */
+        private final java.util.Set<Long> unsettled = new java.util.HashSet<>();
+        private boolean settled;
+        private final Terrarium terrarium = new Terrarium();
+        private final float[] sample = new float[(2 * DATUM_SAMPLE_RADIUS + 1) * (2 * DATUM_SAMPLE_RADIUS + 1)], dev = new float[sample.length];
+        /** The part's own lattice, null for all 0, and the nodes it answers for where it was worked out at all. */
+        private final DatumGrid part;
+        private final boolean worked;
+        private final int gyMin, gyMax, gxMin, gxMax;
+        /** The lattice cell asked last, and its corners. */
+        private int cellY = Integer.MIN_VALUE, cellX;
+        private double d00, d01, d10, d11;
+
+        LakeSources(DatumGrid part, boolean worked, int gyMin, int gyMax, int gxMin, int gxMax) {
+            this.part = part;
+            this.worked = worked;
+            this.gyMin = gyMin;
+            this.gyMax = gyMax;
+            this.gxMin = gxMin;
+            this.gxMax = gxMax;
+        }
+
+        @Override public boolean water(double latitude, double longitude) { return water.at(latitude, longitude); }
+        @Override public double copernicus(double latitude, double longitude) { return dem.metres(latitude, longitude, CHECK_OVERVIEW); }
+        @Override public double tiles(double latitude, double longitude) { return terrarium.metres(latitude, longitude); }
+
+        /** Not one after another: a lake that runs past the part reads tiles the check did not. */
+        @Override public void ahead(double[] latitudes, double[] longitudes, int count) {
+            java.util.Set<Long> keys = new java.util.HashSet<>(), cells = new java.util.HashSet<>(), squares = new java.util.HashSet<>();
+            List<Runnable> reads = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                keys.add(terrarium.key(latitudes[i], longitudes[i]));
+                if (beyondSrtm(latitudes[i]) == 0) continue;
+                int gy = (int) Math.floor(latitudes[i] * DATUM_GRID), gx = (int) Math.floor(longitudes[i] * DATUM_GRID);
+                if (!cells.add(key(gy, gx)) || known(gy, gx) && known(gy, gx + 1) && known(gy + 1, gx) && known(gy + 1, gx + 1)) continue;
+                double around = DATUM_SAMPLE_RADIUS / (double) DATUM_SAMPLE_GRID, cell = 1.0 / DATUM_GRID;
+                for (double latitude : new double[] {gy * cell - around, (gy + 1) * cell + around})
+                    for (double longitude : new double[] {gx * cell - around, (gx + 1) * cell + around}) {
+                        if (Math.abs(latitude) >= 90) continue;
+                        double at = CopernicusSource.wrap(longitude);
+                        keys.add(terrarium.key(latitude, at));
+                        // Half a degree is within one block of either source.
+                        if (squares.add(key((int) Math.floor(2 * latitude), (int) Math.floor(2 * at))))
+                            reads.add(() -> { try { dem.metres(latitude, at, CHECK_OVERVIEW); water.at(latitude, at); } catch (RuntimeException missing) { /* met again where it is read */ } });
+                    }
+            }
+            for (long key : keys) reads.add(() -> { try { terrarium.load(key); } catch (RuntimeException missing) { /* met again where it is read */ } });
+            if (reads.size() > 1) RangeFiles.all(reads);
+        }
+
+        @Override public double shift(double latitude, double longitude) {
+            if (beyondSrtm(latitude) == 0 && beyondSrtm(latitude + 1.0 / DATUM_GRID) == 0 && beyondSrtm(latitude - 1.0 / DATUM_GRID) == 0) return 0;
+            double fy = latitude * DATUM_GRID, fx = CopernicusSource.wrap(longitude) * DATUM_GRID;
+            int gy = (int) Math.floor(fy), gx = (int) Math.floor(fx);
+            if (gy != cellY || gx != cellX) {
+                d00 = node(gy, gx);
+                d01 = node(gy, gx + 1);
+                d10 = node(gy + 1, gx);
+                d11 = node(gy + 1, gx + 1);
+                cellY = gy;
+                cellX = gx;
+            }
+            double ty = fy - gy, tx = fx - gx;
+            return (d00 * (1 - tx) + d01 * tx) * (1 - ty) + (d10 * (1 - tx) + d11 * tx) * ty;
+        }
+
+        private static long key(int gy, int gx) { return (long) gy << 32 | gx & 0xFFFFFFFFL; }
+
+        private boolean inPart(int gy, int gx) { return worked && gy >= gyMin && gy <= gyMax && gx >= gxMin && gx <= gxMax; }
+
+        private boolean known(int gy, int gx) {
+            if (inPart(gy, gx) || beyondSrtm(gy / (double) DATUM_GRID) == 0) return true;
+            synchronized (shifts) { return shifts.containsKey(key(gy, gx)); }
+        }
+
+        private float node(int gy, int gx) {
+            double band = beyondSrtm(gy / (double) DATUM_GRID);
+            if (band == 0) return 0;
+            if (inPart(gy, gx)) return part == null ? 0 : part.values[(gy - gyMin) * part.cols + gx - gxMin];
+            long key = key(gy, gx);
+            Float known = nodes.get(key);
+            if (known != null) return known;
+            synchronized (shifts) { known = shifts.get(key); }
+            float value = known != null ? known : estimate(gy, gx, band);
+            nodes.put(key, value);
+            if (known == null && settled) synchronized (shifts) { shifts.putAndTrim(key, value, MAX_SHIFTS); }
+            return value;
+        }
+
+        private float estimate(int gy, int gx, double band) {
+            settled = true;
+            terrarium.whole = true;
+            long refused = dem.refused();
+            int n = 0;
+            for (int j = -DATUM_SAMPLE_RADIUS; j <= DATUM_SAMPLE_RADIUS; j++)
+                for (int k = -DATUM_SAMPLE_RADIUS; k <= DATUM_SAMPLE_RADIUS; k++) {
+                    float d = sample(gy * DATUM_SAMPLE_SUB + j, gx * DATUM_SAMPLE_SUB + k);
+                    if (d == d) sample[n++] = d;
+                }
+            float value = (float) (regional(sample, dev, n) * band);
+            if (!terrarium.whole || dem.refused() != refused) {
+                settled = false;
+                for (int j = -DATUM_SAMPLE_RADIUS; j <= DATUM_SAMPLE_RADIUS; j++)
+                    for (int k = -DATUM_SAMPLE_RADIUS; k <= DATUM_SAMPLE_RADIUS; k++) unsettled.add(key(gy * DATUM_SAMPLE_SUB + j, gx * DATUM_SAMPLE_SUB + k));
+            }
+            refused = dem.refused();
+            if (value != 0f && !covered(gy, gx)) value = 0f;
+            settled &= dem.refused() == refused;
+            return value;
+        }
+
+        private float sample(int sy, int sx) {
+            long key = key(sy, sx);
+            Float known = samples.get(key);
+            if (known != null) {
+                settled &= !unsettled.contains(key);
+                return known;
+            }
+            float value = landDifference(terrarium, sy / (double) DATUM_SAMPLE_GRID, CopernicusSource.wrap(sx / (double) DATUM_SAMPLE_GRID));
+            samples.put(key, value);
+            return value;
+        }
+
+        private boolean covered(int gy, int gx) {
+            for (int s = Math.max(-90, Math.floorDiv(gy - 1, DATUM_GRID)); s <= Math.min(89, Math.floorDiv(gy, DATUM_GRID)); s++)
+                for (int w = Math.floorDiv(gx - 1, DATUM_GRID); w <= Math.floorDiv(gx, DATUM_GRID); w++)
+                    if (!dem.covers(s + 0.5, wrapWest(w) + 0.5)) return false;
+            return true;
+        }
+    }
+
+    /** How far the tiles stand above Copernicus at a point on land, a sample of the regional shift; NaN where it says nothing. */
+    private float landDifference(Terrarium terrarium, double lat, double lon) {
+        if (Math.abs(lat) >= 90) return Float.NaN;
+        double cop = dem.metres(lat, lon, CHECK_OVERVIEW);
+        if (Double.isNaN(cop) || !(cop > SEA_CRUMB)) return Float.NaN;
+        // A lake the tiles have right, among land they have too high, says nothing of the land's shift.
+        if (water != null && water.at(lat, lon)) return Float.NaN;
+        double t = terrarium.metres(lat, lon);
+        if (!(t > 0)) return Float.NaN;
+        double d = t - cop;
+        return Math.abs(d) > MAX_DATUM_OFFSET ? Float.NaN : (float) d;
+    }
+
     /** 0 up to {@code from}, 1 from {@code to}, smooth between. */
-    private static double ramp(double value, double from, double to) {
+    static double ramp(double value, double from, double to) {
         double t = Math.max(0, Math.min(1, (value - from) / (to - from)));
         return t * t * (3 - 2 * t);
     }
@@ -1537,8 +1733,12 @@ public final class CopernicusFill implements ElevationLayer {
     private final class Terrarium {
         private final int zoom;
         private final Map<Long, float[]> read = new ConcurrentHashMap<>();
+        /** Tiles read that were mended without a neighbour. */
+        private final java.util.Set<Long> unmended = ConcurrentHashMap.newKeySet();
         private long key = -1;
         private float[] tile;
+        /** Cleared by a pixel read from such a tile; set again by whoever asks. */
+        private boolean whole = true, tileWhole;
 
         Terrarium() { this(CHECK_ZOOM); }
 
@@ -1564,9 +1764,11 @@ public final class CopernicusFill implements ElevationLayer {
         private float[] tileOf(long k) {
             float[] known = read.get(k);
             if (known != null) return known;
-            float[] fetched = tiles.tile(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL));
-            float[] raced = read.putIfAbsent(k, fetched);
-            return raced != null ? raced : fetched;
+            GlobalElevation.Reading fetched = tiles.reading(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL));
+            // Marked first, so that whoever finds the tile finds the mark.
+            if (!fetched.clean()) unmended.add(k);
+            float[] raced = read.putIfAbsent(k, fetched.values());
+            return raced != null ? raced : fetched.values();
         }
 
         double metres(double latitude, double longitude) {
@@ -1587,7 +1789,9 @@ public final class CopernicusFill implements ElevationLayer {
             if (k != key) {
                 tile = tileOf(k);
                 key = k;
+                tileWhole = !unmended.contains(k);
             }
+            if (!tileWhole) whole = false;
             return tile[(int) ((gy & 255) * 256 + (gx & 255))];
         }
     }

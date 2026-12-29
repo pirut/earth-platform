@@ -1,4 +1,49 @@
-# Old-engine paired performance baseline
+# Performance benchmarks
+
+## Comparable cases
+
+`bench.py` runs one case, fails if it did not finish or if any data was missing
+or failed to download, and compares its fingerprints (what was generated) with
+[the baseline for 9b3dc591](../../docs/perf/benchmarks-9b3dc591.md). Set
+`JAVA_HOME` and the build inputs from `docs/BUILDING.md`, and `GRADLE_921` or
+have the wrapper jar in `minecraft/`. On Windows use `py` for `python3`.
+
+```sh
+python3 scripts/perf/bench.py CASE --cache DIR --warm      # once, online
+python3 scripts/perf/bench.py CASE --cache DIR --repeat 2  # measured, offline
+```
+
+| Case | What runs | World properties |
+| --- | --- | --- |
+| `visit` | FirstVisitBench: a first visit to Mount Shasta, every far column | pinned at run time by `CubicSettings`, so it follows today's new-world defaults |
+| `wilderness` | CubicBench at Mount Shasta | [`pins/wilderness.properties`](pins/wilderness.properties) |
+| `city-v1` | CubicBench at West Palm Beach | [`pins/city-v1.properties`](pins/city-v1.properties) |
+| `city-waterfront-v2` | the same | [`pins/city-waterfront-v2.properties`](pins/city-waterfront-v2.properties) |
+| `city-horizon-v3` | the same | [`pins/city-horizon-v3.properties`](pins/city-horizon-v3.properties) |
+
+All use seed 1234. CubicBench cases make the cubes within 12 across and 6 up and
+down of the pinned home, then the 64 nearest far columns at each of levels 1–8.
+City cases also report city plan time, cube time, the size of a real save of
+every cube made and the block entities in them. City plan time is measured first
+and is not part of the cube time.
+
+A measured run fails if the baseline file or its case is missing, or if the
+fingerprints differ from it. Use `--no-baseline` to record a new one.
+
+`DIR` belongs to the benchmarks: `bench.py` refuses a non-empty folder it did
+not make, and deletes the derived caches in it (`processed`, `bare-earth-v1`)
+before every run so each run does the same work. Logs and city map tiles go to
+`DIR-runs` (`--out`). Timings count only on an idle machine; the output says
+when other Java processes were running. The arrival time is **simulated**: the
+moment the 27 cubes about the landing are generated, with no game, client,
+lighting, meshing or network behind it.
+
+City map tiles come from OpenFreeMap's current edition, which changes. A warm
+run over a new cache and folder can fetch a newer map than the baseline's, and
+city fingerprints then differ for that reason alone. Keep the warm cache and
+`DIR-runs/worlds` for comparisons.
+
+## Old-engine paired performance baseline
 
 This harness runs the existing `CubicBench` and `FirstVisitBench` methods in
 fresh JVMs, sequentially, with two old-engine members (A, B) per pair. The later
@@ -46,10 +91,11 @@ All actual environment settings and the exact command are recorded. FirstVisit
 retains its normal stream/preview generation; the two benchmarks are different
 workloads. CubicBench uses its existing fixed `CubeOffsets` volume (horizontal
 radius 12, vertical radius 6). FirstVisit uses its existing arrival/near volume
-and full far-request set. A FirstVisit timeout can return successfully with
-incomplete far work: inspect the final coverage and `-1` completion milestones;
-never call such an output a settle-time measurement. Use a longer `--seconds`
-when needed and freeze that setting across pairs.
+and full far-request set. A FirstVisit that times out, or has
+data missing, fails. Use a longer `--seconds` when needed and freeze that setting
+across pairs. The benchmarks now build the current new-world data sources and
+size workers as the game does, so their numbers are not comparable with ones
+recorded before that change.
 
 Each run captures:
 
@@ -73,7 +119,9 @@ agent-created worlds with frozen settings.
 ## Dedicated loader runs
 
 Install the worldgate probe into a new pinned worktree, then add the benchmark
-bodies with `python3 scripts/perf/install_server.py "$CHECKOUT"`. This removes
+bodies with `python3 scripts/perf/install_server.py "$CHECKOUT"`. It does not
+work with the current benchmarks, which use JUnit's `@TempDir`, test helpers and
+newer engine methods that the old engine's server does not have. It removes
 JUnit discovery annotations and invokes the same methods after the dedicated
 loader starts. From the PR checkout, with JAVA_HOME and build inputs set:
 

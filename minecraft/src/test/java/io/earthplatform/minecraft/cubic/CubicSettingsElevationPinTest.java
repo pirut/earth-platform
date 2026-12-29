@@ -13,10 +13,11 @@ import org.junit.jupiter.api.Test;
 /** Verifies elevation pin upgrades, legacy pre-DGM5 bareEarth freeze, and BareEarth cache namespacing. */
 class CubicSettingsElevationPinTest {
     @Test
-    void newWorldsUseTerrariumV2AndGlo30FillV3WhileLegacyBaselineStaysFrozen() {
+    void newWorldsUseTerrariumV2AndGlo30FillV4WhileLegacyBaselineStaysFrozen() {
         String current = CubicSettings.elevation();
         assertTrue(current.startsWith(TerrariumTileSource.V2_ID + "+"), "new worlds should use terrarium-v2: " + current);
-        assertTrue(current.contains("+" + CopernicusFill.GEOID_ID), "new worlds should use glo30-fill-v3: " + current);
+        assertTrue(current.contains("+" + CopernicusFill.LAKE_ID + "+"), "new worlds should use glo30-fill-v4: " + current);
+        assertFalse(current.contains(CopernicusFill.GEOID_ID), "one fill, not two: " + current);
         assertTrue(current.endsWith("+" + Dgm5Elevation.ID), "new worlds should keep DGM5 suffix: " + current);
 
         String legacy = CubicSettings.legacyBaseline();
@@ -24,6 +25,7 @@ class CubicSettingsElevationPinTest {
         assertTrue(legacy.contains("+" + CopernicusFill.ICE_ID), "legacy baseline stays on glo30-fill-v2: " + legacy);
         assertFalse(legacy.contains(TerrariumTileSource.V2_ID), "legacy baseline must never contain terrarium-v2");
         assertFalse(legacy.contains(CopernicusFill.GEOID_ID), "legacy baseline must never contain glo30-fill-v3");
+        assertFalse(legacy.contains(CopernicusFill.LAKE_ID), "legacy baseline must never contain glo30-fill-v4");
     }
 
     @Test
@@ -77,6 +79,33 @@ class CubicSettingsElevationPinTest {
         assertNotEquals(legacyBase, v2Only);
         assertNotEquals(legacyBase, geoidOnly);
         assertNotEquals(v2Only, geoidOnly);
+    }
+
+    /** A world saved with glo30-fill-v3 keeps that fill, its ground source and its caches; one with v4 has its own. */
+    @Test
+    void savedV3WorldsKeepTheirFillAndTheirCaches(@org.junit.jupiter.api.io.TempDir Path temp) {
+        String v4 = CubicSettings.elevation(), v3 = v4.replace(CopernicusFill.LAKE_ID, CopernicusFill.GEOID_ID);
+        assertEquals(v3, CubicSettings.bareEarthPin(v3));
+        String v4NoDgm5 = TerrariumTileSource.DATASET_ID + "+" + CopernicusFill.LAKE_ID;
+        assertEquals(v4NoDgm5, CubicSettings.bareEarthPin(v4NoDgm5));
+        Path root = Path.of("/tmp/earthplatform-cache-test");
+        assertNotEquals(CubicSettings.bareEarthCache(root, v3), CubicSettings.bareEarthCache(root, v4));
+        assertEquals(root.resolve(BareEarth.ID).resolve("v2"),
+                CubicSettings.bareEarthCache(root, TerrariumTileSource.V2_ID + "+" + CopernicusFill.GEOID_ID), "the folder v3 worlds have used");
+        Path prevOverride = CubicSettings.cacheFolderOverride;
+        String prevOffline = System.getProperty("earthplatform.earth.offline");
+        try {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = temp;
+            System.setProperty("earthplatform.earth.offline", "true");
+            for (String[] pin : new String[][] {{v3, CopernicusFill.GEOID_ID}, {v4, CopernicusFill.LAKE_ID}})
+                assertEquals(pin[1], CubicSettings.tiles(pin[0]).layers().getFirst().id());
+        } finally {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = prevOverride;
+            if (prevOffline == null) System.clearProperty("earthplatform.earth.offline");
+            else System.setProperty("earthplatform.earth.offline", prevOffline);
+        }
     }
 
     @Test

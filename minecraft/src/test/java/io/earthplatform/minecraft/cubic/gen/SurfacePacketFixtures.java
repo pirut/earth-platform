@@ -21,7 +21,7 @@ public final class SurfacePacketFixtures {
                 .forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
         return registry = r.freeze();
     }
-    public static final class Country extends SurfaceGenerator {
+    public static class Country extends SurfaceGenerator {
         private final int mode;
         private final Strata strata = new Strata(1, new Strata.Globe() {
             public double metres(double x, double z) { return Math.abs(z) > 8000 ? 2000 : 600; }
