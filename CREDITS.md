@@ -176,6 +176,10 @@ ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://
 
 Estonian Topographic Database (ETAK) watercourses, 2026-11-14, Republic of Estonia Land and Spatial Development Board. The [watercourse data](https://geoportaal.maaruum.ee/eng/Spatial-Data/Estonian-Topographic-Database/Download-Topographic-Data-p618.html) is distributed under the [Board's open data licence](https://geoportaal.maaruum.ee/opendata-licence). Earth Platform extracts the features surveyed as rivers, reprojects and simplifies their centre lines, and uses them to fill gaps in the satellite water map.
 
+## Iceland's rivers and waterfalls (bundled)
+
+"IS 50V Vatnafar" by Náttúrufræðistofnun (Natural Science Institute of Iceland), release 29 January 2025, changed by Earth Platform, is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([dataset record](https://gatt.natt.is/geonetwork/srv/api/records/83E61CBF-8498-4259-A40C-3B628EA34FB7)). Earth Platform changes the data: it keeps rivers, streams, waterfalls and rapids, turns river areas into centre lines with a width, reprojects, rounds, simplifies and joins the lines. The bundled data file stays under CC BY 4.0, not under the mod's LGPL-3.0 licence. Nothing in the game uses it yet.
+
 ## Ecoregions: RESOLVE Ecoregions 2017 (bundled)
 
 **What it gives Earth Platform:** The finer character of each region, like Florida's swamps and the Everglades' mangroves.
