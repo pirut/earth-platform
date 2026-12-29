@@ -6,7 +6,8 @@ public enum Element {
     EMPTY,
     /**
      * A solid inner wall, also used to fill the space under a flight of stairs. In the outer wall it closes an
-     * entry block the front door does not need: use the shell's own wall there.
+     * entry block the front door does not need, and beside the front door it may stand where the shell has nothing at
+     * all, to stop people walking round the door: use the shell's own wall there.
      */
     WALL,
     /** Half of a two-block door. The front door stands in the outer wall. */

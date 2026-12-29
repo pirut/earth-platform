@@ -89,7 +89,10 @@ public final class HomeShape {
 
         /** Room space: not an outer wall. */
         public Builder inside(int x, int z) { cells[index(x, z)] = INSIDE; return this; }
-        /** Only needed where the outer wall is more than one block thick; the rest is worked out. */
+        /**
+         * Every wall block the shell has must be passed. Blocks that touch the inside and were not passed are worked out
+         * and count as wall for the rooms, but the shell may have nothing there, so the front door does not rely on them.
+         */
         public Builder outerWall(int x, int z) { cells[index(x, z)] = OUTER_WALL; return this; }
         /** An outer wall block facing the street. The front door goes in one of these if no entry is marked. */
         public Builder street(int x, int z) { street[index(x, z)] = true; return this; }

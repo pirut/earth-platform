@@ -53,7 +53,7 @@ final class HomeWalk {
                 // The shell may have a column anywhere the plan does not speak up.
                 : HomeCell.passable(cell) && HomeCell.element(cell) != Element.EMPTY;
         if (shape.outerWall(x, z)) return HomeCell.element(cell) == Element.DOOR || HomeCell.element(cell) == Element.PASSAGE;
-        return y > 0;
+        return y > 0 && HomeCell.element(cell) != Element.WALL;
     }
 
     /** Something to stand on: a floor block, or a stair block's upper step. */
@@ -66,7 +66,7 @@ final class HomeWalk {
         ArrayDeque<int[]> queue = new ArrayDeque<>();
         // Start on the street: the blocks just outside the front door.
         for (int z = shape.minZ - 1; z <= shape.minZ + shape.depth; z++) for (int x = shape.minX - 1; x <= shape.minX + shape.width; x++) {
-            if (shape.inside(x, z) || shape.outerWall(x, z)) continue;
+            if (shape.inside(x, z) || shape.outerWall(x, z) || !clear(x, 1, z)) continue;
             for (Side s : Side.values()) {
                 int next = cell(x + s.dx, 1, z + s.dz);
                 Element e = HomeCell.element(next);

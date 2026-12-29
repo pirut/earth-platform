@@ -112,7 +112,7 @@ class HomePlannerTest {
     void everyPieceIsWholeWhenReadOneCubeAtATimeInAnyOrder() {
         Random random = new Random(5);
         int pieces = 0;
-        int doors = 0, across = 0;
+        int doors = 0, across = 0, gaps = 0;
         // With the floor block at 14 the lower half of a door is the last block of one cube and the upper half the first of the next.
         for (int ground : new int[]{0, 14}) for (HomeFixture home : HOMES) {
             HomeShape s = home.shape();
@@ -126,11 +126,16 @@ class HomePlannerTest {
             Collections.shuffle(cubes, random);
             // Each part names its own piece, so two pieces can neither share a part nor miss one.
             Map<List<Object>, Set<Integer>> parts = new HashMap<>();
+            // Walls outside the home: gaps beside the front door, closed on the ground floor at foot and head height.
+            Set<List<Integer>> walls = new HashSet<>(), expected = new HashSet<>();
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) for (int h = 1; h <= 2; h++)
+                if (plan.floors() > 0 && !s.inside(x, z) && !home.walls().contains(List.of(x, z)) && besideFrontDoor(plan, x, 0, h, z)) expected.add(List.of(x, ground + h, z));
             for (int[] cube : cubes) for (int i = 0; i < 4096; i++) {
                 int x = cube[0] * 16 + (i & 15), y = cube[1] * 16 + (i >> 8), z = cube[2] * 16 + (i >> 4 & 15), f = 0;
                 while (f < plan.floors() && y >= base[f + 1]) f++;
                 if (y < ground) continue;
                 int cell = plan.at(x, f, y - base[Math.min(f, plan.floors())], z);
+                if (HomeCell.element(cell) == Element.WALL && !s.inside(x, z)) walls.add(List.of(x, y, z));
                 if (HomeCell.element(cell) == Element.DOOR) {
                     int upper = HomeCell.upperHalf(cell) ? 1 : 0;
                     List<Object> door = List.of("door", HomeCell.facing(cell), HomeCell.hingeRight(cell), HomeCell.frontDoor(cell), x, y - upper, z);
@@ -145,6 +150,8 @@ class HomePlannerTest {
                 List<Object> piece = List.of(kind, facing, x - kind.partX(facing, part), y - kind.partY(part), z - kind.partZ(facing, part));
                 assertTrue(parts.computeIfAbsent(piece, k -> new HashSet<>()).add(part), home.name() + " doubled " + piece);
             }
+            if (ground == 0) gaps += expected.size() / 2;
+            assertEquals(expected, walls, home.name() + " reads the walls round its door differently cube by cube");
             for (var piece : parts.entrySet()) {
                 boolean door = piece.getKey().getFirst().equals("door");
                 if (door) doors++; else pieces++;
@@ -152,7 +159,7 @@ class HomePlannerTest {
                 if (door && ground == 14 && (int) piece.getKey().get(5) == 15) across++;
             }
         }
-        System.out.println("Whole over both heights: " + pieces + " pieces of furniture and " + doors + " doors, " + across + " of the doors cut by a cube border");
+        System.out.println("Whole over both heights: " + pieces + " pieces of furniture and " + doors + " doors, " + across + " of the doors cut by a cube border; " + gaps + " gaps closed beside front doors");
         assertTrue(pieces > 10000 && doors > 5000 && across > 1000);
     }
 
@@ -221,7 +228,7 @@ class HomePlannerTest {
                     Element back = HomeCell.element(plan.at(bx, f, h, bz));
                     assertTrue(back == Element.WALL || s.outerWall(bx, bz) && back == Element.EMPTY && (f > 0 || !s.entry(bx, bz)), where + " hangs on nothing");
                 } else if (e == Element.LIGHT) assertTrue(h >= 3);
-                if (e != Element.EMPTY && e != Element.DOOR && e != Element.PASSAGE && !(e == Element.WALL && s.entry(x, z)))
+                if (e != Element.EMPTY && e != Element.DOOR && e != Element.PASSAGE && !(e == Element.WALL && (s.entry(x, z) || besideFrontDoor(plan, x, f, h, z))))
                     assertTrue(s.inside(x, z), where + " is outside");
                 // The shell may have a column here, so the plan has to speak up for every block.
                 if (s.inside(x, z) && h > 0) assertNotEquals(Element.EMPTY, e, where + " is left to the shell");
@@ -328,25 +335,62 @@ class HomePlannerTest {
         assertTrue(noBed <= .07 * middle, noBed + " of " + middle);
     }
 
-    @Test
-    void nobodyGetsInRoundAClosedFrontDoor() {
-        for (HomeFixture home : HOMES) assertNoWayRound(home, plan(home));
-        for (HomeFixture home : ENTRY_HOMES) assertNoWayRound(home, ENTRY_PLANS.get(home.index()));
+    /** True for the two blocks to the left and right of the front door, where the plan may close a gap. */
+    private static boolean besideFrontDoor(HomePlan plan, int x, int f, int h, int z) {
+        for (Side side : Side.values()) {
+            int cell = plan.at(x + side.dx, f, h, z + side.dz);
+            if (HomeCell.element(cell) == Element.DOOR && HomeCell.frontDoor(cell) && HomeCell.facing(cell).dx * side.dx + HomeCell.facing(cell).dz * side.dz == 0) return true;
+        }
+        return false;
     }
 
-    /** Floods in from the street at head and foot height with the front door shut. Only blocks the shell really has count as wall. */
-    private static void assertNoWayRound(HomeFixture home, HomePlan plan) {
+    @Test
+    void nobodyGetsInRoundAClosedFrontDoor() {
+        List<String> street = new ArrayList<>(), entry = new ArrayList<>();
+        for (HomeFixture home : HOMES) {
+            String way = wayRound(home, plan(home));
+            if (way != null) street.add(way);
+        }
+        for (HomeFixture home : ENTRY_HOMES) {
+            String way = wayRound(home, ENTRY_PLANS.get(home.index()));
+            if (way != null) entry.add(way);
+        }
+        System.out.printf("Homes that can be entered round a closed front door: %d with street marks, %d with entry marks%n", street.size(), entry.size());
+        assertTrue(street.isEmpty() && entry.isEmpty(), () -> street.size() + " and " + entry.size() + ", such as " + (street.isEmpty() ? entry : street).getFirst());
+    }
+
+    /**
+     * Floods in from the street at head and foot height with the front door shut, and gives the place where that gets
+     * inside, or null. A shut door is a thin panel on the outer face of its block, so the block itself can be stood in
+     * from the sides and from behind. Only blocks the shell really has count as wall.
+     */
+    static String wayRound(HomeFixture home, HomePlan plan) {
         HomeShape s = home.shape();
         Set<List<Integer>> seen = new HashSet<>();
         List<int[]> queue = new ArrayList<>(List.of(new int[]{s.minX - 1, s.minZ - 1}));
-        for (int i = 0; i < queue.size(); i++) for (Side side : Side.values()) {
-            int x = queue.get(i)[0] + side.dx, z = queue.get(i)[1] + side.dz;
-            if (x < s.minX - 1 || z < s.minZ - 1 || x > s.minX + s.width || z > s.minZ + s.depth || !seen.add(List.of(x, z))) continue;
-            assertFalse(s.inside(x, z), home.name() + " can be entered at " + x + ", " + z + " with the door shut");
-            Element e = HomeCell.element(plan.at(x, 0, 1, z));
+        String way = null;
+        boolean atTheDoor = false;
+        for (int i = 0; i < queue.size() && way == null; i++) for (Side side : Side.values()) {
+            int fromX = queue.get(i)[0], fromZ = queue.get(i)[1], x = fromX + side.dx, z = fromZ + side.dz;
+            if (x < s.minX - 1 || z < s.minZ - 1 || x > s.minX + s.width || z > s.minZ + s.depth) continue;
+            int from = plan.at(fromX, 0, 1, fromZ), to = plan.at(x, 0, 1, z);
+            // A door faces inward, so its panel is on the side it faces away from.
+            if (HomeCell.element(to) == Element.DOOR && HomeCell.facing(to) == side) {
+                atTheDoor = true;
+                continue;
+            }
+            if (HomeCell.element(from) == Element.DOOR && HomeCell.facing(from) == side.opposite()) continue;
+            if (!seen.add(List.of(x, z))) continue;
+            if (s.inside(x, z)) {
+                way = home.name() + " from " + fromX + ", " + fromZ + " to " + x + ", " + z;
+                break;
+            }
+            Element e = HomeCell.element(to);
             boolean solid = home.walls().contains(List.of(x, z));
-            if (e == Element.PASSAGE || e == Element.EMPTY && (!solid || s.entry(x, z))) queue.add(new int[]{x, z});
+            if (e == Element.PASSAGE || e == Element.DOOR || e == Element.EMPTY && (!solid || s.entry(x, z))) queue.add(new int[]{x, z});
         }
+        assertTrue(way != null || atTheDoor, home.name() + " has something standing in front of its door");
+        return way;
     }
 
     @Test
@@ -548,7 +592,7 @@ class HomePlannerTest {
             each(shape, plan, (x, f, h, z, cell) -> {
                 Element e = HomeCell.element(cell);
                 if (!plan.furnished()) assertTrue(e == Element.EMPTY || e == Element.LIGHT || e == Element.DOOR || e == Element.PASSAGE
-                        || e == Element.WALL && shape.entry(x, z));
+                        || e == Element.WALL && (shape.entry(x, z) || besideFrontDoor(plan, x, f, h, z)));
                 if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.WALL) {
                     int bx = x - HomeCell.facing(cell).dx, bz = z - HomeCell.facing(cell).dz;
                     assertFalse(f == 0 && shape.entry(bx, bz) && HomeCell.element(plan.at(bx, f, h, bz)) == Element.EMPTY, "a light hangs on an open entry");

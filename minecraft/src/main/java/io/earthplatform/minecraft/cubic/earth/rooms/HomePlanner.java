@@ -90,19 +90,23 @@ public final class HomePlanner {
                 at += step;
             }
             if (thick == 0 || site.outerWall[at] || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
-            int across = site.step[s + 1 & 3], hung = -1, worth = -1;
+            int across = site.step[s + 1 & 3], hung = -1, worth = -1, open = 0;
             for (int k = 1; k <= thick; k++) {
                 int wall = i + step * k;
                 if (avoidable(i, step, across, thick, k)) continue;
+                int gaps = (solid(wall + across) ? 0 : 1) + (solid(wall - across) ? 0 : 1);
                 int value = (site.outerWall[wall + across] ? 1 : 0) + (site.outerWall[wall - across] ? 1 : 0)
-                        + (shape.entry(site.shapeIndex(wall)) ? 10 : 0);
+                        + (shape.entry(site.shapeIndex(wall)) ? 10 : 0) + 3 * (2 - gaps);
                 if (value > worth) {
                     worth = value;
                     hung = wall;
+                    open = gaps;
                 }
             }
             if (hung < 0) continue;
-            float score = (worth >= 10 ? 1000 : 0) + (street ? 100 : 0) + worth % 10 * 9 - thick * 4 - (site.windows[hung] & 1) * 3
+            int jambs = (site.outerWall[hung + across] ? 1 : 0) + (site.outerWall[hung - across] ? 1 : 0);
+            // A gap beside the door can be walled up, but a place without one looks better.
+            float score = (shape.entry(site.shapeIndex(hung)) ? 1000 : 0) + (street ? 100 : 0) + jambs * 9 - open * 40 - thick * 4 - (site.windows[hung] & 1) * 3
                     + dice.unit() * 8;
             for (int k = 1; k <= 3 && site.inside[i - step * k]; k++) score += 2;
             if (score > best) {
@@ -119,12 +123,14 @@ public final class HomePlanner {
     private boolean avoidable(int start, int step, int across, int thick, int door) {
         for (int k = 1; k <= thick; k++) for (int turn = -1; turn <= 1; turn += 2) {
             int beside = start + step * k + across * turn;
-            if (k < door && !(site.inside[beside] || site.outerWall[beside] && !shape.implied(site.shapeIndex(beside)))) return true;
+            if (k < door && !solid(beside)) return true;
             if (k > door && site.onShape(beside) && shape.cell(site.shapeIndex(beside)) == HomeShape.INSIDE) return true;
         }
         return false;
     }
 
+    /** True for the inside, and for outer wall the shell is known to have. */
+    private boolean solid(int cell) { return site.inside[cell] || site.outerWall[cell] && !shape.implied(site.shapeIndex(cell)); }
 
     private void hangFrontDoor() {
         boolean right = dice.chance(.5f);
@@ -132,6 +138,12 @@ public final class HomePlanner {
             if (!site.outerWall[at] || !passage[at] && !shape.entry(site.shapeIndex(at))) continue;
             for (int h = 1; h <= 2; h++) put(0, h, at, at == doorBlock ? HomeCell.door(out.opposite(), h == 2, right, true)
                     : passage[at] ? HomeCell.PASSAGE : HomeCell.WALL);
+        }
+        // A shut door is a thin panel on the outer face of its block, so from an open side people could step in behind it.
+        for (int turn = 1; turn <= 3; turn += 2) {
+            int beside = doorBlock + site.step[out.ordinal() + turn & 3];
+            if (solid(beside) || !site.onShape(beside) || shape.entry(site.shapeIndex(beside))) continue;
+            for (int h = 1; h <= 2; h++) put(0, h, beside, HomeCell.WALL);
         }
     }
 
