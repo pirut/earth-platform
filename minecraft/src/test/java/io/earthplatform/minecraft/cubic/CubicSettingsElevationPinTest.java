@@ -6,6 +6,7 @@ import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.Dgm5Elevation;
 import io.earthplatform.geography.globe.GaLidarElevation;
+import io.earthplatform.geography.globe.IslandsDemElevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import java.nio.file.Path;
@@ -63,12 +64,14 @@ class CubicSettingsElevationPinTest {
             "terrarium-v1+glo30-fill-v2+hrdem-2m-v1+3dep-13-v3+rema-v2.0+ign-rgealti-v1+gsi-dem-v1",
             "terrarium-v1+glo30-fill-v2+hrdem-2m-v1+3dep-13-v3+rema-v2.0+ign-rgealti-v1+gsi-dem-v1+dgm5-helgoland-v1",
             "terrarium-v2+glo30-fill-v3+hrdem-2m-v2+3dep-13-v4+rema-v2.0+ign-rgealti-v1+gsi-dem-v1+swissalti3d-v1+dgm5-helgoland-v1",
+            "terrarium-v2+glo30-fill-v3+hrdem-2m-v2+3dep-13-v4+rema-v2.0+ign-rgealti-v1+gsi-dem-v1+swissalti3d-v1+ga-lidar5-v1+dgm5-helgoland-v1",
     };
 
     @Test
     void savedPinsReadOnlyTheirOwnSourcesAndTheirOwnCaches(@org.junit.jupiter.api.io.TempDir Path temp) {
-        assertTrue(CubicSettings.elevation().endsWith("+" + GaLidarElevation.ID + "+" + Dgm5Elevation.ID), CubicSettings.elevation());
+        assertTrue(CubicSettings.elevation().endsWith("+" + GaLidarElevation.ID + "+" + IslandsDemElevation.ID + "+" + Dgm5Elevation.ID), CubicSettings.elevation());
         assertFalse(CubicSettings.legacyBaseline().contains(GaLidarElevation.ID));
+        assertFalse(CubicSettings.legacyBaseline().contains(IslandsDemElevation.ID));
         Path prevOverride = CubicSettings.cacheFolderOverride;
         String prevOffline = System.getProperty("earthplatform.earth.offline");
         try {
@@ -80,10 +83,12 @@ class CubicSettingsElevationPinTest {
                 java.util.List<String> ids = new java.util.ArrayList<>(java.util.List.of(pin.split("\\+")));
                 ids.removeFirst();
                 assertEquals(ids, CubicSettings.tiles(pin).layers().stream().map(io.earthplatform.geography.globe.ElevationLayer::id).toList(), pin);
-                assertFalse(CubicSettings.bareEarthPin(pin).contains(GaLidarElevation.ID), pin);
+                assertEquals(pin.contains(GaLidarElevation.ID), CubicSettings.bareEarthPin(pin).contains(GaLidarElevation.ID), pin);
+                assertFalse(CubicSettings.bareEarthPin(pin).contains(IslandsDemElevation.ID), pin);
                 assertNotEquals(current, CubicSettings.bareEarthCache(temp, CubicSettings.baseElevationPin(CubicSettings.bareEarthPin(pin))), pin);
             }
             assertTrue(CubicSettings.tiles(CubicSettings.elevation()).layers().stream().anyMatch(GaLidarElevation.class::isInstance));
+            assertTrue(CubicSettings.tiles(CubicSettings.elevation()).layers().stream().anyMatch(IslandsDemElevation.class::isInstance));
         } finally {
             CubicSettings.resetForTests();
             CubicSettings.cacheFolderOverride = prevOverride;
