@@ -12,6 +12,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
@@ -117,7 +118,7 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
         if (keys != null) {
             if (keys.length < 4 || keys[3] < 0 || keys[3] > (keys.length - 4) / 4)
                 throw new IOException("Height raster's geographic keys are cut off");
-            for (int k = 4; k + 3 < keys.length; k += 4) {
+            for (int k = 4; k < 4 + 4 * (int) keys[3]; k += 4) {
                 if (keys[k] == 1024) model = keys[k + 3] == 2;
                 if (keys[k] == 1025) pixelIsPoint = keys[k + 3] == 2;
                 if (keys[k] == 2048) geographic = keys[k + 3] == 4326;
@@ -236,6 +237,10 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
         for (int i = 0; i < items.getLength(); i++) {
             Element item = (Element) items.item(i);
             if (!item.getAttribute("role").equals(role)) continue;
+            // A number has no elements inside it, and reading text out of many nested ones overflows the stack.
+            for (Node child = item.getFirstChild(); child != null; child = child.getNextSibling()) {
+                if (child instanceof Element) throw new IOException("Unreadable height " + role);
+            }
             try {
                 double value = Double.parseDouble(item.getTextContent().trim());
                 if (Double.isFinite(value) && (value > 0 || !role.equals("scale"))) return value;

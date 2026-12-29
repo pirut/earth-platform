@@ -84,7 +84,7 @@ final class RangeFiles implements AutoCloseable {
     private final Semaphore transfers;
     private final ExecutorService executor;
     private volatile boolean closed;
-    private boolean strict;
+    private final boolean strict;
     final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), failures = new AtomicLong();
 
     /** @param what what is read, for messages ("Land cover"); {@code agent} names the dataset to servers */
@@ -98,6 +98,16 @@ final class RangeFiles implements AutoCloseable {
 
     RangeFiles(String what, String agent, String threadName, int maxConcurrentTransfers, Duration timeout,
                long maxFallbackBytes, String expectedETag) {
+        this(what, agent, threadName, maxConcurrentTransfers, timeout, maxFallbackBytes, expectedETag, false);
+    }
+    /**
+     * @param strict only a ranged reply naming another strong ETag says the file was replaced (one with a weak
+     *               ETag or none is refused and asked again), and a transfer broken off by {@link #close} is
+     *               not retried or held against the host
+     */
+    RangeFiles(String what, String agent, String threadName, int maxConcurrentTransfers, Duration timeout,
+               long maxFallbackBytes, String expectedETag, boolean strict) {
+        this.strict = strict;
         this.expectedETag = expectedETag;
         this.what = what;
         this.agent = agent;
@@ -498,16 +508,6 @@ final class RangeFiles implements AutoCloseable {
             if (failed.getCause() instanceof MissingTerrainException missing) throw missing;
             throw new MissingTerrainException(piece + " failed: " + failed.getCause());
         }
-    }
-
-    /**
-     * For a reader that asks for it: only a ranged reply naming another strong ETag says the file was
-     * replaced (one with a weak ETag or none is refused and asked again), and a transfer broken off by
-     * {@link #close} is not retried or held against the host.
-     */
-    RangeFiles strict() {
-        strict = true;
-        return this;
     }
 
     @Override public void close() {

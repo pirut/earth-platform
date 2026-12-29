@@ -155,7 +155,7 @@ public final class BuildingHeightSource implements AutoCloseable {
         this.allowNetwork = allowNetwork;
         this.maxTilesInMemory = maxTilesInMemory;
         // A server that ignores Range would send the whole file, so nothing past one byte of a 200 is accepted.
-        this.files = new RangeFiles("Building height", DATASET_ID, "earth-height-io", maxConcurrentTransfers, timeout, 1, expectedETag).strict();
+        this.files = new RangeFiles("Building height", DATASET_ID, "earth-height-io", maxConcurrentTransfers, timeout, 1, expectedETag, true);
     }
 
     /** The height at a place in metres, empty where the map has no value. */
@@ -270,6 +270,9 @@ public final class BuildingHeightSource implements AutoCloseable {
             east += 360;
             // A hair west of the edge rounds up to a whole turn: that is the edge itself.
             if (east >= 360) east = 0;
+        } else if (east >= 360 && mapWest >= -180) {
+            // On a map no wider than a turn, a hair west of 180 rounds up to one: that is its last column.
+            east = Math.nextDown(360.0);
         }
         return east;
     }
@@ -320,7 +323,9 @@ public final class BuildingHeightSource implements AutoCloseable {
         try {
             return files.singleFlight(flights, key, load, what);
         } catch (MissingTerrainException missing) {
-            if (!INTERRUPTED.equals(missing.getMessage()) || Thread.currentThread().isInterrupted()) throw missing;
+            // Interrupted while waiting is said in the one way that those waiting on this caller ask again for.
+            if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException(INTERRUPTED);
+            if (!INTERRUPTED.equals(missing.getMessage())) throw missing;
             // The dead load may not have been taken away yet; it must not be joined again.
             flights.computeIfPresent(key, (same, dead) -> dead.isCompletedExceptionally() ? null : dead);
             return files.singleFlight(flights, key, load, what);
@@ -346,34 +351,46 @@ public final class BuildingHeightSource implements AutoCloseable {
     private void loadTogether(HeightTiff tiff, List<Long> row, Map<Long, float[]> tiles) {
         Map<Long, CompletableFuture<float[]>> mine = new LinkedHashMap<>();
         List<Long> others = new ArrayList<>();
-        for (long index : row) {
-            CompletableFuture<float[]> claim = new CompletableFuture<>();
-            if (remembered(index) != null || !allowNetwork || cooling(index) || cachedTile(index)
-                    || tileLoads.putIfAbsent(index, claim) != null) others.add(index);
-            else mine.put(index, claim);
-        }
-        if (!mine.isEmpty()) {
-            RuntimeException failure = null;
-            try {
-                download(tiff, List.copyOf(mine.keySet()), (index, tile) -> {
-                    remember(index, tile);
-                    tiles.put(index, tile);
-                    CompletableFuture<float[]> claim = mine.remove(index);
+        BiConsumer<Long, float[]> arrived = (index, tile) -> {
+            remember(index, tile);
+            tiles.put(index, tile);
+            CompletableFuture<float[]> claim = mine.remove(index);
+            tileLoads.remove(index, claim);
+            claim.complete(tile);
+        };
+        RuntimeException failure = null;
+        try {
+            for (long index : row) {
+                CompletableFuture<float[]> claim = new CompletableFuture<>();
+                if (remembered(index) != null || !allowNetwork || cooling(index) || cachedTile(index)
+                        || tileLoads.putIfAbsent(index, claim) != null) {
+                    others.add(index);
+                    continue;
+                }
+                mine.put(index, claim);
+                // Whoever had this tile before may have finished or failed since it was looked for.
+                float[] have = remembered(index);
+                if (have == null) have = fromDisk(tiff, index);
+                if (have != null) {
+                    arrived.accept(index, have);
+                } else if (cooling(index)) {
+                    mine.remove(index);
                     tileLoads.remove(index, claim);
-                    claim.complete(tile);
-                });
-            } catch (RuntimeException failed) {
-                failure = failed;
-                throw failed;
-            } finally {
-                RuntimeException why = failure != null ? failure
-                        : new MissingTerrainException("Building height tile was not read");
-                // Taken away before it is completed, so whoever asks again does not join a dead load.
-                mine.forEach((index, claim) -> {
-                    tileLoads.remove(index, claim);
-                    claim.completeExceptionally(why);
-                });
+                    claim.completeExceptionally(waiting());
+                    others.add(index);
+                }
             }
+            if (!mine.isEmpty()) download(tiff, List.copyOf(mine.keySet()), arrived);
+        } catch (RuntimeException failed) {
+            failure = failed;
+            throw failed;
+        } finally {
+            RuntimeException why = failure != null ? failure : new MissingTerrainException("Building height tile was not read");
+            // Taken away before it is completed, so whoever asks again does not join a dead load.
+            mine.forEach((index, claim) -> {
+                tileLoads.remove(index, claim);
+                claim.completeExceptionally(why);
+            });
         }
         // Only now: nothing is waited for while others may be waiting for us.
         for (long index : others) tiles.put(index, tile(tiff, index));

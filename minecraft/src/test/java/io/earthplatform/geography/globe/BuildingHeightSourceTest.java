@@ -35,6 +35,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+import java.util.function.Supplier;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -51,6 +53,7 @@ class BuildingHeightSourceTest {
     private volatile byte[] file;
     private volatile Mode mode = Mode.OK;
     private volatile String etag = "\"one\"";
+    private volatile LongConsumer hold = from -> {};
     private final CountDownLatch stalled = new CountDownLatch(1), release = new CountDownLatch(1);
     private HttpServer server;
     private URI uri;
@@ -76,6 +79,7 @@ class BuildingHeightSourceTest {
         long from = Long.parseLong(range.substring(6, range.indexOf('-')));
         long to = Long.parseLong(range.substring(range.indexOf('-') + 1));
         requests.add(new long[] {from, to - from + 1});
+        hold.accept(from);
         Mode now = mode;
         byte[] whole = file;
         if (now == Mode.WEAK_ETAG) exchange.getResponseHeaders().set("ETag", "W/" + etag);
@@ -437,6 +441,88 @@ class BuildingHeightSourceTest {
             assertEquals(52.0, cell(waiting, 20, 5).orElseThrow(), 1e-4);
             assertEquals(52.0, waiting.area(latitude(5), longitude(20), latitude(5), longitude(20)).cell(0, 0), 1e-4);
             assertEquals(before, requests.size());
+        }
+    }
+
+    /** B loads a table piece, A wants a tile and joins that load, C waits on A's tile, and A is interrupted. */
+    @Test void interruptingACallerThatWaitsForATableDoesNotFailThoseWaitingOnIt() throws Exception {
+        for (boolean areaForA : new boolean[] {false, true}) {
+            for (boolean areaForC : new boolean[] {false, true}) {
+                try (BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", null, true, 4, 2, Duration.ofSeconds(5))) {
+                    CountDownLatch asked = new CountDownLatch(1), reply = new CountDownLatch(1);
+                    hold = from -> {
+                        if (from != fixture.offsetTable) return;
+                        asked.countDown();
+                        try { reply.await(); }
+                        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    };
+                    CompletableFuture<Float> a = new CompletableFuture<>(), b = new CompletableFuture<>(), c = new CompletableFuture<>();
+                    start(b, () -> read(source, 0, false));
+                    assertTrue(asked.await(5, TimeUnit.SECONDS));
+                    Thread waitsForTable = start(a, () -> read(source, 16, areaForA));
+                    awaitWaiting(waitsForTable);
+                    awaitWaiting(start(c, () -> read(source, 17, areaForC)));
+                    waitsForTable.interrupt();
+                    assertThrows(ExecutionException.class, () -> a.get(10, TimeUnit.SECONDS));
+                    reply.countDown();
+                    String how = "A by area " + areaForA + ", C by area " + areaForC;
+                    assertEquals(0f, b.get(10, TimeUnit.SECONDS), 1e-4, how);
+                    assertEquals(1.7f, c.get(10, TimeUnit.SECONDS), 1e-4, how);
+                } finally {
+                    hold = from -> {};
+                }
+            }
+        }
+    }
+
+    private static float read(BuildingHeightSource source, int x, boolean area) {
+        return area ? source.area(latitude(0), longitude(x), latitude(0), longitude(x)).cell(0, 0)
+                : (float) cell(source, x, 0).orElseThrow();
+    }
+
+    private static Thread start(CompletableFuture<Float> result, Supplier<Float> work) {
+        return Thread.ofPlatform().start(() -> {
+            try { result.complete(work.get()); }
+            catch (Throwable failed) { result.completeExceptionally(failed); }
+        });
+    }
+
+    private static void awaitWaiting(Thread thread) throws InterruptedException {
+        for (int i = 0; i < 500 && thread.getState() != Thread.State.TIMED_WAITING; i++) Thread.sleep(10);
+        Thread.sleep(50);
+    }
+
+    @Test void aMapExactlyOneTurnWideHasOneLastColumn() throws Exception {
+        fixture.west = -180;
+        fixture.width = 36000;
+        fixture.height = 16;
+        fixture.sample = (x, y) -> x % 1000 + 1;
+        file = fixture.build();
+        try (BuildingHeightSource source = source(true)) {
+            double latitude = NORTH - 0.005, last = Math.nextDown(180.0);
+            assertEquals(100.0, source.metres(latitude, last).orElseThrow(), 1e-4);
+            assertEquals(100.0, source.area(latitude, 179.9, latitude, -179.9).at(latitude, last), 1e-4);
+            assertEquals(100.0, source.area(latitude, last, latitude, last).at(latitude, last), 1e-4);
+        }
+    }
+
+    @Test void deeplyNestedMetadataIsRefusedOnASmallStack() throws Exception {
+        fixture.metadata = "<GDALMetadata><Item role=\"scale\">" + "<a>".repeat(1150) + "1" + "</a>".repeat(1150)
+                + "</Item></GDALMetadata>";
+        file = fixture.build();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        try (BuildingHeightSource source = source(true)) {
+            new Thread(null, () -> {
+                try {
+                    cell(source, 5, 5);
+                    done.completeExceptionally(new AssertionError("read"));
+                } catch (MissingTerrainException refused) {
+                    done.complete(null);
+                } catch (Throwable other) {
+                    done.completeExceptionally(other);
+                }
+            }, "small stack", 256 * 1024).start();
+            done.get(20, TimeUnit.SECONDS);
         }
     }
 
