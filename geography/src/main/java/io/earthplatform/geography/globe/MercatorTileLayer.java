@@ -75,18 +75,6 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     /** Whether a source tile is kept on disk gzipped, as raw floats are. */
     boolean gzip() { return false; }
 
-    /** Pixels along a source tile's side: this grid's, or a power of two more. */
-    int sourceSize() { return SIZE; }
-
-    /** How much of the source each of a tile's pixels may take, 0 to 1, over its own easing in; null for all of it. */
-    float[] share(int zoom, int x, int y) { return null; }
-
-    /**
-     * Whether a source tile the server refuses (403) is a source that is not working rather than a tile it lacks.
-     * The composite then stands in for it as before, but the tile made without it is not kept on disk.
-     */
-    boolean refusalIsFailure() { return false; }
-
     @Override public String id() { return id; }
 
     @Override public boolean covers(int zoom, int x, int y) { return reads(zoom, x, y); }
@@ -110,29 +98,29 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
         boolean any = false;
         for (int p = 0; p < pieces.size(); p++) {
             float[] source = sources.get(p);
-            if (source != null) any |= fill(metres, source, sourceSize(), zoom, x, y, pieces.get(p));
+            if (source != null) any |= fill(metres, source, zoom, x, y, pieces.get(p));
         }
-        if (any) blend(values, metres, share(zoom, x, y));
+        if (any) blend(values, metres);
     }
 
     /** Fills the pixels still without data from a source tile; whether any was filled. */
-    private static boolean fill(float[] metres, float[] source, int size, int zoom, int x, int y, Piece piece) {
+    private static boolean fill(float[] metres, float[] source, int zoom, int x, int y, Piece piece) {
         boolean any = false;
         int shift = zoom - piece.zoom();
-        if (shift == 0 && size == SIZE) {
+        if (shift == 0) {
             for (int at = 0; at < metres.length; at++)
                 if (Float.isNaN(metres[at]) && !Float.isNaN(source[at])) { metres[at] = source[at]; any = true; }
             return any;
         }
         // This tile is a part of the coarser source tile: its pixel centres, in the source's pixels.
-        double scale = (double) size / SIZE / (1 << shift);
+        double scale = 1.0 / (1 << shift);
         double left = (x - ((long) piece.x() << shift)) * SIZE * scale, top = (y - ((long) piece.y() << shift)) * SIZE * scale;
         for (int j = 0; j < SIZE; j++) {
             double fy = top + (j + 0.5) * scale - 0.5;
             for (int i = 0; i < SIZE; i++) {
                 int at = j * SIZE + i;
                 if (!Float.isNaN(metres[at])) continue;
-                double value = bilinear(source, size, left + (i + 0.5) * scale - 0.5, fy);
+                double value = bilinear(source, left + (i + 0.5) * scale - 0.5, fy);
                 if (!Double.isNaN(value)) { metres[at] = (float) value; any = true; }
             }
         }
@@ -140,14 +128,14 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     }
 
     /** Bilinear over the valid pixels of a source tile, edges standing in for pixels past them. */
-    private static double bilinear(float[] source, int size, double fx, double fy) {
+    static double bilinear(float[] source, double fx, double fy) {
         int i = (int) Math.floor(fx), j = (int) Math.floor(fy);
         double tx = fx - i, ty = fy - j, sum = 0, weights = 0;
         for (int dj = 0; dj <= 1; dj++) for (int di = 0; di <= 1; di++) {
             double w = (di == 0 ? 1 - tx : tx) * (dj == 0 ? 1 - ty : ty);
             if (w == 0) continue;
-            int column = Math.clamp(i + di, 0, size - 1), row = Math.clamp(j + dj, 0, size - 1);
-            float v = source[row * size + column];
+            int column = Math.clamp(i + di, 0, SIZE - 1), row = Math.clamp(j + dj, 0, SIZE - 1);
+            float v = source[row * SIZE + column];
             if (Float.isNaN(v)) continue;
             sum += w * v;
             weights += w;
@@ -159,10 +147,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
      * Lays the source's metres over the tile, easing in over {@link #EASE} pixels from the edge of
      * its data: a pixel's weight comes from the share of the pixels around it that have data.
      */
-    static void blend(float[] values, float[] metres) { blend(values, metres, null); }
-
-    /** @param shares how much of the source each pixel may take, or null for all of it */
-    private static void blend(float[] values, float[] metres, float[] shares) {
+    static void blend(float[] values, float[] metres) {
         // Counts of pixels with data in each pixel's square, from a summed-area table.
         int side = SIZE + 1;
         int[] sums = new int[side * side];
@@ -178,7 +163,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
             for (int i = 0; i < SIZE; i++) {
                 int at = j * SIZE + i;
                 float source = metres[at];
-                if (Float.isNaN(source) || shares != null && shares[at] <= 0) continue;
+                if (Float.isNaN(source)) continue;
                 int left = Math.max(0, i - EASE), right = Math.min(SIZE, i + EASE + 1);
                 int count = sums[bottom * side + right] - sums[top * side + right] - sums[bottom * side + left] + sums[top * side + left];
                 double share = (double) count / ((bottom - top) * (right - left));
@@ -190,7 +175,6 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
                 // stands well above the sea there, filling the composite's voids inland but not its coasts.
                 if (own == 0 && (share < 1 || source < VOID_ABOVE_SEA)) continue;
                 double s = Math.min(1, (share - 0.5) * 2), weight = s * s * (3 - 2 * s);
-                if (shares != null) weight *= shares[at];
                 float out = (float) (own + weight * (source - own));
                 values[at] = out == 0 ? Float.MIN_VALUE : out;
             }
@@ -255,7 +239,6 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " tile " + piece.file() + " not cached and network access is disabled");
         byte[] bytes = files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
-        if (bytes == null && refusalIsFailure() && none != null && !Files.exists(none, LinkOption.NOFOLLOW_LINKS)) return BROKEN;
         float[] decoded;
         try {
             decoded = bytes == null ? null : decode(piece, bytes);

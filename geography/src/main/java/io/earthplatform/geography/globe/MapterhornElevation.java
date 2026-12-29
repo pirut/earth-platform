@@ -1,10 +1,20 @@
 package io.earthplatform.geography.globe;
 
+import io.earthplatform.geography.MissingTerrainException;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * National lidar ground models as <a href="https://mapterhorn.com">Mapterhorn</a> merges them into one
@@ -14,17 +24,22 @@ import java.util.List;
  * <p>Mapterhorn adds no licence of its own: each survey keeps the one it came with. So the layer reads
  * only the zoom-12 tiles listed in {@code mapterhorn-v1.txt}, where every survey is one we may use and
  * together they reach all of the land. {@code geography/tools/mapterhorn-areas.py} makes the list, and
- * checks it against later releases.
+ * checks it against later releases. Nothing that lies even partly outside the list is asked for.
  *
  * <p>Its tiles have 512 pixels, so one of zoom 14 holds just the pixels of four of the composite's zoom
- * 15, its finest: a tile takes a quarter of the source tile one zoom coarser, pixel for pixel, and
- * neighbours meet without a seam. Mapterhorn's finer zooms, to 17 in places, hold more than this grid
- * can show. Coarse tiles keep the composite, so far terrain downloads nothing more.
+ * 15, its finest: a tile takes a quarter of the source tile one zoom coarser, pixel for pixel. Tiles of
+ * zoom 12 and 11 take means of the source's pixels, as its own coarser tiles do. Zoom {@value #MIN_ZOOM}
+ * is the coarsest {@link BareEarth} changes: it finds rooftops in zoom 12, where this layer has none left,
+ * so a zoom 11 without the layer would keep them. Mapterhorn's finer zooms hold more than this grid can show.
  *
- * <p>Along the edge of the list the source eases in over {@link #EDGE} of a zoom-12 tile, some 400 m in
- * Germany, by where on the ground a pixel lies, so tiles of every zoom agree.
+ * <p>What a pixel takes depends only on where it lies, never on its tile, so neighbours and zooms agree.
+ * Along the edge of the list the source eases in over {@link #EDGE} of a zoom-12 tile, some 400 m in
+ * Germany. At the shore it does not ease: the composite's false heights would come back along it.
+ *
+ * <p>A listed tile the server lacks (404) leaves the composite. Any other answer that is not a sound tile
+ * fails the places that need it until it is asked for again, and nothing else.
  */
-public final class MapterhornElevation extends MercatorTileLayer {
+public final class MapterhornElevation implements ElevationLayer, AutoCloseable {
     public static final String DATASET_ID = "mapterhorn-v1";
     public static final String ATTRIBUTION = """
         Ground heights: merged by Mapterhorn (https://mapterhorn.com/attribution), resampled and blended by Earth Platform, from
@@ -45,16 +60,48 @@ public final class MapterhornElevation extends MercatorTileLayer {
         sea and lakes: Copernicus DEM GLO-30.
         """;
     public static final URI TILES = URI.create("https://tiles.mapterhorn.com/");
-    public static final int MIN_ZOOM = 12;
+    public static final int MIN_ZOOM = 11;
+    private static final int SIZE = TerrariumTileSource.TILE_SIZE, CELL_ZOOM = TileCoverage.CELL_ZOOM;
     /** Pixels along a source tile's side. */
     static final int SOURCE_SIZE = 2 * SIZE;
     /** The part of a listed tile, from an edge with one not listed, over which the source eases in. */
     static final double EDGE = 1.0 / 16;
-    /** Metres past which a height is no ground on Earth but a fault in the tile. */
+    /** Metres the source must read where the composite has exactly 0 for that 0 to be a void, not sea. */
+    private static final double VOID_ABOVE_SEA = UsgsElevation.VOID_ABOVE_SEA;
+    /** No ground lies outside these; a value that does is damage. */
     private static final float LOWEST = -500, HIGHEST = 9000;
+    /** The most damaged pixels a tile is mended from; one with more is not used. */
+    private static final int MOST_DAMAGED = SOURCE_SIZE * SOURCE_SIZE / 100;
+    private static final int MAX_BYTES = 4 << 20;
+    private static final String WHAT = "Mapterhorn elevation";
     private static final TileCoverage AREAS = TileCoverage.load("mapterhorn-v1.txt");
+    /** How long a place waits before a tile that was refused or unsound is asked for again. */
+    private static final long REFUSED_NANOS = Duration.ofSeconds(30).toNanos();
 
     private final URI base;
+    private final Path cacheRoot;
+    private final boolean allowNetwork;
+    private final RangeFiles files;
+    private final int kept;
+    private final LruMap<String, float[]> memory = new LruMap<>(32);
+    private final Map<String, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
+    private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
+
+    /** One of Mapterhorn's tiles. */
+    record Piece(int zoom, int x, int y) {
+        String file() { return zoom + "/" + x + "/" + y; }
+    }
+
+    /**
+     * What the layer has for a tile.
+     *
+     * @param metres its heights, NaN where the source has none; null for none at all
+     * @param shares how much of them each pixel takes, or null for all
+     * @param whole  whether they alone decide every pixel
+     */
+    private record Readings(float[] metres, float[] shares, boolean whole) {
+        static final Readings NONE = new Readings(null, null, false);
+    }
 
     /**
      * @param base             URI prefix of the tiles, {@link #TILES}
@@ -63,36 +110,146 @@ public final class MapterhornElevation extends MercatorTileLayer {
      * @param maxTilesInMemory decoded source tiles kept (1 MiB each)
      */
     public MapterhornElevation(URI base, Path cacheRoot, boolean allowNetwork, int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
-        super(DATASET_ID, "Mapterhorn elevation", "earth-mapterhorn-io", AREAS, MIN_ZOOM, cacheRoot, allowNetwork, maxTilesInMemory, maxConcurrentTransfers, timeout);
         if (!base.toString().endsWith("/")) throw new IllegalArgumentException("Mapterhorn base URI must end with /");
+        if (maxTilesInMemory < 1 || maxConcurrentTransfers < 1 || timeout.isNegative() || timeout.isZero()) throw new IllegalArgumentException("Invalid Mapterhorn source budget");
+        if (cacheRoot != null) Files.createDirectories(cacheRoot);
         this.base = base;
+        this.cacheRoot = cacheRoot;
+        this.allowNetwork = allowNetwork;
+        this.kept = maxTilesInMemory;
+        this.files = new RangeFiles(WHAT, DATASET_ID, "earth-mapterhorn-io", maxConcurrentTransfers, timeout);
     }
 
-    @Override int sourceSize() { return SOURCE_SIZE; }
+    @Override public String id() { return DATASET_ID; }
+    @Override public boolean usesPrefetch() { return false; }
+    @Override public boolean covers(int zoom, int x, int y) { return zoom >= MIN_ZOOM && AREAS.covers(zoom, x, y); }
 
-    /** Every listed tile exists, so a refusal comes from a filter on the way, or an outage. */
-    @Override boolean refusalIsFailure() { return true; }
+    @Override public Object plan(int zoom, int x, int y) { return read(zoom, x, y); }
 
-    @Override List<Piece> pieces(int zoom, int x, int y) {
-        int z = zoom - 1, column = x >> 1, row = y >> 1;
-        return List.of(new Piece("terrain", z, column, row, base.resolve(z + "/" + column + "/" + row + ".webp")));
+    /** Low ground is left out: there the composite's sea and sea bed may stay, as {@link #refine} finds them. */
+    @Override public boolean replaces(Supplier<Object> plan) { return plan.get() instanceof Readings ahead && ahead.whole; }
+
+    @Override public void refine(int zoom, int x, int y, float[] values) { refine(zoom, x, y, values, null); }
+
+    @Override public void refine(int zoom, int x, int y, float[] values, Object plan) {
+        Readings readings = plan instanceof Readings ahead ? ahead : read(zoom, x, y);
+        if (readings.metres == null) return;
+        for (int at = 0; at < values.length; at++) {
+            float metres = readings.metres[at], own = values[at], share = readings.shares == null ? 1 : readings.shares[at];
+            if (Float.isNaN(metres) || share <= 0) continue;
+            // The source has no bathymetry, and exactly 0 is open sea to the generator: both stay, but for a void of 0 high inland.
+            if (own < 0 && metres <= 0 || own == 0 && metres < VOID_ABOVE_SEA) continue;
+            float result = share == 1 ? metres : own + share * (metres - own);
+            values[at] = result == 0 ? Float.MIN_VALUE : result;
+        }
     }
 
-    @Override float[] decode(Piece piece, byte[] bytes) throws IOException { return decode(bytes); }
+    /** The source tiles a tile reads: one, or for zoom 11 at the edge of the list one for each listed quarter. */
+    static List<Piece> pieces(TileCoverage areas, int zoom, int x, int y) {
+        if (zoom > CELL_ZOOM) return List.of(new Piece(zoom - 1, x >> 1, y >> 1));
+        if (zoom == CELL_ZOOM) return List.of(new Piece(zoom, x, y));
+        List<Piece> pieces = new ArrayList<>();
+        for (int dy = 0; dy <= 1; dy++) for (int dx = 0; dx <= 1; dx++)
+            if (areas.covers(CELL_ZOOM, 2 * x + dx, 2 * y + dy)) pieces.add(new Piece(CELL_ZOOM, 2 * x + dx, 2 * y + dy));
+        return pieces.size() == 4 ? List.of(new Piece(zoom, x, y)) : pieces;
+    }
 
-    /** Terrarium heights from a lossless WebP: red times 256, green and 1/256 of blue, less 32768. */
+    private Readings read(int zoom, int x, int y) {
+        if (!covers(zoom, x, y)) return Readings.NONE;
+        List<Piece> pieces = pieces(AREAS, zoom, x, y);
+        List<float[]> sources = load(pieces);
+        float[] metres = new float[SIZE * SIZE];
+        Arrays.fill(metres, Float.NaN);
+        for (int p = 0; p < pieces.size(); p++)
+            if (sources.get(p) != null) lay(metres, zoom, x, y, pieces.get(p), sources.get(p));
+        boolean any = false, whole = true;
+        for (float v : metres) {
+            any |= !Float.isNaN(v);
+            whole &= v >= VOID_ABOVE_SEA;
+        }
+        if (!any) return Readings.NONE;
+        float[] shares = share(AREAS, zoom, x, y);
+        return new Readings(metres, shares, whole && shares == null);
+    }
+
+    /** The part of a tile a source tile holds, each pixel the mean of the source's pixels in it. */
+    private static void lay(float[] metres, int zoom, int x, int y, Piece piece, float[] source) {
+        // Source pixels along one of the tile's, and the first source pixel or the first of the tile's.
+        int each = zoom > piece.zoom ? 1 : 2 << (piece.zoom - zoom), side = Math.min(SIZE, SOURCE_SIZE / each);
+        int fromX = zoom > piece.zoom ? (x & 1) * SIZE : 0, fromY = zoom > piece.zoom ? (y & 1) * SIZE : 0;
+        int left = zoom < piece.zoom ? (piece.x & 1) * side : 0, top = zoom < piece.zoom ? (piece.y & 1) * side : 0;
+        for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
+            float sum = 0;
+            int count = 0;
+            for (int v = 0; v < each; v++) for (int u = 0; u < each; u++) {
+                float m = source[(fromY + j * each + v) * SOURCE_SIZE + fromX + i * each + u];
+                if (!Float.isNaN(m)) { sum += m; count++; }
+            }
+            if (2 * count > each * each) metres[(top + j) * SIZE + left + i] = sum / count;
+        }
+    }
+
+    /** Each pixel's share of the source by its distance from the nearest zoom-12 tile not listed; null when none is near. */
+    static float[] share(TileCoverage areas, int zoom, int x, int y) {
+        // The tile's place and side in zoom-12 tiles.
+        double side = Math.scalb(1.0, CELL_ZOOM - zoom), left = x * side, top = y * side;
+        int across = 1 << CELL_ZOOM;
+        float[] shares = null;
+        for (int cellY = (int) Math.floor(top - EDGE); cellY < top + side + EDGE; cellY++)
+            for (int cellX = (int) Math.floor(left - EDGE); cellX < left + side + EDGE; cellX++) {
+                if (areas.covers(CELL_ZOOM, Math.floorMod(cellX, across), cellY)) continue;
+                if (shares == null) {
+                    shares = new float[SIZE * SIZE];
+                    Arrays.fill(shares, 1);
+                }
+                for (int j = 0; j < SIZE; j++) {
+                    double v = top + (j + 0.5) / SIZE * side, down = Math.max(0, Math.max(cellY - v, v - cellY - 1));
+                    if (down >= EDGE) continue;
+                    for (int i = 0; i < SIZE; i++) {
+                        double u = left + (i + 0.5) / SIZE * side, along = Math.max(0, Math.max(cellX - u, u - cellX - 1));
+                        double s = Math.min(1, Math.hypot(along, down) / EDGE);
+                        shares[j * SIZE + i] = Math.min(shares[j * SIZE + i], (float) (s * s * (3 - 2 * s)));
+                    }
+                }
+            }
+        return shares;
+    }
+
+    /**
+     * Heights from a lossless WebP: red times 256, green and 1/256 of blue, less 32768; NaN for the sea.
+     * A few heights no ground has are mended from those beside them; a tile with many is refused.
+     */
     static float[] decode(byte[] webp) throws IOException {
         int[] pixels = LosslessWebp.decode(webp, SOURCE_SIZE, SOURCE_SIZE);
         float[] metres = new float[pixels.length];
-        for (int i = 0; i < pixels.length; i++) metres[i] = (pixels[i] & 0xFFFFFF) / 256f - 32768;
+        int damaged = 0;
+        for (int i = 0; i < pixels.length; i++) {
+            float m = (pixels[i] & 0xFFFFFF) / 256f - 32768;
+            if (m < LOWEST || m > HIGHEST) { m = Float.NaN; damaged++; }
+            metres[i] = m;
+        }
+        if (damaged > MOST_DAMAGED) throw new IOException(damaged + " heights that no ground has");
+        if (damaged > 0) mend(metres);
         float[] out = metres.clone();
         for (int j = 0, at = 0; j < SOURCE_SIZE; j++)
-            for (int i = 0; i < SOURCE_SIZE; i++, at++) {
-                float m = metres[at];
-                if (m < LOWEST || m > HIGHEST) out[at] = Float.NaN;
-                else if (m == 0 && zeros(metres, i, j)) clear(out, i, j);
-            }
+            for (int i = 0; i < SOURCE_SIZE; i++, at++)
+                if (metres[at] == 0 && zeros(metres, i, j)) clear(out, i, j);
         return out;
+    }
+
+    /** Fills pixels without a height with the mean of the nearest that have one. */
+    private static void mend(float[] metres) {
+        float[] read = metres.clone();
+        for (int at = 0; at < read.length; at++) {
+            if (!Float.isNaN(read[at])) continue;
+            int i = at % SOURCE_SIZE, j = at / SOURCE_SIZE, count = 0;
+            double sum = 0;
+            for (int reach = 1; count == 0; reach++)
+                for (int y = Math.max(0, j - reach); y <= Math.min(SOURCE_SIZE - 1, j + reach); y++)
+                    for (int x = Math.max(0, i - reach); x <= Math.min(SOURCE_SIZE - 1, i + reach); x++)
+                        if (!Float.isNaN(read[y * SOURCE_SIZE + x])) { sum += read[y * SOURCE_SIZE + x]; count++; }
+            metres[at] = (float) (sum / count);
+        }
     }
 
     /**
@@ -112,29 +269,87 @@ public final class MapterhornElevation extends MercatorTileLayer {
                 out[y * SOURCE_SIZE + x] = Float.NaN;
     }
 
-    @Override float[] share(int zoom, int x, int y) { return share(AREAS, zoom, x, y); }
+    /** The source tiles, read at once; null for one the server lacks. */
+    private List<float[]> load(List<Piece> pieces) {
+        List<float[]> out = new ArrayList<>(Collections.nCopies(pieces.size(), null));
+        if (pieces.size() == 1) {
+            out.set(0, tile(pieces.get(0)));
+            return out;
+        }
+        List<Runnable> loads = new ArrayList<>();
+        for (int p = 0; p < pieces.size(); p++) {
+            int at = p;
+            loads.add(() -> out.set(at, tile(pieces.get(at))));
+        }
+        RangeFiles.all(loads);
+        return out;
+    }
 
-    /** Each pixel's share of the source by its distance from the nearest zoom-12 tile not listed; null when none is near. */
-    static float[] share(TileCoverage areas, int zoom, int x, int y) {
-        int shift = zoom - TileCoverage.CELL_ZOOM, cellX = x >> shift, cellY = y >> shift, across = 1 << TileCoverage.CELL_ZOOM;
-        double side = 1.0 / (1 << shift), left = (x - (cellX << shift)) * side, top = (y - (cellY << shift)) * side;
-        float[] shares = null;
-        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-            if (dx == 0 && dy == 0 || areas.covers(TileCoverage.CELL_ZOOM, Math.floorMod(cellX + dx, across), cellY + dy)) continue;
-            if (dx < 0 && left >= EDGE || dx > 0 && left + side <= 1 - EDGE || dy < 0 && top >= EDGE || dy > 0 && top + side <= 1 - EDGE) continue;
-            if (shares == null) {
-                shares = new float[SIZE * SIZE];
-                java.util.Arrays.fill(shares, 1);
-            }
-            for (int j = 0; j < SIZE; j++) {
-                double v = top + (j + 0.5) / SIZE * side, down = dy < 0 ? v : dy > 0 ? 1 - v : 0;
-                for (int i = 0; i < SIZE; i++) {
-                    double u = left + (i + 0.5) / SIZE * side, along = dx < 0 ? u : dx > 0 ? 1 - u : 0;
-                    double s = Math.min(1, Math.hypot(along, down) / EDGE);
-                    shares[j * SIZE + i] = Math.min(shares[j * SIZE + i], (float) (s * s * (3 - 2 * s)));
-                }
+    private static final float[] NONE = new float[0];
+
+    private float[] tile(Piece piece) {
+        String key = piece.file();
+        synchronized (memory) {
+            float[] hit = memory.get(key);
+            if (hit != null) return hit == NONE ? null : hit;
+        }
+        float[] read = files.singleFlight(inFlight, key, () -> {
+            float[] decoded = fetch(piece);
+            synchronized (memory) { memory.putAndTrim(key, decoded, kept); }
+            return decoded;
+        }, WHAT + " tile " + key);
+        return read == NONE ? null : read;
+    }
+
+    /** A source tile from the disk cache or else the server, {@link #NONE} where it has none. Only a sound tile is kept. */
+    private float[] fetch(Piece piece) throws IOException, InterruptedException {
+        String key = piece.file();
+        Path cached = cacheRoot == null ? null : cacheRoot.resolve(key + ".webp"), none = cacheRoot == null ? null : cacheRoot.resolve(key + ".none");
+        if (RangeFiles.settledMissing(none, allowNetwork)) {
+            DiskCache.used(none);
+            files.diskHits.incrementAndGet();
+            return NONE;
+        }
+        if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                float[] decoded = decode(DiskCache.read(cached));
+                files.diskHits.incrementAndGet();
+                return decoded;
+            } catch (IOException | RuntimeException corrupt) {
+                Files.deleteIfExists(cached);
             }
         }
-        return shares;
+        if (!allowNetwork) throw new MissingTerrainException(WHAT + " tile " + key + " not cached and network access is disabled");
+        Long until = refusedUntil.get(key);
+        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(WHAT + " tile " + key + " was refused a moment ago");
+        URI uri = base.resolve(key + ".webp");
+        RangeFiles.FetchResult answer = files.fetchResult(uri, 0, MAX_BYTES);
+        if (answer.isNotFound()) {
+            RangeFiles.markMissing(none);
+            return NONE;
+        }
+        if (!answer.isOk()) throw refused(key, uri, "a refusal");
+        float[] decoded;
+        try { decoded = decode(answer.bytes()); }
+        catch (IOException unsound) { throw refused(key, uri, "no sound tile: " + unsound.getMessage()); }
+        refusedUntil.remove(key);
+        if (cached != null) DiskCache.save(cached, answer.bytes());
+        return decoded;
     }
+
+    /** The tile is asked for again, but not before {@link #REFUSED_NANOS}, so a server in trouble is not flooded. */
+    private MissingTerrainException refused(String key, URI uri, String answer) {
+        if (refusedUntil.size() >= 4096) refusedUntil.clear();
+        refusedUntil.put(key, System.nanoTime() + REFUSED_NANOS);
+        return new MissingTerrainException(WHAT + " answered " + uri + " with " + answer);
+    }
+
+    /** For tests: as when {@link #REFUSED_NANOS} have gone by. */
+    void forgetRefusals() { refusedUntil.clear(); }
+
+    public record Stats(long downloads, long diskHits, long failures) {}
+
+    public Stats stats() { return new Stats(files.downloads.get(), files.diskHits.get(), files.failures.get()); }
+
+    @Override public void close() { files.close(); }
 }
