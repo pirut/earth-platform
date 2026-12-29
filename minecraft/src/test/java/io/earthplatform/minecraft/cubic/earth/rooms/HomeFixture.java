@@ -1,0 +1,91 @@
+package io.earthplatform.minecraft.cubic.earth.rooms;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+/** Homes for the tests, turned into blocks with the same outline, wall and window rules as the city builder. */
+record HomeFixture(int index, String name, String kind, int angle, HomeShape shape) {
+    static final int[] ANGLES = {0, 0, 10, 20, 30, 45, 63, 77, 90, 118, 135, 160};
+
+    /** An outline in metres round its own middle, turned, then read at the middle of each block. */
+    static HomeFixture of(String kind, double[] outline, int angle, int street, boolean terraced, int bay, long seed, int... floors) {
+        double cos = Math.cos(Math.toRadians(angle)), sin = Math.sin(Math.toRadians(angle));
+        double[] ring = new double[outline.length];
+        double x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+        // Real outlines never start on a block edge.
+        double shiftX = (seed & 15) / 16.0 + 100, shiftZ = (seed >> 4 & 15) / 16.0 - 60;
+        for (int i = 0; i < ring.length; i += 2) {
+            ring[i] = outline[i] * cos - outline[i + 1] * sin + shiftX;
+            ring[i + 1] = outline[i] * sin + outline[i + 1] * cos + shiftZ;
+            x0 = Math.min(x0, ring[i]); x1 = Math.max(x1, ring[i]);
+            z0 = Math.min(z0, ring[i + 1]); z1 = Math.max(z1, ring[i + 1]);
+        }
+        int minX = (int) Math.floor(x0) - 1, minZ = (int) Math.floor(z0) - 1;
+        int w = (int) Math.ceil(x1) + 1 - minX, d = (int) Math.ceil(z1) + 1 - minZ;
+        HomeShape.Builder b = new HomeShape.Builder(minX, minZ, w, d).floors(floors).seed(seed)
+                .use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED);
+        for (int z = minZ; z < minZ + d; z++) for (int x = minX; x < minX + w; x++) {
+            double px = x + .5, pz = z + .5, closest = 1e9, along = 0, end = 0;
+            boolean in = false;
+            int face = 0;
+            for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+                double ax = ring[j], az = ring[j + 1], dx = ring[i] - ax, dz = ring[i + 1] - az;
+                if (az > pz != ring[i + 1] > pz && px < ax + (pz - az) * dx / dz) in = !in;
+                double length = Math.hypot(dx, dz), t = Math.clamp(((px - ax) * dx + (pz - az) * dz) / (length * length), 0, 1);
+                double far = Math.hypot(px - ax - t * dx, pz - az - t * dz);
+                if (far < closest) {
+                    closest = far;
+                    along = t * length;
+                    end = Math.min(along, length - along);
+                    face = i / 2;
+                }
+            }
+            if (!in) continue;
+            if (closest >= 1.05) {
+                b.inside(x, z);
+                continue;
+            }
+            b.outerWall(x, z);
+            if (face == street) b.street(x, z);
+            // Terraced homes share their long walls with the neighbours.
+            boolean shared = terraced && (face & 1) != (street & 1);
+            int col = Math.floorMod((int) Math.floor(along), bay);
+            if (!shared && end >= 1 && col > 0 && col < bay - 1) b.window(x, z);
+        }
+        return new HomeFixture((int) (seed / 7919), kind + " " + angle + "\u00b0 " + floors.length + "F #" + seed, kind, angle, b.build());
+    }
+
+    static double[] rectangle(double w, double d) { return new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2, -w/2, d/2}; }
+
+    /** A rectangle with a corner taken out. */
+    static double[] ell(double w, double d, double cutW, double cutD) {
+        return new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2 - cutD, w/2 - cutW, d/2 - cutD, w/2 - cutW, d/2, -w/2, d/2};
+    }
+
+    static int[] storeys(int floors, int style) {
+        int[] heights = new int[floors];
+        for (int f = 0; f < floors; f++) heights[f] = style == 0 ? 4 : style == 1 && f == 0 ? 4 : 3;
+        return heights;
+    }
+
+    /** The set the pass marks are measured on: the sizes real homes come in, not just the easy ones. */
+    static List<HomeFixture> homes(int count) {
+        Random random = new Random(20260);
+        List<HomeFixture> homes = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            int angle = ANGLES[random.nextInt(ANGLES.length)], floors = 1 + i / 3 % 4, bay = 3 + random.nextInt(2);
+            int[] heights = storeys(floors, random.nextInt(5));
+            long seed = i * 7919L + 13;
+            switch (i % 3) {
+                case 0 -> homes.add(of("rectangle", rectangle(9 + random.nextInt(9), 8 + random.nextInt(6)), angle, 1, false, bay, seed, heights));
+                case 1 -> {
+                    int w = 12 + random.nextInt(7), d = 11 + random.nextInt(5);
+                    homes.add(of("L shape", ell(w, d, 4 + random.nextInt(w - 10), 3 + random.nextInt(d - 9)), angle, 1, false, bay, seed, heights));
+                }
+                default -> homes.add(of("terrace", rectangle(6 + random.nextInt(3), 9 + random.nextInt(6)), angle, 1, true, bay, seed, heights));
+            }
+        }
+        return homes;
+    }
+}
