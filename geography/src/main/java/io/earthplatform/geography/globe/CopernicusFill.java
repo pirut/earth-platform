@@ -61,7 +61,7 @@ import java.util.concurrent.*;
  * skerries it lacks are under that height: they stay as they were.
  *
  * <p>Worlds pinned to {@value #LAKE_ID} do all that {@value #GEOID_ID} does, but take the regional shift from dry land
- * alone, and give each mapped lake to one source whole: see {@link LakeSurfaces}.
+ * alone, and give a mapped lake to Copernicus whole where the two are at odds over it: see {@link LakeSurfaces}.
  */
 public final class CopernicusFill implements ElevationLayer {
     /** Pinned in a world's {@code earth.elevation}; reads {@link CopernicusSource#DATASET_ID}. */
@@ -1046,8 +1046,8 @@ public final class CopernicusFill implements ElevationLayer {
         Window coarse = wooded != null && beyondSrtm(south + 1.0 - (double) row0 / height, south + 1.0 - (double) (row0 + rows) / height)
                 ? trees(landWindow, south, west, width, height, row0, column0, across, down, m) : null;
         float[] landBlunder = geoid && fullDatum != null ? landBlunders(south, west, width, height, row0, column0, rows, columns, m, copernicus, fullDatum, landWindow) : null;
-        LakeSurfaces.Choice lakes = water == null ? null : LakeSurfaces.choose(water, (lat, lon) -> dem.metres(lat, lon, CHECK_OVERVIEW),
-                new Terrarium()::metres, new Shift()::at, south, west, height, width, row0, column0, rows, columns);
+        float[] lakes = water == null ? null : LakeSurfaces.choose(new LakeSources(sampleDatum ? fullDatum : null, sampleDatum, gyMin, gyMax, gxMin, gxMax),
+                south, west, height, width, row0, column0, rows, columns);
         byte[] weights = new byte[rows * columns];
         byte[] offshoreVoid = null, landVoidWeights = null;
         boolean any = false, anyOffshoreVoid = false, anyLandVoid = false;
@@ -1170,11 +1170,9 @@ public final class CopernicusFill implements ElevationLayer {
                 if (landBlunder != null && weight < 1 && !negOverSea)
                     for (int j = pr - 1; j <= pr + 1; j++) for (int k = pc - 1; k <= pc + 1; k++)
                         weight = Math.max(weight, landBlunder[j * across + k]);
-                // A lake at odds is one thing: all Copernicus's, or all the tiles'. The sea is not its.
-                if (lakes != null && !(rawCop != rawCop || Math.abs(rawCop) <= SEA_CRUMB)) {
-                    if (lakes.tiles() != null) weight *= 1 - lakes.tiles()[r * columns + c];
-                    if (lakes.copernicus() != null) weight = Math.max(weight, lakes.copernicus()[r * columns + c]);
-                }
+                // A lake at odds is Copernicus's whole. The sea is not its, and what Copernicus has near the sea's level fades to it.
+                if (lakes != null && rawCop == rawCop)
+                    weight = Math.max(weight, lakes[r * columns + c] * ramp(Math.abs(rawCop), SEA_CRUMB, LakeSurfaces.SEA));
                 int quantised = (int) Math.round(weight * 255);
                 weights[r * columns + c] = (byte) quantised;
                 any |= quantised > 0;
@@ -1517,28 +1515,103 @@ public final class CopernicusFill implements ElevationLayer {
         return true;
     }
 
+    /** Regional shifts at nodes of the { #DATUM_GRID} lattice that lakes asked for, by {@link LakeSources#key}, shared by the parts. */
+    private final LruMap<Long, Float> shifts = new LruMap<>(64);
+    private static final int MAX_SHIFTS = 1 << 15;
+
     /**
-     * The regional shift at any point, as {@link #estimateDatum} has it in every part, worked out node by node where it
-     * is asked: a lake is weighed whole, and may run far past the part being checked. For one thread.
+     * What lakes are weighed by. The regional shift is what {@link #estimateDatum} has in every part, worked out node by
+     * node where it is asked: a lake is weighed whole, and may run far past the part being checked. For one thread.
      */
-    private final class Shift {
+    private final class LakeSources implements LakeSurfaces.Sources {
         private final Map<Long, Float> samples = new java.util.HashMap<>(), nodes = new java.util.HashMap<>();
         private final Terrarium terrarium = new Terrarium();
         private final float[] sample = new float[(2 * DATUM_SAMPLE_RADIUS + 1) * (2 * DATUM_SAMPLE_RADIUS + 1)], dev = new float[sample.length];
+        /** The part's own lattice, null for all 0, and the nodes it answers for where it was worked out at all. */
+        private final DatumGrid part;
+        private final boolean worked;
+        private final int gyMin, gyMax, gxMin, gxMax;
+        /** The lattice cell asked last, and its corners. */
+        private int cellY = Integer.MIN_VALUE, cellX;
+        private double d00, d01, d10, d11;
 
-        double at(double latitude, double longitude) {
+        LakeSources(DatumGrid part, boolean worked, int gyMin, int gyMax, int gxMin, int gxMax) {
+            this.part = part;
+            this.worked = worked;
+            this.gyMin = gyMin;
+            this.gyMax = gyMax;
+            this.gxMin = gxMin;
+            this.gxMax = gxMax;
+        }
+
+        @Override public boolean water(double latitude, double longitude) { return water.at(latitude, longitude); }
+        @Override public double copernicus(double latitude, double longitude) { return dem.metres(latitude, longitude, CHECK_OVERVIEW); }
+        @Override public double tiles(double latitude, double longitude) { return terrarium.metres(latitude, longitude); }
+
+        /** Not one after another: a lake that runs past the part reads tiles the check did not. */
+        @Override public void ahead(double[] latitudes, double[] longitudes, int count) {
+            java.util.Set<Long> keys = new java.util.HashSet<>(), cells = new java.util.HashSet<>(), squares = new java.util.HashSet<>();
+            List<Runnable> reads = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                keys.add(terrarium.key(latitudes[i], longitudes[i]));
+                if (beyondSrtm(latitudes[i]) == 0) continue;
+                int gy = (int) Math.floor(latitudes[i] * DATUM_GRID), gx = (int) Math.floor(longitudes[i] * DATUM_GRID);
+                if (!cells.add(key(gy, gx)) || known(gy, gx) && known(gy, gx + 1) && known(gy + 1, gx) && known(gy + 1, gx + 1)) continue;
+                double around = DATUM_SAMPLE_RADIUS / (double) DATUM_SAMPLE_GRID, cell = 1.0 / DATUM_GRID;
+                for (double latitude : new double[] {gy * cell - around, (gy + 1) * cell + around})
+                    for (double longitude : new double[] {gx * cell - around, (gx + 1) * cell + around}) {
+                        if (Math.abs(latitude) >= 90) continue;
+                        double at = CopernicusSource.wrap(longitude);
+                        keys.add(terrarium.key(latitude, at));
+                        // Half a degree is within one block of either source.
+                        if (squares.add(key((int) Math.floor(2 * latitude), (int) Math.floor(2 * at))))
+                            reads.add(() -> { try { dem.metres(latitude, at, CHECK_OVERVIEW); water.at(latitude, at); } catch (RuntimeException missing) { /* met again where it is read */ } });
+                    }
+            }
+            for (long key : keys) reads.add(() -> { try { terrarium.load(key); } catch (RuntimeException missing) { /* met again where it is read */ } });
+            if (reads.size() > 1) RangeFiles.all(reads);
+        }
+
+        @Override public double shift(double latitude, double longitude) {
+            if (beyondSrtm(latitude) == 0 && beyondSrtm(latitude + 1.0 / DATUM_GRID) == 0 && beyondSrtm(latitude - 1.0 / DATUM_GRID) == 0) return 0;
             double fy = latitude * DATUM_GRID, fx = CopernicusSource.wrap(longitude) * DATUM_GRID;
             int gy = (int) Math.floor(fy), gx = (int) Math.floor(fx);
+            if (gy != cellY || gx != cellX) {
+                d00 = node(gy, gx);
+                d01 = node(gy, gx + 1);
+                d10 = node(gy + 1, gx);
+                d11 = node(gy + 1, gx + 1);
+                cellY = gy;
+                cellX = gx;
+            }
             double ty = fy - gy, tx = fx - gx;
-            return (node(gy, gx) * (1 - tx) + node(gy, gx + 1) * tx) * (1 - ty) + (node(gy + 1, gx) * (1 - tx) + node(gy + 1, gx + 1) * tx) * ty;
+            return (d00 * (1 - tx) + d01 * tx) * (1 - ty) + (d10 * (1 - tx) + d11 * tx) * ty;
+        }
+
+        private static long key(int gy, int gx) { return (long) gy << 32 | gx & 0xFFFFFFFFL; }
+
+        private boolean inPart(int gy, int gx) { return worked && gy >= gyMin && gy <= gyMax && gx >= gxMin && gx <= gxMax; }
+
+        private boolean known(int gy, int gx) {
+            if (inPart(gy, gx) || beyondSrtm(gy / (double) DATUM_GRID) == 0) return true;
+            synchronized (shifts) { return shifts.containsKey(key(gy, gx)); }
         }
 
         private float node(int gy, int gx) {
             double band = beyondSrtm(gy / (double) DATUM_GRID);
             if (band == 0) return 0;
-            long key = (long) gy << 32 | gx & 0xFFFFFFFFL;
+            if (inPart(gy, gx)) return part == null ? 0 : part.values[(gy - gyMin) * part.cols + gx - gxMin];
+            long key = key(gy, gx);
             Float known = nodes.get(key);
             if (known != null) return known;
+            synchronized (shifts) { known = shifts.get(key); }
+            float value = known != null ? known : estimate(gy, gx, band);
+            nodes.put(key, value);
+            if (known == null) synchronized (shifts) { shifts.putAndTrim(key, value, MAX_SHIFTS); }
+            return value;
+        }
+
+        private float estimate(int gy, int gx, double band) {
             int n = 0;
             for (int j = -DATUM_SAMPLE_RADIUS; j <= DATUM_SAMPLE_RADIUS; j++)
                 for (int k = -DATUM_SAMPLE_RADIUS; k <= DATUM_SAMPLE_RADIUS; k++) {
@@ -1546,9 +1619,7 @@ public final class CopernicusFill implements ElevationLayer {
                     if (d == d) sample[n++] = d;
                 }
             float value = (float) (regional(sample, dev, n) * band);
-            if (value != 0f && !covered(gy, gx)) value = 0f;
-            nodes.put(key, value);
-            return value;
+            return value != 0f && !covered(gy, gx) ? 0f : value;
         }
 
         private float sample(int sy, int sx) {

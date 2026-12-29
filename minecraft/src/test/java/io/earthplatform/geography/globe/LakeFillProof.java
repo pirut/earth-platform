@@ -13,7 +13,8 @@ import javax.imageio.ImageIO;
 /**
  * Prints how level real lakes come out of {@link CopernicusFill}, from the live tiles. Not a test, and never run by
  * CI: {@code java ... LakeFillProof <folder> [lake ...]} keeps its downloads and pictures in the folder.
- * {@code -Dtimes=true} adds how long a tile takes. {@code -Dfills=v3} or {@code v4} reads through that one alone, which on a fresh folder shows what it downloads.
+ * {@code -Dtimes=true} adds how long a tile takes, {@code -Dlidar=true} how much of a Canadian lake lidar covers.
+ * {@code -Dfills=v3} or {@code v4} reads through that one alone, which on a fresh folder shows what it downloads.
  */
 final class LakeFillProof {
     record Lake(String name, double latitude, double longitude, double kilometres) {}
@@ -27,7 +28,11 @@ final class LakeFillProof {
             new Lake("Konigssee", 47.5550, 12.9770, 5), new Lake("Wanaka", -44.55, 169.12, 12),
             new Lake("Tekapo", -43.90, 170.53, 12), new Lake("Tahoe", 39.09, -120.03, 14),
             new Lake("CraterLake", 42.94, -122.11, 6), new Lake("Geirangerfjord", 62.105, 7.09, 6),
-            new Lake("PortageLake", 60.775, -148.83, 5));
+            new Lake("PortageLake", 60.775, -148.83, 5),
+            new Lake("DeadSea", 31.50, 35.48, 12), new Lake("Powell", 37.05, -111.25, 10),
+            new Lake("Mead", 36.12, -114.75, 10), new Lake("MeadOverton", 36.40, -114.37, 10), new Lake("MeadGregg", 36.02, -114.12, 10),
+            new Lake("Yellowknife", 62.50, -114.40, 10), new Lake("Kuopio", 62.90, 27.70, 10),
+            new Lake("Kola", 67.60, 33.00, 12), new Lake("Inari", 69.00, 27.90, 12));
 
     /** Metres between the points a lake is read at, and the zoom of the tiles they are read from. */
     private static final double STEP = 35;
@@ -52,7 +57,7 @@ final class LakeFillProof {
                     show(root, lake, tiles, dem, cover, System.getProperty("fills", "").equals("v3") ? List.of(v3) : System.getProperty("fills", "").equals("v4") ? List.of(v4) : List.of(v3, v4));
                     if (Boolean.getBoolean("times")) times(lake, tiles, v3, () -> new CopernicusFill(dem, before, ice, wooded, true, 512));
                     if (Boolean.getBoolean("times")) times(lake, tiles, v4, () -> new CopernicusFill(dem, before, ice, wooded, (lat, lon) -> cover.code(lat, lon, 3) == WorldCoverSource.WATER, 512));
-                    if (lake.longitude < -100 && lake.latitude > 49) hrdem(cache, lake);
+                    if (Boolean.getBoolean("lidar") && lake.longitude < -100 && lake.latitude > 49) hrdem(cache, lake);
                 }
             }
         }

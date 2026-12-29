@@ -99,12 +99,109 @@ class CopernicusLakeFillTest {
         assertEquals(expected, surface[1], 1, "the lake's highest, with its lowest at " + surface[0]);
     }
 
-    /** Copernicus sinks one end of a flat lake that meets its shore in the tiles: the tiles' lake stands whole. */
+    /**
+     * Copernicus sinks one end of a flat lake that meets its shore in the tiles. No real lake was met like it, and
+     * keeping the tiles there undid the fill's own repairs, so it stays as the fill has it.
+     */
     @Test
-    void aLakeOnlyTheTilesHoldLevelStaysAtTheirHeight() throws Exception {
+    void aLakeCopernicusDoesNotHoldLevelStaysAsV3LeftIt() throws Exception {
         Lake lake = new Lake(51.62, -116.46, 2000, 700, 1958, 17);
         DoubleBinaryOperator copernicus = (lat, lon) -> lake.ground(lat, lon) - 22 * Math.max(0, Math.min(1, 0.5 + (lat - lake.latitude) * 111_195 / 400));
-        with(lake.latitude, lake.longitude, 0.1, copernicus, dem -> level(surface(lake.fill(dem, lake::ground), lake::ground, lake, 13), 1958));
+        with(lake.latitude, lake.longitude, 0.1, copernicus, dem -> asV3(dem, lake::ground, lake, lake));
+    }
+
+    /** Three quarters of a lake at 100 m in Copernicus and the rest at 118 m, where the tiles are flat at 108 m: not level. */
+    @Test
+    void aLakeWithAHighEndInCopernicusIsNotLevel() throws Exception {
+        Lake split = new Lake(51.62, -116.46, 4000, 1200, 108, 60);
+        DoubleBinaryOperator two = (lat, lon) -> split.ground(lat, lon) - 8 + 18 * Math.max(0, Math.min(1, 0.5 + ((lat - split.latitude) * 111_195 - 1000) / 200));
+        with(split.latitude, split.longitude, 0.1, two, dem -> asV3(dem, split::ground, split, split));
+    }
+
+    private static CopernicusFill v3(CopernicusSource dem, DoubleBinaryOperator tiles) {
+        return new CopernicusFill(dem, (z, x, y) -> tile(z, x, y, tiles), (lat, lon) -> false, (lat, lon) -> false, true, 64);
+    }
+
+    private static CopernicusFill v4(CopernicusSource dem, DoubleBinaryOperator tiles, Lake... lakes) {
+        return new CopernicusFill(dem, (z, x, y) -> tile(z, x, y, tiles), (lat, lon) -> false, (lat, lon) -> false,
+                (lat, lon) -> java.util.Arrays.stream(lakes).anyMatch(lake -> lake.in(lat, lon)), 64);
+    }
+
+    /** Asserts that a lake's own water has the heights v3 gives it, whatever the water mapped round it. */
+    private static void asV3(CopernicusSource dem, DoubleBinaryOperator tiles, Lake lake, Lake... mapped) {
+        CopernicusFill before = v3(dem, tiles), after = v4(dem, tiles, mapped);
+        int zoom = 13, seen = 0;
+        double dLat = lake.length / 2 / 111_195, dLon = lake.width / 2 / 111_195 / Math.cos(Math.toRadians(lake.latitude));
+        for (int y = ElevationArcticRepairTest.mercatorTileY(zoom, lake.latitude + dLat); y <= ElevationArcticRepairTest.mercatorTileY(zoom, lake.latitude - dLat); y++)
+            for (int x = ElevationArcticRepairTest.mercatorTileX(zoom, lake.longitude - dLon); x <= ElevationArcticRepairTest.mercatorTileX(zoom, lake.longitude + dLon); x++) {
+                float[] was = filled(before, tiles, zoom, x, y), is = filled(after, tiles, zoom, x, y);
+                for (int i = 0; i < is.length; i++) {
+                    double lat = ElevationArcticRepairTest.tileLat(zoom, y, i / SIDE), lon = ElevationArcticRepairTest.tileLon(zoom, x, i % SIDE);
+                    if (!lake.in(lat, lon)) continue;
+                    seen++;
+                    assertEquals(was[i], is[i], 0.1, "the lake's own water at " + lat + ", " + lon);
+                }
+            }
+        assertTrue(seen > 100);
+    }
+
+    /**
+     * A lake left alone beside one that comes down 22 m, across the corner of four parts: the fade stops at its shore,
+     * whether the sources agree over it or it was at odds and not level in Copernicus.
+     */
+    @Test
+    void aFadeNeverEntersAnotherLake() throws Exception {
+        Lake odd = new Lake(51.75, -116.265, 3000, 1200, 1936, 0), other = new Lake(51.75, -116.2477, 2000, 700, 1936, 0);
+        for (double lean : new double[] {0, 22}) {
+            DoubleBinaryOperator copernicus = (lat, lon) -> 1936 - (other.shore(lat, lon) < 200 ? lean * Math.max(0, Math.min(1, 0.5 + (lat - other.latitude) * 111_195 / 400)) : 0);
+            DoubleBinaryOperator tiles = (lat, lon) -> 1936 + (other.shore(lat, lon) < 200 ? 4 : 22 * Math.max(0, 1 - odd.shore(lat, lon) / 400));
+            with(odd.latitude, odd.longitude, 0.1, copernicus, dem -> {
+                asV3(dem, tiles, other, odd, other);
+                level(surface(v4(dem, tiles, odd, other), tiles, odd, 13), 1936);
+            });
+        }
+    }
+
+    /** Beyond SRTM, a river the regional shift alone puts right keeps the tiles' fine bed: short, and too long to be read whole. */
+    @Test
+    void aShiftAloneDoesNotTakeWaterFromTheTiles() throws Exception {
+        for (double length : new double[] {6000, 40_000}) {
+            Lake river = new Lake(64.3, 24.5, length, 640, 100, 60);
+            DoubleBinaryOperator tiles = (lat, lon) -> river.ground(lat, lon) + 17;
+            with(river.latitude, river.longitude, 0.3, river::ground, dem -> {
+                CopernicusFill fill = river.fill(dem, tiles);
+                for (double lat = river.latitude - 0.02; lat <= river.latitude + 0.02; lat += 0.001) {
+                    assertEquals(17, fill.datum(lat, river.longitude), 1);
+                    assertEquals(0, fill.weight(lat, river.longitude), 1e-6, "at " + lat + ", length " + length);
+                }
+            });
+        }
+    }
+
+    /** Hiidenvesi (#396): an open lake the shift leaves uneven, by less than would show the sources differ, comes out level. */
+    @Test
+    void openWaterUnderAShiftIsLevelThoughTheSourcesNearlyAgree() throws Exception {
+        Lake lake = new Lake(60.26, 24.67, 3000, 1500, 31.5, 30);
+        DoubleBinaryOperator tiles = (lat, lon) -> lake.ground(lat, lon) + 17 + (lake.in(lat, lon) ? 1.8 * StrictMath.sin((lat - lake.latitude) * 111_195 / 250) : 0);
+        with(lake.latitude, lake.longitude, 0.2, lake::ground, dem -> level(surface(lake.fill(dem, tiles), tiles, lake, 13), 31.5));
+    }
+
+    /** A narrow arm goes on level from its lake, without a step at the join, and is a river far from it. */
+    @Test
+    void anArmOfALargeLakeGoesWithItAndFadesIntoARiver() throws Exception {
+        Lake lake = new Lake(51.35, -116.5, 26_000, 2000, 1936, 0), arm = new Lake(51.35 + 20_000 / 111_195.0, -116.5, 14_100, 250, 1936, 0);
+        DoubleBinaryOperator tiles = (lat, lon) -> 1936 + 9 * Math.max(0, 1 - Math.min(lake.shore(lat, lon), arm.shore(lat, lon)) / 400);
+        with(51.45, lake.longitude, 0.4, (lat, lon) -> 1936, dem -> {
+            CopernicusFill before = v3(dem, tiles), after = v4(dem, tiles, lake, arm);
+            double join = lake.latitude + 13_000 / 111_195.0, last = 1;
+            for (double metres = -1000; metres <= 13_000; metres += 60) {
+                double lat = join + metres / 111_195, weight = after.weight(lat, lake.longitude);
+                assertEquals(last, weight, 0.1, "a step " + metres + " m up the arm");
+                if (metres < 1500) assertEquals(1, weight, 0.02, metres + " m up the arm");
+                if (metres > 9000) assertEquals(before.weight(lat, lake.longitude), weight, 0.02, metres + " m up the river");
+                last = weight;
+            }
+        });
     }
 
     /** Bow Lake (#382): flat in both, 22 m apart, and the fill's weight crosses it. It is Copernicus's whole, down to its shore. */

@@ -52,7 +52,7 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 
 A world saves its elevation sources at creation. Bare-earth corrections follow that selection for current worlds. Worlds from before DGM5 keep the legacy correction baseline. Changing a flag does not upgrade existing terrain.
 
-The Copernicus fill's rules are part of that choice. New worlds save `glo30-fill-v4`, which takes a mapped lake from one source where the elevation tiles and Copernicus disagree over it, so it stays level. Worlds saved with `glo30-fill-v1`, `v2` or `v3` keep the heights they were made with.
+The Copernicus fill's rules are part of that choice. New worlds save `glo30-fill-v4`, which takes a mapped lake from Copernicus where the elevation tiles disagree with it and Copernicus holds the lake level. Worlds saved with `glo30-fill-v1`, `v2` or `v3` keep the heights they were made with.
 
 ### World detail
 
