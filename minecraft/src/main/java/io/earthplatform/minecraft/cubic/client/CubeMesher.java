@@ -499,6 +499,14 @@ final class CubeMesher {
         return builders[layer];
     }
 
+    /**
+     * A snapshot's lit neighbourhood by itself, for a mod's own mesher. For one thread, and good until that thread lights
+     * another cube: the light is worked out in the thread's own workspace ({@link CubeLight}).
+     */
+    static BlockAndTintGetter view(Snapshot s) {
+        return new View(s, CubeLight.light(s.states, s.tops, s.cy, CubeLight.FAST_LIGHT, s.reducedHalos));
+    }
+
     /** The lit 48-block neighbourhood as a vanilla block getter. */
     private static final class View implements BlockAndTintGetter {
         private final Snapshot s;
