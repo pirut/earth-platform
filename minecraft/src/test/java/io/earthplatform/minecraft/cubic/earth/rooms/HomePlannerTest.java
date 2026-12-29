@@ -1,0 +1,816 @@
+package io.earthplatform.minecraft.cubic.earth.rooms;
+
+import java.awt.image.BufferedImage;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.IntStream;
+import javax.imageio.ImageIO;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class HomePlannerTest {
+    private static final List<HomeFixture> HOMES = HomeFixture.homes(720);
+    private static final List<HomePlan> PLANS = HOMES.stream().map(home -> HomePlanner.plan(home.shape())).toList();
+
+    private interface Visit { void block(int x, int f, int h, int z, int cell); }
+
+    private static void each(HomeShape s, HomePlan plan, Visit visit) {
+        for (int f = 0; f < plan.floors(); f++) for (int h = 0; h < plan.floorHeight(f); h++)
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++)
+                visit.block(x, f, h, z, plan.at(x, f, h, z));
+    }
+
+    /** The same homes as the next step will hand them over: with nothing marked but the entry the shell leaves open. */
+    private static final List<HomeFixture> ENTRY_HOMES = HomeFixture.homes(720, HomeFixture.Marks.ENTRY);
+    private static final List<HomePlan> ENTRY_PLANS = ENTRY_HOMES.stream().map(home -> HomePlanner.plan(home.shape())).toList();
+
+    private static HomePlan plan(HomeFixture home) { return PLANS.get(home.index()); }
+
+    private static List<HomeFixture> planned() {
+        List<HomeFixture> planned = new ArrayList<>();
+        for (HomeFixture home : HOMES) if (plan(home).furnished()) planned.add(home);
+        return planned;
+    }
+
+    @Test
+    void nearlyEveryHomeCanBeWalkedFromTheStreetToEveryFloor() {
+        Map<String, int[]> groups = new TreeMap<>();
+        Map<HomePlan.Reason, Integer> reasons = new EnumMap<>(HomePlan.Reason.class);
+        int planned = 0, good = 0;
+        double least = 1, sum = 0, walls = 0, buried = 0, idle = 0, mostWall = 0, mostBuried = 0, mostIdle = 0, mostInHome = 0;
+        String worstFloor = "";
+        List<String> bad = new ArrayList<>();
+        for (HomeFixture home : HOMES) {
+            HomePlan plan = plan(home);
+            reasons.merge(plan.reason(), 1, Integer::sum);
+            int[] kind = groups.computeIfAbsent(home.kind(), k -> new int[3]);
+            int[] floors = groups.computeIfAbsent(home.shape().floors() + " floors", k -> new int[3]);
+            kind[0]++;
+            floors[0]++;
+            if (!plan.furnished()) continue;
+            planned++;
+            kind[1]++;
+            floors[1]++;
+            HomeWalk walk = new HomeWalk(home.shape(), plan);
+            double worst = 1;
+            for (int f = 0; f < plan.floors(); f++) worst = Math.min(worst, walk.reached[f] / (double) Math.max(1, walk.walkable[f]));
+            least = Math.min(least, worst);
+            sum += worst;
+            if (walk.passes(.9)) {
+                good++;
+                kind[2]++;
+                floors[2]++;
+            } else bad.add(home.name() + " " + Arrays.toString(walk.reached) + " of " + Arrays.toString(walk.walkable));
+            int inside = 0, wall = 0, lost = 0, useless = 0;
+            for (int f = 0; f < plan.floors(); f++) {
+                HomeSurvey floor = new HomeSurvey(home.shape(), plan, f);
+                inside += floor.inside;
+                wall += floor.walls;
+                lost += floor.buried;
+                useless += floor.idle;
+                double share = floor.buried / (double) floor.inside;
+                if (share > mostBuried) {
+                    mostBuried = share;
+                    worstFloor = home.name() + " floor " + f + ", " + floor.buried + " of " + floor.inside + " blocks";
+                }
+                mostWall = Math.max(mostWall, floor.walls / (double) floor.inside);
+                mostIdle = Math.max(mostIdle, floor.idle / (double) floor.inside);
+            }
+            walls += wall / (double) inside;
+            buried += lost / (double) inside;
+            idle += useless / (double) inside;
+            mostInHome = Math.max(mostInHome, lost / (double) inside);
+        }
+        System.out.printf("Homes: %d tried, %d furnished, %d walkable (%.2f%%). Worst floor reached: least %.3f, mean %.4f. Inner walls take %.1f%% of the floor, of which %.2f%% is space filled in.%n",
+                HOMES.size(), planned, good, 100.0 * good / planned, least, sum / planned, 100 * walls / planned, 100 * buried / planned);
+        System.out.printf("  filled in: at most %.1f%% of a home and %.1f%% of a floor (%s). Wall that parts nothing: %.2f%%, at most %.1f%% of a floor. All inner walls: at most %.1f%% of a floor%n",
+                100 * mostInHome, 100 * mostBuried, worstFloor, 100 * idle / planned, 100 * mostIdle, 100 * mostWall);
+        assertTrue(buried < .01 * planned);
+        assertTrue(mostInHome <= .06 && mostBuried <= .08, "a home gives up " + mostInHome + ", a floor " + mostBuried);
+        assertTrue(mostIdle <= .16 && mostWall <= .4, "idle " + mostIdle + ", walls " + mostWall);
+        groups.forEach((name, n) -> System.out.printf("  %-10s %d tried, %d furnished, %d walkable%n", name, n[0], n[1], n[2]));
+        System.out.println("  results " + reasons + (bad.isEmpty() ? "" : " failed " + bad.subList(0, Math.min(5, bad.size()))));
+        assertTrue(planned >= 695, "furnished only " + planned);
+        assertTrue(good >= .99 * planned, good + " of " + planned);
+    }
+
+    @Test
+    void everyPieceIsWholeWhenReadOneCubeAtATimeInAnyOrder() {
+        Random random = new Random(5);
+        int pieces = 0;
+        int doors = 0, across = 0, gaps = 0;
+        // With the floor block at 14 the lower half of a door is the last block of one cube and the upper half the first of the next.
+        for (int ground : new int[]{0, 14}) for (HomeFixture home : HOMES) {
+            HomeShape s = home.shape();
+            HomePlan plan = plan(home);
+            int[] base = new int[plan.floors() + 1];
+            base[0] = ground;
+            for (int f = 0; f < plan.floors(); f++) base[f + 1] = base[f] + plan.floorHeight(f);
+            List<int[]> cubes = new ArrayList<>();
+            for (int cx = s.minX >> 4; cx <= s.minX + s.width >> 4; cx++) for (int cz = s.minZ >> 4; cz <= s.minZ + s.depth >> 4; cz++)
+                for (int cy = 0; cy <= base[plan.floors()] >> 4; cy++) cubes.add(new int[]{cx, cy, cz});
+            Collections.shuffle(cubes, random);
+            // Each part names its own piece, so two pieces can neither share a part nor miss one.
+            Map<List<Object>, Set<Integer>> parts = new HashMap<>();
+            // Walls outside the home: gaps beside the front door, closed on the ground floor at foot and head height.
+            Set<List<Integer>> walls = new HashSet<>(), expected = new HashSet<>();
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) for (int h = 1; h <= 2; h++)
+                if (plan.floors() > 0 && !s.inside(x, z) && !home.walls().contains(List.of(x, z)) && besideFrontDoor(plan, x, 0, h, z)) expected.add(List.of(x, ground + h, z));
+            for (int[] cube : cubes) for (int i = 0; i < 4096; i++) {
+                int x = cube[0] * 16 + (i & 15), y = cube[1] * 16 + (i >> 8), z = cube[2] * 16 + (i >> 4 & 15), f = 0;
+                while (f < plan.floors() && y >= base[f + 1]) f++;
+                if (y < ground) continue;
+                int cell = plan.at(x, f, y - base[Math.min(f, plan.floors())], z);
+                if ((HomeCell.element(cell) == Element.WALL || HomeCell.element(cell) == Element.GLASS) && !s.inside(x, z)) walls.add(List.of(x, y, z));
+                if (HomeCell.element(cell) == Element.DOOR) {
+                    int upper = HomeCell.upperHalf(cell) ? 1 : 0;
+                    List<Object> door = List.of("door", HomeCell.facing(cell), HomeCell.hingeRight(cell), HomeCell.frontDoor(cell), x, y - upper, z);
+                    assertTrue(parts.computeIfAbsent(door, k -> new HashSet<>()).add(upper), home.name() + " doubled " + door);
+                }
+                if (HomeCell.element(cell) != Element.FURNITURE) continue;
+                Furniture kind = HomeCell.furniture(cell);
+                Side facing = HomeCell.facing(cell);
+                int part = HomeCell.part(cell);
+                assertTrue(part < kind.parts());
+                assertTrue(s.inside(x, z), "furniture in a wall");
+                List<Object> piece = List.of(kind, facing, x - kind.partX(facing, part), y - kind.partY(part), z - kind.partZ(facing, part));
+                assertTrue(parts.computeIfAbsent(piece, k -> new HashSet<>()).add(part), home.name() + " doubled " + piece);
+            }
+            if (ground == 0) gaps += expected.size() / 2;
+            assertEquals(expected, walls, home.name() + " reads the walls round its door differently cube by cube");
+            for (var piece : parts.entrySet()) {
+                boolean door = piece.getKey().getFirst().equals("door");
+                if (door) doors++; else pieces++;
+                assertEquals(door ? 2 : ((Furniture) piece.getKey().getFirst()).parts(), piece.getValue().size(), home.name() + " split " + piece.getKey());
+                if (door && ground == 14 && (int) piece.getKey().get(5) == 15) across++;
+            }
+        }
+        System.out.println("Whole over both heights: " + pieces + " pieces of furniture and " + doors + " doors, " + across + " of the doors cut by a cube border; " + gaps + " gaps closed beside front doors");
+        assertTrue(pieces > 10000 && doors > 5000 && across > 1000);
+    }
+
+    /** Pieces built from blocks a lamp can stand on. Written out here, not asked of the planner. */
+    private static final Set<Furniture> FLAT_TOPS = EnumSet.of(Furniture.NIGHTSTAND, Furniture.DESK, Furniture.SMALL_TABLE,
+            Furniture.TABLE, Furniture.BIG_TABLE, Furniture.COUNTER);
+    private static final Set<Furniture> TABLES = EnumSet.of(Furniture.SMALL_TABLE, Furniture.TABLE, Furniture.BIG_TABLE);
+
+    @Test
+    void furnitureKeepsClearOfDoorsStairsAndWindows() {
+        for (HomeFixture home : planned()) keepsClear(home.name(), home.shape(), plan(home));
+        for (HomeFixture home : ENTRY_HOMES) if (ENTRY_PLANS.get(home.index()).furnished())
+            keepsClear(home.name(), home.shape(), ENTRY_PLANS.get(home.index()));
+    }
+
+    private static void keepsClear(String name, HomeShape s, HomePlan plan) {
+        {
+            int[] fronts = new int[1];
+            each(s, plan, (x, f, h, z, cell) -> {
+                Element e = HomeCell.element(cell);
+                String where = name + " floor " + f + " at " + x + ", " + h + ", " + z;
+                if (e == Element.DOOR) {
+                    Side side = HomeCell.facing(cell);
+                    assertEquals(h == 2, HomeCell.upperHalf(cell));
+                    int other = plan.at(x, f, 3 - h, z);
+                    assertEquals(Element.DOOR, HomeCell.element(other), where);
+                    assertEquals(side, HomeCell.facing(other));
+                    assertEquals(HomeCell.hingeRight(cell), HomeCell.hingeRight(other));
+                    // A front door in a thick wall may have more of the way out behind it.
+                    int in = 1;
+                    while (HomeCell.frontDoor(cell) && HomeCell.element(plan.at(x + side.dx * in, f, h, z + side.dz * in)) == Element.PASSAGE) in++;
+                    assertTrue(HomeCell.passable(plan.at(x + side.dx * in, f, h, z + side.dz * in)) && s.inside(x + side.dx * in, z + side.dz * in), where + " blocked");
+                    if (HomeCell.frontDoor(cell)) {
+                        if (h == 1) fronts[0]++;
+                        assertEquals(0, f);
+                        assertTrue(s.outerWall(x, z));
+                        int n = 1;
+                        while (HomeCell.element(plan.at(x - side.dx * n, f, h, z - side.dz * n)) == Element.PASSAGE) n++;
+                        assertFalse(s.inside(x - side.dx * n, z - side.dz * n) || s.outerWall(x - side.dx * n, z - side.dz * n), where + " leads nowhere");
+                    } else {
+                        assertTrue(s.inside(x, z) && s.inside(x - side.dx, z - side.dz));
+                        assertTrue(HomeCell.passable(plan.at(x - side.dx, f, h, z - side.dz)), where + " blocked");
+                    }
+                } else if (e == Element.STAIR) {
+                    Side side = HomeCell.facing(cell);
+                    int up = h == 0 ? f : f + (h + 1) / plan.floorHeight(f), nextH = h == 0 ? 0 : (h + 1) % plan.floorHeight(f);
+                    if (h == 0) {
+                        assertTrue(s.inside(x + side.dx, z + side.dz), where + " opens into the outer wall");
+                        for (int k = 1; k <= 2; k++) assertTrue(HomeCell.passable(plan.at(x + side.dx, f, k, z + side.dz)), where + " opens into a wall");
+                    } else assertEquals(Element.STAIR, HomeCell.element(plan.at(x + side.dx, up, nextH, z + side.dz)), where + " has no next step");
+                } else if (e == Element.OPENING) {
+                    assertEquals(0, h);
+                    for (Side side : Side.values()) {
+                        Room beside = plan.room(x + side.dx, f, z + side.dz);
+                        assertTrue(beside == null || beside == Room.LANDING || beside == Room.BEDROOM, where + " leaves the " + beside + " open to the stairs");
+                    }
+                } else if (e == Element.FURNITURE && HomeCell.furniture(cell).tall()) {
+                    for (Side side : Side.values()) assertFalse(s.window(x + side.dx, f, z + side.dz), where + " covers a window");
+                } else if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.TABLE) {
+                    int below = plan.at(x, f, h - 1, z);
+                    assertTrue(HomeCell.element(below) == Element.FURNITURE && FLAT_TOPS.contains(HomeCell.furniture(below)), where + " floats");
+                } else if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.WALL) {
+                    Side side = HomeCell.facing(cell);
+                    int bx = x - side.dx, bz = z - side.dz;
+                    assertFalse(s.window(bx, f, bz), where + " hangs on glass");
+                    Element back = HomeCell.element(plan.at(bx, f, h, bz));
+                    assertTrue(back == Element.WALL || s.outerWall(bx, bz) && back == Element.EMPTY && (f > 0 || !s.entry(bx, bz)), where + " hangs on nothing");
+                } else if (e == Element.LIGHT) assertTrue(h >= 3);
+                if (e != Element.EMPTY && e != Element.DOOR && e != Element.PASSAGE && !(e == Element.WALL && s.entry(x, z)) && !((e == Element.WALL || e == Element.GLASS) && besideFrontDoor(plan, x, f, h, z)))
+                    assertTrue(s.inside(x, z), where + " is outside");
+                // The shell may have a column here, so the plan has to speak up for every block.
+                if (s.inside(x, z) && h > 0) assertNotEquals(Element.EMPTY, e, where + " is left to the shell");
+            });
+            assertEquals(1, fronts[0], name);
+        }
+    }
+
+    @Test
+    void homesHaveTheRoomsAndFurnitureOfHomes() {
+        List<HomeFixture> planned = planned();
+        int bed = 0, bath = 0, kitchen = 0, lounge = 0, table = 0, upstairs = 0, tall = 0, entities = 0, dark = 0, rooms = 0;
+        for (HomeFixture home : planned) {
+            HomePlan plan = plan(home);
+            Set<Furniture> kinds = new HashSet<>();
+            Set<Room> ground = new HashSet<>();
+            boolean[] sleeps = {false}, seated = {false};
+            int[] count = {0};
+            each(home.shape(), plan, (x, f, h, z, cell) -> {
+                if (HomeCell.element(cell) == Element.FURNITURE) {
+                    kinds.add(HomeCell.furniture(cell));
+                    if (f > 0 && HomeCell.furniture(cell) == Furniture.BED) sleeps[0] = true;
+                }
+                if (HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.CHAIR) {
+                    Side side = HomeCell.facing(cell);
+                    int ahead = plan.at(x + side.dx, f, h, z + side.dz);
+                    if (HomeCell.element(ahead) == Element.FURNITURE && TABLES.contains(HomeCell.furniture(ahead))) seated[0] = true;
+                }
+                if (HomeCell.blockEntity(cell)) count[0]++;
+                if (h == 1 && f == 0 && plan.room(x, f, z) != null) ground.add(plan.room(x, f, z));
+            });
+            assertEquals(count[0], plan.blockEntities());
+            entities += count[0];
+            if (kinds.contains(Furniture.BED)) bed++;
+            if (kinds.contains(Furniture.TOILET)) bath++;
+            if (kinds.contains(Furniture.SINK) && kinds.contains(Furniture.STOVE)) kitchen++;
+            if (seated[0]) table++;
+            if (ground.stream().anyMatch(Room::lounge)) lounge++;
+            if (plan.floors() > 1) {
+                tall++;
+                if (sleeps[0]) upstairs++;
+            }
+            int[] lit = lights(home.shape(), plan);
+            rooms += lit[0];
+            dark += lit[0] - lit[1];
+        }
+        int n = planned.size();
+        System.out.printf("Of %d homes: bed %d, toilet %d, sink and stove %d, living room %d, table and chairs %d; %d of %d with upper floors sleep upstairs; %.1f block entities each; %d of %d rooms without a light%n",
+                n, bed, bath, kitchen, lounge, table, upstairs, tall, entities / (double) n, dark, rooms);
+        // Some of the narrowest terraces have no bed at all: it is not worth sleeping on the way up to the next floor.
+        assertTrue(bed >= .98 * n && bath >= .98 * n && kitchen >= .97 * n && lounge >= .97 * n && table >= .99 * n && upstairs >= .97 * tall);
+        assertTrue(dark <= .003 * rooms);
+    }
+
+    @Test
+    void bedroomsAreEnteredFromHallsAndLandings() {
+        homesAreWalkedThroughSharedRooms("street", HOMES, PLANS);
+        homesAreWalkedThroughSharedRooms("entry", ENTRY_HOMES, ENTRY_PLANS);
+    }
+
+    /** What lies behind a private room is carried up the stairs, so a flight that starts in a bedroom puts all above it behind one. */
+    private static void homesAreWalkedThroughSharedRooms(String marks, List<HomeFixture> all, List<HomePlan> plans) {
+        int upper = 0, behind = 0, misplaced = 0, suites = 0, homes = 0, middle = 0, noBed = 0;
+        for (HomeFixture home : all) {
+            HomePlan plan = plans.get(home.index());
+            if (!plan.furnished()) continue;
+            homes++;
+            boolean bad = false, suite = false;
+            List<HomeSurvey> floors = HomeSurvey.of(home.shape(), plan);
+            List<List<Integer>> bedrooms = HomeSurvey.behind(floors, Room.BEDROOM), closed = HomeSurvey.behind(floors, null);
+            for (int f = 0; f < floors.size(); f++) {
+                HomeSurvey floor = floors.get(f);
+                assertTrue(floor.first >= 0, home.name() + " has no way onto floor " + f);
+                if (f < floors.size() - 1) {
+                    assertTrue(floor.foot >= 0, home.name() + " has no way up from floor " + f);
+                    for (int room : new int[]{floor.first, floor.foot})
+                        assertFalse(HomeSurvey.isPrivate(floor.type.get(room)), home.name() + " climbs through a " + floor.type.get(room) + " on floor " + f);
+                }
+                if (f > 0) {
+                    upper++;
+                    if (bedrooms.get(f).stream().anyMatch(r -> floor.type.get(r) == Room.BEDROOM)) behind++;
+                }
+                if (f > 0 && f < floors.size() - 1) {
+                    middle++;
+                    boolean[] bed = {false};
+                    for (int z = home.shape().minZ; z < home.shape().minZ + home.shape().depth; z++)
+                        for (int x = home.shape().minX; x < home.shape().minX + home.shape().width; x++) {
+                            int cell = plan.at(x, f, 1, z);
+                            bed[0] |= HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.BED;
+                        }
+                    if (!bed[0]) noBed++;
+                }
+                suite |= !closed.get(f).isEmpty();
+                bad |= closed.get(f).stream().anyMatch(r -> HomeSurvey.misplaced(floor.type.get(r)));
+            }
+            if (bad) misplaced++;
+            if (suite) suites++;
+        }
+        System.out.printf("Marked by %s. Bedroom behind a bedroom: %d of %d upper floors. Bedroom, study or living space behind a private room: %d of %d homes. A bath or store behind one: %d homes. Middle floors without a bed: %d of %d%n",
+                marks, behind, upper, misplaced, homes, suites, noBed, middle);
+        assertTrue(behind <= .01 * upper, behind + " of " + upper);
+        assertTrue(misplaced <= .01 * homes, misplaced + " of " + homes);
+        // The narrowest terraces have no room for a bedroom beside the landing, and nobody sleeps on the way up.
+        assertTrue(noBed <= .07 * middle, noBed + " of " + middle);
+    }
+
+    /** True for the two blocks to the left and right of the front door, where the plan may close a gap. */
+    private static boolean besideFrontDoor(HomePlan plan, int x, int f, int h, int z) {
+        for (Side side : Side.values()) {
+            int cell = plan.at(x + side.dx, f, h, z + side.dz);
+            if (HomeCell.element(cell) == Element.DOOR && HomeCell.frontDoor(cell) && HomeCell.facing(cell).dx * side.dx + HomeCell.facing(cell).dz * side.dz == 0) return true;
+        }
+        return false;
+    }
+
+    @Test
+    void noWindowIsWalledOver() {
+        int[] street = coveredWindows(HOMES, PLANS), entry = coveredWindows(ENTRY_HOMES, ENTRY_PLANS);
+        System.out.printf("Homes with a ground floor window whose only open face is walled up: %d with street marks, %d with entry marks. Homes with that gap glazed instead: %d and %d%n",
+                street[0], entry[0], street[1], entry[1]);
+        assertEquals(0, street[0]);
+        assertEquals(0, entry[0]);
+        assertTrue(entry[1] > 0, "no home tries the glass");
+    }
+
+    /** Homes with a window that has lost its last open face to wall, and homes that got glass. A face is open if the shell has nothing there. */
+    private static int[] coveredWindows(List<HomeFixture> homes, List<HomePlan> plans) {
+        int[] n = new int[2];
+        for (HomeFixture home : homes) {
+            HomeShape s = home.shape();
+            HomePlan plan = plans.get(home.index());
+            boolean covered = false, glazed = false;
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) for (int h = 1; h <= 2; h++) {
+                Element e = HomeCell.element(plan.at(x, 0, h, z));
+                if (e == Element.GLASS) {
+                    glazed = true;
+                    assertTrue(besideFrontDoor(plan, x, 0, h, z) && !home.walls().contains(List.of(x, z)), home.name() + " has glass in the wrong place");
+                }
+                if (e != Element.EMPTY || !s.window(x, 0, z) || !home.walls().contains(List.of(x, z))) continue;
+                int faces = 0, shut = 0;
+                for (Side side : Side.values()) {
+                    int px = x + side.dx, pz = z + side.dz;
+                    if (s.inside(px, pz) || home.walls().contains(List.of(px, pz))) continue;
+                    faces++;
+                    if (HomeCell.element(plan.at(px, 0, h, pz)) == Element.WALL) shut++;
+                }
+                covered |= shut > 0 && shut == faces;
+            }
+            if (covered) n[0]++;
+            if (glazed) n[1]++;
+        }
+        return n;
+    }
+
+    @Test
+    void aWindowBesideAWalledUpScrapGetsGlass() {
+        // The corner at 96, -57 is cut off from the home, so the plan fills it, and the gap at 98, -57 is the window's last open face.
+        HomeFixture home = HomeFixture.of(HomeFixture.Marks.ENTRY, "L", HomeFixture.ell(10, 13, 6.82, 7.9), 11, 4, false, 4, 127L, 4);
+        HomePlan plan = HomePlanner.plan(home.shape());
+        assertTrue(plan.furnished() && home.shape().window(97, 0, -57) && home.shape().inside(96, -57));
+        for (int h = 1; h <= 2; h++) {
+            assertEquals(Element.WALL, HomeCell.element(plan.at(96, 0, h, -57)));
+            assertEquals(Element.GLASS, HomeCell.element(plan.at(98, 0, h, -57)));
+        }
+        assertEquals(0, darkened(home, plan, false).size());
+    }
+
+    @Test
+    void noWindowGoesDarkOnRandomOutlines() {
+        Random random = new Random(4252);
+        int[] homes = new int[2], furnished = new int[2], glazed = new int[2];
+        int byEntry = 0;
+        List<String> dark = new ArrayList<>(), ways = new ArrayList<>();
+        for (int i = 0; i < 6000; i++) {
+            double w = 7 + random.nextDouble() * 12, d = 7 + random.nextDouble() * 9;
+            double cutW = 1.5 + random.nextDouble() * (w - 4), cutD = 1.5 + random.nextDouble() * (d - 4), stem = 3 + random.nextDouble() * (w - 4), at = random.nextDouble() * (w - stem);
+            double[] outline = switch (i % 3) {
+                case 0 -> HomeFixture.rectangle(w, d);
+                case 1 -> HomeFixture.ell(w, d, cutW, cutD);
+                default -> new double[]{-w/2, -d/2, w/2, -d/2, w/2, d/2 - cutD, -w/2 + at + stem, d/2 - cutD, -w/2 + at + stem, d/2, -w/2 + at, d/2, -w/2 + at, d/2 - cutD, -w/2, d/2 - cutD};
+            };
+            int angle = random.nextInt(360), street = random.nextInt(outline.length / 2), bay = 3 + random.nextInt(2);
+            boolean terraced = i % 3 == 0 && random.nextBoolean();
+            long seed = random.nextInt(1 << 30);
+            int[] floors = HomeFixture.storeys(1 + random.nextInt(4), random.nextInt(5));
+            for (HomeFixture.Marks marks : HomeFixture.Marks.values()) {
+                HomeFixture home = HomeFixture.of(marks, i % 3 == 0 ? "rectangle" : i % 3 == 1 ? "L" : "T", outline, angle, street, terraced, bay, seed, floors);
+                HomePlan plan = HomePlanner.plan(home.shape());
+                int m = marks.ordinal();
+                homes[m]++;
+                if (plan.furnished()) furnished[m]++;
+                boolean[] glass = {false};
+                each(home.shape(), plan, (x, f, h, z, cell) -> {
+                    if (HomeCell.element(cell) != Element.GLASS) return;
+                    glass[0] = true;
+                    assertFalse(home.shape().inside(x, z), "glass where the plan has wall anyway");
+                });
+                if (glass[0]) glazed[m]++;
+                List<String> lost = darkened(home, plan, false);
+                for (String window : lost) dark.add(marks + " " + home.name() + " " + window);
+                byEntry += darkened(home, plan, true).size() - lost.size();
+                String way = plan.floors() == 0 ? null : wayRound(home, plan);
+                if (way != null) ways.add(marks + " " + way);
+            }
+        }
+        System.out.printf("Random outlines, street and entry marks: %s tried, %s furnished, %s with glass. Window blocks gone dark: %d, and %d that only looked into the entry. Ways round the door: %d %s%n",
+                Arrays.toString(homes), Arrays.toString(furnished), Arrays.toString(glazed), dark.size(), byEntry, ways.size(), ways.stream().limit(3).toList());
+        assertTrue(dark.isEmpty(), () -> dark.size() + " window blocks, such as " + dark.subList(0, Math.min(5, dark.size())));
+        assertTrue(ways.isEmpty());
+    }
+
+    /**
+     * Ground floor windows that looked outdoors in the bare shell and no longer do. Goes only by the blocks the shell
+     * and the finished plan put in the world: anything but glass and thin air blocks a view. The entry the shell leaves
+     * open always gets the door and wall, so it counts as a view only if asked for.
+     */
+    private static List<String> darkened(HomeFixture home, HomePlan plan, boolean entries) {
+        HomeShape s = home.shape();
+        List<String> dark = new ArrayList<>();
+        for (List<Integer> wall : home.walls()) for (int h = 1; h <= 2; h++) {
+            int x = wall.get(0), z = wall.get(1);
+            if (!s.window(x, 0, z) || s.entry(x, z) || HomeCell.element(plan.at(x, 0, h, z)) != Element.EMPTY) continue;
+            int before = 0, after = 0;
+            for (Side side : Side.values()) {
+                int px = x + side.dx, pz = z + side.dz;
+                if (s.inside(px, pz) || home.walls().contains(List.of(px, pz)) && !(entries && s.entry(px, pz))) continue;
+                before++;
+                Element e = HomeCell.element(plan.at(px, 0, h, pz));
+                if (e == Element.EMPTY || e == Element.AIR || e == Element.PASSAGE || e == Element.GLASS) after++;
+            }
+            if (before > 0 && after == 0) dark.add("window " + x + ", " + h + ", " + z);
+        }
+        return dark;
+    }
+
+    /** A room with one block of wall round it. */
+    private static HomeShape.Builder box(int minX, int minZ, int width, int depth, int x0, int x1, int z0, int z1) {
+        HomeShape.Builder b = new HomeShape.Builder(minX, minZ, width, depth).floors(3);
+        for (int z = Math.max(minZ, z0 - 1); z <= Math.min(minZ + depth - 1, z1 + 1); z++) for (int x = Math.max(minX, x0 - 1); x <= Math.min(minX + width - 1, x1 + 1); x++)
+            if (x >= x0 && x <= x1 && z >= z0 && z <= z1) b.inside(x, z); else b.outerWall(x, z);
+        return b;
+    }
+
+    @Test
+    void anEntryMarkOutsideTheWallDoesNotLeaveTheGapOpen() {
+        for (int seed = 0; seed < 50; seed++) {
+            // One block of porch in front of the wall holds the door. The marks beside it lie on open ground.
+            HomeShape s = box(0, 0, 12, 13, 2, 9, 3, 10).outerWall(5, 1).entry(4, 1).entry(5, 1).entry(6, 1).seed(seed).build();
+            HomePlan plan = HomePlanner.plan(s);
+            assertEquals(Element.DOOR, HomeCell.element(plan.at(5, 0, 1, 1)));
+            for (int x = 4; x <= 6; x += 2) for (int h = 1; h <= 2; h++) assertEquals(Element.WALL, HomeCell.element(plan.at(x, 0, h, 1)), "beside the door");
+        }
+    }
+
+    @Test
+    void theFrontDoorKeepsOffTheEdgeOfTheBox() {
+        for (int seed = 0; seed < 50; seed++) {
+            // The room runs up to the west edge of the box, and the only entry is in that corner.
+            HomeShape s = box(0, 0, 9, 10, 0, 7, 1, 8).entry(0, 0).seed(seed).build();
+            HomePlan plan = HomePlanner.plan(s);
+            int[] doors = {0};
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (h != 1 || HomeCell.element(cell) != Element.DOOR || !HomeCell.frontDoor(cell)) return;
+                doors[0]++;
+                Side right = HomeCell.facing(cell).right();
+                for (int turn = -1; turn <= 1; turn += 2)
+                    assertTrue(x + right.dx * turn >= 0 && x + right.dx * turn < 9 && z + right.dz * turn >= 0 && z + right.dz * turn < 10, "door on the edge");
+            });
+            assertEquals(1, doors[0]);
+        }
+    }
+
+    @Test
+    void nobodyGetsInRoundAClosedFrontDoor() {
+
+        List<String> street = new ArrayList<>(), entry = new ArrayList<>();
+        for (HomeFixture home : HOMES) {
+            String way = wayRound(home, plan(home));
+            if (way != null) street.add(way);
+        }
+        for (HomeFixture home : ENTRY_HOMES) {
+            String way = wayRound(home, ENTRY_PLANS.get(home.index()));
+            if (way != null) entry.add(way);
+        }
+        System.out.printf("Homes that can be entered round a closed front door: %d with street marks, %d with entry marks%n", street.size(), entry.size());
+        assertTrue(street.isEmpty() && entry.isEmpty(), () -> street.size() + " and " + entry.size() + ", such as " + (street.isEmpty() ? entry : street).getFirst());
+    }
+
+    /**
+     * Floods in from the street at head and foot height with the front door shut, and gives the place where that gets
+     * inside, or null. A shut door is a thin panel on the outer face of its block, so the block itself can be stood in
+     * from the sides and from behind. Only blocks the shell really has count as wall.
+     */
+    static String wayRound(HomeFixture home, HomePlan plan) {
+        HomeShape s = home.shape();
+        Set<List<Integer>> seen = new HashSet<>();
+        List<int[]> queue = new ArrayList<>(List.of(new int[]{s.minX - 1, s.minZ - 1}));
+        String way = null;
+        boolean atTheDoor = false;
+        for (int i = 0; i < queue.size() && way == null; i++) for (Side side : Side.values()) {
+            int fromX = queue.get(i)[0], fromZ = queue.get(i)[1], x = fromX + side.dx, z = fromZ + side.dz;
+            if (x < s.minX - 1 || z < s.minZ - 1 || x > s.minX + s.width || z > s.minZ + s.depth) continue;
+            int from = plan.at(fromX, 0, 1, fromZ), to = plan.at(x, 0, 1, z);
+            // A door faces inward, so its panel is on the side it faces away from.
+            if (HomeCell.element(to) == Element.DOOR && HomeCell.facing(to) == side) {
+                atTheDoor = true;
+                continue;
+            }
+            if (HomeCell.element(from) == Element.DOOR && HomeCell.facing(from) == side.opposite()) continue;
+            if (!seen.add(List.of(x, z))) continue;
+            if (s.inside(x, z)) {
+                way = home.name() + " from " + fromX + ", " + fromZ + " to " + x + ", " + z;
+                break;
+            }
+            Element e = HomeCell.element(to);
+            boolean solid = home.walls().contains(List.of(x, z));
+            if (e == Element.PASSAGE || e == Element.DOOR || e == Element.EMPTY && (!solid || s.entry(x, z))) queue.add(new int[]{x, z});
+        }
+        assertTrue(way != null || atTheDoor, home.name() + " has something standing in front of its door");
+        return way;
+    }
+
+    @Test
+    void railingsStandWhereTheLandingIsWideEnough() {
+        int[] n = new int[3];
+        for (HomeFixture home : planned()) {
+            HomePlan plan = plan(home);
+            each(home.shape(), plan, (x, f, h, z, cell) -> {
+                if (HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) == Furniture.RAILING) {
+                    Side side = HomeCell.facing(cell);
+                    assertEquals(Element.OPENING, HomeCell.element(plan.at(x + side.dx, f, 0, z + side.dz)), home.name() + " fences nothing");
+                    n[0]++;
+                }
+                if (h != 0 || HomeCell.element(cell) != Element.OPENING) return;
+                for (Side side : Side.values()) {
+                    int px = x + side.dx, pz = z + side.dz;
+                    if (plan.room(px, f, pz) == null || !HomeCell.passable(plan.at(px, f, 1, pz))) continue;
+                    n[1]++;
+                    if (plan.room(px + side.dx, f, pz + side.dz) != null && HomeCell.passable(plan.at(px + side.dx, f, 1, pz + side.dz))) n[2]++;
+                }
+            });
+        }
+        System.out.printf("Railings: %d. Edges of stair openings still open: %d, of which %d have a free block behind them%n", n[0], n[1], n[2]);
+        assertTrue(n[0] > 500 && n[2] < n[0]);
+    }
+
+    @Test
+    void theEntryTheShellLeavesOpenIsClosedRoundTheDoor() {
+        int planned = 0, inEntry = 0, closed = 0;
+        for (HomeFixture home : ENTRY_HOMES) {
+            HomeShape s = home.shape();
+            HomePlan plan = ENTRY_PLANS.get(home.index());
+            if (plan.furnished()) {
+                planned++;
+                assertTrue(new HomeWalk(s, plan).passes(.9), home.name());
+            }
+            int[] n = frontDoor(home.name(), s, plan);
+            if (n[0] > 0) inEntry++;
+            closed += n[1];
+        }
+        System.out.printf("With only the entry marked: %d of %d furnished, front door in the entry in %d, %d entry blocks closed beside it%n",
+                planned, ENTRY_HOMES.size(), inEntry, closed);
+        assertTrue(planned >= 695 && inEntry >= .99 * ENTRY_HOMES.size());
+    }
+
+    /** Checks the outer wall round the front door. Gives whether the door is in the entry, and how many entry blocks are walled up. */
+    private static int[] frontDoor(String name, HomeShape s, HomePlan plan) {
+        int[] n = new int[3];
+        for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+            Element low = HomeCell.element(plan.at(x, 0, 1, z)), high = HomeCell.element(plan.at(x, 0, 2, z));
+            if (s.entry(x, z)) {
+                assertTrue(low == high && (low == Element.DOOR || low == Element.PASSAGE || low == Element.WALL), name + " leaves a hole beside its door");
+                if (low == Element.WALL) n[1]++;
+            }
+            if (!s.outerWall(x, z) || low != Element.DOOR && low != Element.PASSAGE) continue;
+            if (low == Element.DOOR) {
+                n[2]++;
+                if (s.entry(x, z)) n[0]++;
+            }
+            // Nothing may hang on, or stand against, any block of the way out.
+            for (Side side : Side.values()) for (int h = 1; h <= 2; h++) {
+                int cell = plan.at(x + side.dx, 0, h, z + side.dz);
+                if (HomeCell.element(cell) == Element.LIGHT && HomeCell.mount(cell) == Mount.WALL)
+                    assertNotEquals(side, HomeCell.facing(cell), name + " hangs a light on its way out");
+            }
+        }
+        assertEquals(1, n[2], name + " needs one front door");
+        return n;
+    }
+
+    @Test
+    void thickWallsKeepTheWholeWayOutClear() {
+        int furnished = 0, open = 0, lights = 0, longer = 0;
+        for (int i = 0; i < 1200; i++) {
+            Random random = new Random(i);
+            int thick = 1 + i % 4, w = i % 3 == 0 ? 2 : 4 + random.nextInt(10), d = (i % 3 == 0 ? 8 : 4) + random.nextInt(8);
+            HomeShape.Builder b = new HomeShape.Builder(-7, 3, w + 2 * thick, d + 2 * thick).seed(i * 31L)
+                    .floors(random.nextBoolean() ? new int[]{3, 3} : new int[]{3 + random.nextInt(2)});
+            for (int z = 0; z < d + 2 * thick; z++) for (int x = 0; x < w + 2 * thick; x++) {
+                boolean in = x >= thick && z >= thick && x < w + thick && z < d + thick;
+                if (in) b.inside(x - 7, z + 3); else b.outerWall(x - 7, z + 3);
+                if (z < thick && Math.abs(x - thick - w / 2) <= 1) b.entry(x - 7, z + 3);
+            }
+            HomeShape s = b.build();
+            HomePlan plan = HomePlanner.plan(s);
+            if (plan.furnished()) {
+                furnished++;
+                keepsClear("thick " + i, s, plan);
+                assertTrue(new HomeWalk(s, plan).passes(.9), "thick " + i);
+            } else open++;
+            assertTrue(frontDoor("thick " + i, s, plan)[0] == 1, "thick " + i);
+            int[] n = new int[2];
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (HomeCell.element(cell) == Element.PASSAGE && h == 1) n[0]++;
+                if (HomeCell.element(cell) == Element.LIGHT) n[1]++;
+            });
+            assertEquals(thick - 1, n[0], "thick " + i);
+            if (!plan.furnished()) lights += n[1];
+            if (thick > 1) longer++;
+        }
+        System.out.printf("Walls one to four thick: %d furnished, %d open-plan with %d lights, %d with a way out longer than the door%n", furnished, open, lights, longer);
+        assertTrue(furnished > 300 && open > 200 && lights > 200);
+    }
+
+    @Test
+    void buildingsFarTooBigForAHomeAreRefusedBeforeAnyWork() {
+        int[][] sizes = {{600, 600}, {222, 6}, {6, 222}, {129, 20}, {40_000, 3}, {3, 40_000}, {70_000, 5}};
+        for (int[] size : sizes) {
+            HomeShape.Builder b = new HomeShape.Builder(0, 0, size[0], size[1]).floors(3, 3);
+            for (int z = 1; z < size[1] - 1; z++) for (int x = 1; x < size[0] - 1; x++) b.inside(x, z);
+            HomePlan plan = HomePlanner.plan(b.build());
+            assertEquals(HomePlan.Reason.TOO_LARGE, plan.reason());
+            assertEquals(0, plan.floors());
+            assertEquals(0, plan.at(5, 0, 1, 1));
+            assertTrue(plan.bytes() < 200, plan.bytes() + " bytes");
+        }
+    }
+
+    /** Counts the rooms, and those with a light of their own. */
+    private static int[] lights(HomeShape s, HomePlan plan) {
+        int[] result = new int[2];
+        Set<List<Integer>> seen = new HashSet<>();
+        for (int f = 0; f < plan.floors(); f++) for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+            if (plan.room(x, f, z) == null || !seen.add(List.of(x, f, z))) continue;
+            List<int[]> queue = new ArrayList<>(List.of(new int[]{x, z}));
+            boolean lit = false;
+            for (int i = 0; i < queue.size(); i++) {
+                int[] at = queue.get(i);
+                for (int h = 1; h < plan.floorHeight(f); h++) lit |= HomeCell.element(plan.at(at[0], f, h, at[1])) == Element.LIGHT;
+                for (Side side : Side.values())
+                    if (plan.room(at[0] + side.dx, f, at[1] + side.dz) != null && seen.add(List.of(at[0] + side.dx, f, at[1] + side.dz)))
+                        queue.add(new int[]{at[0] + side.dx, at[1] + side.dz});
+            }
+            result[0]++;
+            if (lit) result[1]++;
+        }
+        return result;
+    }
+
+    private static int print(HomeShape s, HomePlan plan) {
+        int[] hash = {plan.reason().ordinal()};
+        each(s, plan, (x, f, h, z, cell) -> {
+            Room room = plan.room(x, f, z);
+            hash[0] = (hash[0] * 31 + cell) * 31 + (room == null ? -1 : room.ordinal());
+        });
+        return hash[0];
+    }
+
+    @Test
+    void theSameHomeIsTheSameOnEveryThread() {
+        int[] once = HOMES.stream().mapToInt(h -> print(h.shape(), plan(h))).toArray();
+        int[] again = IntStream.range(0, HOMES.size()).parallel().map(i -> print(HOMES.get(i).shape(), HomePlanner.plan(HOMES.get(i).shape()))).toArray();
+        assertArrayEquals(once, again);
+    }
+
+    @Test
+    void aStreetOfEqualHousesHasDifferentRooms() {
+        Set<Integer> whole = new HashSet<>(), walls = new HashSet<>();
+        for (int i = 0; i < 40; i++) {
+            // The outline is the same for all; only the seed's high bits differ.
+            HomeShape s = HomeFixture.of("terrace", HomeFixture.rectangle(8, 12), 0, 1, true, 3, (long) i << 8, 3, 3).shape();
+            HomePlan plan = HomePlanner.plan(s);
+            assertTrue(plan.furnished());
+            whole.add(print(s, plan));
+            int[] hash = {0};
+            each(s, plan, (x, f, h, z, cell) -> hash[0] = hash[0] * 31
+                    + (HomeCell.element(cell) == Element.WALL || HomeCell.element(cell) == Element.STAIR ? cell : 0));
+            walls.add(hash[0]);
+        }
+        System.out.println("40 equal terraced houses: " + whole.size() + " different interiors, " + walls.size() + " different wall and stair layouts");
+        assertEquals(40, whole.size());
+        assertTrue(walls.size() >= 20);
+    }
+
+    @Test
+    void shapesThatAreNoHomeStayOpenPlanAndNeverThrow() {
+        Random random = new Random(77);
+        Map<HomePlan.Reason, Integer> reasons = new EnumMap<>(HomePlan.Reason.class);
+        for (int i = 0; i < 6000; i++) {
+            int w = random.nextInt(24), d = random.nextInt(24), mode = random.nextInt(4);
+            HomeShape.Builder b = new HomeShape.Builder(random.nextInt(4000) - 2000, random.nextInt(4000) - 2000, w, d).seed(random.nextLong())
+                    .use(HomeUse.values()[random.nextInt(12) == 0 ? 2 : random.nextInt(2)]);
+            HomeShape empty = b.build();
+            double fill = mode == 0 ? random.nextDouble() : .9 + random.nextDouble() * .1;
+            // Scattered blocks, solid blocks without any wall in the box, and rings with a courtyard.
+            for (int z = 0; z < d; z++) for (int x = 0; x < w; x++) {
+                boolean rim = mode != 1 && (x == 0 || z == 0 || x == w - 1 || z == d - 1);
+                boolean court = mode == 3 && Math.abs(x - w / 2) < 3 && Math.abs(z - d / 2) < 3;
+                if (!rim && !court && random.nextDouble() < fill) b.inside(empty.minX + x, empty.minZ + z);
+                if (random.nextInt(5) == 0) b.window(empty.minX + x, empty.minZ + z);
+                if (z == 0) b.street(empty.minX + x, empty.minZ + z);
+                if (random.nextInt(8) == 0) b.entry(empty.minX + x, empty.minZ + z);
+            }
+            int[] heights = new int[random.nextInt(10) == 0 ? random.nextInt(12) : 1 + random.nextInt(4)];
+            for (int f = 0; f < heights.length; f++) heights[f] = random.nextInt(60) == 0 ? random.nextInt(14) - 3 : 3 + random.nextInt(3);
+            HomeShape shape = b.floors(heights).build();
+            HomePlan plan = assertDoesNotThrow(() -> HomePlanner.plan(shape));
+            reasons.merge(plan.reason(), 1, Integer::sum);
+            each(shape, plan, (x, f, h, z, cell) -> {
+                Element e = HomeCell.element(cell);
+                if (!plan.furnished()) assertTrue(e == Element.EMPTY || e == Element.LIGHT || e == Element.DOOR || e == Element.PASSAGE
+                        || e == Element.WALL && shape.entry(x, z) || (e == Element.WALL || e == Element.GLASS) && besideFrontDoor(plan, x, f, h, z));
+                if (e == Element.LIGHT && HomeCell.mount(cell) == Mount.WALL) {
+                    int bx = x - HomeCell.facing(cell).dx, bz = z - HomeCell.facing(cell).dz;
+                    assertFalse(f == 0 && shape.entry(bx, bz) && HomeCell.element(plan.at(bx, f, h, bz)) == Element.EMPTY, "a light hangs on an open entry");
+                }
+            });
+            if (plan.furnished()) assertTrue(new HomeWalk(shape, plan).passes(.9), "unreachable rooms in random shape " + i);
+            assertEquals(0, plan.at(shape.minX - 1, 0, 1, shape.minZ));
+            assertEquals(0, plan.at(shape.minX, -1, 1, shape.minZ));
+            assertEquals(0, plan.at(shape.minX, 99, 1, shape.minZ));
+        }
+        System.out.println("6000 random shapes: " + reasons);
+        for (HomePlan.Reason reason : HomePlan.Reason.values()) if (reason != HomePlan.Reason.TOO_LARGE) assertTrue(reasons.containsKey(reason), reason.name());
+        HomeShape.Builder big = new HomeShape.Builder(0, 0, 40, 40).floors(3);
+        for (int z = 1; z < 39; z++) for (int x = 1; x < 39; x++) big.inside(x, z);
+        assertEquals(HomePlan.Reason.TOO_LARGE, HomePlanner.plan(big.build()).reason());
+        // Very long rows, which take the most cuts.
+        for (int i = 0; i < 400; i++) {
+            HomeShape.Builder row = new HomeShape.Builder(0, 0, 128, 6).floors(3, 3).seed(i);
+            for (int z = 1; z < 5; z++) for (int x = 1; x < 127; x++) row.inside(x, z);
+            HomeShape shape = row.build();
+            HomePlan plan = assertDoesNotThrow(() -> HomePlanner.plan(shape));
+            assertNotEquals(0, plan.floors());
+            if (plan.furnished()) assertTrue(new HomeWalk(shape, plan).passes(.9));
+        }
+        HomeShape.Builder vast = new HomeShape.Builder(0, 0, 600, 600).floors(3).inside(9, 9);
+        assertEquals(0, HomePlanner.plan(vast.build()).floors());
+    }
+
+    @Test
+    void planningIsQuickAndPlansAreSmall() {
+        for (int warm = 0; warm < 4; warm++) for (HomeFixture home : HOMES) HomePlanner.plan(home.shape());
+        long[] nanos = new long[HOMES.size() * 4];
+        List<Integer> bytes = new ArrayList<>(), open = new ArrayList<>();
+        for (int i = 0; i < nanos.length; i++) {
+            HomeShape shape = HOMES.get(i % HOMES.size()).shape();
+            long start = System.nanoTime();
+            HomePlan plan = HomePlanner.plan(shape);
+            nanos[i] = System.nanoTime() - start;
+            if (i < HOMES.size()) (plan.furnished() ? bytes : open).add(plan.bytes());
+        }
+        Arrays.sort(nanos);
+        Collections.sort(bytes);
+        double median = nanos[nanos.length / 2] / 1e6;
+        System.out.printf("Planning: median %.3f ms, p99 %.3f ms, most %.3f ms. Plan size: median %d bytes, p99 %d, most %d; left open-plan: most %d%n", median,
+                nanos[nanos.length * 99 / 100] / 1e6, nanos[nanos.length - 1] / 1e6,
+                bytes.get(bytes.size() / 2), bytes.get(bytes.size() * 99 / 100), bytes.getLast(), Collections.max(open));
+        // Loose, because shared build machines stall. The printed numbers are the ones to read.
+        assertTrue(median < 5, "median " + median + " ms");
+        assertTrue(bytes.getLast() < 40_000 && Collections.max(open) < 4_000);
+    }
+
+    /** Only runs when asked for: set EARTH_HOME_PLANS to the folder for the pictures. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EARTH_HOME_PLANS", matches = ".+")
+    void drawsFloorPlans() throws Exception {
+        Path folder = Path.of(System.getenv("EARTH_HOME_PLANS"));
+        HomePlanPictures.main(new String[]{folder.toString()});
+        for (int i = 1; i <= 4; i++) {
+            BufferedImage image = ImageIO.read(folder.resolve("home-plans-" + i + ".png").toFile());
+            assertTrue(image.getWidth() > 300 && Files.size(folder.resolve("home-plans-" + i + ".png")) < (i < 4 ? 100_000 : 250_000));
+        }
+    }
+}
