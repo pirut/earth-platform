@@ -1,23 +1,6 @@
 package io.earthplatform.minecraft.cubic;
 
-import com.mojang.serialization.Lifecycle;
-import io.earthplatform.geography.globe.BareEarth;
-import io.earthplatform.geography.globe.ClimateSource;
-import io.earthplatform.geography.globe.CopernicusFill;
-import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.Downloads;
-import io.earthplatform.geography.globe.Drainage;
-import io.earthplatform.geography.globe.ElevationLayer;
-import io.earthplatform.geography.globe.GsiElevation;
-import io.earthplatform.geography.globe.HrdemElevation;
-import io.earthplatform.geography.globe.IgnElevation;
-import io.earthplatform.geography.globe.RemaElevation;
-import io.earthplatform.geography.globe.RemaSource;
-import io.earthplatform.geography.globe.RiverMap;
-import io.earthplatform.geography.globe.SurfaceWaterSource;
-import io.earthplatform.geography.globe.TerrariumTileSource;
-import io.earthplatform.geography.globe.UsgsElevation;
-import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator;
 import io.earthplatform.minecraft.cubic.earth.EarthSettings;
 import io.earthplatform.minecraft.cubic.far.Far;
@@ -27,26 +10,25 @@ import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import net.minecraft.SharedConstants;
-import net.minecraft.core.HolderLookup;
-import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.data.registries.VanillaRegistries;
-import net.minecraft.server.Bootstrap;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.core.IdMap;
+import net.minecraft.core.Holder;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.Test;
@@ -61,9 +43,18 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * made, so a change can be checked to leave the world as it was. Run it with an empty cache folder
  * for a first visit, and again with the same folder for a later one.
  *
- * <p>Off unless asked for: {@code EARTH_VISIT=<cache dir> ./gradlew test --tests '*FirstVisitBench' -i}, with
+ * <p>The arrival is simulated: the milestone is the moment the 27 cubes about the landing are generated, with no
+ * game, client, lighting, meshing or network behind it. The world is pinned and opened by {@link CubicSettings},
+ * so its data sources are the ones a new world gets today; the worker counts are the game's. A run that does not
+ * finish, or that had data missing or failing to download, fails.
+ *
+ * <p>Off unless asked for: {@code EARTH_VISIT=<cache dir> ./gradlew test --tests '*FirstVisitBench' -i} (or the
+ * {@code visit} case of {@code scripts/perf/bench.py}), with
  * optional {@code EARTH_VISIT_AT} ({@code name,latitude,longitude}, Mount Shasta by default), {@code EARTH_VISIT_HOME}
- * ({@code latitude,longitude} of the world's home, the place itself by default), {@code EARTH_VISIT_SECONDS} (how long
+ * ({@code latitude,longitude} of a new world's home, the place itself by default), {@code EARTH_VISIT_CITIES=1} (a new
+ * world with Cities and Roads), {@code EARTH_VISIT_WORLD} (the absolute path of a saved world's
+ * {@code generator.properties} to open instead of pinning a new one; HOME and CITIES then do not apply),
+ * {@code EARTH_VISIT_OFFLINE=1} (read the cache alone), {@code EARTH_VISIT_SECONDS} (how long
  * to wait for the far terrain, 600 by default), {@code EARTH_VISIT_CORES} (size the workers as the game would on a
  * machine with that many cores), {@code EARTH_VISIT_FAR_MOST} (most far columns made at once, as
  * {@code -Dearthplatform.far.mostThreads}) and {@code EARTH_VISIT_STAND_INS=false} (no quick stand-ins for the
@@ -75,94 +66,115 @@ class FirstVisitBench {
     @Test
     @EnabledIfEnvironmentVariable(named = "EARTH_VISIT", matches = ".+")
     void visit() throws Exception {
-        Path cache = Path.of(System.getenv("EARTH_VISIT"));
-        String[] at = System.getenv().getOrDefault("EARTH_VISIT_AT", "Mount Shasta,41.4092,-122.1949").split(",");
-        String name = at[0];
-        double latitude = Double.parseDouble(at[1]), longitude = Double.parseDouble(at[2]);
-        String[] home = System.getenv().getOrDefault("EARTH_VISIT_HOME", at[1] + "," + at[2]).split(",");
-        int seconds = Integer.parseInt(System.getenv().getOrDefault("EARTH_VISIT_SECONDS", "600"));
-        int cores = Integer.parseInt(System.getenv().getOrDefault("EARTH_VISIT_CORES", "" + Runtime.getRuntime().availableProcessors()));
-        // As ServerCubeWorld and FarServer size theirs.
-        int cubeThreads = Math.max(1, Math.min(4, cores - 2));
-        int farBusy = FarServer.workersFor(cores);
-        int farMost = Integer.parseInt(System.getenv().getOrDefault("EARTH_VISIT_FAR_MOST", "" + FarServer.mostWorkersFor(farBusy)));
+        run(System.getenv());
+    }
 
-        SharedConstants.tryDetectVersion();
-        Bootstrap.bootStrap();
-        HolderLookup.Provider lookup = VanillaRegistries.createLookup();
-        MappedRegistry<Biome> biomes = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
-        lookup.lookupOrThrow(Registries.BIOME).listElements().forEach(holder -> biomes.register(holder.key(), holder.value(), RegistrationInfo.BUILT_IN));
-        for (String biome : List.of("glacial_lake")) {
-            try (var in = FirstVisitBench.class.getResourceAsStream("/data/earthplatform/worldgen/biome/" + biome + ".json")) {
-                var json = com.google.gson.JsonParser.parseReader(new java.io.InputStreamReader(in));
-                Biome parsed = Biome.DIRECT_CODEC.parse(net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, lookup), json).getOrThrow();
-                biomes.register(net.minecraft.resources.ResourceKey.create(Registries.BIOME, net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("earthplatform", biome)),
-                        parsed, RegistrationInfo.BUILT_IN);
+    /** The visit, with its settings read from {@code env} as {@link #visit} reads the environment. */
+    void run(Map<String, String> env) throws Exception {
+        Path cache = Path.of(env.get("EARTH_VISIT")).toAbsolutePath();
+        boolean offline = "1".equals(env.get("EARTH_VISIT_OFFLINE"));
+        Path previousCache = CubicSettings.cacheFolderOverride;
+        String previousOffline = System.getProperty("earthplatform.earth.offline");
+        Path temporary = Files.createTempDirectory("earth-visit");
+        CubicSettings.resetForTests();
+        CubicSettings.cacheFolderOverride = cache;
+        System.setProperty("earthplatform.earth.offline", Boolean.toString(offline));
+        try (BenchSources sources = new BenchSources(offline)) {
+            try {
+                visit(env, sources, temporary, offline);
+            } catch (Exception failure) {
+                // Missing data is the usual cause, and the failure itself seldom says so plainly.
+                try { sources.check(); }
+                catch (IllegalStateException data) {
+                    data.addSuppressed(failure);
+                    throw data;
+                }
+                throw failure;
+            }
+        } finally {
+            CubicSettings.resetForTests();
+            CubicSettings.cacheFolderOverride = previousCache;
+            if (previousOffline == null) System.clearProperty("earthplatform.earth.offline");
+            else System.setProperty("earthplatform.earth.offline", previousOffline);
+            try (var files = Files.walk(temporary)) {
+                files.sorted(java.util.Comparator.reverseOrder()).forEach(file -> file.toFile().delete());
             }
         }
+    }
 
-        // The sources a new world reads, as CubicSettings makes them.
-        Duration thirty = Duration.ofSeconds(30);
-        CopernicusSource copernicus = new CopernicusSource(CopernicusSource.AWS_COPERNICUS, cache.resolve(CopernicusSource.DATASET_ID), true, 12, CubicSettings.transfers(8, 16), thirty);
-        TerrariumTileSource[] made = new TerrariumTileSource[1];
-        List<ElevationLayer> layers = List.of(
-                new CopernicusFill(copernicus, (z, x, y) -> made[0].cleaned(z, x, y), 512),
-                new HrdemElevation(HrdemElevation.AWS_HRDEM, cache.resolve(HrdemElevation.DATASET_ID), true, CubicSettings.blocksKept(), CubicSettings.transfers(6, 24), thirty),
-                new UsgsElevation(UsgsElevation.AWS_3DEP, cache.resolve(UsgsElevation.DATASET_ID), true, CubicSettings.blocksKept(), CubicSettings.transfers(6, 24), thirty, UsgsElevation.Reading.GRADED),
-                new RemaElevation(new RemaSource(RemaSource.AWS_REMA, cache.resolve(RemaSource.DATASET_ID), true, CubicSettings.blocksKept(), CubicSettings.transfers(6, 24), thirty)),
-                new IgnElevation(IgnElevation.IGN_WMS, cache.resolve(IgnElevation.DATASET_ID), true, 64, 12, thirty),
-                new GsiElevation(GsiElevation.GSI_TILES, cache.resolve(GsiElevation.DATASET_ID), true, 64, 16, thirty));
-        Path tileCache = cache.resolve(TerrariumTileSource.DATASET_ID.toLowerCase(Locale.ROOT));
-        TerrariumTileSource tiles = new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, tileCache, true, CubicSettings.tilesKept(), CubicSettings.transfers(16, 48), Duration.ofSeconds(20), layers);
-        made[0] = tiles;
-        WorldCoverSource cover = new WorldCoverSource(WorldCoverSource.AWS_WORLDCOVER, cache.resolve(WorldCoverSource.DATASET_ID), true, 48, CubicSettings.transfers(8, 24), thirty);
-        ClimateSource climate = new ClimateSource(ClimateSource.CHELSA, cache.resolve(ClimateSource.DATASET_ID), true, 320, 8, thirty);
-        SurfaceWaterSource water = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache.resolve(SurfaceWaterSource.DATASET_ID), true, 96, 4, thirty);
-        RiverMap rivers = new RiverMap(water, new Drainage(new TerrariumTileSource(TerrariumTileSource.AWS_TERRAIN_TILES, tileCache, true, 64, 16, Duration.ofSeconds(20)),
-                new ClimateSource(ClimateSource.CHELSA, cache.resolve(ClimateSource.DATASET_ID), true, 32, 8, thirty)::precipitation, 24), 256);
-        BareEarth bareEarth = new BareEarth(tiles, cover, cache.resolve(BareEarth.ID));
-        EarthSettings settings = EarthSettings.at(Double.parseDouble(home[0]), Double.parseDouble(home[1]));
-        EarthGenerator earth = new EarthGenerator(1234L, biomes, settings, tiles, cover, climate, null, rivers, bareEarth);
+    private void visit(Map<String, String> env, BenchSources sources, Path temporary, boolean offline) throws Exception {
+        Path cache = CubicSettings.cacheFolderOverride;
+        String[] at = env.getOrDefault("EARTH_VISIT_AT", "Mount Shasta,41.4092,-122.1949").split(",");
+        String name = at[0];
+        double latitude = Double.parseDouble(at[1]), longitude = Double.parseDouble(at[2]);
+        String[] home = env.getOrDefault("EARTH_VISIT_HOME", at[1] + "," + at[2]).split(",");
+        int seconds = Integer.parseInt(env.getOrDefault("EARTH_VISIT_SECONDS", "600"));
+        int cores = Integer.parseInt(env.getOrDefault("EARTH_VISIT_CORES", "" + Runtime.getRuntime().availableProcessors()));
+        // As ServerCubeWorld and FarServer size theirs.
+        int cubeThreads = BenchSupport.cubeThreads(cores);
+        int farBusy = BenchSupport.farBusy(cores);
+        int farMost = Integer.parseInt(env.getOrDefault("EARTH_VISIT_FAR_MOST", "" + BenchSupport.farMost(farBusy)));
+        boolean packets = BenchSupport.surfacePackets();
 
-        System.out.printf(Locale.ROOT, "%n== First visit to %s (%.4f, %.4f), world home %s, %s; %d cores: %d cube workers, far %d to %d%n",
-                name, latitude, longitude, home[0] + "," + home[1], cache, cores, cubeThreads, farBusy, farMost);
+        BenchSupport.Game game = BenchSupport.game(true);
+        IdMap<Holder<Biome>> biomeIds = game.biomes().asHolderIdMap();
+
+        // The world as the game pins and opens it: a new world's data, or a saved world's pins.
+        String pinned = env.get("EARTH_VISIT_WORLD");
+        Path world = temporary.resolve("world");
+        if (pinned == null) CubicSettings.pinEarth(world, EarthSettings.at(Double.parseDouble(home[0]), Double.parseDouble(home[1])), "",
+                "1".equals(env.get("EARTH_VISIT_CITIES")));
+        else if (offline) BenchSupport.copyWorld(Path.of(pinned), world);
+        else world = Path.of(pinned).getParent(); // online, so city map tiles are kept beside the pin
+        Properties pins = new Properties();
+        try (var input = Files.newInputStream(world.resolve("generator.properties"))) { pins.load(input); }
+        if (!(CubicSettings.open(world, 1234L, game.biomes()) instanceof EarthGenerator earth))
+            throw new IllegalArgumentException("EARTH_VISIT_WORLD must pin an Earth generator");
+
+        System.out.printf(Locale.ROOT, "%n== First visit to %s (%.4f, %.4f), %s, %s; %d cores, %.1f GB max heap: %d cube workers, far %d to %d, %d stand-in workers, far columns as %s%n",
+                name, latitude, longitude, cache, offline ? "offline" : "online", cores, Runtime.getRuntime().maxMemory() / 1e9, cubeThreads, farBusy, farMost,
+                BenchSupport.previewThreads(cores, farBusy), packets ? "compact runs" : "sections");
+        System.out.println("world pins: " + new java.util.TreeMap<>(pins));
 
         // EARTH_VISIT_STRESS=n fetches the near data of n new places in a row instead of a visit, along one latitude
         // (EARTH_VISIT_STRESS_LAT, from EARTH_VISIT_STRESS_LON eastward) so the climate rows are fetched once. It is
         // how a fault in the many downloads at once shows: run it with a small young generation (-Xmn48m) and count
         // the runs that end. See UsgsElevation's read for the Java crash it found.
-        if (System.getenv("EARTH_VISIT_STRESS") != null) {
-            int n = Integer.parseInt(System.getenv("EARTH_VISIT_STRESS"));
-            double lat = Double.parseDouble(System.getenv().getOrDefault("EARTH_VISIT_STRESS_LAT", "39.5")), lon0 = Double.parseDouble(System.getenv().getOrDefault("EARTH_VISIT_STRESS_LON", "-121.0"));
+        if (env.get("EARTH_VISIT_STRESS") != null) {
+            int n = Integer.parseInt(env.get("EARTH_VISIT_STRESS"));
+            double lat = Double.parseDouble(env.getOrDefault("EARTH_VISIT_STRESS_LAT", "39.5")), lon0 = Double.parseDouble(env.getOrDefault("EARTH_VISIT_STRESS_LON", "-121.0"));
             for (int i = 0; i < n; i++) {
                 int[] there = earth.block(lat, lon0 + i * 0.6);
                 long w0 = System.nanoTime();
                 earth.prepareNear(there[0], there[1]);
                 System.out.printf(Locale.ROOT, "STRESS %d at %.1f: %.1f s%n", i, lon0 + i * 0.6, seconds(w0));
             }
+            sources.check();
             return;
         }
         // EARTH_VISIT_WARMUP=name,latitude,longitude fetches another place's near data first, so the visit is timed as
         // a travel in a game that has been running is, not with the first downloads of a new Java process; and
         // EARTH_VISIT_REST seconds of quiet after it lets the connections it opened close, as they have for a player
         // who travels after standing a while.
-        String warmUp = System.getenv("EARTH_VISIT_WARMUP");
+        String warmUp = env.get("EARTH_VISIT_WARMUP");
         if (warmUp != null) {
             String[] place = warmUp.split(",");
             int[] there = earth.block(Double.parseDouble(place[1]), Double.parseDouble(place[2]));
             long w0 = System.nanoTime();
             earth.prepareNear(there[0], there[1]);
             System.out.printf(Locale.ROOT, "warm-up at %s: %.1f s%n", place[0], seconds(w0));
-            Thread.sleep(1000L * Integer.parseInt(System.getenv().getOrDefault("EARTH_VISIT_REST", "0")));
+            Thread.sleep(1000L * Integer.parseInt(env.getOrDefault("EARTH_VISIT_REST", "0")));
         }
         Tick tick = new Tick();
         long t0 = System.nanoTime();
         Map<String, long[]> before = Downloads.totals();
         // The stand-ins' data is asked for as the travel starts, beside the landing's.
-        boolean previews = earth.farPreviews(Far.MAX_LEVEL) && !"false".equals(System.getenv("EARTH_VISIT_STAND_INS"));
+        boolean previews = earth.farPreviews(Far.MAX_LEVEL) && !"false".equals(env.get("EARTH_VISIT_STAND_INS"));
         double[] previewData = {-1};
         String[] previewDataText = {""};
-        Thread previewPrepare = Thread.ofPlatform().daemon().name("visit stand-in data").start(() -> {
+        AtomicReference<Throwable> broke = new AtomicReference<>();
+        Thread.UncaughtExceptionHandler record = (thread, failure) -> broke.compareAndSet(null, failure);
+        Thread previewPrepare = Thread.ofPlatform().daemon().name("visit stand-in data").uncaughtExceptionHandler(record).start(() -> {
             if (!previews) return;
             // As the game's travel: the backdrop's alone while the traveller waits; the finer levels' when the client asks.
             int[] at0 = earth.block(latitude, longitude);
@@ -172,7 +184,7 @@ class FirstVisitBench {
         // A famous place's travel, as the spawn picker's: the data about the landing, then the search for it.
         int[] centre = earth.block(latitude, longitude);
         // EARTH_VISIT_SEARCH=256 is a plain latitude and longitude's travel (/cubes goto), whose search stays close by.
-        int search = Integer.parseInt(System.getenv().getOrDefault("EARTH_VISIT_SEARCH", "2048"));
+        int search = Integer.parseInt(env.getOrDefault("EARTH_VISIT_SEARCH", "2048"));
         earth.prepareNear(centre[0], centre[1]);
         double prepared = seconds(t0);
         String nearData = Downloads.since(before);
@@ -187,7 +199,7 @@ class FirstVisitBench {
         double[] farData = {-1};
         Map<String, long[]> beforeFar = Downloads.totals();
         String[] farDataText = {""};
-        Thread prepare = Thread.ofPlatform().daemon().name("visit far data").start(() -> {
+        Thread prepare = Thread.ofPlatform().daemon().name("visit far data").uncaughtExceptionHandler(record).start(() -> {
             earth.prepareFar(centre[0], centre[1]);
             farData[0] = seconds(t0);
             farDataText[0] = Downloads.since(beforeFar);
@@ -197,15 +209,15 @@ class FirstVisitBench {
         ExecutorService cubeWorkers = Executors.newFixedThreadPool(cubeThreads, runnable -> { Thread t = new Thread(runnable, "visit cube worker"); t.setDaemon(true); return t; });
         int ground = Math.max(earth.surfaceY(spot[0], spot[1]), earth.waterY(spot[0], spot[1]));
         int cx = spot[0] >> 4, cy = ground >> 4, cz = spot[1] >> 4;
-        Map<Long, LevelChunkSection> cubes = new ConcurrentHashMap<>();
+        Map<Long, Made> cubes = new ConcurrentHashMap<>();
         List<Future<?>> arrival = new ArrayList<>();
         for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
             int x = cx + dx, y = cy + dy, z = cz + dz;
-            arrival.add(cubeWorkers.submit(() -> cubes.put(CubeKey.pack(x, y, z), earth.generate(x, y, z))));
+            arrival.add(cubeWorkers.submit(() -> cubes.put(CubeKey.pack(x, y, z), generate(earth, x, y, z))));
         }
         for (Future<?> cube : arrival) cube.get();
         double arrived = seconds(t0);
-        System.out.printf(Locale.ROOT, "data about the landing %.1f s (%s)%nlanding search done at %.1f s (%s)%narrived at %.1f s%n",
+        System.out.printf(Locale.ROOT, "data about the landing %.1f s (%s)%nlanding search done at %.1f s (%s)%nsimulated arrival (27 cubes generated, no game) at %.1f s%n",
                 prepared, nearData, landed, landingData, arrived);
 
         // The player stands at the landing looking north. Cubes: buried ones beyond three columns are left, as the server leaves them.
@@ -235,14 +247,14 @@ class FirstVisitBench {
                     }
                     nearPending.incrementAndGet();
                     jobs.add(cubeWorkers.submit(() -> {
-                        try { cubes.put(CubeKey.pack(x, y, z), earth.generate(x, y, z)); }
+                        try { cubes.put(CubeKey.pack(x, y, z), generate(earth, x, y, z)); }
                         finally { nearPending.decrementAndGet(); }
                     }));
                 }
                 for (Future<?> job : jobs) job.get();
                 nearDone[0] = seconds(t0);
             } catch (Exception failure) {
-                failure.printStackTrace();
+                broke.compareAndSet(null, failure);
             }
         });
 
@@ -266,7 +278,8 @@ class FirstVisitBench {
         java.util.concurrent.atomic.AtomicIntegerArray standInLevelCount = new java.util.concurrent.atomic.AtomicIntegerArray(Far.MAX_LEVEL + 1);
         double[] standInLevelDone = new double[Far.MAX_LEVEL + 1];
         AtomicInteger standInsLeft = new AtomicInteger(), standInsAtWork = new AtomicInteger();
-        ExecutorService previewWorkers = Executors.newFixedThreadPool(Math.clamp(cores - 2, farBusy, 8), runnable -> { Thread t = new Thread(runnable, "visit stand-ins"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t; });
+        ExecutorService previewWorkers = Executors.newFixedThreadPool(BenchSupport.previewThreads(cores, farBusy), runnable -> { Thread t = new Thread(runnable, "visit stand-ins"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t; });
+        int standInsAsked = 0;
         if (previews) {
             LongArrayList ask = new LongArrayList();
             for (long key : all) if (Far.level(key) >= Far.PREVIEW_LEVEL) ask.add(key);
@@ -277,6 +290,7 @@ class FirstVisitBench {
             for (long key : ask) if (inView.contains(key)) viewCount++;
             AtomicInteger viewLeft = new AtomicInteger(viewCount), left = standInsLeft;
             left.set(ask.size());
+            standInsAsked = ask.size();
             System.out.printf(Locale.ROOT, "stand-ins: %d asked for at %.1f s, %d of them drawn and in view%n", ask.size(), seconds(t0), viewCount);
             // The server fetches every level's stand-in data at once when a client first asks (FarServer.requestPreviews).
             Thread.ofPlatform().daemon().name("visit stand-in data, all levels").start(() -> earth.preparePreview(bx, bz));
@@ -287,10 +301,11 @@ class FirstVisitBench {
                 standInsAtWork.incrementAndGet();
                 try {
                     earth.farPreview(Far.level(key), Far.x(key), Far.z(key), column);
-                    for (LevelChunkSection section : column.sections) if (section != null) CubeCodec.sectionBytes(section);
+                    encode(column, biomeIds);
                     standIns.put(key, column);
-                } catch (RuntimeException failure) {
-                    if (failures.incrementAndGet() <= 3) failure.printStackTrace();
+                } catch (Exception failure) {
+                    failures.incrementAndGet();
+                    broke.compareAndSet(null, failure);
                 }
                 standInsAtWork.decrementAndGet();
                 io.earthplatform.geography.globe.DataWaits.watch(null);
@@ -340,13 +355,14 @@ class FirstVisitBench {
                     long start = System.nanoTime();
                     try {
                         FarColumn column = new FarColumn();
-                        earth.farColumn(Far.level(key), Far.x(key), Far.z(key), column);
-                        for (LevelChunkSection section : column.sections) if (section != null) CubeCodec.sectionBytes(section);
+                        if (packets) earth.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), column);
+                        else earth.farColumn(Far.level(key), Far.x(key), Far.z(key), column);
+                        encode(column, biomeIds);
                         columns.put(key, column);
                         synchronized (levelNanos) { levelNanos[Far.level(key)] += System.nanoTime() - start; levelCount[Far.level(key)]++; }
-                    } catch (RuntimeException failure) {
-                        if (failures.incrementAndGet() <= 3) failure.printStackTrace();
-                        synchronized (asked) { asked.remove(key); }
+                    } catch (Exception failure) {
+                        failures.incrementAndGet();
+                        broke.compareAndSet(null, failure);
                     } finally {
                         inFlight.decrementAndGet();
                     }
@@ -367,15 +383,37 @@ class FirstVisitBench {
                         share, viewShare, inFlight.get(), nearDone[0] >= 0 ? "done" : nearPending.get() + " waiting", Downloads.since(before).replaceAll(":.*", ""));
                 nextPrint += t < 60 ? 5 : 15;
             }
-            if (columns.size() + failures.get() >= all.size() && inFlight.get() == 0 || t > seconds) break;
+            if (columns.size() >= all.size() && inFlight.get() == 0 || t > seconds || broke.get() != null) break;
             Thread.sleep(50);
         }
         double farDone = seconds(t0);
         tick.stop();
-        near.join(60_000);
-        prepare.join(60_000);
+        // Whatever still runs has the rest of the time allowed, and at least a minute.
+        long deadline = System.nanoTime() + Math.max(60, seconds - (long) farDone) * 1_000_000_000L;
+        previewWorkers.shutdown();
+        if (broke.get() == null) {
+            near.join(remaining(deadline));
+            prepare.join(remaining(deadline));
+            previewPrepare.join(remaining(deadline));
+            previewWorkers.awaitTermination(remaining(deadline), TimeUnit.MILLISECONDS);
+        }
+        List<String> incomplete = new ArrayList<>();
+        if (columns.size() < all.size()) incomplete.add("far columns " + columns.size() + " of " + all.size());
+        if (nearDone[0] < 0) incomplete.add("near cubes not all made");
+        if (farData[0] < 0) incomplete.add("far data not fetched");
+        if (standIns.size() < standInsAsked) incomplete.add("stand-ins " + standIns.size() + " of " + standInsAsked);
+        if (broke.get() != null || !incomplete.isEmpty() || previewPrepare.isAlive()) {
+            farWorkers.shutdownNow();
+            cubeWorkers.shutdownNow();
+            previewWorkers.shutdownNow();
+            if (broke.get() != null) throw new IllegalStateException("The visit failed: " + broke.get(), broke.get());
+            sources.check();
+            throw new IllegalStateException("INCOMPLETE after " + Math.round(seconds(t0)) + " s, so this run does not count (EARTH_VISIT_SECONDS is "
+                    + seconds + "): " + incomplete);
+        }
+        sources.check();
 
-        System.out.printf(Locale.ROOT, "%n-- %s summary%narrived %.1f s (data %.1f s, landing search %.1f s); cubes all made %.1f s; far data fetched %.1f s; far all made %.1f s (%d failures)%n",
+        System.out.printf(Locale.ROOT, "%n-- %s summary (simulated, no game)%narrived %.1f s (data %.1f s, landing search %.1f s); cubes all made %.1f s; far data fetched %.1f s; far all made %.1f s (%d failures)%n",
                 name, arrived, prepared, landed - prepared, nearDone[0], farData[0], farDone, failures.get());
         for (int p : new int[] {25, 50, 75, 90, 95, 99, 100})
             System.out.printf(Locale.ROOT, "far drawn %3d%%: %6.1f s, in view %6.1f s%n", p, wantedAt[p], inViewAt[p]);
@@ -387,7 +425,6 @@ class FirstVisitBench {
         if (previews) for (int level = Far.PREVIEW_LEVEL; level <= Far.MAX_LEVEL; level++)
             System.out.printf(Locale.ROOT, "stand-ins level %d: %5d made, %.2f ms each, the last at %.1f s%n", level, standInLevelCount.get(level),
                     standInLevelNanos.get(level) / 1e6 / Math.max(1, standInLevelCount.get(level)), standInLevelDone[level]);
-        if (previews) System.out.println("stand-ins against the columns that replace them: " + compare(standIns, columns));
         System.out.println(tick);
         System.out.println("far data: " + farDataText[0]);
         System.out.println("all downloads: " + Downloads.since(before));
@@ -396,32 +433,69 @@ class FirstVisitBench {
         MessageDigest cubeDigest = MessageDigest.getInstance("SHA-256");
         LongArrayList cubeKeys = new LongArrayList(cubes.keySet());
         cubeKeys.sort(Long::compare);
-        for (long key : cubeKeys) fingerprint(cubeDigest, cubes.get(key));
+        for (long key : cubeKeys) {
+            Made made = cubes.get(key);
+            cubeDigest.update(java.nio.ByteBuffer.allocate(8).putLong(key).array());
+            BenchSupport.fingerprint(cubeDigest, made.section());
+            BenchSupport.fingerprint(cubeDigest, made.blockEntities(), made.entities(), made.ticks());
+        }
         System.out.printf(Locale.ROOT, "cubes: %d, fingerprint %s%n", cubeKeys.size(), HexFormat.of().formatHex(cubeDigest.digest(), 0, 8));
+        System.out.println("far fingerprints:" + prints(columns));
+        if (previews) System.out.println("stand-in fingerprints:" + prints(standIns));
+        if (previews) System.out.println("stand-ins against the columns that replace them: " + compare(standIns, columns, biomeIds));
+        System.out.printf(Locale.ROOT, "elevation %s%nland cover %s%nclimate %s%n", CubicSettings.tiles(pins.getProperty("earth.elevation")).stats(),
+                CubicSettings.cover().stats(), CubicSettings.climate().stats());
+        farWorkers.shutdownNow();
+        cubeWorkers.shutdownNow();
+        earth.detach();
+    }
+
+    private record Made(LevelChunkSection section, List<CompoundTag> blockEntities, List<CompoundTag> entities, List<CubeCodec.PendingTick<?>> ticks) {}
+
+    /** A cube as the server's workers make one ({@code ServerCubeWorld.generateCube}), without other mods' decorators. */
+    private static Made generate(EarthGenerator earth, int x, int y, int z) {
+        List<CompoundTag> blockEntities = new ArrayList<>(), entities = new ArrayList<>();
+        List<CubeCodec.PendingTick<net.minecraft.world.level.block.Block>> blocks = new ArrayList<>();
+        List<CubeCodec.PendingTick<net.minecraft.world.level.material.Fluid>> fluids = new ArrayList<>();
+        LevelChunkSection section = earth.generate(x, y, z, blockEntities, entities, blocks, fluids);
+        List<CubeCodec.PendingTick<?>> ticks = new ArrayList<>(blocks);
+        ticks.addAll(fluids);
+        return new Made(section, blockEntities, entities, ticks);
+    }
+
+    /** The encoding the server does to keep and send a far column: the runs alone, or its sections. */
+    private static void encode(FarColumn column, IdMap<Holder<Biome>> biomeIds) throws java.io.IOException {
+        if (column.sections.isEmpty() && column.packet != null) column.packet.encode(biomeIds);
+        else for (LevelChunkSection section : column.sections) if (section != null) CubeCodec.sectionBytes(section);
+    }
+
+    /** One fingerprint a level, in key order, so they compare between runs whatever order the workers made things in. */
+    private static String prints(Map<Long, FarColumn> columns) throws java.security.NoSuchAlgorithmException {
         StringBuilder prints = new StringBuilder();
         for (int level = Far.MIN_LEVEL; level <= Far.MAX_LEVEL; level++) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             LongArrayList keys = new LongArrayList();
             for (long key : columns.keySet()) if (Far.level(key) == level) keys.add(key);
+            if (keys.isEmpty()) continue;
             keys.sort(Long::compare);
             for (long key : keys) {
-                FarColumn column = columns.get(key);
-                digest.update(java.nio.ByteBuffer.allocate(12).putLong(key).putInt(column.bottom).array());
-                for (short drop : column.drops) digest.update((byte) drop);
-                for (LevelChunkSection section : column.sections) if (section != null) fingerprint(digest, section);
+                digest.update(java.nio.ByteBuffer.allocate(8).putLong(key).array());
+                BenchSupport.fingerprint(digest, columns.get(key));
             }
             prints.append(String.format(Locale.ROOT, " L%d %s", level, HexFormat.of().formatHex(digest.digest(), 0, 6)));
         }
-        System.out.println("far fingerprints:" + prints);
-        System.out.printf(Locale.ROOT, "elevation %s%nland cover %s%nclimate %s%n", tiles.stats(), cover.stats(), climate.stats());
-        farWorkers.shutdownNow();
-        cubeWorkers.shutdownNow();
+        return prints.toString();
     }
+
+    private static long remaining(long deadline) { return Math.max(1, (deadline - System.nanoTime()) / 1_000_000); }
 
     private static double seconds(long start) { return (System.nanoTime() - start) / 1e9; }
 
     /** How far the stand-ins' tops lie from the real columns' and how many of their top voxels are the same block, by level. */
-    private static String compare(Map<Long, FarColumn> standIns, Map<Long, FarColumn> columns) {
+    private static String compare(Map<Long, FarColumn> standIns, Map<Long, FarColumn> columns, IdMap<Holder<Biome>> biomeIds) {
+        for (Map<Long, FarColumn> made : List.of(standIns, columns))
+            for (FarColumn column : made.values())
+                if (column.sections.isEmpty() && column.packet != null) column.sections.addAll(column.packet.materialize(biomeIds));
         StringBuilder text = new StringBuilder();
         for (int level = Far.PREVIEW_LEVEL; level <= Far.MAX_LEVEL; level++) {
             long cells = 0, sameBlock = 0, within1 = 0;
@@ -558,18 +632,5 @@ class FirstVisitBench {
             if (!(Far.refined(level - 1, kx, kz, bx, bz) && childrenReady(level - 1, kx, kz, bx, bz, held))) return false;
         }
         return true;
-    }
-
-    private static void fingerprint(MessageDigest digest, LevelChunkSection section) {
-        byte[] ids = new byte[4096 * 2];
-        for (int i = 0; i < 4096; i++) {
-            int id = net.minecraft.world.level.block.Block.getId(section.getBlockState(i & 15, i >> 8, i >> 4 & 15));
-            ids[2 * i] = (byte) id; ids[2 * i + 1] = (byte) (id >> 8);
-        }
-        digest.update(ids);
-        for (int i = 0; i < 64; i++) {
-            digest.update(section.getBiomes().get(i & 3, i >> 4, i >> 2 & 3).unwrapKey().orElseThrow().location().toString()
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
     }
 }
