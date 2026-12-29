@@ -80,12 +80,16 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
     /** Cleaned pre-layer tiles being built, so concurrent repair/Copernicus checks share one read. */
     private final Map<Long, CompletableFuture<GlobalElevation.Reading>> cleanInFlight = new ConcurrentHashMap<>();
     /**
-     * Tiles {@link #cleaned} handed to a layer without a neighbour. A layer keeps what it works out from them, so
-     * layered tiles round them are not saved by this source.
+     * {@link #REFERENCE_ZOOM} tiles under which {@link #cleaned} handed a layer a tile without a neighbour. A layer
+     * keeps what it works out from them, so its tiles round them are not saved by this source.
      */
     private final Set<Long> unmendedChecks = ConcurrentHashMap.newKeySet();
-    /** Zoom {@link #REFERENCE_ZOOM} tiles either side of an unmended one that a layer's check of it may reach. */
-    private static final int CHECK_REACH = 8;
+    /**
+     * {@link #REFERENCE_ZOOM} tiles east and west, and north and south, of an unmended one that a layer's check of it
+     * may reach. A quarter-degree Copernicus part and its margin is about as wide in tiles everywhere, but Mercator
+     * rows shrink towards the poles: it covers about 9 rows at 80 degrees and 13 at 83.
+     */
+    private static final int CHECK_COLUMNS = 8, CHECK_ROWS = 24;
     /** Better sources laid over the composite, in order; see {@link ElevationLayer}. */
     private final java.util.List<ElevationLayer> layers;
     private final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), memoryHits = new AtomicLong(), failures = new AtomicLong();
@@ -257,22 +261,30 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         java.util.List<CompletableFuture<Object>> plans = early(zoom, x, y, extraLayer);
         float[] values = read(zoom, x, y, clean);
         int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
-        for (int i = first(plans, extraLayer); i < totalLayers; i++) {
+        int from = first(plans, extraLayer);
+        for (int i = from; i < totalLayers; i++) {
             ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
             refine(layer, zoom, x, y, values, plans.get(i), clean);
         }
-        if (!unmendedChecks.isEmpty() && checkedUnmended(zoom, x, y, extraLayer)) clean[0] = false;
+        if (!unmendedChecks.isEmpty() && checkedUnmended(zoom, x, y, from, extraLayer)) clean[0] = false;
         TileRepair.repairImpossibleDepths(values);
         if (zoom >= TileDespike.SPIKE_ZOOM) TileDespike.despike(values, zoom, y, v2);
         return values;
     }
 
-    private boolean checkedUnmended(int zoom, int x, int y, ElevationLayer extraLayer) {
-        if (zoom < REFERENCE_ZOOM || extraLayer == null && layers.stream().noneMatch(layer -> layer.covers(zoom, x, y))) return false;
+    /** Whether a layer from {@code from} on, those the tile was made with, may have used an unmended check of it. */
+    private boolean checkedUnmended(int zoom, int x, int y, int from, ElevationLayer extraLayer) {
+        if (zoom < REFERENCE_ZOOM) return false;
+        boolean checks = false;
+        for (int i = from, total = layers.size() + (extraLayer != null ? 1 : 0); i < total && !checks; i++) {
+            ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
+            checks = layer.checksComposite() && layer.covers(zoom, x, y);
+        }
+        if (!checks) return false;
         int tx = x >> (zoom - REFERENCE_ZOOM), ty = y >> (zoom - REFERENCE_ZOOM), across = 1 << REFERENCE_ZOOM;
         for (long check : unmendedChecks) {
             int dx = Math.abs((int) (check >>> 29 & 0x1fffffff) - tx), dy = Math.abs((int) (check & 0x1fffffff) - ty);
-            if (Math.min(dx, across - dx) <= CHECK_REACH && dy <= CHECK_REACH) return true;
+            if (Math.min(dx, across - dx) <= CHECK_COLUMNS && dy <= CHECK_ROWS) return true;
         }
         return false;
     }
@@ -387,8 +399,10 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
 
     public float[] cleaned(int zoom, int x, int y) {
         if (parent != null) return parent.cleaned(zoom, x, y);
+        // No layer checks coarser tiles. One would cover many reference tiles below, so it is refused rather than missed.
+        if (zoom < REFERENCE_ZOOM) throw new IllegalArgumentException("Cleaned tiles are read at zoom " + REFERENCE_ZOOM + " and finer, not " + zoom);
         var read = cleanedReading(zoom, x, y);
-        if (!read.clean()) unmendedChecks.add(key(zoom, x, y));
+        if (!read.clean()) unmendedChecks.add(key(REFERENCE_ZOOM, x >> (zoom - REFERENCE_ZOOM), y >> (zoom - REFERENCE_ZOOM)));
         return read.values();
     }
 
@@ -522,7 +536,8 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         boolean known;
         synchronized (cleanMemory) { known = cleanMemory.containsKey(refKey); }
         if (!known && !cleanInFlight.containsKey(refKey)) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
-            try { cleaned(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() meets it */ }
+            // Not cleaned(): no layer reads this one, it is only mended ahead of repair().
+            try { cleanedReading(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() meets it */ }
         }));
     }
 

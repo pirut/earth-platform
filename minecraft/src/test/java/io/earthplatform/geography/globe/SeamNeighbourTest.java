@@ -2,6 +2,7 @@ package io.earthplatform.geography.globe;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -79,6 +80,8 @@ class SeamNeighbourTest {
 
             @Override public boolean covers(int zoom, int x, int y) { return zoom == 12; }
 
+            @Override public boolean checksComposite() { return true; }
+
             @Override public synchronized void refine(int zoom, int x, int y, float[] values) {
                 if (kept == null) kept = made[0].cleaned(11, 1000, 750);
             }
@@ -88,6 +91,143 @@ class SeamNeighbourTest {
             assertFalse(source.reading(12, 2001, 1500).clean());
             assertFalse(saved(12, 2001, 1500));
         }
+    }
+
+    /** The Copernicus fill reads zoom 13 too: such a check counts for the zoom 11 tile above it, not its own numbers. */
+    @Test
+    void aZoom13CheckInIcelandKeepsTilesNearItFromBeingSaved() throws Exception {
+        int column = inside(column(-19.5, 13)), row = inside(row(65.52, 13));
+        check(13, column, row);
+        write(12, column / 2, row / 2, ground());
+        try (var source = checked()) {
+            source.cleaned(13, column, row);
+            assertFalse(source.reading(12, column / 2, row / 2).clean());
+            assertFalse(saved(12, column / 2, row / 2));
+        }
+    }
+
+    @Test
+    void aFarNorthCheckStopsNoSaveAcrossTheWorld() throws Exception {
+        int column = inside(column(16.5, 13)), row = inside(row(80.52, 13));
+        check(13, column, row);
+        // The other side of the world at the check's latitude, and at the zoom 11 row that bears its zoom 13 number.
+        int far = column(-163.5, 12), near = row(80.52, 12);
+        write(12, far, near, ground());
+        write(12, far, row * 2, ground());
+        try (var source = checked()) {
+            source.cleaned(13, column, row);
+            assertTrue(source.reading(12, far, near).clean());
+            assertTrue(saved(12, far, near));
+            assertTrue(source.reading(12, far, row * 2).clean());
+        }
+    }
+
+    @Test
+    void aCheckReachesAcrossTheDateLine() throws Exception {
+        int row = row(65.52, 12);
+        // A check just east of the line and a tile just west of it, then the other way round.
+        for (int[] pair : new int[][] {{1, 4093}, {4093, 1}}) {
+            int column = pair[0] * 2;
+            check(13, column, row * 2);
+            write(12, pair[1], row, ground());
+            try (var source = checked()) {
+                source.cleaned(13, column, row * 2);
+                assertFalse(source.reading(12, pair[1], row).clean(), "check at column " + column);
+            }
+        }
+    }
+
+    /** Mercator rows are short in the far north, where a Copernicus part reaches many of them. */
+    @Test
+    void aCheckReachesTwelveRowsInTheFarNorth() throws Exception {
+        int column = column(16.5, 11), row = row(83.02, 11);
+        check(11, column, row);
+        write(12, column * 2, (row - 12) * 2, ground());
+        try (var source = checked()) {
+            source.cleaned(11, column, row);
+            assertFalse(source.reading(12, column * 2, (row - 12) * 2).clean());
+        }
+    }
+
+    @Test
+    void checksCoarserThanTheReferenceAreRefused() throws Exception {
+        try (var source = checked()) {
+            assertThrows(IllegalArgumentException.class, () -> source.cleaned(10, 1, 1));
+        }
+    }
+
+    /** Mending a reference ahead of a repair hands nothing to a layer, so a neighbour back in time stops no save. */
+    @Test
+    void aNeighbourThatFailedAPrefetchStopsNoSaveOnceBack() throws Exception {
+        write(11, 1000, 750, fewZerosAtTheWestEdge());
+        write(13, 4001, 3001, ground());
+        write(13, 4002, 3001, ground());
+        try (var source = checked()) {
+            assertFalse(source.reading(13, 4001, 3001).clean());
+            Thread.sleep(500); // the prefetch runs beside the tile
+            write(11, 999, 750, ground());
+            assertTrue(source.reading(13, 4002, 3001).clean());
+            assertTrue(saved(13, 4002, 3001));
+        }
+    }
+
+    /** As 3DEP does over the fill: the check's layer is not run for a tile a later layer writes whole. */
+    @Test
+    void aTileALaterLayerReplacesWholeIsSaved() throws Exception {
+        write(11, 1000, 750, fewZerosAtTheWestEdge());
+        write(12, 2001, 1500, ground());
+        write(12, 2002, 1500, ground());
+        ElevationLayer replacing = layer(false, 2002);
+        try (var source = source(List.of(layer(true, null), replacing))) {
+            source.cleaned(11, 1000, 750);
+            assertFalse(source.reading(12, 2001, 1500).clean(), "the fill still makes this one");
+            assertTrue(source.reading(12, 2002, 1500).clean());
+            assertTrue(saved(12, 2002, 1500));
+        }
+    }
+
+    @Test
+    void theCopernicusFillSaysItChecksTheComposite() {
+        assertTrue(new CopernicusFill(null, (zoom, x, y) -> ground(), 1).checksComposite());
+    }
+
+    /** A layer that changes nothing; with {@code replaced}, it covers that column alone and writes its tiles whole. */
+    private static ElevationLayer layer(boolean checks, Integer replaced) {
+        return new ElevationLayer() {
+            @Override public String id() { return (checks ? "checks" : "plain") + replaced; }
+            @Override public boolean covers(int zoom, int x, int y) { return replaced == null || x == replaced; }
+            @Override public boolean checksComposite() { return checks; }
+            @Override public boolean replaces(java.util.function.Supplier<Object> plan) { return replaced != null; }
+            @Override public void refine(int zoom, int x, int y, float[] values) {}
+        };
+    }
+
+    private TerrariumTileSource checked() throws IOException {
+        return source(List.of(layer(true, null)), true);
+    }
+
+    /** A tile to check that lacks its western neighbour, and the zoom 11 tile a finer one is repaired against. */
+    private void check(int zoom, int x, int y) throws IOException {
+        float[] metres = ground();
+        if (zoom == 11) for (int v = 100; v < 103; v++) metres[v * 256] = 0f;
+        else {
+            for (int v = 100; v < 103; v++) for (int u = 0; u < 3; u++) metres[v * 256 + u] = 0f;
+            write(11, x >> (zoom - 11), y >> (zoom - 11), ground());
+        }
+        write(zoom, x, y, metres);
+    }
+
+    /** A zoom 13 number in the middle of its zoom 11 tile, so that repairing it needs no other reference tile. */
+    private static int inside(int number) {
+        return number & ~3 | 1;
+    }
+
+    private static int column(double longitude, int zoom) {
+        return (int) ((longitude + 180) / 360 * (1 << zoom));
+    }
+
+    private static int row(double latitude, int zoom) {
+        return (int) (Mercator.row(Math.toRadians(latitude), 1L << zoom));
     }
 
     /** There is no tile north of the top row, so nothing is missing there. */
