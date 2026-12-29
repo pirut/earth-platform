@@ -198,7 +198,20 @@ public final class CopernicusFill implements ElevationLayer {
     private static final double EARTH_CIRCUMFERENCE = 40_075_016.7;
 
     /** The composite's tiles as they were before any layer, such as {@link TerrariumTileSource#cleaned}. */
-    public interface Tiles { float[] tile(int zoom, int x, int y); }
+    public interface Tiles {
+        float[] tile(int zoom, int x, int y);
+
+        /** The tile, and whether it is what it will always be: not one mended without a neighbour that could not be had. */
+        default GlobalElevation.Reading reading(int zoom, int x, int y) { return new GlobalElevation.Reading(tile(zoom, x, y), true); }
+
+        /** The tiles of a source, which is asked for only once they are read. */
+        static Tiles of(java.util.function.Supplier<TerrariumTileSource> source) {
+            return new Tiles() {
+                @Override public float[] tile(int zoom, int x, int y) { return source.get().cleaned(zoom, x, y); }
+                @Override public GlobalElevation.Reading reading(int zoom, int x, int y) { return source.get().check(zoom, x, y); }
+            };
+        }
+    }
 
     /** Whether the land cover maps snow or ice at a latitude and longitude, read at about the check's pixels. */
     public interface Ice { boolean at(double latitude, double longitude); }
@@ -1515,7 +1528,11 @@ public final class CopernicusFill implements ElevationLayer {
         return true;
     }
 
-    /** Regional shifts at nodes of the { #DATUM_GRID} lattice that lakes asked for, by {@link LakeSources#key}, shared by the parts. */
+    /**
+     * Regional shifts at nodes of the {@value #DATUM_GRID} lattice that lakes asked for, by {@link LakeSources#key}, shared by the
+     * parts. Only those whose every read was whole: one that met a refused square of Copernicus, or a tile mended
+     * without a neighbour, is good for the check that asked, and the next works it out again.
+     */
     private final LruMap<Long, Float> shifts = new LruMap<>(64);
     private static final int MAX_SHIFTS = 1 << 15;
 
@@ -1525,6 +1542,9 @@ public final class CopernicusFill implements ElevationLayer {
      */
     private final class LakeSources implements LakeSurfaces.Sources {
         private final Map<Long, Float> samples = new java.util.HashMap<>(), nodes = new java.util.HashMap<>();
+        /** Samples of nodes that a read not whole went into, and whether the node being worked out has one. */
+        private final java.util.Set<Long> unsettled = new java.util.HashSet<>();
+        private boolean settled;
         private final Terrarium terrarium = new Terrarium();
         private final float[] sample = new float[(2 * DATUM_SAMPLE_RADIUS + 1) * (2 * DATUM_SAMPLE_RADIUS + 1)], dev = new float[sample.length];
         /** The part's own lattice, null for all 0, and the nodes it answers for where it was worked out at all. */
@@ -1607,11 +1627,14 @@ public final class CopernicusFill implements ElevationLayer {
             synchronized (shifts) { known = shifts.get(key); }
             float value = known != null ? known : estimate(gy, gx, band);
             nodes.put(key, value);
-            if (known == null) synchronized (shifts) { shifts.putAndTrim(key, value, MAX_SHIFTS); }
+            if (known == null && settled) synchronized (shifts) { shifts.putAndTrim(key, value, MAX_SHIFTS); }
             return value;
         }
 
         private float estimate(int gy, int gx, double band) {
+            settled = true;
+            terrarium.whole = true;
+            long refused = dem.refused();
             int n = 0;
             for (int j = -DATUM_SAMPLE_RADIUS; j <= DATUM_SAMPLE_RADIUS; j++)
                 for (int k = -DATUM_SAMPLE_RADIUS; k <= DATUM_SAMPLE_RADIUS; k++) {
@@ -1619,13 +1642,24 @@ public final class CopernicusFill implements ElevationLayer {
                     if (d == d) sample[n++] = d;
                 }
             float value = (float) (regional(sample, dev, n) * band);
-            return value != 0f && !covered(gy, gx) ? 0f : value;
+            if (!terrarium.whole || dem.refused() != refused) {
+                settled = false;
+                for (int j = -DATUM_SAMPLE_RADIUS; j <= DATUM_SAMPLE_RADIUS; j++)
+                    for (int k = -DATUM_SAMPLE_RADIUS; k <= DATUM_SAMPLE_RADIUS; k++) unsettled.add(key(gy * DATUM_SAMPLE_SUB + j, gx * DATUM_SAMPLE_SUB + k));
+            }
+            refused = dem.refused();
+            if (value != 0f && !covered(gy, gx)) value = 0f;
+            settled &= dem.refused() == refused;
+            return value;
         }
 
         private float sample(int sy, int sx) {
-            long key = (long) sy << 32 | sx & 0xFFFFFFFFL;
+            long key = key(sy, sx);
             Float known = samples.get(key);
-            if (known != null) return known;
+            if (known != null) {
+                settled &= !unsettled.contains(key);
+                return known;
+            }
             float value = landDifference(terrarium, sy / (double) DATUM_SAMPLE_GRID, CopernicusSource.wrap(sx / (double) DATUM_SAMPLE_GRID));
             samples.put(key, value);
             return value;
@@ -1699,8 +1733,12 @@ public final class CopernicusFill implements ElevationLayer {
     private final class Terrarium {
         private final int zoom;
         private final Map<Long, float[]> read = new ConcurrentHashMap<>();
+        /** Tiles read that were mended without a neighbour. */
+        private final java.util.Set<Long> unmended = ConcurrentHashMap.newKeySet();
         private long key = -1;
         private float[] tile;
+        /** Cleared by a pixel read from such a tile; set again by whoever asks. */
+        private boolean whole = true, tileWhole;
 
         Terrarium() { this(CHECK_ZOOM); }
 
@@ -1726,9 +1764,11 @@ public final class CopernicusFill implements ElevationLayer {
         private float[] tileOf(long k) {
             float[] known = read.get(k);
             if (known != null) return known;
-            float[] fetched = tiles.tile(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL));
-            float[] raced = read.putIfAbsent(k, fetched);
-            return raced != null ? raced : fetched;
+            GlobalElevation.Reading fetched = tiles.reading(zoom, (int) (k >>> 32), (int) (k & 0xFFFFFFFFL));
+            // Marked first, so that whoever finds the tile finds the mark.
+            if (!fetched.clean()) unmended.add(k);
+            float[] raced = read.putIfAbsent(k, fetched.values());
+            return raced != null ? raced : fetched.values();
         }
 
         double metres(double latitude, double longitude) {
@@ -1749,7 +1789,9 @@ public final class CopernicusFill implements ElevationLayer {
             if (k != key) {
                 tile = tileOf(k);
                 key = k;
+                tileWhole = !unmended.contains(k);
             }
+            if (!tileWhole) whole = false;
             return tile[(int) ((gy & 255) * 256 + (gx & 255))];
         }
     }

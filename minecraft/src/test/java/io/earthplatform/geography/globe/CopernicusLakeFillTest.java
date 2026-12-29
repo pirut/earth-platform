@@ -186,6 +186,116 @@ class CopernicusLakeFillTest {
         with(lake.latitude, lake.longitude, 0.2, lake::ground, dem -> level(surface(lake.fill(dem, tiles), tiles, lake, 13), 31.5));
     }
 
+    /** A thin arm at 100 m in Copernicus with a small broad end at 118 m, where the tiles are flat at 108 m: only the end has nodes clear of its shore, and they are level among themselves. */
+    @Test
+    void aBroadEndAboveTheRestOfItsLakeIsNotLevel() throws Exception {
+        Lake arm = new Lake(51.62, -116.46, 16_600, 150, 108, 0), end = new Lake(arm.latitude + 9200 / 111_195.0, -116.46, 1900, 950, 108, 0);
+        double join = arm.latitude + 8275 / 111_195.0;
+        with(arm.latitude, arm.longitude, 0.2, (lat, lon) -> lat < join ? 100 : 118, dem -> {
+            asV3(dem, (lat, lon) -> 108, arm, arm, end);
+            asV3(dem, (lat, lon) -> 108, end, arm, end);
+        });
+    }
+
+    /** What lies beside a river makes it no open water: three narrow channels with a dry node between them, short and long. */
+    @Test
+    void waterBesideARiverDoesNotMakeItBroad() throws Exception {
+        for (double length : new double[] {6000, 40_000}) {
+            Lake river = new Lake(64.3, 24.5, length, 400, 100, 0), left = new Lake(64.3, 24.5 - 0.0107, length, 400, 100, 0), right = new Lake(64.3, 24.5 + 0.0107, length, 400, 100, 0);
+            DoubleBinaryOperator tiles = (lat, lon) -> 117;
+            with(river.latitude, river.longitude, 0.3, (lat, lon) -> 100, dem -> {
+                CopernicusFill fill = v4(dem, tiles, left, river, right);
+                for (double lat = 64.28; lat <= 64.32; lat += 0.001) assertEquals(0, fill.weight(lat, river.longitude), 1e-6, "at " + lat + ", length " + length);
+            });
+        }
+    }
+
+    /** Beyond SRTM, a lake whose tiles lie far under Copernicus fades out over as much land as one that far above it. */
+    @Test
+    void aLakeUnderCopernicusFadesAsFarAsOneAboveIt() throws Exception {
+        Lake lake = new Lake(64.3, 24.5, 4000, 2000, 100, 0);
+        with(lake.latitude, lake.longitude, 0.2, (lat, lon) -> 100, dem -> {
+            double[] weight = new double[2];
+            for (int i = 0; i < 2; i++) {
+                double sign = i == 0 ? 1 : -1;
+                CopernicusFill fill = lake.fill(dem, (lat, lon) -> 100 + sign * 40 * Math.max(0, 1 - lake.shore(lat, lon) / 100));
+                weight[i] = fill.weight(lake.latitude, lake.longitude + (1000 + 450) / (111_195 * Math.cos(Math.toRadians(lake.latitude))));
+            }
+            assertTrue(weight[0] > 0.3, "the fade 450 m off its shore: " + weight[0]);
+            assertEquals(weight[0], weight[1], 0.05);
+        });
+    }
+
+    /**
+     * Two lakes with one dry node between them at 64 N, where a check pixel is two nodes wide. Each pixel of water has
+     * its own lake's answer, but the fill reads between pixels: the water nearest the other lake, less than half a
+     * pixel in from its own pixel's edge, takes a share of that lake's answer, a quarter at its first node. None past it.
+     */
+    @Test
+    void aLakeOneNodeAwayReachesNoFurtherThanTheFirstNode() throws Exception {
+        int row = (int) (64.3 * 900);
+        for (int parity = 0; parity < 2; parity++) {
+            // Copernicus's lake to the west ends with node gap - 1, the left lake begins with node gap + 1.
+            int gap = (int) (24.5 * 900) + parity;
+            double cell = 1 / 900.0, metres = 111_195 * Math.cos(Math.toRadians(64.3));
+            Lake taken = new Lake(64.3, (gap - 10) * cell, 3000, 20 * cell * metres, 100, 0), left = new Lake(64.3, (gap + 11) * cell, 3000, 20 * cell * metres, 100, 0);
+            DoubleBinaryOperator tiles = (lat, lon) -> 100 + (lon < (gap + 0.5) * cell && taken.shore(lat, lon) < 60 ? 22 : 0);
+            with(64.3, 24.5, 0.2, (lat, lon) -> 100, dem -> {
+                CopernicusFill fill = v4(dem, tiles, taken, left), alone = v4(dem, tiles, left);
+                double lat = (row + 0.5) * cell;
+                assertEquals(1, fill.weight(lat, (gap - 4.5) * cell), 0.01, "the west lake is Copernicus's");
+                double first = fill.weight(lat, (gap + 1.5) * cell) - alone.weight(lat, (gap + 1.5) * cell);
+                assertTrue(first <= 0.26, "the first node takes " + first);
+                for (int node = 2; node < 15; node++)
+                    assertEquals(alone.weight(lat, (gap + node + 0.5) * cell), fill.weight(lat, (gap + node + 0.5) * cell), 0.01, "node " + node);
+            });
+        }
+    }
+
+    /**
+     * A shift worked out while a square of Copernicus was refused, or from tiles mended without a neighbour, serves
+     * that check alone: once healed, the same fill has for the next part what a fresh one has.
+     */
+    @Test
+    void aShiftFromReadsThatHealIsNotKept() throws Exception {
+        Lake lake = new Lake(64.80, 24.992, 0.218 * 111_195, 600, 100, 0);
+        double beside = 25.0015;
+        String east = CopernicusSource.name(64, 25) + ".tif";
+        Map<String, byte[]> files = new HashMap<>();
+        // The regional shift ends with the west square: one worked out without the east square runs on to its edge.
+        for (int west : new int[] {24, 25}) files.put(CopernicusSource.name(64, west) + ".tif", ElevationArcticRepairTest.syntheticCog(64, west, 1800, 3600, 1024, (lat, lon) -> lon < 25 ? 100 : 117));
+        java.util.Set<String> refused = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        for (boolean square : new boolean[] {true, false}) {
+            boolean[] healed = {false};
+            CopernicusFill.Tiles tiles = new CopernicusFill.Tiles() {
+                @Override public float[] tile(int zoom, int x, int y) {
+                    float[] values = new float[SIDE * SIDE];
+                    java.util.Arrays.fill(values, square || healed[0] ? 117 : 127);
+                    return values;
+                }
+                @Override public GlobalElevation.Reading reading(int zoom, int x, int y) { return new GlobalElevation.Reading(tile(zoom, x, y), square || healed[0]); }
+            };
+            if (square) refused.add(east);
+            HttpServer server = ElevationArcticRepairTest.cogServer(files, refused);
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/cop/");
+            try (var dem = new CopernicusSource(base, null, true, 64, 4, Duration.ofSeconds(20)); var other = new CopernicusSource(base, null, true, 64, 4, Duration.ofSeconds(20))) {
+                dem.setForbiddenTtlNanos(Duration.ofSeconds(2).toNanos());
+                CopernicusFill same = new CopernicusFill(dem, tiles, (lat, lon) -> false, (lat, lon) -> false, lake::in, 64);
+                same.weight(64.7, 24.9);
+                refused.clear();
+                healed[0] = true;
+                if (square) Thread.sleep(2100);
+                CopernicusFill fresh = new CopernicusFill(other, tiles, (lat, lon) -> false, (lat, lon) -> false, lake::in, 64);
+                for (double lat = 64.70; lat < 64.74; lat += 0.004) {
+                    assertEquals(fresh.weight(lat, beside), same.weight(lat, beside), 1e-6, (square ? "after a 403" : "after an unmended tile") + " at " + lat);
+                }
+            } finally {
+                server.stop(0);
+                ((ExecutorService) server.getExecutor()).shutdownNow();
+            }
+        }
+    }
+
     /** A narrow arm goes on level from its lake, without a step at the join, and is a river far from it. */
     @Test
     void anArmOfALargeLakeGoesWithItAndFadesIntoARiver() throws Exception {

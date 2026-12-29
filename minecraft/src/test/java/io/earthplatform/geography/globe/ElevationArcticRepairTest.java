@@ -123,16 +123,20 @@ class ElevationArcticRepairTest {
         return file.array();
     }
 
-    static HttpServer cogServer(Map<String, byte[]> files) throws Exception {
+    static HttpServer cogServer(Map<String, byte[]> files) throws Exception { return cogServer(files, java.util.Set.of()); }
+
+    /** As above, answering 403 for the files named in {@code refused}, which may change. */
+    static HttpServer cogServer(Map<String, byte[]> files, java.util.Set<String> refused) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cop/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/cop/".length());
             int slash = path.indexOf('/');
             String key = slash >= 0 ? path.substring(slash + 1) : path;
+            boolean forbidden = refused.contains(key);
             byte[] file = files.get(key);
-            if (file == null) {
-                exchange.sendResponseHeaders(404, -1);
+            if (file == null || forbidden) {
+                exchange.sendResponseHeaders(forbidden ? 403 : 404, -1);
                 exchange.close();
                 return;
             }

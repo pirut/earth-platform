@@ -3,7 +3,6 @@ package io.earthplatform.geography.globe;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.PriorityQueue;
 
 /**
  * Which mapped lakes take Copernicus whole, for {@link CopernicusFill#LAKE_ID}. The fill's weight is worked out pixel
@@ -23,8 +22,9 @@ import java.util.PriorityQueue;
  *   <li>A lake at odds takes Copernicus, which holds most lakes flat, where it is level there to within
  *       {@value #LEVEL} m: see {@link #level}. Every other lake is left as the fill has it.</li>
  *   <li>A lake of more than {@value #CAP} nodes from end to end is never read whole. Each of its nodes takes
- *       Copernicus by how far the tiles stand from it round about, wholly from {@value #LARGE_TO} m, so what is left
- *       of the tiles is never far from Copernicus and no step shows. Within SRTM only broad water does, and the arms
+ *       Copernicus by how far the tiles stand from it round about, wholly from {@value #LARGE_TO} m, so
+ *       where the two meet they are near each other. Whether Copernicus holds such a lake level from end to end is not
+ *       asked: where it has two levels, joined from flights of different years, the lake takes both. Within SRTM only broad water does, and the arms
  *       that join it for some kilometres, fading out along them: rivers do not.</li>
  * </ul>
  *
@@ -60,13 +60,13 @@ final class LakeSurfaces {
     private static final double OPEN_SHARE = 0.75;
     /** Nodes of the window past those that reach the part: a lake that may run through them, and what {@link #round} reads beside it. */
     private static final int MARGIN = CAP + 20;
-    /** Metres along the water from broad water up to which an arm is wholly the lake's, and from which it is a river. */
+    /** Metres along the water from broad water up to which an arm is wholly the lake's, and from which it is a river. Shorter above 68 degrees: see {@link #east}. */
     private static final int ARM_FULL = 2500, ARM_NONE = 7500;
     /** Copernicus this near the sea's level or under is the sea's, or a tidal flat's, not a lake's. */
     static final double SEA = 1;
     /** Metres from a lake's nodes that its choice holds wholly: past its edge, which lies up to a cell from them. */
     private static final double SHORE = 150;
-    /** Metres over which it then fades: at least, for each metre the tiles stand above Copernicus, and at most. */
+    /** Metres over which it then fades: at least, for each metre the tiles stand from Copernicus, and at most. */
     private static final double FADE = 170, FADE_PER_METRE = 15, FADE_MOST = 900;
     /** Metres past another lake's shore over which that lake's answer gives way to a fade. */
     private static final double GIVE_WAY = 300;
@@ -91,14 +91,17 @@ final class LakeSurfaces {
     private final int gy0, gx0, down, across;
     /** The nodes near enough to reach the part. */
     private final int coreSouth, coreNorth, coreWest, coreEast;
-    private final byte[] label;
+    private byte[] label;
     /** Copernicus, the regional shift, and the tiles less that shift above Copernicus, at nodes read so far. */
-    private final float[] copernicus, shifted, above;
+    private float[] copernicus, shifted, above;
     /** Each decided node's share of Copernicus, NaN where there is no lake, and the metres that share fades over. */
-    private final float[] share, fade;
+    private float[] share, fade;
     private int[] queue = new int[256];
     /** Water nodes counted from a south-west corner, summed up and across, and the rows and columns they were counted over. */
     private int[] water;
+    /** The same nodes a bit each, by row, with an empty word after each row. */
+    private long[] packed;
+    private int packedAcross;
     private int countedTop, countedBottom, countedLeft, countedRight, countedAcross;
 
     // The part whose check pixels are written.
@@ -128,6 +131,13 @@ final class LakeSurfaces {
         gx0 = coreWest - MARGIN;
         down = coreNorth - coreSouth + 1 + 2 * MARGIN;
         across = coreEast - coreWest + 1 + 2 * MARGIN;
+    }
+
+    /** Looks for inland water among the nodes that reach the part, and only where there is some makes the window ready. */
+    private boolean anyWater() {
+        int side = coreEast - coreWest + 1, count = (coreNorth - coreSouth + 1) * side, first = 0;
+        while (first < count && !inland((coreSouth + first / side + 0.5) / GRID, CopernicusSource.wrap((coreWest + first % side + 0.5) / GRID))) first++;
+        if (first == count) return false;
         label = new byte[down * across];
         copernicus = new float[label.length];
         shifted = new float[label.length];
@@ -136,6 +146,11 @@ final class LakeSurfaces {
         fade = new float[label.length];
         Arrays.fill(above, Float.NaN);
         Arrays.fill(share, Float.NaN);
+        return true;
+    }
+
+    private boolean inland(double latitude, double longitude) {
+        return Math.abs(latitude) < 85 && sources.water(latitude, longitude) && Math.abs((float) sources.copernicus(latitude, longitude)) > SEA;
     }
 
     /**
@@ -147,7 +162,7 @@ final class LakeSurfaces {
      */
     static float[] choose(Sources sources, int south, int west, int height, int width, int row0, int column0, int rows, int columns) {
         LakeSurfaces lakes = new LakeSurfaces(sources, south, west, height, width, row0, column0, rows, columns);
-        return lakes.decide() ? lakes.lay() : null;
+        return lakes.anyWater() && lakes.decide() ? lakes.lay() : null;
     }
 
     private double latitude(int node) { return (gy0 + node / across + 0.5) / GRID; }
@@ -289,15 +304,15 @@ final class LakeSurfaces {
             right = Math.max(right, node % across);
         }
         count(top, bottom, left, right);
-        for (int node : nodes) if (round(node) >= OPEN_SHARE) return true;
+        for (int node : nodes) if (round(node, OPEN_SHARE)) return true;
         return false;
     }
 
-    private static float fade(double above) { return (float) Math.max(FADE, Math.min(FADE_MOST, FADE_PER_METRE * above)); }
+    private static float fade(double above) { return (float) Math.max(FADE, Math.min(FADE_MOST, FADE_PER_METRE * Math.abs(above))); }
 
     /**
      * Whether Copernicus holds a lake level: from its lowest tenth to its middle, and, over the nodes with water all
-     * round, from their middle to their highest tenth. At this grid a narrow lake's nodes are mostly half shore, which
+     * round, from that same middle to their highest tenth. At this grid a narrow lake's nodes are mostly half shore, which
      * only ever stands higher, so a lake with too few nodes clear of its shore is judged by its lower half alone.
      */
     private boolean level(int[] nodes) {
@@ -311,7 +326,7 @@ final class LakeSurfaces {
         if (all[all.length / 2] - all[all.length / 10] > LEVEL) return false;
         if (count < SMALLEST) return true;
         Arrays.sort(inner, 0, count);
-        return inner[count - 1 - count / 10] - inner[count / 2] <= LEVEL;
+        return inner[count - 1 - count / 10] - all[all.length / 2] <= LEVEL;
     }
 
     /** Whether the eight nodes round a node are all water. */
@@ -340,16 +355,21 @@ final class LakeSurfaces {
     private boolean large(int[] nodes) {
         float[] cop = new float[(2 * LARGE_REACH + 1) * (2 * LARGE_REACH + 1)], difference = new float[cop.length];
         // NaN here is a node whose surroundings are not level, which goes with the nodes beside it.
-        float[] own = new float[nodes.length], sunk = new float[nodes.length];
+        float[] odds = new float[nodes.length], sunk = new float[nodes.length];
         int[] taking = new int[nodes.length];
         int takers = 0;
         for (int i = 0; i < nodes.length; i++) {
             int node = nodes[i], count = 0;
             boolean sea = false;
             float lowest = Float.MAX_VALUE, highest = -Float.MAX_VALUE, most = 0;
+            for (int j = 0; j <= 2 * LARGE_REACH; j++) {
+                box[j] = 0;
+                for (int k = 0, at = node + (j - LARGE_REACH) * across - LARGE_REACH; k <= 2 * LARGE_REACH; k++, at++) if (wet(at)) box[j] |= 1L << k;
+            }
+            joined(LARGE_REACH, LARGE_REACH, Integer.MAX_VALUE);
             for (int j = -LARGE_REACH; j <= LARGE_REACH; j++) for (int k = -LARGE_REACH; k <= LARGE_REACH; k++) {
                 int near = node + j * across + k;
-                if (!wet(near)) { sea |= label[near] == SEAWATER; continue; }
+                if ((joint[j + LARGE_REACH] >>> k + LARGE_REACH & 1) == 0) { sea |= label[near] == SEAWATER; continue; }
                 read(near);
                 cop[count] = copernicus[near];
                 lowest = Math.min(lowest, copernicus[near]);
@@ -368,11 +388,11 @@ final class LakeSurfaces {
                 Arrays.sort(difference, 0, count);
                 middle = difference[count / 2];
             }
-            own[i] = (float) CopernicusFill.ramp(middle, LARGE_FROM, LARGE_TO);
+            odds[i] = (float) CopernicusFill.ramp(middle, LARGE_FROM, LARGE_TO);
             sunk[i] = (float) CopernicusFill.ramp(Math.abs(shifted[node]), SHIFTED, SHIFTED_TO);
-            if (own[i] == 0 && sunk[i] == 0) continue;
+            if (odds[i] == 0 && sunk[i] == 0) continue;
             if (highest - lowest > LEVEL) Arrays.sort(cop, 0, count);
-            if (highest - lowest > LEVEL && cop[count / 2] - cop[count / 10] > LEVEL) own[i] = Float.NaN;
+            if (highest - lowest > LEVEL && cop[count / 2] - cop[count / 10] > LEVEL) odds[i] = Float.NaN;
             else taking[takers++] = node;
         }
         if (takers == 0) {
@@ -388,15 +408,16 @@ final class LakeSurfaces {
         int[] broad = within ? arms(taking, BROAD_SHARE) : null, open = shift ? arms(taking, OPEN_SHARE) : null;
         float[] taken = new float[label.length];
         for (int i = 0; i < nodes.length; i++) {
-            if (own[i] != own[i]) continue;
+            if (odds[i] != odds[i]) continue;
             double lake = broad == null ? 1 : Math.max(arm(broad[nodes[i]]), CopernicusFill.beyondSrtm(latitude(nodes[i])));
-            taken[nodes[i]] = (float) Math.max(own[i] * lake, open == null ? 0 : sunk[i] * arm(open[nodes[i]]));
+            taken[nodes[i]] = (float) Math.max(odds[i] * lake, open == null ? 0 : sunk[i] * arm(open[nodes[i]]));
         }
         boolean any = false;
         for (int i = 0; i < nodes.length; i++) {
-            float most = own[i] == own[i] ? taken[nodes[i]] : 0;
+            float most = odds[i] == odds[i] ? taken[nodes[i]] : 0;
             // A cell's reach, so that a rough node or two in a level lake leaves no pit.
-            for (int j = -across; j <= across; j += across) for (int k = -1; k <= 1; k++) most = Math.max(most, taken[nodes[i] + j + k]);
+            for (int j = -across; j <= across; j += across) for (int k = -1; k <= 1; k++)
+                if (j == 0 || k == 0 || wet(nodes[i] + j) || wet(nodes[i] + k)) most = Math.max(most, taken[nodes[i] + j + k]);
             share[nodes[i]] = most;
             fade[nodes[i]] = (float) Math.max(FADE, fade[nodes[i]]);
             any |= most > 0;
@@ -430,25 +451,50 @@ final class LakeSurfaces {
         count(top, bottom, left, right);
         for (int y = top; y <= bottom; y++) for (int x = left; x <= right; x++) {
             int node = y * across + x;
-            if (wet(node) && round(node) >= share) metres[node] = 0;
+            if (wet(node) && round(node, share)) metres[node] = 0;
         }
-        PriorityQueue<Long> walk = new PriorityQueue<>();
+        Walk walk = new Walk();
         for (int y = top; y <= bottom; y++) for (int x = left; x <= right; x++)
             if (metres[y * across + x] == 0) walkOn(y * across + x, step, top, bottom, left, right, metres, walk);
-        while (!walk.isEmpty()) {
-            long next = walk.poll();
+        while (walk.size > 0) {
+            long next = walk.nearest();
             int node = (int) next;
             if (next >>> 32 <= metres[node]) walkOn(node, step, top, bottom, left, right, metres, walk);
         }
         return metres;
     }
 
-    /** Metres a step east or west is, in a row; never so short that a walk could leave the window. */
+    /** Nodes to walk on from, each under its metres in the upper half of a long, the nearest first: a binary heap. */
+    private static final class Walk {
+        private long[] heap = new long[256];
+        private int size;
+
+        void add(long value) {
+            if (size == heap.length) heap = Arrays.copyOf(heap, 2 * size);
+            int at = size++;
+            for (int up; at > 0 && heap[up = (at - 1) / 2] > value; at = up) heap[at] = heap[up];
+            heap[at] = value;
+        }
+
+        long nearest() {
+            long top = heap[0], last = heap[--size];
+            int at = 0;
+            for (int next; (next = 2 * at + 1) < size; at = next) {
+                if (next + 1 < size && heap[next + 1] < heap[next]) next++;
+                if (heap[next] >= last) break;
+                heap[at] = heap[next];
+            }
+            heap[at] = last;
+            return top;
+        }
+    }
+
+    /** Metres a step east or west is, in a row; never so short that a walk could leave the window: from 68 degrees on it counts as more than it is. */
     private int east(int row) {
         return Math.max(ARM_NONE / (CAP - 40), (int) Math.round(METRES_PER_DEGREE / GRID * Math.cos(Math.toRadians((gy0 + row + 0.5) / GRID))));
     }
 
-    private void walkOn(int node, int step, int top, int bottom, int left, int right, int[] metres, PriorityQueue<Long> walk) {
+    private void walkOn(int node, int step, int top, int bottom, int left, int right, int[] metres, Walk walk) {
         int east = 0;
         for (int n = 0; n < 4; n++) {
             int side = side(node, n);
@@ -474,8 +520,13 @@ final class LakeSurfaces {
         // A row and a column of zeros lie before the first.
         countedAcross = right - left + 2;
         water = new int[(bottom - top + 2) * countedAcross];
+        packedAcross = (right - left >> 6) + 2;
+        packed = new long[(bottom - top + 1) * packedAcross];
         for (int y = top, at = countedAcross + 1; y <= bottom; y++, at++) for (int x = left, run = 0; x <= right; x++, at++) {
-            if (wet(y * across + x)) run++;
+            if (wet(y * across + x)) {
+                run++;
+                packed[(y - top) * packedAcross + (x - left >> 6)] |= 1L << x - left;
+            }
             water[at] = water[at - countedAcross] + run;
         }
         countedTop = top;
@@ -487,13 +538,67 @@ final class LakeSurfaces {
     /** Columns either side that are as far as {@value #BROAD} rows. */
     private int wide(int row) { return (int) Math.round(BROAD / Math.max(0.3, Math.cos(Math.toRadians((gy0 + row + 0.5) / GRID)))); }
 
-    /** The share of water within {@value #BROAD} rows of a counted node, and as far to either side. */
-    private float round(int node) {
-        int y = node / across, x = node % across, wide = wide(y);
+    /**
+     * Whether a counted node has at least a share of its own water within {@value #BROAD} rows, and as far to either
+     * side. Only water joined to it inside that box is its own: a lake or river beside it makes it no broader.
+     */
+    private boolean round(int node, double share) {
+        int y = node / across, x = node % across, wide = wide(y), all = (2 * BROAD + 1) * (2 * wide + 1);
         int top = Math.max(countedTop, y - BROAD) - 1, bottom = Math.min(countedBottom, y + BROAD), left = Math.max(countedLeft, x - wide) - 1, right = Math.min(countedRight, x + wide);
         int to = (bottom - countedTop + 1) * countedAcross - countedLeft + 1, from = (top - countedTop + 1) * countedAcross - countedLeft + 1;
         int count = water[to + right] - water[from + right] - water[to + left] + water[from + left];
-        return count / (float) ((2 * BROAD + 1) * (2 * wide + 1));
+        // Most nodes are settled here: too little water of any kind, or nothing but water.
+        if ((float) count / all < share) return false;
+        if (count == all) return true;
+        for (int j = 0; j <= 2 * BROAD; j++) {
+            box[j] = 0;
+            int row = y + j - BROAD - countedTop, column = Math.max(countedLeft, x - wide) - countedLeft;
+            if (row < 0 || row > countedBottom - countedTop) continue;
+            int word = row * packedAcross + (column >> 6);
+            long bits = packed[word] >>> column;
+            if ((column & 63) != 0) bits |= packed[word + 1] << -column;
+            box[j] = bits << Math.max(0, countedLeft - (x - wide)) & (1L << 2 * wide + 1) - 1;
+        }
+        return (float) joined(BROAD, wide, (int) Math.ceil(share * all)) / all >= share;
+    }
+
+    /** The rows of a box round a node, a bit for each node: its water, and what of that is joined to the node inside the box. */
+    private final long[] box = new long[2 * BROAD + 1], joint = new long[2 * BROAD + 1];
+
+    /**
+     * Finds what of the water in {@link #box} is joined side to side to its middle, into {@link #joint}, and returns
+     * how many nodes that is. It may stop short once it has {@code enough}.
+     */
+    private int joined(int high, int wide, int enough) {
+        int all = 0;
+        for (int j = 0; j <= 2 * high; j++) {
+            joint[j] = 0;
+            all += Long.bitCount(box[j]);
+        }
+        if (all == (2 * high + 1) * (2 * wide + 1)) {
+            System.arraycopy(box, 0, joint, 0, 2 * high + 1);
+            return all;
+        }
+        joint[high] = 1L << wide;
+        int count = 1;
+        for (boolean more = true; more && count < all && count < enough; ) {
+            more = false;
+            // From the middle down, up the whole box, and back to the middle.
+            for (int n = 0; n <= 4 * high; n++) {
+                int j = n <= high ? high + n : n <= 3 * high ? 3 * high - n : n - 3 * high;
+                long was = joint[j], now = was | (j > 0 ? joint[j - 1] : 0) | (j < 2 * high ? joint[j + 1] : 0);
+                now &= box[j];
+                for (long last = 0; now != last; ) {
+                    last = now;
+                    now |= (now << 1 | now >>> 1) & box[j];
+                }
+                if (now == was) continue;
+                joint[j] = now;
+                count += Long.bitCount(now ^ was);
+                more = true;
+            }
+        }
+        return count;
     }
 
     /**

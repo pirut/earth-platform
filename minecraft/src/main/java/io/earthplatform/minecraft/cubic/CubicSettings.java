@@ -527,7 +527,7 @@ public final class CubicSettings {
             }
             else if (CopernicusFill.LAKE_ID.equals(ids[i])) {
                 WorldCoverSource cover = cover();
-                layers.add(new CopernicusFill(copernicus(), (zoom, x, y) -> made[0].cleaned(zoom, x, y),
+                layers.add(new CopernicusFill(copernicus(), CopernicusFill.Tiles.of(() -> made[0]),
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.SNOW_AND_ICE,
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.TREE_COVER,
                         (latitude, longitude) -> cover.code(latitude, longitude, ICE_OVERVIEW) == WorldCoverSource.WATER, 512));

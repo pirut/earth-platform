@@ -32,6 +32,9 @@ final class LakeFillProof {
             new Lake("DeadSea", 31.50, 35.48, 12), new Lake("Powell", 37.05, -111.25, 10),
             new Lake("Mead", 36.12, -114.75, 10), new Lake("MeadOverton", 36.40, -114.37, 10), new Lake("MeadGregg", 36.02, -114.12, 10),
             new Lake("Yellowknife", 62.50, -114.40, 10), new Lake("Kuopio", 62.90, 27.70, 10),
+            new Lake("Williston", 56.05, -123.75, 12), new Lake("Nasser", 23.00, 32.65, 12),
+            new Lake("Kariba", -17.00, 28.00, 12), new Lake("Diefenbaker", 51.05, -106.90, 12),
+            new Lake("Ladoga", 61.45, 30.50, 12), new Lake("Itaipu", -25.00, -54.40, 12),
             new Lake("Kola", 67.60, 33.00, 12), new Lake("Inari", 69.00, 27.90, 12));
 
     /** Metres between the points a lake is read at, and the zoom of the tiles they are read from. */
