@@ -74,27 +74,28 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
             int tag = Short.toUnsignedInt(list.getShort(at)), type = Short.toUnsignedInt(list.getShort(at + 2));
             long count = big ? list.getLong(at + 4) : Integer.toUnsignedLong(list.getInt(at + 4));
             int size = typeBytes(type);
-            if (size == 0 || count < 0 || count > 1L << 32) continue;
             long inline = directory + countBytes + at + (big ? 12 : 8);
             int field = at + (big ? 12 : 8);
-            long position = size * count <= valueBytes ? inline
+            // A tag of an unknown type or an absurd count is kept, so that reading it fails.
+            long position = size > 0 && count >= 0 && count <= valueBytes / size ? inline
                     : big ? list.getLong(field) : Integer.toUnsignedLong(list.getInt(field));
             fields.put(tag, new Field(type, count, position));
         }
         Values values = new Values(bytes, order, fields);
 
         int width = dimension(values.integer(256, 0)), height = dimension(values.integer(257, 0));
-        int bits = (int) values.integer(258, 1), compression = (int) values.integer(259, 1);
-        int samples = (int) values.integer(277, 1), predictor = (int) values.integer(317, 1);
-        int format = (int) values.integer(339, 1);
-        int tileWidth = (int) values.integer(322, 0), tileHeight = (int) values.integer(323, 0);
+        long bits = values.integer(258, 1), compression = values.integer(259, 1);
+        long samples = values.integer(277, 1), predictor = values.integer(317, 1);
+        long format = values.integer(339, 1);
+        long across = values.integer(322, 0), down = values.integer(323, 0);
         if (samples != 1) throw new IOException("Height raster has " + samples + " bands");
         if (!(bits == 16 && format == 2) && !(bits == 8 && format == 1))
             throw new IOException("Unsupported height samples: " + bits + " bits, format " + format);
         if (compression != 1 && compression != 5 || predictor != 1)
             throw new IOException("Unsupported height compression " + compression + ", predictor " + predictor);
-        if (tileWidth < 1 || tileHeight < 1 || tileWidth > MAX_TILE || tileHeight > MAX_TILE)
-            throw new IOException("Unsupported height tiling " + tileWidth + "x" + tileHeight);
+        if (across < 1 || down < 1 || across > MAX_TILE || down > MAX_TILE)
+            throw new IOException("Unsupported height tiling " + across + "x" + down);
+        int tileWidth = (int) across, tileHeight = (int) down;
 
         long tiles = (long) Math.ceilDiv(width, tileWidth) * Math.ceilDiv(height, tileHeight);
         Table offsets = table(fields.get(324), tiles), counts = table(fields.get(325), tiles);
@@ -104,14 +105,15 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
             throw new IOException("Height raster is not georeferenced by one corner and a pixel size");
         double west = tie[3], north = tie[4];
         long[] keys = values.integers(34735, 512);
-        boolean geographic = false, pixelIsPoint = false;
+        boolean model = false, geographic = false, pixelIsPoint = false;
         if (keys != null) {
             for (int k = 4; k + 3 < keys.length; k += 4) {
+                if (keys[k] == 1024) model = keys[k + 3] == 2;
                 if (keys[k] == 1025) pixelIsPoint = keys[k + 3] == 2;
                 if (keys[k] == 2048) geographic = keys[k + 3] == 4326;
             }
         }
-        if (!geographic) throw new IOException("Height raster is not in WGS 84 latitude and longitude");
+        if (!model || !geographic) throw new IOException("Height raster is not in WGS 84 latitude and longitude");
         if (pixelIsPoint) {
             west -= pixel[0] / 2;
             north += pixel[1] / 2;
@@ -122,11 +124,11 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
         String metadata = values.text(42112), none = values.text(42113);
         double scale = item(metadata, "scale", 1), shift = item(metadata, "offset", 0);
         double noData = Double.NaN;
-        if (none != null && !none.isBlank() && !none.equalsIgnoreCase("nan")) {
+        if (none != null && !none.trim().equalsIgnoreCase("nan")) {
             try { noData = Double.parseDouble(none.trim()); }
             catch (NumberFormatException bad) { throw new IOException("Unreadable no-data value " + none, bad); }
         }
-        return new HeightTiff(order, width, height, tileWidth, tileHeight, bits / 8, compression == 5,
+        return new HeightTiff(order, width, height, tileWidth, tileHeight, (int) bits / 8, compression == 5,
                 west, north, pixel[0], pixel[1], scale, shift, noData, offsets, counts);
     }
 
@@ -187,7 +189,8 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
 
         String text(int tag) throws IOException, InterruptedException {
             Field field = fields.get(tag);
-            if (field == null || field.type != 2 || field.count < 1 || field.count > 8192) return null;
+            if (field == null) return null;
+            if (field.type != 2 || field.count < 1 || field.count > 8192) throw new IOException("Unreadable TIFF text tag " + tag);
             ByteBuffer in = load(field, (int) field.count);
             String text = StandardCharsets.UTF_8.decode(in).toString();
             int end = text.indexOf('\0');
@@ -195,22 +198,30 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
         }
     }
 
+    private static final Pattern ITEM = Pattern.compile("<Item\\b([^>]*)>([^<]*)</Item>");
+
+    /** The number in the metadata item with this role, or {@code otherwise} when no item has it. */
     private static double item(String metadata, String role, double otherwise) throws IOException {
-        if (metadata == null) return otherwise;
-        Matcher found = Pattern.compile("role=\"" + role + "\">\\s*([^<\\s]+)\\s*<").matcher(metadata);
-        if (!found.find()) return otherwise;
-        try {
-            double value = Double.parseDouble(found.group(1));
-            if (Double.isFinite(value) && (value > 0 || !role.equals("scale"))) return value;
-        } catch (NumberFormatException bad) {
-            // Refused below.
+        if (metadata == null || !metadata.contains("role=\"" + role + "\"")) return otherwise;
+        Matcher found = ITEM.matcher(metadata);
+        while (found.find()) {
+            if (!found.group(1).contains("role=\"" + role + "\"")) continue;
+            try {
+                double value = Double.parseDouble(found.group(2).trim());
+                if (Double.isFinite(value) && (value > 0 || !role.equals("scale"))) return value;
+            } catch (NumberFormatException bad) {
+                // Refused below.
+            }
+            break;
         }
-        throw new IOException("Unreadable height " + role + " " + found.group(1));
+        throw new IOException("Unreadable height " + role);
     }
 
     private static Table table(Field field, long tiles) throws IOException {
         if (field == null || field.count != tiles || field.type != 3 && field.type != 4 && field.type != 16)
             throw new IOException("Unreadable height tile table");
+        if (field.position < 0 || field.position > Long.MAX_VALUE - tiles * typeBytes(field.type))
+            throw new IOException("Height tile table is off the file");
         return new Table(field.position, typeBytes(field.type));
     }
 

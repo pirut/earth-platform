@@ -18,7 +18,14 @@ final class HeightFixture {
     /** 16 writes signed shorts, 8 unsigned bytes. */
     int bits = 16;
     boolean big = true, lzw = true, sparseLast = false;
-    double west = WEST;
+    double west = WEST, cell = CELL;
+    /** Replaces the GDAL metadata written for {@link #scale}. */
+    String metadata;
+    int modelType = 2;
+    /** Written as a 64-bit BitsPerSample when not 0. */
+    long wideBits;
+    /** Replaces where the directory says the offset table is, when not 0. */
+    long offsetPointer;
     String scale = "0.100000000000000006";
     String noData = "-32767";
     /** Raw sample at a column and row. */
@@ -61,7 +68,8 @@ final class HeightFixture {
         for (int t = 0; t < tiles; t++) {
             counts[t] = data.get(t).length;
             offsets[t] = counts[t] == 0 ? 0 : at;
-            at += counts[t];
+            // DLR's file leaves 8 bytes between one tile and the next.
+            at += counts[t] + 8;
             blocks.add(new long[] {offsets[t], counts[t]});
         }
         long end = at;
@@ -69,7 +77,8 @@ final class HeightFixture {
         List<Entry> entries = new ArrayList<>();
         entries.add(shorts(256, width));
         entries.add(shorts(257, height));
-        entries.add(shorts(258, bits));
+        entries.add(wideBits == 0 ? shorts(258, bits)
+                : new Entry(258, 16, 1, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(wideBits).array()));
         entries.add(shorts(259, lzw ? 5 : 1));
         entries.add(shorts(277, 1));
         entries.add(shorts(317, 1));
@@ -78,10 +87,11 @@ final class HeightFixture {
         entries.add(new Entry(324, big ? 16 : 4, tiles, null));
         entries.add(new Entry(325, 4, tiles, null));
         entries.add(shorts(339, bits == 16 ? 2 : 1));
-        entries.add(doubles(33550, CELL, CELL, 0));
+        entries.add(doubles(33550, cell, cell, 0));
         entries.add(doubles(33922, 0, 0, 0, west, NORTH, 0));
-        entries.add(shorts(34735, 1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326));
-        if (scale != null) entries.add(ascii(42112, "<GDALMetadata>\n <Item name=\"SCALE\" sample=\"0\" role=\"scale\">" + scale
+        entries.add(shorts(34735, 1, 1, 0, 3, 1024, 0, 1, modelType, 1025, 0, 1, 1, 2048, 0, 1, 4326));
+        if (metadata != null) entries.add(ascii(42112, metadata));
+        else if (scale != null) entries.add(ascii(42112, "<GDALMetadata>\n <Item name=\"SCALE\" sample=\"0\" role=\"scale\">" + scale
                 + "</Item>\n <Item name=\"OFFSET\" sample=\"0\" role=\"offset\">0</Item>\n</GDALMetadata>\n"));
         entries.add(ascii(42113, noData));
 
@@ -104,7 +114,7 @@ final class HeightFixture {
             else out.putInt(entry.count);
             int field = out.position();
             if (entry.value == null) {
-                long table = entry.tag == 324 ? offsetTable : countTable;
+                long table = entry.tag != 324 ? countTable : offsetPointer != 0 ? offsetPointer : offsetTable;
                 long[] values = entry.tag == 324 ? offsets : counts;
                 if (tiles * typeSize(entry.type) <= inline) {
                     for (long value : values) put(out, entry.type, value);

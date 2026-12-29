@@ -5,8 +5,10 @@ import static io.earthplatform.geography.globe.HeightFixture.NORTH;
 import static io.earthplatform.geography.globe.HeightFixture.WEST;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -17,12 +19,20 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.OptionalDouble;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -32,13 +42,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** The building height reader against a local server and small generated maps. */
 class BuildingHeightSourceTest {
-    private enum Mode { OK, IGNORES_RANGE, WRONG_LENGTH, SHORT_BODY, ERROR, NOT_FOUND }
+    private enum Mode { OK, IGNORES_RANGE, WRONG_LENGTH, SHORT_BODY, ERROR, NOT_FOUND, NO_ETAG, WEAK_ETAG, IGNORES_RANGE_NO_ETAG, STALL }
 
     private final HeightFixture fixture = new HeightFixture();
     private final List<long[]> requests = Collections.synchronizedList(new ArrayList<>());
     private volatile byte[] file;
     private volatile Mode mode = Mode.OK;
     private volatile String etag = "\"one\"";
+    private final CountDownLatch stalled = new CountDownLatch(1), release = new CountDownLatch(1);
     private HttpServer server;
     private URI uri;
     @TempDir Path cache;
@@ -53,6 +64,7 @@ class BuildingHeightSourceTest {
     }
 
     @AfterEach void stop() {
+        release.countDown();
         server.stop(0);
         HostBackoff.clear(uri);
     }
@@ -64,13 +76,20 @@ class BuildingHeightSourceTest {
         requests.add(new long[] {from, to - from + 1});
         Mode now = mode;
         byte[] whole = file;
-        exchange.getResponseHeaders().set("ETag", etag);
+        if (now == Mode.WEAK_ETAG) exchange.getResponseHeaders().set("ETag", "W/" + etag);
+        else if (now != Mode.NO_ETAG && now != Mode.IGNORES_RANGE_NO_ETAG) exchange.getResponseHeaders().set("ETag", etag);
         try (exchange; OutputStream out = exchange.getResponseBody()) {
+            if (now == Mode.STALL) {
+                stalled.countDown();
+                try { release.await(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                return;
+            }
             if (now == Mode.ERROR || now == Mode.NOT_FOUND) {
                 exchange.sendResponseHeaders(now == Mode.ERROR ? 500 : 404, -1);
                 return;
             }
-            if (now == Mode.IGNORES_RANGE) {
+            if (now == Mode.IGNORES_RANGE || now == Mode.IGNORES_RANGE_NO_ETAG) {
                 exchange.sendResponseHeaders(200, whole.length);
                 out.write(whole);
                 return;
@@ -135,19 +154,200 @@ class BuildingHeightSourceTest {
         }
     }
 
-    @Test void asksForSingleTableEntriesAndNeverTheWholeTables() throws Exception {
+    @Test void asksForAPieceOfEachTableAndThenTheTile() throws Exception {
+        fixture.width = 16 * 1100;
+        fixture.height = 16;
+        fixture.sample = (x, y) -> x % 100;
+        file = fixture.build();
         try (BuildingHeightSource source = source(true)) {
-            cell(source, 20, 20);
-            long[] block = fixture.blocks.get(4);
-            assertEquals(4, requests.size(), "header, offset, size, tile");
+            // Tile 1030 is in the second piece: entries 1024 to the last, not the whole table.
+            cell(source, 1030 * 16, 0);
+            assertEquals(4, requests.size(), "header, a piece of each table, tile");
             assertArrayEquals(new long[] {0, 16384}, requests.get(0));
-            assertArrayEquals(new long[] {fixture.offsetTable + 4 * 8, 8}, requests.get(1));
-            assertArrayEquals(new long[] {fixture.countTable + 4 * 4, 4}, requests.get(2));
-            assertArrayEquals(block, requests.get(3));
-            cell(source, 21, 21);
-            assertEquals(4, requests.size(), "same tile");
-            assertEquals(4, source.stats().requests());
+            List<List<Long>> pieces = requests.subList(1, 3).stream().map(r -> List.of(r[0], r[1])).toList();
+            assertTrue(pieces.contains(List.of(fixture.offsetTable + 1024 * 8, 76 * 8L)), "offsets");
+            assertTrue(pieces.contains(List.of(fixture.countTable + 1024 * 4, 76 * 4L)), "sizes");
+            assertArrayEquals(fixture.blocks.get(1030), requests.get(3));
+            cell(source, 1031 * 16, 0);
+            assertEquals(5, requests.size(), "the piece is kept");
+            assertEquals(5, source.stats().requests());
         }
+    }
+
+    @Test void neighbouringTilesOfARowComeInOneRange() throws Exception {
+        try (BuildingHeightSource source = source(true)) {
+            BuildingHeightSource.Heights area = source.area(latitude(20), longitude(0), latitude(0), longitude(39));
+            assertEquals(3 + 2, requests.size(), "header, two table pieces, one range for each of two rows");
+            for (int y : new int[] {0, 15, 16, 20}) {
+                for (int x : new int[] {0, 15, 16, 31, 32, 39}) assertEquals((y * 100 + x) * 0.1, area.cell(x, y), 1e-4);
+            }
+        }
+        int before = requests.size();
+        try (BuildingHeightSource source = source(false)) {
+            source.area(latitude(20), longitude(0), latitude(0), longitude(39));
+        }
+        assertEquals(before, requests.size(), "every tile of a range is cached on its own");
+    }
+
+    /** Cell lines on a map with DLR's cell size, where rounding used to move a point to the next cell. */
+    @Test void aPointIsTheSameCellHoweverItIsAsked() throws Exception {
+        fixture.west = -180.0015;
+        fixture.cell = 0.0007777777777777778;
+        fixture.width = 96;
+        fixture.height = 80;
+        file = fixture.build();
+        double west = fixture.west, size = fixture.cell;
+        try (BuildingHeightSource source = source(true)) {
+            BuildingHeightSource.Heights one = source.area(NORTH - 70 * size, west + 7.5 * size, NORTH - 3.5 * size, west + 80.5 * size);
+            BuildingHeightSource.Heights two = source.area(NORTH - 75 * size, west + 23.5 * size, NORTH - 11.5 * size, west + 90.5 * size);
+            for (int i = 24; i < 80; i++) {
+                for (int j = 12; j < 70; j++) {
+                    double latitude = NORTH - j * size, longitude = west + i * size;
+                    float direct = (float) source.metres(latitude, longitude).orElse(Float.NaN);
+                    assertEquals(direct, one.at(latitude, longitude), "column " + i + " row " + j);
+                    assertEquals(direct, two.at(latitude, longitude), "column " + i + " row " + j);
+                }
+            }
+            for (double bad : new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+                assertTrue(Float.isNaN(one.at(bad, west + 30 * size)));
+                assertTrue(Float.isNaN(one.at(NORTH - 30 * size, bad)));
+            }
+        }
+    }
+
+    @Test void aLongitudeThatRoundsToAWholeTurnIsTheMapsEdge() throws Exception {
+        fixture.sample = (x, y) -> 70;
+        file = fixture.build();
+        try (BuildingHeightSource source = source(true)) {
+            assertEquals(7, source.metres(latitude(0), Math.nextDown(WEST)).orElseThrow(), 1e-4);
+        }
+    }
+
+    /** 360 degrees is not a whole number of cells, as in DLR's file, so cells past the line need their own columns. */
+    @Test void anAreaAcrossTheDateLineAgreesWithSinglePoints() throws Exception {
+        fixture.west = -180.0015;
+        fixture.cell = 0.0107;
+        fixture.width = 33646;
+        fixture.height = 16;
+        fixture.sample = (x, y) -> x % 1000 + 1;
+        file = fixture.build();
+        try (BuildingHeightSource source = source(true)) {
+            double latitude = NORTH - 0.02;
+            BuildingHeightSource.Heights area = source.area(latitude, 179.8, latitude, -179.8);
+            for (int step = 0; step <= 4000; step++) {
+                double longitude = 179.8 + step * 0.0001;
+                // Cell lines are the test above; this one is about which column lies past the line.
+                double cells = (longitude >= 0 ? longitude - 179.9985 + 360 : longitude + 180.0015) / fixture.cell;
+                if (Math.abs(cells - Math.rint(cells)) < 1e-6) continue;
+                if (longitude >= 180) longitude -= 360;
+                assertEquals((float) source.metres(latitude, longitude).orElse(Float.NaN), area.at(latitude, longitude), "at " + longitude);
+            }
+        }
+    }
+
+    @Test void anAreaOverTheWestEdgeOfTheMapHasNoDataBeyondIt() throws Exception {
+        try (BuildingHeightSource source = source(true)) {
+            BuildingHeightSource.Heights area = source.area(latitude(1), longitude(-2), latitude(1), longitude(1));
+            assertEquals(4, area.width());
+            assertTrue(Float.isNaN(area.cell(0, 0)) && Float.isNaN(area.cell(1, 0)));
+            assertEquals(10.0, area.cell(2, 0), 1e-4);
+            assertEquals(10.1, area.at(latitude(1), longitude(1)), 1e-4);
+        }
+    }
+
+    @Test void aDamagedCacheFileThatCannotBeDeletedDoesNotBlockItsPlace() throws Exception {
+        try (BuildingHeightSource source = source(true)) {
+            cell(source, 5, 5);
+        }
+        Path tile = cachedFile("tile-0.bin"), folder = tile.getParent();
+        Files.write(tile, new byte[3]);
+        Set<PosixFilePermission> before = Files.getPosixFilePermissions(folder);
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
+        try {
+            assumeFalse(Files.isWritable(folder), "running with rights that ignore permissions");
+            try (BuildingHeightSource source = source(true)) {
+                assertEquals(50.5, cell(source, 5, 5).orElseThrow(), 1e-4);
+            }
+            // The file itself could be written, so it is whole again.
+            try (BuildingHeightSource source = source(false)) {
+                assertEquals(50.5, cell(source, 5, 5).orElseThrow(), 1e-4);
+            }
+        } finally {
+            Files.setPosixFilePermissions(folder, before);
+        }
+    }
+
+    @Test void aReplyWithoutAStrongETagIsRefusedOnceAndAskedAgain() throws Exception {
+        for (Mode odd : new Mode[] {Mode.NO_ETAG, Mode.WEAK_ETAG, Mode.IGNORES_RANGE_NO_ETAG}) {
+            try (BuildingHeightSource source = source(true)) {
+                cell(source, 0, 0);
+                mode = odd;
+                assertThrows(MissingTerrainException.class, () -> cell(source, 0, 16), odd.name());
+                mode = Mode.OK;
+                assertEquals(160.0, cell(source, 0, 16).orElseThrow(), 1e-4, odd.name());
+            }
+            try (Stream<Path> files = Files.walk(cache)) {
+                for (Path path : files.filter(Files::isRegularFile).toList()) Files.delete(path);
+            }
+        }
+    }
+
+    @Test void anEditionMustBeNamedStrongly() {
+        for (String weak : new String[] {null, "", "W/\"one\""}) {
+            assertThrows(RuntimeException.class,
+                    () -> new BuildingHeightSource(uri, weak, cache, true, 4, 2, Duration.ofSeconds(5)).close(), String.valueOf(weak));
+        }
+    }
+
+    @Test void tagsThatArePresentButUnreadableAreRefused() throws Exception {
+        String item = "<GDALMetadata><Item name=\"SCALE\" role=\"scale\" sample=\"0\">%s</Item></GDALMetadata>";
+        fixture.metadata = item.formatted("0.1");
+        file = fixture.build();
+        try (BuildingHeightSource source = source(true)) {
+            assertEquals(50.5, cell(source, 5, 5).orElseThrow(), 1e-4, "role before other attributes");
+        }
+        List<Consumer<HeightFixture>> bad = List.of(
+                f -> f.metadata = item.formatted("a tenth"),
+                f -> f.metadata = item.formatted("0.1") + " ".repeat(9000),
+                f -> f.metadata = "<GDALMetadata><Item role=\"scale\"/></GDALMetadata>",
+                f -> f.noData = "none",
+                f -> f.noData = "",
+                f -> f.noData = "-32767" + " ".repeat(9000),
+                f -> f.wideBits = (1L << 32) + 16,
+                f -> f.offsetPointer = Long.MAX_VALUE - 4,
+                f -> f.modelType = 1);
+        for (int i = 0; i < bad.size(); i++) {
+            HeightFixture broken = new HeightFixture();
+            broken.noData = "-32767";
+            broken.build();
+            bad.get(i).accept(broken);
+            // The fixture fills beyond its edges with the no-data number, so build those cases without edges.
+            broken.width = 32;
+            broken.height = 16;
+            file = broken.build();
+            Path own = cache.resolve("bad" + i);
+            try (BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", own, true, 4, 2, Duration.ofSeconds(5))) {
+                assertThrows(MissingTerrainException.class, () -> cell(source, 5, 5), "case " + i);
+            }
+        }
+    }
+
+    @Test void closingDuringAReadStopsItWithoutBlamingTheHost() throws Exception {
+        BuildingHeightSource source = source(true);
+        cell(source, 0, 0);
+        mode = Mode.STALL;
+        CompletableFuture<Void> reading = CompletableFuture.runAsync(() -> cell(source, 0, 16));
+        assertTrue(stalled.await(5, TimeUnit.SECONDS));
+        int before = requests.size();
+        source.close();
+        assertThrows(ExecutionException.class, () -> reading.get(10, TimeUnit.SECONDS));
+        assertEquals(before, requests.size(), "not asked again");
+        assertFalse(HostBackoff.isDown(uri));
+    }
+
+    @Test void tellsACertificateRefusalFromOtherFailures() {
+        assertTrue(BuildingHeightSource.certificateFailure("javax.net.ssl.SSLHandshakeException: PKIX path building failed"));
+        assertFalse(BuildingHeightSource.certificateFailure("java.net.ConnectException"));
     }
 
     @Test void readsAnAreaAcrossTiles() throws Exception {
@@ -208,14 +408,13 @@ class BuildingHeightSourceTest {
         assertArrayEquals(noisy, CogBlocks.lzw(HeightFixture.compress(noisy), noisy.length));
     }
 
-    @Test void aSparseTileIsNoData() throws Exception {
+    @Test void anEntryOfNothingIsUnreadableNotNoData() throws Exception {
         fixture.sparseLast = true;
         file = fixture.build();
         try (BuildingHeightSource source = source(true)) {
-            assertEquals(OptionalDouble.empty(), cell(source, 33, 17));
-        }
-        try (BuildingHeightSource source = source(false)) {
-            assertEquals(OptionalDouble.empty(), cell(source, 33, 17));
+            assertThrows(MissingTerrainException.class, () -> cell(source, 33, 17));
+            assertEquals(List.of("header.bin"), cached());
+            assertEquals(OptionalDouble.of(0), cell(source, 0, 0), "the others still read");
         }
     }
 
@@ -241,7 +440,7 @@ class BuildingHeightSourceTest {
         try (BuildingHeightSource source = source(true)) {
             cell(source, 5, 5);
         }
-        for (String name : new String[] {"header.bin", "tile-0.bin"}) {
+        for (String name : new String[] {"header.bin", "index-0.bin", "tile-0.bin"}) {
             Path path = cachedFile(name);
             byte[] bytes = Files.readAllBytes(path);
             bytes[bytes.length - 3] ^= 1;
@@ -278,7 +477,7 @@ class BuildingHeightSourceTest {
             }
             file = good;
             assertEquals(OptionalDouble.of(0), cell(source, 0, 0));
-            assertEquals(List.of("header.bin", "tile-0.bin"), cached());
+            assertEquals(List.of("header.bin", "index-0.bin", "tile-0.bin"), cached());
         }
     }
 
@@ -322,7 +521,7 @@ class BuildingHeightSourceTest {
                     () -> source.area(latitude(5), longitude(5), latitude(5), longitude(20)), "never a partial area");
             assertEquals(50.5, cell(source, 5, 5).orElseThrow(), 1e-4);
         }
-        assertEquals(List.of("header.bin", "tile-0.bin"), cached());
+        assertEquals(List.of("header.bin", "index-0.bin", "tile-0.bin"), cached());
     }
 
     @Test void aFailedPieceIsLeftAloneForAWhile() throws Exception {
@@ -340,7 +539,7 @@ class BuildingHeightSourceTest {
             etag = "\"two\"";
             assertThrows(MissingTerrainException.class, () -> cell(source, 20, 0));
         }
-        assertEquals(List.of("header.bin", "tile-0.bin"), cached());
+        assertEquals(List.of("header.bin", "index-0.bin", "tile-0.bin"), cached());
     }
 
     @Test void refusesLayoutsItCannotRead() {

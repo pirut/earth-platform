@@ -83,6 +83,7 @@ final class RangeFiles implements AutoCloseable {
     private final HttpClient http;
     private final Semaphore transfers;
     private final ExecutorService executor;
+    private volatile boolean closed;
     final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), failures = new AtomicLong();
 
     /** @param what what is read, for messages ("Land cover"); {@code agent} names the dataset to servers */
@@ -203,9 +204,15 @@ final class RangeFiles implements AutoCloseable {
                     if (status == 206 || status == 200) {
                         // A mutable mosaic can get a completely different block directory on update.
                         // Never combine its new ranges with an earlier edition's cached offsets.
-                        if (expectedETag != null && !expectedETag.equals(response.headers().firstValue("ETag").orElse(""))) {
-                            editionChanged = new EditionChanged(what + " edition changed at " + uri);
+                        String tag = response.headers().firstValue("ETag").orElse("");
+                        if (expectedETag != null && !expectedETag.equals(tag)) {
                             drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
+                            // Only a ranged reply naming another strong ETag says the file was replaced. A reply
+                            // without one, or with a weak one, is an odd answer: refused, and asked again later.
+                            if (status != 206 || tag.isEmpty() || tag.startsWith("W/")) {
+                                throw new InvalidRangeResponseException("Reply does not name the pinned edition of " + uri);
+                            }
+                            editionChanged = new EditionChanged(what + " edition changed at " + uri);
                             throw editionChanged;
                         }
                         byte[] body = readBoundedBody(
@@ -248,6 +255,8 @@ final class RangeFiles implements AutoCloseable {
                 last = invalid;
                 // Tile-specific response validation failure: never count as a host-wide transport failure.
             } catch (IOException failure) {
+                // Our own close broke it off: no retry, and nothing to hold against the host.
+                if (closed) throw new MissingTerrainException(what + " reader was closed");
                 last = failure;
                 HostBackoff.failed(uri, what, failure);
             } finally {
@@ -492,6 +501,7 @@ final class RangeFiles implements AutoCloseable {
     }
 
     @Override public void close() {
+        closed = true;
         try { http.shutdownNow(); } catch (Throwable ignored) { /* best-effort shutdown */ }
         executor.shutdownNow();
     }

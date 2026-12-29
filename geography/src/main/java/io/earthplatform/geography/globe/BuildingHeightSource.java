@@ -12,12 +12,16 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -28,8 +32,9 @@ import java.util.zip.CRC32;
  * Building heights anywhere on Earth from DLR's World Settlement Footprint 3D, version 2, dataset id
  * {@value #DATASET_ID}: the average height of the buildings in each cell of 2.8 arc-seconds (about
  * 90 m), from 84 degrees north to 56 degrees south. It reads one global BigTIFF of about 2 GB with
- * range requests: the header once, then for each 512-cell tile (about 0.4 degrees) a caller touches,
- * that tile's two table entries and its bytes. The tables themselves (3.8 MB) are never downloaded.
+ * range requests: the header once, then for the 512-cell tiles (about 0.4 degrees) a caller touches,
+ * their bytes, neighbours in a row together, and the pieces of the two block tables that list them
+ * (1024 entries, 12 KB together). The whole tables (3.8 MB) are never downloaded.
  *
  * <p>Three answers are kept apart. A height in metres, which may be 0. No data, where the map has no
  * value: an empty result, or NaN in {@link Heights}. Unreadable, when the server is out, answers
@@ -52,30 +57,54 @@ public final class BuildingHeightSource implements AutoCloseable {
     public static final int MAX_AREA_CELLS = 1024;
 
     private static final int HEADER_BLOCK = 1 << 14, MAX_HEADER_BLOCKS = 8;
-    private static final int TILE_MAGIC = 0x45504854, HEADER_MAGIC = 0x45504848;
+    private static final int TILE_MAGIC = 0x45504854, HEADER_MAGIC = 0x45504848, INDEX_MAGIC = 0x45504849;
     private static final long HEADER_KEY = -1;
+    /** Table entries read and kept together: 8 KB of offsets and 4 KB of sizes in DLR's file. */
+    private static final int PIECE_ENTRIES = 1024;
+    /** Most bytes of neighbouring tiles asked for in one range, and the most unused between two of them. */
+    private static final int MAX_RUN_BYTES = 4 << 20, MAX_GAP = 64;
+    private static final String INTERRUPTED = "Interrupted while reading building heights";
 
     private final URI file;
     private final Path cache;
     private final boolean allowNetwork;
     private final int maxTilesInMemory;
     private final RangeFiles files;
-    private final AtomicBoolean warned = new AtomicBoolean();
+    private final AtomicBoolean warned = new AtomicBoolean(), certificateWarned = new AtomicBoolean();
+    private final LruMap<Long, Piece> pieces = new LruMap<>(16);
+    private final Map<Long, CompletableFuture<Piece>> pieceLoads = new ConcurrentHashMap<>();
     private final LruMap<Long, float[]> memory = new LruMap<>(16);
     private final Map<Long, CompletableFuture<float[]>> tileLoads = new ConcurrentHashMap<>();
     private final Map<Long, CompletableFuture<HeightTiff>> headerLoads = new ConcurrentHashMap<>();
-    /** When a piece that could not be read may be asked for again, by tile, or {@code -1} for the header. */
+    /** When a piece that could not be read may be asked for again: by tile, {@code -1} the header, below that table pieces. */
     private final Map<Long, Long> failedUntil = new ConcurrentHashMap<>();
     /** How long a failed piece is left alone, so a caller asking column by column does not hammer the host. */
     long retryNanos = TimeUnit.SECONDS.toNanos(30);
     private volatile HeightTiff header;
 
     /**
-     * Cells of the map over an area, rows from the north, each row from the west. The first cell's
-     * north-west corner is at {@code north}, {@code west}; NaN where the map has no value.
+     * Cells of the map over an area, rows from the north, each row from the west; NaN where the map has
+     * no value. Cells are the map's own: {@code firstColumn} and {@code firstRow} number the north-west
+     * one from the map's corner at {@code mapWest}, {@code mapNorth}. An area across the line where the
+     * map's columns start again holds {@code split} columns up to it, then those from {@code nextColumn};
+     * otherwise {@code split} is the width.
      */
-    public record Heights(double west, double north, double cellWidth, double cellHeight,
+    public record Heights(double mapWest, double mapNorth, double cellWidth, double cellHeight,
+                          long firstColumn, long firstRow, int split, long nextColumn,
                           int width, int height, float[] metres) {
+        /** The west edge of the first column. */
+        public double west() { return cellWest(0); }
+
+        /** The west edge of a column. */
+        public double cellWest(int x) {
+            Objects.checkIndex(x, width);
+            long column = x < split ? firstColumn + x : nextColumn + x - split;
+            return wrap(mapWest + column * cellWidth);
+        }
+
+        /** The north edge of the first row. */
+        public double north() { return mapNorth - firstRow * cellHeight; }
+
         /** The cell at a column and row. */
         public float cell(int x, int y) {
             Objects.checkIndex(x, width);
@@ -83,12 +112,19 @@ public final class BuildingHeightSource implements AutoCloseable {
             return metres[y * width + x];
         }
 
-        /** The cell covering a place inside the area, or NaN outside it. */
+        /**
+         * The cell covering a place inside the area, or NaN outside it. The same cell as
+         * {@link BuildingHeightSource#metres} reads for that place.
+         */
         public float at(double latitude, double longitude) {
-            double east = longitude - west;
-            east -= Math.floor(east / 360) * 360;
-            int x = (int) Math.floor(east / cellWidth), y = (int) Math.floor((north - latitude) / cellHeight);
-            return x < 0 || y < 0 || x >= width || y >= height ? Float.NaN : metres[y * width + x];
+            if (!Double.isFinite(latitude) || !Double.isFinite(longitude)) return Float.NaN;
+            long column = column(mapWest, cellWidth, longitude), y = row(mapNorth, cellHeight, latitude) - firstRow;
+            long x = column - firstColumn;
+            if (x < 0 || x >= split) {
+                long past = column - nextColumn;
+                x = past >= 0 && past < width - split ? split + past : -1;
+            }
+            return x < 0 || y < 0 || y >= height ? Float.NaN : metres[(int) (y * width + x)];
         }
     }
 
@@ -101,7 +137,7 @@ public final class BuildingHeightSource implements AutoCloseable {
 
     /**
      * @param file             the GeoTIFF's address
-     * @param expectedETag     the edition to accept, or null for any
+     * @param expectedETag     the one edition to accept, a strong ETag
      * @param cacheRoot        optional disk cache directory, or null for memory only
      * @param allowNetwork     false reads only the disk cache
      * @param maxTilesInMemory decoded tiles kept (1 MiB each at 512 cells a side)
@@ -109,6 +145,8 @@ public final class BuildingHeightSource implements AutoCloseable {
     public BuildingHeightSource(URI file, String expectedETag, Path cacheRoot, boolean allowNetwork,
                                 int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
         this.file = Objects.requireNonNull(file);
+        Objects.requireNonNull(expectedETag, "An edition must be pinned, or two could be mixed");
+        if (expectedETag.isBlank() || expectedETag.startsWith("W/")) throw new IllegalArgumentException("Not a strong ETag: " + expectedETag);
         if (maxTilesInMemory < 1 || maxConcurrentTransfers < 1 || timeout.isNegative() || timeout.isZero())
             throw new IllegalArgumentException("Invalid building height source budget");
         this.cache = cacheRoot == null ? null : cacheRoot.resolve(edition(file, expectedETag));
@@ -123,8 +161,8 @@ public final class BuildingHeightSource implements AutoCloseable {
     public OptionalDouble metres(double latitude, double longitude) {
         check(latitude, longitude);
         HeightTiff tiff = header();
-        long x = column(tiff, longitude), y = row(tiff, latitude);
-        if (x < 0 || y < 0 || y >= tiff.height()) return OptionalDouble.empty();
+        long x = column(tiff.west(), tiff.cellWidth(), longitude), y = row(tiff.north(), tiff.cellHeight(), latitude);
+        if (x >= tiff.width() || y < 0 || y >= tiff.height()) return OptionalDouble.empty();
         float[] tile = tile(tiff, y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth());
         float metres = tile[(int) (y % tiff.tileHeight() * tiff.tileWidth() + x % tiff.tileWidth())];
         return Float.isNaN(metres) ? OptionalDouble.empty() : OptionalDouble.of(metres);
@@ -139,46 +177,68 @@ public final class BuildingHeightSource implements AutoCloseable {
         check(north, east);
         if (south > north || east - west >= 360) throw new IllegalArgumentException("Not a small box");
         HeightTiff tiff = header();
-        double from = wrap(west), to = wrap(east);
-        if (to < from) to += 360;
-        long left = (long) Math.floor((from - tiff.west()) / tiff.cellWidth());
-        long right = (long) Math.floor((to - tiff.west()) / tiff.cellWidth());
-        long top = (long) Math.floor((tiff.north() - north) / tiff.cellHeight());
-        long bottom = (long) Math.floor((tiff.north() - south) / tiff.cellHeight());
-        if (right - left + 1 > MAX_AREA_CELLS || bottom - top + 1 > MAX_AREA_CELLS)
-            throw new IllegalArgumentException("Area is more than " + MAX_AREA_CELLS + " cells a side");
-        int width = (int) (right - left + 1), height = (int) (bottom - top + 1);
-        double edge = tiff.west() + left * tiff.cellWidth();
-        long[] columns = new long[width];
-        for (int i = 0; i < width; i++) columns[i] = column(tiff, edge + (i + 0.5) * tiff.cellWidth());
-
-        Map<Long, float[]> tiles = new ConcurrentHashMap<>();
-        for (int j = 0; j < height; j++) {
-            long y = top + j;
-            if (y < 0 || y >= tiff.height()) continue;
-            for (long x : columns) {
-                if (x >= 0) tiles.put(y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth(), new float[0]);
-            }
+        double mapWest = tiff.west(), cellWidth = tiff.cellWidth(), from = wrap(west), to = wrap(east);
+        double span = to < from ? to - from + 360 : to - from;
+        long top = row(tiff.north(), tiff.cellHeight(), north), bottom = row(tiff.north(), tiff.cellHeight(), south);
+        if (span / cellWidth > MAX_AREA_CELLS || bottom - top + 1 > MAX_AREA_CELLS) throw tooLarge();
+        long left = column(mapWest, cellWidth, from), right = column(mapWest, cellWidth, to), next = 0;
+        long split = right - left + 1, wide = split;
+        if (eastOf(mapWest, to) < eastOf(mapWest, from)) {
+            // The columns start again at the antimeridian, or at the west edge of a map that begins east of it.
+            double line = mapWest < -180 ? 180 - mapWest : 360;
+            next = mapWest < -180 ? column(mapWest, cellWidth, -180) : 0;
+            split = (long) Math.ceil(line / cellWidth) - left;
+            wide = split + right - next + 1;
         }
-        List<Runnable> loads = new ArrayList<>(tiles.size());
-        for (long index : new TreeMap<>(tiles).keySet()) loads.add(() -> tiles.put(index, tile(tiff, index)));
+        if (wide > MAX_AREA_CELLS) throw tooLarge();
+        int width = (int) wide, height = (int) (bottom - top + 1), before = (int) split;
+        // The two runs of map columns, as where each starts in the output, in the map, and its length.
+        long[][] runs = {{0, left, before}, {before, next, width - before}};
+
+        TreeSet<Long> columns = new TreeSet<>();
+        for (long[] run : runs) {
+            long end = Math.min(run[1] + run[2], tiff.width()) - 1;
+            if (run[2] <= 0 || end < run[1]) continue;
+            for (long x = run[1] / tiff.tileWidth(); x <= end / tiff.tileWidth(); x++) columns.add(x);
+        }
+        long firstRow = Math.max(0, top), lastRow = Math.min(tiff.height() - 1, bottom);
+        Map<Long, float[]> tiles = new ConcurrentHashMap<>();
+        List<Runnable> loads = new ArrayList<>();
+        for (long y = firstRow / tiff.tileHeight(); firstRow <= lastRow && y <= lastRow / tiff.tileHeight(); y++) {
+            List<Long> row = new ArrayList<>();
+            for (long x : columns) {
+                long index = y * tiff.tilesAcross() + x;
+                if (!row.isEmpty() && row.getLast() != index - 1) {
+                    List<Long> together = row;
+                    loads.add(() -> loadTogether(tiff, together, tiles));
+                    row = new ArrayList<>();
+                }
+                row.add(index);
+            }
+            List<Long> together = row;
+            if (!together.isEmpty()) loads.add(() -> loadTogether(tiff, together, tiles));
+        }
         RangeFiles.all(loads);
 
         float[] metres = new float[width * height];
-        for (int j = 0; j < height; j++) {
-            long y = top + j;
-            for (int i = 0; i < width; i++) {
-                long x = columns[i];
-                if (x < 0 || y < 0 || y >= tiff.height()) {
-                    metres[j * width + i] = Float.NaN;
-                    continue;
+        Arrays.fill(metres, Float.NaN);
+        for (long y = firstRow; y <= lastRow; y++) {
+            int out = (int) (y - top) * width, in = (int) (y % tiff.tileHeight()) * tiff.tileWidth();
+            for (long[] run : runs) {
+                long end = Math.min(run[1] + run[2], tiff.width());
+                for (long x = run[1]; x < end; ) {
+                    int count = (int) Math.min(end - x, tiff.tileWidth() - x % tiff.tileWidth());
+                    float[] tile = tiles.get(y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth());
+                    System.arraycopy(tile, in + (int) (x % tiff.tileWidth()), metres, out + (int) (run[0] + x - run[1]), count);
+                    x += count;
                 }
-                float[] tile = tiles.get(y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth());
-                metres[j * width + i] = tile[(int) (y % tiff.tileHeight() * tiff.tileWidth() + x % tiff.tileWidth())];
             }
         }
-        return new Heights(wrap(edge), tiff.north() - top * tiff.cellHeight(), tiff.cellWidth(), tiff.cellHeight(),
-                width, height, metres);
+        return new Heights(mapWest, tiff.north(), cellWidth, tiff.cellHeight(), left, top, before, next, width, height, metres);
+    }
+
+    private static IllegalArgumentException tooLarge() {
+        return new IllegalArgumentException("Area is more than " + MAX_AREA_CELLS + " cells a side");
     }
 
     public Stats stats() {
@@ -199,16 +259,25 @@ public final class BuildingHeightSource implements AutoCloseable {
         return wrapped >= 180 ? -180 : wrapped;
     }
 
-    /** The map column at a longitude, or -1 where the map does not reach. */
-    private static long column(HeightTiff tiff, double longitude) {
-        double east = longitude - tiff.west();
-        east -= Math.floor(east / 360) * 360;
-        long x = (long) Math.floor(east / tiff.cellWidth());
-        return x < tiff.width() ? x : -1;
+    /** How far east of the map's west edge a longitude is, in degrees. */
+    private static double eastOf(double mapWest, double longitude) {
+        double east = wrap(longitude) - mapWest;
+        if (east < 0) {
+            east += 360;
+            // A hair west of the edge rounds up to a whole turn: that is the edge itself.
+            if (east >= 360) east = 0;
+        }
+        return east;
     }
 
-    private static long row(HeightTiff tiff, double latitude) {
-        return (long) Math.floor((tiff.north() - latitude) / tiff.cellHeight());
+    /** The one rule for which map column holds a longitude. It may be past the map's last. */
+    private static long column(double mapWest, double cellWidth, double longitude) {
+        return (long) Math.floor(eastOf(mapWest, longitude) / cellWidth);
+    }
+
+    /** The one rule for which map row holds a latitude. */
+    private static long row(double mapNorth, double cellHeight, double latitude) {
+        return (long) Math.floor((mapNorth - latitude) / cellHeight);
     }
 
     // Reading --------------------------------------------------------------------------------------
@@ -216,52 +285,125 @@ public final class BuildingHeightSource implements AutoCloseable {
     private HeightTiff header() {
         HeightTiff read = header;
         if (read != null) return read;
-        files.singleFlight(headerLoads, HEADER_KEY, () -> {
-            if (header == null) header = guarded(HEADER_KEY, this::readHeader);
+        flight(headerLoads, HEADER_KEY, () -> {
+            if (header == null) header = guarded(List.of(HEADER_KEY), this::readHeader);
             return header;
         }, "building height header");
         return header;
     }
 
     private float[] tile(HeightTiff tiff, long index) {
-        synchronized (memory) {
-            float[] hit = memory.get(index);
-            if (hit != null) return hit;
-        }
-        return files.singleFlight(tileLoads, index, () -> {
-            synchronized (memory) {
-                float[] hit = memory.get(index);
-                if (hit != null) return hit;
-            }
-            float[] tile = guarded(index, () -> readTile(tiff, index));
-            synchronized (memory) {
-                memory.putAndTrim(index, tile, maxTilesInMemory);
-            }
+        float[] hit = remembered(index);
+        if (hit != null) return hit;
+        return flight(tileLoads, index, () -> {
+            float[] have = remembered(index);
+            if (have != null) return have;
+            float[] tile = guarded(List.of(index), () -> readTile(tiff, index));
+            remember(index, tile);
             return tile;
         }, "building height tile " + index);
     }
 
-    /** Runs a load, turning every failure into a missing piece that is left alone for a while. */
-    private <T> T guarded(long key, RangeFiles.Load<T> load) {
+    /** As {@link RangeFiles#singleFlight}, asking once more if only the caller doing the loading was interrupted. */
+    private <T> T flight(Map<Long, CompletableFuture<T>> flights, long key, RangeFiles.Load<T> load, String what) {
+        try {
+            return files.singleFlight(flights, key, load, what);
+        } catch (MissingTerrainException missing) {
+            if (!INTERRUPTED.equals(missing.getMessage()) || Thread.currentThread().isInterrupted()) throw missing;
+            return files.singleFlight(flights, key, load, what);
+        }
+    }
+
+    private float[] remembered(long index) {
+        synchronized (memory) {
+            return memory.get(index);
+        }
+    }
+
+    private void remember(long index, float[] tile) {
+        synchronized (memory) {
+            memory.putAndTrim(index, tile, maxTilesInMemory);
+        }
+    }
+
+    /**
+     * Loads neighbouring tiles of a row into {@code tiles}, downloading the ones nobody else has or is
+     * loading in as few ranges as they lie in.
+     */
+    private void loadTogether(HeightTiff tiff, List<Long> row, Map<Long, float[]> tiles) {
+        Map<Long, CompletableFuture<float[]>> mine = new LinkedHashMap<>();
+        List<Long> others = new ArrayList<>();
+        for (long index : row) {
+            CompletableFuture<float[]> claim = new CompletableFuture<>();
+            if (remembered(index) != null || !allowNetwork || cooling(index) || cachedTile(index)
+                    || tileLoads.putIfAbsent(index, claim) != null) others.add(index);
+            else mine.put(index, claim);
+        }
+        if (!mine.isEmpty()) {
+            try {
+                Map<Long, float[]> read = guarded(List.copyOf(mine.keySet()), () -> download(tiff, List.copyOf(mine.keySet())));
+                read.forEach((index, tile) -> {
+                    remember(index, tile);
+                    tiles.put(index, tile);
+                    mine.get(index).complete(tile);
+                });
+            } catch (RuntimeException failed) {
+                mine.values().forEach(claim -> claim.completeExceptionally(failed));
+                throw failed;
+            } finally {
+                mine.forEach((index, claim) -> {
+                    claim.completeExceptionally(new MissingTerrainException("Building height tile was not read"));
+                    tileLoads.remove(index, claim);
+                });
+            }
+        }
+        // Only now: nothing is waited for while others may be waiting for us.
+        for (long index : others) tiles.put(index, tile(tiff, index));
+    }
+
+    private boolean cooling(long key) {
         Long until = failedUntil.get(key);
-        if (until != null && System.nanoTime() - until < 0)
+        return until != null && System.nanoTime() - until < 0;
+    }
+
+    /** Runs a load, turning every failure into missing pieces that are left alone for a while. */
+    private <T> T guarded(List<Long> keys, RangeFiles.Load<T> load) {
+        if (keys.stream().anyMatch(this::cooling))
             throw new MissingTerrainException("Building heights could not be read a moment ago; trying again shortly");
         try {
             T value = load.get();
-            failedUntil.remove(key);
+            keys.forEach(failedUntil::remove);
             return value;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new MissingTerrainException("Interrupted while reading building heights");
+            throw new MissingTerrainException(INTERRUPTED);
         } catch (IOException | RuntimeException failure) {
-            failedUntil.put(key, System.nanoTime() + retryNanos);
-            if (allowNetwork && warned.compareAndSet(false, true)) {
-                System.getLogger("earthplatform").log(System.Logger.Level.WARNING,
-                        "Building heights could not be read; places without them count as missing: {0}", failure.toString());
-            }
+            if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException(INTERRUPTED);
+            long until = System.nanoTime() + retryNanos;
+            keys.forEach(key -> failedUntil.put(key, until));
+            report(failure.toString());
             if (failure instanceof MissingTerrainException missing) throw missing;
             throw new MissingTerrainException("Building heights could not be read: " + failure);
         }
+    }
+
+    private void report(String failure) {
+        if (!allowNetwork) return;
+        System.Logger log = System.getLogger("earthplatform");
+        if (certificateFailure(failure)) {
+            if (certificateWarned.compareAndSet(false, true)) {
+                log.log(System.Logger.Level.WARNING, "Building heights are unavailable: this Java does not trust the "
+                        + "certificate of {0}. DLR''s is issued under \"HARICA TLS RSA Root CA 2021\", which some Java "
+                        + "builds lack. Run the game with a newer Java 21 build that has it, such as Temurin.", file.getHost());
+            }
+        } else if (warned.compareAndSet(false, true)) {
+            log.log(System.Logger.Level.WARNING, "Building heights could not be read; places without them count as missing: {0}", failure);
+        }
+    }
+
+    /** Whether a failed download's description says the server's certificate was refused. */
+    static boolean certificateFailure(String failure) {
+        return failure.contains("PKIX path") || failure.contains("CertPathBuilderException") || failure.contains("CertificateException");
     }
 
     private byte[] fetch(long offset, int length) throws IOException, InterruptedException {
@@ -279,7 +421,9 @@ public final class BuildingHeightSource implements AutoCloseable {
                 ByteBuffer in = checked(DiskCache.read(cached), HEADER_MAGIC);
                 while (in.hasRemaining()) {
                     long block = in.getLong();
-                    byte[] bytes = new byte[in.getInt()];
+                    int length = in.getInt();
+                    if (length < 0 || length > HEADER_BLOCK || length > in.remaining()) throw new IOException("Damaged cache file");
+                    byte[] bytes = new byte[length];
                     in.get(bytes);
                     blocks.put(block, bytes);
                 }
@@ -288,7 +432,7 @@ public final class BuildingHeightSource implements AutoCloseable {
                 return tiff;
             } catch (IOException | RuntimeException corrupt) {
                 blocks.clear();
-                Files.deleteIfExists(cached);
+                discard(cached);
             }
         }
         HeightTiff tiff = HeightTiff.read((offset, length) -> slice(blocks, offset, length, true));
@@ -297,7 +441,7 @@ public final class BuildingHeightSource implements AutoCloseable {
             for (byte[] block : blocks.values()) size += 12 + block.length;
             ByteBuffer out = ByteBuffer.allocate(size);
             blocks.forEach((block, bytes) -> out.putLong(block).putInt(bytes.length).put(bytes));
-            DiskCache.save(cached, sealed(HEADER_MAGIC, out.array()));
+            store(cached, sealed(HEADER_MAGIC, out.array()));
         }
         return tiff;
     }
@@ -322,48 +466,164 @@ public final class BuildingHeightSource implements AutoCloseable {
         return out.array();
     }
 
+    private boolean cachedTile(long index) {
+        return cache != null && Files.isRegularFile(cache.resolve("tile-" + index + ".bin"), LinkOption.NOFOLLOW_LINKS);
+    }
+
     private float[] readTile(HeightTiff tiff, long index) throws IOException, InterruptedException {
-        Path cached = cache == null ? null : cache.resolve("tile-" + index + ".bin");
-        if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
+        if (cachedTile(index)) {
+            Path cached = cache.resolve("tile-" + index + ".bin");
             try {
                 ByteBuffer in = checked(DiskCache.read(cached), TILE_MAGIC);
                 byte[] stored = new byte[in.remaining()];
                 in.get(stored);
-                float[] tile = stored.length == 0 ? empty(tiff) : tiff.decode(stored);
+                float[] tile = tiff.decode(stored);
                 files.diskHits.incrementAndGet();
                 return tile;
             } catch (IOException | RuntimeException corrupt) {
-                Files.deleteIfExists(cached);
+                discard(cached);
             }
         }
-        long offset = entry(tiff, tiff.offsets(), index), count = entry(tiff, tiff.counts(), index);
-        byte[] stored = new byte[0];
-        float[] tile;
-        if (offset == 0 && count == 0) {
-            // A sparse tile, never written: no data all over.
-            tile = empty(tiff);
-        } else {
-            // LZW makes at worst about one and a half times what it was given.
-            if (offset < 16 || count < 1 || count > tiff.tileBytes() * 2L + 1024 || offset > Long.MAX_VALUE - count)
-                throw new IOException("Bad height tile entry " + offset + "+" + count);
-            stored = fetch(offset, (int) count);
-            if (stored.length != count) throw new IOException("Height tile is cut short");
-            tile = tiff.decode(stored);
+        return download(tiff, List.of(index)).get(index);
+    }
+
+    /** The tiles, in order of index, one range for each stretch of them that lies together in the file. */
+    private Map<Long, float[]> download(HeightTiff tiff, List<Long> indices) throws IOException, InterruptedException {
+        Map<Long, float[]> tiles = new LinkedHashMap<>();
+        // A piece with a bad entry is not kept by the source, so hold it for the length of this load.
+        Map<Long, Piece> read = new HashMap<>();
+        for (int first = 0; first < indices.size(); ) {
+            long start = entry(tiff, indices.get(first), read)[0], end = start;
+            List<long[]> run = new ArrayList<>();
+            while (first + run.size() < indices.size()) {
+                long index = indices.get(first + run.size());
+                long[] entry = entry(tiff, index, read);
+                if (!run.isEmpty() && (entry[0] < end || entry[0] - end > MAX_GAP || entry[0] + entry[1] - start > MAX_RUN_BYTES)) break;
+                run.add(new long[] {index, entry[0], entry[1]});
+                end = entry[0] + entry[1];
+            }
+            byte[] bytes;
+            try {
+                bytes = fetch(start, (int) (end - start));
+            } catch (MissingTerrainException missing) {
+                // Past the file's end: the table piece that sent us there cannot be right.
+                if (missing.getMessage().contains("HTTP 416")) forget(run);
+                throw missing;
+            }
+            try {
+                if (bytes.length != end - start) throw new IOException("Height tile is cut short");
+                for (long[] tile : run) {
+                    byte[] stored = Arrays.copyOfRange(bytes, (int) (tile[1] - start), (int) (tile[1] - start + tile[2]));
+                    tiles.put(tile[0], tiff.decode(stored));
+                    if (cache != null) store(cache.resolve("tile-" + tile[0] + ".bin"), sealed(TILE_MAGIC, stored));
+                }
+            } catch (IOException bad) {
+                forget(run);
+                throw bad;
+            }
+            first += run.size();
         }
-        if (cached != null) DiskCache.save(cached, sealed(TILE_MAGIC, stored));
-        return tile;
+        return tiles;
     }
 
-    private long entry(HeightTiff tiff, HeightTiff.Table table, long index) throws IOException, InterruptedException {
-        byte[] bytes = fetch(table.position(index), table.entryBytes());
-        if (bytes.length != table.entryBytes()) throw new IOException("Height tile table is cut short");
-        return table.value(bytes, tiff.order());
+    /** A tile's place and size in the file, refused when the table says something impossible. */
+    private long[] entry(HeightTiff tiff, long index, Map<Long, Piece> read) throws IOException {
+        Piece piece = read.computeIfAbsent(index / PIECE_ENTRIES, number -> piece(tiff, number));
+        int at = (int) (index % PIECE_ENTRIES);
+        long offset = piece.offsets[at], count = piece.counts[at];
+        if (!possible(tiff, offset, count)) throw new IOException("Bad height tile entry " + offset + "+" + count);
+        return new long[] {offset, count};
     }
 
-    private static float[] empty(HeightTiff tiff) {
-        float[] tile = new float[tiff.tileWidth() * tiff.tileHeight()];
-        java.util.Arrays.fill(tile, Float.NaN);
-        return tile;
+    // DLR's file leaves no tile out, so an entry of nothing is a bad answer, not an empty tile.
+    // LZW makes at worst about one and a half times what it was given.
+    private static boolean possible(HeightTiff tiff, long offset, long count) {
+        return offset >= 16 && count >= 1 && count <= tiff.tileBytes() * 2L + 1024 && offset <= Long.MAX_VALUE - count;
+    }
+
+    private record Piece(long[] offsets, long[] counts) {}
+
+    private Piece piece(HeightTiff tiff, long number) {
+        synchronized (pieces) {
+            Piece hit = pieces.get(number);
+            if (hit != null) return hit;
+        }
+        return flight(pieceLoads, number, () -> {
+            synchronized (pieces) {
+                Piece hit = pieces.get(number);
+                if (hit != null) return hit;
+            }
+            return guarded(List.of(-2 - number), () -> readPiece(tiff, number));
+        }, "building height table");
+    }
+
+    /** One piece of both tables. It is kept only when every entry in it could be true. */
+    private Piece readPiece(HeightTiff tiff, long number) throws IOException {
+        long first = number * PIECE_ENTRIES;
+        int entries = (int) Math.min(PIECE_ENTRIES, (long) tiff.tilesAcross() * tiff.tilesDown() - first);
+        HeightTiff.Table offsets = tiff.offsets(), counts = tiff.counts();
+        int split = entries * offsets.entryBytes(), length = split + entries * counts.entryBytes();
+        Path cached = cache == null ? null : cache.resolve("index-" + number + ".bin");
+        byte[] bytes = null;
+        if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                ByteBuffer in = checked(DiskCache.read(cached), INDEX_MAGIC);
+                if (in.remaining() != length) throw new IOException("Damaged cache file");
+                bytes = new byte[length];
+                in.get(bytes);
+                files.diskHits.incrementAndGet();
+            } catch (IOException | RuntimeException corrupt) {
+                bytes = null;
+                discard(cached);
+            }
+        }
+        boolean read = bytes != null;
+        if (!read) {
+            byte[] both = new byte[length];
+            RangeFiles.all(List.of(
+                    () -> fetchInto(both, 0, offsets.position(first), split),
+                    () -> fetchInto(both, split, counts.position(first), length - split)));
+            bytes = both;
+        }
+        Piece piece = new Piece(new long[entries], new long[entries]);
+        boolean whole = true;
+        for (int i = 0; i < entries; i++) {
+            int at = i * offsets.entryBytes(), size = split + i * counts.entryBytes();
+            piece.offsets[i] = offsets.value(Arrays.copyOfRange(bytes, at, at + offsets.entryBytes()), tiff.order());
+            piece.counts[i] = counts.value(Arrays.copyOfRange(bytes, size, size + counts.entryBytes()), tiff.order());
+            whole &= possible(tiff, piece.offsets[i], piece.counts[i]);
+        }
+        if (whole) {
+            synchronized (pieces) {
+                pieces.putAndTrim(number, piece, 16);
+            }
+            if (!read && cached != null) store(cached, sealed(INDEX_MAGIC, bytes));
+        }
+        return piece;
+    }
+
+    private void fetchInto(byte[] out, int at, long offset, int length) {
+        try {
+            byte[] bytes = fetch(offset, length);
+            if (bytes.length != length) throw new IOException("Height tile table is cut short");
+            System.arraycopy(bytes, 0, out, at, length);
+        } catch (IOException failed) {
+            throw new MissingTerrainException("Building height table could not be read: " + failed);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new MissingTerrainException(INTERRUPTED);
+        }
+    }
+
+    /** Drops the table pieces that pointed at tiles which turned out wrong. */
+    private void forget(List<long[]> run) {
+        for (long[] tile : run) {
+            long number = tile[0] / PIECE_ENTRIES;
+            synchronized (pieces) {
+                pieces.remove(number);
+            }
+            if (cache != null) discard(cache.resolve("index-" + number + ".bin"));
+        }
     }
 
     // Cache files ----------------------------------------------------------------------------------
@@ -373,6 +633,29 @@ public final class BuildingHeightSource implements AutoCloseable {
         CRC32 crc = new CRC32();
         crc.update(bytes);
         return ByteBuffer.allocate(8 + bytes.length).putInt(magic).putInt((int) crc.getValue()).put(bytes).array();
+    }
+
+    /** Removes a bad cache file if the system lets it go. One that stays is still refused by its checksum. */
+    private static void discard(Path cached) {
+        try {
+            Files.deleteIfExists(cached);
+        } catch (IOException | RuntimeException held) {
+            // The download that follows goes ahead all the same.
+        }
+    }
+
+    /**
+     * Saves a cache file. A damaged file that is held open can survive the usual replace, which keeps
+     * what is there, so that one is written over where it lies if the system allows.
+     */
+    private static void store(Path path, byte[] bytes) {
+        DiskCache.save(path, bytes);
+        try {
+            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && !Arrays.equals(Files.readAllBytes(path), bytes))
+                Files.write(path, bytes);
+        } catch (IOException | RuntimeException held) {
+            // Read again from the server next time.
+        }
     }
 
     private static ByteBuffer checked(byte[] file, int magic) throws IOException {
