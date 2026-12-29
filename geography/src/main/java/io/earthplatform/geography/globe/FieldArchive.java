@@ -206,13 +206,14 @@ final class FieldArchive implements AutoCloseable {
             }
         }
         if (!online) throw new MissingTerrainException("Field shapes are not in the cache and downloads are off");
-        boolean[] otherTotal = new boolean[1];
+        int[] otherTotals = new int[1];
         byte[] stored;
         try {
-            stored = download(offset, length, response -> verify(edition, offset, length, otherTotal, response));
+            stored = download(offset, length, response -> verify(edition, offset, length, otherTotals, response));
         } catch (MissingTerrainException failed) {
-            // Still another total under the same tag after every try: the file was replaced after all.
-            if (!otherTotal[0]) throw failed;
+            // Another total under the same tag on every try: the file was replaced after all. Any other
+            // outcome ends the read or uses up a try, so fewer says nothing about the file.
+            if (otherTotals[0] < RangeFiles.TRIES) throw failed;
             forget(edition);
             throw new RangeFiles.EditionChanged("Field shapes file was replaced at " + archive);
         }
@@ -246,7 +247,7 @@ final class FieldArchive implements AutoCloseable {
      * version, or no such range, says the file was replaced; anything else, such as a sign-in page, is a
      * failed download. A range of this version that is not the one asked for is tried again.
      */
-    private void verify(Edition edition, long offset, int asked, boolean[] otherTotal, HttpResponse<?> response) {
+    private void verify(Edition edition, long offset, int asked, int[] otherTotals, HttpResponse<?> response) {
         if (response.statusCode() == 200) {
             long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
             if (edition.version.equals(new Version(response.headers().firstValue("ETag").orElse(""), length))) return;
@@ -257,8 +258,9 @@ final class FieldArchive implements AutoCloseable {
             if (now == null) return;
             // A strong tag names the bytes, so under the same one another length or total is a bad reply.
             if (now.etag().equals(edition.version.etag())) {
-                otherTotal[0] = now.length() != edition.version.length();
-                if (!otherTotal[0] && range(response).length() == asked) return;
+                boolean otherTotal = now.length() != edition.version.length();
+                if (otherTotal) otherTotals[0]++;
+                if (!otherTotal && range(response).length() == asked) return;
                 throw new UncheckedIOException(new RangeFiles.InvalidRangeResponseException(
                         "Field shapes server sent the wrong range of " + archive));
             }

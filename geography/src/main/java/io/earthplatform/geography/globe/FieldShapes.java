@@ -83,7 +83,7 @@ public final class FieldShapes implements AutoCloseable {
         int x0 = tile(column(west, world) - reach), x1 = tile(column(east, world) + reach);
         int y0 = Math.max(0, tile(row(top, world) - reach)), y1 = Math.min((1 << zoom) - 1, tile(row(bottom, world) + reach));
         int wide = x1 - x0 + 1, high = y1 - y0 + 1;
-        if ((long) wide * high > MAX_TILES) throw new IllegalArgumentException("Field area too large: " + wide + " by " + high + " tiles");
+        if (wide > 1 << zoom || (long) wide * high > MAX_TILES) throw new IllegalArgumentException("Field area too large: " + wide + " by " + high + " tiles");
         FieldArchive.Edition edition = archive.edition();
         FieldTile[] tiles = new FieldTile[wide * high];
         List<Runnable> loads = new ArrayList<>(tiles.length);

@@ -82,6 +82,8 @@ final class RangeFiles implements AutoCloseable {
     }
     private final Duration timeout;
     private final long maxFallbackBytes;
+    /** Times a read is tried before it fails. */
+    static final int TRIES = 3;
     private final HttpClient http;
     private final Semaphore transfers;
     private final ExecutorService executor;
@@ -202,8 +204,8 @@ final class RangeFiles implements AutoCloseable {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).header("User-Agent", "earth-platform/" + agent)
                 .header("Range", "bytes=" + offset + "-" + rangeEnd).GET().build();
         IOException last = null;
-        // Three tries for ordinary failures; a host asking us to slow down is waited out a few more times.
-        for (int attempt = 0, slowed = 0; attempt < 3; attempt++) {
+        // TRIES tries for ordinary failures; a host asking us to slow down is waited out a few more times.
+        for (int attempt = 0, slowed = 0; attempt < TRIES; attempt++) {
             checkEdition();
             if (attempt > 0) Thread.sleep(250L << attempt);
             HostBackoff.await(uri);

@@ -153,6 +153,8 @@ final class FieldFixture {
         volatile long delay;
         /** The first byte asked for by each request. */
         final List<Long> asked = new CopyOnWriteArrayList<>();
+        /** What to do with the next requests, one each: a status, "page", "total" (the wrong one), "range" or nothing. */
+        final java.util.Queue<String> script = new java.util.concurrent.ConcurrentLinkedQueue<>();
         final URI uri;
 
         Server(byte[] file) throws IOException {
@@ -170,7 +172,12 @@ final class FieldFixture {
                         held.add(latch);
                         latch.await(30, java.util.concurrent.TimeUnit.SECONDS);
                     }
-                    byte[] wall = page;
+                    String next = script.poll();
+                    if ("403".equals(next) || "500".equals(next)) {
+                        exchange.sendResponseHeaders(Integer.parseInt(next), -1);
+                        return;
+                    }
+                    byte[] wall = "page".equals(next) ? new byte[] {'n', 'o'} : page;
                     if (wall != null && (!pageAtStartOnly || from == 0)) {
                         exchange.sendResponseHeaders(200, wall.length);
                         exchange.getResponseBody().write(wall);
@@ -188,7 +195,8 @@ final class FieldFixture {
                     }
                     int to = (int) Math.min(Long.parseLong(range[1]) + 1, now.length);
                     if (etag != null) exchange.getResponseHeaders().add("ETag", etag);
-                    exchange.getResponseHeaders().add("Content-Range", badRanges.getAndDecrement() > 0 ? String.format(badRange, from, to - 1, now.length)
+                    String wrong = "total".equals(next) ? "bytes %1$d-%2$d/999999" : "range".equals(next) ? "bytes nonsense" : null;
+                    exchange.getResponseHeaders().add("Content-Range", wrong != null ? String.format(wrong, from, to - 1) : badRanges.getAndDecrement() > 0 ? String.format(badRange, from, to - 1, now.length)
                             : "bytes " + from + "-" + (to - 1) + "/" + now.length);
                     exchange.sendResponseHeaders(206, to - from);
                     exchange.getResponseBody().write(Arrays.copyOfRange(now, (int) from, to));

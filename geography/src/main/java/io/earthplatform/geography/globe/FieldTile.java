@@ -232,6 +232,8 @@ final class FieldTile {
      * are marked; an edge the ring already had there is not.
      */
     static Ring clip(double[] ring) {
+        // Asked before the cut as well, while the points are whole numbers and a slanted line shows exactly.
+        if (onOneLine(ring)) return null;
         boolean[] cut = new boolean[ring.length / 2];
         for (int side = 0; side < 4; side++) {
             int axis = side & 1;
@@ -271,11 +273,38 @@ final class FieldTile {
             ring = Arrays.copyOf(out, n);
             cut = Arrays.copyOf(made, n / 2);
         }
-        // A ring that only ran along the outside is left flat against the square's side: it covers nothing.
-        // Not told by the area: the halves of a ring that crosses itself can add up to none.
-        boolean wide = false, high = false;
-        for (int i = 0; i < ring.length; i += 2) { wide |= ring[i] != ring[0]; high |= ring[i + 1] != ring[1]; }
-        return wide && high ? new Ring(ring, cut) : null;
+        // A ring that only ran along the outside is left against the square's sides, covering nothing.
+        return onOneLine(ring) || emptyAlongSides(ring) ? null : new Ring(ring, cut);
+    }
+
+    /** Whether every point is on the line through the first two that differ. */
+    private static boolean onOneLine(double[] ring) {
+        double dx = 0, dy = 0;
+        for (int i = 2; i < ring.length; i += 2) {
+            double x = ring[i] - ring[0], y = ring[i + 1] - ring[1];
+            if (dx == 0 && dy == 0) {
+                dx = x;
+                dy = y;
+            } else if (dx * y != dy * x) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether every edge runs along a side of the square and together they enclose nothing, as when a ring
+     * from the margin round a corner is cut. Not told by the area alone: the halves of a ring that crosses
+     * itself can add up to none.
+     */
+    private static boolean emptyAlongSides(double[] ring) {
+        double area = 0;
+        for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+            boolean along = ring[i] == ring[j] && (ring[i] == 0 || ring[i] == EXTENT)
+                    || ring[i + 1] == ring[j + 1] && (ring[i + 1] == 0 || ring[i + 1] == EXTENT);
+            if (!along) return false;
+            area += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
+        }
+        // A ring that does enclose something along the sides holds the whole square, far more than rounding.
+        return Math.abs(area) < 1;
     }
 
     private static boolean inside(double value, double line, boolean keepAbove) {

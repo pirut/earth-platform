@@ -624,6 +624,58 @@ class FieldShapesTest {
         }
     }
 
+    @Test void onlyAnotherTotalOnEveryTryMeansTheFileWasReplaced(@TempDir Path cache) throws Exception {
+        String[][] mixed = {{"total", "total", "403"}, {"total", "page"}, {"total", "500", "500"}, {"total", "total", "500"},
+                {"500", "total", "total"}, {"total", "total", "range"}};
+        for (int i = 0; i < mixed.length; i++) {
+            String told = String.join(", ", mixed[i]);
+            try (FieldFixture.Server server = new FieldFixture.Server(twoTiles());
+                 FieldShapes shapes = open(server, cache.resolve(Integer.toString(i)))) {
+                assertEquals("30ABC_0_0-7", at(shapes, X, 3500, 2000).name(), "the index and the first tile are now held");
+                server.script.addAll(List.of(mixed[i]));
+                assertThrows(MissingTerrainException.class, () -> at(shapes, X + 1, 500, 2000), told);
+                server.status = 500;
+                int asked = server.asked.size();
+                assertEquals("30ABC_0_0-7", at(shapes, X, 3500, 2000).name(), "the cached tile still answers: " + told);
+                assertEquals(asked, server.asked.size(), told);
+                server.status = 0;
+                server.script.clear();
+                HostBackoff.clear(server.uri);
+                assertEquals("30ABC_0_0-7", at(shapes, X + 1, 500, 2000).name(), told);
+                assertEquals(1, server.asked.stream().filter(from -> from == 0).count(), "no new header: " + told);
+            }
+        }
+        try (FieldFixture.Server server = new FieldFixture.Server(twoTiles()); FieldShapes shapes = open(server, cache.resolve("all"))) {
+            assertFalse(at(shapes, X + 200, 2000, 2000).inField());
+            server.script.addAll(List.of("total", "total", "total"));
+            assertEquals("30ABC_0_0-7", at(shapes, X + 1, 500, 2000).name(), "read again from the header");
+            assertEquals(2, server.asked.stream().filter(from -> from == 0).count());
+        }
+    }
+
+    private static FieldTile ring(int... points) throws IOException { return FieldTile.read(FieldFixture.tile(one("a", points))); }
+
+    @Test void ringsThatCoverNothingAreDropped() throws Exception {
+        // Margin rings, beyond one side, round a corner and round three sides: cut, they only run along the sides.
+        assertTrue(ring(-50, 100, 0, 100, 0, 300, -50, 300).fields.isEmpty(), "one side");
+        assertTrue(ring(-50, 200, 0, 200, 0, 0, 200, 0, 200, -50, -50, -50).fields.isEmpty(), "two sides");
+        assertTrue(ring(-50, 200, 0, 200, 0, 0, 4096, 0, 4096, 200, 4146, 200, 4146, -50, -50, -50).fields.isEmpty(), "three sides");
+        assertTrue(ring(3900, 4146, 3900, 4096, 4096, 4096, 4096, 3933, 4146, 3933, 4146, 4146).fields.isEmpty(), "the far corner");
+        assertTrue(ring(0, 100, 100, 200, 200, 300).fields.isEmpty(), "one slanted line");
+        assertTrue(ring(-30, -17, 100, 200, 230, 417).fields.isEmpty(), "one slanted line, cut");
+        assertEquals(1, ring(-64, -64, 4160, -64, 4160, 4160, -64, 4160).fields.size(), "the whole tile");
+        assertEquals(1, ring(0, 0, 4096, 0, 4096, 4096, 0, 4096).fields.size(), "the whole tile, drawn on its sides");
+        assertEquals(1, ring(100, 100, 300, 300, 300, 100, 100, 300).fields.size(), "a bow tie");
+    }
+
+    @Test void anAreaWiderThanTheWorldIsRefused(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = new FieldFixture.Server(twoTiles());
+             FieldShapes shapes = new FieldShapes(server.uri, cache, true, Duration.ofSeconds(5), 0)) {
+            assertThrows(IllegalArgumentException.class, () -> shapes.area(-1, -180, 1, 180));
+            assertEquals(0, server.asked.size());
+        }
+    }
+
     private static FieldFixture.Server normandyServer() throws IOException {
         byte[] stored;
         try (var in = FieldShapesTest.class.getResourceAsStream("/fields/normandy-13-4100-2809.mvt.gz")) {
