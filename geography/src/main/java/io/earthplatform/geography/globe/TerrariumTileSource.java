@@ -93,6 +93,8 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
     /** Better sources laid over the composite, in order; see {@link ElevationLayer}. */
     private final java.util.List<ElevationLayer> layers;
     private final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), memoryHits = new AtomicLong(), failures = new AtomicLong();
+    /** Neighbours that could not be had, so a tile was mended without them. Kept apart from {@code failures}, which {@code EarthStatus} acts on. */
+    private final AtomicLong neighbourFailures = new AtomicLong();
 
     /**
      * @param base            URI prefix; tiles are fetched from {@code base + z/x/y.png}
@@ -655,8 +657,10 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         try {
             return raw(zoom, Math.floorMod(x, 1 << zoom), y);
         } catch (IOException | RuntimeException missing) {
+            neighbourFailures.incrementAndGet();
             return null;
         } catch (InterruptedException interrupted) {
+            neighbourFailures.incrementAndGet();
             Thread.currentThread().interrupt();
             return null;
         }
