@@ -26,6 +26,8 @@ final class HeightFixture {
     long wideBits;
     /** Replaces where the directory says the offset table is, when not 0. */
     long offsetPointer;
+    /** Directory entries written with another type and count than their bytes have: tag to {type, count}. */
+    final Map<Integer, long[]> mislabelled = new HashMap<>();
     String scale = "0.100000000000000006";
     String noData = "-32767";
     /** Raw sample at a column and row. */
@@ -109,9 +111,10 @@ final class HeightFixture {
         if (big) out.putLong(entries.size());
         else out.putShort((short) entries.size());
         for (Entry entry : entries) {
-            out.putShort((short) entry.tag).putShort((short) entry.type);
-            if (big) out.putLong(entry.count);
-            else out.putInt(entry.count);
+            long[] label = mislabelled.getOrDefault(entry.tag, new long[] {entry.type, entry.count});
+            out.putShort((short) entry.tag).putShort((short) label[0]);
+            if (big) out.putLong(label[1]);
+            else out.putInt((int) label[1]);
             int field = out.position();
             if (entry.value == null) {
                 long table = entry.tag != 324 ? countTable : offsetPointer != 0 ? offsetPointer : offsetTable;

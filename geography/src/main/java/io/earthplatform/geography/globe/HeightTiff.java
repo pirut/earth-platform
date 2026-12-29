@@ -1,13 +1,21 @@
 package io.earthplatform.geography.globe;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.helpers.DefaultHandler;
 
 /**
  * The layout of a tiled single-band integer GeoTIFF of heights, for {@link BuildingHeightSource}:
@@ -107,6 +115,8 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
         long[] keys = values.integers(34735, 512);
         boolean model = false, geographic = false, pixelIsPoint = false;
         if (keys != null) {
+            if (keys.length < 4 || keys[3] < 0 || keys[3] > (keys.length - 4) / 4)
+                throw new IOException("Height raster's geographic keys are cut off");
             for (int k = 4; k + 3 < keys.length; k += 4) {
                 if (keys[k] == 1024) model = keys[k + 3] == 2;
                 if (keys[k] == 1025) pixelIsPoint = keys[k + 3] == 2;
@@ -118,10 +128,11 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
             west -= pixel[0] / 2;
             north += pixel[1] / 2;
         }
-        if (!(west >= -181 && west <= 181 && north >= -91 && north <= 91))
+        if (!(west >= -181 && west <= 180 && north >= -91 && north <= 91))
             throw new IOException("Height raster corner is off the globe");
 
-        String metadata = values.text(42112), none = values.text(42113);
+        Document metadata = parse(values.text(42112));
+        String none = values.text(42113);
         double scale = item(metadata, "scale", 1), shift = item(metadata, "offset", 0);
         double noData = Double.NaN;
         if (none != null && !none.trim().equalsIgnoreCase("nan")) {
@@ -157,14 +168,18 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
         }
 
         long integer(int tag, long otherwise) throws IOException, InterruptedException {
-            long[] values = integers(tag, 1);
-            return values == null || values.length == 0 ? otherwise : values[0];
+            Field field = fields.get(tag);
+            if (field == null) return otherwise;
+            if (field.count != 1) throw new IOException("Unreadable TIFF tag " + tag);
+            return integers(tag, 1)[0];
         }
 
         /** Up to {@code most} whole numbers of a tag, or null when the file has none. */
         long[] integers(int tag, int most) throws IOException, InterruptedException {
             Field field = fields.get(tag);
-            if (field == null || field.type != 3 && field.type != 4 && field.type != 16) return null;
+            if (field == null) return null;
+            if (field.type != 3 && field.type != 4 && field.type != 16 || field.count < 1)
+                throw new IOException("Unreadable TIFF tag " + tag);
             int count = (int) Math.min(field.count, most);
             ByteBuffer in = load(field, count);
             long[] out = new long[count];
@@ -194,27 +209,42 @@ record HeightTiff(ByteOrder order, int width, int height, int tileWidth, int til
             ByteBuffer in = load(field, (int) field.count);
             String text = StandardCharsets.UTF_8.decode(in).toString();
             int end = text.indexOf('\0');
-            return end < 0 ? text : text.substring(0, end);
+            if (end < 0) throw new IOException("TIFF text tag " + tag + " is cut off");
+            return text.substring(0, end);
         }
     }
 
-    private static final Pattern ITEM = Pattern.compile("<Item\\b([^>]*)>([^<]*)</Item>");
+    /** GDAL's metadata as XML, or null when the file has none. */
+    private static Document parse(String metadata) throws IOException {
+        if (metadata == null) return null;
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newDefaultInstance();
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            // Throws what is fatal without printing it.
+            builder.setErrorHandler(new DefaultHandler());
+            return builder.parse(new InputSource(new StringReader(metadata)));
+        } catch (ParserConfigurationException | SAXException bad) {
+            throw new IOException("Unreadable height metadata", bad);
+        }
+    }
 
     /** The number in the metadata item with this role, or {@code otherwise} when no item has it. */
-    private static double item(String metadata, String role, double otherwise) throws IOException {
-        if (metadata == null || !metadata.contains("role=\"" + role + "\"")) return otherwise;
-        Matcher found = ITEM.matcher(metadata);
-        while (found.find()) {
-            if (!found.group(1).contains("role=\"" + role + "\"")) continue;
+    private static double item(Document metadata, String role, double otherwise) throws IOException {
+        if (metadata == null) return otherwise;
+        NodeList items = metadata.getElementsByTagName("Item");
+        for (int i = 0; i < items.getLength(); i++) {
+            Element item = (Element) items.item(i);
+            if (!item.getAttribute("role").equals(role)) continue;
             try {
-                double value = Double.parseDouble(found.group(2).trim());
+                double value = Double.parseDouble(item.getTextContent().trim());
                 if (Double.isFinite(value) && (value > 0 || !role.equals("scale"))) return value;
             } catch (NumberFormatException bad) {
                 // Refused below.
             }
-            break;
+            throw new IOException("Unreadable height " + role);
         }
-        throw new IOException("Unreadable height " + role);
+        return otherwise;
     }
 
     private static Table table(Field field, long tiles) throws IOException {

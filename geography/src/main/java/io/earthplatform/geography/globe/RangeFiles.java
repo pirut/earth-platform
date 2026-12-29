@@ -84,6 +84,7 @@ final class RangeFiles implements AutoCloseable {
     private final Semaphore transfers;
     private final ExecutorService executor;
     private volatile boolean closed;
+    private boolean strict;
     final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), failures = new AtomicLong();
 
     /** @param what what is read, for messages ("Land cover"); {@code agent} names the dataset to servers */
@@ -206,13 +207,12 @@ final class RangeFiles implements AutoCloseable {
                         // Never combine its new ranges with an earlier edition's cached offsets.
                         String tag = response.headers().firstValue("ETag").orElse("");
                         if (expectedETag != null && !expectedETag.equals(tag)) {
-                            drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
-                            // Only a ranged reply naming another strong ETag says the file was replaced. A reply
-                            // without one, or with a weak one, is an odd answer: refused, and asked again later.
-                            if (status != 206 || tag.isEmpty() || tag.startsWith("W/")) {
+                            if (strict && (status != 206 || tag.isEmpty() || tag.startsWith("W/"))) {
+                                drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
                                 throw new InvalidRangeResponseException("Reply does not name the pinned edition of " + uri);
                             }
                             editionChanged = new EditionChanged(what + " edition changed at " + uri);
+                            drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
                             throw editionChanged;
                         }
                         byte[] body = readBoundedBody(
@@ -256,7 +256,7 @@ final class RangeFiles implements AutoCloseable {
                 // Tile-specific response validation failure: never count as a host-wide transport failure.
             } catch (IOException failure) {
                 // Our own close broke it off: no retry, and nothing to hold against the host.
-                if (closed) throw new MissingTerrainException(what + " reader was closed");
+                if (strict && closed) throw new MissingTerrainException(what + " reader was closed");
                 last = failure;
                 HostBackoff.failed(uri, what, failure);
             } finally {
@@ -498,6 +498,16 @@ final class RangeFiles implements AutoCloseable {
             if (failed.getCause() instanceof MissingTerrainException missing) throw missing;
             throw new MissingTerrainException(piece + " failed: " + failed.getCause());
         }
+    }
+
+    /**
+     * For a reader that asks for it: only a ranged reply naming another strong ETag says the file was
+     * replaced (one with a weak ETag or none is refused and asked again), and a transfer broken off by
+     * {@link #close} is not retried or held against the host.
+     */
+    RangeFiles strict() {
+        strict = true;
+        return this;
     }
 
     @Override public void close() {

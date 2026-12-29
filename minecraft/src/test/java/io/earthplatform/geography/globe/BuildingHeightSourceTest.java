@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -17,6 +18,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
@@ -261,6 +263,7 @@ class BuildingHeightSourceTest {
         }
         Path tile = cachedFile("tile-0.bin"), folder = tile.getParent();
         Files.write(tile, new byte[3]);
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "no POSIX permissions");
         Set<PosixFilePermission> before = Files.getPosixFilePermissions(folder);
         Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
         try {
@@ -315,7 +318,12 @@ class BuildingHeightSourceTest {
                 f -> f.noData = "-32767" + " ".repeat(9000),
                 f -> f.wideBits = (1L << 32) + 16,
                 f -> f.offsetPointer = Long.MAX_VALUE - 4,
-                f -> f.modelType = 1);
+                f -> f.modelType = 1,
+                // A scale that was cut off, in the text itself or by the tag's count.
+                f -> f.metadata = "<GDALMetadata><Item name=\"SCALE\" role=\"sca",
+                f -> f.mislabelled.put(42112, new long[] {2, 60}),
+                f -> f.mislabelled.put(42113, new long[] {2, 5}),
+                f -> f.mislabelled.put(34735, new long[] {3, 8}));
         for (int i = 0; i < bad.size(); i++) {
             HeightFixture broken = new HeightFixture();
             broken.noData = "-32767";
@@ -329,6 +337,106 @@ class BuildingHeightSourceTest {
             try (BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", own, true, 4, 2, Duration.ofSeconds(5))) {
                 assertThrows(MissingTerrainException.class, () -> cell(source, 5, 5), "case " + i);
             }
+        }
+    }
+
+    @Test void aTagThatCannotBeReadIsNotTakenForAnAbsentOne() throws Exception {
+        long[][] labels = {{99, 1}, {3, 0}, {3, -1L << 32}, {3, 2}};
+        for (int tag : new int[] {259, 277, 317, 339}) {
+            for (long[] label : labels) {
+                fixture.mislabelled.clear();
+                fixture.mislabelled.put(tag, label);
+                file = fixture.build();
+                try (BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", null, true, 4, 2, Duration.ofSeconds(5))) {
+                    assertThrows(MissingTerrainException.class, () -> cell(source, 5, 5), tag + " " + Arrays.toString(label));
+                }
+            }
+        }
+    }
+
+    @Test void aScaleInSingleQuotesIsRead() throws Exception {
+        fixture.metadata = "<GDALMetadata><Item name='SCALE' sample='0' role='scale'>0.1</Item></GDALMetadata>";
+        file = fixture.build();
+        try (BuildingHeightSource source = source(true)) {
+            assertEquals(50.5, cell(source, 5, 5).orElseThrow(), 1e-4);
+        }
+    }
+
+    @Test void aMapThatStartsEastOfTheAntimeridianIsRefused() throws Exception {
+        fixture.west = 180.5;
+        file = fixture.build();
+        try (BuildingHeightSource source = source(true)) {
+            assertThrows(MissingTerrainException.class, () -> source.area(latitude(1), 180, latitude(1), 180));
+        }
+    }
+
+    @Test void wrappingIsSteadyRightBesideTheAntimeridian() {
+        for (double edge : new double[] {-540, -180, 180, 540}) {
+            double below = edge, above = edge;
+            for (int i = 0; i < 4; i++) {
+                for (double longitude : new double[] {below, above}) {
+                    double once = BuildingHeightSource.wrap(longitude);
+                    assertTrue(once >= -180 && once < 180, longitude + " gave " + once);
+                    assertEquals(once, BuildingHeightSource.wrap(once), longitude + " twice");
+                }
+                below = Math.nextDown(below);
+                above = Math.nextUp(above);
+            }
+        }
+    }
+
+    @Test void anAreaAndASinglePointAgreeRightBesideTheAntimeridian() throws Exception {
+        fixture.west = -180.0015;
+        fixture.cell = 0.0107;
+        fixture.width = 33646;
+        fixture.height = 16;
+        fixture.sample = (x, y) -> x % 1000 + 1;
+        file = fixture.build();
+        double below = Math.nextDown(180.0), above = Math.nextUp(-180.0);
+        double[] beside = {180, -180, below, Math.nextDown(below), Math.nextUp(180.0), above, Math.nextDown(-180.0)};
+        try (BuildingHeightSource source = source(true)) {
+            double latitude = NORTH - 0.02;
+            BuildingHeightSource.Heights across = source.area(latitude, 179.8, latitude, -179.8);
+            for (double longitude : beside) {
+                float point = (float) source.metres(latitude, longitude).orElse(Float.NaN);
+                assertEquals(point, across.at(latitude, longitude), "across, at " + longitude);
+                assertEquals(point, source.area(latitude, longitude, latitude, longitude).at(latitude, longitude), "alone, at " + longitude);
+            }
+        }
+    }
+
+    @Test void oneDamagedTileDoesNotPutItsNeighboursOnTheWait() throws Exception {
+        long[] block = fixture.blocks.get(1);
+        byte[] damaged = file.clone();
+        Arrays.fill(damaged, (int) block[0], (int) (block[0] + block[1]), (byte) 0xFF);
+        file = damaged;
+        try (BuildingHeightSource source = source(true)) {
+            source.retryNanos = Duration.ofMinutes(1).toNanos();
+            assertThrows(MissingTerrainException.class,
+                    () -> source.area(latitude(0), longitude(0), latitude(0), longitude(39)), "never a partial area");
+            assertEquals(List.of("header.bin", "tile-0.bin", "tile-2.bin"), cached());
+            int before = requests.size();
+            assertEquals(0.5, cell(source, 5, 0).orElseThrow(), 1e-4);
+            assertEquals(3.5, cell(source, 35, 0).orElseThrow(), 1e-4);
+            assertThrows(MissingTerrainException.class, () -> cell(source, 20, 0), "the damaged one waits");
+            assertEquals(before, requests.size());
+        }
+    }
+
+    @Test void aSavedTileIsReadWhileItsDownloadWaits() throws Exception {
+        try (BuildingHeightSource waiting = source(true)) {
+            waiting.retryNanos = Duration.ofMinutes(1).toNanos();
+            cell(waiting, 5, 5);
+            mode = Mode.NOT_FOUND;
+            assertThrows(MissingTerrainException.class, () -> cell(waiting, 20, 5));
+            mode = Mode.OK;
+            try (BuildingHeightSource other = source(true)) {
+                cell(other, 20, 5);
+            }
+            int before = requests.size();
+            assertEquals(52.0, cell(waiting, 20, 5).orElseThrow(), 1e-4);
+            assertEquals(52.0, waiting.area(latitude(5), longitude(20), latitude(5), longitude(20)).cell(0, 0), 1e-4);
+            assertEquals(before, requests.size());
         }
     }
 
