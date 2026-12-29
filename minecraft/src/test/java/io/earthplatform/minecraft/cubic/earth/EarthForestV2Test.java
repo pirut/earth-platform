@@ -6,7 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.GlobeProjection;
+import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
@@ -501,6 +504,40 @@ class EarthForestV2Test {
         }
     }
 
+    /** A column whose own canopy cells have no reading, beside cells that do: the height measured beside it decides. */
+    @Test void aColumnWithNoReadingBesideALowStandIsNotOldGrowth() throws Exception {
+        EarthGenerator.Local taiga = new EarthGenerator.Local(ClimateZone.SUBARCTIC, -2, 14, 700, ClimateSource.DFC);
+        try (Forest at = boreal()) {
+            int old = 0;
+            for (int d = 0; d < 600; d += 5) {
+                int x = at.x + d, ix = x - 8 >> 4, iz = at.z - 8 >> 4;
+                Surface[][] of = new Surface[2][];
+                int[] beside = {0, 7, 8, 12, -1};
+                for (int version = 1; version <= 2; version++) {
+                    of[version - 1] = new Surface[beside.length];
+                    for (int i = 0; i < beside.length; i++) {
+                        int metres = beside[i];
+                        IntBinaryOperator canopy = (cx, cz) -> (cx == ix || cx == ix + 1) && (cz == iz || cz == iz + 1) ? -1 : metres;
+                        of[version - 1][i] = at.generator(version, canopy)
+                                .covered(WorldCoverSource.TREE_COVER, x, at.z, EarthGenerator.SEA + 200, taiga, 0.1, 50, 0, 1);
+                    }
+                }
+                if (!of[0][0].biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)) continue;
+                old++;
+                for (int i = 0; i < beside.length; i++) {
+                    Surface before = of[0][i], after = of[1][i];
+                    boolean low = beside[i] >= 0 && beside[i] < 8;
+                    assertTrue(before.biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA), "v1 keeps old growth beside " + beside[i] + " m");
+                    assertEquals(!low, after.biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA), "beside " + beside[i] + " m: " + after);
+                    assertTrue(!low || after.biome().is(Biomes.TAIGA), "beside " + beside[i] + " m: " + after);
+                    assertEquals(before.top(), after.top(), "the ground stays");
+                    assertEquals(before.trees(), after.trees(), "nothing is thinned without a reading");
+                }
+            }
+            assertTrue(old > 10, "old growth patches walked: " + old);
+        }
+    }
+
     /** Ground rising south by {@code rise} metres a metre, or north where negative. */
     private static Forest hillside(double latitude, double rise) throws Exception {
         return new Forest(latitude, 9.3, 10, 18, 1200, ClimateSource.CFB, WorldCoverSource.TREE_COVER,
@@ -528,6 +565,56 @@ class EarthForestV2Test {
                     }
                 }
             }
+        }
+    }
+
+    /** A Dymaxion face lies at any angle to the compass, so a slope's facing has to be the ground's, not the blocks'. */
+    @Test void aDymaxionSlopeFacesTheWayItDoesOnTheGround() throws Exception {
+        // The Japan Alps, Yakutia, Milford Sound and Zermatt.
+        for (double[] place : new double[][]{{36.3, 137.6}, {62.3, 125.4}, {-44.6, 167.9}, {46.0, 7.7}}) {
+            double latitude = place[0], longitude = place[1];
+            int turned = 0;
+            for (int bearing = 10; bearing < 360; bearing += 40) {
+                // The ground rises 40 degrees toward this bearing, clockwise from the way that leaves the pole.
+                double away = Math.toRadians(bearing), rise = Math.tan(Math.toRadians(40)), south = Math.signum(latitude);
+                boolean pole = bearing < 45 || bearing > 315;
+                try (Forest at = new Forest(latitude, longitude, 10, 18, 1200, ClimateSource.CFB, WorldCoverSource.TREE_COVER,
+                        (dx, dz) -> Math.clamp(400 + rise * (dx * Math.sin(away) + south * dz * Math.cos(away)), 50, 900), EarthShorelineTest.biomes)) {
+                    for (String projection : new String[]{MercatorGrid.PROJECTION_ID, BteDymaxionProjection.PROJECTION_ID}) {
+                        EarthSettings settings = EarthSettings.at(latitude, longitude, projection);
+                        EarthGenerator earth = new EarthGenerator(1234L, at.biomes, settings, at.world.tiles, at.world.cover, at.climate, null);
+                        earth.setCanopyReadings((cx, cz) -> 0);
+                        earth.enableForestV2();
+                        int[] home = earth.block(latitude, longitude);
+                        Surface s = earth.covered(WorldCoverSource.TREE_COVER, home[0], home[1], EarthGenerator.SEA + 400, MILD, 0.1, 50, 0, 1);
+                        assertEquals(pole, s.trees() > 0, projection + " at " + latitude + ", " + longitude + ", bearing " + bearing);
+                        double[] unit = GlobeProjection.of(projection, settings.metresPerBlock()).eastUnit(home[0] + 0.5, home[1] + 0.5);
+                        // What block +x and +z would have said.
+                        double east = Math.sin(away), toSouth = south * Math.cos(away);
+                        if (pole != EarthForestV2.shaded(0.8 * (east * unit[0] - toSouth * unit[1]), 0.8 * (east * unit[1] + toSouth * unit[0]), latitude)) turned++;
+                    }
+                }
+            }
+            assertTrue(turned > 0, "the blocks' own axes would be wrong somewhere at " + latitude + ", " + longitude);
+        }
+    }
+
+    /** In a Mercator world the turn is by nothing at all, so every answer is the one it was. */
+    @Test void mercatorSlopesAreNotTurned() {
+        MercatorGrid grid = new MercatorGrid(0.7);
+        java.util.Random random = new java.util.Random(428);
+        for (int i = 0; i < 20000; i++) {
+            double[] unit = grid.eastUnit((random.nextDouble() - 0.5) * 5e7, (random.nextDouble() - 0.5) * 5e7);
+            assertTrue(unit[0] == 1 && unit[1] == 0);
+            double x = i % 50 == 0 ? 0 : i % 51 == 0 ? Double.NaN : random.nextGaussian(), z = i % 52 == 0 ? 0 : i % 53 == 0 ? Double.NaN : random.nextGaussian();
+            double east = x * unit[0] + z * unit[1], south = z * unit[0] - x * unit[1];
+            // Adding 0.0 makes a zero's sign alike; no comparison sees it.
+            if (!Double.isNaN(x) && !Double.isNaN(z)) {
+                assertEquals(Double.doubleToRawLongBits(x + 0.0), Double.doubleToRawLongBits(east + 0.0));
+                assertEquals(Double.doubleToRawLongBits(z + 0.0), Double.doubleToRawLongBits(south + 0.0));
+            }
+            double latitude = random.nextDouble() * 170 - 85;
+            assertEquals(EarthForestV2.shaded(x, z, latitude), EarthForestV2.shaded(east, south, latitude));
         }
     }
 

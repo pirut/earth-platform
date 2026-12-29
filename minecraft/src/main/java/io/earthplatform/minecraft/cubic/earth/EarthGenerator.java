@@ -5869,8 +5869,11 @@ public class EarthGenerator extends SurfaceGenerator {
         double run = 2 * BROAD * grid.groundMetresPerBlock(x + 0.5, z + 0.5);
         if (!(run > 0)) return false;
         GlobalElevation dem = survey(WATER_ZOOM);
-        double east = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
-        double south = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
+        // The rise toward block +x and +z, turned to true east and south: a Dymaxion face lies at any angle.
+        double alongX = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
+        double alongZ = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
+        double[] unit = grid.eastUnit(x + 0.5, z + 0.5);
+        double east = alongX * unit[0] + alongZ * unit[1], south = alongZ * unit[0] - alongX * unit[1];
         memo.shaded = EarthForestV2.shaded(east / run, south / run, latitude(x, z));
         memo.shadeX = x;
         memo.shadeZ = z;
@@ -6475,11 +6478,13 @@ public class EarthGenerator extends SurfaceGenerator {
                     Surface wood = EarthForestRules.modulateForestSurface(
                             s, local, steep, patch, carbon, openNeighbors, evergreen, modded,
                             GRASS, DIRT, PODZOL);
-                    if (!forestV2 || reading < 0) return wood;
-                    // Old growth's own trees are giants, too tall for a low stand; its ground stays.
-                    if (wood.biome() == oldTaiga && EarthForestV2.height(standHeight(x, z, voxel), reading, shaded(x, z, reading), local) < EarthForestV2.LOW_STAND)
+                    if (!forestV2) return wood;
+                    // Old growth's own trees are giants, too tall for a low stand; its ground stays. The stand may be
+                    // measured beside a column with no reading of its own; where nothing is known, old growth stays.
+                    double tall = wood.biome() == oldTaiga ? standHeight(x, z, voxel) : -1;
+                    if (tall >= 0 && EarthForestV2.height(tall, reading, shaded(x, z, reading), local) < EarthForestV2.LOW_STAND)
                         wood = new Surface(taiga, wood.top(), wood.under(), wood.trees(), wood.spruce(), wood.birch(), wood.grass(), wood.flowers(), wood.ferns(), wood.broadleaf(), wood.scrub());
-                    if (reading >= EarthForestV2.FULL) return wood;
+                    if (reading < 0 || reading >= EarthForestV2.FULL) return wood;
                     // Low subpolar birch was made sparse by its height already.
                     boolean sparse = (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && standHeight(x, z, voxel) <= 6;
                     return sparse ? wood : EarthForestV2.thinned(wood, EarthForestV2.density(reading));
