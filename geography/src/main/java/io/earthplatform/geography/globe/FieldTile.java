@@ -8,19 +8,127 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The {@code fields} layer of one vector tile: each field's name and its rings, cut to the tile's own
- * square. The tiles carry a margin of their neighbours; it is dropped, so every point belongs to one
- * tile. A field crossing into the next tile is there under the same name, and the straight line left
- * by the cut lies exactly on the square's edge, where {@link FieldShapes} tells it from a real edge.
+ * The {@code fields} layer of one vector tile: each field's rings, cut to the tile's own square, and
+ * the edges that are the field's own. The tiles carry a margin of their neighbours; it is dropped, so
+ * every point belongs to one tile. A field crossing into the next tile is there under the same name,
+ * and the lines the cut itself drew along the square's sides are not edges of it.
  *
- * <p>The protobuf reading is {@link CityTile}'s; only the layer and its attribute differ.
+ * <p>Coordinates are the tile's own, in doubles, so nothing here depends on what else is read.
+ * The protobuf reading is {@link CityTile}'s; only the layer and its attribute differ.
  */
 final class FieldTile {
     static final int EXTENT = CityTile.EXTENT;
     private static final int MAX_FEATURES = 100_000, MAX_POINTS = 2_000_000;
+    /** Cells along a side in which a large field's edges are sorted, and how many edges make that worth it. */
+    private static final int CELLS = 16, SORTED_FROM = 192;
 
-    /** {@code rings} are x, y pairs in the tile's units; holes are rings too, told apart by the even-odd rule. */
-    record Field(String name, List<float[]> rings) {}
+    /** x, y pairs, and for each point whether the line to the next one was drawn by the cut. */
+    record Ring(double[] points, boolean[] cut) {}
+
+    /** One field's part in this tile. Holes are rings too, told apart by the even-odd rule. */
+    static final class Field {
+        final String name;
+        final double minX, minY, maxX, maxY;
+        private final double[][] rings;
+        /** Four numbers to a segment: the field's own edges, without the cut's. */
+        private final double[] edges;
+        /** By cell, where each segment that reaches it starts in {@link #edges}, or null for a few edges. */
+        private final int[][] cells;
+
+        private Field(String name, List<Ring> parts) {
+            this.name = name;
+            double x0 = EXTENT, y0 = EXTENT, x1 = 0, y1 = 0;
+            int points = 0;
+            for (Ring ring : parts) points += ring.cut().length;
+            double[] own = new double[points * 4];
+            int n = 0;
+            rings = new double[parts.size()][];
+            for (int r = 0; r < rings.length; r++) {
+                double[] p = rings[r] = parts.get(r).points();
+                boolean[] cut = parts.get(r).cut();
+                for (int i = 0; i < p.length; i += 2) {
+                    x0 = Math.min(x0, p[i]);
+                    y0 = Math.min(y0, p[i + 1]);
+                    x1 = Math.max(x1, p[i]);
+                    y1 = Math.max(y1, p[i + 1]);
+                    if (cut[i / 2]) continue;
+                    int next = i + 2 == p.length ? 0 : i + 2;
+                    own[n++] = p[i];
+                    own[n++] = p[i + 1];
+                    own[n++] = p[next];
+                    own[n++] = p[next + 1];
+                }
+            }
+            minX = x0;
+            minY = y0;
+            maxX = x1;
+            maxY = y1;
+            edges = Arrays.copyOf(own, n);
+            cells = n / 4 < SORTED_FROM ? null : sort(edges);
+        }
+
+        private static int[][] sort(double[] edges) {
+            int[] sizes = new int[CELLS * CELLS];
+            int[][] cells = new int[CELLS * CELLS][];
+            for (int pass = 0; pass < 2; pass++) {
+                for (int i = 0; i < edges.length; i += 4) {
+                    for (int cy = cell(Math.min(edges[i + 1], edges[i + 3])); cy <= cell(Math.max(edges[i + 1], edges[i + 3])); cy++) {
+                        for (int cx = cell(Math.min(edges[i], edges[i + 2])); cx <= cell(Math.max(edges[i], edges[i + 2])); cx++) {
+                            int c = cy * CELLS + cx;
+                            if (pass == 1) cells[c][sizes[c]] = i;
+                            sizes[c]++;
+                        }
+                    }
+                }
+                if (pass == 0) {
+                    for (int c = 0; c < cells.length; c++) cells[c] = new int[sizes[c]];
+                    Arrays.fill(sizes, 0);
+                }
+            }
+            return cells;
+        }
+
+        private static int cell(double at) { return Math.clamp((int) (at * CELLS / EXTENT), 0, CELLS - 1); }
+
+        boolean contains(double x, double y) {
+            if (x < minX || x > maxX || y < minY || y > maxY) return false;
+            boolean inside = false;
+            for (double[] ring : rings) {
+                for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+                    double ay = ring[i + 1], by = ring[j + 1];
+                    if ((ay > y) != (by > y) && x < ring[i] + (y - ay) * (ring[j] - ring[i]) / (by - ay)) inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        /**
+         * The smaller of {@code best} and the squared distance from x, y to this part's edges. Edges further
+         * than {@code far} may be passed over, so {@code best} must be at most {@code far} squared.
+         */
+        double nearest(double x, double y, double far, double best) {
+            double look = far + 1;
+            if (x + look < minX || x - look > maxX || y + look < minY || y - look > maxY) return best;
+            if (cells == null) {
+                for (int i = 0; i < edges.length; i += 4) best = segment(i, x, y, best);
+                return best;
+            }
+            for (int cy = cell(y - look); cy <= cell(y + look); cy++) {
+                for (int cx = cell(x - look); cx <= cell(x + look); cx++) {
+                    for (int i : cells[cy * CELLS + cx]) best = segment(i, x, y, best);
+                }
+            }
+            return best;
+        }
+
+        private double segment(int i, double x, double y, double best) {
+            double ax = edges[i] - x, ay = edges[i + 1] - y, dx = edges[i + 2] - edges[i], dy = edges[i + 3] - edges[i + 1];
+            double length = dx * dx + dy * dy;
+            double t = length == 0 ? 0 : Math.clamp(-(ax * dx + ay * dy) / length, 0.0, 1.0);
+            double cx = ax + t * dx, cy = ay + t * dy;
+            return Math.min(best, cx * cx + cy * cy);
+        }
+    }
 
     static final FieldTile EMPTY = new FieldTile(List.of());
 
@@ -30,7 +138,7 @@ final class FieldTile {
     private FieldTile(List<Field> fields) { this.fields = fields; }
 
     static FieldTile read(byte[] data) throws IOException {
-        Map<String, List<float[]>> found = new LinkedHashMap<>();
+        Map<String, List<Ring>> found = new LinkedHashMap<>();
         int[] budget = new int[2];
         CityTile.Reader input = new CityTile.Reader(data, 0, data.length);
         while (input.more()) {
@@ -39,12 +147,12 @@ final class FieldTile {
             else input.skip(tag);
         }
         List<Field> fields = new ArrayList<>(found.size());
-        found.forEach((name, rings) -> fields.add(new Field(name, List.copyOf(rings))));
-        fields.sort(java.util.Comparator.comparing(Field::name));
+        found.forEach((name, rings) -> fields.add(new Field(name, rings)));
+        fields.sort(java.util.Comparator.comparing(field -> field.name));
         return new FieldTile(List.copyOf(fields));
     }
 
-    private static void layer(CityTile.Reader layer, Map<String, List<float[]>> found, int[] budget) throws IOException {
+    private static void layer(CityTile.Reader layer, Map<String, List<Ring>> found, int[] budget) throws IOException {
         CityTile.Reader records = layer.copy();
         String name = "";
         int extent = EXTENT;
@@ -72,7 +180,7 @@ final class FieldTile {
     }
 
     private static void feature(CityTile.Reader f, List<String> keys, List<Object> values,
-                                Map<String, List<float[]>> found, int[] budget) throws IOException {
+                                Map<String, List<Ring>> found, int[] budget) throws IOException {
         CityTile.Reader tags = null, geometry = null;
         int type = 0;
         while (f.more()) {
@@ -100,7 +208,7 @@ final class FieldTile {
             int command = geometry.integer(), count = command >>> 3;
             if ((command & 7) != 2 || count < 2 || count > 65535 || (budget[1] += count + 1) > MAX_POINTS)
                 throw new IOException("Invalid field ring length");
-            float[] ring = new float[2 + count * 2];
+            double[] ring = new double[2 + count * 2];
             ring[0] = x;
             ring[1] = y;
             for (int i = 2; i < ring.length; i += 2) {
@@ -108,52 +216,64 @@ final class FieldTile {
                 ring[i + 1] = y = CityTile.coord(y, geometry.signed());
             }
             if (geometry.integer() != 15) throw new IOException("Open field polygon");
-            float[] inside = clip(ring);
+            Ring inside = clip(ring);
             if (inside != null) found.computeIfAbsent(name, ignored -> new ArrayList<>(1)).add(inside);
         }
     }
 
-    /** The part of a ring inside the tile's square, or null when none of it is (Sutherland-Hodgman, one side at a time). */
-    static float[] clip(float[] ring) {
+    /**
+     * The part of a ring inside the tile's square, or null when none of it is (Sutherland-Hodgman, one
+     * side at a time). The lines drawn along a side, from where the ring leaves to where it comes back,
+     * are marked; an edge the ring already had there is not.
+     */
+    static Ring clip(double[] ring) {
+        boolean[] cut = new boolean[ring.length / 2];
         for (int side = 0; side < 4; side++) {
             int axis = side & 1;
-            float line = side < 2 ? 0 : EXTENT;
+            double line = side < 2 ? 0 : EXTENT;
             boolean keepAbove = side < 2;
             boolean outside = false;
             for (int i = axis; i < ring.length; i += 2) outside |= keepAbove ? ring[i] < line : ring[i] > line;
             if (!outside) continue;
-            float[] out = new float[ring.length * 2 + 4];
+            double[] out = new double[ring.length * 2 + 4];
+            boolean[] made = new boolean[ring.length + 2];
             int n = 0;
-            float px = ring[ring.length - 2], py = ring[ring.length - 1];
+            double px = ring[ring.length - 2], py = ring[ring.length - 1];
             boolean pin = inside(axis == 0 ? px : py, line, keepAbove);
+            // Whether the line arriving at the current point is one an earlier side drew.
+            boolean arriving = cut[cut.length - 1];
             for (int i = 0; i < ring.length; i += 2) {
-                float x = ring[i], y = ring[i + 1];
+                double x = ring[i], y = ring[i + 1];
                 boolean in = inside(axis == 0 ? x : y, line, keepAbove);
                 if (in != pin) {
-                    // The crossing's own coordinate is the line itself, so the cut is recognised exactly.
-                    float t = (line - (axis == 0 ? px : py)) / (axis == 0 ? x - px : y - py);
+                    double t = (line - (axis == 0 ? px : py)) / (axis == 0 ? x - px : y - py);
+                    // Leaving, the next line runs along this side; coming back, it is the rest of the one arriving.
+                    made[n / 2] = !in || arriving;
                     out[n++] = axis == 0 ? line : px + t * (x - px);
                     out[n++] = axis == 1 ? line : py + t * (y - py);
                 }
                 if (in) {
+                    made[n / 2] = cut[i / 2];
                     out[n++] = x;
                     out[n++] = y;
                 }
                 px = x;
                 py = y;
                 pin = in;
+                arriving = cut[i / 2];
             }
             if (n < 6) return null;
             ring = Arrays.copyOf(out, n);
+            cut = Arrays.copyOf(made, n / 2);
         }
-        // A ring that only ran along the outside is left flat against the square's edge: it covers nothing.
+        // A ring that only ran along the outside is left flat against the square's side: it covers nothing.
         double area = 0;
         for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
-            area += (double) ring[j] * ring[i + 1] - (double) ring[i] * ring[j + 1];
-        return area == 0 ? null : ring;
+            area += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
+        return area == 0 ? null : new Ring(ring, cut);
     }
 
-    private static boolean inside(float value, float line, boolean keepAbove) {
+    private static boolean inside(double value, double line, boolean keepAbove) {
         return keepAbove ? value >= line : value <= line;
     }
 }

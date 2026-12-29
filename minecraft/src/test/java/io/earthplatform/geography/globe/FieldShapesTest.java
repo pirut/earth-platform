@@ -3,6 +3,7 @@ package io.earthplatform.geography.globe;
 import static io.earthplatform.geography.globe.FieldFixture.box;
 import static io.earthplatform.geography.globe.FieldFixture.gzip;
 import static io.earthplatform.geography.globe.FieldFixture.one;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -16,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,6 +26,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -53,7 +56,8 @@ class FieldShapesTest {
     }
 
     private static FieldShapes open(FieldFixture.Server server, Path cache) {
-        return new FieldShapes(server.uri, cache, true, Duration.ofMillis(600), FieldShapes.ZOOM);
+        // Generous: a loaded machine can take a second to accept even a local connection.
+        return new FieldShapes(server.uri, cache, true, Duration.ofSeconds(5), FieldShapes.ZOOM);
     }
 
     private static Map<int[], byte[]> tiles(Object... atAndBytes) {
@@ -201,10 +205,12 @@ class FieldShapesTest {
     @Test void failedDownloadsAreNeverKeptAsNoFields(@TempDir Path cache) throws Exception {
         for (String failure : new String[] {"500", "429", "404", "403", "timeout"}) {
             Path folder = cache.resolve(failure);
-            try (FieldFixture.Server server = new FieldFixture.Server(twoTiles()); FieldShapes shapes = open(server, folder)) {
+            try (FieldFixture.Server server = new FieldFixture.Server(twoTiles());
+                 FieldShapes shapes = failure.equals("timeout")
+                         ? new FieldShapes(server.uri, folder, true, Duration.ofSeconds(2), FieldShapes.ZOOM) : open(server, folder)) {
                 assertFalse(at(shapes, X + 200, 2000, 2000).inField(), "open the file first");
                 long kept = files(folder);
-                if (failure.equals("timeout")) server.delay = 1500;
+                if (failure.equals("timeout")) server.delay = 3500;
                 else server.status = Integer.parseInt(failure);
                 assertThrows(MissingTerrainException.class, () -> at(shapes, X, 3500, 2000), failure);
                 assertEquals(kept, files(folder), failure);
@@ -286,14 +292,283 @@ class FieldShapesTest {
         }
     }
 
-    /** The real zoom 13 tile holding 49.1 N, 0.2 E, in Normandy: Fields of The World, 2024, CC BY 4.0. */
-    @Test void normandy(@TempDir Path cache) throws Exception {
+    /** Nine tiles in a row, each with one field of this name, listed through a leaf. */
+    private static byte[] row(String name) {
+        Object[] tiles = new Object[18];
+        for (int i = 0; i < 9; i++) {
+            tiles[i * 2] = new int[] {X + i, Y};
+            tiles[i * 2 + 1] = FieldFixture.tile(one(name, box(100, 100, 4000, 4000)));
+        }
+        return FieldFixture.archive(tiles(tiles), true);
+    }
+
+    /** Eight threads, each loading several tiles at once, against four transfers; returns each one's field or failure. */
+    private static List<String> crowd(FieldShapes shapes) throws Exception {
+        ExecutorService threads = Executors.newFixedThreadPool(8, work -> {
+            Thread thread = new Thread(work);
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Future<String>> running = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                int from = X + 1 + i % 3;
+                running.add(threads.submit(() -> {
+                    try { return at(area(shapes, from, 2000, 2000, from + 5, 2000, 2000), from, 2000, 2000).name(); }
+                    catch (MissingTerrainException missing) { return "missing"; }
+                }));
+            }
+            List<String> answers = new ArrayList<>();
+            // A hang fails here rather than holding up the whole run.
+            for (Future<String> answer : running) answers.add(answer.get(40, TimeUnit.SECONDS));
+            return answers;
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    private static void until(java.util.function.BooleanSupplier met) throws InterruptedException {
+        for (int i = 0; !met.getAsBoolean(); i++) {
+            assertTrue(i < 2000, "waited too long");
+            Thread.sleep(5);
+        }
+    }
+
+    /**
+     * The order that hung: one reader sees the change and goes to open the file again while the other
+     * reader's replies hold all four transfers, and each of those replies then shows the change too.
+     */
+    @Test void reopeningWhileOtherRepliesHoldEveryTransferDoesNotHang(@TempDir Path cache) throws Exception {
+        for (boolean signIn : new boolean[] {false, true}) {
+            try (FieldFixture.Server server = new FieldFixture.Server(row("old"));
+                 FieldShapes shapes = open(server, cache.resolve(Boolean.toString(signIn)));
+                 var threads = Executors.newThreadPerTaskExecutor(Thread.ofPlatform().daemon().factory())) {
+                assertEquals("old", at(shapes, X, 2000, 2000).name());
+                if (signIn) server.page = "<html>Sign in</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                else {
+                    server.file = row("newer");
+                    server.etag = "\"two\"";
+                }
+                server.gate = true;
+                Future<String> one = threads.submit(() -> attempt(shapes, X + 8, X + 8));
+                until(() -> server.held.size() == 1);
+                Future<String> four = threads.submit(() -> attempt(shapes, X + 1, X + 4));
+                until(() -> server.held.size() == 4);
+                server.held.get(0).countDown();
+                until(() -> server.held.size() == 5);
+                // Time for the first reader to reach its second try.
+                Thread.sleep(300);
+                server.gate = false;
+                server.held.forEach(java.util.concurrent.CountDownLatch::countDown);
+                String expected = signIn ? "missing" : "newer";
+                try {
+                    assertEquals(expected, one.get(20, TimeUnit.SECONDS));
+                    assertEquals(expected, four.get(20, TimeUnit.SECONDS));
+                } catch (java.util.concurrent.TimeoutException hung) {
+                    threads.shutdownNow();
+                    throw new AssertionError("the readers hung", hung);
+                }
+            }
+        }
+    }
+
+    private static String attempt(FieldShapes shapes, int from, int to) {
+        try { return at(area(shapes, from, 2000, 2000, to, 2000, 2000), from, 2000, 2000).name(); }
+        catch (MissingTerrainException missing) { return "missing"; }
+    }
+
+    @Test void aFileReplacedUnderManyReadersDoesNotHangThem(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = new FieldFixture.Server(row("old")); FieldShapes shapes = open(server, cache)) {
+            assertEquals("old", at(shapes, X, 2000, 2000).name());
+            server.file = row("newer");
+            server.etag = "\"two\"";
+            server.delay = 50;
+            assertEquals(Collections.nCopies(8, "newer"), crowd(shapes));
+        }
+    }
+
+    @Test void aSignInPageFailsTheReadersAndKeepsTheCache(@TempDir Path cache) throws Exception {
+        URI uri;
+        try (FieldFixture.Server server = new FieldFixture.Server(row("old")); FieldShapes shapes = open(server, cache)) {
+            uri = server.uri;
+            assertEquals("old", at(shapes, X, 2000, 2000).name());
+            Path note;
+            try (Stream<Path> all = Files.walk(cache)) {
+                note = all.filter(path -> path.getFileName().toString().equals("edition")).findFirst().orElseThrow();
+            }
+            byte[] noted = Files.readAllBytes(note);
+            server.page = "<html>Sign in to the network</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            server.delay = 50;
+            assertEquals(Collections.nCopies(8, "missing"), crowd(shapes));
+            assertEquals("old", at(shapes, X, 2000, 2000).name(), "the good index is still held");
+            assertArrayEquals(noted, Files.readAllBytes(note));
+        }
+        try (FieldShapes offline = new FieldShapes(uri, cache, false, Duration.ofSeconds(1), FieldShapes.ZOOM)) {
+            assertEquals("old", at(offline, X, 2000, 2000).name());
+        }
+    }
+
+    @Test void callersWaitingForAFailedOpenShareIt(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = new FieldFixture.Server(row("old")); FieldShapes shapes = open(server, cache)) {
+            server.status = 500;
+            server.delay = 200;
+            assertEquals(Collections.nCopies(8, "missing"), crowd(shapes));
+            assertEquals(3, server.asked.size(), "one download's three tries");
+        }
+    }
+
+    @Test void theOldNoteStaysUntilTheNewHeaderIsReadAndTheOldFileIsNotReadAgain(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = new FieldFixture.Server(row("old")); FieldShapes shapes = open(server, cache)) {
+            assertEquals("old", at(shapes, X, 2000, 2000).name());
+            Path note;
+            try (Stream<Path> all = Files.walk(cache)) {
+                note = all.filter(path -> path.getFileName().toString().equals("edition")).findFirst().orElseThrow();
+            }
+            byte[] noted = Files.readAllBytes(note);
+            server.file = row("newer");
+            server.etag = "\"two\"";
+            server.page = new byte[] {'n', 'o'};
+            server.pageAtStartOnly = true;
+            assertThrows(MissingTerrainException.class, () -> at(shapes, X + 1, 2000, 2000));
+            assertArrayEquals(noted, Files.readAllBytes(note));
+            // The note still names the old file, whose tile is cached, but it was seen to be gone.
+            assertThrows(MissingTerrainException.class, () -> at(shapes, X, 2000, 2000));
+            server.page = null;
+            assertEquals("newer", at(shapes, X, 2000, 2000).name());
+            assertNotEquals(new String(noted), Files.readString(note));
+        }
+    }
+
+    @Test void aFileWithoutAStrongTagIsNotRead(@TempDir Path cache) throws Exception {
+        for (String etag : new String[] {null, "W/\"one\"", "one", "\"\""}) {
+            try (FieldFixture.Server server = new FieldFixture.Server(row("old")); FieldShapes shapes = open(server, cache)) {
+                server.etag = etag;
+                assertThrows(MissingTerrainException.class, () -> at(shapes, X, 2000, 2000), String.valueOf(etag));
+                assertEquals(0, files(cache), String.valueOf(etag));
+            }
+        }
+        // Nor one of the same length that stops saying which it is: its tiles are not mixed with the index held.
+        try (FieldFixture.Server server = new FieldFixture.Server(row("old")); FieldShapes shapes = open(server, cache)) {
+            assertEquals("old", at(shapes, X, 2000, 2000).name());
+            server.file = row("new");
+            server.etag = "W/\"one\"";
+            assertThrows(MissingTerrainException.class, () -> at(shapes, X + 1, 2000, 2000));
+        }
+    }
+
+    @Test void aMalformedContentRangeIsTriedAgain(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = new FieldFixture.Server(twoTiles()); FieldShapes shapes = open(server, cache)) {
+            server.badRange = "bytes nonsense";
+            server.badRanges.set(2);
+            assertEquals("30ABC_0_0-7", at(shapes, X, 3500, 2000).name());
+            server.badRanges.set(2);
+            assertEquals("30ABC_0_0-7", at(shapes, X + 1, 500, 2000).name());
+        }
+    }
+
+    @Test void theAnswerIsTheSameToTheLastBitWhateverAreaWasAsked(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = normandyServer(); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Area small = shapes.area(49.095, 0.19, 49.105, 0.21);
+            // Areas with corners in other tiles to the west and north, so every point sits elsewhere in them.
+            FieldShapes.Area[] others = {shapes.area(49.095, 0.17, 49.125, 0.21), shapes.area(49.0, 0.13, 49.105, 0.3),
+                    shapes.area(49.0951, 0.19, 49.2, 0.21)};
+            assertEquals(small.at(49.09714, 0.19224), others[0].at(49.09714, 0.19224));
+            int near = 0;
+            java.util.Random random = new java.util.Random(436);
+            for (int i = 0; i < 20_000; i++) {
+                double latitude = 49.0951 + random.nextDouble() * 0.0098, longitude = 0.1901 + random.nextDouble() * 0.0198;
+                FieldShapes.Hit hit = small.at(latitude, longitude);
+                if (hit.inField() && hit.edgeMetres() < FieldShapes.REACH) near++;
+                for (FieldShapes.Area other : others) assertEquals(hit, other.at(latitude, longitude));
+            }
+            assertTrue(near > 1000, near + " points near an edge");
+        }
+    }
+
+    @Test void aPointHardAgainstATileLineIsStillInTheFieldThatCrossesIt(@TempDir Path cache) throws Exception {
+        // One field over the corner of four tiles, on the line between tile rows 2801 and 2802.
+        int x = 4100, y = 2802;
+        byte[] file = FieldFixture.archive(tiles(
+                new int[] {x - 1, y - 1}, FieldFixture.tile(one("a", box(3000, 3000, 4224, 4224))),
+                new int[] {x, y - 1}, FieldFixture.tile(one("a", box(-128, 3000, 1000, 4224))),
+                new int[] {x - 1, y}, FieldFixture.tile(one("a", box(3000, -128, 4224, 1000))),
+                new int[] {x, y}, FieldFixture.tile(one("a", box(-128, -128, 1000, 1000)))), false);
+        double line = longitude(x, 0), row = Mercator.latitude(2802, 8192);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Area area = shapes.area(latitude(y, 100), longitude(x, -100), latitude(y, -100), longitude(x, 100));
+            for (double off : new double[] {0, 1e-12, -1e-12, 1e-9, -1e-9, 2e-8, -2e-8}) {
+                // About 0.00012 units is 2.6e-9 degrees: the steps lie on both sides of it.
+                for (double[] point : new double[][] {{latitude(y, 50), line + off}, {row + off, longitude(x, 50)}, {row + off, line + off}}) {
+                    FieldShapes.Hit hit = area.at(point[0], point[1]);
+                    assertEquals("a", hit.name(), off + " at " + point[0] + ", " + point[1]);
+                    assertEquals(FieldShapes.REACH, hit.edgeMetres(), 1e-9);
+                }
+            }
+        }
+    }
+
+    @Test void aRealEdgeAlongATileSideIsAnEdge(@TempDir Path cache) throws Exception {
+        int x = 4100, y = 2809;
+        byte[] file = FieldFixture.archive(tiles(
+                new int[] {x, y}, FieldFixture.tile(one("west", box(0, 200, 1000, 3000))),
+                // A real edge on the side of a ring that also leaves the square elsewhere, along both.
+                new int[] {x + 2, y}, FieldFixture.tile(one("corner", new int[] {0, 200, 1000, 200, 1000, 4224, -128, 4224, -128, 3000, 0, 3000}))), false);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Hit inside = shapes.area(latitude(y, 1600), longitude(x, 1), latitude(y, 1600), longitude(x, 1))
+                    .at(latitude(y, 1600), longitude(x, 1));
+            double unit = 40_075_016.686 * Math.cos(Math.toRadians(latitude(y, 1600))) / WORLD;
+            assertEquals(unit, inside.edgeMetres(), 1e-6);
+            assertEquals(0.78, inside.edgeMetres(), 0.01);
+            FieldShapes.Area corner = shapes.area(latitude(y, 4000), longitude(x + 2, 1), latitude(y, 1600), longitude(x + 2, 1));
+            assertEquals(unit, corner.at(latitude(y, 1600), longitude(x + 2, 1)).edgeMetres(), 0.001, "the field's own west side");
+            // Below it the field goes on to the west, so the side there is only the tile's cut.
+            assertEquals(FieldShapes.REACH, corner.at(latitude(y, 3500), longitude(x + 2, 1)).edgeMetres(), 1e-9);
+        }
+    }
+
+    /** A field with enough edges to have them sorted into cells answers as looking at every one would. */
+    @Test void aLargeFieldsSortedEdgesGiveTheSameDistances(@TempDir Path cache) throws Exception {
+        int corners = 600;
+        int[] ring = new int[corners * 2];
+        for (int i = 0; i < corners; i++) {
+            double turn = 2 * Math.PI * i / corners, out = i % 2 == 0 ? 1500 : 1400;
+            ring[i * 2] = (int) Math.round(2048 + out * Math.cos(turn));
+            ring[i * 2 + 1] = (int) Math.round(2048 + out * Math.sin(turn));
+        }
+        byte[] file = FieldFixture.archive(tiles(new int[] {X, Y}, FieldFixture.tile(one("star", ring))), false);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            FieldShapes.Area area = area(shapes, X, 0, 0, X, 4095, 4095);
+            java.util.Random random = new java.util.Random(7);
+            int inside = 0;
+            for (int i = 0; i < 4000; i++) {
+                double latitude = latitude(Y, random.nextDouble() * 4095), longitude = longitude(X, random.nextDouble() * 4095);
+                FieldShapes.Hit hit = area.at(latitude, longitude);
+                if (!hit.inField()) continue;
+                inside++;
+                double x = (longitude + 180) / 360 * WORLD - X * 4096.0;
+                double y = Mercator.row(Math.toRadians(latitude), WORLD) - Y * 4096.0;
+                double best = Double.MAX_VALUE;
+                for (int a = 0, b = ring.length - 2; a < ring.length; b = a, a += 2) {
+                    best = Math.min(best, java.awt.geom.Line2D.ptSegDist(ring[b], ring[b + 1], ring[a], ring[a + 1], x, y));
+                }
+                double metres = best * 40_075_016.686 * Math.cos(Math.toRadians(latitude)) / WORLD;
+                assertEquals(Math.min(metres, FieldShapes.REACH), hit.edgeMetres(), 1e-6);
+            }
+            assertTrue(inside > 1000, inside + " points inside");
+        }
+    }
+
+    private static FieldFixture.Server normandyServer() throws IOException {
         byte[] stored;
         try (var in = FieldShapesTest.class.getResourceAsStream("/fields/normandy-13-4100-2809.mvt.gz")) {
             stored = in.readAllBytes();
         }
-        byte[] file = FieldFixture.archive(Map.of(new int[] {4100, 2809}, stored), true);
-        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+        return new FieldFixture.Server(FieldFixture.archive(Map.of(new int[] {4100, 2809}, stored), true));
+    }
+
+    /** The real zoom 13 tile holding 49.1 N, 0.2 E, in Normandy: Fields of The World, 2024, CC BY 4.0. */
+    @Test void normandy(@TempDir Path cache) throws Exception {
+        try (FieldFixture.Server server = normandyServer(); FieldShapes shapes = open(server, cache)) {
             FieldShapes.Area area = shapes.area(49.095, 0.19, 49.105, 0.21);
             assertEquals(142, area.names().size(), "163 in the tile, less those only in its margin");
             Set<String> met = new HashSet<>();

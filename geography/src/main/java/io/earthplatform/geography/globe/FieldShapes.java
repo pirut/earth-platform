@@ -78,7 +78,7 @@ public final class FieldShapes implements AutoCloseable {
         long world = (1L << zoom) * FieldTile.EXTENT;
         // Past the map's own limit there are no tiles, and so no fields.
         double top = Math.min(north, LIMIT), bottom = Math.max(south, -LIMIT);
-        if (bottom > top) return new Area(south, west, north, east, 0, 0, 0, 0, List.of());
+        if (bottom > top) return new Area(world, south, west, north, east, 0, 0, 0, 0, List.of());
         double reach = REACH / metresPerUnit(Math.max(Math.abs(top), Math.abs(bottom)), world) + 1;
         int x0 = tile(column(west, world) - reach), x1 = tile(column(east, world) + reach);
         int y0 = Math.max(0, tile(row(top, world) - reach)), y1 = Math.min((1 << zoom) - 1, tile(row(bottom, world) + reach));
@@ -92,7 +92,7 @@ public final class FieldShapes implements AutoCloseable {
             loads.add(() -> tiles[at] = archive.tile(edition, zoom, x, y));
         }
         RangeFiles.all(loads);
-        return new Area(south, west, north, east, x0, y0, wide, high, List.of(tiles));
+        return new Area(world, south, west, north, east, x0, y0, wide, high, List.of(tiles));
     }
 
     private static int tile(double units) { return (int) Math.floor(units / FieldTile.EXTENT); }
@@ -107,12 +107,11 @@ public final class FieldShapes implements AutoCloseable {
         return EQUATOR * Math.cos(Math.toRadians(latitude)) / world;
     }
 
-    /** One field's real edges from every loaded tile, four numbers to a segment, in units from the area's corner. */
+    /** One field's parts in the tiles read. */
     private static final class Shape {
         final String name;
         final long id;
-        float[] edges = new float[64];
-        int size;
+        final List<Part> parts = new ArrayList<>(1);
 
         Shape(String name) {
             this.name = name;
@@ -124,41 +123,26 @@ public final class FieldShapes implements AutoCloseable {
             hash ^= hash >>> 31;
             this.id = hash == 0 ? 1 : hash;
         }
-
-        void add(float ax, float ay, float bx, float by) {
-            if (size + 4 > edges.length) edges = java.util.Arrays.copyOf(edges, edges.length * 2);
-            edges[size++] = ax;
-            edges[size++] = ay;
-            edges[size++] = bx;
-            edges[size++] = by;
-        }
     }
 
-    /** A field's part inside one tile. */
-    private record Piece(Shape shape, List<float[]> rings, float minX, float minY, float maxX, float maxY) {
-        boolean contains(float x, float y) {
-            if (x < minX || x > maxX || y < minY || y > maxY) return false;
-            boolean inside = false;
-            for (float[] ring : rings) {
-                for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
-                    float ay = ring[i + 1], by = ring[j + 1];
-                    if ((ay > y) != (by > y) && x < ring[i] + (y - ay) * (ring[j] - ring[i]) / (by - ay)) inside = !inside;
-                }
-            }
-            return inside;
-        }
-    }
+    /** A field's part in one tile, with that tile's place among those read. */
+    private record Part(FieldTile.Field field, int tx, int ty) {}
+
+    /** A part as the index finds it, by the cells of its own tile. */
+    private record Piece(Shape shape, FieldTile.Field field) {}
 
     /** The fields over one box, ready to answer column by column. Immutable, and safe on any thread. */
-    public final class Area {
+    public static final class Area {
         private final double south, west, north, east;
         private final int x0, y0, wide, high;
-        private final long world = (1L << zoom) * FieldTile.EXTENT;
+        private final long world;
         /** By tile, then by cell: the pieces whose bounds touch it, in name order. */
         private final Piece[][][] index;
         private final List<String> names;
 
-        private Area(double south, double west, double north, double east, int x0, int y0, int wide, int high, List<FieldTile> tiles) {
+        private Area(long world, double south, double west, double north, double east, int x0, int y0, int wide, int high,
+                     List<FieldTile> tiles) {
+            this.world = world;
             this.south = south;
             this.west = west;
             this.north = north;
@@ -170,26 +154,13 @@ public final class FieldShapes implements AutoCloseable {
             this.index = new Piece[tiles.size()][][];
             Map<String, Shape> shapes = new TreeMap<>();
             for (int t = 0; t < tiles.size(); t++) {
-                float ox = (t % wide) * FieldTile.EXTENT, oy = (t / wide) * FieldTile.EXTENT;
                 List<List<Piece>> cells = new ArrayList<>(java.util.Collections.nCopies(CELLS * CELLS, null));
                 for (FieldTile.Field field : tiles.get(t).fields) {
-                    Shape shape = shapes.computeIfAbsent(field.name(), Shape::new);
-                    float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-                    for (float[] ring : field.rings()) {
-                        for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
-                            float x = ring[i], y = ring[i + 1], px = ring[j], py = ring[j + 1];
-                            minX = Math.min(minX, x);
-                            minY = Math.min(minY, y);
-                            maxX = Math.max(maxX, x);
-                            maxY = Math.max(maxY, y);
-                            // A line along the tile's side is where the tile cut the field, not where the field ends.
-                            boolean cut = x == px && (x == 0 || x == FieldTile.EXTENT) || y == py && (y == 0 || y == FieldTile.EXTENT);
-                            if (!cut) shape.add(px + ox, py + oy, x + ox, y + oy);
-                        }
-                    }
-                    Piece piece = new Piece(shape, field.rings(), minX, minY, maxX, maxY);
-                    for (int cy = cell(minY); cy <= cell(maxY); cy++) {
-                        for (int cx = cell(minX); cx <= cell(maxX); cx++) {
+                    Shape shape = shapes.computeIfAbsent(field.name, Shape::new);
+                    shape.parts.add(new Part(field, t % wide, t / wide));
+                    Piece piece = new Piece(shape, field);
+                    for (int cy = cell(field.minY); cy <= cell(field.maxY); cy++) {
+                        for (int cx = cell(field.minX); cx <= cell(field.maxX); cx++) {
                             List<Piece> here = cells.get(cy * CELLS + cx);
                             if (here == null) cells.set(cy * CELLS + cx, here = new ArrayList<>(4));
                             here.add(piece);
@@ -202,39 +173,40 @@ public final class FieldShapes implements AutoCloseable {
             this.names = List.copyOf(shapes.keySet());
         }
 
-        private static int cell(float local) { return Math.clamp((int) (local * CELLS / FieldTile.EXTENT), 0, CELLS - 1); }
+        private static int cell(double local) { return Math.clamp((int) (local * CELLS / FieldTile.EXTENT), 0, CELLS - 1); }
 
         /** The names of the fields in the tiles read, which reach beyond the box. */
         public List<String> names() { return names; }
 
-        /** The field at a point inside the box this area was asked for. */
+        /**
+         * The field at a point inside the box this area was asked for. A tile owns the points on its western
+         * and northern lines, not those on its eastern and southern ones. The point is taken in its own
+         * tile's units, so the answer is the same to the last bit whatever box was asked for.
+         */
         public Hit at(double latitude, double longitude) {
             if (!(latitude >= south && latitude <= north && longitude >= west && longitude <= east))
                 throw new IllegalArgumentException("Point outside the field area");
             if (index.length == 0 || Math.abs(latitude) > LIMIT) return Hit.NONE;
-            double u = column(longitude, world) - (double) x0 * FieldTile.EXTENT;
-            double v = row(latitude, world) - (double) y0 * FieldTile.EXTENT;
-            int tx = Math.clamp(tile(u), 0, wide - 1), ty = Math.clamp(tile(v), 0, high - 1);
-            float lx = (float) (u - (double) tx * FieldTile.EXTENT), ly = (float) (v - (double) ty * FieldTile.EXTENT);
-            Piece[] here = index[ty * wide + tx][cell(ly) * CELLS + cell(lx)];
+            double u = column(longitude, world), v = row(latitude, world);
+            int column = tile(u), row = tile(v);
+            double x = u - (double) column * FieldTile.EXTENT, y = v - (double) row * FieldTile.EXTENT;
+            int tx = column - x0, ty = row - y0;
+            if (tx < 0 || tx >= wide || ty < 0 || ty >= high) return Hit.NONE;
+            Piece[] here = index[ty * wide + tx][cell(y) * CELLS + cell(x)];
             if (here == null) return Hit.NONE;
             // Two predictions can overlap; the first name wins, whatever order the tiles arrived in.
             for (Piece piece : here) {
-                if (piece.contains(lx, ly)) return new Hit(piece.shape.id, piece.shape.name, edge(piece.shape, (float) u, (float) v, latitude));
+                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, edge(piece.shape, tx, ty, x, y, latitude));
             }
             return Hit.NONE;
         }
 
-        private double edge(Shape shape, float x, float y, double latitude) {
+        private double edge(Shape shape, int tx, int ty, double x, double y, double latitude) {
             double unit = metresPerUnit(latitude, world);
-            float far = (float) (REACH / unit), best = far * far;
-            float[] e = shape.edges;
-            for (int i = 0; i < shape.size; i += 4) {
-                float ax = e[i] - x, ay = e[i + 1] - y, dx = e[i + 2] - e[i], dy = e[i + 3] - e[i + 1];
-                float length = dx * dx + dy * dy;
-                float t = length == 0 ? 0 : Math.clamp(-(ax * dx + ay * dy) / length, 0f, 1f);
-                float cx = ax + t * dx, cy = ay + t * dy, d = cx * cx + cy * cy;
-                if (d < best) best = d;
+            double far = REACH / unit, best = far * far;
+            for (Part part : shape.parts) {
+                double px = x - (double) (part.tx - tx) * FieldTile.EXTENT, py = y - (double) (part.ty - ty) * FieldTile.EXTENT;
+                best = part.field.nearest(px, py, far, best);
             }
             return best >= far * far ? REACH : Math.sqrt(best) * unit;
         }

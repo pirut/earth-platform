@@ -139,6 +139,16 @@ final class FieldFixture {
         volatile String etag = "\"one\"";
         /** When not 0, every reply is this status and no data. */
         volatile int status;
+        /** When set, every reply is this whole page with status 200, as a sign-in wall sends. */
+        volatile byte[] page;
+        /** When true, only reads from the start of the file are answered with {@code page}. */
+        volatile boolean pageAtStartOnly;
+        /** A Content-Range sent in place of the true one, this many more times. */
+        volatile String badRange;
+        final java.util.concurrent.atomic.AtomicInteger badRanges = new java.util.concurrent.atomic.AtomicInteger();
+        /** When true, each reply waits for its own latch in {@link #held}, in order of arrival. */
+        volatile boolean gate;
+        final List<java.util.concurrent.CountDownLatch> held = new CopyOnWriteArrayList<>();
         /** Milliseconds to hold a reply. */
         volatile long delay;
         /** The first byte asked for by each request. */
@@ -155,6 +165,17 @@ final class FieldFixture {
                     long from = Long.parseLong(range[0]);
                     asked.add(from);
                     if (delay > 0) Thread.sleep(delay);
+                    if (gate) {
+                        var latch = new java.util.concurrent.CountDownLatch(1);
+                        held.add(latch);
+                        latch.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    }
+                    byte[] wall = page;
+                    if (wall != null && (!pageAtStartOnly || from == 0)) {
+                        exchange.sendResponseHeaders(200, wall.length);
+                        exchange.getResponseBody().write(wall);
+                        return;
+                    }
                     if (status != 0) {
                         if (status == 429) exchange.getResponseHeaders().add("Retry-After", "1");
                         exchange.sendResponseHeaders(status, -1);
@@ -166,8 +187,9 @@ final class FieldFixture {
                         return;
                     }
                     int to = (int) Math.min(Long.parseLong(range[1]) + 1, now.length);
-                    exchange.getResponseHeaders().add("ETag", etag);
-                    exchange.getResponseHeaders().add("Content-Range", "bytes " + from + "-" + (to - 1) + "/" + now.length);
+                    if (etag != null) exchange.getResponseHeaders().add("ETag", etag);
+                    exchange.getResponseHeaders().add("Content-Range", badRanges.getAndDecrement() > 0 ? badRange
+                            : "bytes " + from + "-" + (to - 1) + "/" + now.length);
                     exchange.sendResponseHeaders(206, to - from);
                     exchange.getResponseBody().write(Arrays.copyOfRange(now, (int) from, to));
                 } catch (InterruptedException interrupted) {

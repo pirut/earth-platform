@@ -1,3 +1,4 @@
+        // What is left is another version's bytes, or a 416: every range asked for lies inside this one's length.
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
@@ -9,8 +10,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Field tiles from one large PMTiles file read by byte range. The index and the tiles of an
@@ -21,6 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class FieldArchive implements AutoCloseable {
     private interface Parser<T> { T parse(byte[] stored) throws IOException; }
+    /** Far more than the two lines of the note naming the cached version. */
+    private static final int MAX_NOTE = 1024;
 
     /** One version of the file, as the server names it. */
     record Version(String etag, long length) {
@@ -54,9 +59,13 @@ final class FieldArchive implements AutoCloseable {
     private final Path folder;
     private final boolean online;
     private final RangeFiles files;
-    private volatile Edition current;
+    // No lock guards these: a reply is checked while its transfer holds a permit, and opening downloads.
+    private final AtomicReference<Edition> current = new AtomicReference<>();
+    private final ConcurrentHashMap<Boolean, CompletableFuture<Edition>> opening = new ConcurrentHashMap<>();
+    /** Versions the server was seen to have replaced, never read from disk again. */
+    private final Set<Version> replaced = ConcurrentHashMap.newKeySet();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
-        Edition edition = current;
+        Edition edition = current.get();
         if (edition != null) {
             edition.leaves.shed();
             edition.tiles.shed();
@@ -73,34 +82,40 @@ final class FieldArchive implements AutoCloseable {
 
     /** The version of the file this session reads: the one last cached, or the one on the server. */
     Edition edition() {
-        Edition edition = current;
+        Edition edition = current.get();
         if (edition != null) return edition;
-        synchronized (this) {
-            if (current == null) current = stored();
-            if (current == null) current = open();
-            return current;
-        }
+        // Whoever comes while it is being opened shares the outcome, a failure included.
+        return files.singleFlight(opening, Boolean.TRUE, () -> {
+            Edition opened = current.get();
+            if (opened == null) {
+                opened = stored();
+                if (opened == null) opened = open();
+                current.set(opened);
+            }
+            return opened;
+        }, "Field shapes header");
     }
 
-    /** Drops a version the server no longer has, so the next {@link #edition} asks again. */
-    private synchronized void forget(Edition edition) {
-        if (current != edition) return;
-        current = null;
-        if (folder != null) {
-            try { Files.deleteIfExists(folder.resolve("edition")); }
-            catch (IOException ignored) { /* the next open writes over it */ }
-        }
+    /**
+     * Drops a version the server no longer has, so the next {@link #edition} asks again. The note on disk
+     * stays until a new header has been read and checked.
+     */
+    private void forget(Edition edition) {
+        replaced.add(edition.version);
+        current.compareAndSet(edition, null);
     }
 
     private Edition stored() {
         if (folder == null) return null;
         try {
             Path note = folder.resolve("edition");
-            if (!Files.isRegularFile(note)) return null;
+            if (!Files.isRegularFile(note) || Files.size(note) > MAX_NOTE) return null;
             List<String> lines = new String(DiskCache.read(note), StandardCharsets.UTF_8).lines().toList();
             Version version = new Version(lines.get(0), Long.parseLong(lines.get(1)));
-            byte[] first = DiskCache.read(folder.resolve(version.folder()).resolve("head"));
-            return edition(version, first);
+            if (!strong(version.etag()) || replaced.contains(version)) return null;
+            Path head = folder.resolve(version.folder()).resolve("head");
+            if (Files.size(head) > PmTiles.FIRST_BYTES) return null;
+            return edition(version, DiskCache.read(head));
         } catch (IOException | RuntimeException damaged) {
             return null;
         }
@@ -110,14 +125,16 @@ final class FieldArchive implements AutoCloseable {
         if (!online) throw new MissingTerrainException("Field shapes are not in the cache and downloads are off");
         Version[] seen = new Version[1];
         byte[] first = download(0, PmTiles.FIRST_BYTES, response -> {
-            if (response.statusCode() != 416) seen[0] = version(response);
+            if (response.statusCode() == 200) throw new MissingTerrainException("Field shapes server did not send the byte range: " + archive);
+            if (response.statusCode() == 206) seen[0] = version(response, 0);
         });
         try {
+            if (seen[0] == null) throw new IOException("no usable reply");
             Edition edition = edition(seen[0], first);
-            if (folder != null) {
-                DiskCache.save(folder.resolve(seen[0].folder()).resolve("head"), first);
+            replaced.remove(seen[0]);
+            // The note names a version only once its header is really there.
+            if (folder != null && DiskCache.save(folder.resolve(seen[0].folder()).resolve("head"), first))
                 DiskCache.save(folder.resolve("edition"), (seen[0].etag() + "\n" + seen[0].length() + "\n").getBytes(StandardCharsets.UTF_8));
-            }
             return edition;
         } catch (IOException damaged) {
             throw new MissingTerrainException("Field shapes file cannot be read: " + damaged.getMessage());
@@ -182,20 +199,14 @@ final class FieldArchive implements AutoCloseable {
         Path file = folder == null ? null : folder.resolve(edition.version.folder()).resolve(name);
         if (file != null && Files.isRegularFile(file)) {
             try {
-                byte[] stored = DiskCache.read(file);
-                if (stored.length == length) return parser.parse(stored);
+                // Its size first: a wrong file is not read into memory to find that out.
+                if (Files.size(file) == length) return parser.parse(DiskCache.read(file));
             } catch (IOException damaged) {
                 if (!online) throw new MissingTerrainException("Cached field shapes are damaged: " + damaged.getMessage());
             }
         }
         if (!online) throw new MissingTerrainException("Field shapes are not in the cache and downloads are off");
-        byte[] stored = download(offset, length, response -> {
-            // Every range asked for lies inside the version's length, so "no such range" is another, shorter file.
-            if (response.statusCode() != 416 && version(response).equals(edition.version)) return;
-            // Forgotten here, so whichever tile's failure is reported, the next lookup starts from the new file.
-            forget(edition);
-            throw new RangeFiles.EditionChanged("Field shapes file was replaced at " + archive);
-        });
+        byte[] stored = download(offset, length, response -> verify(edition, offset, response));
         try {
             T read = parser.parse(stored);
             if (file != null) DiskCache.save(file, stored);
@@ -221,18 +232,45 @@ final class FieldArchive implements AutoCloseable {
         }
     }
 
-    private Version version(HttpResponse<?> response) {
-        String etag = response.headers().firstValue("ETag").orElse("");
-        long length = -1;
-        try {
-            length = response.statusCode() == 206
-                    ? RangeFiles.parseContentRange(response.headers().firstValue("Content-Range").orElse(null), archive).total()
-                    : response.headers().firstValueAsLong("Content-Length").orElse(-1);
-        } catch (IOException malformed) {
-            throw new MissingTerrainException("Field shapes: " + malformed.getMessage());
+    /**
+     * Ends the read unless the reply is from the version the index came from. Only a byte range of another
+     * version, or no such range, says the file was replaced; anything else, such as a sign-in page, is a
+     * failed download.
+     */
+    private void verify(Edition edition, long offset, HttpResponse<?> response) {
+        if (response.statusCode() == 200) {
+            long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+            if (edition.version.equals(new Version(response.headers().firstValue("ETag").orElse(""), length))) return;
+            throw new MissingTerrainException("Field shapes server answered with something else: " + archive);
         }
-        if (length <= 0) throw new MissingTerrainException("Field shapes server did not say how long the file is: " + archive);
-        return new Version(etag, length);
+        if (response.statusCode() == 206) {
+            Version now = version(response, offset);
+            if (now == null || now.equals(edition.version)) return;
+        }
+        forget(edition);
+        throw new RangeFiles.EditionChanged("Field shapes file was replaced at " + archive);
+    }
+
+    /**
+     * The version a 206 reply is from, or null when its range is not usable, which the transfer then
+     * refuses and tries again.
+     */
+    private Version version(HttpResponse<?> response, long offset) {
+        List<String> ranges = response.headers().allValues("Content-Range");
+        if (ranges.size() != 1) return null;
+        RangeFiles.ContentRange range;
+        try { range = RangeFiles.parseContentRange(ranges.get(0), archive); }
+        catch (RangeFiles.InvalidRangeResponseException malformed) { return null; }
+        if (range.start() != offset) return null;
+        String etag = response.headers().firstValue("ETag").orElse("");
+        // Without a strong tag two files of one length cannot be told apart.
+        if (!strong(etag) || range.total() <= 0)
+            throw new MissingTerrainException("Field shapes server did not say which file this is: " + archive);
+        return new Version(etag, range.total());
+    }
+
+    private static boolean strong(String etag) {
+        return etag.length() > 2 && etag.startsWith("\"") && etag.endsWith("\"");
     }
 
     @Override public void close() { files.close(); }
