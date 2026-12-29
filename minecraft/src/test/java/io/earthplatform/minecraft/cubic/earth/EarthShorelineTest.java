@@ -294,7 +294,8 @@ class EarthShorelineTest {
         final java.util.concurrent.atomic.AtomicInteger terrariumRequests = new java.util.concurrent.atomic.AtomicInteger();
         /** Zoom of the deepest elevation tile requested; coarse previews must stay at preview-level zooms. */
         final java.util.concurrent.atomic.AtomicInteger maxTerrariumZoom = new java.util.concurrent.atomic.AtomicInteger();
-        private final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
+        /** Every elevation tile asked for so far, by zoom, column and row. */
+        final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
         private final byte[] tiffHeader;
         private final int[][] blockMeta; // [globalId] -> {overview, tileRow, tileCol}
 
