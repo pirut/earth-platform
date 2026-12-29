@@ -56,6 +56,76 @@ class CompatMixinAuditTest {
         assertTrue(checked > 0, "No compat mixin target was found in the jars in " + folder);
     }
 
+    /**
+     * The same for the mixins that apply on Fabric, where nothing checks them as the game starts and one that misses is
+     * silent: ours as Fabric's build translated them, with the names its reference map gives, against a folder of the
+     * mods' Fabric jars ({@code -Dearthplatform.test.compatFabricJars} or {@code EARTH_COMPAT_FABRIC_JARS}). Needs Earth Platform's
+     * Fabric jar built; it looks in that project's build folder, or at {@code EARTH_COMPAT_FABRIC_BUILD}.
+     */
+    @Test void compatMixinsFitTheFabricModJarsProvided() throws Exception {
+        String folder = System.getProperty("earthplatform.test.compatFabricJars", System.getenv("EARTH_COMPAT_FABRIC_JARS"));
+        Assumptions.assumeTrue(folder != null && Files.isDirectory(Path.of(folder)), "No folder of Fabric mod jars given; skipping the Fabric compat mixin audit");
+        Map<String, byte[]> classes = new HashMap<>(), ours = new HashMap<>();
+        try (var jars = Files.list(Path.of(folder))) {
+            for (Path jar : jars.filter(path -> path.toString().endsWith(".jar")).sorted().toList())
+                try (InputStream in = Files.newInputStream(jar)) { read(in, classes, 0); }
+        }
+        Path built = fabricJar();
+        try (InputStream in = Files.newInputStream(built)) { read(in, ours, 0); }
+        JsonObject names;
+        try (var jar = new java.util.zip.ZipFile(built.toFile())) {
+            names = JsonParser.parseString(new String(jar.getInputStream(jar.getEntry("earthplatform.refmap.json")).readAllBytes(), StandardCharsets.UTF_8))
+                    .getAsJsonObject().getAsJsonObject("mappings");
+        }
+        List<String> problems = new ArrayList<>();
+        int checked = 0;
+        for (String simple : OptionalMixins.ON_FABRIC) {
+            String path = PACKAGE + "compat/" + simple;
+            assertNotNull(ours.get(path), simple + " is not in " + built);
+            ClassNode mixin = node(ours.get(path));
+            translate(mixin, names.getAsJsonObject(path));
+            for (String target : targets(mixin)) {
+                byte[] bytes = classes.get(target);
+                if (bytes == null) continue;
+                checked++;
+                String problem = MixinTargetCheck.problem(mixin, node(bytes), 1);
+                if (problem != null) problems.add(simple + " -> " + target + ": " + problem);
+            }
+        }
+        assertTrue(problems.isEmpty(), "Compat mixins that do not fit the Fabric mods in " + folder + ":\n" + String.join("\n", problems));
+        assertTrue(checked > 0, "No compat mixin target was found in the jars in " + folder);
+    }
+
+    private static Path fabricJar() throws Exception {
+        String given = System.getenv("EARTH_COMPAT_FABRIC_BUILD");
+        if (given != null) return Path.of(given);
+        Path libs = Path.of(System.getProperty("earthplatform.test.projectDirectory"), "../fabric/build/libs");
+        try (var jars = Files.list(libs)) {
+            return jars.filter(path -> path.toString().endsWith(".jar") && !path.toString().endsWith("-sources.jar"))
+                    .max(java.util.Comparator.comparingLong(path -> path.toFile().lastModified())).orElseThrow(() -> new AssertionError("no Fabric jar in " + libs));
+        }
+    }
+
+    /** Puts the reference map's names in the mixin's injection points, as Mixin does when it applies it. */
+    private static void translate(ClassNode mixin, JsonObject names) {
+        if (names == null) return;
+        for (var method : mixin.methods)
+            for (List<AnnotationNode> list : java.util.Arrays.asList(method.visibleAnnotations, method.invisibleAnnotations))
+                if (list != null) for (AnnotationNode annotation : list) translate(annotation, names);
+    }
+
+    private static void translate(AnnotationNode annotation, JsonObject names) {
+        if (annotation.values == null) return;
+        for (int i = 1; i < annotation.values.size(); i += 2) annotation.values.set(i, translated(annotation.values.get(i), names));
+    }
+
+    private static Object translated(Object value, JsonObject names) {
+        if (value instanceof String text && names.has(text)) return names.get(text).getAsString();
+        if (value instanceof AnnotationNode nested) translate(nested, names);
+        if (value instanceof List<?> list) return new ArrayList<Object>(list.stream().map(each -> translated(each, names)).toList());
+        return value;
+    }
+
     /** Every compat mixin the config lists has a class file: a renamed or deleted one would stop the game at start. */
     @Test void everyListedCompatMixinExists() throws Exception {
         for (String name : compatMixins())
