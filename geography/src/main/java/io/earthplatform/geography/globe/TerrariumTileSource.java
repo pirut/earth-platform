@@ -408,6 +408,17 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         return read.values();
     }
 
+    /**
+     * {@link #cleaned}, for a layer whose own tiles must not be made from one mended without a neighbour: that one is
+     * missing, as a tile not had yet is, until the neighbour can be read.
+     */
+    public float[] mended(int zoom, int x, int y) {
+        if (parent != null) return parent.mended(zoom, x, y);
+        var read = cleanedReading(zoom, x, y);
+        if (!read.clean()) throw new MissingTerrainException("Elevation tile " + zoom + "/" + x + "/" + y + " lacks a neighbour");
+        return read.values();
+    }
+
     private static float[] use(GlobalElevation.Reading read, boolean[] clean) {
         if (!read.clean()) clean[0] = false;
         return read.values();
