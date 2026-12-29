@@ -214,9 +214,17 @@ class CubicBench {
                 if (near) {
                     long landed = System.nanoTime();
                     var before = io.earthplatform.geography.globe.Downloads.totals();
-                    Thread.ofVirtual().start(() -> {
+                    Thread farData = Thread.ofVirtual().start(() -> {
                         warm.prepare(home[0], home[1]);
                         System.out.printf(Locale.ROOT, "far data: %.0f ms after landing, %s%n", ms(landed), io.earthplatform.geography.globe.Downloads.since(before));
+                    });
+                    // Joined, never interrupted: an interrupt closes the loads' pool and fails a good run.
+                    running.push(() -> {
+                        try {
+                            farData.join();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
                     });
                 }
 
