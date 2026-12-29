@@ -81,6 +81,60 @@ class MercatorGridAndElevationFastPathTest {
         }
     }
 
+    /** What a place reads as its latitude and scale must not depend on what the thread asked before it. */
+    @Test void mercatorRowCacheAnswersTheSameWhateverWasAskedBefore() throws Exception {
+        for (double mpb : new double[]{1.0, 25.0}) {
+            MercatorGrid grid = new MercatorGrid(mpb);
+            // Nearly the same grid, so its rows and polar latitudes land in the same cache slots.
+            MercatorGrid other = new MercatorGrid(mpb * 0.999);
+            double edge = grid.worldWidthBlocks() / 2;
+            var rows = new java.util.ArrayList<Double>();
+            for (double lat : new double[]{-79.999, -46.9175, 0.0, 46.9175, 65.0, 79.999, 80.001, 84.9})
+                rows.add(grid.blockZ(new io.earthplatform.geography.GeoPoint(lat, 0.0)));
+            // Either side of the border between two fixed rows, on one, and at the edges of the world.
+            for (double metres : new double[]{511.999, 512.0, 512.001, 1024.0, -1536.0, 6_000_000.5}) rows.add(metres / mpb);
+            rows.add(edge);
+            rows.add(-edge);
+            rows.add(0.0);
+            rows.add(-0.0);
+            for (double z : rows) {
+                double[] alone = onNewThread(() -> ask(grid, z));
+                for (double metres : new double[]{-1900.0, -700.0, -512.0, -3.5, 0.25, 40.0, 512.0, 600.0, 1900.0, 4096.0}) {
+                    String at = " at z " + z + " mpb " + mpb;
+                    assertSameBits(alone, onNewThread(() -> {
+                        ask(grid, z + metres / mpb);
+                        return ask(grid, z);
+                    }), at + " after a row " + metres + " m away");
+                    // Apart from the row above: another scale between would push that row out and hide it.
+                    assertSameBits(alone, onNewThread(() -> {
+                        ask(other, z);
+                        // Zero's other sign compares equal to it, so the two share a cache entry.
+                        if (z == 0) ask(grid, -z);
+                        return ask(grid, z);
+                    }), at + " after another scale");
+                }
+            }
+        }
+    }
+
+    private static void assertSameBits(double[] alone, double[] after, String where) {
+        for (int i = 0; i < alone.length; i++)
+            assertEquals(Double.doubleToLongBits(alone[i]), Double.doubleToLongBits(after[i]), "answer " + i + where);
+    }
+
+    /** Latitude, scale, and both again through {@code geographic} and the ground size of a block. */
+    private static double[] ask(MercatorGrid grid, double z) {
+        var point = grid.tryGeographic(0.5, z);
+        return new double[]{grid.latitude(z), grid.scaleFactor(z), point == null ? Double.NaN : point.latitude(),
+                grid.groundMetresPerBlock(0.5, z)};
+    }
+
+    private static double[] onNewThread(java.util.concurrent.Callable<double[]> ask) throws Exception {
+        var task = new java.util.concurrent.FutureTask<>(ask);
+        new Thread(task).start();
+        return task.get();
+    }
+
     @Test void globalElevationAllZeroOceanFastPathEvaluatesBathymetryOnce() {
         AtomicInteger bathyTileReads = new AtomicInteger();
         float[] zeroTile = new float[256 * 256];

@@ -111,7 +111,7 @@ class EarthArrivalFetchTest {
     }
 
     @Test void theFetchBeforeALandingHasEveryTileItReadsOnceAndNoneOfTheFarColumnsOwn() throws Exception {
-        HttpServer chelsa = EarthForestPlacementTest.chelsa();
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(2832, 2912, 22000, ClimateSource.CFB);
         try (var world = world()) {
             Set<String> read = new TreeSet<>();
             String alone = visit(world, chelsa, visitor -> {
@@ -153,7 +153,7 @@ class EarthArrivalFetchTest {
     }
 
     @Test void aLateTileOrOneThatFailsOnceLeavesTheSameLandingAndBlocks() throws Exception {
-        HttpServer chelsa = EarthForestPlacementTest.chelsa();
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(2832, 2912, 22000, ClimateSource.CFB);
         try (var world = world()) {
             List<String> one = new ArrayList<>();
             String expected = visit(world, chelsa, visitor -> {

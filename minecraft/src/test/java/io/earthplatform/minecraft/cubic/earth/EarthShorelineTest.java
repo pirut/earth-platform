@@ -299,7 +299,8 @@ class EarthShorelineTest {
         /** Told of each elevation tile asked for (zoom/x/y) before it is served, and may hold it up; false refuses it. */
         volatile java.util.function.Predicate<String> terrariumGate = key -> true;
         final URI terrariumBase, coverBase;
-        private final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
+        /** Every elevation tile asked for so far, by zoom, column and row. */
+        final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
         private final byte[] tiffHeader;
         private final int[][] blockMeta; // [globalId] -> {overview, tileRow, tileCol}
 

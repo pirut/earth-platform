@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
 class EarthForestPlacementTest {
     private static final double LAT = 50.3, LON = 9.3;
     /** Metres above the sea of the synthetic ground and of the climate grid, so the climate applies unshifted. */
-    private static final double HEIGHT = 200;
+    static final double HEIGHT = 200;
     private static Map<TagKey<Block>, List<Holder<Block>>> previousTags;
 
     @BeforeAll static void boot() throws Exception {
@@ -62,7 +62,8 @@ class EarthForestPlacementTest {
     }
 
     @Test void wetForestKeepsPlacedTreesAndDistantCrownsInsideAndAtItsEdge() throws Exception {
-        HttpServer chelsa = chelsa();
+        // Wet and cool: oceanic, 10 C mean, 18 C warmest quarter, 2,200 mm of rain.
+        HttpServer chelsa = chelsa(2832, 2912, 22000, ClimateSource.CFB);
         URI base = URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/");
         // Forest west of home, open grass from home eastward.
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, LAT, LON,
@@ -107,12 +108,12 @@ class EarthForestPlacementTest {
         return earth;
     }
 
-    private record Count(int trunks, int density) {
+    record Count(int trunks, int density) {
         @Override public String toString() { return trunks + " (density " + density + ")"; }
     }
 
     /** Log blocks standing on the ground of dry columns in the generated cubes, and the columns' summed tree odds. */
-    private static Count near(EarthGenerator earth, int x0, int x1, int z0, int z1) {
+    static Count near(EarthGenerator earth, int x0, int x1, int z0, int z1) {
         Map<String, LevelChunkSection> cubes = new HashMap<>();
         int trunks = 0, density = 0;
         int[] at = new int[2];
@@ -151,16 +152,16 @@ class EarthForestPlacementTest {
         return "climatologies/1981-2010/bio/CHELSA_" + variable + "_1981-2010_V.2.1.tif";
     }
 
-    /** A wet, cool CHELSA everywhere: oceanic, 10 C mean, 18 C warmest quarter, 2,200 mm of rain. */
-    static HttpServer chelsa() throws Exception {
+    /** A CHELSA the same everywhere: temperatures in tenths of a kelvin, rain in tenths of a millimetre. */
+    static HttpServer chelsa(int mean, int warmest, int rain, int koppen) throws Exception {
         var make = Class.forName("io.earthplatform.geography.globe.GlobeTest")
                 .getDeclaredMethod("syntheticClimate", int.class, Map.class);
         make.setAccessible(true);
         Map<String, byte[]> served = new HashMap<>();
-        served.put(layer("bio1"), (byte[]) make.invoke(null, 2832, Map.of()));
-        served.put(layer("bio10"), (byte[]) make.invoke(null, 2912, Map.of()));
-        served.put(layer("bio12"), (byte[]) make.invoke(null, 22000, Map.of()));
-        served.put(layer("kg2"), (byte[]) make.invoke(null, ClimateSource.CFB, Map.of()));
+        served.put(layer("bio1"), (byte[]) make.invoke(null, mean, Map.of()));
+        served.put(layer("bio10"), (byte[]) make.invoke(null, warmest, Map.of()));
+        served.put(layer("bio12"), (byte[]) make.invoke(null, rain, Map.of()));
+        served.put(layer("kg2"), (byte[]) make.invoke(null, koppen, Map.of()));
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring(1);

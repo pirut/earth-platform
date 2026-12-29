@@ -214,9 +214,17 @@ class CubicBench {
                 if (near) {
                     long landed = System.nanoTime();
                     var before = io.earthplatform.geography.globe.Downloads.totals();
-                    Thread.ofVirtual().start(() -> {
+                    Thread farData = Thread.ofVirtual().start(() -> {
                         warm.prepare(home[0], home[1]);
                         System.out.printf(Locale.ROOT, "far data: %.0f ms after landing, %s%n", ms(landed), io.earthplatform.geography.globe.Downloads.since(before));
+                    });
+                    // Joined, never interrupted: an interrupt closes the loads' pool and fails a good run.
+                    running.push(() -> {
+                        try {
+                            farData.join();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
                     });
                 }
 
@@ -463,6 +471,8 @@ class CubicBench {
         else if (EarthGenerator.RELIEF_V2.equals(relief)) gen.enableReliefV2();
         if (EarthGenerator.SHORE_V1.equals(shore)) gen.enableShoreV1();
         if (EarthGenerator.FOREST_V1.equals(forest)) gen.enableForestV1();
+        else if (EarthGenerator.FOREST_V2.equals(forest)) gen.enableForestV2();
+        else if (!forest.isEmpty()) throw new IllegalArgumentException("Unknown forest version '" + forest + "'");
     }
 
     private static long distance(long key, int px, int pz) {
