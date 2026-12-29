@@ -9,7 +9,7 @@ public final class HomeShape {
     public final HomeUse use;
     private final int[] heights;
     private final byte[] cells;
-    private final boolean[] street, entry, implied;
+    private final boolean[] street, entry, implied, barred, taken;
     // One bit per floor.
     private final int[] windows;
 
@@ -24,6 +24,8 @@ public final class HomeShape {
         cells = b.cells.clone();
         street = b.street.clone();
         entry = b.entry.clone();
+        barred = b.barred.clone();
+        taken = b.taken.clone();
         windows = b.windows.clone();
         implied = new boolean[cells.length];
         // Any block that touches the inside and is not inside itself belongs to the outer wall.
@@ -56,13 +58,15 @@ public final class HomeShape {
     boolean entry(int index) { return entry[index]; }
     /** An outer wall block the caller never named. The shell may well have nothing there. */
     boolean implied(int index) { return implied[index]; }
+    boolean barred(int index) { return barred[index] || taken[index]; }
+    boolean taken(int index) { return taken[index]; }
     int windows(int index) { return windows[index]; }
 
     /** Collects a shape block by block. Not safe to share between threads; the shape it builds is. */
     public static final class Builder {
         private final int minX, minZ, width, depth;
         private final byte[] cells;
-        private final boolean[] street, entry;
+        private final boolean[] street, entry, barred, taken;
         private final int[] windows;
         private int[] heights = {};
         private long seed;
@@ -78,6 +82,8 @@ public final class HomeShape {
             cells = new byte[Math.multiplyExact(width, depth)];
             street = new boolean[cells.length];
             entry = new boolean[cells.length];
+            barred = new boolean[cells.length];
+            taken = new boolean[cells.length];
             windows = new int[cells.length];
         }
 
@@ -101,6 +107,10 @@ public final class HomeShape {
          * wall allows it, and the plan closes the rest with WALL, so no hole is left beside the door.
          */
         public Builder entry(int x, int z) { entry[index(x, z)] = true; return this; }
+        /** A block people can't walk through, such as high ground or water. No front door leads to it. */
+        public Builder barred(int x, int z) { barred[index(x, z)] = true; return this; }
+        /** A block another building stands on. No front door leads to it, and it is as good as a wall beside one. */
+        public Builder taken(int x, int z) { taken[index(x, z)] = true; return this; }
         /** An outer wall block that is glass on every floor. Pass it to outerWall as well. */
         public Builder window(int x, int z) { windows[index(x, z)] = -1; return this; }
         /** An outer wall block that is glass on one floor. Pass it to outerWall as well. */

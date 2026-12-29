@@ -155,4 +155,21 @@ class CityRoomsPlanningTest {
         assertEquals(41, town.plans.get(), "each once");
         assertTrue(town.jobs.isEmpty());
     }
+
+    @Test void theServerThreadAsksForAllHomesOfACubeAtOnce() {
+        Town town = new Town();
+        town.arrived.countDown();
+        List<Building> street = new ArrayList<>();
+        for (int i = 0; i < 4; i++) street.add(new Building(i + 1, List.of(new double[]{i*4,0, i*4+4,0, i*4+4,12, i*4,12}), 9, 0, ""));
+        java.util.Map<Long, CityBuilding> made = new java.util.concurrent.ConcurrentHashMap<>();
+        CityPlan plan = CompletableFuture.supplyAsync(() -> CityPlan.build(0, 0, 1, town, new CitySource.Features(street, List.of()),
+                b -> made.computeIfAbsent(b.id(), id -> new CityBuilding(b, 1234, town)))).join();
+        plan.awaitRooms(-64, -49);
+        assertTrue(town.jobs.isEmpty(), "a cube far below needs no rooms");
+        assertThrowsExactly(MissingTerrainException.class, () -> plan.awaitRooms(64, 79));
+        assertEquals(4, town.jobs.size());
+        town.work();
+        plan.awaitRooms(64, 79);
+        assertEquals(4, town.plans.get());
+    }
 }

@@ -8,6 +8,8 @@ public final class HomePlan {
     /** Why a building was left open-plan. */
     public enum Reason { NONE, NOT_A_HOME, FLOORS, TOO_SMALL, TOO_LARGE, TOO_THIN, BROKEN, NO_ENTRANCE, NO_STAIRS, NO_ROOMS }
 
+    /** Nothing at all. */
+    public static final HomePlan NOTHING = new HomePlan(new HomeShape.Builder(0, 0, 0, 0).build(), new int[1], null, null, new long[0], Reason.NOT_A_HOME);
     private static final Room[] ROOMS = Room.values();
     private final int minX, minZ, width, depth;
     // The first layer of each floor, then the number of layers. The arrays below are only there for a furnished home.
@@ -18,6 +20,7 @@ public final class HomePlan {
     private final long[] few;
     private final Reason reason;
     private final int blockEntities;
+    private final java.util.BitSet inside = new java.util.BitSet();
 
     HomePlan(HomeShape shape, int[] layers, short[] cells, byte[] rooms, long[] few, Reason reason) {
         minX = shape.minX;
@@ -32,6 +35,7 @@ public final class HomePlan {
         int count = 0;
         if (cells != null) for (short cell : cells) if (HomeCell.blockEntity(cell)) count++;
         blockEntities = count;
+        if (layers.length > 1) for (int i = 0; i < width * depth; i++) if (shape.cell(i) == HomeShape.INSIDE) inside.set(i);
     }
 
     /**
@@ -40,6 +44,8 @@ public final class HomePlan {
      */
     public boolean furnished() { return reason == Reason.NONE; }
     public Reason reason() { return reason; }
+    /** Whether it changes a single block. */
+    public boolean any() { return cells != null || few.length > 0; }
     public int floors() { return layers.length - 1; }
     public int floorHeight(int floor) { return layers[floor + 1] - layers[floor]; }
 
@@ -61,6 +67,13 @@ public final class HomePlan {
         for (int slot = slot(index, few.length); few[slot] != 0; slot = slot + 1 & few.length - 1)
             if ((int) (few[slot] >>> 32) == index) return (short) few[slot];
         return 0;
+    }
+
+    /** Whether the caller called this column room space. */
+    public boolean inside(int x, int z) {
+        x -= minX;
+        z -= minZ;
+        return x >= 0 && z >= 0 && x < width && z < depth && inside.get(z * width + x);
     }
 
     private static int slot(int index, int size) { return (index * 0x9e3779b9 >>> 7) & size - 1; }
@@ -90,6 +103,6 @@ public final class HomePlan {
     public int blockEntities() { return blockEntities; }
     /** About how much heap this plan holds. */
     public int bytes() {
-        return 56 + 16 + 4 * layers.length + (cells == null ? 16 + 8 * few.length : 32 + 2 * cells.length + rooms.length);
+        return 56 + 16 + 40 + inside.size() / 8 + 4 * layers.length + (cells == null ? 16 + 8 * few.length : 32 + 2 * cells.length + rooms.length);
     }
 }

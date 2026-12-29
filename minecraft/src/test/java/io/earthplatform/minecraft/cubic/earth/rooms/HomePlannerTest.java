@@ -484,6 +484,37 @@ class HomePlannerTest {
     }
 
     @Test
+    void theFrontDoorIsTheSameWithoutPlanningTheRooms() {
+        for (List<HomeFixture> homes : List.of(HOMES, ENTRY_HOMES)) for (HomeFixture home : homes) {
+            HomePlan plan = homes == HOMES ? plan(home) : ENTRY_PLANS.get(home.index()), door = HomePlanner.door(home.shape());
+            HomeShape s = home.shape();
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) for (int h = 0; h < s.floorHeight(0); h++) {
+                int cell = door.at(x, 0, h, z);
+                // All it says is in the walls or outside, and there it says all the plan does.
+                if (cell != 0 || !plan.inside(x, z)) assertEquals(plan.at(x, 0, h, z), cell, home.name());
+            }
+        }
+    }
+
+    @Test
+    void theFrontDoorLeadsToOpenGroundAndNotNextDoor() {
+        for (int seed = 0; seed < 50; seed++) {
+            HomeShape.Builder b = box(0, 0, 14, 14, 2, 11, 2, 11).seed(seed);
+            // High ground to the north, neighbours to the east and west: only the south is left.
+            for (int i = 0; i < 14; i++) {
+                b.barred(i, 0);
+                if (i > 0 && i < 13) b.taken(0, i).taken(13, i);
+            }
+            HomeShape s = b.build();
+            HomePlan plan = HomePlanner.plan(s);
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (HomeCell.element(cell) == Element.DOOR && HomeCell.frontDoor(cell)) assertEquals(Side.NORTH, HomeCell.facing(cell));
+            });
+            assertTrue(HomePlanner.door(s).any());
+        }
+    }
+
+    @Test
     void theFrontDoorKeepsOffTheEdgeOfTheBox() {
         for (int seed = 0; seed < 50; seed++) {
             // The room runs up to the west edge of the box, and the only entry is in that corner.

@@ -11,7 +11,7 @@ import java.util.Arrays;
  */
 public final class HomePlanner {
     private static final int MAX_FLOORS = 8, MIN_HEIGHT = 3, MAX_HEIGHT = 8, MIN_AREA = 16, MAX_AREA = 900, MAX_SIDE = 128;
-    private static final int PLACES = 3, FIRST_TRIES = 4, MORE_TRIES = 8, LAST_TRIES = 30, MAX_WALL = 4;
+    private static final int PLACES = 3, MORE_PLACES = 40, FIRST_TRIES = 4, MORE_TRIES = 8, LAST_TRIES = 30, MAX_WALL = 4;
 
     private final HomeShape shape;
     private final Site site;
@@ -46,6 +46,20 @@ public final class HomePlanner {
         HomePlan.Reason reason = refuse(shape);
         return reason == HomePlan.Reason.NONE ? new HomePlanner(shape).run()
                 : new HomePlan(shape, new int[1], null, null, new long[0], reason);
+    }
+
+    /**
+     * Only the front door, exactly as {@link #plan} hangs it in the same shape, with the blocks that go with it: the way
+     * through a thick wall, and what closes the gaps beside it. Far cheaper than a whole plan. Empty if there is no
+     * place for one, and then {@link #plan} has none either.
+     */
+    public static HomePlan door(HomeShape shape) {
+        HomePlan.Reason reason = refuse(shape);
+        if (reason != HomePlan.Reason.NONE) return new HomePlan(shape, new int[1], null, null, new long[0], reason);
+        HomePlanner planner = new HomePlanner(shape);
+        if (planner.site.area > 0 && planner.check() != HomePlan.Reason.TOO_LARGE) planner.findEntrance();
+        if (planner.doorBlock >= 0) planner.hangFrontDoor();
+        return new HomePlan(shape, planner.layers, null, null, HomePlan.pack(planner.few, planner.fewCount), HomePlan.Reason.NO_ROOMS);
     }
 
     private static HomePlan.Reason refuse(HomeShape shape) {
@@ -83,13 +97,14 @@ public final class HomePlanner {
         float best = Float.NEGATIVE_INFINITY;
         for (int i : site.blocks) for (int s = 0; s < 4; s++) {
             int step = site.step[s], thick = 0, at = i + step;
-            boolean street = false;
+            boolean street = false, barred = false;
             while (thick < MAX_WALL && site.outerWall[at]) {
+                barred |= shape.barred(site.shapeIndex(at));
                 street |= shape.street(site.shapeIndex(at));
                 thick++;
                 at += step;
             }
-            if (thick == 0 || site.outerWall[at] || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
+            if (thick == 0 || barred || site.outerWall[at] || barred(at) || site.onShape(at) && barred(at + step) || site.onShape(at) && shape.cell(site.shapeIndex(at)) != HomeShape.OUTSIDE) continue;
             int across = site.step[s + 1 & 3], hung = -1, worth = Integer.MIN_VALUE, open = 0, shaded = 0;
             for (int k = 1; k <= thick; k++) {
                 int wall = i + step * k;
@@ -121,6 +136,8 @@ public final class HomePlanner {
         if (entrance >= 0) for (int step = site.step[out.ordinal()], at = entrance + step; site.outerWall[at]; at += step) passage[at] = true;
     }
 
+    private boolean barred(int cell) { return site.onShape(cell) && shape.barred(site.shapeIndex(cell)); }
+
     /** True if a door this far out could be walked round: through a gap beside the way in, or a room beside the way out. */
     private boolean avoidable(int start, int step, int across, int thick, int door) {
         for (int k = 1; k <= thick; k++) for (int turn = -1; turn <= 1; turn += 2) {
@@ -133,8 +150,11 @@ public final class HomePlanner {
         return false;
     }
 
-    /** True for the inside, and for outer wall the shell is known to have. */
-    private boolean solid(int cell) { return site.inside[cell] || site.outerWall[cell] && !shape.implied(site.shapeIndex(cell)); }
+    /** True for the inside, for outer wall the shell is known to have, and for a neighbour's. */
+    private boolean solid(int cell) {
+        return site.inside[cell] || site.outerWall[cell] && !shape.implied(site.shapeIndex(cell))
+                || site.onShape(cell) && shape.taken(site.shapeIndex(cell));
+    }
 
     /** True where the shell has nothing and the plan puts nothing. A furnished plan fills the scraps cut off from the home. */
     private boolean open(int cell) { return !solid(cell) && !(site.onShape(cell) && shape.cell(site.shapeIndex(cell)) == HomeShape.INSIDE); }
@@ -152,7 +172,8 @@ public final class HomePlanner {
     }
 
     private void hangFrontDoor() {
-        boolean right = dice.chance(.5f);
+        // Not the shared dice, so the door is the same whether or not rooms were planned first.
+        boolean right = new Dice(shape.seed ^ 0x68696e67654cL).chance(.5f);
         for (int at = 0; at < site.size; at++) {
             if (!site.outerWall[at] || !passage[at] && !shape.entry(site.shapeIndex(at))) continue;
             for (int h = 1; h <= 2; h++) put(0, h, at, at == doorBlock ? HomeCell.door(out.opposite(), h == 2, right, true)
@@ -181,10 +202,10 @@ public final class HomePlanner {
 
     private HomePlan.Reason furnish() {
         int floors = shape.floors();
-        // If the first few staircases leave rooms nobody can get into, look further before giving up.
+        // If the first few staircases cut off part of the home, look at many more before giving up.
         for (int round = 0; round < 2; round++) {
             Stairs[] places = floors == 1 ? new Stairs[]{Stairs.none(1, site.size)}
-                    : Stairs.find(site, entrance, dice, round == 0 ? PLACES : PLACES * 3);
+                    : Stairs.find(site, entrance, dice, round == 0 ? PLACES : MORE_PLACES, round == 0);
             if (places.length == 0) return HomePlan.Reason.NO_STAIRS;
             Furnisher[] done = divide(places, round);
             if (done == null) continue;
@@ -206,6 +227,7 @@ public final class HomePlanner {
         Stairs stairs = null;
         float most = -500;
         for (Stairs place : places) {
+            if (cutsOff(place, round > 0)) continue;
             float total = place.score;
             // Two floors are enough to judge a staircase by, unless that has failed once.
             for (int f = 0; f < (round == 0 ? Math.min(floors, 2) : floors); f++) {
@@ -235,6 +257,30 @@ public final class HomePlanner {
             for (int r = 0; r < best[f].rooms; r++) bath |= best[f].type[r] == Room.BATHROOM || best[f].type[r] == Room.TOILET;
         }
         return done;
+    }
+
+    /** True if stairs leave too much of a floor out of reach, or part of the way up, however the rooms are laid out. Quick to see, and spares a lot of tries. */
+    private boolean cutsOff(Stairs stairs, boolean lastResort) {
+        int[] queue = new int[site.area];
+        for (int f = 0; f < shape.floors(); f++) {
+            byte[] use = stairs.use[f];
+            if (stairs.ends[f].length == 0) continue;
+            boolean[] seen = new boolean[site.size];
+            int count = 0, open = 0;
+            queue[count++] = stairs.ends[f][0];
+            seen[queue[0]] = true;
+            for (int head = 0; head < count; head++) for (int step : site.step) {
+                int next = queue[head] + step;
+                if (!site.inside[next] || seen[next] || use[next] != Stairs.NONE) continue;
+                seen[next] = true;
+                queue[count++] = next;
+            }
+            for (int end : stairs.ends[f]) if (!seen[end]) return true;
+            if (f == 0 && !seen[entrance]) return true;
+            for (int i : site.blocks) if (use[i] == Stairs.NONE) open++;
+            if (open - count > Layout.mostLost(site, lastResort)) return true;
+        }
+        return false;
     }
 
     private final Layout[] spares = new Layout[MAX_FLOORS];

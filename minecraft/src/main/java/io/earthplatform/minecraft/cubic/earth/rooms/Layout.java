@@ -536,8 +536,11 @@ final class Layout {
         int lost = -kept;
         for (int i : site.blocks) if (label[i] >= 0 && !stairs(i) && !divides(i, done)) lost++;
         score -= lost * 3 + idle() * IDLE;
-        if (lost > Math.max(lastResort && site.area < 45 ? 5 : 3, site.area * MOST_LOST)) score -= 1000;
+        if (lost > mostLost(site, lastResort)) score -= 1000;
     }
+
+    /** How many blocks of a floor may be left out of reach. */
+    static float mostLost(Site site, boolean lastResort) { return Math.max(lastResort && site.area < 45 ? 5 : 3, site.area * MOST_LOST); }
 
     /** Counts wall blocks that part no two rooms, such as the middle of a thick wall. */
     private int idle() {

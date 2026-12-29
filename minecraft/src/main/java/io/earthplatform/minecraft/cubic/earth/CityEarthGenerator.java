@@ -125,7 +125,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1,homes=v1";
         };
     }
     @Override public void prepareNear(int x, int z) {
@@ -470,6 +470,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities,
             List<CompoundTag> entities, List<CubeCodec.PendingTick<Block>> blocks, List<CubeCodec.PendingTick<Fluid>> fluids) {
+        if (streetCities() && roomWorkers() != null) plan(cx, cz).awaitRooms(cy << 4, (cy << 4) + 15);
         LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blocks, fluids);
         CityPlan layout = plan(cx, cz);
         if (stamp(section, layout, cy, CitySampling.NEAR)) {

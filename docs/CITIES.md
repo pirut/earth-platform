@@ -12,7 +12,13 @@ New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their e
 
 ### Experimental: streets-v4
 
-`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default and looks the same as `horizon-v3` for now. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+`-Dearthplatform.earth.cityStyle=streets-v4` makes a new world with Cities & Roads on use the next city style. It is never chosen by default. From outside it looks the same as `horizon-v3`, except that the front door of a home faces the street. Its rules may change until the first public release that offers it, when they freeze, so use it only for test worlds. It also reads points of interest and land use from the same map tiles, to work out what each building is used for. A tile whose points or land use can't be read still loads without them.
+
+Homes have rooms: a front door on the street, a hall, kitchen, living room, bedrooms and bathrooms, with doors, stairs, lights and furniture. Everything is made of ordinary blocks, and nothing holds loot. A building is a home if the map says so or says nothing, it covers 30 to 240 square metres (up to 420 if it is low), and it has at most six storeys. From three storeys up, a shop or office on the map counts as a tenant downstairs. Homes that are too narrow for stairs and rooms, often old terraces that stand at an angle to the block grid, keep their open floors and get a door and lights. Space under a pitched roof stays closed. All other buildings are empty as before.
+
+![Four homes from real map tiles, cut open one storey at a time](images/home-cutaways.png)
+
+These are drawings made from the generated blocks, not game screenshots.
 
 ## Camera stops
 

@@ -284,7 +284,10 @@ class CityStyleFixtureTest {
                 CityFixture.layer("poi", 1, new String[]{"class", "school", "subclass", "school"}, new int[]{80,40})));
     }
 
-    @Test void streetsV4WithEmptyRoomsIsHorizonV3() throws Exception {
+    /** The views that show front doors, see CityHomeTest for what may differ in them. */
+    private static final List<String> WITH_DOORS = List.of("near", "zoom", "far0", "compact0", "preview0");
+
+    @Test void streetsV4IsHorizonV3ButForItsHomes() throws Exception {
         try (var map = land()) {
             for (boolean furnished : new boolean[]{false, true}) {
                 Path town = save.resolve("town-" + furnished);
@@ -293,8 +296,21 @@ class CityStyleFixtureTest {
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4"), v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4") + ",homes=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
+                assertEquals(1, buildings(streets).stream().filter(b -> b.home).count(), "the low lot");
+                for (String part : WITH_DOORS) if (!part.equals("preview0")) assertNotEquals(v3.get(part), v4.get(part), part);
+                // With its home made an ordinary building nothing at all is different.
+                CityEarthGenerator plain = city(map, town, CityEarthGenerator.Style.STREETS_V4);
+                digests(plain);
+                for (CityBuilding b : buildings(plain)) HOME.set(b, false);
+                for (CityBuilding b : buildings(plain)) ROOMS.set(b, null);
+                field(CityEarthGenerator.class, "plans").set(plain, new io.earthplatform.geography.globe.RotatingCache<Long, CityPlan>(4096));
+                var without = digests(plain);
+                without.remove("stamp");
+                assertEquals(v3, without, "furnished " + furnished);
+                v3.keySet().removeAll(WITH_DOORS);
+                v4.keySet().removeAll(WITH_DOORS);
                 assertEquals(v3, v4, "furnished " + furnished);
                 Set<CityUse> uses = new TreeSet<>();
                 for (CityBuilding b : buildings(streets)) uses.add(b.use);
@@ -450,7 +466,7 @@ class CityStyleFixtureTest {
         }
     }
 
-    private static final Field ROOMS = field(CityBuilding.class, "rooms");
+    private static final Field ROOMS = field(CityBuilding.class, "rooms"), HOME = field(CityBuilding.class, "home");
 
     private static Field field(Class<?> type, String name) {
         try {
@@ -461,7 +477,7 @@ class CityStyleFixtureTest {
     }
 
     /** Every building the generator has made for any view: near plans, zoom, far overlays and tree probes share one cache. */
-    private static List<CityBuilding> buildings(CityEarthGenerator city) throws Exception {
+    static List<CityBuilding> buildings(CityEarthGenerator city) throws Exception {
         Object cache = field(CityEarthGenerator.class, "buildings").get(city);
         Set<CityBuilding> out = new LinkedHashSet<>();
         for (String generation : new String[]{"current", "previous"})

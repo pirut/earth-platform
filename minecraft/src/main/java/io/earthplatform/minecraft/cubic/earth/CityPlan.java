@@ -1,12 +1,15 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Road;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
 import javax.annotation.Nullable;
@@ -50,6 +53,22 @@ final class CityPlan {
     int clearance = 34;
 
     private CityPlan() {}
+
+    /**
+     * For a thread that must not plan rooms itself: asks for those of every building in these heights at once, and throws if
+     * any are missing. Otherwise each attempt at a cube would ask for the next home only, one attempt per home.
+     */
+    void awaitRooms(int y0, int y1) {
+        Set<CityBuilding> asked = new HashSet<>();
+        MissingTerrainException missing = null;
+        for (Cell cell : cells) if (cell != null && cell.parts != null) for (CityBuilding.Slice part : cell.parts) {
+            CityBuilding building = part.building();
+            if (building.bottom > y1 || building.top < y0 || !asked.add(building)) continue;
+            try { building.rooms(); }
+            catch (MissingTerrainException pending) { missing = pending; }
+        }
+        if (missing != null) throw missing;
+    }
 
     static CityPlan build(int x0, int z0, int step, Terrain terrain, CitySource.Features features,
                           Function<CitySource.Building, CityBuilding> resolve) {
@@ -110,10 +129,12 @@ final class CityPlan {
             CityBuilding b = resolve.apply(f);
             // Thin parts of taller buildings should not vanish just because the coarser grid
             // happens to miss their centre. This also preserves sub-metre spires at full scale.
-            int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step));
-            int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step));
-            int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step));
-            int z2 = Math.min(maxZ, (int)Math.floor((b.maxZ-z0-half)/step));
+            // A gap beside the front door of a home can be closed one block outside its walls.
+            int out = b.home && step == 1 ? 1 : 0;
+            int x1 = Math.max(minX, (int)Math.ceil((b.minX-x0-half)/step) - out);
+            int x2 = Math.min(maxX, (int)Math.floor((b.maxX-x0-half)/step) + out);
+            int z1 = Math.max(minZ, (int)Math.ceil((b.minZ-z0-half)/step) - out);
+            int z2 = Math.min(maxZ, (int)Math.floor((b.maxZ-z0-half)/step) + out);
             for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
                 CityBuilding.Slice sample = b.sample(x0 + x*step + half, z0 + z*step + half, step);
                 if (sample != null) plan.cell(x, z).add(sample);
