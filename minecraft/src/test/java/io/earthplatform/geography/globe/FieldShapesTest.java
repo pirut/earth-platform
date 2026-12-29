@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -555,6 +557,70 @@ class FieldShapesTest {
                 assertEquals(Math.min(metres, FieldShapes.REACH), hit.edgeMetres(), 1e-6);
             }
             assertTrue(inside > 1000, inside + " points inside");
+        }
+    }
+
+    /** A damaged tile of long diagonals would list every edge in every cell; it is looked through instead. */
+    @Test void longEdgesAreNotSortedIntoCells() throws Exception {
+        int[] zigzag = new int[60_000 * 2];
+        for (int i = 0; i < 60_000; i++) {
+            zigzag[i * 2] = i % 2 == 0 ? i % 97 : 4095 - i % 89;
+            zigzag[i * 2 + 1] = i % 2 == 0 ? i % 83 : 4095 - i % 79;
+        }
+        assertNull(FieldTile.read(FieldFixture.tile(one("long", zigzag))).fields.get(0).cells);
+        int[] circle = new int[1000 * 2];
+        for (int i = 0; i < 1000; i++) {
+            double turn = 2 * Math.PI * i / 1000;
+            circle[i * 2] = (int) Math.round(2048 + 1500 * Math.cos(turn));
+            circle[i * 2 + 1] = (int) Math.round(2048 + 1500 * Math.sin(turn));
+        }
+        assertNotNull(FieldTile.read(FieldFixture.tile(one("short", circle))).fields.get(0).cells);
+    }
+
+    @Test void aRingThatCrossesItselfIsKept() throws Exception {
+        // A bow tie: its two halves are wound opposite ways, so its net area is none.
+        FieldTile.Field bow = FieldTile.read(FieldFixture.tile(one("bow", new int[] {100, 100, 300, 300, 300, 100, 100, 300})))
+                .fields.get(0);
+        assertTrue(bow.contains(120, 200));
+        assertFalse(bow.contains(200, 120));
+    }
+
+    @Test void theTwoSpellingsOfAPlaceAtTheDateLineAnswerAlike(@TempDir Path cache) throws Exception {
+        // A narrow field over the line, so its sides are near enough for the distance to follow the longitude.
+        byte[] file = FieldFixture.archive(tiles(
+                new int[] {8191, Y}, FieldFixture.tile(one("wrap", box(4090, 1000, 4224, 3000))),
+                new int[] {0, Y}, FieldFixture.tile(one("wrap", box(-128, 1000, 6, 3000)))), false);
+        try (FieldFixture.Server server = new FieldFixture.Server(file); FieldShapes shapes = open(server, cache)) {
+            double south = latitude(Y, 2500), north = latitude(Y, 1500), middle = latitude(Y, 2000);
+            FieldShapes.Area east = shapes.area(south, 179.99, north, 180.01);
+            FieldShapes.Area west = shapes.area(south, -180.01, north, -179.99);
+            java.util.Random random = new java.util.Random(180);
+            for (int i = 0; i < 1000; i++) {
+                double off = random.nextDouble() * 0.00005;
+                for (double[] spellings : new double[][] {{180 + off, -180 + off}, {180 - off, -180 - off}}) {
+                    FieldShapes.Hit hit = east.at(middle, spellings[0]);
+                    assertEquals("wrap", hit.name(), "at " + spellings[0]);
+                    assertTrue(hit.edgeMetres() < FieldShapes.REACH);
+                    assertEquals(hit, west.at(middle, spellings[1]), "at " + spellings[1]);
+                }
+            }
+            assertEquals(east.at(middle, 180), west.at(middle, -180));
+        }
+    }
+
+    @Test void aWrongRangeOfTheSameFileIsTriedAgain(@TempDir Path cache) throws Exception {
+        // Another total, and another length: each under the file's own tag.
+        String[] wrong = {"bytes %1$d-%2$d/999999", "bytes %1$d-%1$d/%3$d"};
+        for (int i = 0; i < wrong.length; i++) {
+            try (FieldFixture.Server server = new FieldFixture.Server(twoTiles());
+                 FieldShapes shapes = open(server, cache.resolve(Integer.toString(i)))) {
+                assertFalse(at(shapes, X + 200, 2000, 2000).inField(), "the index is now held");
+                server.badRange = wrong[i];
+                server.badRanges.set(2);
+                int before = server.asked.size();
+                assertEquals("30ABC_0_0-7", at(shapes, X, 3500, 2000).name(), wrong[i]);
+                assertEquals(3, server.asked.size() - before, "the same piece three times, and no new header");
+            }
         }
     }
 

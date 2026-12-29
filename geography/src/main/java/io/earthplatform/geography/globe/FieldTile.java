@@ -21,6 +21,8 @@ final class FieldTile {
     private static final int MAX_FEATURES = 100_000, MAX_POINTS = 2_000_000;
     /** Cells along a side in which a large field's edges are sorted, and how many edges make that worth it. */
     private static final int CELLS = 16, SORTED_FROM = 192;
+    /** Cells listed for each edge, on average, past which sorting costs more memory than it saves time. */
+    private static final int MAX_PER_EDGE = 8;
 
     /** x, y pairs, and for each point whether the line to the next one was drawn by the cut. */
     record Ring(double[] points, boolean[] cut) {}
@@ -32,8 +34,8 @@ final class FieldTile {
         private final double[][] rings;
         /** Four numbers to a segment: the field's own edges, without the cut's. */
         private final double[] edges;
-        /** By cell, where each segment that reaches it starts in {@link #edges}, or null for a few edges. */
-        private final int[][] cells;
+        /** By cell, where each segment that reaches it starts in {@link #edges}, or null to look at every edge. */
+        final int[][] cells;
 
         private Field(String name, List<Ring> parts) {
             this.name = name;
@@ -67,7 +69,9 @@ final class FieldTile {
             cells = n / 4 < SORTED_FROM ? null : sort(edges);
         }
 
+        /** Null when the edges are so long that listing each in every cell it spans would take too much memory. */
         private static int[][] sort(double[] edges) {
+            long listed = 0, most = (long) MAX_PER_EDGE * (edges.length / 4);
             int[] sizes = new int[CELLS * CELLS];
             int[][] cells = new int[CELLS * CELLS][];
             for (int pass = 0; pass < 2; pass++) {
@@ -77,6 +81,7 @@ final class FieldTile {
                             int c = cy * CELLS + cx;
                             if (pass == 1) cells[c][sizes[c]] = i;
                             sizes[c]++;
+                            if (pass == 0 && ++listed > most) return null;
                         }
                     }
                 }
@@ -267,10 +272,10 @@ final class FieldTile {
             cut = Arrays.copyOf(made, n / 2);
         }
         // A ring that only ran along the outside is left flat against the square's side: it covers nothing.
-        double area = 0;
-        for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
-            area += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
-        return area == 0 ? null : new Ring(ring, cut);
+        // Not told by the area: the halves of a ring that crosses itself can add up to none.
+        boolean wide = false, high = false;
+        for (int i = 0; i < ring.length; i += 2) { wide |= ring[i] != ring[0]; high |= ring[i + 1] != ring[1]; }
+        return wide && high ? new Ring(ring, cut) : null;
     }
 
     private static boolean inside(double value, double line, boolean keepAbove) {

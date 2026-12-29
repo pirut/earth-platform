@@ -143,7 +143,7 @@ final class FieldFixture {
         volatile byte[] page;
         /** When true, only reads from the start of the file are answered with {@code page}. */
         volatile boolean pageAtStartOnly;
-        /** A Content-Range sent in place of the true one, this many more times. */
+        /** A Content-Range sent in place of the true one, this many more times; a format of first, last and total. */
         volatile String badRange;
         final java.util.concurrent.atomic.AtomicInteger badRanges = new java.util.concurrent.atomic.AtomicInteger();
         /** When true, each reply waits for its own latch in {@link #held}, in order of arrival. */
@@ -188,7 +188,7 @@ final class FieldFixture {
                     }
                     int to = (int) Math.min(Long.parseLong(range[1]) + 1, now.length);
                     if (etag != null) exchange.getResponseHeaders().add("ETag", etag);
-                    exchange.getResponseHeaders().add("Content-Range", badRanges.getAndDecrement() > 0 ? badRange
+                    exchange.getResponseHeaders().add("Content-Range", badRanges.getAndDecrement() > 0 ? String.format(badRange, from, to - 1, now.length)
                             : "bytes " + from + "-" + (to - 1) + "/" + now.length);
                     exchange.sendResponseHeaders(206, to - from);
                     exchange.getResponseBody().write(Arrays.copyOfRange(now, (int) from, to));

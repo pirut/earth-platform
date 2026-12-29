@@ -1,8 +1,8 @@
-        // What is left is another version's bytes, or a 416: every range asked for lies inside this one's length.
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -206,7 +206,16 @@ final class FieldArchive implements AutoCloseable {
             }
         }
         if (!online) throw new MissingTerrainException("Field shapes are not in the cache and downloads are off");
-        byte[] stored = download(offset, length, response -> verify(edition, offset, response));
+        boolean[] otherTotal = new boolean[1];
+        byte[] stored;
+        try {
+            stored = download(offset, length, response -> verify(edition, offset, length, otherTotal, response));
+        } catch (MissingTerrainException failed) {
+            // Still another total under the same tag after every try: the file was replaced after all.
+            if (!otherTotal[0]) throw failed;
+            forget(edition);
+            throw new RangeFiles.EditionChanged("Field shapes file was replaced at " + archive);
+        }
         try {
             T read = parser.parse(stored);
             if (file != null) DiskCache.save(file, stored);
@@ -235,9 +244,9 @@ final class FieldArchive implements AutoCloseable {
     /**
      * Ends the read unless the reply is from the version the index came from. Only a byte range of another
      * version, or no such range, says the file was replaced; anything else, such as a sign-in page, is a
-     * failed download.
+     * failed download. A range of this version that is not the one asked for is tried again.
      */
-    private void verify(Edition edition, long offset, HttpResponse<?> response) {
+    private void verify(Edition edition, long offset, int asked, boolean[] otherTotal, HttpResponse<?> response) {
         if (response.statusCode() == 200) {
             long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
             if (edition.version.equals(new Version(response.headers().firstValue("ETag").orElse(""), length))) return;
@@ -245,8 +254,16 @@ final class FieldArchive implements AutoCloseable {
         }
         if (response.statusCode() == 206) {
             Version now = version(response, offset);
-            if (now == null || now.equals(edition.version)) return;
+            if (now == null) return;
+            // A strong tag names the bytes, so under the same one another length or total is a bad reply.
+            if (now.etag().equals(edition.version.etag())) {
+                otherTotal[0] = now.length() != edition.version.length();
+                if (!otherTotal[0] && range(response).length() == asked) return;
+                throw new UncheckedIOException(new RangeFiles.InvalidRangeResponseException(
+                        "Field shapes server sent the wrong range of " + archive));
+            }
         }
+        // What is left is another version's bytes, or a 416: every range asked for lies inside this one's length.
         forget(edition);
         throw new RangeFiles.EditionChanged("Field shapes file was replaced at " + archive);
     }
@@ -256,17 +273,21 @@ final class FieldArchive implements AutoCloseable {
      * refuses and tries again.
      */
     private Version version(HttpResponse<?> response, long offset) {
-        List<String> ranges = response.headers().allValues("Content-Range");
-        if (ranges.size() != 1) return null;
-        RangeFiles.ContentRange range;
-        try { range = RangeFiles.parseContentRange(ranges.get(0), archive); }
-        catch (RangeFiles.InvalidRangeResponseException malformed) { return null; }
-        if (range.start() != offset) return null;
+        RangeFiles.ContentRange range = range(response);
+        if (range == null || range.start() != offset) return null;
         String etag = response.headers().firstValue("ETag").orElse("");
         // Without a strong tag two files of one length cannot be told apart.
         if (!strong(etag) || range.total() <= 0)
             throw new MissingTerrainException("Field shapes server did not say which file this is: " + archive);
         return new Version(etag, range.total());
+    }
+
+    /** The reply's one Content-Range, or null when it has none that reads. */
+    private RangeFiles.ContentRange range(HttpResponse<?> response) {
+        List<String> ranges = response.headers().allValues("Content-Range");
+        if (ranges.size() != 1) return null;
+        try { return RangeFiles.parseContentRange(ranges.get(0), archive); }
+        catch (RangeFiles.InvalidRangeResponseException malformed) { return null; }
     }
 
     private static boolean strong(String etag) {

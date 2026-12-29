@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -173,7 +174,7 @@ final class RangeFiles implements AutoCloseable {
         return fetchResult(uri, offset, length, response -> {});
     }
 
-    /** As above, showing each 200, 206 or 416 reply to {@code check} before it is used; what it throws ends the read. */
+    /** As above, showing each 200, 206 or 416 reply to {@code check} before it is used; what it throws ends the read, an {@link UncheckedIOException} only that try. */
     FetchResult fetchResult(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         DataWaits.before();
         try { return transfer(uri, offset, length, check); }
@@ -256,6 +257,8 @@ final class RangeFiles implements AutoCloseable {
             } catch (InvalidRangeResponseException invalid) {
                 last = invalid;
                 // Tile-specific response validation failure: never count as a host-wide transport failure.
+            } catch (UncheckedIOException refused) {
+                last = refused.getCause(); // The check refused this reply: tried again, and no fault of the host.
             } catch (IOException failure) {
                 last = failure;
                 HostBackoff.failed(uri, what, failure);

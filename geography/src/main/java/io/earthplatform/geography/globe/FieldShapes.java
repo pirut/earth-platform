@@ -187,11 +187,14 @@ public final class FieldShapes implements AutoCloseable {
             if (!(latitude >= south && latitude <= north && longitude >= west && longitude <= east))
                 throw new IllegalArgumentException("Point outside the field area");
             if (index.length == 0 || Math.abs(latitude) > LIMIT) return Hit.NONE;
-            double u = column(longitude, world), v = row(latitude, world);
+            // One spelling of each place, so that both sides of the date line give the same bits.
+            double turned = longitude >= 180 ? longitude - 360 : longitude < -180 ? longitude + 360 : longitude;
+            double u = column(turned, world), v = row(latitude, world);
             int column = tile(u), row = tile(v);
             double x = u - (double) column * FieldTile.EXTENT, y = v - (double) row * FieldTile.EXTENT;
-            int tx = column - x0, ty = row - y0;
-            if (tx < 0 || tx >= wide || ty < 0 || ty >= high) return Hit.NONE;
+            // The area may have been asked for a whole turn away from that spelling.
+            int tx = Math.floorMod(column - x0, (int) (world / FieldTile.EXTENT)), ty = row - y0;
+            if (tx >= wide || ty < 0 || ty >= high) return Hit.NONE;
             Piece[] here = index[ty * wide + tx][cell(y) * CELLS + cell(x)];
             if (here == null) return Hit.NONE;
             // Two predictions can overlap; the first name wins, whatever order the tiles arrived in.
