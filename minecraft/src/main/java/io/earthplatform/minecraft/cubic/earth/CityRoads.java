@@ -16,15 +16,18 @@ final class CityRoads {
     final boolean oneWay, ramp, expressway, urban, leftDriving, sidewalk, marked;
     final double radius, extent, travelRadius, laneWidth, scale;
     private final double innerShoulder, outerShoulder;
-    private final boolean asymmetricShoulders;
+    private final boolean asymmetricShoulders, bridge;
     private final int innerSign;
     private final Block surface;
+    /** Blocks of pavement or railing past the carriageway. */
+    final double verge;
     private final double dash, period, laneDash, lanePeriod;
     /** What streets-v4 made of the surroundings, null before it. */
     @Nullable final CityStreets.Section section;
 
     private CityRoads(Road road, int rank, double metresPerBlock, @Nullable CityStreets.Section section) {
         this.section = section;
+        bridge = road.bridge();
         RoadInfo info = road.info();
         String country = info == null || info.country() == null ? "" : info.country();
         standard = standard(country);
@@ -58,7 +61,7 @@ final class CityRoads {
         }
         lanes = count;
         sidewalk = urban && rank >= 3 && rank <= 6 && !road.dirt() && !ramp && !expressway && !access && !road.bridge();
-        double verge = road.bridge() ? 1 : sidewalk ? Math.min(2, 1.8 / scale) : 0;
+        verge = road.bridge() ? 1 : sidewalk ? Math.min(2, 1.8 / scale) : 0;
         // Supplied width describes the mapped paved carriageway. Do not widen it again with an
         // inferred shoulder. Separate mapped one-way carriageways never receive a second median.
         double shoulder = !suppliedWidth && rank >= 3 && !road.dirt() && !sidewalk && !shared && !access
@@ -69,7 +72,7 @@ final class CityRoads {
         radius = Math.min(18 - verge, Math.max(.5, width / (2 * scale) + shoulder));
         travelRadius = Math.max(.5, radius - shoulder);
         laneWidth = travelRadius * 2 / lanes;
-        extent = section != null && section.paved() ? Math.max(radius, Math.max(section.left(), section.right())) : radius + verge;
+        extent = section != null && section.paved() ? Math.max(radius + verge, Math.max(section.left(), section.right())) : radius + verge;
         // At least a usable lane width is needed before painting a real-world road pattern.
         // Unknown odd two-way allocations get edge lines only, rather than a fabricated median.
         marked = (rank >= 4 || rank == 3 && (speed >= 50 || info != null && info.lanes() >= 2))
@@ -95,7 +98,7 @@ final class CityRoads {
 
     /** Blocks from the centre line to the end of the paving on one side. */
     double reach(double side) {
-        return section == null || !section.paved() ? extent : Math.max(radius, side > 0 ? section.right() : section.left());
+        return section == null || !section.paved() ? extent : Math.max(radius + verge, side > 0 ? section.right() : section.left());
     }
 
     private static Standard standard(String country) {
@@ -153,7 +156,9 @@ final class CityRoads {
     }
 
     Block paving(double distance, double side, double along, double dx, double dz, boolean junction, int voxel) {
-        if (section != null && distance > radius && section.pavement() != SMOOTH_STONE) return section.pavement();
+        // The gutter is a single row, which would only speckle distant voxels.
+        if (section != null && distance > radius && !bridge) return section.gutter() != null && voxel == 1
+                && distance <= radius + (section.gutter() == POLISHED_ANDESITE ? Math.min(.85, .6 / scale) : 1) ? section.gutter() : section.beside(distance, side, radius);
         if (distance > radius) return sidewalk && distance < radius + Math.min(.85, .6 / scale)
                 ? POLISHED_ANDESITE : SMOOTH_STONE;
         if (!marked || voxel != 1 || junction) return surface;

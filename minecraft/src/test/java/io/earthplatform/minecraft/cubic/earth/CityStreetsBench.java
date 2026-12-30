@@ -47,7 +47,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 class CityStreetsBench {
     record Place(String name, double latitude, double longitude) {}
     static final List<Place> PLACES = List.of(new Place("Sydney", -33.8690, 151.2060), new Place("Rothenburg", 49.3775, 10.1790),
-            new Place("Edam", 52.5125, 5.0490));
+            new Place("Edam", 52.5125, 5.0490), new Place("Viaducts", -33.8737, 151.2027));
     private static final int SIDE = 320;
     private static final Path ROOT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_BENCH", "."));
     private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_OUT", "."));
@@ -268,7 +268,7 @@ class CityStreetsBench {
                 double used = (edge[0] + edge[1] + 1) * scale, wanted = r.info().width() > 0 ? r.info().width()
                         : r.info().lanes() > 0 ? r.info().lanes() * 3.1 : expected(rank, r.oneWay(), gap * scale);
                 // Setts from wall to wall have no carriageway to measure.
-                if (setts(town.on[here])) { all.shared++; continue; }
+                if (setts(town.on[here]) && edge[0] + 1 >= front[0] && edge[1] + 1 >= front[1]) { all.shared++; continue; }
                 all.used += used;
                 all.wanted += wanted;
                 all.off += Math.abs(used - wanted) / wanted;
@@ -292,25 +292,82 @@ class CityStreetsBench {
                 }
             }
         }
-        int doors = 0, reach = 0, flush = 0;
+        // A doorway is two blocks high and begins at the floor. Paving above the floor buries it by as much; two blocks of
+        // air are needed outside too. Doorways are a few columns wide: each is counted at its own step, and as a doorway
+        // by its best one.
+        int doors = 0, reach = 0, flush = 0, buried = 0;
         for (var door : town.doorways.entrySet()) {
-            int best = Integer.MAX_VALUE, k = door.getKey();
-            if (k < SIDE || k >= SIDE * (SIDE - 1) || k % SIDE == 0 || k % SIDE == SIDE - 1) continue;
-            for (int d : new int[] {1, -1, SIDE, -SIDE}) if (!town.built[k + d]) best = Math.min(best, Math.abs(town.walk[k + d] - door.getValue()));
-            if (best == Integer.MAX_VALUE) continue;
+            int k = door.getKey(), x = k % SIDE, z = k / SIDE, floor = door.getValue(), best = 9;
+            if (x == 0 || z == 0 || x == SIDE - 1 || z == SIDE - 1) continue;
+            boolean outside = false, high = true;
+            for (int d : new int[] {1, -1, SIDE, -SIDE}) {
+                if (town.built[k + d]) continue;
+                outside = true;
+                // Under a bridge people walk on the street, not on the deck.
+                int stand = town.walk[k + d];
+                if (stand > floor + 6) for (int half = floor + 4; half > floor - 8; half--) {
+                    BlockState s = town.block((k + d) % SIDE, half - 1 >> 1, (k + d) / SIDE);
+                    if (!Town.floor(s) || (half & 1) == 0 && s.getBlock() instanceof SlabBlock) continue;
+                    stand = half;
+                    break;
+                }
+                int step = stand - floor, y = stand + 1 >> 1;
+                if (step > 0) continue;
+                high = false;
+                if (free(town, (k + d) % SIDE, y, (k + d) / SIDE) && free(town, (k + d) % SIDE, y + 1, (k + d) / SIDE)) best = Math.min(best, -step);
+            }
+            if (!outside) continue;
             doors++;
             if (best <= 2) reach++;
             if (best <= 1) flush++;
+            if (high) {
+                buried++;
+                if ("1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) System.out.println("buried at " + (town.x0 + x) + " " + (town.z0 + z) + " floor " + floor + " ground " + 2 * town.city.land(town.x0 + x, town.z0 + z) + " outside "
+                        + town.walk[k - 1] + " " + town.walk[k + 1] + " " + town.walk[k - SIDE] + " " + town.walk[k + SIDE] + " on " + town.on[k - 1] + town.on[k + 1] + town.on[k - SIDE] + town.on[k + SIDE]);
+            }
         }
+        crossings(town, roads.keySet(), name);
         String mix = all.between.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(6)
                 .map(e -> e.getKey() + " " + Math.round(100.0 * e.getValue() / Math.max(1, all.columns)) + "%").reduce((a, b) -> a + ", " + b).orElse("");
         double n = Math.max(1, all.samples), run = Math.max(1, all.run);
         System.out.printf(Locale.ROOT, "| %s %s | %d sections | uneven across %.0f%% | rise across %.2f | full steps across per section %.2f |"
                         + " along per 100 blocks: full steps %.1f, half steps %.1f, turns %.1f | width %.1f of %.1f m, off by %.0f%%, wall to wall %.0f%% | edge paved %.0f%% |"
-                        + " to the fronts: green %.0f%% of %d (%s) | full steps between carriageway and front %.2f a side | doorways reached %d, without a jump %d, of %d |%n",
+                        + " to the fronts: green %.0f%% of %d (%s) | full steps between carriageway and front %.2f a side | door columns reached with headroom %d, without a jump %d, buried %d, of %d |%n",
                 name, TAG, all.samples, 100 * all.uneven / n, all.range / 2.0 / n, all.steps / n, 100 * all.full / run, 100 * all.half / run, 100 * all.turns / run,
                 all.used / (n - all.shared), all.wanted / (n - all.shared), 100 * all.off / (n - all.shared), 100 * all.shared / n, 100.0 * all.pavement / Math.max(1, all.sides), 100.0 * all.green / Math.max(1, all.columns),
-                all.columns, mix, all.rough / (double) Math.max(1, all.fronts), reach, flush, doors);
+                all.columns, mix, all.rough / (double) Math.max(1, all.fronts), reach, flush, buried, doors);
+    }
+
+    private static boolean free(Town town, int x, int y, int z) {
+        return town.block(x, y, z).getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
+    }
+
+    /** The least air over the carriageway of each street that passes below a bridge. */
+    private static void crossings(Town town, Iterable<Road> roads, String name) {
+        List<Integer> clear = new ArrayList<>();
+        for (Road bridge : roads) if (bridge.bridge()) for (Road low : roads) {
+            if (low.bridge() || CityPlan.rank(low.kind()) < 2) continue;
+            double bx = bridge.endX() - bridge.x(), bz = bridge.endZ() - bridge.z(), lx = low.endX() - low.x(), lz = low.endZ() - low.z();
+            double det = bx * lz - bz * lx, s = ((low.x() - bridge.x()) * lz - (low.z() - bridge.z()) * lx) / det,
+                    t = ((low.x() - bridge.x()) * bz - (low.z() - bridge.z()) * bx) / det, length = Math.hypot(lx, lz), whole = Math.hypot(bx, bz);
+            if (!(t >= 0 && t <= 1 && s >= 0 && s <= 1) || bridge.before() + s * whole < 1 || bridge.after() + (1 - s) * whole < 1) continue;
+            int least = 99;
+            double radius = Math.max(1, town.city.streets() == null ? 2 : town.city.streets().design(low, CityPlan.rank(low.kind())).radius - .5);
+            for (double a = -12; a <= 12; a += .5) for (double d = -radius; d <= radius; d += .5) {
+                double along = Math.clamp(t * length + a, 0, length), x = low.x() + along * lx / length - d * lz / length, z = low.z() + along * lz / length + d * lx / length;
+                if (!town.inside(x, z)) continue;
+                int cx = (int) Math.floor(x) - town.x0, cz = (int) Math.floor(z) - town.z0, y = (int) Math.round(town.city.streets() == null
+                        ? town.city.land((int) Math.floor(x), (int) Math.floor(z)) : town.city.streets().field((int) x, (int) z, 1).at(x, z)) + 1, air = 0;
+                while (!free(town, cx, y, cz) && y < 400) y++;
+                while (air < 20 && free(town, cx, y + air, cz)) air++;
+                least = Math.min(least, air);
+            }
+            if (least == 99) continue;
+            clear.add(least);
+            if (least < 3 && "1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) System.out.printf("low %d at %.0f %.0f %s over %s%n", least, low.x() + t * lx, low.z() + t * lz, bridge, low);
+        }
+        java.util.Collections.sort(clear);
+        System.out.println("| " + name + " " + TAG + " | streets under bridges: " + clear.size() + ", least blocks of air over them " + clear + " |");
     }
 
     private static boolean crossed(Iterable<Road> roads, Road road, double x, double z) {
@@ -345,30 +402,80 @@ class CityStreetsBench {
         return new Color((int) Math.min(255, (rgb >> 16 & 255) * by), (int) Math.min(255, (rgb >> 8 & 255) * by), (int) Math.min(255, (rgb & 255) * by));
     }
 
-    /** Seen from the south-east and above, buildings cut off a storey up so the streets show. */
+    private static final Map<String, BufferedImage> TEXTURES = new HashMap<>();
+    /** The game's own texture of a block's face, tinted as in a temperate climate, or null. */
+    private static BufferedImage texture(BlockState state, boolean top) {
+        String name = state.getBlock().getDescriptionId().substring(16);
+        return TEXTURES.computeIfAbsent(name + top, k -> {
+            String base = state.getBlock() instanceof SlabBlock ? name.replace("tile_slab", "tiles").replace("brick_slab", "bricks").replace("_slab", "") : name;
+            if (base.equals("smooth_quartz")) base = "quartz_block_bottom";
+            for (String file : top ? new String[] {base + "_top", base, base.replace("_block", "")} : new String[] {base + "_side", base}) {
+                try (var in = Blocks.class.getResourceAsStream("/assets/minecraft/textures/block/" + file + ".png")) {
+                    if (in == null) continue;
+                    BufferedImage read = javax.imageio.ImageIO.read(in);
+                    // Read as numbers: Java brightens grey images on the way to RGB.
+                    boolean grey = read.getColorModel().getNumColorComponents() == 1;
+                    BufferedImage out = new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB);
+                    boolean tint = file.equals("grass_block_top") || file.equals("water_still");
+                    for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+                        int c = grey ? read.getRaster().getSample(x, y, 0) * 0x10101 * (read.getSampleModel().getSampleSize(0) == 4 ? 17 : 1) : read.getRGB(x, y);
+                        out.setRGB(x, y, tint ? ((c >> 16 & 255) * (file.startsWith("w") ? 0x3f : 0x79) / 255) << 16
+                                | ((c >> 8 & 255) * (file.startsWith("w") ? 0x76 : 0xc0) / 255) << 8 | (c & 255) * (file.startsWith("w") ? 0xe4 : 0x5a) / 255 : c);
+                    }
+                    return out;
+                } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+            }
+            return null;
+        });
+    }
+
+    /** A face as a parallelogram: its corner, and the ways along and down the texture. */
+    private static void face(Graphics2D g, BlockState s, boolean top, int x, int y, double ax, double ay, double bx, double by, double from, double to, float light) {
+        BufferedImage texture = texture(s, top);
+        int[] xs = {x, (int) (x + ax), (int) (x + ax + bx * (to - from)), (int) (x + bx * (to - from))};
+        int[] ys = {y, (int) (y + ay), (int) (y + ay + by * (to - from)), (int) (y + by * (to - from))};
+        g.setColor(shade(texture == null ? colour(s) : 0x808080, light));
+        g.fillPolygon(xs, ys, 4);
+        if (texture == null) return;
+        var clip = g.getClip();
+        g.clip(new Polygon(xs, ys, 4));
+        g.drawImage(texture, new java.awt.geom.AffineTransform(ax / 16, ay / 16, bx / 16, by / 16, x - bx * from, y - by * from), null);
+        g.setColor(new Color(0, 0, 0, 1 - light));
+        g.fillPolygon(xs, ys, 4);
+        g.setClip(clip);
+    }
+
+    /** Seen from the south-east and above in the game's textures, buildings cut off a storey up so the streets show. */
     static BufferedImage draw(Town town, int west, int north, int side) {
-        int w = 5, h = 3, tall = 6, lowest = Integer.MAX_VALUE, highest = Integer.MIN_VALUE;
+        int w = 10, h = 5, tall = 12, lowest = Integer.MAX_VALUE, highest = Integer.MIN_VALUE;
+        int[] tops = new int[side * side];
         for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
-            lowest = Math.min(lowest, town.walk[(north + z) * SIDE + west + x]);
-            highest = Math.max(highest, town.walk[(north + z) * SIDE + west + x]);
+            int k = (north + z) * SIDE + west + x;
+            tops[z * side + x] = town.walk[k];
+            lowest = Math.min(lowest, town.walk[k]);
+            if (!town.built[k]) highest = Math.max(highest, town.walk[k]);
         }
-        BufferedImage image = new BufferedImage(2 * side * w, 2 * side * h + (highest - lowest + 2) * tall / 2, BufferedImage.TYPE_INT_RGB);
+        for (int i = 0; i < tops.length; i++) tops[i] = Math.min(tops[i], highest + 6);
+        BufferedImage image = new BufferedImage(2 * side * w, 2 * side * h + (highest - lowest + 8) * tall / 2, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
+        g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
         g.setColor(new Color(0xdfe7ee));
         g.fillRect(0, 0, image.getWidth(), image.getHeight());
-        int base = (highest - lowest + 1) * tall / 2;
+        int base = (highest - lowest + 7) * tall / 2;
         for (int sum = 0; sum <= 2 * side - 2; sum++) for (int x = Math.max(0, sum - side + 1); x <= Math.min(sum, side - 1); x++) {
-            int z = sum - x, k = (north + z) * SIDE + west + x, top = town.walk[k];
-            int south = z + 1 < side ? town.walk[k + SIDE] : lowest - 1, east = x + 1 < side ? town.walk[k + 1] : lowest - 1;
+            int z = sum - x, k = (north + z) * SIDE + west + x, top = tops[z * side + x];
+            int south = z + 1 < side ? tops[(z + 1) * side + x] : lowest - 1, east = x + 1 < side ? tops[z * side + x + 1] : lowest - 1;
             int cx = (x - z + side) * w, cy = base + (x + z) * h - (top - lowest) * tall / 2;
             for (int half = top; half > Math.min(south, east); half--) {
-                BlockState s = half == top ? town.on[k] : town.block(west + x, (half - 1) >> 1, north + z);
-                int c = s.isAir() ? 0x777777 : colour(s), at = cy + (top - half) * tall / 2, deep = tall / 2;
-                if (half > south) { g.setColor(shade(c, .82)); g.fillPolygon(new Polygon(new int[] {cx - w, cx, cx, cx - w}, new int[] {at + h, at + 2 * h, at + 2 * h + deep, at + h + deep}, 4)); }
-                if (half > east) { g.setColor(shade(c, .66)); g.fillPolygon(new Polygon(new int[] {cx, cx + w, cx + w, cx}, new int[] {at + 2 * h, at + h, at + h + deep, at + 2 * h + deep}, 4)); }
+                BlockState s = half == town.walk[k] ? town.on[k] : town.block(west + x, (half - 1) >> 1, north + z);
+                if (s.isAir()) s = Blocks.STONE.defaultBlockState();
+                int at = cy + (top - half) * tall / 2;
+                double from = (half & 1) == 0 ? 0 : .5;
+                if (half > south) face(g, s, false, cx - w, at + h, w, h, 0, tall, from, from + .5, .8f);
+                if (half > east) face(g, s, false, cx, at + 2 * h, w, -h, 0, tall, from, from + .5, .62f);
             }
-            g.setColor(town.built[k] ? new Color(0xb9a58c) : shade(colour(town.on[k]), 1));
-            g.fillPolygon(new Polygon(new int[] {cx, cx + w, cx, cx - w}, new int[] {cy, cy + h, cy + 2 * h, cy + h}, 4));
+            if (town.built[k]) face(g, Blocks.BIRCH_PLANKS.defaultBlockState(), true, cx, cy, w, h, -w, h, 0, 1, .9f);
+            else face(g, town.on[k], true, cx, cy, w, h, -w, h, 0, 1, 1f);
         }
         g.dispose();
         return image;
@@ -381,7 +488,7 @@ class CityStreetsBench {
                 if (!place.name.startsWith(only)) continue;
                 Town town = new Town(world, place, STYLE);
                 measure(town, place.name);
-                javax.imageio.ImageIO.write(draw(town, 80, 80, 160), "png", OUT.resolve(place.name + "-" + TAG + ".png").toFile());
+                if (!place.name.equals("Viaducts")) javax.imageio.ImageIO.write(draw(town, 112, 112, 96), "png", OUT.resolve(place.name + "-" + TAG + ".png").toFile());
             }
         }
     }

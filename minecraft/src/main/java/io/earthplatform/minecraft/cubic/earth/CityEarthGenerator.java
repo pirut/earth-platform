@@ -122,7 +122,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
-        this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query) : null;
+        this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query, (x, z, width) -> refine(source.query(x, z, width)), this::building) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
     }
@@ -474,12 +474,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         CityPlan layout = plans.get(((long) (x >> 4) << 32) ^ ((z >> 4) & 0xffffffffL));
         if (layout == null) return UNKNOWN_Y;
         CityPlan.Cell cell = layout.cells[(z & 15)*16 + (x & 15)];
-        return cell == null ? UNKNOWN_Y : cell.top();
+        return cell == null ? UNKNOWN_Y : cell.sky();
     }
 
     @Override public int skyTopY(int x, int z) {
         var c = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
-        if (c != null) return c.top();
+        if (c != null) return c.sky();
         MinecraftServer current = server;
         if (current == null || !current.isSameThread()) return surfaceY(x, z);
         int h = surfaceYIfKnown(x, z);
@@ -490,7 +490,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public int[] skyTopsColumn(int cx, int cz) {
         CityPlan layout = plan(cx, cz);
         int[] tops = super.skyTopsColumn(cx, cz);
-        for (int i = 0; i < 256; i++) if (layout.cells[i] != null) tops[i] = layout.cells[i].top();
+        for (int i = 0; i < 256; i++) if (layout.cells[i] != null) tops[i] = layout.cells[i].sky();
         return tops;
     }
 
