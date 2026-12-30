@@ -23,22 +23,20 @@ run resumes. The output depends only on the cached files (and the library versio
 Requires numpy 2.6, scipy 1.18, shapely 2.2 and pillow 13.
 
 Flow direction: the map's vertex order is not reliably downstream (about six lines in ten
-agree with the heights), and areas carry none. So it is worked out, in this order:
+agree with the heights), and areas carry none. A direction is first proposed from the net,
+then stored as known only where the heights bear it out:
 
-1. The net of measured channels (river areas), joined by the short mapped river lines that
-   bridge one area to the next. A connected part that reaches the mapped coast drains there
-   and nowhere else; else to a lake or glacier it touches; only a part with neither may end
-   on land. Mapped streams are never the outlet of a measured river.
+1. The measured channels (river areas), joined by short mapped river lines from one area to
+   the next, drain to where they reach the mapped coast; a part that does not, to a lake or
+   glacier it touches; only a part with neither, to its lowest end. Mapped streams then hang
+   on that net and are never the outlet of a measured river.
 2. Heights are Copernicus DEM GLO-30, which the game also reads, and are not stored. It is a
    surface model, so a channel takes a low percentile across itself and a minimum along
-   itself, smoothed over about a kilometre. Water runs down that surface to a drain; where
-   it is flat, or has to fill a hollow to get out, the shorter way along the net decides.
-3. The streams hang on the net, draining into it, the coast, or a lake.
-
-A stream reach that could only drain by climbing, and a measured part that ends on land, is
-stored with its direction marked unknown. The build fails if a measured line cannot reach the
-drain of its part, drains only to somewhere higher than itself, or, where it is 40 m wide or
-more, runs against the slope of the water over 3 km, outside the listed exceptions.
+   itself. The water is flooded up from the outlets over that surface.
+3. A piece is known only if the water falls by FALL metres (STREAM_FALL for a stream) from
+   1.5 km above it to 1.5 km below it along the proposed direction, the piece itself does not
+   climb, and it is not a link between two channels that each fall on their own. Everything
+   else (flat water, hollows, rising readings, braid links) is stored as unknown.
 """
 import argparse
 import collections
@@ -153,7 +151,7 @@ WIDTH_TOLERANCE = 3.0  # Ground metres a stored width may differ from the measur
 SPACING = 10.0  # Mercator metres between points along an area's banks.
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com"
 ARM = 20.0  # Ground metres: a river arm this wide gets its own line.
-SLACK = 10.0  # Metres a stream may have to climb before its direction counts as unknown.
+SLACK = 10.0  # Metres a mapped line may rise on the way from one river area to the next.
 STEP = 100.0  # Ground metres: the longest stretch whose direction is decided in one piece.
 ACROSS = 45.0  # Ground metres each side of a channel, at least, where its height is looked for.
 LOW = 20  # The percentile of the heights across a channel that is taken for its water.
@@ -161,17 +159,16 @@ ALONG = 2  # Times each point of a channel takes the lowest of its neighbours' h
 SMOOTH = 100  # Times the channel heights are averaged along the net.
 FLAT = 0.2  # Metres: a difference of level below this does not decide a direction.
 COASTAL = 30.0  # Ground metres from the coast within which a loose end is at the sea.
-MOUTH = 400.0  # The same for a part of the net that has no other way to the sea.
 NECK = 150.0  # Ground metres across which the middle of one area is rejoined, through its water.
 GAP = 1000.0  # Ground metres of mapped line that is always taken as part of the channel between two areas.
 BRIDGE = 10_000.0  # Ground metres of mapped line that may join one river area to the next.
-TREND = 1500.0  # Ground metres each way along the net over which the slope of a wide river is read.
-AGAINST = 2.0  # Metres a line may run uphill against that slope, or end below its drain.
-WIDE = 40.0  # Ground metres of width from which the slope check applies.
-POOL = 3.0  # Metres of water a measured line may stand under, on its way out, before its direction is unknown.
-# Kilometres of measured line that may be stored as unknown for each reason. The build fails above it.
-CEILINGS = {}
-BANK_WIDTH = 6.0  # Ground metres of width stored where a mapped stream meets an area's bank.
+TREND = 1500.0  # Ground metres each way along the net over which the fall of the water is read.
+AGAINST = 2.0  # Metres a piece itself may climb and still have a known direction.
+FALL = 1.0  # Metres a measured channel must fall over that reach to have a known direction.
+STREAM_FALL = 2.0  # The same for a mapped stream, whose height is one reading of the surface model.
+FLAT_FALL = 0.5  # Metres: below this a reach is reported as flat.
+# Kilometres of measured line that may be stored as unknown. The build fails above it.
+CEILING = math.inf
 
 
 def ground(y):
@@ -676,11 +673,6 @@ def orient(paths, heights, coast, still, mouths, report):
         sets.join(a, b)
     label = [sets(i) if measured_degree[i] else -1 for i in range(count)]
     wet = {label[i] for i in np.flatnonzero(coastal) if label[i] >= 0}
-    # A river mouth that the coast line stops short of.
-    short = coast.many(xy[:, 0], xy[:, 1], np.full(count, MOUTH))
-    late = [i for i in range(count) if measured_degree[i] == 1 and degree[i] == 1 and short[i] and label[i] not in wet]
-    coastal[late] = True
-    wet |= {label[i] for i in late}
 
     # Mapped lines that join one part of the measured net to another, where one of them has no way to the sea.
     plain = [[] for _ in range(count)]
@@ -797,42 +789,37 @@ def orient(paths, heights, coast, still, mouths, report):
             flood(fixed, level, keys, [i])
 
     net = Net()
-    net.paths, unknown = [], []
+    net.paths = []
     for i, (path, (a, b)) in enumerate(zip(paths, ends)):
         forward = (*keys[a], a) > (*keys[b], b)
         net.paths.append(path if forward else path[::-1])
-        if main[i]:
-            unknown.append(a in landlocked or any(keys[n][0] - surface[n] > POOL for n in (a, b)))
-        else:
-            unknown.append(any(not beside[n] and keys[n][0] - level[n] > SLACK for n in (a, b)))
         if not forward:
             ends[i] = [b, a]
     net.points, net.ends, net.length, net.width = points, ends, length, width
-    net.level, net.keys, net.unknown = level, keys, np.array(unknown)
-    net.coastal, net.resting, net.main = coastal, resting, main
-    pooled = [i for i, (a, b) in enumerate(ends) if main[i] and width[i] > 0 and a not in landlocked
-              and any(keys[n][0] - surface[n] > POOL for n in (a, b))]
-    report(f"marked unknown: {sum(length[i] for i in pooled) / 1000:.0f} km of measured line that the water "
-           f"surface puts in a hollow over {POOL:.0f} m deep, "
-           f"{sum(length[i] for i, (a, b) in enumerate(ends) if width[i] > 0 and a in landlocked) / 1000:.0f} km "
-           "in parts that end on land")
+    net.level, net.keys, net.unknown = level, keys, np.zeros(len(paths), bool)
+    net.raw = np.maximum(heights.many(xy[:, 0], xy[:, 1]), 0)
+    net.coastal, net.resting, net.main, net.landlocked = coastal, resting, main, landlocked
     return net
 
 
-def walk(net, node, edges, end):
+def walk(net, node, edges, end, without):
     """The node some TREND along the net from here, taking the widest way at each fork."""
     travelled = 0.0
-    while travelled < TREND and edges[node]:
-        i = max(edges[node], key=lambda i: (net.width[i], -i))
+    while travelled < TREND:
+        ways = [i for i in edges[node] if i != without]
+        if not ways:
+            break
+        i = max(ways, key=lambda i: (net.width[i], -i))
         travelled += net.length[i]
         node = net.ends[i][end]
     return node
 
 
-def check_network(net, report):
-    """Marks as unknown every measured line whose direction fails a check, and counts them.
+def judge(net, report):
+    """Stores as unknown every piece whose proposed direction the heights do not bear out, and counts them.
 
-    Raises ValueError where more fails than CEILINGS allows, so that a change that turns rivers round shows.
+    Raises ValueError where more measured line than CEILING is unknown, so that a change that loses
+    directions shows.
     """
     count, ends = len(net.points), net.ends
     out, into = [[] for _ in range(count)], [[] for _ in range(count)]
@@ -840,38 +827,52 @@ def check_network(net, report):
         if a != b:
             out[a].append(i)
             into[b].append(i)
-    # From the drains up: what each node can reach, and the lowest end it can reach.
-    lowest, sea, lake = [math.inf] * count, [False] * count, [False] * count
+    # From the drains up: what each node can reach.
+    sea, lake = [False] * count, [False] * count
     for node in sorted(range(count), key=lambda i: (*net.keys[i], i)):
         if not out[node]:
-            lowest[node] = net.level[node]
-            sea[node] = bool(net.coastal[node])
-            lake[node] = bool(net.resting[node])
+            sea[node], lake[node] = bool(net.coastal[node]), bool(net.resting[node])
         for i in out[node]:
-            other = ends[i][1]
-            lowest[node] = min(lowest[node], lowest[other])
-            sea[node] |= sea[other]
-            lake[node] |= lake[other]
-    kilometres, faults = collections.Counter(), collections.defaultdict(list)
+            sea[node] |= sea[ends[i][1]]
+            lake[node] |= lake[ends[i][1]]
+    drains, figures, check = collections.Counter(), collections.Counter(), collections.Counter()
     for i, (a, b) in enumerate(ends):
-        if net.width[i] <= 0:
-            continue
-        kilometres["sea" if sea[b] else "a lake or glacier" if lake[b] else "land"] += net.length[i] / 1000
-        if lowest[a] > net.level[a] + AGAINST:
-            faults["drains only to higher ground"].append(i)
-        if net.width[i] >= WIDE and net.level[walk(net, b, out, 1)] - net.level[walk(net, a, into, 0)] > AGAINST:
-            faults["runs uphill over 3 km"].append(i)
-    report("measured line by where its water ends: " +
-           ", ".join(f"{value:.0f} km {name}" for name, value in sorted(kilometres.items())))
-    over = []
-    for fault, pieces in sorted(faults.items()):
-        total = sum(net.length[i] for i in pieces) / 1000
-        report(f"marked unknown: {total:.0f} km of measured line that {fault}")
-        net.unknown[pieces] = True
-        if total > CEILINGS.get(fault, math.inf):
-            over.append(f"{total:.0f} km {fault}, {CEILINGS[fault]} allowed")
-    if over:
-        raise ValueError("; ".join(over))
+        measured_ = net.width[i] > 0
+        need = FALL if measured_ else STREAM_FALL
+        high, low = walk(net, a, into, 0, i), walk(net, b, out, 1, i)
+        fall = net.level[high] - net.level[low]
+        # A link between two channels: the other way round would fall just as well.
+        link = (any(j != i for j in out[a]) and any(j != i for j in into[b])
+                and net.level[walk(net, b, into, 0, i)] - net.level[walk(net, a, out, 1, i)] >= need)
+        if fall <= -FLAT_FALL or net.level[b] - net.level[a] > AGAINST:
+            why = "the proposed direction runs uphill"
+        elif fall < FLAT_FALL:
+            why = f"flat, under {FLAT_FALL} m of fall in 3 km"
+        elif fall < need:
+            why = "too little fall to be sure"
+        elif link:
+            why = "a link between two channels"
+        else:
+            why = "known"
+        net.unknown[i] = why != "known"
+        kind = "measured" if measured_ else "stream"
+        figures[kind, why] += net.length[i] / 1000
+        if measured_:
+            drains["sea" if sea[b] else "a lake or glacier" if lake[b] else "land"] += net.length[i] / 1000
+        if why == "known":
+            # The same reach read again from the surface model as it is, without cleaning.
+            raw = net.raw[high] - net.raw[low]
+            check[kind, "rises over 2 m" if raw < -2 else "falls" if raw >= FLAT_FALL else "flat or rises up to 2 m"] \
+                += net.length[i] / 1000
+    report("measured line by where its water is led: " +
+           ", ".join(f"{value:.0f} km {name}" for name, value in sorted(drains.items())))
+    for (kind, why), value in sorted(figures.items()):
+        report(f"direction, {kind}: {value:.0f} km {why}")
+    for (kind, what), value in sorted(check.items()):
+        report(f"known {kind} lines against the uncleaned heights: {value:.0f} km {what}")
+    total = sum(value for (kind, why), value in figures.items() if kind == "measured" and why != "known")
+    if total > CEILING:
+        raise ValueError(f"{total:.0f} km of measured line has no known direction, {CEILING} allowed")
 
 
 def disc_cover(paths, areas, water, report):
@@ -1033,7 +1034,7 @@ def build(cache, output, report=print):
     paths = [np.column_stack((line, np.zeros(len(line)))) for line in lines] + centres
     still = Near(shapely.get_parts(shapely.boundary(lakes + ice)).tolist() + lakes + ice)
     net = orient(paths, heights, coast, still, mouths, report)
-    check_network(net, report)
+    judge(net, report)
     paths, unknown = chain(net.paths, net.unknown)
     check_direction("direction stored", paths, heights, report)
     report(f"direction unknown: {sum(length_of(p) for p, u in zip(paths, unknown) if u) / 1000:.0f} km of line, "
