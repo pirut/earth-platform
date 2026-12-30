@@ -112,9 +112,16 @@ class FarSamplerUnitsGlTest {
     /** The fault itself, apart, so that the checks above run on a driver that lets it through (NVIDIA does). */
     @Test void theDriverRejectsAClash() {
         int program = packProgram();
+        // A core profile validates nothing without a vertex array, as on a Mac.
+        int vao = GL30C.glGenVertexArrays();
+        GL30C.glBindVertexArray(vao);
+        int array = GL20C.glGetUniformLocation(program, "earth_Textures");
         GL20C.glUniform1i(GL20C.glGetUniformLocation(program, "tex"), 1);
-        GL20C.glUniform1i(GL20C.glGetUniformLocation(program, "earth_Textures"), 1);
+        GL20C.glUniform1i(array, 8);
+        assertTrue(valid(program), GL20C.glGetProgramInfoLog(program));
+        GL20C.glUniform1i(array, 1);
         boolean valid = valid(program);
+        GL30C.glDeleteVertexArrays(vao);
         GL20C.glUseProgram(0);
         GL20C.glDeleteProgram(program);
         assumeFalse(valid, "this driver calls a sampler2DArray beside a sampler2D valid");

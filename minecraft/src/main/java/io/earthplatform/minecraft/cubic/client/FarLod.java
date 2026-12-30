@@ -509,12 +509,15 @@ public final class FarLod {
         packTargets = null;
         unbind(SCRATCH_UNIT);
         unbind(VANILLA_UNIT);
-        smooth();
-        // A pack's Distant Horizons program takes no shadows from far terrain's own pass; it shades far terrain itself.
-        if (dhDraw) shadowsReady = false;
-        else shadows();
-        GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, drawnFrom);
-        GlStateManager._activeTexture(previousActive);
+        try {
+            smooth();
+            // A pack's Distant Horizons program takes no shadows from far terrain's own pass; it shades far terrain itself.
+            if (dhDraw) shadowsReady = false;
+            else shadows();
+        } finally {
+            GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, drawnFrom);
+            GlStateManager._activeTexture(previousActive);
+        }
     }
 
     /**
@@ -538,14 +541,15 @@ public final class FarLod {
             GL11C.glGetIntegerv(GL11C.GL_VIEWPORT, vp);
             vp0 = vp.get(0); vp1 = vp.get(1); vp2 = vp.get(2); vp3 = vp.get(3);
         }
-        boolean blend = GL11C.glIsEnabled(GL11C.GL_BLEND), vanillaBound = false;
+        // Blending is per draw buffer, and a pack may differ between them: only buffer 0's is read, changed and put back.
+        boolean blend = GL30C.glIsEnabledi(GL11C.GL_BLEND, 0), vanillaBound = false;
         try {
             GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, shadowFramebuffer);
             GL11C.glViewport(0, 0, shadowWidth, shadowHeight);
             GL11C.glDisable(GL11C.GL_DEPTH_TEST);
             GL11C.glDepthMask(false);
             GL11C.glColorMask(true, true, true, true);
-            GL11C.glDisable(GL11C.GL_BLEND);
+            GL30C.glDisablei(GL11C.GL_BLEND, 0);
             bind(VANILLA_UNIT, depth);
             vanillaBound = true;
             GL20C.glUseProgram(sun.id);
@@ -565,7 +569,7 @@ public final class FarLod {
             // Whatever throws, the pack gets its state back.
             GL11C.glViewport(vp0, vp1, vp2, vp3);
             if (vanillaBound) unbind(VANILLA_UNIT);
-            if (blend) GL11C.glEnable(GL11C.GL_BLEND);
+            if (blend) GL30C.glEnablei(GL11C.GL_BLEND, 0);
             colourMask(mask);
             saved.restore();
         }

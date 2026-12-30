@@ -1296,6 +1296,9 @@ final class FarGpu {
         closePackPrograms();
         packPatched = false;
         if (ShaderBlocks.IRIS && patch != null) ShaderBlocks.voxyFailed(patch);
+        // The failed code no longer counts towards far terrain's own depth. Taken in here, or the retry would see a change,
+        // start the programs over and build that code again.
+        packOwnDepth = FarLod.active();
     }
 
     private void bind2d(int unit, int texture, boolean packMode) {
