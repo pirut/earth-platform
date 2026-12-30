@@ -23,13 +23,22 @@ run resumes. The output depends only on the cached files (and the library versio
 Requires numpy 2.6, scipy 1.18, shapely 2.2 and pillow 13.
 
 Flow direction: the map's vertex order is not reliably downstream (about six lines in ten
-agree with the heights), and areas carry none. So the direction comes from the network.
-Each connected set of rivers drains to where it reaches the mapped coast; one that does
-not drains to its lowest loose end. Every piece points toward the nearest such outlet
-along the network, where going upstream onto lower ground costs extra, so a line over a
-divide turns at the divide. Heights are Copernicus DEM GLO-30, which the game also reads;
-none is stored. The build fails if a measured river ends nowhere, or a line climbs more
-than 30 m, outside the listed exceptions.
+agree with the heights), and areas carry none. So it is worked out, in this order:
+
+1. The net of measured channels (river areas), joined by the short mapped river lines that
+   bridge one area to the next. A connected part that reaches the mapped coast drains there
+   and nowhere else; else to a lake or glacier it touches; only a part with neither may end
+   on land. Mapped streams are never the outlet of a measured river.
+2. Heights are Copernicus DEM GLO-30, which the game also reads, and are not stored. It is a
+   surface model, so a channel takes a low percentile across itself and a minimum along
+   itself, smoothed over about a kilometre. Water runs down that surface to a drain; where
+   it is flat, or has to fill a hollow to get out, the shorter way along the net decides.
+3. The streams hang on the net, draining into it, the coast, or a lake.
+
+A stream reach that could only drain by climbing, and a measured part that ends on land, is
+stored with its direction marked unknown. The build fails if a measured line cannot reach the
+drain of its part, drains only to somewhere higher than itself, or, where it is 40 m wide or
+more, runs against the slope of the water over 3 km, outside the listed exceptions.
 """
 import argparse
 import collections
@@ -144,9 +153,21 @@ WIDTH_TOLERANCE = 3.0  # Ground metres a stored width may differ from the measur
 SPACING = 10.0  # Mercator metres between points along an area's banks.
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com"
 ARM = 20.0  # Ground metres: a river arm this wide gets its own line.
-SLACK = 10.0  # Metres of height difference taken for noise when working out the direction.
-CLIMB_STEPS = 1  # How many SLACKs of climb it takes before a second inland end drains part of a set.
-MOUTH = 400.0  # Ground metres a river line may stop short of the coast and still have reached the sea.
+SLACK = 10.0  # Metres a stream may have to climb before its direction counts as unknown.
+STEP = 100.0  # Ground metres: the longest stretch whose direction is decided in one piece.
+ACROSS = 45.0  # Ground metres each side of a channel, at least, where its height is looked for.
+LOW = 20  # The percentile of the heights across a channel that is taken for its water.
+ALONG = 2  # Times each point of a channel takes the lowest of its neighbours' heights.
+SMOOTH = 100  # Times the channel heights are averaged along the net.
+FLAT = 0.2  # Metres: a difference of level below this does not decide a direction.
+COASTAL = 30.0  # Ground metres from the coast within which a loose end is at the sea.
+MOUTH = 400.0  # The same for a part of the net that has no other way to the sea.
+NECK = 150.0  # Ground metres across which the middle of one area is rejoined, through its water.
+GAP = 1000.0  # Ground metres of mapped line that is always taken as part of the channel between two areas.
+BRIDGE = 10_000.0  # Ground metres of mapped line that may join one river area to the next.
+TREND = 1500.0  # Ground metres each way along the net over which the slope of a wide river is read.
+AGAINST = 2.0  # Metres a line may run uphill against that slope, or end below its drain.
+WIDE = 40.0  # Ground metres of width from which the slope check applies.
 BANK_WIDTH = 6.0  # Ground metres of width stored where a mapped stream meets an area's bank.
 
 
@@ -175,6 +196,29 @@ class Heights:
             time.sleep(0.2)
         return np.asarray(Image.open(path))
 
+    def load(self, key):
+        if key not in self.tiles:
+            self.tiles[key] = self.tile(key)
+            if len(self.tiles) > 8:
+                self.tiles.popitem(last=False)
+        self.tiles.move_to_end(key)
+        return self.tiles[key]
+
+    def many(self, x, y):
+        """Heights at arrays of Web Mercator positions."""
+        latitude = np.degrees(2 * np.arctan(np.exp(y / RADIUS)) - math.pi / 2)
+        longitude = np.degrees(x / RADIUS)
+        south, west = np.floor(latitude).astype(int), np.floor(longitude).astype(int)
+        result = np.empty(len(x))
+        for key in sorted(set(zip(south.tolist(), west.tolist()))):
+            here = np.flatnonzero((south == key[0]) & (west == key[1]))
+            tile = self.load(key)
+            rows, columns = tile.shape
+            row = np.minimum(rows - 1, ((key[0] + 1 - latitude[here]) * rows).astype(int))
+            column = np.minimum(columns - 1, ((longitude[here] - key[1]) * columns).astype(int))
+            result[here] = tile[row, column]
+        return result
+
     @staticmethod
     def place(x, y):
         """Latitude and longitude of a Web Mercator position."""
@@ -183,12 +227,7 @@ class Heights:
     def __call__(self, x, y):
         latitude, longitude = self.place(x, y)
         key = math.floor(latitude), math.floor(longitude)
-        if key not in self.tiles:
-            self.tiles[key] = self.tile(key)
-            if len(self.tiles) > 8:
-                self.tiles.popitem(last=False)
-        self.tiles.move_to_end(key)
-        tile = self.tiles[key]
+        tile = self.load(key)
         rows, columns = tile.shape
         row = min(rows - 1, int((key[0] + 1 - latitude) * rows))
         return float(tile[row, min(columns - 1, int((longitude - key[1]) * columns))])
@@ -203,6 +242,14 @@ class Near:
 
     def __call__(self, x, y, metres):
         return len(self.tree.query(shapely.Point(x, y), predicate="dwithin", distance=metres / ground(y))) > 0
+
+    def many(self, x, y, metres):
+        """The same for arrays of positions and distances."""
+        distance = np.asarray(metres) * np.cosh(y / RADIUS)
+        hits = self.tree.query(shapely.points(x, y), predicate="dwithin", distance=distance)
+        result = np.zeros(len(x), bool)
+        result[hits[0]] = True
+        return result
 
 
 def read_coast(cache):
@@ -258,7 +305,31 @@ def medial_graph(polygon):
     for end in (0, 1):
         radius[edges[:, end]] = np.linalg.norm(nodes[edges[:, end]] - sites[sides[:, 0]], axis=1)
     used, edges = np.unique(edges, return_inverse=True)
-    return nodes[used], radius[used], edges.reshape(-1, 2)
+    nodes, radius, edges = nodes[used], radius[used], edges.reshape(-1, 2)
+    return nodes, radius, np.vstack((edges, necks(polygon, nodes, edges)))
+
+
+def necks(polygon, nodes, edges):
+    """Edges that rejoin a middle broken where its area is too narrow to hold a point of it."""
+    if not len(edges):
+        return edges
+    matrix = coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(len(nodes), len(nodes)))
+    count, piece = connected_components(matrix, directed=False)
+    if count == 1:
+        return edges[:0]
+    metre = ground(polygon.centroid.y)
+    pairs = cKDTree(nodes).query_pairs(NECK / metre, output_type="ndarray")
+    pairs = pairs[piece[pairs[:, 0]] != piece[pairs[:, 1]]]
+    lengths = np.linalg.norm(nodes[pairs[:, 0]] - nodes[pairs[:, 1]], axis=1)
+    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0], lengths))]
+    water = shapely.buffer(polygon, 2 / metre)
+    shapely.prepare(water)
+    joined, added = Sets(count), []
+    for a, b in pairs:
+        if joined(piece[a]) != joined(piece[b]) and water.covers(shapely.LineString((nodes[a], nodes[b]))):
+            joined.join(piece[a], piece[b])
+            added.append((a, b))
+    return np.array(added, dtype=edges.dtype).reshape(-1, 2)
 
 
 def add_arms(nodes, radius, edges, graph, scale, chosen, stats):
@@ -345,8 +416,22 @@ def add_arms(nodes, radius, edges, graph, scale, chosen, stats):
     return taken
 
 
-def area_lines(polygon, contacts, lake_points, coast, stats):
-    """Centre lines of one river area, in no particular direction, as arrays of (x, y, ground width)."""
+def mouth_points(polygon, coast):
+    """Where an area opens onto the sea: the middle of each stretch of its bank that lies on the coast."""
+    metre = ground(polygon.centroid.y)
+    near = coast.tree.query(polygon, predicate="dwithin", distance=10 / metre)
+    if not len(near):
+        return []
+    shared = polygon.boundary.intersection(shapely.buffer(shapely.union_all([coast.parts[i] for i in near]), 8 / metre))
+    parts = shapely.get_parts(shapely.line_merge(shared) if shared.geom_type == "MultiLineString" else shared)
+    return [(part.interpolate(0.5, normalized=True).coords[0], part.length * metre)
+            for part in parts if part.length * metre > 8]
+
+
+def area_lines(polygon, contacts, lake_points, coast, stats, mouths):
+    """Centre lines of one river area, in no particular direction, as arrays of (x, y, ground width).
+
+    Adds to mouths the points where they reach the sea."""
     nodes, radius, edges = medial_graph(polygon)
     if not len(edges):
         stats["areas with no centre line"] += 1
@@ -365,6 +450,12 @@ def area_lines(polygon, contacts, lake_points, coast, stats):
         ends.append((kind, int(tree.query(point)[1]), point))
     for point in lake_points:
         ends.append(("lake", int(tree.query(point)[1]), None))
+    open_bank = {}
+    for point, stretch in mouth_points(polygon, coast):
+        node = int(tree.query(point)[1])
+        ends.append(("out", node, point))
+        open_bank[point] = stretch
+        mouths.add(key(point))
     if not ends:
         seed = int(np.argmax(radius))
         reach = dijkstra(graph, indices=seed)
@@ -424,11 +515,12 @@ def area_lines(polygon, contacts, lake_points, coast, stats):
     for node, point in sorted(joins):
         # Narrow at the bank, so that nothing outside the area gets wet, nor a side stream wide.
         width = max(widths[node], 1)
-        paths.append(np.array([[*point, min(width, BANK_WIDTH)], [*nodes[node], width]]))
+        at_bank = min(width, open_bank[point]) if point in open_bank else min(width, BANK_WIDTH)
+        paths.append(np.array([[*point, at_bank], [*nodes[node], width]]))
     return paths
 
 
-def river_areas(lines, areas, lakes, coast, report):
+def river_areas(lines, areas, lakes, coast, mouths, report):
     components = shapely.get_parts(shapely.union_all(areas))
     components = sorted(components, key=lambda part: part.bounds)
     starts = shapely.STRtree(shapely.points([line[0] for line in lines]))
@@ -445,7 +537,7 @@ def river_areas(lines, areas, lakes, coast, report):
             shared = polygon.boundary.intersection(lakes[i].buffer(2))
             if not shared.is_empty:
                 lake_points.append(shared.representative_point().coords[0])
-        out.extend(area_lines(polygon, contacts, lake_points, coast, stats))
+        out.extend(area_lines(polygon, contacts, lake_points, coast, stats, mouths))
     report(f"river areas: {len(areas)} polygons in {len(components)} connected pieces; " +
            ", ".join(f"{name}: {count}" for name, count in sorted(stats.items())))
     return out
@@ -469,170 +561,330 @@ def network(paths):
     return points, ends
 
 
-def levels(points, heights):
-    result = [0.0] * len(points)
-    tile = lambda i: tuple(math.floor(v) for v in heights.place(*points[i]))
-    for i in sorted(range(len(points)), key=lambda i: (tile(i), i)):
-        result[i] = heights(*points[i])
-    return result
-
-
 def length_of(path):
     return float(np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1).sum()) * ground(path[0, 1])
 
 
-def measured(paths):
-    """The greatest width at each path end, from the last hundred metres of the paths that meet there."""
-    widest = collections.defaultdict(float)
+def split(paths):
+    """Cuts every path into pieces no longer than STEP."""
+    out = []
     for path in paths:
-        for part in (path, path[::-1]):
-            along = np.concatenate(([0], np.cumsum(np.linalg.norm(np.diff(part[:, :2], axis=0), axis=1))))
-            node = key(part[0])
-            widest[node] = max(widest[node], float(part[along * ground(part[0, 1]) <= 100, 2].max()))
-    return widest
-
-
-def at_sea(coast, point, width, loose):
-    """Whether a node is where a river meets the mapped coast; a loose end may stop a little short of it."""
-    return coast(*point, width / 2 + (MOUTH if loose else 60))
-
-
-def orient(paths, heights, coast, still, report):
-    """Turns every path to run downstream.
-
-    The network is flooded upward from its outlets. A route that would make water climb (ground
-    on the way up lying below ground already passed) is worse than any that does not, however long;
-    among equals the shorter wins. Outlets are the ends at the mapped coast. A connected set that
-    does not reach it drains to its lowest loose end that is a stream or lies in a lake or glacier.
-    The other such ends take over only where going on to the first outlet would mean a climb, which
-    is where a set joins two valleys.
-    """
-    points, ends = network(paths)
-    height = levels(points, heights)
-    widest = measured(paths)
-    beside = [[] for _ in points]
-    for index, (path, (a, b)) in enumerate(zip(paths, ends)):
-        length = length_of(path)
-        beside[a].append((b, length, index))
-        beside[b].append((a, length, index))
-    wide = [widest[key(point)] for point in points]
-    # Ends of the pieces that came from river areas: a junction with one is no place for a river to stop.
-    banked = {node for path, pair in zip(paths, ends) if path[:, 2].max() > 0 for node in pair}
-
-    seen, sources, stats = [False] * len(points), [], collections.Counter()
-    for start in range(len(points)):
-        if seen[start]:
+        along = np.concatenate(([0], np.cumsum(np.linalg.norm(np.diff(path[:, :2], axis=0), axis=1))))
+        count = int(math.ceil(along[-1] * ground(path[0, 1]) / STEP))
+        if count < 2:
+            out.append(path)
             continue
-        seen[start], stack, component = True, [start], []
-        while stack:
-            node = stack.pop()
-            component.append(node)
-            for other, _, _ in beside[node]:
-                if not seen[other]:
-                    seen[other] = True
-                    stack.append(other)
-        sea = [i for i in component if at_sea(coast, points[i], wide[i], len(beside[i]) == 1)]
-        loose = [i for i in component if len(beside[i]) == 1 and i not in sea
-                 and (wide[i] <= BANK_WIDTH or still(*points[i], wide[i] / 2 + 30))]
-        sources += [(0, i) for i in sea]
-        if sea:
-            stats["reach the sea"] += 1
-        else:
-            stats["end inland" if loose else "have no stream or lake end"] += 1
-            tips = [i for i in component if len(beside[i]) == 1]  # None only in a closed loop.
-            first = min(loose or tips or component, key=lambda i: (height[i], i))
-            sources.append((0, first))
-            loose = [i for i in loose if i != first]
-        sources += [(CLIMB_STEPS, i) for i in loose]
-        # A wide river that ends on open ground (sinking into outwash or lava) only where all else climbs.
-        sources += [(CLIMB_STEPS + 2, i) for i in component if len(beside[i]) == 1 and i not in sea
-                    and wide[i] > BANK_WIDTH and not still(*points[i], wide[i] / 2 + 30)]
-        # Streams can all run down to a junction with nothing leading on: they end there, underground or
-        # in a ditch the map keeps apart. Such a low junction beats sending one of them uphill.
-        sources += [(CLIMB_STEPS + 1, i) for i in component if len(beside[i]) > 1 and i not in banked
-                    and all(height[other] >= height[i] - 2 for other, _, _ in beside[i])]
-    report(f"network: {len(ends)} pieces, {len(points)} nodes; " +
-           ", ".join(f"{count} connected sets {name}" for name, count in sorted(stats.items())))
+        cuts = along[-1] * np.arange(1, count) / count
+        added = np.column_stack([np.interp(cuts, along, path[:, i]) for i in range(3)])
+        order = np.argsort(np.concatenate((along, cuts)), kind="stable")
+        whole = np.vstack((path, added))[order]
+        marks = [0, *np.flatnonzero(order >= len(path)).tolist(), len(whole) - 1]
+        out.extend(whole[a:b + 1] for a, b in zip(marks, marks[1:]))
+    return out
 
-    # A key is (steps of climb, ground metres from the outlet); the peak is the highest ground passed.
-    best = [(math.inf, math.inf)] * len(points)
-    peak = list(height)
-    through = [None] * len(points)
-    queue = []
-    for steps, i in sources:
-        best[i] = (steps, 0.0)
-        queue.append((steps, 0.0, i))
+
+def water_levels(paths, points, ends, heights):
+    """The height of each node; on a measured channel, of its water rather than of what stands over it."""
+    xy = np.array(points)
+    level = np.maximum(heights.many(xy[:, 0], xy[:, 1]), 0)
+    at, sx, sy = [], [], []
+    for path, pair in zip(paths, ends):
+        if path[:, 2].max() <= 0:
+            continue
+        for node, point, other in ((pair[0], path[0], path[1]), (pair[1], path[-1], path[-2])):
+            dx, dy = other[0] - point[0], other[1] - point[1]
+            size = math.hypot(dx, dy) or 1.0
+            metre = ground(point[1])
+            half = max(point[2] / 2, ACROSS)
+            offsets = np.linspace(-half, half, min(41, max(7, int(2 * half / 15) + 1))) / metre
+            sx.append(point[0] - dy / size * offsets)
+            sy.append(point[1] + dx / size * offsets)
+            at.append(np.full(len(offsets), node))
+    at, sampled = np.concatenate(at), heights.many(np.concatenate(sx), np.concatenate(sy))
+    order = np.lexsort((sampled, at))
+    at, sampled = at[order], sampled[order]
+    nodes, first, count = np.unique(at, return_index=True, return_counts=True)
+    level[nodes] = np.maximum(sampled[first + (count - 1) * LOW // 100], 0)
+    pairs = np.array([pair for path, pair in zip(paths, ends) if path[:, 2].max() > 0])
+    for _ in range(ALONG):
+        lowest = level.copy()
+        np.minimum.at(lowest, pairs[:, 0], level[pairs[:, 1]])
+        np.minimum.at(lowest, pairs[:, 1], level[pairs[:, 0]])
+        level = lowest
+    return level
+
+
+class Sets:
+    def __init__(self, count):
+        self.parent = list(range(count))
+
+    def __call__(self, i):
+        while self.parent[i] != i:
+            self.parent[i] = self.parent[self.parent[i]]
+            i = self.parent[i]
+        return i
+
+    def join(self, a, b):
+        self.parent[self(a)] = self(b)
+
+
+def flood(beside, level, keys, starts):
+    """Raises the water from the started nodes: a node's key is (level it must be filled to, metres of line)."""
+    queue = [(*keys[i], i) for i in starts]
     heapq.heapify(queue)
-    done = [False] * len(points)
+    done = set()
     while queue:
-        steps, distance, node = heapq.heappop(queue)
-        if done[node] or (steps, distance) > best[node]:
+        filled, distance, node = heapq.heappop(queue)
+        if node in done or (filled, distance) > keys[node]:
             continue
-        done[node] = True
-        for other, length, index in beside[node]:
-            if done[other]:
-                continue
-            climb = max(steps, math.ceil(max(0.0, peak[node] - height[other] - SLACK) / SLACK))
-            if (climb, distance + length) < best[other]:
-                best[other] = (climb, distance + length)
-                peak[other] = max(peak[node], height[other])
-                through[other] = (node, index)
-                heapq.heappush(queue, (climb, distance + length, other))
-
-    result = []
-    for index, (path, (a, b)) in enumerate(zip(paths, ends)):
-        if through[a] == (b, index):
-            forward = True
-        elif through[b] == (a, index):
-            forward = False
-        elif abs(height[a] - height[b]) > SLACK:  # A loop's other side, or a join of two valleys.
-            forward = height[a] > height[b]
-        else:
-            forward = best[a] >= best[b]
-        result.append(path if forward else path[::-1])
-    return result
+        done.add(node)
+        for other, length, _ in beside[node]:
+            candidate = (max(filled, math.floor(level[other] / FLAT) * FLAT), distance + length)
+            if other not in done and candidate < keys[other]:
+                keys[other] = candidate
+                heapq.heappush(queue, (*candidate, other))
 
 
-def check_network(paths, heights, coast, still, report):
-    """Fails on a measured river that ends nowhere, or a line that climbs; lists what is allowed."""
+class Net:
+    """The directed network: pieces that run from their first point to their last."""
+
+
+def orient(paths, heights, coast, still, mouths, report):
+    paths = split(paths)
     points, ends = network(paths)
-    height = levels(points, heights)
-    widest = measured(paths)
-    outgoing = collections.Counter(a for a, _ in ends)
-    degree = collections.Counter(node for pair in ends for node in pair)
-    sinks = sorted({b for _, b in ends if not outgoing[b]})
-    counts, bad = collections.Counter(), []
-    for node in sinks:
-        x, y = points[node]
-        width = widest[key(points[node])]
-        latitude, longitude = heights.place(x, y)
-        if at_sea(coast, points[node], width, degree[node] == 1):
-            counts["at the sea"] += 1
-        elif still(x, y, width / 2 + 30):
-            counts["in a lake or glacier"] += 1
-        elif width <= BANK_WIDTH:
-            counts["unmeasured streams ending on land"] += 1
+    count = len(points)
+    xy = np.array(points)
+    pairs = np.array(ends)
+    length = [length_of(path) for path in paths]
+    width = np.array([path[:, 2].max() for path in paths])
+    measured_piece = width > 0
+    level = water_levels(paths, points, ends, heights)
+    degree = np.bincount(pairs.ravel(), minlength=count)
+    node_width = np.zeros(count)
+    for end in (0, 1):
+        np.maximum.at(node_width, pairs[:, end], width)
+    measured_degree = np.bincount(pairs[measured_piece].ravel(), minlength=count)
+    coastal = np.array([key(point) in mouths for point in points])
+    coastal |= (degree == 1) & coast.many(xy[:, 0], xy[:, 1], np.full(count, COASTAL))
+    resting = still.many(xy[:, 0], xy[:, 1], node_width / 2 + 30)
+
+    sets = Sets(count)
+    for a, b in pairs[measured_piece]:
+        sets.join(a, b)
+    label = [sets(i) if measured_degree[i] else -1 for i in range(count)]
+    wet = {label[i] for i in np.flatnonzero(coastal) if label[i] >= 0}
+    # A river mouth that the coast line stops short of.
+    short = coast.many(xy[:, 0], xy[:, 1], np.full(count, MOUTH))
+    late = [i for i in range(count) if measured_degree[i] == 1 and degree[i] == 1 and short[i] and label[i] not in wet]
+    coastal[late] = True
+    wet |= {label[i] for i in late}
+
+    # Mapped lines that join one part of the measured net to another, where one of them has no way to the sea.
+    plain = [[] for _ in range(count)]
+    for i, (a, b) in enumerate(ends):
+        if not measured_piece[i]:
+            plain[a].append((b, length[i], i))
+            plain[b].append((a, length[i], i))
+    reach, owner, back = [math.inf] * count, [i if label[i] >= 0 else -1 for i in range(count)], [None] * count
+    queue = [(0.0, i) for i in range(count) if label[i] >= 0]
+    for _, i in queue:
+        reach[i] = 0.0
+    heapq.heapify(queue)
+    while queue:
+        distance, node = heapq.heappop(queue)
+        if distance > reach[node]:
+            continue
+        for other, step, i in plain[node]:
+            if label[other] < 0 and distance + step < min(reach[other], BRIDGE):
+                reach[other], owner[other], back[other] = distance + step, owner[node], (node, i)
+                heapq.heappush(queue, (distance + step, other))
+    meetings = sorted((reach[a] + length[i] + reach[b], i) for i, (a, b) in enumerate(ends)
+                      if not measured_piece[i] and owner[a] >= 0 and owner[b] >= 0 and owner[a] != owner[b])
+    main = measured_piece.copy()
+    joined = Sets(count)
+    seaward = {i: i in wet for i in set(label) if i >= 0}
+    bridges = 0
+    for total, i in meetings:
+        a, b = ends[i]
+        first, second = joined(label[owner[a]]), joined(label[owner[b]])
+        if total > GAP and (total > BRIDGE or first == second or seaward[first] and seaward[second]):
+            continue
+        way, top, roots = [i], -math.inf, []
+        for node in (a, b):
+            while back[node] is not None:
+                top = max(top, level[node])
+                way.append(back[node][1])
+                node = back[node][0]
+            roots.append(level[node])
+        if top > max(roots) + SLACK:  # Over a divide.
+            continue
+        main[way] = True
+        if first != second:
+            joined.join(first, second)
+            seaward[joined(first)] = seaward[first] or seaward[second]
+        bridges += 1
+
+    beside = [[] for _ in range(count)]
+    for i, (a, b) in enumerate(ends):
+        if main[i] and a != b:
+            beside[a].append((b, length[i], i))
+            beside[b].append((a, length[i], i))
+    parts = collections.defaultdict(list)
+    whole = Sets(count)
+    for a, b in pairs[main]:
+        whole.join(a, b)
+    for i in range(count):
+        if beside[i]:
+            parts[whole(i)].append(i)
+
+    drains, landlocked, kinds = [], set(), collections.Counter()
+    for part in parts.values():
+        sea = [i for i in part if coastal[i]]
+        lake = [i for i in part if resting[i]]
+        bottom = min(level[i] for i in part)
+        lake = [i for i in lake if level[i] <= bottom + SLACK]
+        if sea:
+            drains += sea
+            kinds["drain to the sea"] += 1
+        elif lake:
+            lowest = min(level[i] for i in lake)
+            drains += [i for i in lake if level[i] <= lowest + 3]
+            kinds["drain to a lake or glacier"] += 1
         else:
-            where = f"{latitude:.4f},{longitude:.4f}"
-            counts["measured rivers ending on land"] += 1
-            if where in SINKS:
-                report(f"allowed end {where}, {width:.0f} m wide: {SINKS[where]}")
-            else:
-                bad.append(f"river {width:.0f} m wide ends at {where}")
-    report("ends without a way on: " + ", ".join(f"{count} {name}" for name, count in sorted(counts.items())))
-    for path, (a, b) in zip(paths, ends):
-        climb = height[b] - height[a]
-        if climb > 30:
-            latitude, longitude = heights.place(*points[a])
-            where = f"{latitude:.4f},{longitude:.4f}"
-            text = f"line from {where} climbs {climb:.0f} m over {length_of(path):.0f} m"
-            if where in CLIMBS:
-                report(f"allowed {text}: {CLIMBS[where]}")
+            drains.append(min((i for i in part if len(beside[i]) == 1), key=lambda i: (level[i], i),
+                              default=min(part, key=lambda i: (level[i], i))))
+            landlocked.update(part)
+            kinds["end on land"] += 1
+    report(f"measured net: {int(measured_piece.sum())} pieces, {bridges} bridges of mapped line; " +
+           ", ".join(f"{number_} parts {name}" for name, number_ in sorted(kinds.items())))
+
+    # The water surface along the net: the channel heights averaged with their neighbours.
+    a, b = pairs[main & (pairs[:, 0] != pairs[:, 1])].T
+    matrix = coo_matrix((np.ones(2 * len(a)), (np.concatenate((a, b)), np.concatenate((b, a)))),
+                        shape=(count, count)).tocsr()
+    around = np.asarray(matrix.sum(axis=1)).ravel()
+    inside = around > 0
+    surface = level.copy()
+    drains = sorted(set(drains))
+    for _ in range(SMOOTH):
+        surface[inside] = 0.5 * surface[inside] + 0.5 * (matrix @ surface)[inside] / around[inside]
+        surface[drains] = level[drains]
+
+    keys = [(math.inf, math.inf)] * count
+    for i in drains:
+        keys[i] = (math.floor(surface[i] / FLAT) * FLAT, 0.0)
+    flood(beside, surface, keys, drains)
+
+    # The streams, which drain into the net, the sea or a lake.
+    streams = [[] for _ in range(count)]
+    for i, (a, b) in enumerate(ends):
+        if not main[i] and a != b:
+            streams[a].append((b, length[i], i))
+            streams[b].append((a, length[i], i))
+    on_net = [i for i in range(count) if beside[i] and streams[i]]
+    own = [i for i in range(count) if streams[i] and not beside[i] and (coastal[i] or resting[i] and degree[i] == 1)]
+    for i in own:
+        keys[i] = (math.floor(level[i] / FLAT) * FLAT, 0.0)
+    fixed = [[(other, step, i) for other, step, i in streams[node] if not beside[other]] for node in range(count)]
+    flood(fixed, level, keys, on_net + own)
+    lost = [i for i in range(count) if streams[i] and keys[i][0] == math.inf]
+    for i in sorted(lost, key=lambda i: (len(streams[i]) != 1, level[i], i)):
+        if keys[i][0] == math.inf:
+            keys[i] = (math.floor(level[i] / FLAT) * FLAT, 0.0)
+            flood(fixed, level, keys, [i])
+
+    net = Net()
+    net.paths, unknown = [], []
+    for i, (path, (a, b)) in enumerate(zip(paths, ends)):
+        forward = (*keys[a], a) > (*keys[b], b)
+        net.paths.append(path if forward else path[::-1])
+        if main[i]:
+            unknown.append(a in landlocked)
+        else:
+            unknown.append(any(not beside[n] and keys[n][0] - level[n] > SLACK for n in (a, b)))
+        if not forward:
+            ends[i] = [b, a]
+    net.points, net.ends, net.length, net.width = points, ends, length, width
+    net.level, net.keys, net.unknown = level, keys, np.array(unknown)
+    net.coastal, net.resting, net.main = coastal, resting, main
+    return net
+
+
+def check_network(net, heights, exceptions, report):
+    """Fails on a measured line that does not drain as it should; marks the listed exceptions unknown."""
+    count, ends = len(net.points), net.ends
+    out, into = [[] for _ in range(count)], [[] for _ in range(count)]
+    for i, (a, b) in enumerate(ends):
+        if a != b:
+            out[a].append(i)
+            into[b].append(i)
+    # From the drains up: what each node can reach, and the lowest end it can reach.
+    lowest, sea, lake = [math.inf] * count, [False] * count, [False] * count
+    for node in sorted(range(count), key=lambda i: (*net.keys[i], i)):
+        if not out[node]:
+            lowest[node] = net.level[node]
+            sea[node] = bool(net.coastal[node])
+            lake[node] = bool(net.resting[node])
+        for i in out[node]:
+            other = ends[i][1]
+            lowest[node] = min(lowest[node], lowest[other])
+            sea[node] |= sea[other]
+            lake[node] |= lake[other]
+    touching = Sets(count)
+    for i, (a, b) in enumerate(ends):
+        if net.main[i]:
+            touching.join(a, b)
+    drained = {touching(i) for i in range(count) if net.coastal[i] or net.resting[i]}
+    kilometres = collections.Counter()
+    faults = collections.defaultdict(list)
+
+    def walk(node, edges, end):
+        travelled = 0.0
+        while travelled < TREND and edges[node]:
+            i = max(edges[node], key=lambda i: (net.width[i], -i))
+            travelled += net.length[i]
+            node = ends[i][end]
+        return node
+
+    for i, (a, b) in enumerate(ends):
+        if net.width[i] <= 0:
+            continue
+        kind = "sea" if sea[b] else "a lake or glacier" if lake[b] else "land"
+        kilometres[kind] += net.length[i] / 1000
+        if kind == "land" and touching(a) in drained:
+            faults["ends on land beside a drain"].append(i)
+        if lowest[a] > net.level[a] + AGAINST:
+            faults["drains only to higher ground"].append(i)
+        if net.width[i] >= WIDE:
+            rise = net.level[walk(b, out, 1)] - net.level[walk(a, into, 0)]
+            if rise > AGAINST:
+                faults["runs against the 3 km slope"].append(i)
+    report("measured line by where its water ends: " +
+           ", ".join(f"{value:.0f} km {name}" for name, value in sorted(kilometres.items())))
+    bad = []
+    for fault, pieces in sorted(faults.items()):
+        # Pieces that touch count as one place.
+        group = Sets(count)
+        for i in pieces:
+            group.join(*ends[i])
+        places = collections.defaultdict(list)
+        for i in pieces:
+            places[group(ends[i][0])].append(i)
+        for place in places.values():
+            start = max(place, key=lambda i: (net.keys[ends[i][0]], i))
+            latitude, longitude = heights.place(*net.points[ends[start][0]])
+            text = (f"{fault}: {sum(net.length[i] for i in place):.0f} m, up to {max(net.width[i] for i in place):.0f} m "
+                    f"wide, from {latitude:.4f},{longitude:.4f}")
+            reason = next((why for (y, x, why) in exceptions
+                           if any(math.dist((y, x), heights.place(*net.points[ends[i][0]])) < 0.01 for i in place)), None)
+            if reason:
+                report(f"allowed, {text}: {reason}")
+                net.unknown[place] = True
             else:
                 bad.append(text)
     if bad:
         report(f"{len(bad)} faults:\n" + "\n".join(sorted(bad)))
-        raise ValueError(f"{len(bad)} faults in the river network")
+    return bad
 
 
 def disc_cover(paths, areas, water, report):
@@ -663,7 +915,7 @@ def disc_cover(paths, areas, water, report):
     return spill
 
 
-def chain(paths):
+def chain(paths, unknown):
     """Join paths end to start wherever exactly one arrives and exactly one leaves."""
     leaving, arriving = collections.defaultdict(list), collections.Counter()
     for i, path in enumerate(paths):
@@ -672,15 +924,18 @@ def chain(paths):
     following = {}
     for i, path in enumerate(paths):
         node = key(path[-1])
-        if arriving[node] == 1 and len(leaving.get(node, ())) == 1 and leaving[node][0] != i:
-            following[i] = leaving[node][0]
+        if arriving[node] == 1 and len(leaving.get(node, ())) == 1:
+            next_ = leaving[node][0]
+            if next_ != i and unknown[next_] == unknown[i]:
+                following[i] = next_
     continued = set(following.values())
-    done, out = set(), []
+    done, out, flags = set(), [], []
     # Heads first; what is left over is rings.
     for i in [i for i in range(len(paths)) if i not in continued] + list(range(len(paths))):
         if i in done:
             continue
         parts = [paths[i]]
+        flags.append(bool(unknown[i]))
         done.add(i)
         while following.get(i) is not None and following[i] not in done:
             i = following[i]
@@ -691,7 +946,7 @@ def chain(paths):
             parts[-1][-1, 2] = parts[-1][-1, 2] or part[0, 2]
             parts.append(part[1:])
         out.append(np.vstack(parts))
-    return out
+    return out, flags
 
 
 def simplify(path):
@@ -722,35 +977,9 @@ def simplify(path):
     return path[keep]
 
 
-# Measured rivers that end on land, and lines that climb more than 30 m, that the build lets
-# through: reason to positions (latitude,longitude of the end, or of the line's upstream end).
-SINKS = {
-    "braided outwash below Dyngjujokull, mapped apart from the Jokulsa a Fjollum: arms that stop on sand or lava":
-        "64.9112,-16.8135 64.9058,-16.8004 64.9067,-16.7947 64.9077,-16.7882 64.9085,-16.7826 "
-        "64.9087,-16.7798 64.9084,-16.7767 64.9156,-16.7762 64.9082,-16.7751 64.9155,-16.7749 "
-        "64.9067,-16.7694 64.9062,-16.7686 64.9108,-16.7673 64.9140,-16.7667 64.9057,-16.7665 "
-        "64.9056,-16.7643 64.9057,-16.7626 64.9085,-16.7606 64.9068,-16.7597 64.9070,-16.7590 ",
-    "a junction in a small ring of arms that has no end of its own":
-        "64.1202,-21.8455 64.1164,-21.8407 64.0160,-19.8989 ",
-    "the far end of river arms with no line, lake or coast mapped beyond it; not checked against imagery":
-        "65.6455,-22.7732 65.1808,-21.6973 65.1840,-21.6863 64.2585,-21.1179 64.2556,-21.1165 "
-        "65.0584,-20.8651 63.7816,-20.4688 63.7970,-20.4434 63.8142,-20.4153 63.8127,-20.4136 "
-        "64.1336,-20.3319 63.9311,-20.2055 63.9311,-20.2052 64.9583,-19.5060 63.7335,-19.4295 "
-        "64.2018,-19.2660 64.1996,-19.2639 64.1968,-19.2600 64.1878,-19.2595 64.1921,-19.2557 "
-        "64.1947,-19.2557 63.4345,-18.7635 63.4230,-18.7336 63.4135,-18.7228 63.8293,-18.5092 "
-        "63.8497,-18.4850 63.8496,-18.4848 63.8482,-18.4828 63.8526,-18.4602 63.8668,-18.4476 "
-        "63.8669,-18.4474 63.8718,-18.4447 65.6665,-17.1809 65.6553,-17.1733 65.6555,-17.1733 "
-        "65.6524,-17.1717 65.6254,-17.1634 65.6255,-17.1634 63.8714,-16.5749 66.0509,-15.6846 "
-        "65.5190,-14.5415 ",
-}
-CLIMBS = {
-    "a short stream or arm that the terrain model puts 30 to 40 m higher downstream; its direction may be wrong":
-        "64.6411,-15.2945 65.0525,-20.8092 65.0552,-20.8158 65.2512,-21.6080 ",
-    "the Jokulsa a Fjollum's delta, where the last point reads the bank above the water":
-        "65.9767,-16.4666 ",
-}
-SINKS = {position: reason for reason, positions in SINKS.items() for position in positions.split()}
-CLIMBS = {position: reason for reason, positions in CLIMBS.items() for position in positions.split()}
+# Places the direction checks let through, each with its reason: (latitude, longitude, reason). A listed
+# place is stored with its direction unknown.
+EXCEPTIONS = []
 
 
 def number(out, value):
@@ -764,22 +993,22 @@ def signed(out, value):
     number(out, value << 1 if value >= 0 else (-value << 1) - 1)
 
 
-def pack(paths, falls):
+def pack(paths, unknown, falls):
     records = []
-    for path in paths:
+    for path, unsure in zip(paths, unknown):
         x = np.round(path[:, 0] / UNIT).astype(int)
         z = np.round(-path[:, 1] / UNIT).astype(int)
         width = np.where(path[:, 2] > 0, np.maximum(1, np.round(path[:, 2])), 0).astype(int)
         moved = np.concatenate(([True], (np.diff(x) != 0) | (np.diff(z) != 0)))
         if moved.sum() > 1:
-            records.append((x[moved].tolist(), z[moved].tolist(), width[moved].tolist()))
+            records.append((x[moved].tolist(), z[moved].tolist(), width[moved].tolist(), int(unsure)))
     # Neighbours next to each other compress better; the order is part of the data's version.
-    records.sort(key=lambda r: (r[1][0] >> 12, r[0][0] >> 12, r[1][0], r[0][0], r[1], r[0]))
+    records.sort(key=lambda r: (r[1][0] >> 12, r[0][0] >> 12, r[1][0], r[0][0], r[1], r[0], r[3]))
     data = bytearray()
     last_x = last_z = 0
-    for x, z, width in records:
+    for x, z, width, unsure in records:
         number(data, len(x))
-        data.append(1 if any(width) else 0)
+        data.append((1 if any(width) else 0) | (2 if unsure else 0))
         signed(data, x[0] - last_x)
         signed(data, z[0] - last_z)
         last_x, last_z = x[0], z[0]
@@ -817,16 +1046,20 @@ def build(cache, output, report=print):
     lines, areas, lakes, falls, ice = read_map(cache, report)
     coast = read_coast(cache)
     check_direction("vertex order of the mapped lines", lines, heights, report)
-    centres = river_areas(lines, areas, lakes, coast, report)
+    mouths = set()
+    centres = river_areas(lines, areas, lakes, coast, mouths, report)
     paths = [np.column_stack((line, np.zeros(len(line)))) for line in lines] + centres
     still = Near(shapely.get_parts(shapely.boundary(lakes + ice)).tolist() + lakes + ice)
-    paths = orient(paths, heights, coast, still, report)
-    paths = chain(paths)
+    net = orient(paths, heights, coast, still, mouths, report)
+    if check_network(net, heights, EXCEPTIONS, report):
+        raise ValueError("faults in the river network")
+    paths, unknown = chain(net.paths, net.unknown)
     check_direction("direction stored", paths, heights, report)
-    check_network(paths, heights, coast, still, report)
+    report(f"direction unknown: {sum(length_of(p) for p, u in zip(paths, unknown) if u) / 1000:.0f} km of line, "
+           f"{sum(length_of(p) for p, u in zip(paths, unknown) if u and p[:, 2].max() > 0) / 1000:.0f} km of it measured")
     paths = [simplify(path) for path in paths]
     disc_cover(paths, areas, lakes, report)
-    header, data, records = pack(paths, falls)
+    header, data, records = pack(paths, unknown, falls)
     with output.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0) as out:
         out.write(header + data)
     report(f"wrote {output}: {len(records)} lines, {sum(len(r[0]) for r in records)} vertices, "
