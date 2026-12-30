@@ -96,19 +96,21 @@ class RegionalTreesTest {
                     BlockState state = entry.getValue();
                     assertFalse(state.isAir(), label + " must not contain air blocks");
                     assertTrue(Math.abs(x) <= Trees.REACH && Math.abs(z) <= Trees.REACH, label + " exceeds Trees.REACH at " + x + "," + z);
-                    assertTrue(y >= 0 && y < Trees.TALLEST, label + " y out of bounds: " + y);
+                    // Dwarf pine's root lies in the ground under its mat.
+                    int root = species == RegionalTrees.Species.DWARF_PINE ? -1 : 0;
+                    assertTrue(y >= root && y < Trees.TALLEST, label + " y out of bounds: " + y);
                     maxY = Math.max(maxY, y);
                     maxR = Math.max(maxR, Math.max(Math.abs(x), Math.abs(z)));
                     if (state.getBlock() instanceof RotatedPillarBlock) {
                         logs++;
-                        if (y == 0) {
+                        if (y == root) {
                             baseWood++;
                             visited.add(key);
                             queue.enqueue(key);
                         }
                     } else if (state.getBlock() instanceof LeavesBlock) {
                         leaves++;
-                        assertFalse(state.getValue(LeavesBlock.PERSISTENT), label + " leaves should not be persistent");
+                        assertEquals(species == RegionalTrees.Species.DWARF_PINE, state.getValue(LeavesBlock.PERSISTENT), label + " only needles on the ground are persistent");
                         int dist = state.getValue(LeavesBlock.DISTANCE);
                         assertTrue(dist >= 1 && dist <= 6, label + " invalid leaf distance " + dist);
                     } else if (state.getBlock() instanceof VineBlock) {
@@ -121,15 +123,19 @@ class RegionalTreesTest {
                 assertTrue(leaves > 0, label + " must have leaves");
                 assertTrue(baseWood > 0, label + " must be rooted at y=0");
 
-                // Every block must be 6-connected to the trunk base so no disconnected floating junk exists.
+                // Every block must be 6-connected to the trunk base so no disconnected floating junk exists. Only the eucalypt's
+                // thin limbs climb by the edges of their blocks, as vanilla's leaning trunks do.
+                boolean edges = species == RegionalTrees.Species.EUCALYPT;
                 while (!queue.isEmpty()) {
                     long at = queue.dequeueLong();
-                    for (Direction d : Direction.values()) {
-                        long n = BlockPos.offset(at, d);
+                    for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+                        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > (edges ? 2 : 1)) continue;
+                        long n = BlockPos.offset(at, dx, dy, dz);
                         if (blocks.containsKey(n) && visited.add(n)) queue.enqueue(n);
                     }
                 }
-                assertEquals(blocks.size(), visited.size(), label + " has disconnected floating blocks");
+                // A mat has gaps, and lies on the ground wherever it goes on past them.
+                if (species != RegionalTrees.Species.DWARF_PINE) assertEquals(blocks.size(), visited.size(), label + " has disconnected floating blocks");
 
                 switch (species) {
                     case PALM -> {

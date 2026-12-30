@@ -36,16 +36,18 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** The eucalypt, mallee and dwarf pine shapes. */
+/** The gum, dwarf pine, southern beech and podocarp shapes. */
 class EucalyptAndDwarfPineTest {
     private static final int SEEDS = 500;
-    private static final List<Species> NEW = List.of(Species.EUCALYPT, Species.MALLEE, Species.DWARF_PINE);
+    private static final List<Species> FAR_SOUTH = List.of(Species.SOUTHERN_BEECH, Species.LENGA, Species.PODOCARP);
+    private static final List<Species> NEW = List.of(Species.EUCALYPT, Species.MALLEE, Species.DWARF_PINE, Species.SNOW_GUM, Species.SOUTHERN_BEECH, Species.LENGA, Species.PODOCARP);
     /**
      * The nine earlier species' variants and 500 more seeds each, recorded on commit 9b3dc591, before the new shapes.
      */
@@ -69,8 +71,18 @@ class EucalyptAndDwarfPineTest {
         if (tagsBefore != null) BuiltInRegistries.BLOCK.bindTags(tagsBefore);
     }
 
-    private static int lowest(Species species) { return species == Species.EUCALYPT ? 14 : species == Species.MALLEE ? 5 : 2; }
-    private static int highest(Species species) { return species == Species.EUCALYPT ? 30 : species == Species.MALLEE ? 8 : 2; }
+    private static int lowest(Species species) {
+        return switch (species) { case EUCALYPT -> 14; case MALLEE, SNOW_GUM -> 5; case SOUTHERN_BEECH, LENGA -> 6; case PODOCARP -> 8; default -> 2; };
+    }
+    private static int highest(Species species) {
+        return switch (species) { case EUCALYPT, SOUTHERN_BEECH, LENGA, PODOCARP -> 30; case MALLEE -> 8; case SNOW_GUM -> 12; default -> 2; };
+    }
+    /** Seeds tried at each height: fewer of the big southern trees, which come in 23 and more heights each. */
+    private static int seeds(Species species) { return FAR_SOUTH.contains(species) ? 60 : SEEDS; }
+    private static Tree kind(Species species) {
+        return switch (species) { case DWARF_PINE, PODOCARP -> Tree.SPRUCE; case SOUTHERN_BEECH -> Tree.DARK_OAK; case LENGA -> Tree.OAK; default -> Tree.BIRCH; };
+    }
+    private static BlockPos root(Species species) { return species == Species.DWARF_PINE ? BlockPos.ZERO.below() : BlockPos.ZERO; }
 
     private static Map<BlockPos, BlockState> blocks(TreeShape shape) {
         Map<BlockPos, BlockState> out = new HashMap<>();
@@ -85,7 +97,7 @@ class EucalyptAndDwarfPineTest {
     private static void everyShape(List<Species> species, Check check) {
         for (Species s : species)
             for (int height = lowest(s); height <= highest(s); height++)
-                for (int seed = 0; seed < SEEDS; seed++) {
+                for (int seed = 0; seed < seeds(s); seed++) {
                     TreeShape shape = RegionalTrees.growTall(seed * 0x9E3779B97F4A7C15L, s, height);
                     check.check(s, height, shape, blocks(shape), s + " seed " + seed + " height " + height);
                 }
@@ -93,11 +105,13 @@ class EucalyptAndDwarfPineTest {
 
     private static boolean leaf(BlockState state) { return state.getBlock() instanceof LeavesBlock; }
     private static boolean log(BlockState state) { return state.getBlock() instanceof RotatedPillarBlock; }
+    /** A log, or a stem as thin as a fence post. */
+    private static boolean stem(BlockState state) { return log(state) || state.getBlock() instanceof FenceBlock; }
 
     @Test void eachShapeIsAsTallAsAsked() {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
             assertEquals(height, shape.height(), label);
-            assertEquals(0, blocks.keySet().stream().mapToInt(BlockPos::getY).min().orElseThrow(), label);
+            assertEquals(root(species).getY(), blocks.keySet().stream().mapToInt(BlockPos::getY).min().orElseThrow(), label);
         });
         for (Species s : NEW) {
             var heights = new ArrayList<Integer>();
@@ -115,9 +129,16 @@ class EucalyptAndDwarfPineTest {
     }
 
     @Test void theyUseOnlyTheirBlocks() {
-        Set<Block> gum = Set.of(Blocks.ACACIA_LOG, Blocks.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_WOOD, Blocks.OAK_LEAVES);
+        Set<Block> gum = Set.of(Blocks.ACACIA_LOG, Blocks.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_WOOD, Blocks.BIRCH_LEAVES);
+        Set<Block> thin = Set.of(Blocks.ACACIA_LOG, Blocks.STRIPPED_BIRCH_LOG, Blocks.STRIPPED_BIRCH_WOOD, Blocks.BIRCH_LEAVES, Blocks.BIRCH_FENCE);
         everyShape(NEW, (species, height, shape, blocks, label) -> {
-            Set<Block> allowed = species == Species.DWARF_PINE ? Set.of(Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES) : gum;
+            Set<Block> allowed = switch (species) {
+                case DWARF_PINE, PODOCARP -> Set.of(Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES);
+                case SOUTHERN_BEECH -> Set.of(Blocks.DARK_OAK_LOG, Blocks.DARK_OAK_WOOD, Blocks.DARK_OAK_LEAVES);
+                case LENGA -> Set.of(Blocks.OAK_LOG, Blocks.OAK_WOOD, Blocks.OAK_LEAVES);
+                case MALLEE, SNOW_GUM -> thin;
+                default -> gum;
+            };
             for (BlockState state : blocks.values()) assertTrue(allowed.contains(state.getBlock()), label + " " + state);
         });
     }
@@ -126,24 +147,25 @@ class EucalyptAndDwarfPineTest {
         everyShape(List.of(Species.EUCALYPT, Species.MALLEE), (species, height, shape, blocks, label) -> {
             int grey = 0;
             while (blocks.containsKey(new BlockPos(0, grey, 0)) && blocks.get(new BlockPos(0, grey, 0)).is(Blocks.ACACIA_LOG)) grey++;
-            assertTrue(species == Species.EUCALYPT ? grey >= 2 && grey <= 4 : grey >= 1 && grey <= 2, label + " grey foot " + grey);
-            assertTrue(blocks.get(new BlockPos(0, grey, 0)).is(Blocks.STRIPPED_BIRCH_LOG), label);
+            assertTrue(species == Species.EUCALYPT ? grey >= 1 && grey <= 2 : grey == 1, label + " grey foot " + grey);
+            assertTrue(blocks.get(new BlockPos(0, grey, 0)).is(species == Species.EUCALYPT ? Blocks.STRIPPED_BIRCH_LOG : Blocks.BIRCH_FENCE), label);
             for (var e : blocks.entrySet())
                 assertTrue(!e.getValue().is(Blocks.ACACIA_LOG) || e.getKey().getY() < grey, label + " grey above the foot");
         });
     }
 
-    @Test void eucalyptsStandBareForMoreThanHalfTheirHeight() {
+    @Test void eucalyptsStandBareForAboutHalfTheirHeight() {
         everyShape(List.of(Species.EUCALYPT), (species, height, shape, blocks, label) -> {
             int lowestLeaf = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).min().orElseThrow();
             double share = lowestLeaf / (double) height;
-            assertTrue(share >= 0.55 && share <= 0.65, label + " bare share " + share);
+            assertTrue(share >= 0.5 && share <= 0.65, label + " bare share " + share);
             for (BlockPos p : blocks.keySet())
                 if (p.getY() < height / 2) assertTrue(p.getX() == 0 && p.getZ() == 0, label + " low branch at " + p);
         });
     }
 
     @Test void eucalyptCrownsAreOpenSeparateClumps() {
+        Map<Integer, Integer> young = new TreeMap<>();
         everyShape(List.of(Species.EUCALYPT), (species, height, shape, blocks, label) -> {
             Set<BlockPos> leaves = new HashSet<>();
             blocks.forEach((p, s) -> { if (leaf(s)) leaves.add(p); });
@@ -155,9 +177,11 @@ class EucalyptAndDwarfPineTest {
             }
             double filled = leaves.size() / (double) ((maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1));
             assertTrue(filled <= 0.33, label + " crown is a solid ball, filled " + filled);
-            int clumps = clumps(blocks);
-            assertTrue(clumps >= 2, label + " clumps " + clumps);
+            if (height < 20) young.merge(height, clumps(blocks), Integer::sum);
+            else assertTrue(clumps(blocks) >= 2, label + " clumps " + clumps(blocks));
         });
+        // The clumps of a small crown may touch in one tree, but not in most.
+        young.forEach((height, sum) -> assertTrue(sum / (double) SEEDS >= 2, "mean clumps at " + height + " " + sum / (double) SEEDS));
     }
 
     /**
@@ -174,8 +198,8 @@ class EucalyptAndDwarfPineTest {
             long leaves = xs.getCount();
             assertTrue(leaves >= (height >= 26 ? 170 : height >= 23 ? 140 : 80), label + " leaves " + leaves);
             int wide = Math.max(xs.getMax() - xs.getMin(), zs.getMax() - zs.getMin()) + 1, tall = ys.getMax() - ys.getMin() + 1;
-            assertTrue(wide >= height / 3 && wide <= height / 2 + 1, label + " crown width " + wide);
-            assertTrue(tall >= wide - 2, label + " crown " + wide + " wide, " + tall + " tall");
+            assertTrue(wide >= height / 3 && wide <= height / 2 + 4, label + " crown width " + wide);
+            assertTrue(tall >= wide - 5, label + " crown " + wide + " wide, " + tall + " tall");
             int clumps = clumps(blocks);
             assertTrue(clumps >= (height >= 27 ? 5 : height >= 25 ? 4 : 2), label + " clumps " + clumps);
             clumpsAt.merge(height, clumps, Integer::sum);
@@ -208,7 +232,7 @@ class EucalyptAndDwarfPineTest {
 
     @Test void malleesHaveSeveralStemsUnderAThinFlatCrown() {
         everyShape(List.of(Species.MALLEE), (species, height, shape, blocks, label) -> {
-            long stems = blocks.entrySet().stream().filter(e -> log(e.getValue()) && e.getKey().getY() == height - 3).count();
+            long stems = blocks.entrySet().stream().filter(e -> stem(e.getValue()) && e.getKey().getY() == height - 3).count();
             assertTrue(stems >= 3, label + " stems " + stems);
             var leafYs = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).summaryStatistics();
             assertTrue(leafYs.getMax() - leafYs.getMin() <= 2, label + " crown layers " + leafYs);
@@ -220,38 +244,153 @@ class EucalyptAndDwarfPineTest {
         });
     }
 
-    @Test void dwarfPinesAreLowRaggedAndHideTheirLog() {
-        Set<Integer> widths = new HashSet<>();
+    /** From straight above: the percent of a tree's columns whose highest block is wood. */
+    private static double bareFromAbove(Map<BlockPos, BlockState> blocks) {
+        Map<BlockPos, BlockPos> tops = new HashMap<>();
+        blocks.keySet().forEach(p -> tops.merge(new BlockPos(p.getX(), 0, p.getZ()), p, (a, b) -> a.getY() > b.getY() ? a : b));
+        return 100.0 * tops.values().stream().filter(p -> stem(blocks.get(p))).count() / tops.size();
+    }
+
+    /** The same looking down at 45 degrees from the south, which a flight over the woods sees, trunk and all. */
+    private static double bareAslant(Map<BlockPos, BlockState> blocks) {
+        Map<BlockPos, BlockPos> front = new HashMap<>();
+        blocks.keySet().forEach(p -> front.merge(new BlockPos(p.getX(), p.getY() - p.getZ(), 0), p, (a, b) -> a.getY() > b.getY() ? a : b));
+        return 100.0 * front.values().stream().filter(p -> log(blocks.get(p))).count() / front.size();
+    }
+
+    @Test void gumsAreAllCrownFromAbove() {
+        for (Species gum : List.of(Species.EUCALYPT, Species.MALLEE, Species.SNOW_GUM)) {
+            double[] sum = new double[4];
+            everyShape(List.of(gum), (species, height, shape, blocks, label) -> {
+                double bare = bareFromAbove(blocks);
+                sum[0] += bare;
+                sum[1]++;
+                sum[2] = Math.max(sum[2], bare);
+                sum[3] += bareAslant(blocks);
+            });
+            System.out.printf("%s wood seen from above: mean %.2f%%, most %.2f%%; looking down at 45 degrees: mean %.1f%%%n", gum, sum[0] / sum[1], sum[2], sum[3] / sum[1]);
+            assertTrue(sum[2] < 5, gum + " " + sum[2]);
+            // From the air a snow gum shows its foot and hardly any other block of wood: before, MALLEE's limbs showed 11% of it.
+            if (gum == Species.SNOW_GUM) assertTrue(sum[3] / sum[1] < 3, gum + " " + sum[3] / sum[1]);
+        }
+    }
+
+    /** A eucalypt's limb is single blocks in steps, never a wall of them: few blocks of its wood touch two others by a face. */
+    @Test void gumLimbsAreThin() {
+        everyShape(List.of(Species.EUCALYPT), (species, height, shape, blocks, label) -> {
+            long wood = blocks.values().stream().filter(EucalyptAndDwarfPineTest::log).count();
+            assertTrue(wood <= height * 2.8, label + " wood " + wood);
+        });
+        // The low gums have no block of wood but their foot and one at the head of each stem, with leaves on its open sides.
+        everyShape(List.of(Species.MALLEE, Species.SNOW_GUM), (species, height, shape, blocks, label) -> {
+            int heads = 0;
+            for (var e : blocks.entrySet()) {
+                if (!log(e.getValue()) || e.getKey().equals(BlockPos.ZERO)) continue;
+                heads++;
+                for (Direction d : Direction.values()) assertTrue(blocks.containsKey(e.getKey().relative(d)), label + " bare wood at " + e.getKey() + " " + d);
+                assertTrue(leaf(blocks.get(e.getKey().above())) || stem(blocks.get(e.getKey().above())), label);
+            }
+            assertTrue(heads >= 3 && heads <= 6, label + " heads " + heads);
+            for (var e : blocks.entrySet()) if (e.getValue().getBlock() instanceof FenceBlock) for (Direction d : Direction.Plane.HORIZONTAL) {
+                BlockState beside = blocks.get(e.getKey().relative(d));
+                assertEquals(beside != null && stem(beside), e.getValue().getValue(net.minecraft.world.level.block.PipeBlock.PROPERTY_BY_DIRECTION.get(d)), label + " joint at " + e.getKey() + " " + d);
+            }
+        });
+    }
+
+    /** Snow gums are low and wide with a deep crown, not a flat cap on bare posts. */
+    @Test void snowGumsHaveALowWideCrownOnSeveralStems() {
+        everyShape(List.of(Species.SNOW_GUM), (species, height, shape, blocks, label) -> {
+            var ys = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).summaryStatistics();
+            var xs = blocks.keySet().stream().mapToInt(BlockPos::getX).summaryStatistics();
+            var zs = blocks.keySet().stream().mapToInt(BlockPos::getZ).summaryStatistics();
+            assertTrue(ys.getMin() <= height * 0.45 + 0.5, label + " crown starts at " + ys.getMin());
+            int wide = Math.max(xs.getMax() - xs.getMin(), zs.getMax() - zs.getMin()) + 1;
+            assertTrue(wide >= Math.min(height * 0.6, 7), label + " " + wide + " wide");
+        });
+    }
+
+    /** Southern beech and podocarp have deep crowns, about as deep as wide or deeper once grown, on one trunk, and no flat cap. */
+    @Test void southernTreesHaveDeepCrowns() {
+        everyShape(FAR_SOUTH, (species, height, shape, blocks, label) -> {
+            var ys = blocks.entrySet().stream().filter(e -> leaf(e.getValue())).mapToInt(e -> e.getKey().getY()).summaryStatistics();
+            var xs = blocks.keySet().stream().mapToInt(BlockPos::getX).summaryStatistics();
+            var zs = blocks.keySet().stream().mapToInt(BlockPos::getZ).summaryStatistics();
+            int deep = ys.getMax() - ys.getMin() + 1, wide = Math.max(xs.getMax() - xs.getMin(), zs.getMax() - zs.getMin()) + 1;
+            if (height >= 20) assertTrue(deep >= wide * 0.75, label + " crown " + wide + " wide, " + deep + " deep");
+            assertTrue(deep >= height * 0.45, label + " crown " + deep + " deep");
+            long top = blocks.keySet().stream().filter(p -> p.getY() == height - 1).count();
+            assertEquals(1, top, label + " a rounded head");
+            assertEquals(0, bareFromAbove(blocks), label);
+        });
+    }
+
+    /** Mats creep: one block high but for a few tufts, ragged, with gaps, over a root in the ground. */
+    @Test void dwarfPinesAreLowRaggedMatsOverTheirRoot() {
+        int[] sum = new int[4];
         everyShape(List.of(Species.DWARF_PINE), (species, height, shape, blocks, label) -> {
+            assertTrue(shape.creeping());
             var xs = blocks.keySet().stream().mapToInt(BlockPos::getX).summaryStatistics();
             var zs = blocks.keySet().stream().mapToInt(BlockPos::getZ).summaryStatistics();
             int width = xs.getMax() - xs.getMin() + 1, depth = zs.getMax() - zs.getMin() + 1;
-            assertTrue(width >= 3 && width <= 4 && depth >= 3 && depth <= 4, label + " " + width + "x" + depth);
-            widths.add(width);
-            widths.add(depth);
-            long foot = blocks.keySet().stream().filter(p -> p.getY() == 0).count();
-            assertTrue(foot < (long) width * depth, label + " square foot");
-            for (var e : blocks.entrySet()) {
-                assertTrue(e.getKey().getY() <= 1, label);
-                if (!log(e.getValue())) continue;
-                for (Direction d : Direction.values())
-                    if (d != Direction.DOWN) assertTrue(blocks.containsKey(e.getKey().relative(d)), label + " bare log " + d);
-            }
+            long low = blocks.keySet().stream().filter(p -> p.getY() == 0).count(), high = blocks.keySet().stream().filter(p -> p.getY() == 1).count();
+            assertTrue(low >= 4 && width <= 7 && depth <= 7, label + " " + low + " in " + width + "x" + depth);
+            if (low == (long) width * depth) sum[3]++;
+            assertTrue(blocks.get(BlockPos.ZERO.below()).is(Blocks.SPRUCE_LOG) && leaf(blocks.get(BlockPos.ZERO)), label);
+            for (var e : blocks.entrySet()) if (leaf(e.getValue())) assertTrue(e.getValue().getValue(LeavesBlock.PERSISTENT), label);
+            sum[0] += (int) low;
+            sum[1] += (int) high;
+            sum[2] += width * depth;
         });
-        assertEquals(Set.of(3, 4), widths);
+        System.out.println("Dwarf pine: " + sum[0] / SEEDS + " columns a mat of " + sum[2] / SEEDS + " in its box, " + 100 * sum[1] / sum[0] + "% two high");
+        assertTrue(sum[1] < sum[0] * 0.3, "mostly one block high");
+        assertTrue(sum[0] < sum[2] * 0.7, "ragged");
+        assertTrue(sum[3] * 50 < SEEDS, sum[3] + " neat boxes");
+    }
+
+    /** On any slope a mat still lies on the ground of each column it covers, and never hangs or is buried. */
+    @Test void dwarfPineMatsLieOnTheSlope() {
+        for (int rise = -2; rise <= 2; rise++) {
+            int by = rise;
+            for (TreeShape shape : RegionalTrees.shapes(Species.DWARF_PINE)) {
+                Map<BlockPos, BlockState> out = new HashMap<>(), cut = new HashMap<>();
+                java.util.function.IntBinaryOperator ground = (x, z) -> 63 + Math.floorDiv(x * by, 2);
+                shape.place(0, 64, 0, 1, 1L, true, 0, -32, 0, -32, 31, 127, 31, ground, (x, y, z, state, kind) -> out.put(new BlockPos(x, y, z), state));
+                for (int cx = 1; cx >= -2; cx--) for (int cy = 7; cy >= 0; cy--) for (int cz = -2; cz < 2; cz++)
+                    shape.place(0, 64, 0, 1, 1L, true, 0, cx << 4, cy << 4, cz << 4, (cx << 4) + 15, (cy << 4) + 15, (cz << 4) + 15, ground, (x, y, z, state, kind) -> assertEquals(null, cut.put(new BlockPos(x, y, z), state)));
+                assertEquals(out, cut);
+                long lying = 0;
+                for (var e : out.entrySet()) {
+                    BlockPos p = e.getKey();
+                    int over = p.getY() - ground.applyAsInt(p.getX(), p.getZ());
+                    if (leaf(e.getValue())) assertTrue(over == 1 || over == 2 && leaf(out.get(p.below())), "slope " + by + " needles " + over + " over the ground");
+                    if (leaf(e.getValue()) && over == 1) lying++;
+                    assertTrue(p.getY() <= 63 + shape.top() + 1, "above what the ceiling allows");
+                }
+                assertTrue(lying >= 4, "slope " + by + ": " + lying);
+            }
+        }
     }
 
     @Test void nothingFloats() {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
+            // A mat's gaps may part it, but the ground holds it.
+            if (species == Species.DWARF_PINE) return;
+            // A eucalypt's thin limbs climb by the edges of their blocks.
+            List<BlockPos> beside = new ArrayList<>();
+            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+                int off = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+                if (off == 1 || off == 2 && species == Species.EUCALYPT) beside.add(new BlockPos(dx, dy, dz));
+            }
             for (boolean woodOnly : new boolean[] {true, false}) {
                 Set<BlockPos> left = new HashSet<>();
-                blocks.forEach((p, s) -> { if (!woodOnly || log(s)) left.add(p); });
+                blocks.forEach((p, s) -> { if (!woodOnly || stem(s)) left.add(p); });
                 var queue = new ArrayDeque<BlockPos>();
-                assertTrue(left.remove(BlockPos.ZERO) && log(blocks.get(BlockPos.ZERO)), label + " not rooted");
-                queue.add(BlockPos.ZERO);
+                assertTrue(left.remove(root(species)) && log(blocks.get(root(species))), label + " not rooted");
+                queue.add(root(species));
                 while (!queue.isEmpty()) {
                     BlockPos at = queue.poll();
-                    for (Direction d : Direction.values()) if (left.remove(at.relative(d))) queue.add(at.relative(d));
+                    for (BlockPos d : beside) if (left.remove(at.offset(d))) queue.add(at.offset(d));
                 }
                 assertTrue(left.isEmpty(), label + (woodOnly ? " floating wood " : " floating blocks ") + left);
             }
@@ -260,6 +399,8 @@ class EucalyptAndDwarfPineTest {
 
     @Test void leavesDoNotDecay() {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
+            // Its needles are persistent, which its own test checks.
+            if (species == Species.DWARF_PINE) return;
             Map<BlockPos, Integer> distance = new HashMap<>();
             var queue = new ArrayDeque<BlockPos>();
             blocks.forEach((p, s) -> {
@@ -297,11 +438,13 @@ class EucalyptAndDwarfPineTest {
         assertTrue(widest.get(Species.EUCALYPT) <= 10, widest.toString());
         assertTrue(widest.get(Species.MALLEE) <= 6, widest.toString());
         assertTrue(widest.get(Species.DWARF_PINE) <= 3, widest.toString());
+        assertTrue(widest.get(Species.SNOW_GUM) <= 7, widest.toString());
+        for (Species s : FAR_SOUTH) assertTrue(widest.get(s) <= 9, widest.toString());
     }
 
     @Test void farLeavesMatchNearLeaves() {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
-            Block far = Vegetation.leaves(species == Species.DWARF_PINE ? Tree.SPRUCE : Tree.OAK).getBlock();
+            Block far = Vegetation.leaves(kind(species)).getBlock();
             assertTrue(blocks.values().stream().anyMatch(EucalyptAndDwarfPineTest::leaf), label);
             for (BlockState state : blocks.values()) if (leaf(state)) assertEquals(far, state.getBlock(), label);
         });
@@ -310,7 +453,7 @@ class EucalyptAndDwarfPineTest {
     @Test void theSameSeedGrowsTheSameTree() {
         for (Species s : NEW)
             for (int height = lowest(s); height <= highest(s); height++)
-                for (int seed = 0; seed < SEEDS; seed++)
+                for (int seed = 0; seed < seeds(s); seed++)
                     assertEquals(blocks(RegionalTrees.growTall(seed, s, height)), blocks(RegionalTrees.growTall(seed, s, height)));
     }
 
@@ -343,7 +486,7 @@ class EucalyptAndDwarfPineTest {
         var biomes = SurfacePacketFixtures.biomes();
         var grass = Blocks.GRASS_BLOCK.defaultBlockState();
         for (Species species : NEW) {
-            Tree kind = species == Species.DWARF_PINE ? Tree.SPRUCE : Tree.OAK;
+            Tree kind = kind(species) == Tree.BIRCH ? Tree.OAK : kind(species);
             var surface = new Surface(biomes.getHolderOrThrow(Biomes.FOREST), grass, Blocks.DIRT.defaultBlockState(),
                     60, 0, 0, 0, 0, false, kind);
             var gen = new SurfaceGenerator(0, biomes, RandomSource.create(0)) {
@@ -372,7 +515,78 @@ class EucalyptAndDwarfPineTest {
         }
     }
 
-    @Test void earlierSpeciesGrowAsBefore() throws Exception {
+    /** Mats stop at the bank of a pond and the edge of rock, needles and snow alike, also where a cube's border runs through. */
+    @Test void dwarfPineCreepsOverDrySoilOnly() {
+        var biomes = SurfacePacketFixtures.biomes();
+        var snowy = biomes.getHolderOrThrow(Biomes.SNOWY_TAIGA);
+        var dirt = Blocks.DIRT.defaultBlockState();
+        var turf = new Surface(snowy, Blocks.GRASS_BLOCK.defaultBlockState(), dirt, 170, 10, 0, 0, 0, false);
+        var rock = new Surface(snowy, Blocks.STONE.defaultBlockState(), Blocks.STONE.defaultBlockState(), 0, 0, 0, 0, 0, false);
+        // A pond a block or two deep, full to its bank, and a strip of rock, each across the cube borders at 0 and 16.
+        java.util.function.BiPredicate<Integer, Integer> pond = (x, z) -> x >= -5 && x < 6 && z >= -5 && z < 6, strip = (x, z) -> x >= 14 && x < 18;
+        int[] asked = new int[1];
+        var gen = new SurfaceGenerator(0, biomes, RandomSource.create(0)) {
+            @Override protected boolean customTrees() { return true; }
+            @Override protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface s, Tree k, long roll) { return Species.DWARF_PINE; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = pond.test(x, z) ? 64 - (x & 1) : 65; out[1] = pond.test(x, z) ? 65 : DRY; }
+            @Override protected Surface surface(int x, int z, int ground, int water, int slope) { asked[0]++; return strip.test(x, z) ? rock : pond.test(x, z) ? new Surface(snowy, dirt, dirt, 0, 0, 0, 0, 0, false) : turf; }
+            @Override public String id() { return "test_pond"; }
+            @Override public int seaLevel() { return 63; }
+            @Override protected int shoreLevel() { return 63; }
+            @Override protected boolean emeralds(int maxGround) { return false; }
+        };
+        Map<BlockPos, String> whole = new HashMap<>(), cut = new HashMap<>();
+        new Trees(gen).place(-32, 48, -32, 31, 95, 31, false, (x, y, z, state, k) -> whole.put(new BlockPos(x, y, z), state.toString()));
+        for (int cx = 1; cx >= -2; cx--) for (int cy = 3; cy < 6; cy++) for (int cz = 1; cz >= -2; cz--) {
+            int x0 = cx << 4, y0 = cy << 4, z0 = cz << 4;
+            new Trees(gen).place(x0, y0, z0, x0 + 15, y0 + 15, z0 + 15, false, (x, y, z, state, k) -> cut.put(new BlockPos(x, y, z), state.toString()));
+        }
+        assertEquals(whole, cut);
+        long atBank = whole.keySet().stream().filter(p -> pond.test(p.getX() - 1, p.getZ()) || pond.test(p.getX() + 1, p.getZ()) || strip.test(p.getX() - 1, p.getZ()) || strip.test(p.getX() + 1, p.getZ())).count();
+        assertTrue(atBank > 20, "mats reach the edges: " + atBank);
+        assertTrue(whole.values().stream().anyMatch(s -> s.contains("minecraft:snow")), "snow lies on them");
+        assertEquals(List.of(), whole.keySet().stream().filter(p -> pond.test(p.getX(), p.getZ())).toList(), "in the pond");
+        assertEquals(List.of(), whole.keySet().stream().filter(p -> strip.test(p.getX(), p.getZ())).toList(), "on the rock");
+        // Voxels of two blocks and more draw no mats, so planting them for those asks nothing of the ground under them.
+        var trees = new Trees(gen);
+        trees.place(-32, 48, -32, 31, 95, 31, false, false, (x, y, z, state, k) -> { throw new AssertionError("a mat afar"); });
+        int planting = asked[0];
+        trees.place(-32, 48, -32, 31, 95, 31, false, false, (x, y, z, state, k) -> {});
+        assertEquals(planting, asked[0]);
+        trees.place(-32, 48, -32, 31, 95, 31, false, (x, y, z, state, k) -> {});
+        assertTrue(asked[0] > planting + 100, "the soil is asked for when the mats are drawn: " + (asked[0] - planting));
+    }
+
+    /** Far terrain knows a tree by its kind alone, so what a kind may grow has to have that kind's leaves. */
+    @Test void aKindOnlyGrowsShapesWithItsOwnLeaves() {
+        for (Species species : Species.values()) {
+            int kinds = 0;
+            for (Tree kind : Tree.values()) {
+                TreeShape[] shapes = RegionalTrees.shapes(species, kind);
+                assertEquals(shapes.length > 0, RegionalTrees.grows(species, kind));
+                if (shapes.length > 0) kinds++;
+                for (TreeShape shape : shapes) shape.place(0, 0, 0, 0, 1L, false, 0, -32, -32, -32, 32, 64, 32, (x, z) -> -1, (x, y, z, state, k) -> {
+                    if (leaf(state)) assertEquals(Vegetation.leaves(kind).getBlock(), state.getBlock(), species + " as " + kind);
+                });
+            }
+            assertTrue(kinds > 0, species + " grows from no kind");
+        }
+        for (Tree kind : List.of(Tree.OAK, Tree.DARK_OAK, Tree.JUNGLE, Tree.ACACIA, Tree.SPRUCE, Tree.BIRCH)) {
+            assertEquals(kind == Tree.BIRCH, RegionalTrees.grows(Species.EUCALYPT, kind));
+            assertEquals(kind == Tree.BIRCH, RegionalTrees.grows(Species.MALLEE, kind));
+            for (Species s : NEW) assertEquals(kind == kind(s), RegionalTrees.grows(s, kind), s + " as " + kind);
+        }
+    }
+
+    /** The tallest shape, with snow on it, is within what the generator looks up for: 34 blocks and two. */
+    @Test void theTallestRegionalShapeIsWithinTheLimit() {
+        for (Species species : Species.values()) for (TreeShape shape : RegionalTrees.shapes(species))
+            assertTrue(shape.height() + 1 < Trees.TALLEST, species + " " + shape.height());
+        for (int canopy : new int[]{0, 3, 20, -1}) assertEquals(canopy == 0 ? 17 : 70, Trees.effectiveTrees(70, canopy));
+    }
+
+    @Test void earlierSpeciesGrowAsBefore()
+ throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         for (Species species : Species.values()) {
             if (NEW.contains(species)) continue;

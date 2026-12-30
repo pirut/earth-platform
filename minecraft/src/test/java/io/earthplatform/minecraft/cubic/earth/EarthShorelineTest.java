@@ -9,6 +9,7 @@ import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -16,7 +17,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -294,6 +294,11 @@ class EarthShorelineTest {
         final java.util.concurrent.atomic.AtomicInteger terrariumRequests = new java.util.concurrent.atomic.AtomicInteger();
         /** Zoom of the deepest elevation tile requested; coarse previews must stay at preview-level zooms. */
         final java.util.concurrent.atomic.AtomicInteger maxTerrariumZoom = new java.util.concurrent.atomic.AtomicInteger();
+        /** Every elevation tile asked for, as zoom/x/y, and how often. */
+        final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> terrariumAsked = new ConcurrentHashMap<>();
+        /** Told of each elevation tile asked for (zoom/x/y) before it is served, and may hold it up; false refuses it. */
+        volatile java.util.function.Predicate<String> terrariumGate = key -> true;
+        final URI terrariumBase, coverBase;
         /** Every elevation tile asked for so far, by zoom, column and row. */
         final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
         private final byte[] tiffHeader;
@@ -304,9 +309,13 @@ class EarthShorelineTest {
         }
 
         SyntheticWorld(Registry<Biome> biomeRegistry, double lat, double lon, DoubleBinaryOperator elevationAt, IntBinaryOperator coverAt) throws IOException {
+            this(biomeRegistry, EarthSettings.at(lat, lon), elevationAt, coverAt);
+        }
+
+        SyntheticWorld(Registry<Biome> biomeRegistry, EarthSettings settings, DoubleBinaryOperator elevationAt, IntBinaryOperator coverAt) throws IOException {
+            double lat = settings.latitude(), lon = settings.longitude();
             this.elevationAt = elevationAt;
             this.coverAt = coverAt;
-            EarthSettings settings = EarthSettings.at(lat, lon);
             this.grid = new MercatorGrid(settings.metresPerBlock());
             GeoPoint home = new GeoPoint(lat, lon);
             this.homeX = (int) Math.floor(grid.blockX(home));
@@ -321,15 +330,17 @@ class EarthShorelineTest {
             this.tiffHeader = layout.header;
             this.blockMeta = layout.blockMeta;
 
-            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            this.server = LocalServers.create();
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.createContext("/terrarium/", this::serveTerrarium);
             server.createContext("/worldcover/", this::serveWorldCover);
             server.start();
 
             URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            this.tiles = new TerrariumTileSource(base.resolve("terrarium/"), null, true, 128, 8, Duration.ofSeconds(10), List.of());
-            this.cover = new WorldCoverSource(base.resolve("worldcover/"), null, true, 64, 8, Duration.ofSeconds(10));
+            this.terrariumBase = base.resolve("terrarium/");
+            this.tiles = new TerrariumTileSource(terrariumBase, null, true, 128, 8, Duration.ofSeconds(10), List.of());
+            this.coverBase = base.resolve("worldcover/");
+            this.cover = new WorldCoverSource(coverBase, null, true, 64, 8, Duration.ofSeconds(10));
             this.generator = new EarthGenerator(1234L, biomeRegistry, settings, tiles, cover, null, null);
         }
 
@@ -343,6 +354,13 @@ class EarthShorelineTest {
             try { maxTerrariumZoom.accumulateAndGet(Integer.parseInt(path.substring("/terrarium/".length()).split("/")[0]), Math::max); }
             catch (RuntimeException ignored) { }
             String key = path.substring("/terrarium/".length());
+            String tile = key.replace(".png", "");
+            terrariumAsked.computeIfAbsent(tile, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+            if (!terrariumGate.test(tile)) {
+                exchange.sendResponseHeaders(503, -1);
+                exchange.close();
+                return;
+            }
             byte[] png = pngCache.computeIfAbsent(key, this::renderTerrariumTile);
             exchange.getResponseHeaders().set("Content-Type", "image/png");
             exchange.sendResponseHeaders(200, png.length);
@@ -384,9 +402,20 @@ class EarthShorelineTest {
             }
         }
 
+        /** Blocks rendered and sent at once; the whole suite shares one heap. */
+        private final java.util.concurrent.Semaphore coverAtOnce = new java.util.concurrent.Semaphore(3);
+
         private void serveWorldCover(HttpExchange exchange) throws IOException {
+            coverAtOnce.acquireUninterruptibly();
+            try { serveCover(exchange); }
+            finally { coverAtOnce.release(); }
+        }
+
+        private void serveCover(HttpExchange exchange) throws IOException {
             String path = exchange.getRequestURI().getPath();
-            if (!path.endsWith("/" + squareName)) {
+            // A world whose square ends at the date line has the square across it too.
+            boolean across = squareWest == 177 && path.endsWith("/" + squareName.replace("E177", "W180"));
+            if (!across && !path.endsWith("/" + squareName)) {
                 exchange.sendResponseHeaders(404, -1);
                 exchange.close();
                 return;
@@ -398,42 +427,35 @@ class EarthShorelineTest {
                 start = Long.parseLong(bounds[0]);
                 end = Long.parseLong(bounds[1]);
             }
-            byte[] slice;
-            if (start == 0) {
-                int len = (int) Math.min(HEADER_OFFSET, end - start + 1);
-                slice = Arrays.copyOf(tiffHeader, len);
-            } else {
-                int id = (int) ((start - HEADER_OFFSET) / BLOCK_BYTES);
-                int[] meta = blockMeta[id];
-                slice = renderWorldCoverBlock(meta[0], meta[1], meta[2]);
-            }
-            exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + (start + slice.length - 1) + "/" + (HEADER_OFFSET + (long) blockMeta.length * BLOCK_BYTES));
-            exchange.sendResponseHeaders(206, slice.length);
-            exchange.getResponseBody().write(slice);
+            int length = start == 0 ? (int) Math.min(HEADER_OFFSET, end - start + 1) : BLOCK_BYTES;
+            exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + (start + length - 1) + "/" + (HEADER_OFFSET + (long) blockMeta.length * BLOCK_BYTES));
+            exchange.sendResponseHeaders(206, length);
+            // Blocks a few rows at a time: a whole one is a megabyte, and many are asked for at once.
+            if (start == 0) exchange.getResponseBody().write(Arrays.copyOf(tiffHeader, length));
+            else writeWorldCoverBlock(blockMeta[(int) ((start - HEADER_OFFSET) / BLOCK_BYTES)], across ? -180 : squareWest, exchange.getResponseBody());
             exchange.close();
         }
 
-        private byte[] renderWorldCoverBlock(int overview, int tileRow, int tileCol) {
+        private void writeWorldCoverBlock(int[] meta, int west, java.io.OutputStream out) throws IOException {
+            int overview = meta[0], tileRow = meta[1], tileCol = meta[2];
             int step = 1 << overview;
             double[] dx = new double[BLOCK_SIZE];
             double[] dz = new double[BLOCK_SIZE];
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 double fx = (tileCol * BLOCK_SIZE + i + 0.5) * step;
                 double fy = (tileRow * BLOCK_SIZE + i + 0.5) * step;
-                double lon = squareWest + fx / WorldCoverSource.PIXELS_PER_DEGREE;
+                double lon = west + fx / WorldCoverSource.PIXELS_PER_DEGREE;
                 double lat = (squareSouth + WorldCoverSource.SQUARE) - fy / WorldCoverSource.PIXELS_PER_DEGREE;
                 dx[i] = grid.blockX(new GeoPoint(0, lon)) - homeX;
                 dz[i] = grid.blockZ(new GeoPoint(lat, 0)) - homeZ;
             }
-            byte[] block = new byte[BLOCK_BYTES];
+            byte[] rows = new byte[16 * BLOCK_SIZE];
             for (int py = 0; py < BLOCK_SIZE; py++) {
                 int rdz = (int) Math.round(dz[py]);
-                int rowBase = py << 10;
-                for (int px = 0; px < BLOCK_SIZE; px++) {
-                    block[rowBase | px] = (byte) coverAt.applyAsInt((int) Math.round(dx[px]), rdz);
-                }
+                int rowBase = py % 16 * BLOCK_SIZE;
+                for (int px = 0; px < BLOCK_SIZE; px++) rows[rowBase + px] = (byte) coverAt.applyAsInt((int) Math.round(dx[px]), rdz);
+                if (py % 16 == 15) out.write(rows);
             }
-            return block;
         }
 
         @Override

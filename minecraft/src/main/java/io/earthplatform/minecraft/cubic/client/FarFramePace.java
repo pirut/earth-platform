@@ -34,6 +34,7 @@ final class FarFramePace {
         return Math.max(normal, sustained / 8);
     }
 
+    /** The frame time the far upload bytes are given for, 60 frames a second (see {@link #uploadBytes}). */
     static final long FRAME_60 = 16_666_667L;
 
     static long uploadBytes(long per60, long smoothed) {

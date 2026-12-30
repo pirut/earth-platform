@@ -76,6 +76,13 @@ public final class SodiumOptions implements ConfigEntryPoint {
                 .setImpact(OptionImpact.MEDIUM)
                 .setBinding(EarthConfig::setLayeredClouds, EarthConfig.LAYERED_CLOUDS::get)
                 .setStorageHandler(EarthConfig.CLIENT_SPEC::save);
+        var greenSlopes = builder.createBooleanOption(id("green_slopes"))
+                .setName(name("greenSlopes"))
+                .setTooltip(tooltip("greenSlopes"))
+                .setDefaultValue(true)
+                .setImpact(OptionImpact.LOW)
+                .setBinding(EarthConfig.GREEN_SLOPES::set, EarthConfig.GREEN_SLOPES::get)
+                .setStorageHandler(EarthConfig.CLIENT_SPEC::save);
         var downloads = builder.createBooleanOption(id("show_downloads"))
                 .setName(name("showDownloads"))
                 .setTooltip(tooltip("showDownloads"))
@@ -114,7 +121,8 @@ public final class SodiumOptions implements ConfigEntryPoint {
                                 .addOption(clouds)
                                 .addOption(layered), EngineToggles.Group.SKY))
                         .addOptionGroup(toggles(builder, builder.createOptionGroup()
-                                .setName(Component.translatable("earthplatform.sodium.nearbyBlocks")), EngineToggles.Group.NEARBY_BLOCKS))
+                                .setName(Component.translatable("earthplatform.sodium.nearbyBlocks"))
+                                .addOption(greenSlopes), EngineToggles.Group.NEARBY_BLOCKS))
                         .addOptionGroup(toggles(builder, builder.createOptionGroup()
                                 .setName(Component.translatable("earthplatform.sodium.compatibility")), EngineToggles.Group.COMPATIBILITY))
                         .addOptionGroup(builder.createOptionGroup()

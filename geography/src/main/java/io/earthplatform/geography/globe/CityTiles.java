@@ -6,6 +6,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,6 +30,13 @@ final class CityTiles {
     private static final Semaphore TRANSFERS = new Semaphore(4, true);
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private static final Pattern VERSION = Pattern.compile("/planet/([0-9]{8}_[0-9]{6}_pt)/");
+    /**
+     * In timeouts: the longest one file's tries may take together, about one reply that trickles as long as it may, and how
+     * long they may have failed for another to begin, so that one which hears nothing is repeated once. Waiting for its turn
+     * and pauses asked for are not counted, nor is the catalogue read before a tile.
+     */
+    private static final double LONGEST = 1 + BodyDeadline.TOTAL_FACTOR, REPEAT = 1.5;
+    private final Duration timeout;
     private final Path path;
     private final URI planet;
     private final boolean online;
@@ -46,7 +54,10 @@ final class CityTiles {
 
     CityTiles(Path path, URI planet, boolean online) { this(path, planet, online, false); }
 
-    CityTiles(Path path, URI planet, boolean online, boolean uses) {
+    CityTiles(Path path, URI planet, boolean online, boolean uses) { this(path, planet, online, uses, TIMEOUT); }
+
+    CityTiles(Path path, URI planet, boolean online, boolean uses, Duration timeout) {
+        this.timeout = timeout;
         this.path = path;
         this.planet = planet;
         this.online = online;
@@ -163,37 +174,56 @@ final class CityTiles {
         return data;
     }
 
-    private static byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(uri).timeout(TIMEOUT)
+    private byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("User-Agent", "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
         try {
-            for (int attempt = 1; ; attempt++) {
-                HostBackoff.await(uri);
-                TRANSFERS.acquire();
-                try {
+            // Tries for ordinary failures as the other sources'; a host asking us to slow down is waited out a few more times.
+            long failing = 0; // how long failed tries took so far
+            for (int attempt = 0, slowed = 0; ; attempt++) {
+                if (attempt > 0) {
+                    // Without a network there is nothing to wait for.
                     HostBackoff.reachable(uri, "Cities");
+                    Thread.sleep(250L << attempt);
+                }
+                LineLimit.LINE.acquire(TRANSFERS, uri, "Cities", slowed > 0);
+                long begun = HostBackoff.clock();
+                try {
                     long start = System.nanoTime();
                     HttpResponse<InputStream> response;
                     byte[] body;
                     int code;
                     try {
                         response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                        HostBackoff.began(uri, response.statusCode());
+                        LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                         code = response.statusCode();
-                        try (var raw = response.body(); var deadline = new BodyDeadline(raw, TIMEOUT)) {
+                        Duration total = Duration.ofNanos((long) (LONGEST * timeout.toNanos()) - failing - (HostBackoff.clock() - begun));
+                        var raw = response.body();
+                        var deadline = new BodyDeadline(raw, timeout, total, uri);
+                        try (raw; deadline) {
                             body = deadline.stream().readNBytes(code == 200 ? max + 1 : 4096);
-                            if (deadline.timedOut()) throw new IOException("City tile response stalled");
+                            if (deadline.timedOut()) throw new IOException("Body cut by the deadline");
+                        } catch (IOException cut) {
+                            // Closed by the deadline, a body fails or ends in ways that do not say so.
+                            throw deadline.timedOut() ? new HttpTimeoutException("City tile response stalled") : cut;
                         }
+                    } catch (InterruptedIOException interrupted) {
+                        throw interrupted;
                     } catch (IOException transport) {
-                        HostBackoff.failed(uri, "Cities", transport);
-                        throw transport;
+                        if (transport instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
+                        HostBackoff.failed(uri, "Cities", transport, begun);
+                        failing += HostBackoff.clock() - begun;
+                        if (attempt + 1 >= RangeFiles.TRIES || failing > REPEAT * timeout.toNanos()) throw transport;
+                        continue;
                     }
                     if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
                     else HostBackoff.answered(uri);
                     if (HostBackoff.slowDown(code)) {
-                        HostBackoff.pause(uri, response, attempt, "Cities");
-                        if (attempt < HostBackoff.ATTEMPTS) continue;
+                        HostBackoff.pause(uri, response, ++slowed, "Cities", begun);
+                        if (slowed < HostBackoff.ATTEMPTS) { attempt--; continue; }
                     }
                     if (code == 404 || code == 410) throw new FileNotFoundException("HTTP " + code);
                     if (code != 200 && code != 204) throw new IOException("HTTP " + code);
@@ -208,7 +238,7 @@ final class CityTiles {
                     }
                     return body;
                 } finally {
-                    TRANSFERS.release();
+                    LineLimit.LINE.release(TRANSFERS);
                 }
             }
         } finally {

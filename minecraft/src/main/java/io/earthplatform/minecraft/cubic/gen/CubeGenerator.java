@@ -136,6 +136,14 @@ public interface CubeGenerator {
     default void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) { farColumn(level, columnX, columnZ, out); }
 
     /**
+     * Whether what was guessed for a column made {@link FarColumn#provisional} is there now, asked every few seconds
+     * while a player holds it. Called on the server thread: never block or download there, though it may ask for the
+     * data in the background. It may stay false for the whole session, as offline or with a server that refuses. X and Z
+     * count columns, as in {@link #farColumn}.
+     */
+    default boolean farDataReady(int level, int x, int z) { return true; }
+
+    /**
      * What sets this generator's far columns apart beyond its {@link #id}, such as whether they carry trees
      * guessed from the seed: far columns kept on disk are used again only while it is the same. Empty by default.
      */
@@ -173,6 +181,13 @@ public interface CubeGenerator {
      */
     default boolean farBlocks() { return false; }
     /**
+     * A saved, edited cube as far terrain should see it, before it is folded into a far column: for a generator whose
+     * far ground stands something in for what near cubes hold. The cube is the caller's own copy and may be changed. Where
+     * it cannot say what stands there yet, it runs {@code lacking}, which marks the column {@link FarColumn#provisional}.
+     */
+    default net.minecraft.world.level.chunk.LevelChunkSection savedForFar(net.minecraft.world.level.chunk.LevelChunkSection cube,
+            int cubeX, int cubeY, int cubeZ, Runnable lacking) { return cube; }
+    /**
      * Whether {@link #generate(int, int, int)} is safe and non-mutating to call on dedicated zoom snapshot worker
      * threads without touching live level state, for read-only distant zoom patches.
      */
@@ -188,8 +203,13 @@ public interface CubeGenerator {
     default void preparePreview(int x, int z, int finest) {}
     /** Loads whatever generating near a point will need, so the server thread never waits on it. Blocks; call off-thread. */
     default void prepare(int x, int z) {}
-    /** Loads only what the cubes about a point need, before {@link #prepare} loads the rest. Blocks; call off-thread. */
-    default void prepareNear(int x, int z) { prepare(x, z); }
+    /** Loads what the cubes about a point and the first far columns there need: a place got ready with nothing to follow. Blocks; call off-thread. */
+    default void prepareNear(int x, int z) { prepareNear(x, z, false); }
+    /**
+     * As {@link #prepareNear(int, int)}. With {@code awaited}, someone waits for the landing there and {@link #prepareFar}
+     * follows: only what the landing itself reads.
+     */
+    default void prepareNear(int x, int z, boolean awaited) { prepare(x, z); }
     /** Loads what {@link #prepare} does and what the far levels read as far as they reach, for a player arriving. Blocks; call off-thread. */
     default void prepareFar(int x, int z) { prepare(x, z); }
 }

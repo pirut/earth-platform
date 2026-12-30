@@ -1,0 +1,44 @@
+# Real fields: crops and colours
+
+Worlds with `earth.farmland=fields-ftw2e-2024` draw each mapped field with one look (`FieldRules`).
+
+## Which crops
+
+The shares for four regions come from public crop areas. The other regions are estimates.
+
+| Region in the game | Figures used | Source |
+| --- | --- | --- |
+| Normandy and western France | Basse- and Haute-Normandie, 2023, arable land: cereals without maize 46 %, grain and green maize 21 %, rape 10 %, fibre flax 6 %, temporary grass and fodder 9 %, sugar beet 2 %, potatoes 2 %, other 4 % | Eurostat `apro_cpshr` |
+| Dutch polders and Low Countries | Flevoland and Zeeland, 2023: cereals 27 %, potatoes 19 %, vegetables and other roots and bulbs 27 %, sugar beet 11 %, temporary grass 9 %, maize 5 %, flax 1 % | Eurostat `apro_cpshr` |
+| Po valley | Lombardy, 2023: maize 35 %, grass and fodder 30 %, other cereals 25 %, soya 6 %, vegetables 3 % | Eurostat `apro_cpshr` |
+| US corn belt | Iowa, 2024: maize 12.9 million acres, soya beans 10.05, hay 1.07 | [USDA NASS state overview](https://www.nass.usda.gov/Quick_Stats/Ag_Overview/stateOverview.php?state=Iowa&year=2024) |
+
+The shares in the game are our own adaptation of Eurostat data (regions added together, crops grouped and rounded); Eurostat is not responsible for this adaptation. Eurostat data may be reused with the source named and changes stated ([Eurostat copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice)); USDA NASS figures are works of the US government.
+
+Permanent grassland is not in these shares: WorldCover maps most of it as grassland, which the game draws as pasture already.
+
+Central Kansas is left out of the corn belt box: it is wheat country.
+
+A cereal field is drawn in late summer: six in ten ripe, three cut to stubble, one ploughed. Every crop is full grown, because a younger one would go on growing up close and leave its far colour behind. Carrot plants stand for sugar beet and vegetables, potato plants also for soya, large ferns for maize and sunflowers for rape.
+
+Where the ground is such that a two-block plant would lie in two cubes (one height in sixteen), a low one stands there instead: a fern for maize (ΔE 2 to the large ferns, up close) and a dandelion for rape (ΔE 16, visibly greener; no one-block plant comes nearer).
+
+## Colours
+
+No plants are drawn from far off, so a field is one block there. It is the block whose top texture is nearest to what the field's blocks average when seen at a slant: the crop texture (tinted where the game tints it) over the ground, with the ground showing through two crop planes. Averaged from the vanilla 1.21.1 textures; ΔE is CIE76, where about 2 is hard to see.
+
+| Look | Near, average RGB | Far block | ΔE | ΔE straight down |
+| --- | --- | --- | --- | --- |
+| Ripe wheat | 162,141,73 | oak planks | 9.6 (was 22.2) | 3.3 (was 27.2) |
+| Sugar beet | 102,117,48 | lime terracotta | 2.1 (was 4.5) | 9.8 (was 12.8) |
+| Potatoes, soya | 112,120,58 | lime terracotta | 3.5 (was 7.8) | 14.0 (was 17.0) |
+| Stubble | 148,122,65 | dirt path (also near) | 0 (was 25.5) | 0 |
+| Ploughed | 144,104,77 | rooted dirt (also near) | 0 | 0 |
+| Maize | 73,95,45 | green concrete | 3.5 | 3.8 |
+| Rape | 136,148,47 | bamboo block | 10.0 | 9.3 |
+| Flax | 83,112,76 | flowering azalea leaves | 10.9 | 7.4 |
+| Pasture | 83,108,51 | grass block | 0.6 | 0.4 |
+
+![Near and far colours](images/real-fields-near-far-colours.png)
+
+The picture is computed from the textures, not taken in the game.

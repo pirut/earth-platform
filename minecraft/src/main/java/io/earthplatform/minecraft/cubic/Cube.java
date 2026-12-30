@@ -25,6 +25,8 @@ public final class Cube {
     volatile boolean dirty;
     /** Blocks changed since the last save, so far terrain showing this cube must be remade. */
     volatile boolean reshaped;
+    /** Raised by each change that does not make the cube edited, so that a copy being stored is seen to be old. Owner thread. */
+    volatile int unsaved;
 
     public Cube(int x, int y, int z, LevelChunkSection section) {
         this.x = x; this.y = y; this.z = z; this.key = CubeKey.pack(x, y, z); this.section = section;
@@ -80,7 +82,7 @@ public final class Cube {
     /** A change by play: blocks or block entities. */
     public void markModified() { modified = true; dirty = true; edited = true; }
     /** To be saved again without counting as a change by play, as when its first animals spawn. */
-    void markUnsaved() { modified = true; dirty = true; }
+    void markUnsaved() { modified = true; dirty = true; unsaved++; }
     public boolean contains(BlockPos pos) {
         return pos.getX() >> 4 == x && pos.getY() >> 4 == y && pos.getZ() >> 4 == z;
     }

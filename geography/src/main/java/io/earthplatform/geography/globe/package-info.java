@@ -23,11 +23,20 @@
  *       {@link io.earthplatform.geography.globe.RemaSource} and brought to the EGM96 geoid.</li>
  *   <li>{@link io.earthplatform.geography.globe.HrdemElevation} ({@code hrdem-2m-v1}): Canada's lidar
  *       from NRCan's HRDEM 2 m mosaic on Canada Atlas Lambert, read at 8 m and coarser near the player.</li>
+ *   <li>{@link io.earthplatform.geography.globe.IslandsDemElevation} ({@code islandsdem-v1}): Iceland at 2 m from
+ *       ÍslandsDEM on its Lambert grid, whose Zstandard blocks {@code Zstd} reads.</li>
  *   <li>{@link io.earthplatform.geography.globe.MercatorTileLayer}: national sources served on the
  *       composite's own Web Mercator grid, asked only inside their
  *       {@link io.earthplatform.geography.globe.TileCoverage} lists:
  *       {@link io.earthplatform.geography.globe.IgnElevation} ({@code ign-rgealti-v1}, France) and
- *       {@link io.earthplatform.geography.globe.GsiElevation} ({@code gsi-dem-v1}, Japan).</li>
+ *       {@link io.earthplatform.geography.globe.GsiElevation} ({@code gsi-dem-v1}, Japan). Blocks of the source's own
+ *       latitude and longitude grid instead: {@link io.earthplatform.geography.globe.GaLidarElevation}
+ *       ({@code ga-lidar5-v1}, Australia's lidar).</li>
+ *   <li>{@link io.earthplatform.geography.globe.MapterhornElevation} ({@code mapterhorn-v1}): the lidar of nine
+ *       countries as Mapterhorn merges it into lossless WebP tiles, which {@code LosslessWebp} reads.</li>
+ *   <li>{@link io.earthplatform.geography.globe.BuildingHeightMap}: average building heights on a 90 m grid
+ *       (DLR's WSF 3D, read by {@link io.earthplatform.geography.globe.BuildingHeightSource}), kept in
+ *       memory for the far skyline of cities and brought in one download at a time.</li>
  *   <li>{@link io.earthplatform.geography.globe.GlobalElevation}: Catmull-Rom bicubic in true
  *       metres across tile seams and the antimeridian. Above zoom 10 open sea is stored as 0 m, so
  *       those pixels take zoom-10 bathymetry.</li>

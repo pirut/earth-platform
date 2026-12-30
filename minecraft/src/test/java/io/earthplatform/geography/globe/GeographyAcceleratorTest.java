@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -78,7 +77,7 @@ class GeographyAcceleratorTest {
         byte[] png = TerrariumTileSource.encode(tilePixels);
         AtomicInteger httpHits = new AtomicInteger();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/tiles/", exchange -> {
             httpHits.incrementAndGet();
             exchange.sendResponseHeaders(200, png.length);
@@ -143,7 +142,7 @@ class GeographyAcceleratorTest {
         byte[] png = TerrariumTileSource.encode(tilePixels);
         AtomicInteger httpHits = new AtomicInteger();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/tiles/", exchange -> {
             httpHits.incrementAndGet();
             exchange.sendResponseHeaders(200, png.length);
@@ -270,7 +269,7 @@ class GeographyAcceleratorTest {
     @Test
     void riverMapProcessedDiskCacheHitsWithZeroUpstreamReads(@TempDir Path temp) throws Exception {
         AtomicInteger waterHttp = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/water/", exchange -> {
             waterHttp.incrementAndGet();
             exchange.sendResponseHeaders(404, -1);

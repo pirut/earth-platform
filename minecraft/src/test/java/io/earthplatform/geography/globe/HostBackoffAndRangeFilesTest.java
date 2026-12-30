@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -59,7 +58,7 @@ class HostBackoffAndRangeFilesTest {
         AtomicInteger goodHits = new AtomicInteger();
         AtomicBoolean goodFailing = new AtomicBoolean(false);
         AtomicBoolean altHealthy = new AtomicBoolean(false);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
@@ -162,7 +161,7 @@ class HostBackoffAndRangeFilesTest {
     void rangeFilesStalledBodyAbortsPromptlyAndReleasesTransferPermit() throws Exception {
         CountDownLatch releaseStall = new CountDownLatch(1);
         AtomicInteger stallHits = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
@@ -218,7 +217,7 @@ class HostBackoffAndRangeFilesTest {
         AtomicInteger hugeHeaderHits = new AtomicInteger();
         AtomicInteger overflowHits = new AtomicInteger();
         AtomicInteger chunkedBytesWritten = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
@@ -392,7 +391,7 @@ class HostBackoffAndRangeFilesTest {
         AtomicInteger legacyRecoverHits = new AtomicInteger();
         AtomicInteger legacy404Hits = new AtomicInteger();
         AtomicInteger legacy403Hits = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cogs/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/cogs/".length());
@@ -543,7 +542,7 @@ class HostBackoffAndRangeFilesTest {
         AtomicInteger legacyOkHits = new AtomicInteger();
         AtomicInteger legacy403Hits = new AtomicInteger();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
@@ -672,7 +671,7 @@ class HostBackoffAndRangeFilesTest {
         AtomicInteger stallProbeHits = new AtomicInteger();
         AtomicInteger brokenAHits = new AtomicInteger();
         AtomicInteger healthyBHits = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
@@ -775,7 +774,7 @@ class HostBackoffAndRangeFilesTest {
 
     @Test
     void rangeFilesRejectsMalformedContentRangeGrammarAndDuplicateHeadersWithoutTrippingHostBackoff() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();
@@ -886,7 +885,7 @@ class HostBackoffAndRangeFilesTest {
         AtomicReference<CountDownLatch> enteredRef = new AtomicReference<>();
         AtomicReference<CountDownLatch> releaseRef = new AtomicReference<>();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             probeHits.incrementAndGet();

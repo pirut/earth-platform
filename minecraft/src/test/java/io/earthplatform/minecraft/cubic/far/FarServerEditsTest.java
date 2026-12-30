@@ -10,6 +10,7 @@ import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.CubeStorage;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
 import io.earthplatform.minecraft.cubic.net.LocalPipe;
 import java.nio.file.Path;
 import net.minecraft.SharedConstants;
@@ -83,6 +84,35 @@ class FarServerEditsTest {
         var field = FarServer.class.getDeclaredField("summarizer");
         field.setAccessible(true);
         ((java.util.concurrent.ExecutorService) field.get(server)).submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test void undergroundEditsStayOutOfSurfaceWorkButHighBuildsSurvive(@TempDir Path world) throws Exception {
+        var registry = SurfacePacketFixtures.biomes();
+        var storage = new CubeStorage(world.resolve("cubes"));
+        var codec = new CubeCodec(registry);
+        var server = new FarServer(new SurfacePacketFixtures.Country(5), storage, codec, registry);
+        long key = Far.key(0, 0, 0);
+        try {
+            settle(server);
+            var cube = new LevelChunkSection(registry);
+            cube.setBlockState(2, 7, 4, Blocks.GOLD_BLOCK.defaultBlockState(), false);
+            var deep = codec.writeGenerated(0, -12000, 0, cube, java.util.List.of());
+            deep.remove(CubeCodec.UNTOUCHED);
+            storage.put(CubeKey.pack(0, -12000, 0), deep);
+            var ground = generate(server, key);
+            assertTrue(ground.packet() != null);
+            int y = ground.bottom() + Far.MAX_SECTIONS - 1;
+            var tower = codec.writeGenerated(0, y, 0, cube, java.util.List.of());
+            tower.remove(CubeCodec.UNTOUCHED);
+            storage.put(CubeKey.pack(0, y, 0), tower);
+            var built = generate(server, key);
+            assertEquals(Far.MAX_SECTIONS, built.sections().length);
+            assertTrue(built.sections()[Far.MAX_SECTIONS - 1].getBlockState(2, 7, 4).is(Blocks.GOLD_BLOCK));
+            assertTrue(built.sections()[0] != null && !built.sections()[0].hasOnlyAir());
+        } finally {
+            server.close();
+            storage.close();
+        }
     }
 
     /** A solid 16-cube at height 144: large enough to fill one coarse voxel's eighth-volume threshold. */
@@ -195,6 +225,136 @@ class FarServerEditsTest {
             assertFalse(contains(generate(server, fine), Blocks.STONE.defaultBlockState()));
             assertEquals(0, new FarBuilds(world.resolve("builds")).in(-2, -2, 3, 3).size());
         } finally { server.close(); storage.close(); }
+    }
+
+    /** The world closes while the last saved cube is read, and that one holds no build: the scan comes to its end as if all were well. */
+    @Test void aScanCutShortByTheWorldClosingIsNotMarkedDone(@TempDir Path world) throws Exception {
+        CubeCodec codec = new CubeCodec(biomes);
+        CubeStorage storage = new CubeStorage(world.resolve("cubes"));
+        save(storage, codec, CubeKey.pack(-2, 9, 3), solid(Blocks.STONE.defaultBlockState()));
+        storage.close();
+        FarBuilds builds = new FarBuilds(world.resolve("builds"));
+        FarServer[] opened = new FarServer[1];
+        boolean[] closes = {true};
+        Forest forest = new Forest("");
+        CubeGenerator generator = new CubeGenerator() {
+            @Override public String id() { return forest.id(); }
+            @Override public LevelChunkSection generate(int x, int y, int z) { return section(); }
+            @Override public int seaLevel() { return 0; }
+            @Override public void farColumn(int level, int x, int z, FarColumn out) { forest.farColumn(level, x, z, out); }
+            @Override public int surfaceY(int x, int z) {
+                if (closes[0]) {
+                    closes[0] = false;
+                    opened[0].close();
+                }
+                // The cube is all ground: nothing built in it.
+                return 1000;
+            }
+        };
+        // Told it is done while the server opens, so its own scan does not run beside this one.
+        builds.markScanned();
+        storage = new CubeStorage(world.resolve("cubes"));
+        try {
+            opened[0] = new FarServer(generator, storage, codec, biomes);
+            try (var files = java.nio.file.Files.list(world.resolve("builds"))) { for (Path file : files.toList()) java.nio.file.Files.delete(file); }
+            scanOldSaves(opened[0]);
+            assertFalse(closes[0], "the world closed during the scan");
+            assertFalse(builds.scanned(), "the next opening reads the saves again");
+        } finally { storage.close(); }
+        storage = new CubeStorage(world.resolve("cubes"));
+        builds.markScanned();
+        opened[0] = new FarServer(generator, storage, codec, biomes);
+        try {
+            try (var files = java.nio.file.Files.list(world.resolve("builds"))) { for (Path file : files.toList()) java.nio.file.Files.delete(file); }
+            scanOldSaves(opened[0]);
+            assertTrue(builds.scanned(), "one that ran to its end is");
+        } finally { opened[0].close(); storage.close(); }
+    }
+
+    @Test void aScanWhoseBuildsCouldNotBeWrittenIsNotMarkedDone(@TempDir Path world) throws Exception {
+        long cubeKey = CubeKey.pack(-2, 9, 3);
+        CubeCodec codec = new CubeCodec(biomes);
+        CubeStorage storage = new CubeStorage(world.resolve("cubes"));
+        save(storage, codec, cubeKey, solid(Blocks.GOLD_BLOCK.defaultBlockState()));
+        FarBuilds builds = new FarBuilds(world.resolve("builds"));
+        builds.markScanned();
+        FarServer server = new FarServer(new Forest(""), storage, codec, biomes);
+        try {
+            java.nio.file.Files.delete(world.resolve("builds/scanned-v2"));
+            // A folder with something in it stands where the build's file goes.
+            Path blocked = world.resolve("builds/b.-1.0.nbt");
+            java.nio.file.Files.createDirectories(blocked.resolve("in the way"));
+            scanOldSaves(server);
+            assertFalse(builds.scanned());
+            java.nio.file.Files.delete(blocked.resolve("in the way"));
+            java.nio.file.Files.delete(blocked);
+            scanOldSaves(server);
+            assertTrue(builds.scanned());
+            assertTrue(java.nio.file.Files.isRegularFile(blocked), "written at the next try");
+        } finally { server.close(); storage.close(); }
+    }
+
+    @Test void closingWaitsForTheScanAndNothingItReadsLaterIsKept(@TempDir Path world) throws Exception {
+        CubeCodec codec = new CubeCodec(biomes);
+        CubeStorage storage = new CubeStorage(world.resolve("cubes"));
+        for (int x = 0; x < 50; x++) save(storage, codec, CubeKey.pack(x, 9, 3), solid(Blocks.GOLD_BLOCK.defaultBlockState()));
+        var reading = new java.util.concurrent.CountDownLatch(1);
+        var detached = new java.util.concurrent.atomic.AtomicBoolean();
+        var after = new java.util.concurrent.atomic.AtomicInteger();
+        Forest forest = new Forest("");
+        CubeGenerator generator = new CubeGenerator() {
+            @Override public String id() { return forest.id(); }
+            @Override public LevelChunkSection generate(int x, int y, int z) { return section(); }
+            @Override public int seaLevel() { return 0; }
+            @Override public void farColumn(int level, int x, int z, FarColumn out) { forest.farColumn(level, x, z, out); }
+            @Override public int surfaceY(int x, int z) {
+                reading.countDown();
+                if (detached.get()) after.incrementAndGet();
+                if ((x & 15) == 0 && (z & 15) == 0) try { Thread.sleep(20); } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                return GROUND;
+            }
+        };
+        FarServer server = new FarServer(generator, storage, codec, biomes);
+        assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        // As the world closes: the saves, then the generator, then this.
+        server.stopScan();
+        storage.close();
+        server.awaitScan();
+        detached.set(true);
+        server.close();
+        assertEquals(0, after.get(), "the scan had ended before the generator went");
+        assertFalse(new FarBuilds(world.resolve("builds")).scanned());
+    }
+
+    /** The world waits for the scan before it lets go of the generator, and closing the far server after that does not wait anew. */
+    @Test void aScanThatHangsIsWaitedForOnce(@TempDir Path world) throws Exception {
+        CubeCodec codec = new CubeCodec(biomes);
+        CubeStorage storage = new CubeStorage(world.resolve("cubes"));
+        save(storage, codec, CubeKey.pack(0, 9, 0), solid(Blocks.GOLD_BLOCK.defaultBlockState()));
+        var reading = new java.util.concurrent.CountDownLatch(1);
+        var hung = new java.util.concurrent.CountDownLatch(1);
+        FarServer server = new FarServer(new CubeGenerator() {
+            @Override public String id() { return "hangs"; }
+            @Override public LevelChunkSection generate(int x, int y, int z) { return section(); }
+            @Override public int seaLevel() { return 0; }
+            @Override public void farColumn(int level, int x, int z, FarColumn out) {}
+            @Override public int surfaceY(int x, int z) {
+                reading.countDown();
+                try { hung.await(); } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                return GROUND;
+            }
+        }, storage, codec, biomes);
+        try {
+            assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            long start = System.nanoTime();
+            server.awaitScan();
+            server.close();
+            long seconds = (System.nanoTime() - start) / 1_000_000_000;
+            assertTrue(seconds >= 9 && seconds < 15, "waited " + seconds + " s in all");
+        } finally {
+            hung.countDown();
+            storage.close();
+        }
     }
 
     @Test void savedBuildAndItsRemovalSurviveReopeningWithoutATick(@TempDir Path world) throws Exception {

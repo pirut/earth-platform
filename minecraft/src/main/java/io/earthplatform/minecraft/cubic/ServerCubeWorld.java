@@ -2425,6 +2425,7 @@ public final class ServerCubeWorld extends CubeWorld {
             // its region's lock against the last save.
             closing = true;
             zoom.close();
+            far.stopScan();
             reads.shutdownNow();
             // A read already reading holds its region until it is done: give it a moment, never longer. The storage's own close
             // waits only on regions that stop making progress, and logs the edits of any region it could not save.
@@ -2440,6 +2441,8 @@ public final class ServerCubeWorld extends CubeWorld {
             try { finishShutdownDrain(untouchedStores, storage::close); }
             catch (IOException failure) { EarthPlatformMod.LOGGER.error("Could not finish saving cube regions on shutdown", failure); }
             closed = true;
+            // Reads the ground from the generator.
+            far.awaitScan();
             generator.detach();
             surveys.close();
             workers.shutdownNow();
@@ -2721,6 +2724,8 @@ public final class ServerCubeWorld extends CubeWorld {
         static final class Entry<T> {
             private final long key;
             private final Cube cube;
+            /** {@link Cube#unsaved} when the copy was taken. */
+            private final int unsaved;
             private final boolean owedAnimals;
             private final List<CompoundTag> entities;
             private final CubeCodec.PendingTicks pendingTicks;
@@ -2746,6 +2751,7 @@ public final class ServerCubeWorld extends CubeWorld {
                   Supplier<T> encoder, Executor workerPool, Executor serverThread) {
                 this.key = cube.key;
                 this.cube = cube;
+                this.unsaved = cube.unsaved;
                 this.owedAnimals = owedAnimals;
                 this.entities = entities;
                 this.pendingTicks = pendingTicks == null ? CubeCodec.PendingTicks.EMPTY : pendingTicks;
@@ -2822,7 +2828,7 @@ public final class ServerCubeWorld extends CubeWorld {
                      Supplier<T> encoder, Executor workerPool, Executor serverThread) {
             CubeCodec.PendingTicks normalizedTicks = pendingTicks == null ? CubeCodec.PendingTicks.EMPTY : pendingTicks;
             Entry<T> existing = pending.get(cube.key);
-            if (existing != null && existing.cube == cube
+            if (existing != null && existing.cube == cube && existing.unsaved == cube.unsaved
                     && existing.owedAnimals == owedAnimals
                     && Objects.equals(existing.entities, entities)
                     && Objects.equals(existing.pendingTicks, normalizedTicks)
@@ -2943,7 +2949,7 @@ public final class ServerCubeWorld extends CubeWorld {
                 entry.rejected = false;
                 entry.retryScheduled = false;
                 entry.lastFailure = null;
-                if (!entry.cube.edited && (now == null || metadataUnchanged.test(entry))) {
+                if (!entry.cube.edited && entry.cube.unsaved == entry.unsaved && (now == null || metadataUnchanged.test(entry))) {
                     entry.cube.dirty = false;
                 }
                 return true;
