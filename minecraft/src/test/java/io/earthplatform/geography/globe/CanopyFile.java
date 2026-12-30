@@ -24,6 +24,14 @@ public final class CanopyFile {
 
     /** A server of one file under every name, answering each request with the status given: 206 sends the range. */
     public static HttpServer serve(byte[] file, Status status) throws Exception {
+        return serveByPath(file, path -> {
+            try { return status.get(); }
+            catch (InterruptedException e) { throw new IllegalStateException(e); }
+        });
+    }
+
+    /** As {@link #serve(byte[], Status)}, the status given by the path asked for. */
+    public static HttpServer serveByPath(byte[] file, java.util.function.ToIntFunction<String> status) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Executors.newCachedThreadPool(run -> {
             Thread thread = new Thread(run);
@@ -31,12 +39,7 @@ public final class CanopyFile {
             return thread;
         }));
         server.createContext("/", exchange -> {
-            int code;
-            try {
-                code = status.get();
-            } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
-            }
+            int code = status.applyAsInt(exchange.getRequestURI().getPath());
             if (code != 206) {
                 exchange.sendResponseHeaders(code, -1);
                 exchange.close();
@@ -50,6 +53,13 @@ public final class CanopyFile {
         });
         server.start();
         return server;
+    }
+
+    /** The name of the file a place is read from. */
+    public static String name(double latitude, double longitude) {
+        double world = 128, radians = Math.toRadians(latitude);
+        int x = (int) ((longitude + 180) / 360 * world), y = (int) ((1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2 * world);
+        return CanopySource.name(y << 7 | x);
     }
 
     /** A canopy file with its full image and six overviews, 17 m all over the first overview's first block and empty elsewhere. */

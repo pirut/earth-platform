@@ -138,6 +138,32 @@ class CanopySourceTest {
         }
     }
 
+    /** What was made while a file was refused is made again when the answer is that there is none, too. */
+    @Test void aRefusedFileFoundAbsentCountsAsAnArrival(@TempDir Path cache) throws Exception {
+        for (boolean fromMarker : new boolean[] {false, true}) {
+            var status = new AtomicInteger(403);
+            HttpServer server = CanopyFile.serve(CanopyFile.bytes(), status::get);
+            Path folder = cache.resolve("marker-" + fromMarker);
+            try (CanopySource canopy = new CanopySource(base(server), folder, true, 4, 1, Duration.ofSeconds(5))) {
+                canopy.retryNanos = 0;
+                canopy.loadedMetres(-0.01, 0.01, 1);
+                waitFor(() -> canopy.farState()[2] > 0 && canopy.farState()[1] == 0);
+                assertEquals(0, canopy.arrivals());
+                if (fromMarker) {
+                    // Another reader of this cache heard the 404.
+                    RangeFiles.markMissing(folder.resolve(CanopySource.name(64 << 7 | 64) + ".none"));
+                } else {
+                    status.set(404);
+                    canopy.forgetRefusals();
+                }
+                waitFor(() -> canopy.loadedMetres(-0.01, 0.01, 1) == CanopySource.UNKNOWN);
+                waitFor(() -> canopy.arrivals() == 1);
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
     @Test void withoutADiskCacheOnlyWhatIsInMemoryCountsAsHere() throws Exception {
         HttpServer server = CanopyFile.serve(CanopyFile.bytes());
         try (CanopySource canopy = new CanopySource(base(server), null, true, 1, 2, Duration.ofSeconds(5))) {

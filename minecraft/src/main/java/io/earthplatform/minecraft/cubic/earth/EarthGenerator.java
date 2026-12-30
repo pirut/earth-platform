@@ -410,8 +410,8 @@ public class EarthGenerator extends SurfaceGenerator {
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
-        /** Null, or the test of {@link #lackedSince} for what {@link #near} found. */
-        @Nullable java.util.function.BooleanSupplier nearPassing;
+        /** Null, or the tests of what {@link #near} found lacking. */
+        @Nullable List<java.util.function.BooleanSupplier> nearLacked;
 
         ColumnMemo() {
             Arrays.fill(strataKeys, Long.MIN_VALUE);
@@ -6233,9 +6233,9 @@ public class EarthGenerator extends SurfaceGenerator {
         java.util.function.BooleanSupplier lacking;
         synchronized (farLacking) { lacking = farLacking.get(Far.key(level, columnX, columnZ)); }
         if (lacking != null && lacking.getAsBoolean()) {
-            // Nothing near asks for a refused file again, so a column that waits for one does.
-            int width = 16 << Math.max(0, level);
-            if (canopy != null) askCanopyAt((columnX + 0.5) * width, (columnZ + 0.5) * width, COARSE_VOXEL);
+            // Nothing near asks for a refused file again, so a column that waits for one does: for every refused file,
+            // as the column may have read across a file's edge.
+            if (canopy != null) canopy.askRefused();
             rest = false;
         }
         // The canopy and the fields are each asked even when the rest is not there, so as to load.
@@ -6434,7 +6434,7 @@ public class EarthGenerator extends SurfaceGenerator {
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
         ColumnMemo memo = columnMemo.get();
         if (memo.nearX != x || memo.nearZ != z || memo.nearY != y || memo.nearWater != water || memo.nearSlope != slope
-                || memo.nearPassing != null && !memo.nearPassing.getAsBoolean())
+                || memo.nearLacked != null && !holds(memo.nearLacked))
             columnSurface(x, z, y, water, slope, 1, null);
         return memo;
     }
@@ -6509,7 +6509,7 @@ public class EarthGenerator extends SurfaceGenerator {
             memo.nearY = y;
             memo.nearWater = water;
             memo.nearSlope = slope;
-            memo.nearPassing = lackedSince(mark);
+            memo.nearLacked = testsSince(mark);
             memo.nearCleared = memo.cleared;
             memo.nearDwarfPines = memo.dwarfPines;
         }
@@ -8687,13 +8687,18 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private static final class Lacks {
-        long count;
+        /** Lacks noted, and the latest of those whose test was dropped for having said no. */
+        long count, gone;
         final List<Lack> all = new ArrayList<>(2);
     }
 
     private final ThreadLocal<Lacks> lacks = ThreadLocal.withInitial(Lacks::new);
 
-    /** Notes that what this thread is making lacks data, and may be used only while {@code good} says so. */
+    /**
+     * Notes that what this thread is making lacks data, and may be used only while {@code good} says so. A test that has
+     * said no must go on saying no, and should hold nothing but what it reads: a shared thread may outlive the world.
+     * A kind of data gives ONE test per arrivals number, not one per square: the list is searched at every lack.
+     */
     private void lacks(java.util.function.BooleanSupplier good) {
         Lacks now = lacks.get();
         long at = ++now.count;
@@ -8702,6 +8707,12 @@ public class EarthGenerator extends SurfaceGenerator {
                 lack.at = at;
                 return;
             }
+        // Tests that say no all come to the same, so one number stands for them.
+        now.all.removeIf(old -> {
+            if (old.good.getAsBoolean()) return false;
+            now.gone = Math.max(now.gone, old.at);
+            return true;
+        });
         Lack lack = new Lack(good);
         lack.at = at;
         now.all.add(lack);
@@ -8710,15 +8721,27 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected long lackMark() { return lacks.get().count; }
 
     @Override @Nullable protected java.util.function.BooleanSupplier lackedSince(long mark) {
+        List<java.util.function.BooleanSupplier> since = testsSince(mark);
+        return since == null ? null : () -> holds(since);
+    }
+
+    private static final java.util.function.BooleanSupplier NEVER = () -> false;
+
+    /** The tests of what this thread has lacked since {@code mark}; null where it lacked nothing. */
+    @Nullable private List<java.util.function.BooleanSupplier> testsSince(long mark) {
         Lacks then = lacks.get();
         if (then.count == mark) return null;
+        if (then.gone > mark) return List.of(NEVER);
         List<java.util.function.BooleanSupplier> since = new ArrayList<>(1);
         for (Lack lack : then.all) if (lack.at > mark) since.add(lack.good);
-        return () -> {
-            for (var good : since) if (!good.getAsBoolean()) return false;
-            since.forEach(this::lacks); // The caller's work lacks it too.
-            return true;
-        };
+        return since;
+    }
+
+    /** Whether what lacked these may still be used, noting then that the caller's work lacks it too. */
+    private boolean holds(List<java.util.function.BooleanSupplier> tests) {
+        for (var good : tests) if (!good.getAsBoolean()) return false;
+        tests.forEach(this::lacks);
+        return true;
     }
 
     // The canopy map, while its host refuses it. A refused file is never asked for again in an older world's session,
@@ -8745,7 +8768,19 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private void lacksCanopy(int asOf) {
-        lacks(canopyLacked.computeIfAbsent(asOf, then -> () -> then == canopyArrivals()));
+        lacks(canopyLacked.computeIfAbsent(asOf, then -> until(arrivalCounter(), then)));
+    }
+
+    private java.util.function.IntSupplier arrivalCounter() {
+        var test = arrivalsForTests;
+        if (test != null) return test;
+        CanopySource map = canopy;
+        return map == null ? () -> 0 : map.arrivalCounter();
+    }
+
+    /** Holds the counter and no generator. */
+    private static java.util.function.BooleanSupplier until(java.util.function.IntSupplier arrivals, int asOf) {
+        return () -> arrivals.getAsInt() == asOf;
     }
 
     /**

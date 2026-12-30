@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 import java.util.zip.DataFormatException;
 
 import static io.earthplatform.geography.globe.ClassicTiff.array;
@@ -191,6 +192,9 @@ public final class CanopySource implements AutoCloseable {
     /** When a block that could not be loaded may be asked for again. */
     private final LruMap<Long, Long> notBefore = new LruMap<>(16);
     long retryNanos = RETRY_NANOS;
+    /** The soonest {@link #askRefused} walks the refused files again. */
+    private static final long ASK_NANOS = 1_000_000_000L;
+    private volatile long nextAsk = System.nanoTime();
     private volatile ExecutorService background;
     private boolean closed;
 
@@ -334,6 +338,7 @@ public final class CanopySource implements AutoCloseable {
         String name = name(tile);
         if (RangeFiles.settledMissing(cacheRoot.resolve(name + ".none"), allowNetwork)) {
             headers.putIfAbsent(tile, CompletableFuture.completedFuture(Header.MISSING));
+            arrived(tile, Header.MISSING);
             return Header.MISSING;
         }
         Path cached = cacheRoot.resolve(name + ".header");
@@ -373,13 +378,15 @@ public final class CanopySource implements AutoCloseable {
 
     private void load(long key) {
         try {
-            int tile = (int) (key >>> 32);
+            boolean headerOnly = key < 0;
+            int tile = headerOnly ? (int) (-1 - key) : (int) (key >>> 32);
+            if (headerOnly) forgetRefused(tile); // So that this try asks.
             if (header(tile) == Header.REFUSED) {
                 // Forgotten, so that a later try asks the server again once it may.
-                CompletableFuture<Header> have = headers.get(tile);
-                if (have != null && have.isDone() && !have.isCompletedExceptionally() && have.join() == Header.REFUSED) headers.remove(tile, have);
+                forgetRefused(tile);
                 throw new MissingTerrainException("Canopy height " + name(tile) + " refused");
             }
+            if (headerOnly) return;
             if (block(tile, (int) (key >>> 28) & 15, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF) == REFUSED_BLOCK)
                 throw new MissingTerrainException("Canopy height " + name(tile) + " refused");
             synchronized (present) { present.putAndTrim(key, true, PRESENT); }
@@ -388,6 +395,12 @@ public final class CanopySource implements AutoCloseable {
         } finally {
             asked.remove(key);
         }
+    }
+
+    /** Drops a header that says refused. */
+    private void forgetRefused(int tile) {
+        CompletableFuture<Header> have = headers.get(tile);
+        if (have != null && have.isDone() && !have.isCompletedExceptionally() && have.join() == Header.REFUSED) headers.remove(tile, have);
     }
 
     private synchronized ExecutorService background() {
@@ -480,14 +493,34 @@ public final class CanopySource implements AutoCloseable {
     }
 
     /**
-     * How many files the server refused have since been had. A generator that keeps what it made while a file was
+     * How many files the server refused have since been answered for, had or found absent. A generator that keeps what it made while a file was
      * refused makes it anew when this moves.
      */
     public int arrivals() { return arrivals.get(); }
 
+    /** {@link #arrivals} read from the counter alone, for whoever keeps the reader longer than this source. */
+    public IntSupplier arrivalCounter() { return arrivals::get; }
+
+    /**
+     * Asks again, in the background, for every file refused and not answered for since, wherever it is: a reader may
+     * have wanted it far from where it stood. No file is tried sooner than the retry delay after its last try, and the
+     * list is walked at most once a second. Does nothing where no file is refused.
+     */
+    public void askRefused() {
+        if (refused.isEmpty()) return;
+        long now = System.nanoTime();
+        if (now - nextAsk < 0) return;
+        nextAsk = now + Math.min(retryNanos, ASK_NANOS);
+        for (int tile : refused) fetchLater(headerKey(tile));
+    }
+
+    /** What stands for a file's header alone among the block keys, which are not negative. */
+    private static long headerKey(int tile) { return -1L - tile; }
+
     /** Told once a file's header can be read by all. */
     private void arrived(int tile, Header header) {
-        if (header.levels.length > 0 && !refused.isEmpty() && refused.remove(tile)) arrivals.incrementAndGet();
+        // Absent is an answer too: what was made while the file was refused is made again either way.
+        if (header != Header.REFUSED && !refused.isEmpty() && refused.remove(tile)) arrivals.incrementAndGet();
     }
 
     private Header readHeader(int tile) throws IOException, InterruptedException {

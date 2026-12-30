@@ -346,6 +346,85 @@ class EarthForestV2Test {
         return all;
     }
 
+    /** A column's middle in a file that is here, its west neighbours in one that is refused. */
+    @Test void aGuessAsksForTheRefusedFileAcrossTheEdge(@TempDir Path cache) throws Exception {
+        // 8.4375 E is the edge between two canopy files; the western one is refused.
+        String west = CanopyFile.name(50.70, 8.43), east = CanopyFile.name(50.70, 8.44);
+        var refuse = new AtomicBoolean(true);
+        var asked = new AtomicInteger();
+        HttpServer server = CanopyFile.serveByPath(CanopyFile.bytes(), path -> {
+            if (!path.endsWith(west)) return 206;
+            asked.incrementAndGet();
+            return refuse.get() ? 403 : 206;
+        });
+        try (Forest at = new Forest(50.70, 8.4376, 10, 18, 2200, ClimateSource.CFB);
+             var canopy = new CanopySource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), cache, true, 16, 4, Duration.ofSeconds(10))) {
+            assertFalse(west.equals(east));
+            EarthGenerator earth = new EarthGenerator(1234L, at.biomes, EarthSettings.at(at.latitude, 8.4376),
+                    at.world.tiles, at.world.cover, at.climate, null);
+            earth.enableForestV2();
+            earth.data(canopy, false, false);
+            CanopyFile.forgetRefusals(canopy);
+            // The first column whose middle is east of the edge.
+            int x = Math.floorDiv(earth.block(50.70, 8.4375)[0] + 8, 16), z = Math.floorDiv(at.z, 16);
+            assertTrue(farColumn(earth, 0, x, z).provisional);
+            CanopyFile.forgetRefusals(canopy);
+            int before = asked.get();
+            for (int i = 0; i < 200 && asked.get() == before; i++) {
+                assertFalse(earth.farDataReady(0, x, z));
+                Thread.sleep(10);
+            }
+            assertTrue(asked.get() > before, "the refused file is asked for again");
+            refuse.set(false);
+            boolean ready = false;
+            for (int i = 0; i < 1000 && !ready; i++) {
+                CanopyFile.forgetRefusals(canopy);
+                ready = earth.farDataReady(0, x, z);
+                if (!ready) Thread.sleep(10);
+            }
+            assertTrue(ready);
+            assertFalse(farColumn(earth, 0, x, z).provisional);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** A worker thread outlives a world, and many files arrive in one: its list of lacks holds no generator and stays short. */
+    @Test void whatAThreadLackedHoldsNoGeneratorAndStaysShort() throws Exception {
+        try (Forest at = temperate()) {
+            var arrivals = new AtomicInteger();
+            EarthGenerator earth = at.generator(2, (cx, cz) -> CanopySource.NOT_LOADED);
+            earth.setCanopyArrivals(arrivals::get);
+            earth.canopy(at.x, at.z);
+            long mark = earth.lackMark();
+            earth.canopy(at.x + 64, at.z);
+            var before = earth.lackedSince(mark);
+            assertTrue(before.getAsBoolean());
+            for (int i = 0; i < 10; i++) {
+                arrivals.incrementAndGet();
+                earth.canopy(at.x + i, at.z);
+            }
+            assertFalse(before.getAsBoolean());
+            assertFalse(earth.lackedSince(mark).getAsBoolean(), "what lacked before the files came is still not whole");
+            Object lacks = field(earth, "lacks"), memo = field(earth, "columnMemo");
+            var all = (List<?>) field(((ThreadLocal<?>) lacks).get(), "all");
+            assertTrue(all.size() <= 2, "tests kept: " + all.size());
+            List<Object> tests = new ArrayList<>((List<?>) field(((ThreadLocal<?>) memo).get(), "nearLacked"));
+            for (Object lack : all) tests.add(field(lack, "good"));
+            for (Object test : tests)
+                for (var held : test.getClass().getDeclaredFields()) {
+                    held.setAccessible(true);
+                    assertFalse(held.get(test) instanceof EarthGenerator, "a test holds the generator");
+                }
+        }
+    }
+
+    private static Object field(Object of, String name) throws Exception {
+        var field = of.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(of);
+    }
+
     /** The file comes while one thread is making a column: what it makes is given to it and not used again. */
     @Test void aFileHadWhileAColumnIsMadeIsNotMissed() throws Exception {
         try (Forest at = temperate()) {
