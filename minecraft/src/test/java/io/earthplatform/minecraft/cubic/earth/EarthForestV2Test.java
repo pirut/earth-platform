@@ -664,6 +664,7 @@ class EarthForestV2Test {
         double[][] places = {{50.3, 9.3, 10, 18, 1200, ClimateSource.CFB, 0}, {25.6, -80.9, 24, 28, 1400, ClimateSource.AW, 0}, {25.2, -80.9, 24, 28, 1400, ClimateSource.AW, 0},
                 {25.2, -80.9, 9, 24, 1400, ClimateSource.CFA, 0}, {46.5, 9.3, 9, 18, 1500, ClimateSource.DFB, 1700}, {46.5, 9.3, -2, 5, 1500, ClimateSource.ET, 1700}};
         Map<String, Integer> seen = new TreeMap<>();
+        int moved = 0;
         for (int p = 0; p < places.length; p++) {
             double[] q = places[p];
             DoubleBinaryOperator height = (dx, dz) -> {
@@ -688,6 +689,14 @@ class EarthForestV2Test {
                     if (water > y) continue;
                     int slope = Math.abs(made[2].surfaceY(x + 1, z) - made[2].surfaceY(x - 1, z)) + Math.abs(made[2].surfaceY(x, z + 1) - made[2].surfaceY(x, z - 1));
                     Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = made[2].surface(x, z, y, water, slope, 1, null);
+                    // Where a mountain forest's edge wandered the column has another cover, whose open ground is no clearing.
+                    if (made[1].groundCover(x, z, 1) != made[2].groundCover(x, z, 1)) {
+                        assertTrue(p >= 4, "only mountains");
+                        if (now.trees() > 0) assertTrue(made[2].canopy(x, z) > 0, "woods the edge moved to at " + dx + ", " + dz + ": " + now);
+                        moved++;
+                        continue;
+                    }
+
                     // A crag is bare rock under either, whether it stands in woods or over them.
                     if (old.trees() == 0 && old.top().is(Blocks.STONE) && now.top().is(Blocks.STONE)) continue;
                     // Brown ground turned to grass is no clearing where nothing stood before.
@@ -703,6 +712,7 @@ class EarthForestV2Test {
                 chelsa.stop(0);
             }
         }
+        assertTrue(moved > 0 && moved < 1500, moved + " columns moved");
         for (String[] kind : new String[][]{{"cover 10 beach", "kept"}, {"cover 0 beach", "kept"}, {"cover 80 plains", "cleared"}, {"cover 0 plains", "cleared"}, {"cover 50 plains", "cleared"},
                 {"cover 10 mangrove_swamp", "kept"}, {"place 1 cover 10 swamp", "cleared"}, {"place 3 cover 10 plains", "cleared"}, {"place 4 cover 10 taiga", "cleared"}, {"cover 90 snowy_plains", "cleared"}})
             assertTrue(seen.entrySet().stream().anyMatch(e -> e.getKey().contains(kind[0]) && e.getKey().endsWith(kind[1]) && e.getValue() > 0), String.join(" ", kind) + " in " + seen);

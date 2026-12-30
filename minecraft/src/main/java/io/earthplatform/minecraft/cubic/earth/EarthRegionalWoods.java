@@ -96,9 +96,9 @@ final class EarthRegionalWoods {
 
     /**
      * Whether ground mapped as trees is closed forest whatever the canopy map reads: New Zealand's beech and podocarp rainforest
-     * below its tree line has no natural meadows that the land cover calls trees.
+     * has no natural meadows that the land cover calls trees, up to the tree line and in no climate zone under it.
      */
-    static boolean closed(int ecoregion, ClimateZone zone) { return country(ecoregion, 0) == Country.NEW_ZEALAND && !EarthForestV2.cold(zone); }
+    static boolean closed(int ecoregion, EarthGenerator.Local local) { return country(ecoregion, 0) == Country.NEW_ZEALAND && !EarthForestV2.aboveTreeLine(local); }
 
     /** Whether dwarf mountain pine really grows over an ecoregion's tree line: the Alps, Carpathians, Dinarides, Rila and Pirin. */
     static boolean dwarfPines(int ecoregion) { return ecoregion == 689 || ecoregion == 692 || ecoregion == 660 || ecoregion == 678; }
