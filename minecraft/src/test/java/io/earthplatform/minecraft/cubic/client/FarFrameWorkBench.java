@@ -92,8 +92,9 @@ class FarFrameWorkBench {
             // A minute on, the first place is not wanted any more.
             FarRendererFixture.set(FarRenderer.class, renderer, "wantedKeys", new LongOpenHashSet(keys.toLongArray(), keys.size() / 2, keys.size() / 2));
             FarRendererFixture.set(FarRenderer.class, renderer, "ticks", (int) FarRendererFixture.get(renderer, "ticks") + 5000);
-            // Room for all of them: they go for their age alone.
+            // Room for that many columns, but none for their bytes.
             FarRendererFixture.set(FarRenderer.class, renderer, "planSize", 40_000);
+            FarRendererFixture.set(FarRenderer.class, renderer, "keep", new FarKeepBudget(0));
             MethodHandle evict = find("evict"), slice = find("evictSlice");
             calls.clear();
             for (int i = 0, after = 0; after < (slice != null ? 10 : 1) && i < 10_000; i++) {
