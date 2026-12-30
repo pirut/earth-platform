@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * HTTP range reads for the globe's streamed rasters: bounded in concurrency, retried, shared by
@@ -80,6 +82,8 @@ final class RangeFiles implements AutoCloseable {
     }
     private final Duration timeout;
     private final long maxFallbackBytes;
+    /** Times a read is tried before it fails. */
+    static final int TRIES = 3;
     private final HttpClient http;
     private final Semaphore transfers;
     private final ExecutorService executor;
@@ -181,12 +185,17 @@ final class RangeFiles implements AutoCloseable {
 
     /** Typed range read distinguishing 200/206 bytes from 404 (not found) and 403 (forbidden). */
     FetchResult fetchResult(URI uri, long offset, int length) throws IOException, InterruptedException {
+        return fetchResult(uri, offset, length, response -> {});
+    }
+
+    /** As above, showing each 200, 206 or 416 reply to {@code check} before it is used; what it throws ends the read, an {@link UncheckedIOException} only that try. */
+    FetchResult fetchResult(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         DataWaits.before();
-        try { return transfer(uri, offset, length); }
+        try { return transfer(uri, offset, length, check); }
         finally { DataWaits.after(); }
     }
 
-    private FetchResult transfer(URI uri, long offset, int length) throws IOException, InterruptedException {
+    private FetchResult transfer(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         if (offset < 0 || length <= 0 || offset > Long.MAX_VALUE - (long) length) {
             throw new IllegalArgumentException("Invalid range " + offset + "+" + length);
         }
@@ -195,8 +204,8 @@ final class RangeFiles implements AutoCloseable {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).header("User-Agent", "earth-platform/" + agent)
                 .header("Range", "bytes=" + offset + "-" + rangeEnd).GET().build();
         IOException last = null;
-        // Three tries for ordinary failures; a host asking us to slow down is waited out a few more times.
-        for (int attempt = 0, slowed = 0; attempt < 3; attempt++) {
+        // TRIES tries for ordinary failures; a host asking us to slow down is waited out a few more times.
+        for (int attempt = 0, slowed = 0; attempt < TRIES; attempt++) {
             checkEdition();
             if (attempt > 0) Thread.sleep(250L << attempt);
             HostBackoff.await(uri);
@@ -225,6 +234,7 @@ final class RangeFiles implements AutoCloseable {
                             drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
                             throw editionChanged;
                         }
+                        check.accept(response);
                         byte[] body = readBoundedBody(
                                 uri,
                                 status,
@@ -242,6 +252,8 @@ final class RangeFiles implements AutoCloseable {
                     }
                     // Drain small error bodies so HTTP/1.1 keep-alive connections remain reusable.
                     drainSmall(bodyStream, MAX_ERROR_DRAIN_BYTES);
+                    // "No such range" from a file that should hold it: a caller tracking the file's version wants to know.
+                    if (status == 416) check.accept(response);
                     if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, what, "HTTP " + status);
                     else HostBackoff.answered(uri);
                     if (status == 404) return FetchResult.NOT_FOUND;
@@ -264,6 +276,8 @@ final class RangeFiles implements AutoCloseable {
             } catch (InvalidRangeResponseException invalid) {
                 last = invalid;
                 // Tile-specific response validation failure: never count as a host-wide transport failure.
+            } catch (UncheckedIOException refused) {
+                last = refused.getCause(); // The check refused this reply: tried again, and no fault of the host.
             } catch (IOException failure) {
                 // Our own close broke it off: no retry, and nothing to hold against the host.
                 if (strict && closed) throw new MissingTerrainException(what + " reader was closed");
