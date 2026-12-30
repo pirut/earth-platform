@@ -367,9 +367,9 @@ final class CityStreets {
         return design.section != null && design.section.width > 0 ? design.section.width : sized(road) ? 2 * design.radius * scale : 0;
     }
 
-    /** Metres of carriageway that are usual for a bridge in a town, 0 outside one. */
+    /** Metres of carriageway that are usual for a bridge in a town, 0 outside one and for a motorway or a ramp. */
     double usual(Road road) {
-        return road.info() == null || !road.info().urban() ? 0 : usual(CityPlan.rank(road.kind()), road.oneWay(), shared(road, road.info()), false);
+        return road.info() == null || !road.info().urban() || fast(road) ? 0 : usual(CityPlan.rank(road.kind()), road.oneWay(), shared(road, road.info()), false);
     }
 
     /** The profile of a bridge of this width. */
@@ -378,10 +378,8 @@ final class CityStreets {
         return CityRoads.design(road, rank, scale(road), new Section(rank < 3 ? 0 : width, 0, 0, 0, 0, null, SMOOTH_STONE, null, null, false, false));
     }
 
-    double radius(Road road) {
-        int rank = CityPlan.rank(road.kind());
-        return road.bridge() ? deck(road, decks.of(road).width).radius : design(road, rank).radius;
-    }
+    /** Blocks from the middle of a street to the edge of its carriageway. */
+    double radius(Road street) { return design(street, CityPlan.rank(street.kind())).radius; }
 
     /** The roads at a point, in an order that doesn't depend on the map's. */
     List<Road> at(double x, double z) {
@@ -552,8 +550,11 @@ final class CityStreets {
         if (design != null) return design;
         RoadInfo info = road.info();
         double scale = scale(road);
-        design = CityRoads.design(road, rank, scale, info == null || road.dirt() || info.ramp() || info.expressway() || rank > 6
-                ? null : section(road, info, rank, scale));
+        if (info != null && road.bridge() && fast(road)) {
+            // Its own profile, but as wide as the road it carries on.
+            double width = decks.of(road).metres(road);
+            design = width > 0 && (!sized(road) || Math.abs(metres(road) - width) >= .01) ? deck(road, width) : CityRoads.design(road, rank, scale, null);
+        } else design = CityRoads.design(road, rank, scale, info == null || road.dirt() || fast(road) ? null : section(road, info, rank, scale));
         designs.put(road, design);
         return design;
     }
@@ -563,6 +564,11 @@ final class CityStreets {
         RoadInfo info = road.info();
         return info != null && info.urban() && !road.bridge() && !road.dirt() && !info.ramp() && !info.expressway() && rank <= 6 && !access(info)
                 && coverage((road.x() + road.endX()) / 2, (road.z() + road.endZ()) / 2) >= TOWN;
+    }
+
+    /** Whether a road is a motorway, a trunk road or a ramp, which look the same in a town. */
+    private static boolean fast(Road road) {
+        return CityPlan.rank(road.kind()) > 6 || road.info() != null && (road.info().ramp() || road.info().expressway());
     }
 
     private static boolean access(RoadInfo info) { return info.service().equals("driveway") || info.service().equals("parking_aisle"); }
@@ -602,8 +608,7 @@ final class CityStreets {
                 : setts ? TUFF_BRICKS : rank == 2 && town ? GRAY_CONCRETE : null;
         double width = 0;
         if (rank >= 3 && road.bridge()) {
-            CityDecks.Bridge bridge = decks.of(road);
-            width = bridge.width > 0 ? bridge.width : sized(road) ? 0 : usual(road);
+            width = decks.of(road).metres(road);
             if (sized(road) && Math.abs(metres(road) - width) < .01) width = 0;
         } else if (rank >= 3 && !sized(road)) {
             if (info.urban()) width = width(rank, road.oneWay(), shared, faced, 2 * Math.min(left, right) * scale, scale);

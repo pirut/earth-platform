@@ -31,14 +31,14 @@ class CityStreetsTest {
             POLISHED_ANDESITE_SLAB, ANDESITE_SLAB, COBBLESTONE_SLAB, BRICK_SLAB, TUFF_BRICKS, TUFF_BRICK_SLAB, STONE_BRICKS, STONE_BRICK_SLAB);
     /** A slope of one in ten with bumps two blocks up and down on it. */
     private static final IntBinaryOperator BUMPY = (x, z) -> 64 + Math.floorDiv(x, 10) + Math.floorMod(x * 31 + z * 17 ^ x * z, 5) - 2;
-    private static final IntBinaryOperator FLAT = (x, z) -> 64;
+    static final IntBinaryOperator FLAT = (x, z) -> 64;
 
     @BeforeAll static void bootstrap() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
     }
 
-    private static final class Town implements CityPlan.Terrain {
+    static final class Town implements CityPlan.Terrain {
         final IntBinaryOperator land;
         final String country;
         final double latitude;
@@ -96,7 +96,7 @@ class CityStreetsTest {
         }
     }
 
-    private static Road road(double x, double z, double endX, double endZ, String kind, boolean bridge, boolean urban, String country) {
+    static Road road(double x, double z, double endX, double endZ, String kind, boolean bridge, boolean urban, String country) {
         return new Road(x, z, endX, endZ, kind, false, bridge, false, bridge ? 1 : 0, 0, 0,
                 new RoadInfo(0, false, false, 0, 0, 0, "", "", country, urban));
     }
@@ -117,7 +117,7 @@ class CityStreetsTest {
     }
 
     /** Height of the paving in half blocks, or {@link #NONE}. */
-    private static int halves(CityPlan.Cell cell) {
+    static int halves(CityPlan.Cell cell) {
         if (cell == null) return NONE;
         for (int y = cell.top() + 2; y > 40; y--) {
             BlockState state = cell.state(y, 1, CitySampling.NEAR);
@@ -390,7 +390,7 @@ class CityStreetsTest {
     }
 
     /** Blocks of air between a street and a deck over it, or 99 where nothing is above. */
-    private static int air(CityPlan.Cell cell) {
+    static int air(CityPlan.Cell cell) {
         if (cell == null) return 99;
         int walk = -1, air = 0;
         for (int y = 40; y < 120; y++) {
@@ -536,7 +536,7 @@ class CityStreetsTest {
     }
 
     /** Height of a bridge's paving in half blocks, or {@link #NONE} for a column without one or with a railing. */
-    private static int deck(CityPlan.Cell cell) {
+    static int deck(CityPlan.Cell cell) {
         if (cell == null || halves(cell) == NONE) return NONE;
         int y = halves(cell) + 1 >> 1;
         BlockState rail = cell.state(y + 1, 1, CitySampling.NEAR), below = cell.state(cell.top() - 1, 1, CitySampling.NEAR);
@@ -733,7 +733,7 @@ class CityStreetsTest {
         assertTrue(seen > 300, "" + seen);
     }
 
-    private static RoadInfo info(String country, boolean urban) { return new RoadInfo(0, false, false, 0, 0, 0, "", "", country, urban); }
+    static RoadInfo info(String country, boolean urban) { return new RoadInfo(0, false, false, 0, 0, 0, "", "", country, urban); }
 
     @Test void bridgeIsAsWideAsItsStreet() {
         for (boolean oneWay : new boolean[] {false, true}) {
@@ -748,7 +748,7 @@ class CityStreetsTest {
         }
     }
 
-    private static boolean carriage(CityPlan.Cell cell) {
+    static boolean carriage(CityPlan.Cell cell) {
         Block block = cell == null ? null : paving(cell);
         return block != null && Set.of(GRAY_CONCRETE, WHITE_CONCRETE, DEEPSLATE_TILE_SLAB, SMOOTH_QUARTZ_SLAB, COBBLESTONE, COBBLESTONE_SLAB).contains(block);
     }
