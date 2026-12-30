@@ -7,7 +7,6 @@ import io.earthplatform.geography.MissingTerrainException;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -56,7 +55,7 @@ class IslandsDemElevationTest {
         IslandsDemElevation.geographic(EAST, NORTH, place);
         latitude = place[0];
         longitude = place[1];
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.createContext("/", exchange -> {
             String name = exchange.getRequestURI().getPath().substring(1), range = exchange.getRequestHeaders().getFirst("Range").substring(6);
             asked.add(name + " " + range);

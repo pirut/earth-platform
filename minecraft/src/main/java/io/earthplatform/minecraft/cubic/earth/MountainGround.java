@@ -19,10 +19,10 @@ final class MountainGround {
     @FunctionalInterface interface Noise { double at(double x, double z); }
 
     private static final BlockState SNOW = Blocks.SNOW_BLOCK.defaultBlockState(), PALE_ICE = Blocks.CALCITE.defaultBlockState(),
-            GREY_ICE = Blocks.DIORITE.defaultBlockState(), PACKED_ICE = Blocks.PACKED_ICE.defaultBlockState(), BLUE_ICE = Blocks.BLUE_ICE.defaultBlockState(),
+            GREY_ICE = Blocks.DIORITE.defaultBlockState(), OCHRE = Blocks.SANDSTONE.defaultBlockState(),
             GRAVEL = Blocks.GRAVEL.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
-            GRASS = Blocks.GRASS_BLOCK.defaultBlockState(),
+            GRASS = Blocks.GRASS_BLOCK.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(),
             MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState();
 
     /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
@@ -36,7 +36,7 @@ final class MountainGround {
     static final double FAR_MARK = 5.5;
 
     /** The size of a mark at a voxel: its own, or as many voxels as let neighbours look alike. */
-    private static double mark(double blocks, int voxel) { return Math.max(blocks, (voxel < 8 ? 2.5 : FAR_MARK) * voxel); }
+    static double mark(double blocks, int voxel) { return Math.max(blocks, (voxel < 8 ? 2.5 : FAR_MARK) * voxel); }
 
     /**
      * Noise drawn out along a line: soft streaks {@code width} blocks across and {@code length} long, wider for wide
@@ -69,8 +69,8 @@ final class MountainGround {
         // Crevasses open across the slope, where the ice steepens over a break; few show through the snow above.
         double open = Mth.clamp((slope - 0.08) / 0.4, 0, 1), crevasse = 1.3 - 0.75 * open + 0.5 * (1 - melt);
         double across = crevasse > 1.25 ? 0 : streak(noise, x + 911.3, z - 377.1, -downZ, downX, 5, 60, voxel);
-        // A few blocks of blue would grow into bright flecks many blocks wide on far voxels: there a crevasse is only grey.
-        if (across > crevasse) return voxel >= 8 ? GREY_ICE : across > crevasse + 0.25 ? BLUE_ICE : PACKED_ICE;
+        // Grey, not blue: a crack is a block or two wide, and packed ice that small is a bright blue fleck on white ice.
+        if (across > crevasse) return GREY_ICE;
         if (melt <= 0) return SNOW;
         // The last snow lies in long bands along the contour, more of it the nearer the snow line.
         double drift = streak(noise, x - 5021.7, z + 1733.9, -downZ, downX, 26, 210, voxel);
@@ -107,12 +107,80 @@ final class MountainGround {
         return dark ? kind < 0 ? TUFF : BASALT : kind < -0.2 ? ANDESITE : kind < 0.45 ? GRAVEL : TUFF;
     }
 
-    /** Bare ice: pale, with thin paler bands down the flow, and grey where it is dirtier. Blue is for crevasses alone: as bands it strewed flecks. */
+    /** Bare ice: pale, with thin paler bands down the flow, and grey where it is dirtier. Never blue: as bands or cracks it strewed flecks. */
     static BlockState ice(Noise noise, int x, int z, double lines, double flowX, double flowZ, double melt, double edge, int voxel) {
         // The bands are a few blocks across: wide voxels leave them out rather than speckle with them.
         double fine = voxel >= 8 ? 0 : streak(noise, x + 217.9, z + 88.4, flowX, flowZ, 6, 130, voxel);
         double broad = Math.max(170, 5 * voxel), tone = 0.6 * lines - 0.4 * fine + 0.5 * noise.at(x / broad - 9.7, z / broad + 3.1);
         return tone > 0.55 - 0.55 * melt - 0.5 * edge ? GREY_ICE : PALE_ICE;
+    }
+
+    /** Summed block steps over two blocks each way, in voxels, from which a column is a face seen from the side: mostly what lies under its top. */
+    static final int SHEER = 5;
+
+    /**
+     * High limestone and dolomite, pale where frost keeps it fresh: near white in broad patches, with a little grey.
+     *
+     * @param top the rock or scree the other rules laid here
+     */
+    static BlockState limestone(Noise noise, int x, int z, BlockState top, int voxel) {
+        double wide = mark(58, voxel), clump = mark(13, voxel), kind = 0.75 * noise.at(x / wide - 71.7, z / wide + 38.2) + 0.25 * noise.at(x / clump + 12.9, z / clump - 60.4);
+        // Scree is the same rock broken up; some stays gravel, to read as loose.
+        if (top == GRAVEL) return kind > -0.1 ? GREY_ICE : GRAVEL;
+        return kind < -0.62 ? STONE : kind < 0.22 ? GREY_ICE : PALE_ICE;
+    }
+
+    /** Whether ground is steep enough for the pale rock of a mountainside: from a rise of 25 % in patches, from 50 % all of it. */
+    static boolean mountainside(Noise noise, int x, int z, double slope, int voxel) {
+        double share = (slope - 0.25) / 0.25, patch = mark(30, voxel);
+        return share >= 1 || share > 0 && 0.5 + 0.5 * noise.at(x / patch + 27.4, z / patch - 66.1) < share;
+    }
+
+    /**
+     * How much higher the noise of a mark on a wall must stand at a voxel for the mark to show. Marks on walls keep one size and place at
+     * every distance, so nothing jumps while a player flies in: coarser voxels show fewer and thinner ones, each a part of
+     * one that is there close by too, and none where a mark would be a voxel or two.
+     */
+    static double fade(double wide, int voxel) {
+        double voxels = wide / voxel;
+        return voxels >= 5 ? 0 : voxels <= 2 ? Double.POSITIVE_INFINITY : 0.12 * (5 - voxels);
+    }
+
+    private static final double STREAK = 12, SCAR = 260, CLUMP = 80, STEEP_PATCH = 48;
+
+    /** Streaks down a wall, about -1 to 1, or nothing at all where a voxel is too coarse for them: {@code fallX} and {@code fallZ} point up or down the wall. */
+    static double wallStreak(Noise noise, double x, double z, double fallX, double fallZ, int voxel) {
+        double fade = fade(STREAK, voxel);
+        return fade == Double.POSITIVE_INFINITY ? Double.NEGATIVE_INFINITY : streak(noise, x, z, fallX, fallZ, STREAK, 150, 1) - fade;
+    }
+
+    /** A sheer wall of high limestone: pale grey, with darker streaks down it where water runs and here and there a broad ochre scar where rock has come away. */
+    static BlockState limestoneWall(Noise noise, int x, int z, double streaks, int voxel) {
+        double fade = fade(SCAR / 3, voxel);
+        if (fade < 1) {
+            double scar = 0.72 * noise.at(x / SCAR - 88.2, z / SCAR + 31.9) - fade;
+            // Two finer layers break up its edge; most of a wall is nowhere near one.
+            if (scar > 0.34 && scar + 0.2 * noise.at(x / 70.0 + 12.4, z / 70.0 - 45.1) + 0.08 * noise.at(x / 24.0 - 6.7, z / 24.0 + 91.3) > 0.62) return OCHRE;
+        }
+        // Streaks gather below some stretches of the rim and leave others clean: evenly spread they read as a barcode.
+        return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : GREY_ICE;
+    }
+
+    /** A wall of basalt: dark, with a few grey streaks. */
+    static BlockState basaltWall(Noise noise, int x, int z, double streaks, int voxel) {
+        return streaks + 0.25 * noise.at(x / CLUMP - 23.1, z / CLUMP + 64.8) > 0.92 ? STONE : BASALT;
+    }
+
+    /**
+     * Whether basalt too gentle for a sheer face is a wall all the same: it is dark on steep slopes as well. It goes by the
+     * survey's slope, with a patchy edge from 40 to 50 degrees, not by block steps, which are rough close by and smooth far off.
+     */
+    static boolean steepBasalt(Noise noise, int x, int z, double slope, int voxel) {
+        double share = (slope - 0.84) / 0.36;
+        if (share <= 0 || share >= 1) return share >= 1;
+        // One place at every level up to 16-block voxels; beyond, a patch of 48 blocks is too small to see, and wider ones keep the share.
+        double wide = Math.max(STEEP_PATCH, 3.0 * voxel);
+        return 0.5 + 0.5 * noise.at(x / wide + 71.6, z / wide - 12.9) < share;
     }
 
     /**

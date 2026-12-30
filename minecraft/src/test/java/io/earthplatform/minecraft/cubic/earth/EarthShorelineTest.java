@@ -9,6 +9,7 @@ import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -16,7 +17,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -330,7 +330,7 @@ class EarthShorelineTest {
             this.tiffHeader = layout.header;
             this.blockMeta = layout.blockMeta;
 
-            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            this.server = LocalServers.create();
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.createContext("/terrarium/", this::serveTerrarium);
             server.createContext("/worldcover/", this::serveWorldCover);

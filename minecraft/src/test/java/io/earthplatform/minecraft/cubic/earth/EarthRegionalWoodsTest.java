@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.ImagerySource;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthForestV2Test.Forest;
 import io.earthplatform.minecraft.cubic.earth.EarthRegionalWoods.Country;
@@ -747,26 +748,34 @@ class EarthRegionalWoodsTest {
 
     /** The relief's rock is under the belt near by, so far mats must not lie over it. */
     @Test void farMatsLeaveTheReliefsRockBare() throws Exception {
-        for (double rise : new double[]{0.2, 0.95})
+        for (int relief = 2; relief <= 3; relief++) for (double rise : new double[]{0.2, 0.95})
             try (Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.GRASSLAND,
                     (dx, dz) -> Math.max(1300, Math.min(2300, 1800 + rise * dx)), EarthShorelineTest.biomes)) {
                 EarthGenerator plain = alps.generator(2, (cx, cz) -> 0), earth = alps.generator(2, (cx, cz) -> 0);
-                earth.enableReliefV2();
+                if (relief == 2) earth.enableReliefV2();
+                else earth.enableReliefV3();
                 int slope = (int) Math.round(rise * 2);
                 for (int voxel : new int[]{4, 8}) {
-                    int belt = 0, rock = 0, dark = 0, wrong = 0;
+                    int belt = 0, rock = 0, dark = 0, wrong = 0, faces = 0;
                     for (int dx = -160; dx < 160; dx += 5) for (int dz = -160; dz < 160; dz += 5) {
                         int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
                         if (!mats(plain.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null))) continue;
                         belt++;
+                        // Relief v3 draws the rock of sheer faces anew: needles lie there only where the ground near by is soil.
+                        Surface face = earth.surface(x, z, y, Integer.MIN_VALUE, MountainGround.SHEER, 1, null);
+                        if (!face.top().is(Blocks.GRASS_BLOCK) && !face.top().is(Blocks.MOSS_BLOCK)) {
+                            faces++;
+                            assertFalse(earth.surface(x, z, y, Integer.MIN_VALUE, MountainGround.SHEER, voxel, null).top().is(Blocks.SPRUCE_LEAVES));
+                        }
                         Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null), far = earth.surface(x, z, y, Integer.MIN_VALUE, slope, voxel, null);
                         boolean grass = near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.MOSS_BLOCK), mat = far.top().is(Blocks.SPRUCE_LEAVES);
                         if (!grass) rock++;
                         if (mat) dark++;
                         if (mat && !grass) wrong++;
                     }
-                    System.out.println("Belt on a slope of " + rise + ", voxel " + voxel + ": " + belt + " columns, " + rock + " bare near by, " + dark + " dark afar, " + wrong + " dark over rock");
+                    System.out.println("Relief v" + relief + ", belt on a slope of " + rise + ", voxel " + voxel + ": " + belt + " columns, " + rock + " bare near by, " + dark + " dark afar, " + wrong + " dark over rock, " + faces + " bare when sheer");
                     assertTrue(belt > 300, "" + belt);
+                    assertTrue(rise < 0.5 || faces > belt * 0.5, "bare faces: " + faces);
                     if (rise > 0.5) assertTrue(rock > belt * 0.5, "the fixture is steep: " + rock + " of " + belt);
                     else assertTrue(dark > belt * 0.3, dark + " of " + belt);
                     assertEquals(0, wrong, "voxel " + voxel);
@@ -800,7 +809,7 @@ class EarthRegionalWoodsTest {
         var jpg = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(colour, "jpg", jpg);
         byte[] tile = jpg.toByteArray();
-        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var server = LocalServers.create();
         server.createContext("/", exchange -> {
             exchange.sendResponseHeaders(200, tile.length);
             try (var out = exchange.getResponseBody()) { out.write(tile); }

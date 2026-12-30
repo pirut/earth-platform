@@ -37,7 +37,11 @@ import static io.earthplatform.geography.globe.ClassicTiff.scalar;
  */
 public final class ClimateSource implements AutoCloseable {
     public static final String DATASET_ID = "chelsa-v2.1-1981-2010";
-    public static final URI CHELSA = URI.create("https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/");
+    /**
+     * CHELSA's store since autumn 2026. The one before, os.zhdk.cloud.switch.ch, refuses every file. These are the same
+     * files to the byte, so a cache filled from the old address goes on being used.
+     */
+    public static final URI CHELSA = URI.create("https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/");
     public static final String ATTRIBUTION = "CHELSA V2.1 climatologies 1981-2010, Karger et al. 2017, Scientific Data 4:170122 (CC0 1.0)";
     /** Köppen-Geiger classes as CHELSA numbers them; 0 where there is no data. */
     public static final int AF = 1, AM = 2, AS = 3, AW = 4, BWK = 5, BWH = 6, BSK = 7, BSH = 8, CFA = 9, CFB = 10, CFC = 11,

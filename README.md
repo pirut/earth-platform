@@ -47,11 +47,14 @@ More: [Install guide](docs/INSTALL.md) (shaders, Macs, servers) · [Playing on t
 | [RGE ALTI](https://geoservices.ign.fr/rgealti) | Detailed heights across France | IGN, France | Licence Ouverte / Etalab 2.0 |
 | [GSI elevation tiles](https://maps.gsi.go.jp/development/ichiran.html) | Detailed heights across Japan | Geospatial Information Authority of Japan | Public Data License 1.0 |
 | [ESA WorldCover](https://esa-worldcover.org/) | Where forests, grass, desert, snow, wetlands and water lie | European Space Agency and the WorldCover consortium | CC BY 4.0 |
+| [Fields of The World](https://source.coop/ftw/global-data-2e) (off by default) | The outlines of real farm fields | Taylor Geospatial and contributors | CC BY 4.0 |
+| [WSF 3D](https://download.geoservice.dlr.de/WSF3D/files/global/) | How tall the distant skyline of cities stands, in worlds with the `streets-v4` city style | German Aerospace Center (DLR), Esch et al. | CC BY 4.0 |
 | [CHELSA](https://chelsa-climate.org/) | The real climate, which picks every biome | Karger et al., WSL | CC0 1.0 |
 | [JRC Global Surface Water](https://global-surface-water.appspot.com/) | Rivers and streams carved where water flows | European Commission JRC, Google, Copernicus | Free, without restriction |
 | [RESOLVE Ecoregions 2017](https://ecoregions.appspot.com/) | Each region's character, such as swamps and mangroves | RESOLVE, Dinerstein et al. | CC BY 4.0 |
 | [High Resolution Canopy Height Maps](https://registry.opendata.aws/dataforgood-fb-forests/) | How tall the trees stand, and where the giants grow | Meta and World Resources Institute | CC BY 4.0 |
 | [Global Lithological Map](https://doi.org/10.1029/2012GC004370) via [HydroATLAS](https://www.hydrosheds.org/hydroatlas) | The rock under each place: basalt, granite and the rest | Hartmann and Moosdorf; Linke et al. | CC BY 3.0 / CC BY 4.0 |
+| [Wikidata](https://www.wikidata.org/) | Which mountains are volcanoes | Wikidata contributors | CC0 1.0 |
 | [ISRIC SoilGrids 2.0](https://soilgrids.org/) | Peat and humus in northern forest soils | ISRIC - World Soil Information, Poggio et al. | CC BY 4.0 |
 | [NASA Blue Marble](https://visibleearth.nasa.gov/collection/1484/blue-marble) | The globe on the start and travel maps, and where bare ground is red | NASA Earth Observatory, Reto Stöckli | Public domain |
 | [Sentinel-2 cloudless](https://cloudless.eox.at) (optional, off by default) | Ground colors that match the view from space | EOX IT Services | See [CREDITS.md](CREDITS.md#ground-colours-optional-sentinel-2-cloudless) |

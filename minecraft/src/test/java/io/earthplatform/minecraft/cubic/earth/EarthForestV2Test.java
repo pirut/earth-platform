@@ -10,6 +10,7 @@ import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.CanopyFile;
 import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -211,6 +212,42 @@ class EarthForestV2Test {
         for (int voxel : new int[]{8, 16, 64}) {
             assertTrue(EarthForestV2.farCrowns(sparse, voxel, false).trees() <= 10, "cleared where the canopy reads nothing, at " + voxel);
             assertTrue(EarthForestV2.farCrowns(wood, voxel, false).trees() > 10, "woodland at " + voxel);
+        }
+    }
+
+    /** Forest to the west of the clearing's middle and Normandy's maize to its east, with both rules on. */
+    @Test void farFieldsAndFarCrownsBothHold() throws Exception {
+        try (Forest at = new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB,
+                (dx, dz) -> dx < 0 ? WorldCoverSource.TREE_COVER : WorldCoverSource.CROPLAND,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            long maize = 0;
+            var random = new java.util.Random(7);
+            while (FieldRules.Region.BOCAGE.crop(maize) != FieldRules.Crop.MAIZE || FieldRules.Region.BOCAGE.bound(maize) != FieldRules.Bound.NONE)
+                maize = random.nextLong();
+            long id = maize;
+            EarthGenerator plain = at.generator(2, (cx, cz) -> 20), fields = at.generator(2, (cx, cz) -> 20);
+            fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id, "30UYV_0_0-35518", 40), true);
+            int[] y = new int[2];
+            for (int level : new int[]{3, 4, 5}) {
+                int x = at.x + 600, z = at.z, wood = at.x - 600;
+                fields.ground(x, z, y);
+                Surface field = fields.farSurface(level, x, z, y[0], y[1], 0);
+                assertEquals(0, field.trees(), "no crowns on a field at level " + level);
+                assertFalse(field.top().is(plain.farSurface(level, x, z, y[0], y[1], 0).top().getBlock()), "the field shows at level " + level);
+                if (level == 3) {
+                    // Decided on the same surface as near by, so the far column takes that plot's colour.
+                    int fx = x, fz = z;
+                    FieldRules.Plot plot = fields.rules().decided(fx, fz, () -> fields.surface(fx, fz, y[0], y[1], 0, 8, null)).plot();
+                    assertTrue(plot.soil() != null && plot.farTop() != null, plot.toString());
+                    assertEquals(plot.farTop(), field.top());
+                }
+                fields.ground(wood, z, y);
+                Surface forest = fields.farSurface(level, wood, z, y[0], y[1], 0);
+                assertEquals(plain.farSurface(level, wood, z, y[0], y[1], 0), forest, "the wood beside the field at level " + level);
+                assertEquals(EarthForestV2.farCrowns(fields.surface(wood, z, y[0], y[1], 0, 1 << level, null), 1 << level, false).trees(),
+                        forest.trees(), "its crowns are converted at level " + level);
+                assertTrue(forest.trees() > 0);
+            }
         }
     }
 

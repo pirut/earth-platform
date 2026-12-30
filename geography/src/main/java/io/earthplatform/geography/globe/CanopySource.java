@@ -460,8 +460,9 @@ public final class CanopySource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Canopy height " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
-            if (bytes == null) return files.refused(base.resolve(name)) ? Header.REFUSED : Header.MISSING;
+            RangeFiles.FetchResult result = files.fetchOrMarkResult(base.resolve(name), 0, size, missing);
+            if (!result.isOk()) return result.isForbidden() ? Header.REFUSED : Header.MISSING;
+            byte[] bytes = result.bytes();
             try {
                 Header header = parse(bytes);
                 if (cached != null) DiskCache.save(cached, bytes);

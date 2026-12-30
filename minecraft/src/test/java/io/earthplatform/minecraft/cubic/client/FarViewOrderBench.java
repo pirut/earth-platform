@@ -17,6 +17,15 @@ import org.junit.jupiter.api.io.TempDir;
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_VIEW_ORDER_BENCH", matches = "1")
 class FarViewOrderBench {
+    /** The made-up surface terrain, offering stand-ins. */
+    private static final class Land extends SurfacePacketFixtures.Country {
+        Land() { super(0); }
+        @Override public boolean farPreviews(int level) { return level >= Far.PREVIEW_LEVEL; }
+        @Override public void farPreview(int level, int columnX, int columnZ, io.earthplatform.minecraft.cubic.gen.FarColumn out) {
+            farColumnCompact(level, columnX, columnZ, out);
+        }
+    }
+
     /** Ticks between shares of bytes (0 in process), and real columns and stand-ins the server makes a tick (0 for all asked for). */
     private static final int[][] SETTINGS = {{1, 200, 800}, {1, 50, 200}, {4, 200, 800}, {4, 50, 200}, {0, 0, 0}};
 
@@ -28,7 +37,7 @@ class FarViewOrderBench {
         for (int[] setting : SETTINGS) for (boolean teleport : new boolean[] {false, true}) for (boolean linked : halves) {
             int every = setting[0];
             Path world = Files.createTempDirectory(worlds, "world");
-            var pace = new FarViewOrderSim.Pace(new SurfacePacketFixtures.Country(0), setting[1], setting[2]);
+            var pace = new FarViewOrderSim.Pace(new Land(), setting[1], setting[2]);
             try (var sim = new FarViewOrderSim(pace, world, every, linked)) {
                 // Five seconds of the first view at the full rate, or as much of it at a quarter.
                 int load = every == 0 ? 3 : 100 * every;
@@ -56,7 +65,7 @@ class FarViewOrderBench {
 
     /** What one thread takes to make a real column and a stand-in here, for judging {@link #SETTINGS}. */
     private static String made() {
-        var generator = new SurfacePacketFixtures.Country(0);
+        var generator = new Land();
         double[] millis = new double[2];
         for (int kind = 0; kind < 2; kind++) for (int round = 0; round < 2; round++) {
             long start = System.nanoTime();

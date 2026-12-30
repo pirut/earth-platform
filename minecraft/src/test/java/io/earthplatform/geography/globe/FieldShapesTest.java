@@ -142,6 +142,12 @@ class FieldShapesTest {
             // Near the field's true north side, a step from the tile side, from both tiles.
             assertEquals(20 * UNIT, at(both, X, 4090, 1020).edgeMetres(), 0.05);
             assertEquals(20 * UNIT, at(both, X + 1, 6, 1020).edgeMetres(), 0.05);
+            // Looked for only a little way: the same within it, none beyond it, and the same field either way.
+            double lat = latitude(Y, 1020), lon = longitude(X, 4090);
+            assertEquals(both.at(lat, lon), both.at(lat, lon, 25 * UNIT));
+            assertEquals(FieldShapes.REACH, both.at(lat, lon, 10 * UNIT).edgeMetres());
+            assertEquals(FieldShapes.REACH, both.at(lat, lon, 0).edgeMetres());
+            assertEquals(both.at(lat, lon).id(), both.at(lat, lon, 0).id());
             // The true western end is in the first tile; the second tile's margin must not add one.
             assertEquals(10 * UNIT, at(both, X, 3010, 2000).edgeMetres(), 0.05);
             assertEquals(5 * UNIT, at(both, X + 1, 895, 2000).edgeMetres(), 0.05);

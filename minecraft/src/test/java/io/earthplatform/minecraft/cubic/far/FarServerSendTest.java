@@ -31,6 +31,8 @@ class FarServerSendTest {
         /** Holds a column up before its ground is read, after it was, and a stand-in. */
         volatile CountDownLatch hold, holdMade, holdStandIns;
         volatile boolean missing;
+        /** Whether the missing data is behind other failures, as it is when it comes off another thread. */
+        volatile boolean wrapped;
         /** Takes a millisecond over each column, so that some wait while others are made. */
         volatile boolean slow;
         /** Takes a little, by chance, before and after a column's ground is read. */
@@ -44,6 +46,11 @@ class FarServerSendTest {
             out[0] += raised;
         }
         @Override public boolean farPreviews(int level) { return true; }
+        private RuntimeException failure() {
+            if (!missing) return new IllegalStateException("made to fail");
+            var none = new MissingTerrainException("made to fail");
+            return wrapped ? new java.util.concurrent.CompletionException(new IllegalStateException(none)) : none;
+        }
         private static void await(CountDownLatch latch) {
             if (latch != null) try { latch.await(60, TimeUnit.SECONDS); } catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
         }
@@ -58,7 +65,7 @@ class FarServerSendTest {
             started.incrementAndGet();
             await(before);
             if (slow) java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);
-            if (fails) throw missing ? new MissingTerrainException("made to fail") : new IllegalStateException("made to fail");
+            if (fails) throw failure();
             uneven();
             super.farColumnCompact(level, columnX, columnZ, out);
             uneven();
@@ -112,12 +119,8 @@ class FarServerSendTest {
     private int count(String name) { return ((AtomicInteger) FakeViewer.get(FarServer.class, name, server)).get(); }
     /** The workers have nothing left to do, and neither count was thrown off. */
     private void idle() throws InterruptedException {
-        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(1)) {
-            boolean busy = false;
-            for (var pool : FakeViewer.pools(server)) busy |= pool.getActiveCount() > 0 || !pool.getQueue().isEmpty() || pool.getCompletedTaskCount() < pool.getTaskCount();
-            if (!busy) break;
+        for (long end = System.nanoTime() + 20_000_000_000L; !FakeViewer.idle(server); Thread.sleep(1))
             assertTrue(System.nanoTime() < end, "still at work: " + FakeViewer.pools(server));
-        }
         assertEquals(0, count("waitingColumns"));
         assertEquals(0, count("waitingJobs"));
     }
@@ -523,6 +526,31 @@ class FarServerSendTest {
                 assertEquals(java.util.Set.of(), wanted.get(who), "seed " + seed);
             }
         }
+    }
+
+    /** A failed column is given back at once; one whose data could not be had is kept for some seconds first. */
+    @Test void missingDataWrappedInOtherFailuresIsNotAFailedColumn() throws Exception {
+        land.missing = land.wrapped = true;
+        FakeViewer viewer = FakeViewer.at(0, 0, true);
+        long key = key(72);
+        land.failures.set(1);
+        ask(viewer, new long[] {key});
+        idle();
+        tick(viewer);
+        assertEquals(1, server.waiting(viewer.getUUID()));
+        for (int i = 0; i < 100; i++) tick(viewer);
+        assertEquals(0, server.waiting(viewer.getUUID()), "given back, to be asked for again");
+        ask(viewer, new long[] {key});
+        idle();
+        assertEquals(list(key), columns(tick(viewer)));
+    }
+
+    @Test void theCausesLookedThroughAreBounded() {
+        var first = new RuntimeException();
+        var second = new RuntimeException(first);
+        first.initCause(second);
+        assertFalse(FarServer.isMissingTerrain(second), "a chain that leads back to itself");
+        assertFalse(FarServer.isMissingTerrain(null));
     }
 
     @Test void whatAnOldRequestCameToLeavesTheNewOneAlone() throws Exception {
