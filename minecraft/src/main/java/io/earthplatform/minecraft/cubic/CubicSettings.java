@@ -217,7 +217,9 @@ public final class CubicSettings {
                 // Worlds made with real fields (#343) keep their farmland green and draw each field on it.
                 String farmland = farmlandVersion(properties.getProperty("earth.farmland", ""), file);
                 if (!farmland.isEmpty()) earth.enableGreenFarmland();
-                if (FARMLAND_FIELDS.equals(farmland) && land != null) earth.enableFields(fields(), !Boolean.getBoolean("earthplatform.earth.offline"));
+                // Fields come with Cities & Roads: the pin says which data they are drawn from, the cities whether they are.
+                if (FARMLAND_FIELDS.equals(farmland) && !cities.isEmpty() && land != null)
+                    earth.enableFields(fields(), !Boolean.getBoolean("earthplatform.earth.offline"));
                 // Worlds made before build 91 keep rainforest wherever Köppen has it (#369).
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds made before the green tree line keep snow under their last trees.
@@ -295,7 +297,7 @@ public final class CubicSettings {
         // Pinned only when off, so a world made without the setting, or with it on, has no such line and keeps coarse dirt.
         pinCoarseDirt(properties, coarseDirtOn());
         pinCaveLavaDepth(properties, caveLavaDepthSetting());
-        properties.setProperty("earth.farmland", FARMLAND_GREEN);
+        properties.setProperty("earth.farmland", FARMLAND_FIELDS);
         properties.setProperty("earth.tropics", TROPICS_SEASONAL);
         properties.setProperty("earth.treeLine", TREE_LINE_GREEN);
         // New worlds pin current detail versions; existing worlds keep their saved choices.
@@ -306,9 +308,12 @@ public final class CubicSettings {
         if (!name.isEmpty()) properties.setProperty("earth.homeName", name);
     }
 
-    /** The farmland pin of worlds made since build 89: all green, with no fallow patches of coarse dirt (#342). */
+    /** The farmland pin of worlds made from build 89 until real fields: all green, with no fallow patches of coarse dirt (#342). */
     static final String FARMLAND_GREEN = "green";
-    /** Green farmland with the real fields drawn on it (#343), and the data they are drawn from; set by hand so far. */
+    /**
+     * Green farmland with the real fields drawn on it (#343), and the data they are drawn from. New worlds pin it; its
+     * fields are drawn only with Cities & Roads on.
+     */
     static final String FARMLAND_FIELDS = EarthGenerator.FARMLAND_FIELDS;
 
     static String farmlandVersion(String value) {
