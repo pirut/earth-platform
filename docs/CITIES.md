@@ -8,7 +8,7 @@
 2. For a trip across continents, choose **BTE Dymaxion**. For identical before and after shots, make two Web Mercator worlds with the same home latitude, longitude and seed. Change only **Cities & Roads**. Web Mercator is true to scale at the home latitude.
 3. Use stock Photon with Iris and Sodium, or play without shaders. Give the game at least 6 GB with shaders. Start at 12 chunks and low far detail. Fly the route once and let nearby buildings and the distant skyline finish loading before recording. Press **F1** to hide the HUD.
 
-New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their existing style and three final mapped levels. Worlds with Cities & Roads off remain unchanged. The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
+New city saves pin `earth.cityStyle=horizon-v3`; older city saves retain their existing style and three final mapped levels. Saved worlds with Cities & Roads off remain unchanged; new ones have roads and bridges taken out of the ground (see `earthplatform.earth.roadless` in [FLAGS.md](FLAGS.md)). The waterfront style includes mapped piers and warm coastal appearances. Where conditions permit near developed shorelines, it also reshapes shallow beds. Existing worlds keep their terrain style. Suspension bridges are reconstructed where tower evidence exists; their approaches and cables use generic inferred geometry, so they may not match the real structure.
 
 ### Experimental: streets-v4
 

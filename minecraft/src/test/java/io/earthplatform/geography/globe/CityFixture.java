@@ -84,6 +84,16 @@ public final class CityFixture {
         return new Message().field(26, layer.number(40).number(4096).number(120).number(2)).toByteArray();
     }
 
+    /** A sea ({@code ocean}) or a {@code lake} with its number, as one ring. */
+    public static byte[] water(String kind, int id, int... ring) {
+        Message shape = new Message().number(9).delta(ring[0]).delta(ring[1]).number(ring.length / 2 - 1 << 3 | 2);
+        for (int i = 2; i < ring.length; i += 2) shape.delta(ring[i] - ring[i - 2]).delta(ring[i + 1] - ring[i - 1]);
+        Message feature = new Message().field(18, new byte[] {0, 0, 1, 1}).number(24).number(3).field(34, shape.number(15));
+        Message layer = new Message().text(10, "water").field(18, feature).text(26, "class").text(26, "id")
+                .field(34, new Message().text(10, kind)).field(34, new Message().number(40).number(id)).number(40).number(4096);
+        return new Message().field(26, layer).toByteArray();
+    }
+
     public static byte[] join(byte[]... layers) {
         Message all = new Message();
         for (byte[] layer : layers) all.writeBytes(layer);
@@ -106,7 +116,16 @@ public final class CityFixture {
 
     /** A tile saved from a given edition of the map. A world explored over months has several. */
     public static void write(Path world, int x, int y, byte[] bytes, String edition) throws IOException {
-        Path dir = Files.createDirectories(world.resolve("cities").resolve(CitySource.ID).resolve(Integer.toString(x)));
+        write(world.resolve("cities"), x, y, edition, bytes);
+    }
+
+    /** A tile of {@link RoadMap}, at its zoom, for worlds that have their roads taken out of the ground. */
+    public static void writeRoads(Path world, int x, int y, byte[] bytes) throws IOException {
+        write(world.resolve("roads"), x, y, "20260101_000000_pt", bytes);
+    }
+
+    private static void write(Path folder, int x, int y, String edition, byte[] bytes) throws IOException {
+        Path dir = Files.createDirectories(folder.resolve(CitySource.ID).resolve(Integer.toString(x)));
         try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
             out.writeUTF(edition);
             out.writeInt(bytes.length);
