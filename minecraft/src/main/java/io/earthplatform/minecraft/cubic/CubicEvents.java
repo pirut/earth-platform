@@ -57,13 +57,18 @@ public final class CubicEvents {
     }
 
     /**
-     * Fetches a landing's data, then sets off the horizon's stand-ins, whether or not the data could be had. Beside each
-     * other they shared the connection: over the United States the stand-ins took a third of it, and the traveller,
-     * who waits only for the landing's, stood in the old place seconds longer.
+     * Fetches a landing's data, then sets off the horizon's stand-ins if the trip is still {@code on}, and returns
+     * whether it is. Beside each other they shared the connection: over the United States the stand-ins took a third of
+     * it, and the traveller, who waits only for the landing's, stood in the old place seconds longer. So neither may
+     * those of a trip since replaced or called off, whose fetch ends beside the next trip's. Data that could not be had
+     * is no failure here ({@code prepareNear} logs it); one that throws ends the trip, and sets off nothing.
      */
-    static void nearThenStandIns(Runnable near, Runnable standIns) {
-        try { near.run(); }
-        finally { standIns.run(); }
+    static boolean nearThenStandIns(Runnable near, java.util.function.BooleanSupplier on, Runnable standIns) {
+        near.run();
+        if (!on.getAsBoolean()) return false;
+        try { standIns.run(); }
+        catch (RuntimeException failure) { EarthPlatformMod.LOGGER.warn("Could not set off the far stand-ins", failure); }
+        return true;
     }
 
     /** Fetches the data of the far stand-ins round a place and makes them ahead of a player arriving there, off-thread. */
@@ -669,11 +674,16 @@ public final class CubicEvents {
             // A famous place lands within sight of its view, which may stand kilometres off the point: fetch about there.
             boolean famous = !Double.isNaN(viewLatitude);
             int[] centre = famous ? withinSight(target, view) : target;
-            nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1], true), () -> standIns(earth, cubes, centre[0], centre[1]));
+            // A trip replaced or called off meanwhile (a world that closes calls them all off) goes no further: its
+            // stand-ins, search and far data would only share the connection with the next one's. Its spot is dropped.
+            java.util.function.BooleanSupplier on = () -> TRIPS.current(player.getUUID(), setOff.token);
+            if (!nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1], true), on, () -> standIns(earth, cubes, centre[0], centre[1])))
+                return centre;
             long prepared = System.nanoTime();
             String fetched = Downloads.since(before);
             before = Downloads.totals();
             int[] spot = landing(earth, centre, famous ? 2048 : 256, famous);
+            if (!on.getAsBoolean()) return centre;
             // The first real far ground round the spot, made while the cubes there are: sent with the landing (see sendWarmed).
             cubes.far().warmGround(spot[0], spot[1]);
             long landed = System.nanoTime();

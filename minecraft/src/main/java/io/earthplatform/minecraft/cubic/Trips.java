@@ -4,19 +4,20 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Server thread. Which trip each player is on now. A trip sets off with a token of its own; every
- * later step of it (its terrain fetch, a random trip's land search, its arrival) checks the token
- * is still the player's and is dropped if not, so a stale step never lands anyone. A newer trip
- * supersedes an older one, and calling a trip off (a personal spawn given up for the server's, a
- * death, another dimension) supersedes it with none. A trip dropped before it landed leaves its
- * wait, so a new try of the same place keeps its clock (see {@link ArrivalWait.Wait#carried}).
+ * Which trip each player is on now. Server thread, but for {@link #current}, which a trip's own fetch asks from its
+ * thread. A trip sets off with a token of its own; every later step of it (its terrain fetch, a random trip's land
+ * search, its arrival) checks the token is still the player's and is dropped if not, so a stale step never lands
+ * anyone. A newer trip supersedes an older one, and calling a trip off (a personal spawn given up for the server's, a
+ * death, another dimension) supersedes it with none. A trip dropped before it landed leaves its wait, so a new try of
+ * the same place keeps its clock (see {@link ArrivalWait.Wait#carried}).
  */
 public final class Trips {
     private record Carried(double latitude, double longitude, ArrivalWait.Wait waited) {}
 
-    private final Map<UUID, Long> current = new HashMap<>();
+    private final Map<UUID, Long> current = new ConcurrentHashMap<>();
     private final Map<UUID, Carried> carried = new HashMap<>();
     private long next;
 
@@ -27,7 +28,7 @@ public final class Trips {
         return token;
     }
 
-    /** Whether {@code token} is still the trip the player is on. */
+    /** Whether {@code token} is still the trip the player is on. Any thread. */
     public boolean current(UUID player, long token) {
         Long now = current.get(player);
         return now != null && now == token;
