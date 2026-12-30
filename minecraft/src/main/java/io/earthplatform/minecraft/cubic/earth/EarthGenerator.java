@@ -35,6 +35,7 @@ import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
+import io.earthplatform.minecraft.cubic.gen.Undergrowth;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -5716,6 +5717,18 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether this world's tropics follow rain and ecoregion as well as Köppen. */
     public boolean seasonalTropics() { return seasonalTropics; }
 
+    /** Whether forest in the tundra's climate is the taiga's and not a snowy grove; older worlds have the grove. */
+    private volatile boolean greenTreeLine;
+
+    /**
+     * Grows the woods next to the tree line on the same ground as those below, in a world pinned so before its first cube.
+     * Without it they are vanilla's grove, where snow lies, though the open ground over them has none: a white band.
+     */
+    public void enableGreenTreeLine() { greenTreeLine = true; }
+
+    /** Whether this world's last trees stand on green ground. */
+    public boolean greenTreeLine() { return greenTreeLine; }
+
     /** The real climate at a column and height, or one from latitude and height where there is none. */
     Local local(int x, int z, int y) { return local(x, z, y, true); }
 
@@ -8251,6 +8264,17 @@ public class EarthGenerator extends SurfaceGenerator {
         return BANDS[k < 35 ? 0 : k < 55 ? 1 : k < 65 ? 2 : k < 75 ? 3 : k < 85 ? 4 : k < 93 ? 5 : 6];
     }
 
+    /** Forest v2's woods have the plants of their own part of the world under them; every other column keeps its biome's. */
+    @Override @Nullable protected Undergrowth undergrowth(Surface surface, int x, int z) {
+        if (!forestV2 || surface.trees() <= EarthRegionalWoods.SCATTERED) return null;
+        int eco = ecoregion(x, z);
+        // Only one ecoregion's woods are told apart by their rain, so only there is the climate read.
+        Local local = eco == EarthRegionalWoods.RAIN_PARTED ? local(x, z, surfaceY(x, z)) : null;
+        return EarthRegionalWoods.undergrowth(EarthRegionalWoods.country(eco, local == null ? 0 : local.rain()), eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco), surface.biome());
+    }
+
+    @Override protected boolean wholePlants() { return forestV2; }
+
     /** Whether cacti grow wild at a column: only in the Americas, the Nearctic and Neotropic realms. */
     @Override protected boolean cacti(int x, int z) {
         if (!realms) return oldRegion(x, z, OldRegions::americas);
@@ -8828,12 +8852,15 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The forest of a climate: rainforest, bamboo, dry tropical woodland, pine, oak, birch, dark oak, cherry or taiga. */
     private Surface forest(Local local, double patch, int x, int z, int y, int voxel, ModdedBiomes modded) {
         if (forestV2 && EarthForestV2.aboveTreeLine(local)) return clearing(x, z, y, local, false, patch, false, 0, voxel, modded);
+        // The tree line has woods of its own. Old growth and giants are measured near only, so there they would stand
+        // on other ground than the same woods from afar.
+        boolean treeLine = (forestV2 || greenTreeLine) && (local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE);
         // Giant sequoias and coast redwoods among old conifers, on duff, in the real groves.
-        if (sequoias(x, z, y, voxel)) {
+        if (!treeLine && sequoias(x, z, y, voxel)) {
             boolean redwood = canopy == null || local.rain() < 1500 || local.temperature() >= 10.5;
             return new Surface(redwood ? modded.redwoodForest : modded.oldGrowthConifer, patch > -0.2 ? PODZOL : GRASS, DIRT, 70, 7, 0, 90, 100, true, Tree.SEQUOIA);
         }
-        if (oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
+        if (!treeLine && oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
             return new Surface(modded.oldGrowthConifer, patch > 0.3 ? PODZOL : GRASS, DIRT, 80, 8, 0, 110, 120, true);
         if (forestV2) {
             EarthRegionalWoods.Country country = country(x, z, local);
@@ -8851,7 +8878,24 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Forest near the treeline is the taiga's and the forest type map's kinds whatever the canopy map reads, or reads not:
         // the reading only thins it, so neither snow nor kind changes round a clearing or with the distance.
-        if (forestV2) local = woodClimate(local);
+        if (!treeLine) return climateForest(local, patch, x, z, modded);
+        // The last trees have snow under them where the open ground beside them has, and where it is so cold that all taiga does.
+        boolean snowy = coldSnowy(x, z, local);
+        if (snowy && !forestV2) return climateForest(local, patch, x, z, modded);
+        Local woods = woodClimate(local);
+        if (snowy) woods = new Local(woods.zone(), Math.min(woods.temperature(), SNOWY_TAIGA - 1), woods.warmest(), woods.rain(), woods.koppen());
+        Surface made = climateForest(woods, patch, x, z, modded);
+        if (forestV2) return made;
+        // Trees stay as thin at the tree line as v1 has them there, and too stunted for old growth's giants.
+        return new Surface(made.biome() == oldTaiga ? taiga : made.biome(), made.top(), made.under(), Math.min(made.trees(), TREE_LINE_TREES), made.spruce(), made.birch(),
+                made.grass(), made.flowers(), made.ferns(), made.broadleaf(), made.scrub());
+    }
+
+    /** Tree cover of the stunted woods at the tree line, in percent. */
+    private static final int TREE_LINE_TREES = 30;
+
+    /** The kinds of forest the forest type map and the climate choose. */
+    private Surface climateForest(Local local, double patch, int x, int z, ModdedBiomes modded) {
         double t = local.temperature();
         Surface typed = typed(local, patch, x, z, modded);
         if (typed != null) return typed;
@@ -8902,7 +8946,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 yield new Surface(patch > podzol && local.rain() > 500 ? oldTaiga : taiga, patch > podzol ? PODZOL : GRASS, DIRT, 75, 9, 1, 110, 120, true);
             }
             // Stunted trees at the treeline.
-            case TUNDRA, ICE -> new Surface(t < -5 ? modded.snowyConiferousForest : grove, GRASS, DIRT, 30, 10, 0, 60, 70, false);
+            case TUNDRA, ICE -> new Surface(t < -5 ? modded.snowyConiferousForest : grove, GRASS, DIRT, TREE_LINE_TREES, 10, 0, 60, 70, false);
         };
     }
 
