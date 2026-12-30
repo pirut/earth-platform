@@ -743,7 +743,7 @@ public final class CubicSettings {
         if (mapterhorn == null) {
             Path cache = cacheFolder().resolve(MapterhornElevation.DATASET_ID);
             try {
-                mapterhorn = new MapterhornElevation(MapterhornElevation.TILES, cover()::water, cache,
+                mapterhorn = new MapterhornElevation(MapterhornElevation.TILES, cover()::certainCode, cache,
                         !Boolean.getBoolean("earthplatform.earth.offline"), blocksKept(), 16, Duration.ofSeconds(30));
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the Mapterhorn elevation cache at " + cache, failure);

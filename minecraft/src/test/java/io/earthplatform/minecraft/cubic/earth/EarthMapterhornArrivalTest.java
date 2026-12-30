@@ -78,7 +78,7 @@ class EarthMapterhornArrivalTest {
                 // The composite: a bed at -8 m, and the same land some metres too high.
                 try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, LAT, LON,
                             (dx, dz) -> dx < -400 ? -8 : 12 + Math.max(0, dx) / 45, (dx, dz) -> dx < -400 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND);
-                     var layer = new MapterhornElevation(base, world.cover::water, disk.resolve("survey" + visit), true, 32, 8, Duration.ofSeconds(20))) {
+                     var layer = new MapterhornElevation(base, world.cover::certainCode, disk.resolve("survey" + visit), true, 32, 8, Duration.ofSeconds(20))) {
                     TerrariumTileSource tiles = TerrariumTileSource.overlay(world.tiles, layer);
                     var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(LAT, LON), tiles, world.cover, null, null, null,
                             new BareEarth(tiles, world.cover, disk.resolve("ground" + visit)));

@@ -202,26 +202,27 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: blo
 - Czechia: ČÚZK - Land Survey Office (CC BY 4.0)
 - Denmark: Klimadatastyrelsen, Danmarks Højdemodel (CC BY 4.0)
 - Finland: National Land Survey of Finland, Elevation model 2 m, 2025 (CC BY 4.0)
-- Germany: Baden-Württemberg: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0, https://www.lgl-bw.de/Produkte/3D-Produkte/Digitale-Gelaendemodelle/
-- Bavaria: Bayerische Vermessungsverwaltung - www.geodaten.bayern.de (CC BY 4.0)
-- Berlin: Geoportal Berlin, ATKIS DGM (dl-de/zero-2-0)
-- Brandenburg: © GeoBasis-DE/LGB, dl-de/by-2-0, https://data.geobasis-bb.de/geobasis/daten/dgm/tif/
-- Bremen: Landesamt GeoInformation Bremen (CC BY 4.0)
-- Hamburg: Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV), dl-de/by-2-0, https://metaver.de/trefferanzeige?docuuid=A39B4E86-15E2-4BF7-BA82-66F9913D5640
-- Hesse: Hessische Verwaltung für Bodenmanagement und Geoinformation (dl-de/zero-2-0)
-- Mecklenburg-Vorpommern: © GeoBasis-DE/M-V 2025 (CC BY 4.0)
-- Lower Saxony: LGLN 2025 (CC BY 4.0)
-- North Rhine-Westphalia: Geobasis NRW (dl-de/zero-2-0)
-- Rhineland-Palatinate: © GeoBasis-DE / LVermGeoRP 2025, dl-de/by-2-0, https://lvermgeo.rlp.de/geodaten-geoshop/open-data
-- Saarland: © GeoBasis DE/LVGL-SL 2025, dl-de/by-2-0, https://www.shop.lvgl.saarland.de/cloud/index.php/s/wWELJP3D5aRsrqi?path=%2FOD_DGM1_tiff_LK
-- Saxony: GeoSN, dl-de/by-2-0, https://www.geodaten.sachsen.de/downloadbereich-digitale-hoehenmodelle-4851.html
-- Saxony-Anhalt: © GeoBasis-DE / LVermGeo ST, dl-de/by-2-0, https://www.lvermgeo.sachsen-anhalt.de/de/gdp-dgm-dom-lsa.html
-- Schleswig-Holstein: © GeoBasis-DE/LVermGeo SH/CC BY 4.0
-- Thuringia: © GDI-Th, dl-de/by-2-0, https://tlbg.thueringen.de/geobasisdaten/3d-informationen/digitale-gelaendemodelle
+- Germany:
+  - Baden-Württemberg: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0, https://www.lgl-bw.de/Produkte/3D-Produkte/Digitale-Gelaendemodelle/
+  - Bavaria: Bayerische Vermessungsverwaltung - www.geodaten.bayern.de (CC BY 4.0)
+  - Berlin: Geoportal Berlin, ATKIS DGM (dl-de/zero-2-0)
+  - Brandenburg: © GeoBasis-DE/LGB, dl-de/by-2-0, https://data.geobasis-bb.de/geobasis/daten/dgm/tif/
+  - Bremen: Landesamt GeoInformation Bremen (CC BY 4.0)
+  - Hamburg: Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV), dl-de/by-2-0, https://metaver.de/trefferanzeige?docuuid=A39B4E86-15E2-4BF7-BA82-66F9913D5640
+  - Hesse: Hessische Verwaltung für Bodenmanagement und Geoinformation (dl-de/zero-2-0)
+  - Mecklenburg-Vorpommern: © GeoBasis-DE/M-V 2025 (CC BY 4.0)
+  - Lower Saxony: LGLN 2025 (CC BY 4.0)
+  - North Rhine-Westphalia: Geobasis NRW (dl-de/zero-2-0)
+  - Rhineland-Palatinate: © GeoBasis-DE / LVermGeoRP 2025, dl-de/by-2-0, https://lvermgeo.rlp.de/geodaten-geoshop/open-data
+  - Saarland: © GeoBasis DE/LVGL-SL 2025, dl-de/by-2-0, https://www.shop.lvgl.saarland.de/cloud/index.php/s/wWELJP3D5aRsrqi?path=%2FOD_DGM1_tiff_LK
+  - Saxony: GeoSN, dl-de/by-2-0, https://www.geodaten.sachsen.de/downloadbereich-digitale-hoehenmodelle-4851.html
+  - Saxony-Anhalt: © GeoBasis-DE / LVermGeo ST, dl-de/by-2-0, https://www.lvermgeo.sachsen-anhalt.de/de/gdp-dgm-dom-lsa.html
+  - Schleswig-Holstein: © GeoBasis-DE/LVermGeo SH/CC BY 4.0
+  - Thuringia: © GDI-Th, dl-de/by-2-0, https://tlbg.thueringen.de/geobasisdaten/3d-informationen/digitale-gelaendemodelle
 - Luxembourg: Administration du cadastre et de la topographie (CC0)
 - New Zealand: sourced from the LINZ Data Service and licensed for reuse under CC BY 4.0
 - Norway: © Kartverket (CC BY 4.0)
-- Spain: MDT02, MDT05 and LiDAR 3rd coverage, CC BY 4.0 scne.es
+- Spain: MDT02, MDT05, MDT50 and LiDAR 3rd coverage, CC BY 4.0 scne.es
 - sea and lakes: Copernicus DEM GLO-30.
 
 Licenses: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), [dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0), [dl-de/zero-2-0](https://www.govdata.de/dl-de/zero-2-0). Changes: Mapterhorn resampled and merged the surveys; its tiles (tiles.mapterhorn.com) are read only where you play, cached on disk, resampled by Earth Platform to the game's own map grid and blended into the elevation above, which keeps the sea and the water of harbours. The [area generator](geography/tools/mapterhorn-areas.py) lists where every survey may be used; nothing else is asked for. Turn it off with `-Dearthplatform.earth.mapterhorn=false`.

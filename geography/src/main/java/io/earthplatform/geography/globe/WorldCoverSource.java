@@ -94,7 +94,15 @@ public final class WorldCoverSource implements AutoCloseable {
      * The class code at a latitude and longitude, read at an overview (0 for full resolution,
      * each step halving it, up to {@value #MAX_OVERVIEW}); 0 where there is no data.
      */
-    public int code(double latitude, double longitude, int overview) {
+    public int code(double latitude, double longitude, int overview) { return code(latitude, longitude, overview, false); }
+
+    /**
+     * As {@link #code(double, double, int)}, but missing where it has no data only because the server refused the file, as a
+     * filtered network does. Such a file is asked for again later. For what is kept once it is made.
+     */
+    public int certainCode(double latitude, double longitude, int overview) { return code(latitude, longitude, overview, true); }
+
+    private int code(double latitude, double longitude, int overview, boolean certain) {
         if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported WorldCover overview " + overview);
         if (!(Math.abs(latitude) <= 90) || !Double.isFinite(longitude)) throw new IllegalArgumentException("Invalid position " + latitude + ", " + longitude);
         longitude = wrap(longitude);
@@ -118,43 +126,18 @@ public final class WorldCoverSource implements AutoCloseable {
         long key = blockKey(square, overview, (int) (py >> 10), (int) (px >> 10));
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 60);
         if (cached.keys[slot] != key) {
-            cached.blocks[slot] = block(square, overview, (int) (py >> 10), (int) (px >> 10));
+            byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10));
+            if (read == REFUSED_BLOCK) {
+                // Not remembered: the file may be there when the server is asked again.
+                if (certain) throw new MissingTerrainException("Land cover " + name(south, west) + " was refused");
+                return NO_DATA;
+            }
+            cached.blocks[slot] = read;
             cached.keys[slot] = key;
         }
         byte[] block = cached.blocks[slot];
         if (block.length == 0) return NO_DATA;
         return block[(int) ((py & 1023) << 10 | (px & 1023))] & 0xFF;
-    }
-
-    /**
-     * As {@link #code(double, double, int)}, but missing where it has no data only because the server refused the file, as a
-     * filtered network does. Such a file is asked for again later. For what is kept once it is made.
-     */
-    int certainCode(double latitude, double longitude, int overview) {
-        int code = code(latitude, longitude, overview);
-        if (code != NO_DATA) return code;
-        int south = Math.min(90 - SQUARE, Math.floorDiv((int) Math.floor(latitude), SQUARE) * SQUARE);
-        int west = Math.floorDiv((int) Math.floor(wrap(longitude)), SQUARE) * SQUARE, square = square(south, west);
-        Header header = header(square);
-        if (header == Header.REFUSED) {
-            CompletableFuture<Header> refused = headers.get(square);
-            if (refused != null && refused.isDone() && !refused.isCompletedExceptionally() && refused.join() == Header.REFUSED) headers.remove(square, refused);
-            recent.remove();
-            throw new MissingTerrainException("Land cover " + name(south, west) + " was refused");
-        }
-        if (header == Header.MISSING) return NO_DATA;
-        // An earlier refusal may be what this thread's last blocks hold: such a block is empty.
-        for (byte[] block : recent.get().blocks) if (block != null && block.length == 0) {
-            recent.remove();
-            return code(latitude, longitude, overview);
-        }
-        return NO_DATA;
-    }
-
-    /** Whether a place is water, as it also is off the coast where the map ends; missing, rather than either, while the land cover cannot be read. */
-    public boolean water(double latitude, double longitude, int overview) {
-        int code = certainCode(latitude, longitude, overview);
-        return code == WATER || code == NO_DATA;
     }
 
     /**
@@ -276,6 +259,10 @@ public final class WorldCoverSource implements AutoCloseable {
         /** Nothing for now: the server refused the file, which it may well have. */
         static final Header REFUSED = new Header(new Level[0], false);
     }
+    /** What every block of a refused file is. */
+    private static final byte[] REFUSED_BLOCK = new byte[0];
+    /** When a refused file is asked for again, by its square. */
+    private final Map<Integer, Long> refusedUntil = new ConcurrentHashMap<>();
 
     private static int square(int south, int west) { return (south + 90) * 1000 + (west + 180); }
     private static int south(int square) { return square / 1000 - 90; }
@@ -291,6 +278,7 @@ public final class WorldCoverSource implements AutoCloseable {
 
     private byte[] block(int square, int overview, int row, int column) {
         Header header = header(square);
+        if (header == Header.REFUSED) return REFUSED_BLOCK;
         if (header.levels.length == 0) return new byte[0];
         Level level = header.levels[overview];
         int across = Math.ceilDiv(level.width, level.tileWidth);
@@ -311,7 +299,14 @@ public final class WorldCoverSource implements AutoCloseable {
     private Header header(int square) {
         // Read already, nearly always: no name to spell and nothing to wait for.
         CompletableFuture<Header> have = headers.get(square);
-        if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
+        if (have != null && have.isDone() && !have.isCompletedExceptionally()) {
+            Header header = have.join();
+            if (header != Header.REFUSED) return header;
+            // Kept until its wait is over, so all who ask meanwhile get the same answer.
+            Long until = refusedUntil.get(square);
+            if (until != null && System.nanoTime() - until < 0) return header;
+            headers.remove(square, have);
+        }
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(square, mine);
         if (shared == null) {
             try { mine.complete(readHeader(square)); }
@@ -343,8 +338,13 @@ public final class WorldCoverSource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Land cover " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
-            if (bytes == null) return missing == null || RangeFiles.settledMissing(missing, true) ? Header.MISSING : Header.REFUSED;
+            RangeFiles.FetchResult answer = files.fetchOrMarkResult(base.resolve(name), 0, size, missing);
+            if (answer.isNotFound()) return Header.MISSING;
+            if (!answer.isOk()) {
+                refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
+                return Header.REFUSED;
+            }
+            byte[] bytes = answer.bytes();
             try {
                 Header header = parse(bytes);
                 if (cached != null) DiskCache.save(cached, bytes);
@@ -456,6 +456,12 @@ public final class WorldCoverSource implements AutoCloseable {
     }
 
     public record Stats(long downloads, long diskHits, long failures, int residentBlocks) {}
+
+    /** For tests: as when the wait after every refusal is over. */
+    void forgetRefusals() {
+        files.forgetRefusals();
+        refusedUntil.clear();
+    }
 
     @Override public void close() { files.close(); }
 }

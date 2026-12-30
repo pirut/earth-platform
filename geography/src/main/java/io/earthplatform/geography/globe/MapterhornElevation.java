@@ -43,14 +43,18 @@ import java.util.function.Supplier;
  * <p>Mapterhorn writes 0 for the sea, for a place without data, and for ground at sea level alike. A reading
  * more than {@link #NEAR_SEA} from 0 is ground and always wins. One nearer is ground too beside a deep pit, or
  * where low ground meets 0 over an old pit of the composite's. Elsewhere the composite's open sea stays
- * exactly 0, as some surveys read the water's own height there; its sea bed stays too, and gives way bit by bit
- * from {@link #AT_SEA} to {@link #NEAR_SEA}; its land gives way unless the survey has a
- * hole there and the land is too high to be sea ({@link #hole}).
+ * exactly 0, as some surveys read the water's own height there; its sea bed stays too, but gives way to what the land
+ * cover has as dry, a marsh or a polder, unless the survey has a hole there; its land gives way unless the survey
+ * has a hole there and the land is too high to be sea ({@link #hole}).
  *
  * <p>In harbours and river mouths some surveys read the water well above 0, up to 4 m in Barcelona. So where the
  * composite has the sea or its bed and the land cover says water, a reading up to {@link #HIGH_WATER} is that water's
  * and the composite stays: otherwise the basins would be ground, level with the quays. Readings down to
  * {@link #DEEP} over the composite's open sea are told the same way, as some surveys have patches of it some metres down.
+ *
+ * <p>Some surveys keep the decks of bridges, which would dam the water below. So the composite's sea also stays under what
+ * stands high between water on both sides ({@link Surroundings#deck}), unless the land cover has mostly ground on it: water
+ * and built-up land can be a bridge. Piers and breakwaters up to {@link #TALL} stay, and so do skerries with grass or rock on them.
  *
  * <p>A listed tile the server lacks (404) leaves the composite. Any other answer that is not a sound tile
  * fails the places that need it until it is asked for again, and nothing else.
@@ -82,7 +86,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         Luxembourg: Administration du cadastre et de la topographie (CC0);
         New Zealand: sourced from the LINZ Data Service and licensed for reuse under CC BY 4.0;
         Norway: © Kartverket (CC BY 4.0);
-        Spain: MDT02, MDT05 and LiDAR 3rd coverage, CC BY 4.0 scne.es;
+        Spain: MDT02, MDT05, MDT50 and LiDAR 3rd coverage, CC BY 4.0 scne.es;
         sea and lakes: Copernicus DEM GLO-30.
         Licences: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ ; dl-de/by-2-0 https://www.govdata.de/dl-de/by-2-0 ;
         dl-de/zero-2-0 https://www.govdata.de/dl-de/zero-2-0
@@ -102,14 +106,17 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     /** The part of a listed tile, from an edge with one not listed, over which the source eases in. */
     static final double EDGE = 1.0 / 16;
     /**
-     * Metres from 0 within which a reading may be the sea, a hole or ground. Over a sea bed it counts for nothing up
-     * to {@link #AT_SEA} and whole from here on. Between lies a step of the coarsest source tiles' heights, 1 m, so
-     * that their rounding cannot turn sea into ground.
+     * Metres from 0 within which a reading may be the sea, a hole or ground.
      */
     static final float NEAR_SEA = 1.5f;
+    /** A lone 0 is mended where the ground round it is further below the sea than this. */
     private static final float AT_SEA = .5f;
     /** Metres above 0 up to which a reading over the composite's sea is asked of the land cover: water, or ground. */
     static final float HIGH_WATER = 5;
+    /** Metres above 0 that some part of a bridge's width must pass: most quays, piers and breakwaters are lower, and so may be a bridge's ends. */
+    static final float TALL = 7;
+    /** Metres above 0 that a deck of more than usual width must pass: by Cadiz the survey has a bridge's pylons and deck as one hill. */
+    private static final float VERY_TALL = 20;
     /** A reading below this near by is a pit's or a polder's, dug below any sea bed the composite could have right. */
     private static final float DEEP = -10;
     /** In a hole the composite's land gives way whole up to the first of these heights, and stays whole from the second on. */
@@ -125,7 +132,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     private static final long REFUSED_NANOS = Duration.ofSeconds(30).toNanos();
 
     private final URI base;
-    private final Water water;
+    private final Cover cover;
     private final Path cacheRoot;
     private final boolean allowNetwork;
     private final RangeFiles files;
@@ -134,14 +141,15 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     private final Map<String, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
     private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
 
-    /** Tells water from ground. */
+    /** What covers the land. */
     @FunctionalInterface
-    public interface Water {
+    public interface Cover {
         /**
-         * Whether a place is water, by land cover some 10 m to a pixel, halved {@code overview} times. It must fail with
-         * {@link MissingTerrainException} rather than guess while it cannot be read.
+         * The class at a place as {@link WorldCoverSource} numbers them, {@link WorldCoverSource#NO_DATA} off the coast where the
+         * map ends; pixels some 10 m wide, halved {@code overview} times. It must fail with {@link MissingTerrainException}
+         * rather than guess while it cannot be read.
          */
-        boolean at(double latitude, double longitude, int overview);
+        int at(double latitude, double longitude, int overview);
     }
 
     /** One of Mapterhorn's tiles. */
@@ -170,17 +178,17 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
 
     /**
      * @param base             URI prefix of the tiles, {@link #TILES}
-     * @param water            tells a harbour's water from low ground where the composite has the sea
+     * @param cover            tells water from ground where the composite has the sea
      * @param cacheRoot        optional disk cache directory, or null for memory only
      * @param allowNetwork     false reads only the disk cache
      * @param maxTilesInMemory decoded source tiles kept (1 MiB each)
      */
-    public MapterhornElevation(URI base, Water water, Path cacheRoot, boolean allowNetwork, int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+    public MapterhornElevation(URI base, Cover cover, Path cacheRoot, boolean allowNetwork, int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
         if (!base.toString().endsWith("/")) throw new IllegalArgumentException("Mapterhorn base URI must end with /");
         if (maxTilesInMemory < 1 || maxConcurrentTransfers < 1 || timeout.isNegative() || timeout.isZero()) throw new IllegalArgumentException("Invalid Mapterhorn source budget");
         if (cacheRoot != null) Files.createDirectories(cacheRoot);
         this.base = base;
-        this.water = java.util.Objects.requireNonNull(water);
+        this.cover = java.util.Objects.requireNonNull(cover);
         this.cacheRoot = cacheRoot;
         this.allowNetwork = allowNetwork;
         this.kept = maxTilesInMemory;
@@ -204,16 +212,23 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     @Override public void refine(int zoom, int x, int y, float[] values, Object plan) {
         Readings readings = plan instanceof Readings ahead ? ahead : read(zoom, x, y);
         if (readings.metres == null) return;
+        Surroundings round = null;
         for (int at = 0; at < values.length; at++) {
             float metres = readings.metres[at], own = values[at], share = readings.shares == null ? 1 : readings.shares[at];
             if (Float.isNaN(metres) || share <= 0) continue;
             byte near = readings.near[at];
-            if (own <= 0 && metres <= HIGH_WATER && mayBeWater(metres, own, near) && water(zoom, x, y, at)) continue;
+            if (coverDecides(metres, own, near)) {
+                if (round == null) round = new Surroundings(zoom, x, y, readings.metres, readings.near, values);
+                int code = round.cover(at);
+                if (water(code) && metres <= HIGH_WATER) continue;
+                if (round.deck(at)) continue;
+                // A marsh or a polder: dry, and the survey has a height for it. Exactly 0 is one only over a shallow bed: Husum's fields have many.
+                if (own < 0 && (metres != 0 || own >= DEEP)) near = 0;
+            }
             if (near != 0 && own <= 0 && !(near > NO_BED && own < DEEP)) {
                 // The composite's sea wins, and stays as it was: exactly 0 tells open sea from ground at sea level.
                 // Some surveys read the water: at -1 m in the Cook Strait, at 1.5 m by Cadiz. So open sea needs clear ground to give way.
-                if (Math.abs(metres) <= AT_SEA || own == 0 && metres > -NEAR_SEA) continue;
-                metres = own + smooth((Math.abs(metres) - AT_SEA) / (NEAR_SEA - AT_SEA)) * (metres - own);
+                if (metres > -NEAR_SEA) continue;
             }
             if ((near == HOLE || near == HOLE + NO_BED) && own > 0) metres = hole(metres, own);
             float result = share == 1 ? metres : own + share * (metres - own);
@@ -221,20 +236,114 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         }
     }
 
-    /** Whether a low height over the composite's sea is one the land cover must settle: the rules for heights near 0 do not. */
-    private static boolean mayBeWater(float metres, float own, byte near) {
+    /** Whether it matters what the land cover has: where the composite has the sea or its bed, and nothing is asked of it elsewhere. */
+    private static boolean coverDecides(float metres, float own, byte near) {
+        // Under the bridge at Cadiz the composite's sea is a few centimetres above 0 in places.
+        if (own > 0) return own <= NEAR_SEA && metres > HIGH_WATER;
         if (metres > NEAR_SEA) return true;
         // Off Barcelona the survey has discs of the sea at -3.25 m. A pond in a polder looks the same, but there the composite is never exactly 0.
         if (metres <= -NEAR_SEA) return own == 0 && metres >= DEEP;
-        if (own < DEEP && (near == 0 || near > NO_BED)) return false;
-        return metres > AT_SEA || near == 0;
+        // Beside a pit the survey has the ground, but for a harbour's water; elsewhere open sea stays, and so does the bed in a hole.
+        if (near == 0) return own >= DEEP;
+        if (own == 0) return false;
+        return metres != 0 || (own < DEEP ? near > NO_BED : near == SHORE || near == SHORE + NO_BED);
     }
 
-    /** Whether the land cover has water at a pixel's middle, read at pixels about as wide as the tile's. */
-    private boolean water(int zoom, int x, int y, int at) {
-        double side = SIZE * (double) (1L << zoom);
-        double across = ((double) x * SIZE + at % SIZE + 0.5) / side, down = ((double) y * SIZE + at / SIZE + 0.5) / side;
-        return water.at(Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * down)))), across * 360 - 180, Math.max(0, 14 - zoom));
+    private static boolean water(int code) { return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA; }
+
+    /** The land cover has bridges as the water below or as built-up. */
+    private static boolean likeDeck(int code) { return water(code) || code == WorldCoverSource.BUILT_UP; }
+
+    /** What lies round a tile's pixels, read only once a pixel asks. */
+    private final class Surroundings {
+        final int zoom, x, y, reach, width;
+        final float[] metres, own;
+        final byte[] near;
+        /** Heights and land cover codes with {@link #reach} pixels more on every side; a code is {@link #UNREAD} until asked for. */
+        float[] wide;
+        final byte[] codes;
+        /** Counts of heights over {@link #TALL}, from a summed-area table. */
+        int[] tall;
+        int row = Integer.MIN_VALUE;
+        double latitude;
+        static final byte UNREAD = -1;
+
+        /** @param own what the composite has, as long as no pixel of it that is still to be asked for has changed */
+        Surroundings(int zoom, int x, int y, float[] metres, byte[] near, float[] own) {
+            this.zoom = zoom;
+            this.x = x;
+            this.y = y;
+            this.metres = metres;
+            this.near = near;
+            this.own = own;
+            // Twice as far as for heights near 0: a wide deck's one side from its other.
+            this.reach = 2 * MapterhornElevation.reach(zoom) + 1;
+            this.width = SIZE + 2 * reach;
+            this.codes = new byte[width * width];
+            Arrays.fill(codes, UNREAD);
+        }
+
+        /** The land cover at a pixel's middle, read at pixels about as wide as the tile's. */
+        int cover(int at) { return coverAt((at / SIZE + reach) * width + at % SIZE + reach); }
+
+        private int coverAt(int at) {
+            if (codes[at] != UNREAD) return codes[at];
+            double side = SIZE * (double) (1L << zoom);
+            int j = at / width - reach;
+            if (j != row) {
+                latitude = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * ((double) y * SIZE + j + 0.5) / side))));
+                row = j;
+            }
+            double across = ((double) x * SIZE + at % width - reach + 0.5) / side;
+            int code = cover.at(latitude, across * 360 - 180, Math.max(0, 14 - zoom));
+            codes[at] = (byte) code;
+            return code;
+        }
+
+        /**
+         * Whether a pixel is part of a bridge: along one of four lines through it there is water on both sides, no further
+         * apart than a bridge is wide, and between them something {@link #TALL} and more water and built-up land than ground
+         * in the land cover, which has single pixels of a bridge as bare ground. All of a line between its two waters gets
+         * the same answer, whichever tile it is in.
+         */
+        boolean deck(int at) {
+            int i = at % SIZE + reach, j = at / SIZE + reach;
+            if (wide == null) look();
+            if (count(tall, width + 1, i - reach, j - reach, 2 * reach + 1) == 0) return false;
+            int usual = MapterhornElevation.reach(zoom) + 2;
+            for (int line = 0; line < 4; line++) {
+                int right = line == 0 ? 0 : 1, down = line == 1 ? 0 : line == 3 ? -1 : 1;
+                int apart = 0, like = likeDeck(cover(at)) ? 1 : -1;
+                float highest = wide[j * width + i];
+                for (int way = -1; way <= 1; way += 2) {
+                    int steps = 1;
+                    for (; apart + steps <= reach; steps++) {
+                        int there = (j + way * steps * down) * width + i + way * steps * right;
+                        float m = wide[there];
+                        if (!(m > HIGH_WATER) && water(coverAt(there))) break;
+                        if (m > highest) highest = m;
+                        like += likeDeck(coverAt(there)) ? 1 : -1;
+                    }
+                    apart += steps;
+                }
+                if (apart <= reach && like > 0 && highest > (apart <= usual ? TALL : VERY_TALL)) return true;
+            }
+            return false;
+        }
+
+        /** Reads what the tile's pixels that may be a deck need of the tiles round it. */
+        private void look() {
+            Box[] wanted = new Box[9];
+            for (int at = 0; at < metres.length; at++) {
+                int i = at % SIZE, j = at / SIZE;
+                if (i >= reach && i < SIZE - reach && j >= reach && j < SIZE - reach) continue;
+                if (!Float.isNaN(metres[at]) && coverDecides(metres[at], own[at], near[at])) wantRound(wanted, i, j, reach);
+            }
+            wide = around(zoom, x, y, metres, reach, wanted);
+            int side = width + 1;
+            tall = new int[side * side];
+            for (int j = 0; j < width; j++) for (int i = 0; i < width; i++) add(tall, (j + 1) * side + i + 1, side, wide[j * width + i] > TALL);
+        }
     }
 
     /** The source tiles a tile reads: one, or for zoom 11 at the edge of the list one for each listed quarter. */
@@ -275,10 +384,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             whole &= m > HIGH_WATER || m < DEEP;
             if (!(Math.abs(m) <= NEAR_SEA)) continue;
             any = true;
-            int i = at % SIZE, j = at / SIZE, dx = i < reach ? -1 : i >= SIZE - reach ? 1 : 0, dy = j < reach ? -1 : j >= SIZE - reach ? 1 : 0;
-            if (dx != 0) want(wanted, dx, 0, i, j, reach);
-            if (dy != 0) want(wanted, 0, dy, i, j, reach);
-            if (dx != 0 && dy != 0) want(wanted, dx, dy, i, j, reach);
+            wantRound(wanted, at % SIZE, at / SIZE, reach);
         }
         if (any) judge(around(zoom, x, y, metres, reach, wanted), reach, metres, near);
         float[] shares = share(AREAS, zoom, x, y);
@@ -295,6 +401,14 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             int half = SIZE / 2;
             return new Box(across * half, down * half, across * half + half - 1, down * half + half - 1);
         }
+    }
+
+    /** Adds what lies within {@code reach} of a pixel to the parts wanted of the tiles round its own. */
+    private static void wantRound(Box[] wanted, int i, int j, int reach) {
+        int dx = i < reach ? -1 : i >= SIZE - reach ? 1 : 0, dy = j < reach ? -1 : j >= SIZE - reach ? 1 : 0;
+        if (dx != 0) want(wanted, dx, 0, i, j, reach);
+        if (dy != 0) want(wanted, 0, dy, i, j, reach);
+        if (dx != 0 && dy != 0) want(wanted, dx, dy, i, j, reach);
     }
 
     /** Adds what lies within {@code reach} of a pixel to the part wanted of the tile {@code dx}, {@code dy} away. */
@@ -421,10 +535,12 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         return metres;
     }
 
-    /** Whether half a metre, the rounding of whole metres, may part a height in a quarter from its side of {@link #NEAR_SEA}. */
+    /** Whether half a metre, the rounding of whole metres, may part a height in a quarter from its side of {@link #NEAR_SEA} or {@link #HIGH_WATER}. */
     private static boolean unsure(float[] metres, Box quarter) {
-        for (int j = quarter.top; j <= quarter.bottom; j++) for (int i = quarter.left; i <= quarter.right; i++)
-            if (Math.abs(Math.abs(metres[j * SIZE + i]) - NEAR_SEA) <= .5f) return true;
+        for (int j = quarter.top; j <= quarter.bottom; j++) for (int i = quarter.left; i <= quarter.right; i++) {
+            float m = metres[j * SIZE + i];
+            if (Math.abs(Math.abs(m) - NEAR_SEA) <= .5f || Math.abs(m - HIGH_WATER) <= .5f) return true;
+        }
         return false;
     }
 
