@@ -235,6 +235,168 @@ class CitySourceTest {
         assertTrue(snapshot.tile().roads.getFirst().bridge());
     }
 
+    @Test void aTileBrokenOffOnTheWayIsAskedForAgain(@TempDir Path cache) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var count = new AtomicInteger();
+        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
+        server.createContext("/planet/", request -> {
+            boolean latest = request.getRequestURI().getPath().endsWith("latest");
+            byte[] answer = latest ? "/planet/20260102_000000_pt/".getBytes(java.nio.charset.StandardCharsets.UTF_8) : CityFixture.road("", "minor");
+            request.sendResponseHeaders(200, answer.length);
+            if (!latest && count.incrementAndGet() % 4 != 3) {
+                request.getResponseBody().write(answer, 0, answer.length / 2);
+                request.close();
+                return;
+            }
+            try (var out = request.getResponseBody()) { out.write(answer); }
+        });
+        server.start();
+        try {
+            assertEquals(1, new CityTiles(cache, uri, true).at(5,7).tile().roads.size());
+            assertEquals(3, count.get());
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(uri);
+        }
+    }
+
+    /** The city host is asked for little: its one connection timing out on a full line is no outage. Takes its 12 s. */
+    @Test void aConnectionThatDoesNotOpenIsTriedAgain(@TempDir Path cache) throws Exception {
+        URI other = URI.create("https://other.example/tile");
+        try (var server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+             var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var uri = URI.create("http://127.0.0.1:" + server.getLocalPort() + "/planet/");
+            // With its queue full, whoever connects next hears nothing.
+            var queued = new java.util.ArrayList<java.net.Socket>();
+            for (int i = 0; i < 4; i++) {
+                var socket = new java.net.Socket();
+                queued.add(socket);
+                try { socket.connect(server.getLocalSocketAddress(), 200); } catch (java.net.SocketTimeoutException full) { break; }
+            }
+            try {
+                var tile = threads.submit(() -> new CityTiles(cache, uri, true).at(5,7));
+                for (int i = 0; i < 123; i++) { Thread.sleep(100); HostBackoff.heard(other); }
+                threads.submit(() -> {
+                    while (true) {
+                        var socket = server.accept();
+                        threads.submit(() -> { serve(socket); return null; });
+                    }
+                });
+                assertEquals(1, tile.get(20, java.util.concurrent.TimeUnit.SECONDS).tile().roads.size());
+            } finally {
+                for (var socket : queued) socket.close();
+                server.close();
+                HostBackoff.clear(uri);
+                HostBackoff.clear(other);
+            }
+        }
+    }
+
+    /** One request to a connection. */
+    private static void serve(java.net.Socket socket) throws IOException {
+        try (socket) {
+            var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream()));
+            String first = in.readLine();
+            if (first == null) return;
+            for (String line = in.readLine(); line != null && !line.isEmpty(); ) line = in.readLine();
+            byte[] answer = first.contains("latest") ? "/planet/20260102_000000_pt/".getBytes(java.nio.charset.StandardCharsets.UTF_8) : CityFixture.road("", "minor");
+            var out = socket.getOutputStream();
+            out.write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + answer.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            out.write(answer);
+        }
+    }
+
+    /** The tries for a tile are bounded in time, but the catalogue read before it takes nothing from them. */
+    @Test void aCityTileTakesNoLongerThanItsBudget(@TempDir Path cache) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
+        var count = new AtomicInteger();
+        byte[] tile = CityFixture.road("", "minor");
+        // 0: no reply to the tile. 1: a body that stops. 2: a tile that trickles for ever. 3 and 4: as 0, and a tile that takes 6.5 s,
+        // after an edition that takes 2 and 3.5 s.
+        var kind = new AtomicInteger();
+        server.createContext("/planet/", request -> {
+            boolean latest = request.getRequestURI().getPath().endsWith("latest");
+            byte[] edition = "/planet/20260102_000000_pt/".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (request) {
+                if (!latest) count.incrementAndGet();
+                if (!latest && kind.get() % 3 == 0) Thread.sleep(3000);
+                request.sendResponseHeaders(200, latest ? edition.length : kind.get() == 4 ? tile.length : 100_000);
+                var out = request.getResponseBody();
+                if (latest) {
+                    for (byte b : edition) { out.write(b); out.flush(); if (kind.get() >= 3) Thread.sleep((kind.get() == 3 ? 2000 : 3500) / edition.length); }
+                    out.close();
+                    return;
+                }
+                if (kind.get() == 4) {
+                    for (int i = 0; i < 30; i++) { out.write(tile, i, 1); out.flush(); Thread.sleep(217); }
+                    out.write(tile, 30, tile.length - 30);
+                    out.close();
+                    return;
+                }
+                out.write(new byte[100]);
+                out.flush();
+                if (kind.get() == 1) Thread.sleep(3000);
+                for (int i = 0; i < 400; i++) { out.write(0); out.flush(); Thread.sleep(50); }
+            } catch (InterruptedException stopped) { throw new IOException(stopped); }
+        });
+        server.start();
+        // The timeout here is 0.8 s for the real 12, so 8.8 s for a file. A third try would take 1.8 s more.
+        try {
+            int[] tries = {2, 2, 1, 2, 1};
+            long[] least = {1900, 1900, 8000, 3700, 9000}, most = {3800, 3800, 14000, 5800, 20000};
+            for (int k = 0; k < 5; k++) {
+                kind.set(k);
+                count.set(0);
+                HostBackoff.clear(uri);
+                var tiles = new CityTiles(cache, uri, true, false, java.time.Duration.ofMillis(800));
+                long start = System.nanoTime();
+                MissingTerrainException failed = null;
+                if (k == 4) assertEquals(1, tiles.at(5,7).tile().roads.size());
+                else failed = assertThrows(MissingTerrainException.class, () -> tiles.at(5,7));
+                long took = (System.nanoTime() - start) / 1_000_000;
+                assertEquals(tries[k], count.get(), "tries of kind " + k);
+                assertTrue(took >= least[k] && took < most[k], "kind " + k + " took " + took + " ms");
+                if (k == 1 || k == 2) assertTrue(failed.getMessage().endsWith("City tile response stalled"), failed.getMessage());
+            }
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(uri);
+        }
+    }
+
+    @Test void aReplyThatBeganSaysTheCityHostIsUp(@TempDir Path cache) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
+        var down = new java.util.concurrent.atomic.AtomicBoolean();
+        server.createContext("/planet/", request -> {
+            boolean latest = request.getRequestURI().getPath().endsWith("latest");
+            byte[] answer = latest ? "/planet/20260102_000000_pt/".getBytes(java.nio.charset.StandardCharsets.UTF_8) : CityFixture.road("", "minor");
+            try (var out = request.getResponseBody()) {
+                if (!latest) Thread.sleep(20);
+                long begun = HostBackoff.clock();
+                if (!latest) Thread.sleep(1000);
+                request.sendResponseHeaders(200, answer.length);
+                out.flush();
+                if (!latest) {
+                    Thread.sleep(800);
+                    HostBackoff.failed(uri, "Cities", new java.net.http.HttpConnectTimeoutException("another's"), begun);
+                    down.set(HostBackoff.isDown(uri));
+                }
+                out.write(answer);
+            } catch (InterruptedException stopped) { throw new IOException(stopped); }
+        });
+        server.start();
+        try {
+            assertEquals(1, new CityTiles(cache, uri, true).at(5,7).tile().roads.size());
+            assertFalse(down.get());
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(uri);
+        }
+    }
+
     @Test void missingOfflineDataNeverBecomesAnEmptyCity(@TempDir Path world) {
         var source = new CitySource(world, MercatorGrid.UNIT, false);
         assertThrows(MissingTerrainException.class, () -> source.query(0, 0, 16));

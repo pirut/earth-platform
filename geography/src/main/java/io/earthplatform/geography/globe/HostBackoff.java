@@ -66,9 +66,20 @@ public final class HostBackoff {
         final Set<String> triedProbePaths = ConcurrentHashMap.newKeySet();
         volatile ProbeCandidate lastHealthy;
         volatile long downUntil, downFor, downSince;
+        /** When anything of a reply of the host's last came, and when one last came whole; {@link #NEVER} before the first. */
+        final AtomicLong heard = new AtomicLong(NEVER), answered = new AtomicLong(NEVER);
+        /** When a connection first timed out since the host was last heard; guarded by synchronized (this). */
+        long doubted = NEVER;
         boolean checking; // guarded by synchronized (this)
+        /** Pauses asked for in a row with no other reply between, and when the last was; guarded by synchronized (this). */
+        int pauses;
+        long pausedAt = NEVER;
         volatile String what;
     }
+
+    private static final long NEVER = Long.MIN_VALUE, EPOCH = System.nanoTime();
+    /** When anything of a reply of any host last came: whether the line itself still carries anything. */
+    private static final AtomicLong LINE_HEARD = new AtomicLong(NEVER);
 
     private static final Map<String, Health> HEALTH = new ConcurrentHashMap<>();
     static final Duration DEFAULT_CHECK_TIMEOUT = Duration.ofSeconds(20);
@@ -214,6 +225,7 @@ public final class HostBackoff {
                             throw new HttpTimeoutException("Recovery probe body timed out after " + timeout.toMillis() + " ms for " + uri);
                         }
                         if (status < 500 || slowDown(status)) {
+                            began(uri, status);
                             answered(uri);
                             recovered = true;
                         }
@@ -242,6 +254,29 @@ public final class HostBackoff {
         }
     }
 
+    /** The time {@link #failed(URI, String, Object, long)} takes a try to have begun at. */
+    static long clock() { return System.nanoTime() - EPOCH; }
+
+    /**
+     * A reply's headers are in. One that neither asks us to slow down nor is a failure of the host ends its pauses in a
+     * row at once: a long body may take many pauses of others to come whole.
+     */
+    static void began(URI uri, int status) {
+        heard(uri);
+        if (status >= 500 || slowDown(status)) return;
+        Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
+        synchronized (health) { health.pauses = 0; }
+    }
+
+    /** A reply's headers are in, or more of its body, whatever they say and whether or not the rest will follow. */
+    static void heard(URI uri) { heard(uri, clock()); }
+
+    /** Several threads tell of what they heard, some late: the times only ever move forward. */
+    static void heard(URI uri, long now) {
+        HEALTH.computeIfAbsent(hostKey(uri), h -> new Health()).heard.accumulateAndGet(now, Math::max);
+        LINE_HEARD.accumulateAndGet(now, Math::max);
+    }
+
     /** The host answered (any non-5xx HTTP status): it is up. */
     static void answered(URI uri) {
         Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
@@ -249,6 +284,10 @@ public final class HostBackoff {
         health.lastHealthy = new ProbeCandidate(path, uri);
         rememberProbeCandidate(health, path, uri);
         health.recentBadPaths.remove(path);
+        long now = clock();
+        health.answered.accumulateAndGet(now, Math::max);
+        // The end of a body says as much as its beginning did.
+        heard(uri, now);
         health.failedTransport.set(0);
         health.streakTransportStart.set(0);
         health.failed5xx.set(0);
@@ -269,6 +308,31 @@ public final class HostBackoff {
             System.getLogger("earthplatform").log(System.Logger.Level.INFO, "{0} host {1} is reachable again after {2} s; downloads resume",
                     what, uri.getHost(), downSeconds);
         }
+    }
+
+    /**
+     * A try begun at {@code begun} (see {@link #clock}) failed without an answer. A connection that did not open while
+     * the host was heard, at any time during the try, says that the line is full, not that the host is down: a landing on
+     * a slow line opens some hundred connections at once, a few of which may not get through in time, and taking the host
+     * for down then failed all the others with it. Such a try is only tried again. So is a first connection that timed
+     * out while only other hosts were heard, as when a landing asks this one for little: down is a second, begun after
+     * it. With nothing heard from any host all through the try, the line itself may be gone, and it counts at once. A
+     * reply that failed after its connection opened counts, unless a whole one came from the host during the try and the
+     * line was still heard in the later half of it: a host that begins replies and never ends one is not answering.
+     */
+    static void failed(URI uri, String what, IOException why, long begun) {
+        long now = clock();
+        Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
+        if (why instanceof java.net.http.HttpConnectTimeoutException) {
+            if (health.heard.get() > begun) return;
+            if (LINE_HEARD.get() > begun) {
+                synchronized (health) {
+                    if (health.doubted <= health.heard.get()) health.doubted = now;
+                    if (begun < health.doubted) return;
+                }
+            }
+        } else if (health.answered.get() > begun && LINE_HEARD.get() > begun + (now - begun) / 2) return;
+        failed(uri, what, why);
     }
 
     /** A try failed without an answer (refused, timed out, broken off) or with a server error. */
@@ -368,15 +432,51 @@ public final class HostBackoff {
 
     static boolean slowDown(int status) { return status == 429 || status == 503; }
 
-    /** Waits until the uri's host is no longer paused. */
-    static void await(URI uri) throws InterruptedException {
+    /** Whether the uri's host is paused now. */
+    static boolean paused(URI uri) {
         AtomicLong until = UNTIL.get(hostKey(uri));
-        if (until == null) return;
-        for (long wait; (wait = until.get() - System.currentTimeMillis()) > 0; ) Thread.sleep(Math.min(wait, MAX_PAUSE_MS));
+        return until != null && until.get() > System.currentTimeMillis();
     }
 
-    /** Pauses the host after a slow-down reply: its Retry-After seconds when given, else 1 s doubling per attempt. */
-    static void pause(URI uri, HttpResponse<?> response, int attempt, String what) {
+    /**
+     * Waits until the uri's host is no longer paused, and returns whether it had to. Throws instead for a transfer that has
+     * {@code waited} for it before, once the host has asked for {@link #ATTEMPTS} pauses in a row and answered nothing else:
+     * the terrain is asked for again later. One that has not waited yet gets its try after the pause, so that a host which
+     * recovers is found.
+     */
+    static boolean await(URI uri, String what, boolean waited) throws InterruptedException {
+        AtomicLong until = UNTIL.get(hostKey(uri));
+        if (until == null) return false;
+        boolean slept = false;
+        for (long wait; (wait = until.get() - System.currentTimeMillis()) > 0; slept = true) {
+            if ((waited || slept) && refusing(uri))
+                throw new MissingTerrainException(what + " server " + uri.getHost() + " keeps asking us to slow down; trying it again shortly");
+            Thread.sleep(Math.min(wait, MAX_PAUSE_MS));
+        }
+        return slept;
+    }
+
+    private static boolean refusing(URI uri) {
+        Health health = HEALTH.get(hostKey(uri));
+        if (health == null) return false;
+        synchronized (health) { return health.pauses >= ATTEMPTS; }
+    }
+
+    /**
+     * Pauses the host after a slow-down reply to a try begun at {@code begun} (see {@link #clock}): its Retry-After seconds
+     * when given, else 1 s doubling per attempt or pause in a row. The replies to one rush of tries count as one pause.
+     */
+    static void pause(URI uri, HttpResponse<?> response, int attempt, String what, long begun) {
+        Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
+        synchronized (health) {
+            if (begun > health.pausedAt) {
+                // Not in a row with one of long ago: a host that goes on pausing is asked again within the longest pause.
+                if (begun > health.pausedAt + 2 * TimeUnit.MILLISECONDS.toNanos(MAX_PAUSE_MS)) health.pauses = 0;
+                health.pauses++;
+                health.pausedAt = clock();
+            }
+            attempt = Math.max(attempt, health.pauses);
+        }
         long ms = pauseMillis(response.headers().firstValue("Retry-After").orElse(null), attempt);
         String key = hostKey(uri);
         String host = String.valueOf(uri.getHost());
