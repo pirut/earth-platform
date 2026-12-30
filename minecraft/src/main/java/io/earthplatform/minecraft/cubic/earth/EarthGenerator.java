@@ -6362,7 +6362,9 @@ public class EarthGenerator extends SurfaceGenerator {
     @Nullable WorldCoverSource landCover() { return cover; }
     /** The survey the tide is held out by: one zoom for every voxel, so all see the same ground. */
     double tideMetres(double latitude, double longitude) {
-        double[] block = grid.toBlock(latitude, longitude);
+        // As the survey has it off the edge of its tiles, on any grid.
+        if (latitude > MercatorGrid.MAX_LATITUDE) return GlobalElevation.OPEN_OCEAN_METRES;
+        double[] block = grid.toBlock(Math.max(latitude, -MercatorGrid.MAX_LATITUDE), longitude);
         return plain[WATER_ZOOM].metres(block[0], block[1]);
     }
 

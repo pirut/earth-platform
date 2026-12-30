@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.GlobalElevation;
+import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
@@ -586,6 +589,97 @@ class EarthShoreV2Test {
     /** A drawn coast far from home, where a block is a fraction of a metre. */
     private static SyntheticWorld farNorth(double lat, DoubleBinaryOperator metres, IntBinaryOperator cover) throws Exception {
         return new SyntheticWorld(EarthShorelineTest.biomes, lat, 20.2, metres, cover);
+    }
+
+    /** Land cover or metres by the land cover's pixels: rows from the north pole, columns from 180 west. */
+    private interface Drawn { double at(int row, int column); }
+    private static final int PER = WorldCoverSource.PIXELS_PER_DEGREE;
+    private static int row(double lat) { return (int) Math.floor((90 - lat) * PER); }
+    private static int column(double lon) { return (int) Math.floor((lon + 180) * PER); }
+
+    private static DoubleBinaryOperator onPixels(double lat, double lon, Drawn drawn) {
+        MercatorGrid grid = new MercatorGrid(EarthSettings.at(lat, lon).metresPerBlock());
+        int homeX = (int) Math.floor(grid.blockX(new GeoPoint(lat, lon))), homeZ = (int) Math.floor(grid.blockZ(new GeoPoint(lat, lon)));
+        return (x, z) -> {
+            GeoPoint at = grid.geographic(homeX + x + 0.5, homeZ + z + 0.5);
+            return drawn.at(row(at.latitude()), column(at.longitude()));
+        };
+    }
+
+    @Test
+    void tideRunsOnWhereOneChartSeesTheSeaAndTheNextDoesNot() throws Exception {
+        // A sound 3 km wide with sand three metres under the sea along it. It is open to the ocean 160 km south of here,
+        // where the drawn file ends, and shut by a causeway in the north. Four charts meet in the middle of it.
+        double lat = 90 - 110 * 4096.0 / PER, lon = 586 * 4096.0 / PER - 180;
+        int middle = column(lon + 1e-7), causeway = row(lat) - 1200;
+        Drawn metres = (row, column) -> Math.abs(column - middle) > 400 ? 9 : row < causeway && row > causeway - 6 ? 5 : Math.abs(column - middle) < 256 ? -6 : -3;
+        Drawn cover = (row, column) -> Math.abs(column - middle) > 400 ? WorldCoverSource.GRASSLAND : row < causeway && row > causeway - 6 ? WorldCoverSource.BUILT_UP
+                : Math.abs(column - middle) < 256 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        DoubleBinaryOperator codes = onPixels(lat, lon, cover);
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, lon, onPixels(lat, lon, metres), (x, z) -> (int) codes.applyAsDouble(x, z))) {
+            EarthGenerator earth = world.generator;
+            pin(earth, true);
+            EarthTide tide = new EarthTide(earth, world.cover);
+            int border = row(lat - 1e-7), reached = 0, dry = 0;
+            // Every pixel against the next ones east and south: the tide slackens by a step of SLACK at most.
+            for (int row = border - 400; row < border + 500; row++) for (int column = middle - 300; column < middle + 300; column++) {
+                double here = tideAt(tide, row, column);
+                if (here == 1) reached++; else if (here == 0) dry++;
+                assertEquals(here, tideAt(tide, row, column + 1), 1.01 / EarthTide.SLACK, "row " + (row - border) + " column " + (column - middle) + " and the next east");
+                assertEquals(here, tideAt(tide, row + 1, column), 1.01 / EarthTide.SLACK, "row " + (row - border) + " column " + (column - middle) + " and the next south");
+            }
+            assertTrue(reached > 60_000 && dry > 60_000, "the way should be found from one side of the border alone: " + reached + " reached, " + dry + " not");
+            // The same in blocks, down the sand on both sides and along rows over both borders.
+            int[] out = new int[2];
+            for (int level : new int[] {0, 3, 5}) {
+                int voxel = 1 << level, high = Integer.MIN_VALUE, low = Integer.MAX_VALUE;
+                for (int dx : new int[] {-1750, 1750}) for (int dz = -4000 + voxel / 2, before = 0; dz < 1000; dz += voxel, before = out[0]) {
+                    earth.farGround(level, world.homeX + dx, world.homeZ + dz, out);
+                    if (dz > -4000 + voxel) assertTrue(Math.abs(out[0] - before) <= 1, "a wall of " + (out[0] - before) + " at " + dx + " " + dz + ", voxel " + voxel);
+                    high = Math.max(high, out[0]);
+                    low = Math.min(low, out[0]);
+                }
+                assertTrue(high >= SEA - 1 && low <= SEA - 3, "sand from " + low + " to " + high + ", voxel " + voxel);
+            }
+        }
+    }
+
+    private static double tideAt(EarthTide tide, int row, int column) { return tide.at(90 - (row + 0.5) / PER, (column + 0.5) / PER - 180); }
+
+    @Test
+    void aLongWayToTheSeaIsFoundFromEverywhere() throws Exception {
+        // A bay of 150 by 150 squares. Just south of it lies the ocean, behind a dike too thin for the coarse map; the one
+        // way out leaves by the far corner and runs down the east side. The search looks at all the bay before it finds it.
+        double lat = 52.6, lon = 19;
+        int top = row(lat) / 32 * 32, left = column(lon) / 32 * 32, side = 150 * 32;
+        Drawn cover = (row, column) -> {
+            int j = row - top, i = column - left;
+            if (j > side + 64) return WorldCoverSource.NO_DATA;
+            if (j >= side + 2 && j < side + 5 && i < side + 40) return WorldCoverSource.GRASSLAND;
+            boolean bay = i >= 0 && i < side && j >= 0, out = i >= side && i < side + 320 && j >= 0 && j < 64 || i >= side + 256 && i < side + 320 && j >= 0;
+            return bay || out ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        };
+        DoubleBinaryOperator codes = onPixels(lat, lon, cover);
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, lon, (x, z) -> -3, (x, z) -> (int) codes.applyAsDouble(x, z))) {
+            pin(world.generator, true);
+            for (int[] at : new int[][] {{side - 40, 300}, {side - 40, side - 100}, {2000, 2000}, {100, side - 100}, {30, side + 200}})
+                assertEquals(1, tideAt(new EarthTide(world.generator, world.cover), top + at[0], left + at[1]), "asked first, at row " + at[0] + ", column " + at[1]);
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            for (int j = 20; j < side; j += 300) for (int i = 20; i < side; i += 300) assertEquals(1, tideAt(tide, top + j, left + i), "row " + j + ", column " + i);
+        }
+    }
+
+    @Test
+    void tideIsKnownToTheEdgeOfTheMap() throws Exception {
+        try (SyntheticWorld world = world((x, z) -> -2, EarthShoreV2Test::sandy, true)) {
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            for (double lat : new double[] {85.045, -85.045}) assertEquals(1, tide.at(lat, 0), "at " + lat);
+            // Round those places the tide asks for ground past the survey's edge, wherever there is sand.
+            for (double past = 0; past < 0.03; past += 0.001) {
+                assertEquals(past < 0.0062 ? -2 : GlobalElevation.OPEN_OCEAN_METRES, world.generator.tideMetres(85.045 + past, 0), 0.01, past + " past 85.045 north");
+                assertEquals(-2, world.generator.tideMetres(-85.045 - past, 0), 0.01, past + " past 85.045 south");
+            }
+        }
     }
 
     @Test
