@@ -1,25 +1,28 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.RiverMap;
+import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.stream.IntStream;
 import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** Relief v3's lake ice: the rule at real lakes, one answer over a whole lake, and a generator's lakes at every depth and distance. */
+/** Relief v3's lake ice: the rule at real lakes, and a generator's lakes and rivers on both sides of the line and right on it. */
 class LakeIceTest {
     @BeforeAll static void boot() throws Exception { EarthShorelineTest.bootRegistries(); }
 
@@ -37,88 +40,166 @@ class LakeIceTest {
         assertTrue(LakeIce.margin(-1.9, 1) > 0);
     }
 
-    /** A climate that grows colder to the east through the line, so the columns of a wide lake would not agree. */
-    private static final LakeIce.Climate SLOPING = (x, z) -> new double[] {-6 - x / 10000.0, 4.8 - x / 10000.0};
+    private static final double HEIGHT = EarthForestPlacementTest.HEIGHT;
+    private static final int LEVEL = EarthGenerator.SEA + (int) HEIGHT;
 
-    private static boolean oneAnswer(LakeIce.Water water, List<int[]> columns, double metres) {
-        LakeIce first = new LakeIce(water, SLOPING);
-        double answer = first.margin(columns.get(0)[0], columns.get(0)[1], metres);
-        List<int[]> shuffled = new ArrayList<>(columns);
-        for (int seed = 0; seed < 3; seed++) {
-            Collections.shuffle(shuffled, new Random(seed));
-            LakeIce ice = new LakeIce(water, SLOPING);
-            // The answer must not lean on who came first, nor on which threads did.
-            assertTrue(shuffled.parallelStream().allMatch(at -> ice.margin(at[0], at[1], metres) == answer));
-        }
-        return answer < 0;
-    }
+    private interface Use { void run(EarthGenerator earth, int x, int z) throws Exception; }
 
-    private static List<int[]> columns(LakeIce.Water water, int x0, int x1, int z0, int z1, int step) {
-        List<int[]> found = new ArrayList<>();
-        for (int z = z0; z < z1; z += step) for (int x = x0; x < x1; x += step) if (water.at(x, z, 1)) found.add(new int[] {x, z});
-        return found;
-    }
-
-    @Test void aLakeIsAllIceOrAllOpen() {
-        // Two arms round a spit, 5 km long; and one 20 km long, too large for the fine cells.
-        LakeIce.Water arms = (x, z, cell) -> x > -2500 && x < 2500 && Math.abs(z) < 400 && !(x > -2000 && Math.abs(z) < 60);
-        LakeIce.Water broad = (x, z, cell) -> x * (double) x / (10000.0 * 10000) + z * (double) z / (2500.0 * 2500) < 1;
-        for (LakeIce.Water water : List.of(arms, broad)) {
-            int half = water == arms ? 2600 : 10100, step = water == arms ? 19 : 101;
-            List<int[]> columns = columns(water, -half, half, -2600, 2600, step);
-            assertTrue(columns.size() > 2000);
-            assertTrue(columns.stream().anyMatch(at -> own(at) < 0) && columns.stream().anyMatch(at -> own(at) > 0), "its columns alone would split it");
-            assertFalse(oneAnswer(water, columns, 0));
-            // The same water higher up is colder, and all of it freezes.
-            assertTrue(oneAnswer(water, columns, 60));
-        }
-    }
-
-    private static double own(int[] at) { double[] c = SLOPING.at(at[0], at[1]); return LakeIce.margin(c[0], c[1]); }
-
-    @Test void eachLakeAnswersForItselfAndWaterWithoutCellsStillAnswers() {
-        LakeIce.Water two = (x, z, cell) -> Math.abs(z) < 200 && (x > -4000 && x < -3000 || x > 3000 && x < 4000);
-        LakeIce ice = new LakeIce(two, SLOPING);
-        assertTrue(ice.margin(-3500, 0, 0) > 0);
-        assertTrue(ice.margin(3500, 0, 0) < 0);
-        // A tarn in no cell, and water without an end, take the climate of the country round them.
-        LakeIce none = new LakeIce((x, z, cell) -> false, SLOPING), sea = new LakeIce((x, z, cell) -> true, SLOPING);
-        assertEquals(none.margin(100, 100, 0), none.margin(140, 90, 0));
-        assertEquals(none.margin(100, 100, 0), sea.margin(100, 100, 0));
-        assertTrue(Double.isNaN(new LakeIce(two, (x, z) -> null).margin(3500, 0, 0)));
-    }
-
-    /** A lake over all the country at the climate map's own height, with a climate there. */
-    private static void lake(double year, double warmest, java.util.function.Consumer<EarthGenerator> use) throws Exception {
+    /** A lake over all the country at the climate map's own height, with one climate there. */
+    private static void lake(double year, double warmest, Use use) throws Exception {
         HttpServer chelsa = EarthForestPlacementTest.chelsa((int) Math.round(2731.5 + year * 10), (int) Math.round(2731.5 + warmest * 10), 8000, ClimateSource.ET);
-        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> EarthForestPlacementTest.HEIGHT, (dx, dz) -> WorldCoverSource.WATER);
-             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
-            use.accept(new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(46, 8), world.tiles, world.cover, climate, null));
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> HEIGHT, (dx, dz) -> WorldCoverSource.WATER);
+             var climate = climate(chelsa)) {
+            use.run(new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(46, 8), world.tiles, world.cover, climate, null), world.homeX, world.homeZ);
         } finally { chelsa.stop(0); }
     }
 
-    private static long iced(EarthGenerator earth) {
-        int[] home = earth.block(46, 8);
-        int level = EarthGenerator.SEA + (int) EarthForestPlacementTest.HEIGHT;
-        return IntStream.range(0, 4 * 6 * 25).filter(k -> {
-            int voxel = 1 << 2 * (k % 4), depth = new int[] {1, 5, 15, 30, 80, 200}[k / 4 % 6], x = home[0] + k / 24 % 5 * 61, z = home[1] + k / 120 * 61;
-            Surface s = earth.surface(x, z, level - depth, level, 0, voxel, null);
-            return earth.iced(s, x, z);
-        }).count();
+    private static ClimateSource climate(HttpServer chelsa) throws Exception {
+        return new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10));
     }
 
-    @Test void depthAndDistanceDoNotChangeTheIce() throws Exception {
-        lake(-2.2, 7.4, earth -> {
-            // Goillet's climate. Relief v2 reads it at the bed, so its shallows alone froze.
-            earth.enableReliefV2();
-            long before = iced(earth);
-            assertTrue(before > 0 && before < 600, "v2 iced " + before);
+    private static boolean ice(EarthGenerator earth, int x, int z, int depth, int level, int voxel) {
+        return earth.iced(earth.surface(x, z, level - depth, level, 0, voxel, null), x, z);
+    }
+
+    private static final int[] DEPTHS = {1, 5, 15, 30, 80, 200};
+
+    private static long iced(EarthGenerator earth, int homeX, int homeZ) {
+        return IntStream.range(0, 4 * 6 * 25).filter(k -> ice(earth, homeX + k / 24 % 5 * 61, homeZ + k / 120 * 61, DEPTHS[k / 4 % 6], LEVEL, 1 << 2 * (k % 4))).count();
+    }
+
+    @Test void depthAndDistanceMakeNoRingOfIce() throws Exception {
+        lake(-2.15, 7.45, (earth, x, z) -> {
+            // Goillet's climate. The older pins read it at the bed, so its shallows alone froze; they go on doing so.
+            for (int relief = 1; relief <= 2; relief++) {
+                if (relief == 2) earth.enableReliefV2();
+                for (int depth : DEPTHS) for (int k = 0; k < 40; k++)
+                    assertEquals(depth < 23, ice(earth, x + k * 61, z, depth, LEVEL, 1 << k % 5), "relief v" + relief + " over " + depth);
+            }
             earth.enableReliefV3();
-            assertEquals(0, iced(earth));
+            assertEquals(0, iced(earth, x, z));
         });
-        lake(-16, 5.2, earth -> { earth.enableReliefV3(); assertEquals(600, iced(earth), "Hazen's climate, over beds of any depth"); });
-        // Right at the line the columns' own climate frays; the lake still has one answer.
-        lake(-5, 4.6, earth -> { earth.enableReliefV3(); long iced = iced(earth); assertTrue(iced == 0 || iced == 600, "iced " + iced); });
+        lake(-5.1, 3.2, (earth, x, z) -> { earth.enableReliefV3(); assertEquals(600, iced(earth, x, z), "Gurudongmar's climate, over beds of any depth"); });
+    }
+
+    /** The line lies at 4.35 °C for a year's mean of -2.95, so a lake at the map's own height is right on it. */
+    @Test void iceBreaksUpIntoFloesAcrossTheLineAlikeNearAndFar() throws Exception {
+        lake(-2.95, 4.35, (earth, homeX, homeZ) -> {
+            earth.enableReliefV3();
+            StringBuilder seen = new StringBuilder();
+            int[] voxels = {1, 4, 16, 64};
+            double[] before = {0, 0, 0, 0};
+            double step = 0, apart = 0;
+            for (int rise = -80; rise <= 80; rise += 10) {
+                double[] share = new double[4];
+                for (int k = 0; k < 4; k++) {
+                    int voxel = voxels[k], level = LEVEL + rise, n = 90, wide = Math.max(41, voxel * 3);
+                    share[k] = IntStream.range(0, n * n).parallel().filter(i -> ice(earth, homeX + (i % n - n / 2) * wide, homeZ + (i / n - n / 2) * wide, 9, level, voxel)).count() / (double) (n * n);
+                    if (rise > -80) step = Math.max(step, Math.abs(share[k] - before[k]));
+                    apart = Math.max(apart, Math.abs(share[k] - share[0]));
+                    before[k] = share[k];
+                }
+                seen.append("ICE ").append(rise).append(" m ").append(java.util.Arrays.toString(share)).append('\n');
+                if (rise == -80) for (double s : share) assertEquals(0, s);
+                if (rise == 80) for (double s : share) assertEquals(1, s);
+                if (rise == 0) for (double s : share) assertEquals(0.5, s, 0.06, "right on the line");
+            }
+            System.out.println(seen);
+            assertTrue(step < 0.3 && apart < 0.08, "step " + step + " near and far apart " + apart + "\n" + seen);
+        });
+    }
+
+    @Test void floesAreTensOfBlocksWideAndHideAStepInTheLevel() throws Exception {
+        lake(-2.95, 4.35, (earth, homeX, homeZ) -> {
+            earth.enableReliefV3();
+            StringBuilder seen = new StringBuilder();
+            int n = 700;
+            for (int rise : new int[] {-20, 0, 20}) {
+                boolean[] ice = new boolean[n * n];
+                boolean[] higher = new boolean[n * n];
+                IntStream.range(0, n * n).parallel().forEach(i -> {
+                    ice[i] = ice(earth, homeX + i % n, homeZ + i / n, 9, LEVEL + rise, 1);
+                    higher[i] = ice(earth, homeX + i % n, homeZ + i / n, 9, LEVEL + rise + 1, 1);
+                });
+                // Floe and lead lie over one bed in one biome: a floe's outline must not show in the water's colour or under it.
+                for (int i = 0; i < 4000; i++) {
+                    Surface s = earth.surface(homeX + i % 100 * 7, homeZ + i / 100 * 7, LEVEL + rise - 9, LEVEL + rise, 0, 1, null);
+                    assertTrue(s.biome().value().getBaseTemperature() > 0.15, "no frozen biome among the floes");
+                }
+                int specks = 0, moved = 0, edges = 0;
+                for (int i = 0; i < n * n; i++) {
+                    if (ice[i] != higher[i]) moved++;
+                    int x = i % n, z = i / n;
+                    if (x == 0 || z == 0 || x == n - 1 || z == n - 1) continue;
+                    if (ice[i] != ice[i + 1]) edges++;
+                    if (ice[i] != ice[i + 1] && ice[i] != ice[i - 1] && ice[i] != ice[i + n] && ice[i] != ice[i - n]) specks++;
+                }
+                double run = (double) n * n / edges, part = (double) moved / n / n;
+                seen.append("FLOES ").append(rise).append(" m, mean run ").append(run).append(" blocks, single blocks ").append(specks).append(", moved by a metre's step ").append(part).append('\n');
+                assertTrue(run > 20 && run < 120 && specks == 0 && part < 0.04, seen::toString);
+            }
+            System.out.println(seen);
+        });
+    }
+
+    @Test void aColumnAnswersAlikeInAnyOrderAndOnAnyThread() throws Exception {
+        List<List<Boolean>> answers = new ArrayList<>();
+        for (int seed = 0; seed < 3; seed++) {
+            int shuffle = seed;
+            lake(-2.95, 4.35, (earth, homeX, homeZ) -> {
+                earth.enableReliefV3();
+                List<Integer> order = new ArrayList<>(IntStream.range(0, 6000).boxed().toList());
+                Collections.shuffle(order, new Random(shuffle));
+                Boolean[] got = new Boolean[6000];
+                (shuffle == 0 ? order.stream() : order.parallelStream()).forEach(k -> got[k] = ice(earth, homeX + k % 100 * 7, homeZ + k / 100 * 7, 1 + k % 40, LEVEL + k % 3, 1 << k % 7));
+                answers.add(List.of(got));
+            });
+        }
+        assertEquals(answers.get(0), answers.get(1));
+        assertEquals(answers.get(0), answers.get(2));
+        assertTrue(answers.get(0).contains(true) && answers.get(0).contains(false));
+    }
+
+    /** The surveyed Pirita in Estonia, under a climate that warms eastwards through the line; the country beside it is a lake. */
+    @Test void aRiverOpensOnceWhereALakeBreaksUp() throws Exception {
+        double latitude = 59.4354, longitude = 24.927;
+        int row = (int) Math.floor((84 - latitude) * 120), column = (int) Math.floor((longitude + 180) * 120);
+        short[] warming = new short[43200];
+        // A tenth of a degree for each pixel, some 470 m.
+        for (int c = 0; c < warming.length; c++) warming[c] = (short) (2732 + 46 + Math.clamp(c - column, -40, 40));
+        Map<Integer, short[]> rows = new HashMap<>();
+        for (int r = row - 20; r <= row + 20; r++) rows.put(r, warming);
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(2682, 2778, rows, 8000, ClimateSource.ET), empty = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        empty.createContext("/", exchange -> { exchange.sendResponseHeaders(404, -1); exchange.close(); });
+        empty.start();
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude, (dx, dz) -> HEIGHT, (dx, dz) -> Math.floorMod(dz, 600) < 300 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND);
+             var climate = climate(chelsa);
+             var water = new SurfaceWaterSource(URI.create("http://127.0.0.1:" + empty.getAddress().getPort() + "/"), null, true, 8, 2, Duration.ofSeconds(10))) {
+            var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(latitude, longitude), world.tiles, world.cover, climate, null, new RiverMap(water, 16), null);
+            earth.enableSurveyedRivers();
+            earth.enableReliefV3();
+            int[] river = new int[2], lake = new int[2];
+            int lastIce = Integer.MIN_VALUE, firstOpen = Integer.MAX_VALUE, floes = 0;
+            for (int dz = -2400; dz < 2400; dz += 3) for (int dx = -2400, was = -1; dx < 2400; dx += 3) {
+                int x = world.homeX + dx, z = world.homeZ + dz;
+                boolean mapped = Math.floorMod(dz, 600) >= 10 && Math.floorMod(dz, 600) < 290, land = Math.floorMod(dz, 600) >= 310 && Math.floorMod(dz, 600) < 590;
+                if (land && earth.cover(x, z, 1) == WorldCoverSource.WATER) {
+                    boolean ice = ice(earth, x, z, 3, LEVEL, 1);
+                    river[ice ? 1 : 0]++;
+                    if (ice) lastIce = Math.max(lastIce, dx); else firstOpen = Math.min(firstOpen, dx);
+                } else if (mapped && dz % 5 == 0) {
+                    int ice = ice(earth, x, z, 3, LEVEL, 1) ? 1 : 0;
+                    lake[ice]++;
+                    if (was >= 0 && was != ice) floes++;
+                    was = ice;
+                }
+            }
+            String seen = "RIVER open and ice " + java.util.Arrays.toString(river) + ", last ice at " + lastIce + ", first open at " + firstOpen + "; lake " + java.util.Arrays.toString(lake) + ", changes " + floes;
+            System.out.println(seen);
+            assertTrue(river[0] > 100 && river[1] > 100 && lake[0] > 100 && lake[1] > 100, seen);
+            assertTrue(lastIce - firstOpen < 10, seen);
+            assertTrue(floes > 500, seen);
+        } finally { chelsa.stop(0); empty.stop(0); }
     }
 
     @Test void openAlpineTurfIsGrassWithSmallTufts() throws Exception {
@@ -142,7 +223,7 @@ class LakeIceTest {
             for (double part : share[1]) assertTrue(part > 0.5 && part < 9, "moss " + share[1][0] + "% peat " + share[1][1] + "%");
             assertTrue(share[1][0] + share[1][1] < 0.6 * (share[0][0] + share[0][1]));
             assertTrue(longest[1] <= 9 && longest[0] > 12, "widest peat " + longest[1] + " blocks, before " + longest[0]);
-            for (int k = 0; k < 400; k++) assertTrue(top(earth, world, alpine, k % 20 * 64, k / 20 * 64, 16).is(Blocks.GRASS_BLOCK));
+            for (int k = 0; k < 400; k++) assertTrue(top(earth, world, alpine, k % 20 * 64, k / 20 * 64, 4 << k % 5).is(Blocks.GRASS_BLOCK));
         }
     }
 

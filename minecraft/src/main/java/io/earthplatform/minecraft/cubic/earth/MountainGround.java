@@ -137,12 +137,12 @@ final class MountainGround {
 
     /**
      * Open subarctic and alpine turf: grass, with moss and the brown peat of heath in tufts a few blocks across, more of them
-     * in some stretches than in others. Far voxels leave the tufts out: as wide as those they would be sheets again.
+     * in some stretches than in others. Voxels of 4 blocks and up leave the tufts out: they would show as single specks, or as sheets if they were made wider.
      *
      * @param grain a value in [0, 1) fixed for the column
      */
     static BlockState heath(Noise noise, int x, int z, double grain, int voxel) {
-        if (voxel >= 8) return GRASS;
+        if (voxel >= 4) return GRASS;
         double rough = 0.2 * noise.at(x / 110.0 + 23.9, z / 110.0 - 57.1), jitter = (grain - 0.5) * 0.3;
         if (noise.at(x / 6.0 - 88.1, z / 6.0 + 14.6) + jitter > 0.72 - rough) return MOSS;
         return noise.at(x / 5.0 + 35.4, z / 5.0 + 91.8) + jitter > 0.78 - rough ? PODZOL : GRASS;
