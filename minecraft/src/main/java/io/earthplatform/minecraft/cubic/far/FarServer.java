@@ -21,6 +21,7 @@ import io.earthplatform.minecraft.diagnostics.PerfFailures;
 import io.earthplatform.minecraft.platform.Platform;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -35,7 +36,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
 import net.minecraft.core.IdMap;
@@ -75,12 +75,6 @@ public final class FarServer {
     private final IdMap<Holder<Biome>> biomeIds;
     /** What players built, for the coarse levels whose voxels cover several cubes. */
     private final FarBuilds builds;
-    /** In-memory index of cube columns known to have edited (non-untouched) saved cubes, and columns verified clean. */
-    private final ReentrantReadWriteLock editIndexLock = new ReentrantReadWriteLock();
-    private final LongOpenHashSet editedCubeColumns = new LongOpenHashSet();
-    private volatile boolean anyEditedColumns;
-    private final LongOpenHashSet cleanCubeColumns = new LongOpenHashSet();
-    private static final int CLEAN_CACHE_MAX = 262_144;
     private static final byte[] EMPTY_BYTES = new byte[0];
     /** Summarizes saved builds off the server thread, in the order they were saved. */
     private final java.util.concurrent.ExecutorService summarizer = java.util.concurrent.Executors.newSingleThreadExecutor(
@@ -888,25 +882,12 @@ public final class FarServer {
 
     /** A saved cube changed: its columns at the levels that can show it get remade for everyone holding them. */
     public void edited(int cubeX, int cubeZ) {
-        markColumnEdited(cubeX, cubeZ);
         for (int level = Far.FINEST_LEVEL; level <= Far.EDIT_LEVELS; level++) {
             long key = Far.key(level, cubeX >> level, cubeZ >> level);
             notePreEditPrint(key);
             forget(key);
             prints.edited(key);
             stale.add(key);
-        }
-    }
-
-    private void markColumnEdited(int cubeX, int cubeZ) {
-        long col = CubeKey.column(cubeX, cubeZ);
-        editIndexLock.writeLock().lock();
-        try {
-            editedCubeColumns.add(col);
-            anyEditedColumns = true;
-            cleanCubeColumns.remove(col);
-        } finally {
-            editIndexLock.writeLock().unlock();
         }
     }
 
@@ -917,14 +898,6 @@ public final class FarServer {
 
     /** A damaged save file was set aside: what was built there is gone from the ground, so from the far columns kept too. */
     public void savesLost() {
-        editIndexLock.writeLock().lock();
-        try {
-            editedCubeColumns.clear();
-            anyEditedColumns = false;
-            cleanCubeColumns.clear();
-        } finally {
-            editIndexLock.writeLock().unlock();
-        }
         if (store != null) store.empty();
         cache.clear();
     }
@@ -964,12 +937,21 @@ public final class FarServer {
         FarColumn column = new FarColumn();
         if (PACKETS) generator.farColumnCompact(level, Far.x(key), Far.z(key), column);
         else generator.farColumn(level, Far.x(key), Far.z(key), column);
-        FarSurfacePacket runs = column.sections.isEmpty() && column.packet != null ? runs(level, Far.x(key), Far.z(key), column) : null;
+        // The section budget bounds every edit that can affect this column, including towers
+        // rising above its generated surface. Reuse this exact selection for the overlay below.
+        LongList edits = LongList.of();
+        if (level <= Far.EDIT_LEVELS) {
+            int x = Far.x(key) << level, z = Far.z(key) << level, span = (1 << level) - 1;
+            edits = storage.editedIn(x, x + span, column.bottom << level,
+                    ((column.bottom + Far.MAX_SECTIONS) << level) - 1, z, z + span);
+        }
+        FarSurfacePacket runs = column.sections.isEmpty() && column.packet != null
+                ? runs(level, Far.x(key), Far.z(key), column, !edits.isEmpty()) : null;
         Entry data;
         if (runs != null) {
             data = Entry.ofPacket(key, column.bottom, column.drops, runs, false);
         } else {
-            if (level <= Far.EDIT_LEVELS) foldSavedCubes(level, Far.x(key), Far.z(key), column);
+            if (level <= Far.EDIT_LEVELS) foldSavedCubes(level, Far.x(key), Far.z(key), column, edits);
             else foldBuilds(level, Far.x(key), Far.z(key), column);
             data = Entry.ofSections(key, column.bottom, column.drops, column.sections.toArray(LevelChunkSection[]::new), false);
         }
@@ -984,95 +966,17 @@ public final class FarServer {
         return data;
     }
 
-    /** Ensures all cube columns in {@code [minX, maxX] x [minZ, maxZ]} are indexed against {@link #storage}. */
-    private void scanEditBox(int minX, int maxX, int minZ, int maxZ) throws IOException {
-        LongOpenHashSet foundEdited = null;
-        for (long cube : storage.savedIn(minX, maxX, minZ, maxZ)) {
-            CompoundTag tag = storage.read(cube);
-            if (tag != null && !tag.getBoolean(CubeCodec.UNTOUCHED)) {
-                if (foundEdited == null) foundEdited = new LongOpenHashSet();
-                foundEdited.add(CubeKey.column(CubeKey.x(cube), CubeKey.z(cube)));
-            }
-        }
-        editIndexLock.writeLock().lock();
-        try {
-            if (cleanCubeColumns.size() > CLEAN_CACHE_MAX) cleanCubeColumns.clear();
-            if (foundEdited != null) {
-                for (LongIterator it = foundEdited.iterator(); it.hasNext(); ) {
-                    long col = it.nextLong();
-                    editedCubeColumns.add(col);
-                    cleanCubeColumns.remove(col);
-                }
-                anyEditedColumns = true;
-            }
-            for (int cz = minZ; cz <= maxZ; cz++) {
-                for (int cx = minX; cx <= maxX; cx++) {
-                    long col = CubeKey.column(cx, cz);
-                    if (!editedCubeColumns.contains(col)) cleanCubeColumns.add(col);
-                }
-            }
-        } finally {
-            editIndexLock.writeLock().unlock();
-        }
-    }
-
     /**
      * A column its generator left as runs alone, kept directly without encoding; or null once it has been filled into
      * sections instead, because something built stands in it or (see {@link #CHECK_PACKETS}) the runs came out wrong.
      */
-    @Nullable private FarSurfacePacket runs(int level, int columnX, int columnZ, FarColumn column) throws IOException {
+    @Nullable private FarSurfacePacket runs(int level, int columnX, int columnZ, FarColumn column, boolean edited) {
         FarSurfacePacket packet = column.packet;
-        boolean built = level <= Far.EDIT_LEVELS ? edited(level, columnX, columnZ) : !builds.in(columnX << level,
+        boolean built = level <= Far.EDIT_LEVELS ? edited : !builds.in(columnX << level,
                 (columnX << level) + (1 << level) - 1, columnZ << level, (columnZ << level) + (1 << level) - 1).isEmpty();
         if (!built) return !CHECK_PACKETS || sameAsDense(level, columnX, columnZ, column) ? packet : null;
-        column.sections.addAll(packet.materialize(biomeIds));
+        column.sections.addAll(packet.materializeForEdits(biomeIds));
         return null;
-    }
-
-    /** Whether a saved cube that is no longer as generated stands over a column, so the column must show it. */
-    private boolean edited(int level, int columnX, int columnZ) throws IOException {
-        int cubes = 1 << level, minX = columnX * cubes, minZ = columnZ * cubes;
-        int maxX = minX + cubes - 1, maxZ = minZ + cubes - 1;
-        if (!storage.hasAnySavedIn(minX, maxX, minZ, maxZ)) {
-            if (!anyEditedColumns) return false;
-            editIndexLock.readLock().lock();
-            try {
-                for (int cz = minZ; cz <= maxZ; cz++) {
-                    for (int cx = minX; cx <= maxX; cx++) {
-                        if (editedCubeColumns.contains(CubeKey.column(cx, cz))) return true;
-                    }
-                }
-            } finally {
-                editIndexLock.readLock().unlock();
-            }
-            return false;
-        }
-        boolean allKnown = true;
-        editIndexLock.readLock().lock();
-        try {
-            for (int cz = minZ; cz <= maxZ; cz++) {
-                for (int cx = minX; cx <= maxX; cx++) {
-                    long col = CubeKey.column(cx, cz);
-                    if (editedCubeColumns.contains(col)) return true;
-                    if (allKnown && !cleanCubeColumns.contains(col)) allKnown = false;
-                }
-            }
-        } finally {
-            editIndexLock.readLock().unlock();
-        }
-        if (allKnown) return false;
-        scanEditBox(minX, maxX, minZ, maxZ);
-        editIndexLock.readLock().lock();
-        try {
-            for (int cz = minZ; cz <= maxZ; cz++) {
-                for (int cx = minX; cx <= maxX; cx++) {
-                    if (editedCubeColumns.contains(CubeKey.column(cx, cz))) return true;
-                }
-            }
-        } finally {
-            editIndexLock.readLock().unlock();
-        }
-        return false;
     }
 
     /** The check behind {@code far.checkPackets}: the same column made the long way, compared voxel for voxel. */
@@ -1148,21 +1052,23 @@ public final class FarServer {
      * are blocks: each takes the saved block as it is, water and air too, so a pond filled or drained shows, and a
      * waterlogged block stays one; the voxel columns' drops then follow the ground and water as they now stand.
      */
-    private void foldSavedCubes(int level, int columnX, int columnZ, FarColumn column) throws IOException {
-        if (!edited(level, columnX, columnZ)) return;
+    private void foldSavedCubes(int level, int columnX, int columnZ, FarColumn column, LongList edits) throws IOException {
+        if (edits.isEmpty()) return;
         int perCube = 16 >> level, cubes = 1 << level;
-        boolean blocks = level == Far.FINEST_LEVEL, folded = false;
+        boolean blocks = level == Far.FINEST_LEVEL;
+        long touched = 0; // Far.MAX_SECTIONS is 64.
         int minX = columnX * cubes, minZ = columnZ * cubes;
-        for (long key : storage.savedIn(minX, minX + cubes - 1, minZ, minZ + cubes - 1)) {
+        for (LongIterator it = edits.iterator(); it.hasNext();) {
+            long key = it.nextLong();
+            int voxelY = (CubeKey.y(key) * 16) >> level, sectionIndex = (voxelY >> 4) - column.bottom;
+            // Edits below the column's ground are out of sight from afar.
+            if (sectionIndex < 0 || sectionIndex >= Far.MAX_SECTIONS) continue;
             CompoundTag tag = storage.read(key);
             // Cubes saved just as generated already match the far terrain made from the generator.
             if (tag == null || tag.getBoolean(CubeCodec.UNTOUCHED)) continue;
             LevelChunkSection cube = codec.read(tag).section();
-            int voxelY = (CubeKey.y(key) * 16) >> level, sectionIndex = (voxelY >> 4) - column.bottom;
-            // Edits below the column's ground are out of sight from afar.
-            if (sectionIndex < 0 || sectionIndex >= Far.MAX_SECTIONS) continue;
             LevelChunkSection target = section(column, sectionIndex);
-            folded = true;
+            touched |= 1L << sectionIndex;
             int baseX = (CubeKey.x(key) - minX) * perCube, baseY = voxelY & 15, baseZ = (CubeKey.z(key) - minZ) * perCube;
             for (int y = 0; y < perCube; y++) for (int z = 0; z < perCube; z++) for (int x = 0; x < perCube; x++) {
                 BlockState state = blocks ? blockVoxel(cube.getBlockState(x, y, z)) : downsample(cube, x << level, y << level, z << level, 1 << level);
@@ -1178,13 +1084,15 @@ public final class FarServer {
                 if (here != state && !(waterOrAir(here) && waterOrAir(state))) target.setBlockState(baseX + x, baseY + y, baseZ + z, state, false);
             }
         }
-        for (int i = 0; i < column.sections.size(); i++) {
+        if (touched == 0) return;
+        for (; touched != 0; touched &= touched - 1) {
+            int i = Long.numberOfTrailingZeros(touched);
             LevelChunkSection section = column.sections.get(i);
             if (section == null) continue;
             section.recalcBlockCounts();
             if (section.hasOnlyAir()) column.sections.set(i, null);
         }
-        if (blocks && folded) blockDrops(column);
+        if (blocks) blockDrops(column);
     }
 
     /**
@@ -1256,7 +1164,6 @@ public final class FarServer {
             storage.forEachSaved((cubeKey, tag) -> {
                 if (closed) throw new java.util.concurrent.CancellationException();
                 if (tag.getBoolean(CubeCodec.UNTOUCHED) || summarized.contains(cubeKey)) return;
-                markColumnEdited(CubeKey.x(cubeKey), CubeKey.z(cubeKey));
                 counts[0]++;
                 FarBuilds.Summary summary = FarBuilds.summarize(codec.read(tag).section().getStates(),
                         CubeKey.x(cubeKey), CubeKey.y(cubeKey), CubeKey.z(cubeKey), generator::surfaceY);

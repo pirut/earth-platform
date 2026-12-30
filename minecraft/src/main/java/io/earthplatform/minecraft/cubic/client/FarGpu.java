@@ -26,6 +26,7 @@ import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL31C;
+import org.lwjgl.opengl.GL33C;
 import org.lwjgl.opengl.GL32C;
 import org.lwjgl.opengl.GL40C;
 import org.lwjgl.opengl.GL43C;
@@ -117,8 +118,10 @@ final class FarGpu {
     @Nullable private Matrix4f gameProjection, farInverse;
     private float gameSteps;
     /** Whether this draw bound the copy of the game's depth, a texture array, or the zoom-patch mask, to restore at {@link #end}. */
-    private boolean blocksBound, texArrayBound, patchMaskBound;
-    private int patchMaskBoundUnit, previousArrayTexture;
+    private boolean blocksBound, atlasBound, patchMaskBound;
+    /** Where this draw has the block texture array bound, or -1; and the fragment stage's texture units, asked once. */
+    private int arrayUnit = -1, fragmentUnits;
+    private int patchMaskBoundUnit, previousArrayTexture, previousArraySampler;
     /** 1x1 opaque white texture bound on unit 0 for Tier 3 terrain pack shaders, which receive far terrain colour through vertex colour. */
     private int whiteTexture;
     /** 1x1 zero GL_RG16I texture bound when an active program declares {@code isampler2D earth_PatchMask} with no active mask (strict GL 4.1 compliance). */
@@ -431,7 +434,6 @@ final class FarGpu {
     boolean begin(boolean packMode, @Nullable FarShaders.PackPatch patch, Matrix4f modelView, Matrix4f projection, Vec3 camera, float[] shade,
             int frame, boolean near, boolean ground) {
         syncTextureArray();
-        boolean useTexArray = compiledTexArray;
         this.near = near;
         this.ground = ground;
         this.packMode = packMode;
@@ -452,16 +454,25 @@ final class FarGpu {
         blocksBound = this.ground;
         previousProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         use(program);
+        // Known only now, with the pack's samplers on their units. The programs built next leave the array out or in
+        // plain colours, so this happens once for a pack.
+        if (packMode && packPatched && program.arrayUnit == FarSamplerUnits.NONE) {
+            if (program.irisUniforms != null) program.irisUniforms.done();
+            noArrayUnit();
+            program = packProgram(patch, NO_FADE);
+            if (program == null) {
+                GlStateManager._glUseProgram(previousProgram);
+                current = null;
+                return false;
+            }
+            use(program);
+        }
 
-        int atlas = Minecraft.getInstance().getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         int lightmap = RenderSystem.getShaderTexture(2);
         previousActive = GlStateManager._getActiveTexture();
-        texArrayBound = useTexArray && !program.terrain && !program.dh && program.uTextures >= 0;
-        if (texArrayBound) {
-            bindArray(ATLAS_UNIT, textureArray.texture(), packMode);
-        } else {
-            bind2d(ATLAS_UNIT, program.terrain ? whiteTexture() : atlas, packMode);
-        }
+        atlasBound = false;
+        arrayUnit = -1;
+        bindTextures(program);
         bind2d(LIGHT_UNIT, lightmap, packMode);
         if (blocksBound) bind2d(BLOCKS_UNIT, FarBlockDepth.texture(), packMode);
         patchMaskBound = program.uPatchMask >= 0;
@@ -515,7 +526,12 @@ final class FarGpu {
         if (program == null) program = packMode ? packProgram(patch, NO_FADE) : vanillaProgram(NO_FADE);
         if (program != null && program != current) {
             if (current.irisUniforms != null) current.irisUniforms.done();
+            int active = GlStateManager._getActiveTexture();
+            // Off its old unit before the new program's pack textures and samplers go on.
+            if (arrayUnit >= 0 && program.arrayUnit != arrayUnit) releaseArray();
             use(program);
+            bindTextures(program);
+            GlStateManager._activeTexture(active);
         }
         return built;
     }
@@ -626,12 +642,16 @@ final class FarGpu {
         if (program.uLooks >= 0) GL20C.glUniform1i(program.uLooks, LOOK_UNIT);
         if (program.uColumns >= 0) GL20C.glUniform1i(program.uColumns, COLUMN_UNIT);
         if (FarShaders.GRADIENT_ON && !packMode && program.uGrids >= 0) GL20C.glUniform1i(program.uGrids, GRID_UNIT);
-        if (program.uTextures >= 0) GL20C.glUniform1i(program.uTextures, ATLAS_UNIT);
-        else if (program.uAtlas >= 0) GL20C.glUniform1i(program.uAtlas, ATLAS_UNIT);
+        if (program.uAtlas >= 0) GL20C.glUniform1i(program.uAtlas, ATLAS_UNIT);
         if (program.uLightmap >= 0) GL20C.glUniform1i(program.uLightmap, LIGHT_UNIT);
         if (program.uGameDepth >= 0) GL20C.glUniform1i(program.uGameDepth, FarLod.vanillaUnit());
         if (program.uBlocks >= 0) GL20C.glUniform1i(program.uBlocks, BLOCKS_UNIT);
         if (packMode && packOwnDepth && !near) FarLod.shadowUniforms(program::location);
+        // After every other sampler has its unit: Iris's for the pack's above, far terrain's own just now.
+        if (program.uTextures >= 0) {
+            if (program.arrayUnit == Program.UNKNOWN) program.arrayUnit = FarSamplerUnits.arrayUnit(program.id, program.uTextures, ATLAS_UNIT);
+            if (program.arrayUnit != FarSamplerUnits.NONE) GL20C.glUniform1i(program.uTextures, program.arrayUnit);
+        }
         if (program.uFadeHole >= 0) GL20C.glUniform1f(program.uFadeHole, Far.hole());
         if (program.uEdge >= 0) GL20C.glUniform1f(program.uEdge, FarRenderer.edge());
         if (program.uNearReach >= 0) GL20C.glUniform1f(program.uNearReach, FarLod.nearReach());
@@ -751,12 +771,12 @@ final class FarGpu {
         bindBuffer(LOOK_UNIT, 0);
         bindBuffer(COLUMN_UNIT, 0);
         if (FarShaders.GRADIENT_ON && !packMode) bindBuffer(GRID_UNIT, 0);
-        if (texArrayBound) restoreArray(ATLAS_UNIT);
-        else restore2d(ATLAS_UNIT);
+        if (arrayUnit >= 0) releaseArray();
+        if (atlasBound) restore2d(ATLAS_UNIT);
         restore2d(LIGHT_UNIT);
         if (blocksBound) restore2d(BLOCKS_UNIT);
         if (patchMaskBound) restore2d(patchMaskBoundUnit);
-        texArrayBound = false;
+        atlasBound = false;
         patchMaskBound = false;
         GlStateManager._activeTexture(previousActive);
         GL30C.glBindVertexArray(previousVao);
@@ -1229,16 +1249,56 @@ final class FarGpu {
         return blocksBound ? 6 : BLOCKS_UNIT;
     }
 
-    private void bindArray(int unit, int texture, boolean packMode) {
+    /**
+     * Puts the block atlas and the texture array where the program in use reads them. With the array on the atlas's
+     * unit nothing samples the atlas there (see {@link FarSamplerUnits}), so it is left alone.
+     */
+    private void bindTextures(Program program) {
+        boolean array = compiledTexArray && textureArray != null && !program.terrain && !program.dh
+                && program.uTextures >= 0 && program.arrayUnit >= 0;
+        if (!atlasBound && !(array && program.arrayUnit == ATLAS_UNIT)) {
+            bind2d(ATLAS_UNIT, program.terrain ? whiteTexture()
+                    : Minecraft.getInstance().getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId(), packMode);
+            atlasBound = true;
+        }
+        if (array && arrayUnit < 0) bindArray(program.arrayUnit, textureArray.texture());
+    }
+
+    private void bindArray(int unit, int texture) {
+        arrayUnit = unit;
         GlStateManager._activeTexture(GL13C.GL_TEXTURE0 + unit);
         previousArrayTexture = GL11C.glGetInteger(GL30C.GL_TEXTURE_BINDING_2D_ARRAY);
         GL11C.glBindTexture(GL30C.GL_TEXTURE_2D_ARRAY, texture);
-        if (packMode) IrisSamplers.unbind(unit);
+        if (packMode) {
+            previousArraySampler = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+            bindSampler(unit, 0);
+        }
     }
 
-    private void restoreArray(int unit) {
-        GlStateManager._activeTexture(GL13C.GL_TEXTURE0 + unit);
+    private void releaseArray() {
+        GlStateManager._activeTexture(GL13C.GL_TEXTURE0 + arrayUnit);
         GL11C.glBindTexture(GL30C.GL_TEXTURE_2D_ARRAY, previousArrayTexture);
+        if (packMode) bindSampler(arrayUnit, previousArraySampler);
+        arrayUnit = -1;
+    }
+
+    /** Through Iris's record of sampler objects, which is only as long as the fragment stage's units. */
+    private void bindSampler(int unit, int sampler) {
+        if (fragmentUnits == 0) fragmentUnits = GL11C.glGetInteger(GL20C.GL_MAX_TEXTURE_IMAGE_UNITS);
+        if (unit < fragmentUnits) IrisSamplers.bind(unit, sampler);
+        else GL33C.glBindSampler(unit, sampler);
+    }
+
+    /** As when a pack's code reads more textures than are left: far terrain goes on without that code, in plain colours. */
+    private void noArrayUnit() {
+        EarthPlatformMod.LOGGER.warn("Shader pack {}: its code for far terrain leaves no texture unit free for far terrain's block textures; far terrain uses plain colours",
+                ShaderBlocks.IRIS ? net.irisshaders.iris.Iris.getCurrentPackName() : "(none)");
+        closePackPrograms();
+        packPatched = false;
+        if (ShaderBlocks.IRIS && patch != null) ShaderBlocks.voxyFailed(patch);
+        // The failed code no longer counts towards far terrain's own depth. Taken in here, or the retry would see a change,
+        // start the programs over and build that code again.
+        packOwnDepth = FarLod.active();
     }
 
     private void bind2d(int unit, int texture, boolean packMode) {
@@ -1379,6 +1439,20 @@ final class FarGpu {
         return vanillaGround[fade];
     }
 
+    private void closePackPrograms() {
+        for (int i = 0; i < pack.length; i++) {
+            for (Program[] programs : new Program[][] {pack, packNear, packGround, packNearGround}) {
+                if (programs[i] != null) programs[i].close();
+                programs[i] = null;
+            }
+            packFailed[i] = packNearFailed[i] = packGroundFailed[i] = packNearGroundFailed[i] = false;
+            if (prepass[i] != null) prepass[i].close();
+            if (shading[i] != null) shading[i].close();
+            prepass[i] = shading[i] = null;
+            phasedFailed[i] = false;
+        }
+    }
+
     /**
      * The program for the active pack: its Voxy patch when it has one that builds, else the generic
      * one, jittered for the pack's TAA when it asks for that, and given the pack's uniforms. Rebuilt
@@ -1388,17 +1462,7 @@ final class FarGpu {
         Object pipeline = ShaderBlocks.IRIS ? FarIrisUniforms.pipeline() : null;
         boolean ownDepth = FarLod.active();
         if (!java.util.Objects.equals(patch, packSource) || pipeline != packPipeline || ownDepth != packOwnDepth) {
-            for (int i = 0; i < pack.length; i++) {
-                for (Program[] programs : new Program[][] {pack, packNear, packGround, packNearGround}) {
-                    if (programs[i] != null) programs[i].close();
-                    programs[i] = null;
-                }
-                packFailed[i] = packNearFailed[i] = packGroundFailed[i] = packNearGroundFailed[i] = false;
-                if (prepass[i] != null) prepass[i].close();
-                if (shading[i] != null) shading[i].close();
-                prepass[i] = shading[i] = null;
-                phasedFailed[i] = false;
-            }
+            closePackPrograms();
             packSource = patch;
             packCode = null;
             packPipeline = pipeline;
@@ -1726,6 +1790,9 @@ final class FarGpu {
         boolean jittered;
         /** Whether this is a pack's Distant Horizons program, which takes its matrices under Iris's names. */
         boolean dh;
+        static final int UNKNOWN = -2;
+        /** The unit this program samples the block texture array from, {@link #UNKNOWN} until its first use, or {@link FarSamplerUnits#NONE}. */
+        int arrayUnit = UNKNOWN;
         /** Whether this is a pack's solid terrain program (see {@link FarTerrainPack}), which takes Iris's vanilla terrain uniforms. */
         boolean terrain;
 
@@ -2085,8 +2152,10 @@ final class FarGpu {
 
     /** Only loaded with Iris: keeps Iris's record of bound sampler objects right. */
     private static final class IrisSamplers {
-        static void unbind(int unit) {
-            if (ShaderBlocks.IRIS) net.irisshaders.iris.gl.IrisRenderSystem.bindSamplerToUnit(unit, 0);
+        static void unbind(int unit) { bind(unit, 0); }
+
+        static void bind(int unit, int sampler) {
+            if (ShaderBlocks.IRIS) net.irisshaders.iris.gl.IrisRenderSystem.bindSamplerToUnit(unit, sampler);
         }
     }
 }

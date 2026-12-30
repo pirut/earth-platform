@@ -3,7 +3,7 @@ package io.earthplatform.minecraft.cubic.net;
 import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import io.earthplatform.minecraft.platform.Loader;
 import io.earthplatform.minecraft.platform.Platform;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -98,13 +98,48 @@ public final class LocalPipe {
         }
     }
 
+    /**
+     * Bounded FIFO queue for real far columns that deduplicates by column key: re-offering an already-pending key
+     * replaces its payload in place instead of enqueuing duplicate work, and exposes O(1) pending-key lookup for
+     * {@link LocalPipe#hasPendingFarReal}.
+     */
+    private static final class DedupFarQueue {
+        private final int limit;
+        private final Long2ObjectLinkedOpenHashMap<FarColumn> pending = new Long2ObjectLinkedOpenHashMap<>();
+
+        DedupFarQueue(int limit) { this.limit = limit; }
+
+        synchronized boolean offer(FarColumn column) {
+            long key = column.key();
+            if (pending.containsKey(key)) {
+                pending.put(key, column);
+                return true;
+            }
+            if (pending.size() >= limit) return false;
+            pending.put(key, column);
+            return true;
+        }
+
+        @Nullable synchronized FarColumn poll() {
+            return pending.isEmpty() ? null : pending.removeFirst();
+        }
+
+        synchronized boolean contains(long key) {
+            return pending.containsKey(key);
+        }
+
+        synchronized boolean isEmpty() { return pending.isEmpty(); }
+
+        synchronized int size() { return pending.size(); }
+
+        synchronized void clear() { pending.clear(); }
+    }
+
     private static final class Channel {
         final Object cubesLock = new Object();
         final BoundedQueue<CubeEvent> cubes = new BoundedQueue<>(MAX_CUBES);
         final AtomicLong cubeEpoch = new AtomicLong(NEXT_CUBE_EPOCH.incrementAndGet());
-        final BoundedQueue<FarColumn> farReal = new BoundedQueue<>(MAX_FAR_REAL);
-        final Object farRealLock = new Object();
-        final LongOpenHashSet farRealKeys = new LongOpenHashSet();
+        final DedupFarQueue farReal = new DedupFarQueue(MAX_FAR_REAL);
         final BoundedQueue<FarColumn> farPreviews = new BoundedQueue<>(MAX_FAR_PREVIEWS);
         @Nullable final Runnable onCubesQueued;
         final AtomicBoolean wakePending = new AtomicBoolean();
@@ -133,29 +168,15 @@ public final class LocalPipe {
         }
 
         boolean offerFar(FarColumn column) {
-            if (column.preview()) return farPreviews.offer(column);
-            synchronized (farRealLock) {
-                if (!farRealKeys.add(column.key())) return true;
-                if (!farReal.offer(column)) {
-                    farRealKeys.remove(column.key());
-                    return false;
-                }
-                return true;
-            }
+            return column.preview() ? farPreviews.offer(column) : farReal.offer(column);
         }
 
         @Nullable FarColumn pollFarReal() {
-            synchronized (farRealLock) {
-                FarColumn column = farReal.poll();
-                if (column != null) farRealKeys.remove(column.key());
-                return column;
-            }
+            return farReal.poll();
         }
 
         boolean hasPendingFarReal(long key) {
-            synchronized (farRealLock) {
-                return farRealKeys.contains(key);
-            }
+            return farReal.contains(key);
         }
 
         void clearCubes() {
@@ -172,10 +193,7 @@ public final class LocalPipe {
                 wakePending.set(false);
                 cubeEpoch.set(NEXT_CUBE_EPOCH.incrementAndGet());
             }
-            synchronized (farRealLock) {
-                farReal.clear();
-                farRealKeys.clear();
-            }
+            farReal.clear();
             farPreviews.clear();
         }
     }

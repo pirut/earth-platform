@@ -1010,35 +1010,40 @@ public final class CubeRenderer {
         shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, projection, Minecraft.getInstance().getWindow());
         if (type == RenderType.translucent()) SableWaterOcclusion.setup(shader); // no sea inside a sealed ship's hull
         shader.apply();
+        int dryHulls = type == RenderType.translucent() ? SableWaterOcclusion.bind(shader) : -1; // Deep Seas' instead, under Sodium
         Uniform offset = shader.CHUNK_OFFSET;
         int pass = LevelPasses.current();
-        // Meshes that share buffers by region: a call a buffer, or a run of cubes where the order matters.
-        if (CubeRegions.ON) regions.begin(offset, camera, backToFront);
-        for (int n = 0; n < visible.size(); n++) {
-            Mesh mesh = visible.get(backToFront ? visible.size() - 1 - n : n);
-            CubeRegions.Slice slice = mesh.slices[layer];
-            if (slice != null) {
-                if (conditions && mesh.conditionalPass == pass && mesh.query != 0) regions.drawOnCondition(slice, mesh.query);
-                else regions.draw(slice);
-                continue;
+        try {
+            // Meshes that share buffers by region: a call a buffer, or a run of cubes where the order matters.
+            if (CubeRegions.ON) regions.begin(offset, camera, backToFront);
+            for (int n = 0; n < visible.size(); n++) {
+                Mesh mesh = visible.get(backToFront ? visible.size() - 1 - n : n);
+                CubeRegions.Slice slice = mesh.slices[layer];
+                if (slice != null) {
+                    if (conditions && mesh.conditionalPass == pass && mesh.query != 0) regions.drawOnCondition(slice, mesh.query);
+                    else regions.draw(slice);
+                    continue;
+                }
+                CubeBuffer buffer = mesh.buffers[layer];
+                if (buffer == null) continue;
+                drawCalls++;
+                if (offset != null) {
+                    offset.set((float) (mesh.x - camera.x), (float) (mesh.y - camera.y), (float) (mesh.z - camera.z));
+                    offset.upload();
+                }
+                boolean conditional = conditions && mesh.conditionalPass == pass && mesh.query != 0;
+                if (conditional) CubeOcclusion.beginConditional(mesh.query);
+                buffer.draw();
+                if (conditional) CubeOcclusion.endConditional();
             }
-            CubeBuffer buffer = mesh.buffers[layer];
-            if (buffer == null) continue;
-            drawCalls++;
-            if (offset != null) {
-                offset.set((float) (mesh.x - camera.x), (float) (mesh.y - camera.y), (float) (mesh.z - camera.z));
-                offset.upload();
+            if (CubeRegions.ON) {
+                regions.end();
+                drawCalls += regions.takeCalls();
             }
-            boolean conditional = conditions && mesh.conditionalPass == pass && mesh.query != 0;
-            if (conditional) CubeOcclusion.beginConditional(mesh.query);
-            buffer.draw();
-            if (conditional) CubeOcclusion.endConditional();
+            if (offset != null) offset.set(0.0F, 0.0F, 0.0F);
+        } finally {
+            SableWaterOcclusion.release(shader, dryHulls); // however the draw ends
         }
-        if (CubeRegions.ON) {
-            regions.end();
-            drawCalls += regions.takeCalls();
-        }
-        if (offset != null) offset.set(0.0F, 0.0F, 0.0F);
         shader.clear();
         CubeBuffer.unbind();
         type.clearRenderState();

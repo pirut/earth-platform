@@ -80,13 +80,21 @@ class FarPlacesTest {
                         places.meshed(column);
                     }
                 }
-                if (places.crowdedLeft() && random.nextInt(10) == 0) places.placeAll(map.values());
                 check(map, places, wanted, keys.get(random.nextInt(keys.size())), "round " + round + " step " + step);
             }
             for (long key : keys) check(map, places, wanted, key, "round " + round);
-            places.placeAll(map.values());
-            for (long key : keys) check(map, places, wanted, key, "round " + round + " placed afresh");
-            assertFalse(places.crowdedLeft());
+            // All gone but the last spot's: every place is looked up directly again, with nothing placed afresh.
+            for (long key : keys) if (Math.abs((long) Far.x(key) - spots[3][0]) > 1000) {
+                Held gone = map.remove(key);
+                if (gone == null) continue;
+                places.remove(gone);
+                wanted.remove(gone);
+            }
+            assertFalse(map.isEmpty());
+            for (long key : keys) {
+                check(map, places, wanted, key, "round " + round + " one spot left");
+                assertFalse(places.crowded(Far.level(key), Far.x(key), Far.z(key)));
+            }
         }
     }
 
@@ -95,6 +103,9 @@ class FarPlacesTest {
         int level = Far.level(key), x = Far.x(key), z = Far.z(key);
         assertSame(column, places.get(key), where);
         assertEquals(column != null, places.has(level, x, z), where + " has");
+        // Crowded exactly while two or more held columns share the place.
+        long sharing = map.keySet().longStream().filter(held -> Far.level(held) == level && (Far.x(held) & 255) == (x & 255) && (Far.z(held) & 255) == (z & 255)).count();
+        assertEquals(sharing > 1, places.crowded(level, x, z), where + " crowded");
         assertEquals(column != null && column.meshed, places.meshed(level, x, z), where + " meshed");
         if (column != null) assertEquals(wanted.get(column).intValue(), places.lastWanted(column), where + " last wanted");
     }
