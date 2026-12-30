@@ -287,6 +287,7 @@ class EarthShorelineTest {
         final EarthGenerator generator;
         private final MercatorGrid grid;
         final int homeX, homeZ;
+        final URI base;
         private final int squareSouth, squareWest;
         private final String squareName;
         private final DoubleBinaryOperator elevationAt;
@@ -327,7 +328,7 @@ class EarthShorelineTest {
             server.createContext("/worldcover/", this::serveWorldCover);
             server.start();
 
-            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            this.base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             this.tiles = new TerrariumTileSource(base.resolve("terrarium/"), null, true, 128, 8, Duration.ofSeconds(10), List.of());
             this.cover = new WorldCoverSource(base.resolve("worldcover/"), null, true, 64, 8, Duration.ofSeconds(10));
             this.generator = new EarthGenerator(1234L, biomeRegistry, settings, tiles, cover, null, null);

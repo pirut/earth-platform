@@ -891,4 +891,27 @@ class LakeLevelsTest {
             for (int[] at : columns.reversed()) assertEquals(levels.at(at[0], at[1]), backwards.at(at[0], at[1]));
         }
     }
+
+    @Test
+    void aScrapOfWaterHasTheAnswerOfTheGreaterWaterBesideIt() {
+        // 16 by 24 blocks of water, 10 off a lake, on ground 5 m higher; and the same with a river from another map there, or nothing.
+        Wet lake = (x, z) -> x >= -200 && x < 0 && Math.abs(z) < 90, scrap = (x, z) -> x >= 10 && x < 26 && z >= 0 && z < 24;
+        LakeLevels.Ground ground = (x, z) -> x < 3 ? 100 : 105;
+        List<int[]> columns = columns(scrap, 0, -10, 40, 40, 1);
+        LakeLevels both = Country.of(either(lake, scrap), ground).levels();
+        assertEquals(100, only(both, columns).surface(), 1e-6, "asked before its lake");
+        assertSame(both.at(-50, 0), both.at(20, 10));
+        assertEquals(105, only(Country.of(scrap, ground).levels(), columns).surface(), 1e-6, "a pond alone keeps its own");
+        LakeLevels.WaterMap river = new LakeLevels.WaterMap() {
+            @Override public Water at(int x, int z) { return scrap.at(x, z) ? Water.LAKE : Water.NONE; }
+            @Override public boolean river(int x, int z) { return x >= -6 && x < 4; }
+        };
+        assertEquals(Why.SCRAP, only(new LakeLevels(river, ground), columns).why());
+        // Beside the sea it is the sea's.
+        LakeLevels.WaterMap coast = (x, z) -> scrap.at(x, z) ? Water.LAKE : lake.at(x, z) ? Water.SEA : Water.NONE;
+        assertEquals(Why.SEA, only(new LakeLevels(coast, ground), columns).why());
+        // A pond of more than a few cells is a lake of its own.
+        Wet pond = (x, z) -> x >= 10 && x < 74 && z >= 0 && z < 64;
+        assertEquals(105, Country.of(either(lake, pond), ground).levels().at(40, 30).surface(), 1e-6);
+    }
 }
