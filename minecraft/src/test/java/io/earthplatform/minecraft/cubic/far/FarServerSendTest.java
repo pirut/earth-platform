@@ -112,12 +112,8 @@ class FarServerSendTest {
     private int count(String name) { return ((AtomicInteger) FakeViewer.get(FarServer.class, name, server)).get(); }
     /** The workers have nothing left to do, and neither count was thrown off. */
     private void idle() throws InterruptedException {
-        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(1)) {
-            boolean busy = false;
-            for (var pool : FakeViewer.pools(server)) busy |= pool.getActiveCount() > 0 || !pool.getQueue().isEmpty() || pool.getCompletedTaskCount() < pool.getTaskCount();
-            if (!busy) break;
+        for (long end = System.nanoTime() + 20_000_000_000L; !FakeViewer.idle(server); Thread.sleep(1))
             assertTrue(System.nanoTime() < end, "still at work: " + FakeViewer.pools(server));
-        }
         assertEquals(0, count("waitingColumns"));
         assertEquals(0, count("waitingJobs"));
     }
