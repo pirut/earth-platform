@@ -42,3 +42,11 @@ No plants are drawn from far off, so a field is one block there. It is the block
 ![Near and far colours](images/real-fields-near-far-colours.png)
 
 The picture is computed from the textures, not taken in the game.
+
+## Seen in the game
+
+Without a shader, near Caen (December 2026), ripe wheat measured RGB 165,146,75 up close, as computed, and 160,129,79 far off, which is oak planks' own colour: ΔE about 12, a visible curve where real blocks end. No ordinary block matches. The nearest vanilla top texture is stripped bamboo block (ΔE 8.4 to the measured near colour), and the far renderer counts it as a log, so it would draw wheat fields as trees. A match needs the far renderer to colour a voxel apart from its block (a per-look tint), which is an engine change.
+
+A one-block step inside a field shows as a brown line: it is the side of the higher row's farmland. Crops stand only on farmland, so covering the side would leave a row without crops.
+
+A field follows the slope of its hillside: none where the ground rises more than one block per block, along x and z summed, over 12 blocks each way.
