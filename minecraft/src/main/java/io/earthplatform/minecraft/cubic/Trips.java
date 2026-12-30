@@ -19,6 +19,9 @@ public final class Trips {
 
     private final Map<UUID, Long> current = new ConcurrentHashMap<>();
     private final Map<UUID, Carried> carried = new HashMap<>();
+    private record Watched(long token, java.util.function.Supplier<String> why, java.util.function.Consumer<String> tell) {}
+    /** What {@link #check} asks of each trip that set off, landed ones until it next looks. */
+    private final Map<UUID, Watched> watched = new HashMap<>();
     private long next;
 
     /** A player sets off: a new token, which supersedes any trip they were on. */
@@ -26,6 +29,34 @@ public final class Trips {
         long token = ++next;
         current.put(player, token);
         return token;
+    }
+
+    /**
+     * As {@link #begin(UUID)}, for a trip that {@link #check} calls off as soon as {@code why} gives a reason (its
+     * player left, died or changed dimension; null while it goes on), which {@code tell} is then handed.
+     */
+    public long begin(UUID player, java.util.function.Supplier<String> why, java.util.function.Consumer<String> tell) {
+        long token = begin(player);
+        watched.put(player, new Watched(token, why, tell));
+        return token;
+    }
+
+    /**
+     * Every tick: calls off the trips whose players left, died or changed dimension, so a fetch still running for one
+     * finds it over and sets off nothing more.
+     */
+    public void check() {
+        if (watched.isEmpty()) return;
+        for (UUID player : java.util.List.copyOf(watched.keySet())) {
+            Watched trip = watched.get(player);
+            if (trip == null) continue;
+            if (current(player, trip.token)) {
+                String why = trip.why.get();
+                if (why == null) continue;
+                cancel(player);
+                trip.tell.accept(why);
+            } else watched.remove(player);
+        }
     }
 
     /** Whether {@code token} is still the trip the player is on. Any thread. */
@@ -46,6 +77,7 @@ public final class Trips {
     public void cancel(UUID player) {
         current.remove(player);
         carried.remove(player);
+        watched.remove(player);
     }
 
     /** A trip there was dropped before it landed: its wait goes to a new try of the same place. */
@@ -64,6 +96,7 @@ public final class Trips {
 
     public void clear() {
         current.clear();
+        watched.clear();
         carried.clear();
     }
 

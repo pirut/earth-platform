@@ -1,8 +1,10 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
@@ -201,6 +203,44 @@ class EarthArrivalFetchTest {
                 return null;
             });
         } finally {
+            chelsa.stop(0);
+        }
+    }
+
+    /** The world's load and the first player's wait ask for the same home; a server spawn moved elsewhere is its own fetch. */
+    @Test void aNewWorldsLoadAndItsFirstPlayerShareOneFetch() throws Exception {
+        Home home = Home.TOWN;
+        HttpServer chelsa = home.chelsa();
+        var held = new java.util.concurrent.CountDownLatch(1);
+        try (var world = home.world()) {
+            world.terrariumGate = asked -> {
+                try { return held.await(15, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException stopped) { return false; }
+            };
+            visit(home, world, chelsa, visitor -> {
+                EarthGenerator earth = visitor.earth;
+                assertArrayEquals(new int[] {world.homeX, world.homeZ}, earth.arrival());
+                try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                    var load = pool.submit(() -> CubicEvents.prepareStart(earth, earth.arrival()));
+                    while (earth.preparations.isEmpty()) Thread.sleep(5);
+                    var flight = earth.preparations.values().iterator().next();
+                    var player = pool.submit(() -> CubicEvents.prepareStart(earth, earth.arrival()));
+                    for (int i = 0; i < 1000 && flight.getNumberOfDependents() == 0; i++) Thread.sleep(5);
+                    assertEquals(1, flight.getNumberOfDependents(), "the player waits for the load's fetch");
+                    assertEquals(1, earth.preparations.size());
+                    assertTrue(earth.preparations.keySet().iterator().next().awaited());
+                    held.countDown();
+                    load.get(60, java.util.concurrent.TimeUnit.SECONDS);
+                    player.get(60, java.util.concurrent.TimeUnit.SECONDS);
+                } finally { held.countDown(); }
+                assertEquals(Set.of(), atZoom(visitor.asked(), 14));
+                assertEquals(Map.of(), askedTwice(world));
+                CubicEvents.prepareStart(earth, new int[] {world.homeX + 16, world.homeZ});
+                assertFalse(atZoom(visitor.asked(), 14).isEmpty(), "a moved spawn has no far fetch behind it");
+                return null;
+            });
+        } finally {
+            held.countDown();
             chelsa.stop(0);
         }
     }

@@ -8136,7 +8136,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final boolean PREPARE_LOG = Boolean.getBoolean("earthplatform.earth.prepareLog");
 
     record Preparation(int x, int z, double reach, boolean far, boolean awaited) {}
-    private final ConcurrentHashMap<Preparation, CompletableFuture<Void>> preparations = new ConcurrentHashMap<>();
+    final ConcurrentHashMap<Preparation, CompletableFuture<Void>> preparations = new ConcurrentHashMap<>();
 
     private void prepare(int x, int z, double most, boolean far, boolean awaited) {
         prepareOnce(preparations, new Preparation(x, z, most, far, awaited), () -> fetchArea(x, z, most, far, awaited));

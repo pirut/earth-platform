@@ -35,6 +35,43 @@ class TravelOrderTest {
         assertTrue(CubicEvents.nearThenStandIns(() -> {}, () -> true, () -> { throw new IllegalStateException("no stand-ins"); }));
     }
 
+    @Test void aPlayerWhoLeavesWhileTheirTripFetchesSetsOffNothingAndCanTravelAgain() throws Exception {
+        UUID player = new UUID(1, 2);
+        String[] reasons = {Trips.whyCalledOff(true, false, "earth", "earth"), Trips.whyCalledOff(false, true, "earth", "earth"),
+                Trips.whyCalledOff(false, false, "earth", "nether")};
+        for (String reason : reasons) {
+            Trips trips = new Trips();
+            List<String> set = Collections.synchronizedList(new ArrayList<>()), told = new ArrayList<>();
+            var why = new java.util.concurrent.atomic.AtomicReference<String>();
+            CountDownLatch fetching = new CountDownLatch(1), gone = new CountDownLatch(1);
+            long a = trips.begin(player, why::get, told::add);
+            var first = CompletableFuture.supplyAsync(() -> CubicEvents.nearThenStandIns(() -> {
+                fetching.countDown();
+                try { assertTrue(gone.await(10, TimeUnit.SECONDS)); }
+                catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+            }, () -> trips.current(player, a), () -> set.add("A")));
+            assertTrue(fetching.await(10, TimeUnit.SECONDS));
+            trips.check();
+            assertTrue(trips.current(player, a), "nothing happened yet");
+            why.set(reason);
+            trips.check();
+            trips.check();
+            gone.countDown();
+            assertFalse(first.get(10, TimeUnit.SECONDS), "A goes no further");
+            assertFalse(trips.pending(player));
+            assertEquals(List.of(), set);
+            assertEquals(List.of(reason), told, "told once");
+
+            long b = trips.begin(player, () -> null, told::add);
+            trips.check();
+            assertTrue(CubicEvents.nearThenStandIns(() -> {}, () -> trips.current(player, b), () -> set.add("B")));
+            assertEquals(List.of("B"), set);
+            trips.end(player, b);
+            trips.check();
+            assertEquals(List.of(reason), told, "a trip that landed is not called off");
+        }
+    }
+
     @Test void aTripReplacedWhileItFetchesSetsOffNoStandIns() throws Exception {
         UUID player = new UUID(1, 2);
         Trips trips = new Trips();
