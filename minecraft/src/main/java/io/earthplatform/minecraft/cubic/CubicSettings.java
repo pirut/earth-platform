@@ -182,7 +182,8 @@ public final class CubicSettings {
                     if (!EarthGenerator.ALPINE_FACES.equals(faces)) throw new IllegalStateException("Unsupported alpine faces '" + faces + "' in " + file);
                     earth.enableAlpineFaces();
                 }
-                if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
+                if (EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) earth.enableHydrologyV4();
+                else if (EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) earth.enableHydrologyV3();
                 else if (hydrologyV2) earth.enableHydrologyV2();
                 String surveysId = properties.getProperty("earth.riverSurveys", "");
                 if (!surveysId.isEmpty() && !EstonianRivers.ID.equals(surveysId))
@@ -926,13 +927,14 @@ public final class CubicSettings {
 
     /** The {@code earth.hydrology} pin for new Earth worlds. */
     static String hydrologyPin() {
-        return EarthGenerator.HYDROLOGY_V3;
+        return EarthGenerator.HYDROLOGY_V4;
     }
 
     /** Whether an {@code earth.hydrology} pin enables v2 terrain-affecting hydrology rules. */
     static boolean isHydrologyV2(String hydrologyId) {
         if (hydrologyId.isEmpty() || "v1".equals(hydrologyId)) return false;
-        if (EarthGenerator.HYDROLOGY_V2.equals(hydrologyId) || EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)) return true;
+        if (EarthGenerator.HYDROLOGY_V2.equals(hydrologyId) || EarthGenerator.HYDROLOGY_V3.equals(hydrologyId)
+                || EarthGenerator.HYDROLOGY_V4.equals(hydrologyId)) return true;
         throw new IllegalStateException("Unsupported hydrology '" + hydrologyId + "'");
     }
 
