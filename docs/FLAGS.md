@@ -99,7 +99,7 @@ For example, `-Dearthplatform.earth.shore=false` disables shore detail for new w
 
 | Flag | Default | What it does | Read in |
 | --- | --- | --- | --- |
-| `earthplatform.earth.cityStyle` | `horizon-v3` | The style saved as `earth.cityStyle` when a world is made with Cities & Roads on. `streets-v4` is experimental: it starts out identical to `horizon-v3`, and its rules may change until the first public release that offers it, when they freeze. Any other value stops world creation with an error. It does not turn Cities & Roads on, and does not change a saved world | `CubicSettings` |
+| `earthplatform.earth.cityStyle` | `horizon-v3` | The style saved as `earth.cityStyle` when a world is made with Cities & Roads on. `streets-v4` is experimental: it is `horizon-v3` with rooms and street doors in its homes, and its rules may change until the first public release that offers it, when they freeze. Any other value stops world creation with an error. It does not turn Cities & Roads on, and does not change a saved world | `CubicSettings` |
 
 ## Far terrain
 
