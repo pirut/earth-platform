@@ -221,14 +221,19 @@ final class RangeFiles implements AutoCloseable {
             HostBackoff.await(uri);
             HostBackoff.reachable(uri, what);
             transfers.acquire();
-            long begun = HostBackoff.clock();
+            long begun = 0;
+            boolean onLine = false;
             try {
+                LineLimit.LINE.enter();
+                onLine = true;
+                begun = HostBackoff.clock();
                 checkEdition();
                 // Asked again: a host can go down while this transfer waited its turn.
                 HostBackoff.reachable(uri, what);
                 long start = System.nanoTime();
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 HostBackoff.heard(uri);
+                LineLimit.LINE.took(HostBackoff.clock() - begun);
                 InputStream rawStream = response.body();
                 BodyDeadline bodyDeadline = new BodyDeadline(rawStream, timeout);
                 try (rawStream; InputStream bodyStream = bodyDeadline.stream()) {
@@ -294,8 +299,10 @@ final class RangeFiles implements AutoCloseable {
                 // Our own close broke it off: no retry, and nothing to hold against the host.
                 if (strict && closed) throw new MissingTerrainException(what + " reader was closed");
                 last = failure;
+                if (failure instanceof HttpTimeoutException) LineLimit.LINE.took(HostBackoff.clock() - begun);
                 HostBackoff.failed(uri, what, failure, begun);
             } finally {
+                if (onLine) LineLimit.LINE.leave();
                 transfers.release();
             }
         }
