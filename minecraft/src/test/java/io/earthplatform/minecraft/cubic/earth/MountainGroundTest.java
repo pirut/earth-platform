@@ -487,14 +487,74 @@ class MountainGroundTest {
     }
 
     /** The share of columns under rock that a margin makes at full melt, whatever lines cross it. */
-    private static double rock(EarthShorelineTest.SyntheticWorld world, double dx, double dz) {
-        var margin = world.generator.iceMargin(world.homeX + (int) Math.floor(dx), world.homeZ + (int) Math.floor(dz), 1);
+    private static double rock(EarthShorelineTest.SyntheticWorld world, double dx, double dz) { return rock(world, dx, dz, 1); }
+
+    private static double rock(EarthShorelineTest.SyntheticWorld world, double dx, double dz, int voxel) {
+        var margin = world.generator.iceMargin(world.homeX + (int) Math.floor(dx), world.homeZ + (int) Math.floor(dz), voxel);
         double low = -20, high = 20;
         for (int k = 0; k < 40; k++) {
             double middle = (low + high) / 2;
             if (MountainGround.rocky(middle, 1, margin.edge(), margin.share())) high = middle; else low = middle;
         }
         return 1 / (1 + Math.exp(low / 0.22));
+    }
+
+    @Test void rockDoesNotJumpAtTheParallelWhereTheGridChanges() throws Exception {
+        // On a thread of its own: a thread keeps what it remembers of each world, and the tests' heap is small.
+        var run = new java.util.concurrent.FutureTask<Void>(() -> { acrossTheParallel(); return null; });
+        Thread.ofPlatform().start(run);
+        run.get();
+    }
+
+    private static void acrossTheParallel() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        double worst = 0, steep = 0;
+        // Yosemite's scale, at the parallel where a quarter of 72 m is 32 blocks: grids of 32 and of 16 give way there.
+        double yosemite = EarthSettings.at(EarthSettings.DEFAULT_LATITUDE, EarthSettings.DEFAULT_LONGITUDE).metresPerBlock();
+        int parallel = -7311988;
+        var map = new io.earthplatform.geography.globe.MercatorGrid(yosemite);
+        assertTrue(map.groundMetresPerBlock(0.5, parallel - 0.5) <= 0.5625 && map.groundMetresPerBlock(0.5, parallel + 0.5) >= 0.5625);
+        double latitude = map.latitude(parallel);
+        var settings = new EarthSettings(latitude, 8, yosemite);
+        int homeZ = (int) Math.floor(map.blockZ(new io.earthplatform.geography.GeoPoint(latitude, 8)));
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, settings, (dx, dz) -> 1500,
+                (dx, dz) -> dz + homeZ >= -7312075 && dz + homeZ < -7311898 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            assertEquals(homeZ, world.homeZ);
+            for (int voxel : new int[] {1, 8}) {
+                double before = -1, most = 0;
+                StringBuilder rows = new StringBuilder();
+                for (int z = parallel - 6; z < parallel + 6; z++) {
+                    double row = 0;
+                    for (int dx = 0; dx < 512; dx++) row += rock(world, dx, z - homeZ, voxel) / 512;
+                    if (before >= 0) most = Math.max(most, Math.abs(row - before));
+                    rows.append(' ').append(Math.round(row * 1000) / 1000.0);
+                    before = row;
+                }
+                seen.append("parallel seam voxel ").append(voxel).append(": most ").append(most).append(", rows").append(rows).append('\n');
+                worst = Math.max(worst, most);
+            }
+            // Rows on toward the pole, where a block of the map is a millimetre and then nothing.
+            for (int north = 1 << 23; north <= 1 << 29; north += 1 << 21) for (int voxel : new int[] {1, 16}) {
+                double ragged = world.generator.raggedness(world.homeX, -north, voxel);
+                assertTrue(ragged >= 0 && ragged <= 1);
+            }
+            assertEquals(1, world.generator.raggedness(world.homeX, Integer.MIN_VALUE / 2, 1));
+        }
+        // Between two powers the finer grid alone is too fine for the margin.
+        for (double metres : new double[] {1.5, 3}) {
+            double home = EarthSettings.at(46, 8).metresPerBlock(), most = 0;
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(46, 8, home * metres), (dx, dz) -> 1500,
+                    (dx, dz) -> Math.hypot(dx, dz) * metres < 100 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+                for (int in : new int[] {4, 10, 20, 30}) for (int k = 0; k < 640; k++) {
+                    double r = (100 - in) / metres, a = 2 * Math.PI * k / 640, b = a + 4 / metres / r;
+                    most = Math.max(most, Math.abs(rock(world, r * Math.cos(a), r * Math.sin(a)) - rock(world, r * Math.cos(b), r * Math.sin(b))));
+                }
+            }
+            seen.append("scale seam ").append(metres).append(" m a block, over 4 m round a patch: ").append(most).append('\n');
+            steep = Math.max(steep, most);
+        }
+        System.out.println(seen);
+        assertTrue(worst < 0.05 && steep < 0.12, seen::toString);
     }
 
     @Test void narrowIceHasNoSeamsInItsMargin() throws Exception {

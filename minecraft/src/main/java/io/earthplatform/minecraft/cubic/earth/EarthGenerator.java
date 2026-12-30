@@ -2879,7 +2879,7 @@ public class EarthGenerator extends SurfaceGenerator {
         });
     }
 
-    private Long2IntOpenHashMap computeStrayCell(int cx, int cz) {
+    Long2IntOpenHashMap computeStrayCell(int cx, int cz) {
         double minLat, maxLat, minLon, maxLon;
         if (mercator != null) {
             GeoPoint a = mercator.geographic(cx * (double) WATER_CELL, cz * (double) WATER_CELL);
@@ -2905,17 +2905,40 @@ public class EarthGenerator extends SurfaceGenerator {
         long rows = 180L * WorldCoverSource.PIXELS_PER_DEGREE;
         long top = Math.max(0, row(maxLat) - STRAY_MARGIN), left = column(minLon) - STRAY_MARGIN;
         long hLong = Math.min(rows - 1, row(minLat) + STRAY_MARGIN) - top + 1;
-        long wLong = column(maxLon) + STRAY_MARGIN - left + 1;
+        long right = column(maxLon) + STRAY_MARGIN, wLong = right - left + 1;
         if (mercator == null && (hLong <= 0 || wLong <= 0 || hLong * wLong > 200_000)) {
             return new Long2IntOpenHashMap();
         }
         int height = (int) hLong;
-        int width = (int) wLong;
+        Long2IntOpenHashMap stray = new Long2IntOpenHashMap();
+        // A cell the date line crosses has its corners at both ends of the world, and was surveyed from one to
+        // the other all the way round: more memory than most heaps have. Only those two ends are ever asked for.
+        if (mercator != null && maxLon - minLon > 180) {
+            for (long[] end : strayEnds(left, right, column(minLon), column(maxLon))) straySearch(cx, cz, top, height, end[0], end[1], stray);
+        } else {
+            straySearch(cx, cz, top, height, left, right, stray);
+        }
+        return stray;
+    }
+
+    /**
+     * The two ends of a date-line cell's survey from column {@code left} to {@code right}, which holds the cell's
+     * columns up to {@code east} and from {@code west}: each from the outer edge inward. A patch joining one of
+     * those columns to an end's inner cut has over {@value #STRAY_PIXELS} pixels, water either way, so every
+     * patch that can be asked for comes out as the whole survey has it.
+     */
+    static long[][] strayEnds(long left, long right, long east, long west) {
+        long reach = STRAY_MARGIN + STRAY_PIXELS + 2;
+        return new long[][]{{left, east + reach}, {west - reach, right}};
+    }
+
+    /** Adds to {@code stray} the patches of one window of pixels, columns {@code left} to {@code right}. */
+    void straySearch(int cx, int cz, long top, int height, long left, long right, Long2IntOpenHashMap stray) {
+        int width = (int) (right - left + 1);
         double ppd = WorldCoverSource.PIXELS_PER_DEGREE;
         byte[] codes = new byte[width * height];
         for (int j = 0; j < height; j++) for (int i = 0; i < width; i++)
             codes[j * width + i] = (byte) cover.code(90 - (top + j + 0.5) / ppd, (left + i + 0.5) / ppd - 180, 0);
-        Long2IntOpenHashMap stray = new Long2IntOpenHashMap();
         boolean[] seen = new boolean[codes.length];
         int[] patch = new int[STRAY_PIXELS + 1];
         int[] queue = new int[codes.length];
@@ -2982,7 +3005,6 @@ public class EarthGenerator extends SurfaceGenerator {
             if (below > lowest - STRAY_FALL) continue;
             for (int k = 0; k < size; k++) stray.put(pixelKey(top + patch[k] / width, left + patch[k] % width), best);
         }
-        return stray;
     }
 
     /** Whether the surface water record saw water often under at least {@value #TOWN_WET} of a patch's pixels. */
@@ -6833,9 +6855,23 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * What a glacier's column has of its sides, blended between points of a grid about a quarter of the margin apart. One
      * read more or less is a good step in the rock: read for each column alone, that would be a seam on the ground.
+     *
+     * <p>Grids are powers of two of blocks, and a metre changes its blocks with latitude: the two grids either side of the
+     * wanted size are blended too, or the rock would jump at the parallel where one gives way to the next.
      */
     IceMargin iceMargin(int x, int z, int voxel) {
-        int grid = Integer.highestOneBit((int) Math.max(1, ICE_EDGE / iceMetres(x, z) / 4));
+        double size = Math.max(1, ICE_EDGE / iceMetres(x, z) / 4);
+        int fine = Integer.highestOneBit((int) size);
+        double coarse = Math.log(size / fine) / Math.log(2);
+        // Both no wider than the voxel read its own column, and so would blend one answer with itself.
+        if (coarse <= 0 || 2 * fine <= voxel) return marginOn(fine, x, z, voxel);
+        IceMargin near = marginOn(fine, x, z, voxel), far = marginOn(2 * fine, x, z, voxel);
+        return new IceMargin(Mth.lerp(coarse, near.edge, far.edge), Mth.lerp(coarse, near.share, far.share),
+                Mth.lerp(coarse, near.wallX, far.wallX), Mth.lerp(coarse, near.wallZ, far.wallZ));
+    }
+
+    /** {@link #marginAt} blended between the points of one grid, or read at the column where that is no wider than a voxel. */
+    private IceMargin marginOn(int grid, int x, int z, int voxel) {
         if (grid <= voxel) return marginAt(x, z, voxel);
         int west = Math.floorDiv(x, grid) * grid, north = Math.floorDiv(z, grid) * grid;
         double edge = 0, share = 0, wallX = 0, wallZ = 0;
@@ -6844,6 +6880,7 @@ public class EarthGenerator extends SurfaceGenerator {
             int px = west + (k & 1) * grid, pz = north + (k >> 1) * grid;
             double weight = (1 - Math.abs(x - px) / (double) grid) * (1 - Math.abs(z - pz) / (double) grid);
             if (weight == 0) continue;
+            // A point's answer is its own, whichever grid asks for it.
             long key = coverKey(px, pz, voxel);
             int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 64 - 10);
             IceMargin margin = memo.marginKeys[slot] == key ? memo.margins[slot] : null;
@@ -6857,9 +6894,10 @@ public class EarthGenerator extends SurfaceGenerator {
         return new IceMargin(edge, share, wallX, wallZ);
     }
 
+    /** Metres to a block for relief v3's ice: past the map's edge near the poles, where there are none or next to none, still a length to divide by. */
     private double iceMetres(int x, int z) {
         double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-        return mpb > 0 ? mpb : 1;
+        return mpb > 0 ? Math.max(mpb, 1e-3) : 1;
     }
 
     /** Reads the map round one place. */
@@ -6928,15 +6966,14 @@ public class EarthGenerator extends SurfaceGenerator {
      * rather than ending at a parallel; at a metre a block every voxel lies well off the slope.
      */
     double raggedness(int x, int z, int voxel) {
-        double metres = grid.groundMetresPerBlock(x + 0.5, z + 0.5) * voxel;
-        return Double.isNaN(metres) ? 0 : Mth.clamp((7.5 - metres) / 3, 0, 1);
+        return Mth.clamp((7.5 - iceMetres(x, z) * voxel) / 3, 0, 1);
     }
 
     /** Whether a snow and ice column lies within some metres of ground the map does not show as snow and ice. */
     private boolean snowEdge(int x, int z, int voxel, int metres) {
         int reach = Math.max(metres, 2 * voxel);
         if (reliefV3) {
-            reach = Math.max((int) Math.round(metres / grid.groundMetresPerBlock(x + 0.5, z + 0.5)), voxel);
+            reach = Math.max((int) Math.round(metres / iceMetres(x, z)), voxel);
         }
         for (int k = 0; k < 8; k += 2) {
             int code = cover(x + (int) RING_X[k] * reach, z + (int) RING_Z[k] * reach, voxel);
