@@ -74,7 +74,7 @@ class ServerCubeWorldResilienceTest {
             ServerCubeWorld.recordNearFailure(new ServerCubeWorld.FailureRetries(4), CubeKey.pack(1, 2, 3), 10, 1,
                     new CompletionException(new MissingTerrainException("refused", trouble)));
             assertTrue(HostBackoff.lacking().stream().anyMatch(one -> one.host().equals("near-cube.test") && one.why() == HostBackoff.Why.REFUSED));
-        } finally { io.earthplatform.geography.globe.HostsForTests.clear(file); }
+        } finally { io.earthplatform.geography.globe.GlobeForTests.clear(file); }
     }
 
     @Test

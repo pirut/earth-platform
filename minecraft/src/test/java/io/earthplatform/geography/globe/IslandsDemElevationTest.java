@@ -84,6 +84,7 @@ class IslandsDemElevationTest {
     }
 
     @AfterEach void stop() {
+        GlobeForTests.settle();
         HostBackoff.clear(base);
         server.stop(0);
     }

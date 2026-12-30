@@ -513,9 +513,9 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             } else {
                 boolean known;
                 synchronized (memory) { known = memory.containsKey(refKey); }
-                if (!known) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+                if (!known) ReadAhead.start(() -> {
                     try { tile(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() does without */ }
-                }));
+                });
             }
         }
         int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
@@ -530,19 +530,19 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             if (layer.usesPrefetch()) {
                 ElevationLayer after = over;
                 CompletableFuture<Object> afterPlan = overPlan;
-                Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+                ReadAhead.start(() -> {
                     try {
                         if (after == null || !after.replaces(() -> ahead(afterPlan))) layer.prefetch(zoom, x, y);
                     } catch (RuntimeException missing) { /* refine() reports it */ }
-                }));
+                });
             }
             if (layer.usesPlan()) {
                 CompletableFuture<Object> plan = new CompletableFuture<>();
                 plans.set(i, plan);
-                Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+                ReadAhead.start(() -> {
                     // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
                     try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
-                }));
+                });
                 if (over == null && !EVERY_LAYER && layer.replacesMost()) {
                     over = layer;
                     overPlan = plan;
@@ -557,10 +557,10 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         long refKey = key(REFERENCE_ZOOM, rx, ry);
         boolean known;
         synchronized (cleanMemory) { known = cleanMemory.containsKey(refKey); }
-        if (!known && !cleanInFlight.containsKey(refKey)) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+        if (!known && !cleanInFlight.containsKey(refKey)) ReadAhead.start(() -> {
             // Not cleaned(): no layer reads this one, it is only mended ahead of repair().
             try { cleanedReading(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() meets it */ }
-        }));
+        });
     }
 
     /**
@@ -611,7 +611,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             if (ny < 0 || ny >= 1 << nz) return;
             int wrapped = Math.floorMod(nx, 1 << nz);
             if (cacheRoot != null && Files.isRegularFile(cacheRoot.resolve(nz + "/" + wrapped + "/" + ny + ".png"), LinkOption.NOFOLLOW_LINKS)) return;
-            Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> neighbour(nz, wrapped, ny)));
+            ReadAhead.start(() -> neighbour(nz, wrapped, ny));
         });
     }
 

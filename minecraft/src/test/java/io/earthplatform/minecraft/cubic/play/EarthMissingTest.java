@@ -6,7 +6,7 @@ import com.google.gson.JsonParser;
 import io.earthplatform.geography.globe.HostBackoff;
 import io.earthplatform.geography.globe.HostBackoff.Lacking;
 import io.earthplatform.geography.globe.HostBackoff.Why;
-import io.earthplatform.geography.globe.HostsForTests;
+import io.earthplatform.geography.globe.GlobeForTests;
 import io.netty.buffer.Unpooled;
 import java.io.InputStreamReader;
 import java.net.URI;
@@ -24,7 +24,7 @@ class EarthMissingTest {
     private static final URI HOST = URI.create("https://climate.test/");
     private static final UUID ONE = new UUID(0, 1), TWO = new UUID(0, 2);
 
-    @AfterEach void clear() { HostsForTests.clear(HOST); }
+    @AfterEach void clear() { GlobeForTests.clear(HOST); }
 
     private static Lacking lacking(Why why, int status, long seconds) { return new Lacking("Climate", HOST.getAuthority(), why, status, seconds); }
 
@@ -55,7 +55,7 @@ class EarthMissingTest {
             var notices = new EarthMissing.Notices();
             notices.sample(List.of(lacking(Why.REFUSED, 403, 60)), one -> true, HostBackoff.clock());
             same(english, notices.chat(ONE).getFirst());
-            HostsForTests.delivers(HOST);
+            GlobeForTests.delivers(HOST);
             notices.sample(List.of(), one -> true, HostBackoff.clock());
             same(english, notices.chat(ONE).getFirst());
         }
@@ -80,7 +80,7 @@ class EarthMissingTest {
         notices.sample(List.of(), one -> true, HostBackoff.clock());
         assertEquals(List.of(), notices.chat(ONE));
 
-        HostsForTests.delivers(HOST);
+        GlobeForTests.delivers(HOST);
         notices.sample(List.of(), one -> true, HostBackoff.clock());
         assertEquals(List.of("Climate data is coming again. Missing land fills in now."), texts(notices.chat(ONE)));
         assertEquals(List.of(), notices.chat(ONE));
@@ -96,7 +96,7 @@ class EarthMissingTest {
         assertEquals(List.of(new EarthMissing.Notices.Line(false, "Climate data is not coming: climate.test refuses it (403). Trying again. "
                 + "Land that needs it waits. A firewall may be blocking it, or a newer version of Earth Platform may know a new address.")), first);
         for (int i = 16; i < 90; i++) assertEquals(List.of(), notices.sample(List.of(lacking(Why.REFUSED, 403, i)), one -> true, HostBackoff.clock()));
-        HostsForTests.delivers(HOST);
+        GlobeForTests.delivers(HOST);
         assertEquals(List.of(new EarthMissing.Notices.Line(true, "Climate data is coming again. Missing land fills in now.")),
                 notices.sample(List.of(), one -> true, HostBackoff.clock()));
         assertEquals(List.of(), notices.sample(List.of(), one -> true, HostBackoff.clock()));

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -25,6 +26,9 @@ import org.junit.jupiter.api.io.TempDir;
  * and {@link MercatorGrid} primitive helpers.
  */
 class GeographyAcceleratorTest {
+    /** Before the folder goes: a tile read ahead may still be saved to it. */
+    @AfterEach void settle() { GlobeForTests.settle(); }
+
     private static final int TILE = TerrariumTileSource.TILE_SIZE;
 
     @Test

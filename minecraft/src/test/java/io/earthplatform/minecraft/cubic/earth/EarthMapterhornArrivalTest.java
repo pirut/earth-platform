@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.globe.GlobeForTests;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.MapterhornElevationTest;
@@ -97,6 +98,7 @@ class EarthMapterhornArrivalTest {
                         late.removeAll(ahead);
                         assertEquals(Set.of(), late, "still asked for by the landing");
                     }
+                    GlobeForTests.settle();
                 }
                 assertEquals(List.of(), asked.entrySet().stream().filter(file -> file.getValue().get() > 1).map(Map.Entry::getKey).toList(), "asked for twice");
             }
