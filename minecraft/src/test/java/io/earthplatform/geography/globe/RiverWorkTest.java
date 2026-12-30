@@ -72,6 +72,84 @@ class RiverWorkTest {
         for (int k = 0; k < full.length; k++) assertEquals(wanted.get(k) ? full[k] : Float.NaN, sparse[k]);
     }
 
+    /** Longitudes and latitudes over three by two zoom-13 tiles, and the drainage reading them from {@code tiles}. */
+    private static float[] sixTiles(GlobalElevation.Tiles tiles, BitSet wanted) {
+        double degrees = 360.0 / (1 << Drainage.FINE_ZOOM);
+        double[] lat = new double[40], lon = new double[60];
+        for (int i = 0; i < lon.length; i++) lon[i] = (4000.1 + 2.8 * i / lon.length) * degrees - 180;
+        for (int j = 0; j < lat.length; j++) lat[j] = Drainage.latitude((2700.1 + 1.8 * j / lat.length) * 256, Drainage.FINE_ZOOM);
+        float[] out = new float[lat.length * lon.length];
+        new Drainage(tiles, null, 8).metres(lat, lon, out, wanted);
+        return out;
+    }
+
+    private static float[] slopes(int x, int y) {
+        float[] pixels = new float[65536];
+        for (int k = 0; k < pixels.length; k++) pixels[k] = x * 3 - y + (k & 255) * 0.25f + (k >> 8) * 0.5f;
+        return pixels;
+    }
+
+    @Test
+    void aGridsTilesAreReadTogetherAndEachOnce() throws Exception {
+        var asked = new java.util.concurrent.ConcurrentHashMap<Long, AtomicInteger>();
+        // Every read waits for all six: one after another, none would ever come back.
+        var together = new java.util.concurrent.CountDownLatch(6);
+        float[] out = sixTiles((zoom, x, y) -> {
+            assertEquals(Drainage.FINE_ZOOM, zoom);
+            asked.computeIfAbsent((long) x << 32 | y, k -> new AtomicInteger()).incrementAndGet();
+            together.countDown();
+            try { assertTrue(together.await(10, java.util.concurrent.TimeUnit.SECONDS), "the tiles are read one after another"); }
+            catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+            return slopes(x, y);
+        }, null);
+        assertEquals(6, asked.size());
+        asked.forEach((tile, times) -> assertEquals(1, times.get(), "tile " + tile));
+        // Late tiles, in whatever order, change nothing.
+        for (int seed = 0; seed < 3; seed++) {
+            Random random = new Random(seed);
+            assertArrayEquals(out, sixTiles((zoom, x, y) -> {
+                int late;
+                synchronized (random) { late = random.nextInt(40); }
+                try { Thread.sleep(late); } catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+                return slopes(x, y);
+            }, null));
+        }
+    }
+
+    @Test
+    void onlyTilesUnderWantedPixelsAreRead() {
+        var asked = java.util.concurrent.ConcurrentHashMap.<Integer>newKeySet();
+        BitSet wanted = new BitSet();
+        wanted.set(5 * 60 + 3, 5 * 60 + 10);
+        sixTiles((zoom, x, y) -> { asked.add(x * 8192 + y); return slopes(x, y); }, wanted);
+        assertEquals(java.util.Set.of(4000 * 8192 + 2700), asked);
+    }
+
+    @Test
+    void anInterruptedThreadStartsNoReadsAndAnErrorStaysOne() {
+        AtomicInteger reads = new AtomicInteger();
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(RuntimeException.class, () -> sixTiles((zoom, x, y) -> { reads.incrementAndGet(); return slopes(x, y); }, null));
+            assertTrue(Thread.currentThread().isInterrupted(), "the interruption is still to be seen");
+        } finally { Thread.interrupted(); }
+        assertEquals(0, reads.get());
+        var broken = new StackOverflowError("too deep");
+        org.junit.jupiter.api.Assertions.assertSame(broken, assertThrows(StackOverflowError.class, () -> sixTiles((zoom, x, y) -> { throw broken; }, null)));
+    }
+
+    @Test
+    void aTileThatCannotBeReadFailsTheGridAndTheNextTryIsWhole() {
+        float[] whole = sixTiles((zoom, x, y) -> slopes(x, y), null);
+        AtomicInteger broken = new AtomicInteger(1);
+        GlobalElevation.Tiles once = (zoom, x, y) -> {
+            if (x == 4001 && broken.getAndDecrement() > 0) throw new io.earthplatform.geography.MissingTerrainException("no answer");
+            return slopes(x, y);
+        };
+        assertEquals("no answer", assertThrows(io.earthplatform.geography.MissingTerrainException.class, () -> sixTiles(once, null)).getMessage());
+        assertArrayEquals(whole, sixTiles(once, null));
+    }
+
     @Test
     void cachedSearchAgreesWithAClippedFloodAtBordersAndJunctions() {
         int span = 151;
