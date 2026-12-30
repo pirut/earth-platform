@@ -129,7 +129,7 @@ public final class WorldCoverSource implements AutoCloseable {
             byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10));
             if (read == REFUSED_BLOCK) {
                 // Not remembered: the file may be there when the server is asked again.
-                if (certain) throw HostBackoff.missing(base.resolve(name(south, west)), "Land cover", 403, HostBackoff.clock(),
+                if (certain) throw HostBackoff.missing(base.resolve(name(south, west)), 0, HEADER_BYTES, "Land cover", 403, HostBackoff.clock(),
                         "Land cover " + name(south, west) + " was refused");
                 return NO_DATA;
             }
@@ -339,7 +339,8 @@ public final class WorldCoverSource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Land cover " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            RangeFiles.FetchResult answer = files.fetchOrMarkResult(base.resolve(name), 0, size, missing);
+            URI file = base.resolve(name);
+            RangeFiles.FetchResult answer = files.fetchOrMarkResult(file, 0, size, missing);
             if (answer.isNotFound()) return Header.MISSING;
             if (!answer.isOk()) {
                 refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
@@ -348,11 +349,14 @@ public final class WorldCoverSource implements AutoCloseable {
             byte[] bytes = answer.bytes();
             try {
                 Header header = parse(bytes);
+                files.accepted(file, 0, size);
                 if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
-                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable land cover header " + name);
+                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw files.wrong(file, 0, size, "Unreadable land cover header " + name);
                 size *= 4;
+            } catch (IOException | RuntimeException unsound) {
+                throw files.wrong(file, 0, size, "Unreadable land cover header " + name + ": " + unsound);
             }
         }
     }
@@ -377,8 +381,9 @@ public final class WorldCoverSource implements AutoCloseable {
         if (offset == 0 || count == 0) return new byte[level.tileWidth * level.tileHeight];
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized land cover block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Land cover block of " + name + " not cached and network access is disabled");
-        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, "Land cover block of " + name + " is missing");
-        byte[] decoded = decode(raw, header, level);
+        String message = "Land cover block of " + name + " is missing";
+        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, message);
+        byte[] decoded = files.accept(base.resolve(name), offset, count, message, raw, bytes -> decode(bytes, header, level));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }

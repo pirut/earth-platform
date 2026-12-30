@@ -244,7 +244,7 @@ final class FieldRules {
 
     private record Recent(long key, Lookup lookup) {}
 
-    private record Failure(long until, long pause, String why) {}
+    private record Failure(long until, long pause, MissingTerrainException why) {}
 
     /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
     record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted, long onGrass) {}
@@ -788,7 +788,7 @@ final class FieldRules {
 
     private Lookup load(long key, int row, int column) {
         Failure failed = failures.get(key);
-        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why);
+        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why.getMessage(), failed.why.trouble());
         // A hair wide, so that rounding never leaves one of the square's own points outside it.
         double hair = 1e-9;
         try {
@@ -801,7 +801,7 @@ final class FieldRules {
             if (!online) return NOTHING;
             long pause = failed == null ? FIRST_PAUSE : Math.min(failed.pause * 2, LONGEST_PAUSE);
             if (failures.size() >= MOST_COLUMNS) failures.clear();
-            failures.put(key, new Failure(clock.getAsLong() + pause, pause, missing.getMessage()));
+            failures.put(key, new Failure(clock.getAsLong() + pause, pause, missing));
             throw missing;
         }
     }

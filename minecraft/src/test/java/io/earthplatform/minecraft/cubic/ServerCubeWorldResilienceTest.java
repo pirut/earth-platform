@@ -65,18 +65,6 @@ class ServerCubeWorldResilienceTest {
         assertSame(cycle, ServerCubeWorld.FailureRetries.rootCause(cycle));
     }
 
-    /** Only a cube that waits makes its data's host one to tell players of. */
-    @Test
-    void aCubeThatFailsForWantOfDataTellsWhichHostItWaitsOn() {
-        URI file = URI.create("https://near-cube.test/a");
-        var trouble = new HostBackoff.Trouble("Climate", file, HostBackoff.Why.REFUSED, 403, HostBackoff.clock() - TimeUnit.SECONDS.toNanos(20));
-        try {
-            ServerCubeWorld.recordNearFailure(new ServerCubeWorld.FailureRetries(4), CubeKey.pack(1, 2, 3), 10, 1,
-                    new CompletionException(new MissingTerrainException("refused", trouble)));
-            assertTrue(HostBackoff.lacking().stream().anyMatch(one -> one.host().equals("near-cube.test") && one.why() == HostBackoff.Why.REFUSED));
-        } finally { io.earthplatform.geography.globe.GlobeForTests.clear(file); }
-    }
-
     @Test
     void exponentialBackoffLruEvictionAndNearGenerationPerfFailuresRecording() {
         ServerCubeWorld.FailureRetries retries = new ServerCubeWorld.FailureRetries(4);

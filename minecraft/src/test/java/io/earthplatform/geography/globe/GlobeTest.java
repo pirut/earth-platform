@@ -1384,23 +1384,38 @@ public final class GlobeTest {
                 near(10.05, climate.coarse(84 - (6015 + 0.5) / 120, lon + 1.0 / 120, 1000).meanTemperature(), 1e-6, "the last row of the thirty-two reads the same row");
                 climate.prefetchCoarse(33.0, -121.8, 34.5, -121.5);
             }
-            // Two addresses with the same files, the first refusing: the values are the second's, and one cache serves both.
-            AtomicInteger refusals = new AtomicInteger();
-            HttpServer refusing = LocalServers.create();
-            refusing.createContext("/", exchange -> { refusals.incrementAndGet(); exchange.sendResponseHeaders(403, -1); exchange.close(); });
-            refusing.start();
-            Path shared = Files.createTempDirectory("climate-two-addresses");
-            URI first = URI.create("http://127.0.0.1:" + refusing.getAddress().getPort() + "/");
-            try (var one = new ClimateSource(base, cache, true, 64, 2, Duration.ofSeconds(5));
-                 var two = new ClimateSource(List.of(first, base), shared, true, 64, 2, Duration.ofSeconds(5))) {
-                equal(one.at(lat, lon + quarter, 1000), two.at(lat, lon + quarter, 1000), "the same climate from the second address");
-                equal(1, refusals.get(), "the first address is asked once, then the one that works");
-                two.prefetch(33.9, -121.8, 34.1, -121.5);
-                equal(1, refusals.get(), "and for the rest of the session");
-            } finally { refusing.stop(0); }
-            try (var cached = new ClimateSource(List.of(first), shared, false, 64, 1, Duration.ofSeconds(5))) {
-                near(17.55, cached.at(lat, lon + quarter, 1000).meanTemperature(), 1e-6, "what the second address sent is cached for the first");
+            // A filtered network's page of just the length asked for: never taken for heights, nor kept.
+            byte[] blocked = "<html><body>This page is blocked.</body></html>\n".repeat(200).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var passedOff = new java.util.concurrent.atomic.AtomicBoolean();
+            server.createContext("/filtered/", exchange -> {
+                String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+                byte[] page = Arrays.copyOf(blocked, (int) (Long.parseLong(span[1]) - Long.parseLong(span[0]) + 1));
+                // Once as the plain answer it is, and once passed off as the range.
+                boolean ranged = passedOff.get();
+                if (ranged) exchange.getResponseHeaders().set("Content-Range", "bytes " + span[0] + "-" + span[1] + "/*");
+                exchange.sendResponseHeaders(ranged ? 206 : 200, page.length);
+                exchange.getResponseBody().write(page);
+                exchange.close();
+            });
+            int chunk = column / 2048;
+            Path heights = cache.resolve("dem/" + row + "/" + chunk + ".f");
+            check(Files.isRegularFile(heights), "the elevation piece is cached");
+            byte[] sound = Files.readAllBytes(heights);
+            Files.delete(heights);
+            for (boolean ranged : new boolean[]{false, true}) {
+                passedOff.set(ranged);
+                try (var climate = new ClimateSource(base.resolve("/filtered/"), cache, true, 64, 2, Duration.ofSeconds(5))) {
+                    var failure = org.junit.jupiter.api.Assertions.assertThrows(MissingTerrainException.class, () -> climate.at(lat, lon + quarter, 1000));
+                    equal(HostBackoff.Why.WRONG, failure.trouble().why(), "a page in place of heights is no answer");
+                    check(!Files.exists(heights), "and is not kept");
+                }
             }
+            // One an earlier version kept is fetched again.
+            DiskCache.save(heights, Arrays.copyOf(blocked, 8192));
+            try (var climate = new ClimateSource(base, cache, true, 64, 2, Duration.ofSeconds(5))) {
+                near(17.55, climate.at(lat, lon + quarter, 1000).meanTemperature(), 1e-6, "a page kept as heights is replaced");
+            }
+            check(Arrays.equals(sound, Files.readAllBytes(heights)), "by the real heights");
             try (var offline = new ClimateSource(base, cache, false, 64, 1, Duration.ofSeconds(5))) {
                 int before = hits.values().stream().mapToInt(AtomicInteger::get).sum();
                 check(offline.ifLoaded(lat, lon + quarter, 1000) == null, "ifLoaded returns null before memory load without touching disk");

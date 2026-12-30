@@ -664,7 +664,14 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         }
         if (!allowNetwork) throw new MissingTerrainException("Elevation tile " + zoom + "/" + x + "/" + y + " not cached and network access is disabled");
         byte[] bytes = download(zoom, x, y);
-        float[] values = TerrariumPng.decode(bytes);
+        URI uri = uri(zoom, x, y);
+        float[] values;
+        try { values = TerrariumPng.decode(bytes); }
+        catch (IOException unsound) {
+            throw HostBackoff.missing(uri, "Elevation tiles", HostBackoff.WRONG_ANSWER, HostBackoff.clock(),
+                    "Elevation tile " + zoom + "/" + x + "/" + y + " failed: " + unsound);
+        }
+        GroundWaits.delivered(uri, 0, HostBackoff.WHOLE);
         if (cached != null) {
             DiskCache.save(cached, bytes, "tile");
         }
@@ -692,8 +699,10 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         finally { DataWaits.after(); }
     }
 
+    private URI uri(int zoom, int x, int y) { return base.resolve(zoom + "/" + x + "/" + y + ".png"); }
+
     private byte[] transfer(int zoom, int x, int y) throws IOException, InterruptedException {
-        URI uri = base.resolve(zoom + "/" + x + "/" + y + ".png");
+        URI uri = uri(zoom, x, y);
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).header("User-Agent", "earth-platform/terrarium-v1").GET().build();
         IOException last = null;
         int lastStatus = HostBackoff.NO_ANSWER;
@@ -732,8 +741,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 if (status == 200) {
                     downloads.incrementAndGet();
                     Downloads.count("Elevation tiles", body.length, System.nanoTime() - start);
-                    if (body.length > MAX_TILE_BYTES) throw new MissingTerrainException("Oversized elevation tile " + uri);
-                    HostBackoff.delivered(uri);
+                    if (body.length > MAX_TILE_BYTES) throw HostBackoff.missing(uri, "Elevation tiles", HostBackoff.WRONG_ANSWER, begun, "Oversized elevation tile " + uri);
                     return body;
                 }
                 if (status == 403 || status == 404) throw HostBackoff.missing(uri, "Elevation tiles", status, begun, "Elevation tile not available (" + status + "): " + uri);

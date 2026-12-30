@@ -159,7 +159,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     private final int kept;
     private final LruMap<String, float[]> memory = new LruMap<>(32);
     private final Map<String, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
-    private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
+    private final Map<String, Refusal> refusedUntil = new ConcurrentHashMap<>();
 
     /** What covers the land. */
     @FunctionalInterface
@@ -886,8 +886,8 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             }
         }
         if (!allowNetwork) throw new MissingTerrainException(WHAT + " tile " + key + " not cached and network access is disabled");
-        Long until = refusedUntil.get(key);
-        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(WHAT + " tile " + key + " was refused a moment ago");
+        Refusal lately = refusedUntil.get(key);
+        if (lately != null && System.nanoTime() - lately.until < 0) throw new MissingTerrainException(WHAT + " tile " + key + " was refused a moment ago", lately.why);
         URI uri = base.resolve(key + ".webp");
         RangeFiles.FetchResult answer = files.fetchResult(uri, 0, MAX_BYTES);
         if (answer.isNotFound()) {
@@ -898,16 +898,21 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         float[] decoded;
         try { decoded = decode(answer.bytes()); }
         catch (IOException unsound) { throw refused(key, uri, HostBackoff.WRONG_ANSWER, "no sound tile: " + unsound.getMessage()); }
+        files.accepted(uri, 0, MAX_BYTES);
         refusedUntil.remove(key);
         if (cached != null) DiskCache.save(cached, answer.bytes());
         return decoded;
     }
 
+    /** Until when a tile is not asked for again, and why. */
+    private record Refusal(long until, HostBackoff.Trouble why) {}
+
     /** The tile is asked for again, but not before {@link #REFUSED_NANOS}, so a server in trouble is not flooded. */
     private MissingTerrainException refused(String key, URI uri, int status, String answer) {
         if (refusedUntil.size() >= 4096) refusedUntil.clear();
-        refusedUntil.put(key, System.nanoTime() + REFUSED_NANOS);
-        return HostBackoff.missing(uri, WHAT, status, HostBackoff.clock(), WHAT + " answered " + uri + " with " + answer);
+        var refused = HostBackoff.missing(uri, 0, MAX_BYTES, WHAT, status, HostBackoff.clock(), WHAT + " answered " + uri + " with " + answer);
+        refusedUntil.put(key, new Refusal(System.nanoTime() + REFUSED_NANOS, refused.trouble()));
+        return refused;
     }
 
     /** For tests: as when {@link #REFUSED_NANOS} have gone by. */

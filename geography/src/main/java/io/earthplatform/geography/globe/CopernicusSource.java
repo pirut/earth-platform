@@ -312,7 +312,7 @@ public final class CopernicusSource implements AutoCloseable {
                 return Header.MISSING;
             }
             if (result.isForbidden()) {
-                if (size > HEADER_BYTES) throw files.missing(target, result, "Copernicus elevation " + name + " temporarily forbidden while reading header (HTTP 403)");
+                if (size > HEADER_BYTES) throw files.missing(target, 0, size, result, "Copernicus elevation " + name + " temporarily forbidden while reading header (HTTP 403)");
                 // Keep newly observed 403s strictly in memory and preserve any legacy .none marker for future offline sessions.
                 rememberForbidden(square);
                 return Header.FORBIDDEN;
@@ -320,13 +320,16 @@ public final class CopernicusSource implements AutoCloseable {
             byte[] bytes = result.bytes();
             try {
                 Header header = parse(bytes);
+                files.accepted(target, 0, size);
                 forbiddenUntil.remove(square);
                 if (legacyNone && missing != null) Files.deleteIfExists(missing);
                 if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
-                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable Copernicus header " + name);
+                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw files.wrong(target, 0, size, "Unreadable Copernicus header " + name);
                 size *= 4;
+            } catch (IOException | RuntimeException unsound) {
+                throw files.wrong(target, 0, size, "Unreadable Copernicus header " + name + ": " + unsound);
             }
         }
     }
@@ -351,8 +354,9 @@ public final class CopernicusSource implements AutoCloseable {
         if (offset == 0 || count == 0) return new Block(width, height, new float[width * height]);
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized Copernicus block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Copernicus block of " + name + " not cached and network access is disabled");
-        byte[] raw = files.fetchNeeded(uri(name), offset, (int) count, "Copernicus block of " + name + " is missing");
-        Block decoded = new Block(width, height, decode(raw, header, level, width, height));
+        String message = "Copernicus block of " + name + " is missing";
+        byte[] raw = files.fetchNeeded(uri(name), offset, (int) count, message);
+        Block decoded = files.accept(uri(name), offset, count, message, raw, bytes -> new Block(width, height, decode(bytes, header, level, width, height)));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }

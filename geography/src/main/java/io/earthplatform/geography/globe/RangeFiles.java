@@ -138,15 +138,43 @@ final class RangeFiles implements AutoCloseable {
 
     /** The bytes of a file ground cannot do without: exactly {@code length} of them, or a {@link MissingTerrainException} that says which host did not send them and why. */
     byte[] fetchNeeded(URI uri, long offset, int length, String message) throws IOException, InterruptedException {
-        FetchResult result = fetchResult(uri, offset, length);
-        if (!result.isOk() || result.bytes().length != length) throw missing(uri, result, message);
+        FetchResult result = fetchResult(uri, offset, length, response -> {
+            // Not the range asked for but some page, as a filtered network's or a sign-in's: asking again brings the same.
+            if (response.statusCode() == 200) throw wrong(uri, offset, length, message + ": the server sent something else");
+        });
+        if (!result.isOk() || result.bytes().length != length) throw missing(uri, offset, length, result, message);
         return result.bytes();
     }
 
+    /** Makes something of a piece of a file, or fails when it cannot be that piece. */
+    interface Reader<T> { T read(byte[] bytes) throws IOException; }
+
+    /** As {@link #fetchNeeded(URI, long, int, String)}, read: bytes that cannot be made anything of are no answer either. The caller caches them only after this. */
+    <T> T fetchNeeded(URI uri, long offset, int length, String message, Reader<T> reader) throws IOException, InterruptedException {
+        return accept(uri, offset, length, message, fetchNeeded(uri, offset, length, message), reader);
+    }
+
+    /** Reads bytes that came for part of a file. Only once they are read has the file been delivered. */
+    <T> T accept(URI uri, long offset, long length, String message, byte[] bytes, Reader<T> reader) {
+        T read;
+        try { read = reader.read(bytes); }
+        catch (IOException | RuntimeException unsound) { throw wrong(uri, offset, length, message + ": " + unsound); }
+        accepted(uri, offset, length);
+        return read;
+    }
+
+    /** These bytes of a file came and were read. */
+    void accepted(URI uri, long offset, long length) { GroundWaits.delivered(uri, offset, length); }
+
+    /** The exception for part of a file in whose place the host sent something else. */
+    MissingTerrainException wrong(URI uri, long offset, long length, String message) {
+        return HostBackoff.missing(uri, offset, length, what, HostBackoff.WRONG_ANSWER, HostBackoff.clock(), message);
+    }
+
     /** The exception for a reply that is not the file asked for, naming its host. */
-    MissingTerrainException missing(URI uri, FetchResult result, String message) {
+    MissingTerrainException missing(URI uri, long offset, long length, FetchResult result, String message) {
         int status = result.isForbidden() ? 403 : result.isNotFound() ? 404 : HostBackoff.WRONG_ANSWER;
-        return HostBackoff.missing(uri, what, status, HostBackoff.clock(), message);
+        return HostBackoff.missing(uri, offset, length, what, status, HostBackoff.clock(), message);
     }
 
     /** How long a 403 is believed before the file is asked for again. */
@@ -217,6 +245,12 @@ final class RangeFiles implements AutoCloseable {
     FetchResult fetchResult(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         DataWaits.before();
         try { return transfer(uri, offset, length, check); }
+        catch (MissingTerrainException missing) {
+            // What fails before anything is asked for knows the host alone.
+            HostBackoff.Trouble trouble = missing.trouble();
+            if (trouble == null || trouble.length() != HostBackoff.WHOLE) throw missing;
+            throw new MissingTerrainException(missing.getMessage(), trouble.of(offset, length));
+        }
         finally { DataWaits.after(); }
     }
 
@@ -226,7 +260,7 @@ final class RangeFiles implements AutoCloseable {
      */
     FetchResult fetchResult(URI uri, long offset, int length, String edition) throws IOException, InterruptedException {
         return fetchResult(uri, offset, length, response -> {
-            if (!edition.equals(response.headers().firstValue("ETag").orElse(""))) throw new MissingTerrainException(what + " server answered " + uri + " with something else, or another edition");
+            if (!edition.equals(response.headers().firstValue("ETag").orElse(""))) throw wrong(uri, offset, length, what + " server answered " + uri + " with something else, or another edition");
         });
     }
 
@@ -283,7 +317,6 @@ final class RangeFiles implements AutoCloseable {
                         // A stream closed by the deadline can read as a clean end: never pass a cut body on as whole.
                         if (bodyDeadline.timedOut()) throw new IOException("Body cut by the deadline");
                         HostBackoff.answered(uri);
-                        HostBackoff.delivered(uri);
                         downloads.incrementAndGet();
                         Downloads.count(what, body.length, System.nanoTime() - start);
                         return FetchResult.ok(body);
@@ -433,10 +466,10 @@ final class RangeFiles implements AutoCloseable {
             // Strictly enforce the independent HTTP 200 fallback cap regardless of requested length.
             long limit = maxFallbackBytes;
             if (contentLength.isPresent() && contentLength.getAsLong() > limit) {
-                throw new MissingTerrainException(what + " server returned oversized HTTP 200 body (" + contentLength.getAsLong() + " bytes, limit " + limit + "): " + uri);
+                throw wrong(uri, offset, length, what + " server returned oversized HTTP 200 body (" + contentLength.getAsLong() + " bytes, limit " + limit + "): " + uri);
             }
             if (offset > limit || offset + (long) length > limit) {
-                throw new MissingTerrainException(what + " server ignored Range request (HTTP 200) for oversized range " + offset + "+" + length + " exceeding limit " + limit + ": " + uri);
+                throw wrong(uri, offset, length, what + " server ignored Range request (HTTP 200) for oversized range " + offset + "+" + length + " exceeding limit " + limit + ": " + uri);
             }
             byte[] scratch = new byte[8192];
             // Skip prefix up to offset without buffering it.

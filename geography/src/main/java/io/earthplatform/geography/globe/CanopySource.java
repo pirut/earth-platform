@@ -230,15 +230,19 @@ public final class CanopySource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Canopy height " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
+            URI file = base.resolve(name);
+            byte[] bytes = files.fetchOrMark(file, 0, size, missing);
             if (bytes == null) return Header.MISSING;
             try {
                 Header header = parse(bytes);
+                files.accepted(file, 0, size);
                 if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
-                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable canopy height header " + name);
+                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw files.wrong(file, 0, size, "Unreadable canopy height header " + name);
                 size *= 4;
+            } catch (IOException | RuntimeException unsound) {
+                throw files.wrong(file, 0, size, "Unreadable canopy height header " + name + ": " + unsound);
             }
         }
     }
@@ -262,8 +266,9 @@ public final class CanopySource implements AutoCloseable {
         if (offset == 0 || count == 0) return new byte[0];
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized canopy height block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Canopy height block of " + name + " not cached and network access is disabled");
-        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, "Canopy height block of " + name + " is missing");
-        byte[] decoded = decode(raw, header);
+        String message = "Canopy height block of " + name + " is missing";
+        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, message);
+        byte[] decoded = files.accept(base.resolve(name), offset, count, message, raw, bytes -> decode(bytes, header));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }

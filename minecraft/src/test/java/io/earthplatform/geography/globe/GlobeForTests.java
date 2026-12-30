@@ -6,8 +6,14 @@ import java.net.URI;
 public final class GlobeForTests {
     private GlobeForTests() {}
 
-    /** Plays a data host that sends a file. */
-    public static void delivers(URI uri) { HostBackoff.delivered(uri); }
+    /** Plays a reader that has accepted a file. */
+    public static void delivers(URI uri) { GroundWaits.delivered(uri, 0, HostBackoff.WHOLE); }
+
+    /** Plays a world that starts, by a clock of the test's own. */
+    public static GroundWaits world(java.util.function.LongSupplier clock) { return GroundWaits.begin(clock); }
+
+    /** Plays any data host being heard. */
+    public static void heard(URI uri) { HostBackoff.heard(uri); }
 
     public static void clear(URI uri) { HostBackoff.clear(uri); }
 

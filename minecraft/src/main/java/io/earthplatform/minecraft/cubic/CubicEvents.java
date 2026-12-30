@@ -360,6 +360,7 @@ public final class CubicEvents {
      */
     public static void cancelTrip(ServerCubeWorld cubes, ServerPlayer player) {
         TRIPS.cancel(player.getUUID());
+        cubes.waits().dropped("trip:" + player.getUUID());
         for (int i = ARRIVALS.size() - 1; i >= 0; i--) {
             Arrival arrival = ARRIVALS.get(i);
             if (arrival.player != player) continue;
@@ -754,7 +755,8 @@ public final class CubicEvents {
             if (failure != null) {
                 TRIPS.end(id, trip);
                 // A trip to a player's own spawn, tried again until they are there; anyone else is told here.
-                if (!Cubic.isCubic(player.level().dimension())) io.earthplatform.geography.globe.HostBackoff.needed(failure);
+                if (!Cubic.isCubic(player.level().dimension())) cubes.waits().needed("trip:" + id, failure,
+                        () -> !player.hasDisconnected() && !player.isRemoved() && !Cubic.isCubic(player.level().dimension()));
                 // The data's own words, without the exception's class names: most often a data server can't be reached.
                 Throwable cause = failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure;
                 source.sendFailure(Component.literal(cause instanceof io.earthplatform.geography.MissingTerrainException
@@ -763,6 +765,7 @@ public final class CubicEvents {
                 io.earthplatform.minecraft.cubic.play.EarthMap.failed(player);
                 return;
             }
+            cubes.waits().made("trip:" + id);
             // A new try of the same place (a personal spawn's) keeps the wait a dropped try had, so its deadline still comes.
             ARRIVALS.removeIf(waiting -> {
                 if (waiting.player != player) return false;

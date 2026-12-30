@@ -1,7 +1,11 @@
 package io.earthplatform.minecraft.cubic.play;
 
+import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.GroundWaits;
+import io.earthplatform.geography.globe.GroundWaits.Lacking;
 import io.earthplatform.geography.globe.HostBackoff;
 import io.earthplatform.geography.globe.TerrariumTileSource;
+import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.platform.Platform;
@@ -10,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,15 +53,14 @@ public final class EarthStatus {
         @Override public Type<Payload> type() { return TYPE; }
     }
 
+    /** How long an arrival must have waited for a host before its screen names it. */
+    static final int TELL_SECONDS = 15;
     private static final int WINDOW = 15;
     private final long[] downloads = new long[WINDOW], failures = new long[WINDOW];
     private int second;
     private int downloading, recent;
-    private volatile boolean unreachable;
     private boolean wasUnreachable;
-    private CompletableFuture<Boolean> probe;
-    private long nextProbe;
-    private boolean silent;
+    private final Network network;
     private final EarthMissing.Notices notices = new EarthMissing.Notices();
     private EarthMissing.Payload missing = EarthMissing.Payload.NONE;
     private final Map<UUID, EarthMissing.Payload> missingSent = new HashMap<>();
@@ -64,8 +68,13 @@ public final class EarthStatus {
     private final Map<UUID, Payload> sent = new HashMap<>();
     private final Map<UUID, Long> sentAt = new HashMap<>();
 
+    EarthStatus() { this(List.of(URI.create(TerrariumTileSource.AWS_TERRAIN_TILES + "0/0/0.png"), ClimateSource.CHELSA, WorldCoverSource.AWS_WORLDCOVER)); }
+
+    /** @param servers asked whether there is a network at all: each of another keeper */
+    EarthStatus(List<URI> servers) { network = new Network(servers); }
+
     /** Called once a second on the server thread while an Earth level runs. */
-    void sample(long now) {
+    void sample(GroundWaits waits, long now) {
         TerrariumTileSource.Stats tiles = CubicSettings.tiles().stats();
         var cover = CubicSettings.cover().stats();
         var climate = CubicSettings.climate().stats();
@@ -78,46 +87,87 @@ public final class EarthStatus {
         recent = second > 2 ? (int) (totalDownloads - downloads[last]) : 0;
         boolean full = second > WINDOW;
         boolean failing = full && totalFailures - failures[oldest] >= 3 && totalDownloads == downloads[oldest];
-        if (probe != null && probe.isDone()) {
-            unreachable = !probe.getNow(true);
-            probe = null;
-        }
-        List<HostBackoff.Lacking> lacking = HostBackoff.lacking();
-        // A host that does not answer at all: checked once whether anything else does.
-        boolean nowSilent = lacking.stream().anyMatch(one -> one.why() == HostBackoff.Why.SILENT);
-        if (!nowSilent) silent = false;
-        // Check for real before telling anyone they're offline, and keep checking while they are.
-        if (probe == null && (failing || unreachable || nowSilent && !silent) && now >= nextProbe && !offlineMode()) {
-            probe = reach();
-            nextProbe = now + 15_000;
-            silent = nowSilent;
-        }
-        missing(lacking);
-        if (unreachable && totalDownloads > downloads[(slot + WINDOW - 1) % WINDOW]) unreachable = false;
+        long clock = HostBackoff.clock();
+        waits.prune();
+        missing(waits, failing, clock);
         var downHosts = new java.util.TreeSet<>(HostBackoff.downHosts());
-        if (unreachable) downHosts.add(TerrariumTileSource.AWS_TERRAIN_TILES.getAuthority());
-        boolean nowUnreachable = !downHosts.isEmpty();
+        boolean nowUnreachable = network.down || !downHosts.isEmpty();
         if (nowUnreachable && !wasUnreachable) {
-            EarthPlatformMod.LOGGER.warn("Earth data servers unreachable: {} (elevation probe failed: {}). Check connectivity, firewall/proxy settings and latest.log",
-                    String.join(", ", downHosts), unreachable);
+            EarthPlatformMod.LOGGER.warn("Earth data servers unreachable: {}. Check connectivity, firewall/proxy settings and latest.log",
+                    network.down ? "none of the map servers answers" : String.join(", ", downHosts));
         }
         wasUnreachable = nowUnreachable;
     }
 
-    /** Takes the hosts ground waits on now: for the arrival screen, the chat and, once for each host, the log. */
-    void missing(List<HostBackoff.Lacking> lacking) {
-        missing = lacking.isEmpty() ? EarthMissing.Payload.NONE : EarthMissing.Payload.of(lacking.getFirst(), network(lacking.getFirst()));
-        for (var line : notices.sample(lacking, this::network, HostBackoff.clock())) {
+    /** Takes what ground waits for now: for the arrival screen, the chat and the log. */
+    void missing(GroundWaits waits, boolean failing, long clock) {
+        List<Lacking> lacking = network.judge(waits.lacking(), failing, clock);
+        missing = EarthMissing.Payload.NONE;
+        if (!lacking.isEmpty() && lacking.getFirst().seconds(clock) >= TELL_SECONDS) missing = EarthMissing.Payload.of(lacking.getFirst());
+        for (var line : notices.sample(lacking, waits, clock)) {
             if (line.back()) EarthPlatformMod.LOGGER.info(line.text()); else EarthPlatformMod.LOGGER.warn(line.text());
         }
     }
 
-    /** Whether some data host other than this one may still be reached: false once the elevation server failed its check too. */
-    private boolean network(HostBackoff.Lacking lacking) {
-        return !unreachable || lacking.host().equals(TerrariumTileSource.AWS_TERRAIN_TILES.getAuthority());
+    /**
+     * Whether there is a network at all. One silent host proves nothing: only when nothing is heard from any, and none of
+     * several servers answers a check, is it gone; no host is blamed then, nor before the check is in.
+     */
+    private static final class Network {
+        private static final long SECOND = 1_000_000_000L, NEVER = Long.MIN_VALUE;
+        /** How long after a sign of the network a silent host is one that is silent alone; checks come at least this often. */
+        private static final long HEARD_LATELY = 15 * SECOND, CHECKED_LATELY = 45 * SECOND, CHECK_EVERY = 15 * SECOND;
+        /** Once the network is back, hosts that did not answer are checked again within a minute. */
+        private static final long COMING_BACK = 60 * SECOND;
+
+        private final List<URI> servers;
+        private CompletableFuture<Boolean> check;
+        private long checked = NEVER, answered = NEVER, backAt = NEVER, lackingSince = NEVER;
+        volatile boolean down;
+
+        Network(List<URI> servers) { this.servers = servers; }
+
+        private static boolean within(long then, long clock, long span) { return then != NEVER && clock - then <= span; }
+
+        /** Begins a check, unless one runs or began lately. */
+        void check(long clock) {
+            if (check != null || offlineMode() || within(checked, clock, CHECK_EVERY)) return;
+            checked = clock;
+            check = reach(servers);
+        }
+
+        /** What may be said of the hosts that lack: one entry without a host for all of them while there is no network. */
+        List<Lacking> judge(List<Lacking> lacking, boolean failing, long clock) {
+            if (check != null && check.isDone()) {
+                if (check.getNow(false)) answered = clock;
+                else if (HostBackoff.lastHeard() <= checked) down = true;
+                check = null;
+            }
+            if (down && Math.max(answered, HostBackoff.lastHeard()) > checked) {
+                down = false;
+                backAt = clock;
+                lackingSince = NEVER;
+            }
+            boolean silent = lacking.stream().anyMatch(one -> one.why() == HostBackoff.Why.SILENT);
+            boolean heard = within(HostBackoff.lastHeard(), clock, HEARD_LATELY);
+            if (failing || down || silent && !heard) check(clock);
+            if (lacking.isEmpty()) return lacking;
+            if (down) {
+                if (lackingSince == NEVER) lackingSince = lacking.getFirst().since();
+                return List.of(new Lacking("", "", HostBackoff.Why.SILENT, 0, lackingSince));
+            }
+            List<Lacking> told = new ArrayList<>();
+            for (Lacking one : lacking) {
+                if (one.why() != HostBackoff.Why.SILENT) told.add(one);
+                else if (heard || within(answered, clock, CHECKED_LATELY))
+                    told.add(backAt == NEVER ? one : new Lacking(one.what(), one.host(), one.why(), one.status(), Math.max(one.since(), backAt + COMING_BACK)));
+            }
+            told.sort(java.util.Comparator.comparingLong(Lacking::since));
+            return told;
+        }
     }
 
-    /** What the arrival waits on, after {@link HostBackoff#TELL_SECONDS} of it. */
+    /** What the arrival waits on, after {@link #TELL_SECONDS} of it. */
     EarthMissing.Payload missing() { return missing; }
 
     /** Tells a waiting player what their land waits on when it changed, and every few seconds anyway. */
@@ -130,37 +180,44 @@ public final class EarthStatus {
         if (Platform.INSTANCE.canSendToPlayer(player, EarthMissing.Payload.TYPE)) Platform.INSTANCE.sendToPlayer(player, missing);
     }
 
-    /** Tells a player on the Earth, once for each host, that land is missing for it, and once that it is back. */
+    /** Tells a player on the Earth that land is missing, and why, and that it is coming again (see {@link EarthMissing.Notices}). */
     void chat(ServerPlayer player) {
-        for (Component line : notices.chat(player.getUUID())) player.sendSystemMessage(line);
+        for (Component line : chat(player.getUUID(), HostBackoff.clock())) player.sendSystemMessage(line);
     }
+
+    List<Component> chat(UUID player, long clock) { return notices.chat(player, clock); }
 
     static boolean offlineMode() { return Boolean.getBoolean("earthplatform.earth.offline"); }
 
-    /** Whether the elevation server failed a check, or any data host is down, as when only the climate's is. */
-    boolean unreachable() { return unreachable || HostBackoff.anyDown(); }
+    /** Whether there is no network, or any data host is down, as when only the climate's is. */
+    boolean unreachable() { return network.down || HostBackoff.anyDown(); }
 
     /** Shared lazily-initialized probe client so offline 15 s retries never leak SelectorManager threads. */
     private static final class ProbeHttp {
         static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     }
 
-    /** Asks the elevation server for its smallest tile, off the server thread. */
-    private static CompletableFuture<Boolean> reach() {
-        return CompletableFuture.supplyAsync(() -> {
+    /** Asks the servers at once, off the server thread: whether any of them answers, whatever it says. */
+    private static CompletableFuture<Boolean> reach(List<URI> servers) {
+        List<CompletableFuture<Boolean>> all = new ArrayList<>();
+        var any = new CompletableFuture<Boolean>();
+        for (URI server : servers) all.add(CompletableFuture.supplyAsync(() -> {
             try {
-                HttpRequest request = HttpRequest.newBuilder(URI.create(TerrariumTileSource.AWS_TERRAIN_TILES + "0/0/0.png"))
-                        .timeout(Duration.ofSeconds(10)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
-                return ProbeHttp.CLIENT.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() < 500;
+                HttpRequest request = HttpRequest.newBuilder(server).timeout(Duration.ofSeconds(10))
+                        .method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
+                ProbeHttp.CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
+                return any.complete(true);
             } catch (Exception failure) {
                 return false;
             }
-        });
+        }, task -> Thread.ofVirtual().name("earth-network-check").start(task)));
+        CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).whenComplete((done, failure) -> any.complete(false));
+        return any;
     }
 
     /** Forces a reachability check now, as when the home area could not be fetched. */
-    void suspect(long now) {
-        if (probe == null && !offlineMode() && now >= nextProbe) { probe = reach(); nextProbe = now + 15_000; }
+    void suspect() {
+        network.check(HostBackoff.clock());
     }
 
     Payload payload(byte phase, byte problem, int waitedSeconds, String place) {

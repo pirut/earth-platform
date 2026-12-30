@@ -1,18 +1,16 @@
 package io.earthplatform.minecraft.cubic.play;
 
-import io.earthplatform.geography.globe.HostBackoff;
-import io.earthplatform.geography.globe.HostBackoff.Lacking;
+import io.earthplatform.geography.globe.GroundWaits;
+import io.earthplatform.geography.globe.GroundWaits.Lacking;
 import io.earthplatform.geography.globe.HostBackoff.Why;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.function.Predicate;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -27,7 +25,7 @@ import net.minecraft.resources.ResourceLocation;
  * language file read the same.
  */
 public final class EarthMissing {
-    /** How long land must have been missing in play before the chat says so; the arrival screen says it after {@link HostBackoff#TELL_SECONDS}. */
+    /** How long land must have been missing in play before the chat says so; the arrival screen says it after {@link EarthStatus#TELL_SECONDS}. */
     static final int CHAT_SECONDS = 30;
 
     private EarthMissing() {}
@@ -41,29 +39,27 @@ public final class EarthMissing {
         }, buf -> new Payload(buf.readUtf(64), buf.readUtf(256), buf.readByte(), buf.readVarInt(), buf.readBoolean()));
         @Override public Type<Payload> type() { return TYPE; }
 
-        /** @param network whether another data host was found to answer, or none was asked */
-        static Payload of(Lacking lacking, boolean network) {
+        /** Of a host, or of all of them when it is named by none: there is no network. */
+        static Payload of(Lacking lacking) {
             String what = lacking.what(), host = lacking.host();
             return new Payload(what.substring(0, Math.min(64, what.length())), host.substring(0, Math.min(256, host.length())),
-                    (byte) lacking.why().ordinal(), Math.max(0, lacking.status()), network);
+                    (byte) lacking.why().ordinal(), Math.max(0, lacking.status()), !host.isEmpty());
         }
 
-        public boolean any() { return !host.isEmpty(); }
+        public boolean any() { return !network || !host.isEmpty(); }
 
         private Why reason() {
             Why[] all = Why.values();
             return why >= 0 && why < all.length ? all[why] : Why.ERROR;
         }
 
-        private boolean offline() { return reason() == Why.SILENT && !network; }
-
         /** One line: what is missing, the host, and why. */
         public MutableComponent line() {
             Component data = data(what);
-            if (offline()) return text("line.offline", "%1$s is not coming: no connection to %2$s or any other data server. Trying again.", data, host);
+            if (!network) return text("line.offline", "No connection to any of the map servers. Trying again.");
             return switch (reason()) {
                 case REFUSED -> text("line.refused", "%1$s is not coming: %2$s refuses it (403). Trying again.", data, host);
-                case GONE -> text("line.gone", "%1$s is not coming: %2$s no longer has the file (404). Trying again.", data, host);
+                case GONE -> text("line.gone", "%1$s is not coming: %2$s no longer has the file (%3$s). Trying again.", data, host, String.valueOf(status));
                 case SLOW -> text("line.slow", "%1$s is not coming: %2$s keeps asking us to slow down. Trying again.", data, host);
                 case ERROR -> text("line.error", "%1$s is not coming: %2$s answers with an error (%3$s). Trying again.", data, host, String.valueOf(status));
                 case WRONG -> text("line.wrong", "%1$s is not coming: %2$s sends something else. Trying again.", data, host);
@@ -73,7 +69,7 @@ public final class EarthMissing {
 
         /** What the player can do about it. */
         public MutableComponent hint() {
-            if (offline()) return text("hint.offline", "Check the internet connection. A firewall may also be blocking it.");
+            if (!network) return text("hint.offline", "Check the internet connection. A firewall may also be blocking it.");
             if (reason() == Why.SLOW) return text("hint.slow", "The server is busy. Land comes as soon as it answers.");
             return text("hint", "A firewall may be blocking it, or a newer version of Earth Platform may know a new address.");
         }
@@ -96,60 +92,86 @@ public final class EarthMissing {
         return Component.translatableWithFallback("earthplatform.missing." + key, english, args);
     }
 
-    /** Who has been told what in this session: once for each host that land is missing for, and once when it is back. Server thread only. */
+    /**
+     * Who has been told what: each player, and the log as one more reader. A reader is told of a host once it has lacked
+     * for {@link #CHAT_SECONDS} and still does, once for as long as it goes on and at most every {@link #REPEAT_SECONDS},
+     * and told that it is back once what was waited for came. Server thread only.
+     */
     static final class Notices {
-        private static final class Host {
-            /** As it was when first said in chat, or as it is until then. */
-            Payload missing;
-            /** When this was first said (see {@link HostBackoff#clock}), and whether the host has been back since. */
-            final long since;
-            boolean chat, back;
-            final Set<UUID> told = new HashSet<>(), toldBack = new HashSet<>();
-            Host(Payload missing, long since) { this.missing = missing; this.since = since; }
-        }
+        /** How often a reader may be told of the same host again when it lacks again. */
+        static final int REPEAT_SECONDS = 600;
+        /** How long nothing must have been missing from a host before it is called back. */
+        static final int BACK_SECONDS = 10;
+        private static final long SECOND = 1_000_000_000L;
 
-        private final Map<String, Host> hosts = new LinkedHashMap<>();
+        /** What a reader was told of a host, when, and of which time it lacked; {@code owed} until told that it is back. */
+        private record Told(Payload missing, long at, long since, boolean owed) {}
+
+        private final Map<UUID, Map<String, Told>> readers = new HashMap<>();
+        private final Map<String, Told> log = new LinkedHashMap<>();
+        private List<Lacking> lacking = List.of();
+        private GroundWaits waits = GroundWaits.current();
 
         /** A line for the log: that land is missing, or that it is {@code back}. */
         record Line(boolean back, String text) {}
 
-        /** Takes what is lacking now, and returns the lines for the log. {@code network}: see {@link Payload#of}. */
-        List<Line> sample(List<Lacking> lacking, Predicate<Lacking> network, long clock) {
-            List<Line> log = new ArrayList<>();
-            Set<String> now = new HashSet<>();
-            for (Lacking one : lacking) {
-                now.add(one.host());
-                Host host = hosts.get(one.host());
-                if (host == null) {
-                    hosts.put(one.host(), host = new Host(Payload.of(one, network.test(one)), clock));
-                    log.add(new Line(false, host.missing.line().getString() + " Land that needs it waits. " + host.missing.hint().getString()));
-                } else if (!host.chat) host.missing = Payload.of(one, network.test(one));
-                if (one.seconds() >= CHAT_SECONDS) host.chat = true;
-            }
-            for (Map.Entry<String, Host> entry : hosts.entrySet()) {
-                Host host = entry.getValue();
-                if (host.back || now.contains(entry.getKey()) || !HostBackoff.deliveredSince(entry.getKey(), host.since)) continue;
-                host.back = true;
-                log.add(new Line(true, back(host.missing).getString()));
-            }
-            return log;
-        }
-
-        /** The chat lines a player on the Earth has not had yet. */
-        List<Component> chat(UUID player) {
-            List<Component> lines = new ArrayList<>();
-            for (Host host : hosts.values()) {
-                if (!host.back) {
-                    if (host.chat && host.told.add(player))
-                        lines.add(text("chat", "Some land cannot load. %1$s %2$s", host.missing.line(), host.missing.hint()).withStyle(ChatFormatting.YELLOW));
-                } else if (host.told.contains(player) && host.toldBack.add(player)) {
-                    lines.add(back(host.missing).withStyle(ChatFormatting.GREEN));
-                }
-            }
+        /** Takes what may be said to lack now, and returns the lines for the log. */
+        List<Line> sample(List<Lacking> lacking, GroundWaits waits, long clock) {
+            this.lacking = lacking;
+            this.waits = waits;
+            List<Line> lines = new ArrayList<>();
+            for (Payload one : news(log, clock)) lines.add(new Line(false, one.line().getString() + " Land that needs it waits. " + one.hint().getString()));
+            for (Payload one : back(log, clock)) lines.add(new Line(true, back(one).getString()));
             return lines;
         }
 
-        private static MutableComponent back(Payload missing) {
+        /** The chat lines for a player on the Earth. */
+        List<Component> chat(UUID player, long clock) {
+            Map<String, Told> told = readers.computeIfAbsent(player, id -> new LinkedHashMap<>());
+            List<Component> lines = new ArrayList<>();
+            for (Payload one : news(told, clock))
+                lines.add(text("chat", "Some land cannot load. %1$s %2$s", one.line(), one.hint()).withStyle(ChatFormatting.YELLOW));
+            for (Payload one : back(told, clock)) lines.add(back(one).withStyle(ChatFormatting.GREEN));
+            return lines;
+        }
+
+        private List<Payload> news(Map<String, Told> reader, long clock) {
+            List<Payload> news = new ArrayList<>();
+            for (Lacking one : lacking) {
+                if (one.seconds(clock) < CHAT_SECONDS) continue;
+                Told before = reader.get(one.host());
+                if (before != null && (before.since == one.since() || clock - before.at < REPEAT_SECONDS * SECOND)) continue;
+                Payload missing = Payload.of(one);
+                reader.put(one.host(), new Told(missing, clock, one.since(), true));
+                news.add(missing);
+            }
+            return news;
+        }
+
+        private List<Payload> back(Map<String, Told> reader, long clock) {
+            List<Payload> back = new ArrayList<>();
+            List<Lacking> waited = null;
+            for (var all = reader.entrySet().iterator(); all.hasNext(); ) {
+                var entry = all.next();
+                String host = entry.getKey();
+                Told told = entry.getValue();
+                if (!told.owed || lacking.stream().anyMatch(one -> one.host().equals(host))) continue;
+                if (waited == null) waited = waits.lacking();
+                // Without a network every host was waited for: any of them will do.
+                if (!host.isEmpty() && waited.stream().anyMatch(one -> one.host().equals(host))) continue;
+                long came = waits.back(host);
+                if (came > told.at) {
+                    if (clock - came < BACK_SECONDS * SECOND) continue;
+                    back.add(told.missing);
+                } else if (host.isEmpty() && !waited.isEmpty()) continue;
+                // Or nobody waits any more, and it never came: nothing to say, now or when something else of it does.
+                entry.setValue(new Told(told.missing, told.at, told.since, false));
+            }
+            return back;
+        }
+
+        static MutableComponent back(Payload missing) {
+            if (!missing.network) return text("back.offline", "The connection is back. Missing land fills in now.");
             return text("back", "%1$s is coming again. Missing land fills in now.", data(missing.what));
         }
     }

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
-import io.earthplatform.geography.globe.HostBackoff.Lacking;
 import io.earthplatform.geography.globe.HostBackoff.Why;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -13,10 +12,13 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/** What is told of a data host that ground waits on, and a second address with the same files. Local servers only. */
+/** What is told of a data host that ground waits on. Local servers only, and a clock of the test's own. */
 class NeededHostTest {
     /** A data host that answers with {@code status}, and with the bytes asked for when that is 206. */
     private static final class Host implements AutoCloseable {
@@ -53,46 +55,51 @@ class NeededHostTest {
 
     private static RangeFiles files() { return new RangeFiles("Climate", "test", "needed-test-io", 2, Duration.ofSeconds(5)); }
 
-    private static List<Lacking> lacking(String host, int seconds, long now) {
-        return HostBackoff.lacking(seconds, now).stream().filter(one -> one.host().equals(host)).toList();
-    }
+    private final AtomicLong now = new AtomicLong(HostBackoff.clock());
+    private final GroundWaits waits = GroundWaits.begin(now::get);
+
+    @AfterEach void end() { GroundWaits.begin(); }
+
+    private void pass(long seconds) { now.addAndGet(TimeUnit.SECONDS.toNanos(seconds)); }
+
+    private void needed(Object waiter, Throwable failure) { waits.needed(waiter, failure, () -> true); }
 
     private static MissingTerrainException missing(RangeFiles files, URI uri) {
         return assertThrows(MissingTerrainException.class, () -> files.fetchNeeded(uri, 0, 8, "missing"));
     }
 
-    private static long seconds(long n) { return TimeUnit.SECONDS.toNanos(n); }
-
-    @Test void aRefusalIsToldAfterFifteenSecondsAndNotBefore() throws Exception {
+    @Test void aWaitIsCountedFromTheFirstFailure() throws Exception {
         try (var files = files(); var host = new Host(403)) {
             var failure = missing(files, host.uri().resolve("a"));
-            long now = HostBackoff.clock();
-            HostBackoff.needed(new CompletionException(new RuntimeException(failure)), now);
-            assertEquals(List.of(), lacking(host.name(), HostBackoff.TELL_SECONDS, now + seconds(13)));
-            // Asked again every few seconds: the wait is counted from the first failure.
-            HostBackoff.needed(failure, now + seconds(10));
-            var told = lacking(host.name(), HostBackoff.TELL_SECONDS, now + seconds(16)).getFirst();
+            needed("cube", new CompletionException(new RuntimeException(failure)));
+            pass(10);
+            needed("cube", failure);
+            pass(6);
+            var told = waits.lacking().getFirst();
+            assertEquals(host.name(), told.host());
             assertEquals("Climate", told.what());
             assertEquals(Why.REFUSED, told.why());
             assertEquals(403, told.status());
+            assertEquals(16, told.seconds(now.get()));
         }
     }
 
     @Test void aRefusalNoGroundWaitsOnIsNotTold() throws Exception {
         try (var files = files(); var host = new Host(403)) {
             assertNull(files.fetch(host.uri().resolve("a"), 0, 8));
-            assertEquals(List.of(), lacking(host.name(), 0, HostBackoff.clock()));
+            assertEquals(List.of(), waits.lacking());
         }
     }
 
     @Test void eachReasonIsNamed() throws Exception {
         record Case(int status, Why why) {}
-        for (var one : List.of(new Case(404, Why.GONE), new Case(500, Why.ERROR), new Case(302, Why.ERROR), new Case(429, Why.SLOW))) {
+        for (var one : List.of(new Case(404, Why.GONE), new Case(500, Why.ERROR), new Case(302, Why.ERROR), new Case(429, Why.SLOW), new Case(200, Why.WRONG))) {
             try (var files = files(); var host = new Host(one.status)) {
-                HostBackoff.needed(missing(files, host.uri().resolve("a")));
-                var told = lacking(host.name(), 0, HostBackoff.clock()).getFirst();
+                needed("cube", missing(files, host.uri().resolve("a")));
+                var told = waits.lacking().getFirst();
                 assertEquals(one.why, told.why());
-                assertEquals(one.status, told.status());
+                if (one.status != 200) assertEquals(one.status, told.status());
+                waits.dropped("cube");
             }
         }
     }
@@ -102,93 +109,116 @@ class NeededHostTest {
         try (var free = new ServerSocket(0)) { port = free.getLocalPort(); }
         URI dead = URI.create("http://127.0.0.1:" + port + "/");
         try (var files = files()) {
-            // The first try fails on its own, the next at once as the host is down: both name it.
+            // The first try fails on its own, the next at once as the host is down: both name it and the piece asked for.
             for (int i = 0; i < 2; i++) {
-                HostBackoff.needed(missing(files, dead.resolve("a")));
-                assertEquals(Why.SILENT, lacking(dead.getAuthority(), 0, HostBackoff.clock()).getFirst().why());
+                var failure = missing(files, dead.resolve("a"));
+                assertEquals(8, failure.trouble().length());
+                needed("cube", failure);
+                assertEquals(Why.SILENT, waits.lacking().getFirst().why());
             }
             assertTrue(HostBackoff.isDown(dead));
         } finally { HostBackoff.clear(dead); }
     }
 
-    @Test void theFileComingAgainEndsIt() throws Exception {
+    @Test void onlyTheAwaitedPieceReadEndsIt() throws Exception {
         try (var files = files(); var host = new Host(403)) {
             URI file = host.uri().resolve("a");
-            long begun = HostBackoff.clock();
-            HostBackoff.needed(missing(files, file));
-            assertFalse(HostBackoff.deliveredSince(host.name(), begun));
+            needed("cube", missing(files, file));
+            pass(200);
+            assertEquals(1, waits.lacking().size(), "it does not lapse");
             host.status = 206;
+            files.fetchNeeded(host.uri().resolve("b"), 0, 8, "missing", bytes -> bytes);
+            files.fetchNeeded(file, 8, 8, "missing", bytes -> bytes);
             files.fetchNeeded(file, 0, 8, "missing");
-            assertEquals(List.of(), lacking(host.name(), 0, HostBackoff.clock()));
-            assertTrue(HostBackoff.deliveredSince(host.name(), begun));
+            assertThrows(MissingTerrainException.class, () -> files.fetchNeeded(file, 0, 8, "missing", bytes -> { throw new IOException("unsound"); }));
+            assertEquals(1, waits.lacking().size(), "another file, another piece, bytes nobody read and bytes that were refused");
+            assertEquals(Long.MIN_VALUE, waits.back(host.name()));
+            files.fetchNeeded(file, 0, 8, "missing", bytes -> bytes);
+            assertEquals(List.of(), waits.lacking());
+            assertEquals(now.get(), waits.back(host.name()));
         }
     }
 
-    @Test void otherFilesComingDoNotHideOneThatIsGone() throws Exception {
-        try (var files = files(); var host = new Host(404)) {
-            URI gone = host.uri().resolve("gone"), other = host.uri().resolve("other");
-            var failure = missing(files, gone);
-            long now = HostBackoff.clock();
-            HostBackoff.needed(failure, now);
-            HostBackoff.delivered(other, now + seconds(5));
-            assertEquals(1, lacking(host.name(), HostBackoff.TELL_SECONDS, now + seconds(20)).size());
-            HostBackoff.needed(failure, now + seconds(60));
-            HostBackoff.delivered(other, now + seconds(61));
-            assertEquals(1, lacking(host.name(), HostBackoff.TELL_SECONDS, now + seconds(120)).size());
-            // Not asked for again: whoever needed it has left.
-            assertEquals(0, lacking(host.name(), HostBackoff.TELL_SECONDS, now + seconds(132)).size());
-        }
-    }
-
-    @Test void aNeedNobodyRepeatsLapses() throws Exception {
-        try (var files = files(); var host = new Host(403)) {
-            long now = HostBackoff.clock();
-            HostBackoff.needed(missing(files, host.uri().resolve("a")), now);
-            assertEquals(1, lacking(host.name(), 0, now + seconds(149)).size());
-            assertEquals(0, lacking(host.name(), 0, now + seconds(151)).size());
-        }
-    }
-
-    @Test void theNextAddressServesWhenTheFirstRefusesAndIsRemembered() throws Exception {
-        for (int status : new int[]{403, 404, 500}) {
-            try (var files = files(); var first = new Host(status); var second = new Host(206)) {
-                var addresses = new Mirrors(files, "Climate", List.of(first.uri(), second.uri()));
-                assertEquals(8, addresses.fetchNeeded("a", 0, 8, "missing").length);
-                int asked = first.asked.get();
-                assertTrue(asked > 0);
-                for (int i = 0; i < 5; i++) addresses.fetchNeeded("b" + i, 0, 8, "missing");
-                assertEquals(asked, first.asked.get(), "the working address is asked first from then on");
-                // And back, when the second goes and the first works again.
-                first.status = 206;
-                second.status = 403;
-                assertEquals(8, addresses.fetchNeeded("c", 0, 8, "missing").length);
-            }
-        }
-    }
-
-    @Test void aDeadFirstAddressIsPassedOverAndNoLongerCountsAsDown() throws Exception {
+    @Test void aProbeThatFindsTheHostUpDoesNotEndIt() throws Exception {
         int port;
         try (var free = new ServerSocket(0)) { port = free.getLocalPort(); }
-        URI dead = URI.create("http://127.0.0.1:" + port + "/");
-        try (var files = files(); var second = new Host(206)) {
-            HostBackoff.needed(missing(files, dead.resolve("a")));
-            assertTrue(HostBackoff.isDown(dead));
-            long told = HostBackoff.clock();
-            var addresses = new Mirrors(files, "Climate", List.of(dead, second.uri()));
-            assertEquals(8, addresses.fetchNeeded("a", 0, 8, "missing").length);
-            assertFalse(HostBackoff.isDown(dead), "nothing asks it any more, so it would be down for ever");
-            assertEquals(List.of(), lacking(dead.getAuthority(), 0, HostBackoff.clock()));
-            assertTrue(HostBackoff.deliveredSince(dead.getAuthority(), told), "its data is coming again");
-        } finally { HostBackoff.clear(dead); }
+        URI file = URI.create("http://127.0.0.1:" + port + "/a");
+        try (var files = files()) {
+            needed("cube", missing(files, file));
+            missing(files, file);
+            HostBackoff.answered(file);
+            assertFalse(HostBackoff.isDown(file));
+            assertEquals(1, waits.lacking().size());
+        } finally { HostBackoff.clear(file); }
     }
 
-    @Test void withEveryAddressRefusingTheFirstOneIsNamed() throws Exception {
-        try (var files = files(); var first = new Host(403); var second = new Host(404)) {
-            var addresses = new Mirrors(files, "Climate", List.of(first.uri(), second.uri()));
-            var failure = assertThrows(MissingTerrainException.class, () -> addresses.fetchNeeded("a", 0, 8, "missing"));
-            assertEquals(Why.REFUSED, failure.trouble().why());
-            assertEquals(first.name(), failure.trouble().uri().getAuthority());
-            assertEquals(1, second.asked.get());
+    @Test void groundNobodyWantsAnyMoreIsLetGoAndIsNotBack() throws Exception {
+        try (var files = files(); var host = new Host(404)) {
+            var failure = missing(files, host.uri().resolve("a"));
+            var wanted = new AtomicBoolean(true);
+            waits.needed("one", failure, wanted::get);
+            waits.needed("two", failure, wanted::get);
+            waits.prune();
+            waits.dropped("one");
+            assertEquals(1, waits.lacking().size());
+            wanted.set(false);
+            waits.prune();
+            assertEquals(List.of(), waits.lacking());
+            assertEquals(Long.MIN_VALUE, waits.back(host.name()));
+            // Lacking again is a new time, counted from now.
+            pass(100);
+            needed("three", failure);
+            assertEquals(0, waits.lacking().getFirst().seconds(now.get()), 100);
+            assertTrue(waits.lacking().getFirst().since() >= now.get() - TimeUnit.SECONDS.toNanos(100));
+        }
+    }
+
+    @Test void whatTheWorldBeforeStillFailsIsNotTheNextOnes() throws Exception {
+        try (var files = files(); var host = new Host(403)) {
+            var failure = missing(files, host.uri().resolve("a"));
+            needed("cube", failure);
+            pass(60);
+            var next = GroundWaits.begin(now::get);
+            needed("late", failure);
+            assertEquals(List.of(), next.lacking());
+            // The same failure remembered by a source, met again in the new world, is not older than that world.
+            next.needed("cube", failure, () -> true);
+            assertEquals(0, next.lacking().getFirst().seconds(now.get()));
+        }
+    }
+
+    /** A filtered network's page in place of every file, with nothing cached: nothing is kept of it, and the host is named. */
+    @Test void aPageInPlaceOfEveryFileIsTroubleAndNeverCached(@org.junit.jupiter.api.io.TempDir java.nio.file.Path folder) throws Exception {
+        byte[] page = "<html>blocked</html>".repeat(500).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        HttpServer server = LocalServers.create();
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, page.length);
+            exchange.getResponseBody().write(page);
+            exchange.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var second = Duration.ofSeconds(5);
+        try (var climate = new ClimateSource(base, folder.resolve("climate"), true, 64, 2, second);
+             var cover = new WorldCoverSource(base, folder.resolve("cover"), true, 8, 2, second);
+             var tiles = new TerrariumTileSource(base, folder.resolve("tiles"), true, 8, 2, second)) {
+            for (org.junit.jupiter.api.function.Executable read : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> climate.at(34, -118, 0), () -> cover.code(34, -118, 0), () -> tiles.tile(3, 1, 1))) {
+                for (int i = 0; i < 2; i++) {
+                    var failure = assertThrows(MissingTerrainException.class, read);
+                    assertNotNull(failure.trouble(), failure.toString());
+                    assertEquals(Why.WRONG, failure.trouble().why());
+                    needed(read, failure);
+                    assertEquals(Why.WRONG, waits.lacking().getFirst().why());
+                }
+                waits.dropped(read);
+            }
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(base);
+        }
+        try (var kept = java.nio.file.Files.walk(folder)) {
+            assertEquals(List.of(), kept.filter(java.nio.file.Files::isRegularFile).filter(file -> !file.toString().endsWith(".txt")).toList());
         }
     }
 }

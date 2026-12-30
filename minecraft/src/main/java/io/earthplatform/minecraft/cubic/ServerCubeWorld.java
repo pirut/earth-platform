@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.GroundWaits;
 import io.earthplatform.geography.globe.NamedThreads;
 import io.earthplatform.geography.globe.TickShare;
 import io.earthplatform.minecraft.EarthPlatformMod;
@@ -118,6 +119,9 @@ public final class ServerCubeWorld extends CubeWorld {
     private final LongOpenHashSet pending = new LongOpenHashSet();
     /** Per-session bounded LRU retry state with exponential backoff (never persisted to disk). */
     private final FailureRetries failureRetries = new FailureRetries();
+    /** What this world's ground waits for; the next world has its own. */
+    private final GroundWaits waits = GroundWaits.current();
+    private static final int RETRY_LATE_TICKS = 400;
     private int failures;
     private final ConcurrentLinkedQueue<Ready> ready = new ConcurrentLinkedQueue<>();
     private final Map<UUID, Watcher> watchers = new HashMap<>();
@@ -743,6 +747,8 @@ public final class ServerCubeWorld extends CubeWorld {
     public void landHeld(Object holder, Runnable land) { resident.landing(holder, land); }
 
     /** For checks: how many arrivals keep cubes, and whether a cube is kept. */
+    /** What this world's ground waits for (see {@link GroundWaits}). */
+    public GroundWaits waits() { return waits; }
     public int residentHolders() { return resident.holders(); }
     public boolean resident(long cubeKey) { return resident.holds(cubeKey); }
 
@@ -1128,9 +1134,14 @@ public final class ServerCubeWorld extends CubeWorld {
         if (result.section == null) {
             // In-memory per-session exponential backoff: never persist an empty placeholder cube.
             failures++;
-            recordNearFailure(failureRetries, result.key, ticks, failures, result.failure);
+            FailureRetries.RetryState state = recordNearFailure(failureRetries, result.key, ticks, failures, result.failure);
+            // It waits for that file until it is made, or no longer asked for: a while after its next try was due.
+            if (result.failure != null) waits.needed(result.key, result.failure, () -> !closed && !cubes.containsKey(result.key)
+                    && (wanted(result.x, result.y, result.z) || resident.holds(result.key))
+                    && (pending.contains(result.key) || ticks < state.nextRetryTick() + RETRY_LATE_TICKS));
             return;
         }
+        waits.made(result.key);
         failureRetries.recordSuccess(result.key);
         Cube cube = new Cube(result.x, result.y, result.z, result.section);
         CubeCodec.PendingTicks validTicks = CubeCodec.filterForCube(result.key, result.pendingTicks);
@@ -1179,7 +1190,6 @@ public final class ServerCubeWorld extends CubeWorld {
         FailureRetries.RetryState state = failureRetries.recordFailure(key, currentTick, failure);
         if (failure != null) {
             PerfFailures.record(PerfFailures.Stage.NEAR_GENERATION, FailureRetries.rootCause(failure));
-            io.earthplatform.geography.globe.HostBackoff.needed(failure);
         }
         if (failureRetries.shouldLog(currentTick, failure)) {
             int delaySeconds = Math.max(1, (state.nextRetryTick() - currentTick) / 20);

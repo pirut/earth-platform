@@ -82,7 +82,7 @@ final class CityTiles {
             } catch (IOException failed) {
                 String message = "City tile " + wrapped + "/" + y + ": " + failed.getMessage();
                 if (failed instanceof NotSent not) throw HostBackoff.missing(not.uri, "Cities", not.status, not.since, message);
-                if (failed instanceof FileNotFoundException) throw HostBackoff.missing(planet, "Cities", 404, HostBackoff.clock(), message);
+                if (failed instanceof Gone gone) throw HostBackoff.missing(gone.uri, "Cities", gone.status, HostBackoff.clock(), message);
                 throw new MissingTerrainException(message);
             }
         });
@@ -120,7 +120,11 @@ final class CityTiles {
             version = refreshed;
             data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
         }
-        CityTile tile = CityTile.read(data, uses);
+        URI uri = planet.resolve(version + tilePath);
+        CityTile tile;
+        try { tile = CityTile.read(data, uses); }
+        catch (IOException unsound) { throw wrong(uri, unsound.getMessage()); }
+        GroundWaits.delivered(uri, 0, HostBackoff.WHOLE);
         Files.createDirectories(file.getParent());
         ensureNotice();
         Path temp = Files.createTempFile(file.getParent(), "map-", ".part");
@@ -162,9 +166,11 @@ final class CityTiles {
     private synchronized String version(String expired) throws IOException, InterruptedException {
         long now = System.nanoTime();
         if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
-            String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
+            URI latest = planet.resolve("latest");
+            String json = new String(fetch(latest, 512 * 1024), StandardCharsets.UTF_8);
             var match = VERSION.matcher(json);
-            if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
+            if (!match.find()) throw wrong(latest, "Unrecognized OpenFreeMap edition");
+            GroundWaits.delivered(latest, 0, HostBackoff.WHOLE);
             edition = match.group(1);
             if (expired != null) lastRefresh = System.nanoTime();
         }
@@ -191,6 +197,21 @@ final class CityTiles {
             this.since = since;
         }
     }
+
+    /** The server has a file no longer: 404 or 410. */
+    private static final class Gone extends FileNotFoundException {
+        private static final long serialVersionUID = 1L;
+        final transient URI uri;
+        final int status;
+
+        Gone(URI uri, int status) {
+            super("HTTP " + status);
+            this.uri = uri;
+            this.status = status;
+        }
+    }
+
+    private static NotSent wrong(URI uri, String message) { return new NotSent(uri, HostBackoff.WRONG_ANSWER, HostBackoff.clock(), message, null); }
 
     private byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
@@ -245,16 +266,17 @@ final class CityTiles {
                         HostBackoff.pause(uri, response, ++slowed, "Cities", begun);
                         if (slowed < HostBackoff.ATTEMPTS) { attempt--; continue; }
                     }
-                    if (code == 404 || code == 410) throw new FileNotFoundException("HTTP " + code);
+                    if (code == 404 || code == 410) throw new Gone(uri, code);
                     if (code != 200 && code != 204) throw new NotSent(uri, code, started, "HTTP " + code, null);
-                    if (body.length > max) throw new IOException("City data exceeds size limit");
+                    if (body.length > max) throw wrong(uri, "City data exceeds size limit");
                     if (response.headers().firstValueAsLong("Content-Length").orElse(body.length) != body.length)
-                        throw new IOException("Incomplete city tile response");
-                    HostBackoff.delivered(uri);
+                        throw wrong(uri, "Incomplete city tile response");
                     Downloads.count("Cities", body.length, System.nanoTime() - start);
                     if (body.length >= 2 && body[0] == (byte) 0x1f && body[1] == (byte) 0x8b) {
                         try (var gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
                             return bounded(gzip, max);
+                        } catch (IOException unsound) {
+                            throw wrong(uri, unsound.getMessage());
                         }
                     }
                     return body;
