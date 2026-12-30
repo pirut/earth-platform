@@ -619,6 +619,8 @@ public class EarthGenerator extends SurfaceGenerator {
         this.pressure = MemoryPressure.keep(this::shedCaches);
     }
 
+    /** In relief v3 limestone and basalt walls are one rock from top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them. */
+    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT) || super.cliffRock(under); }
     @Override protected Strata.Layers layers(int x, int z) { return cachedStrata(x, z); }
 
     @Override public String id() { return ID; }
@@ -7083,23 +7085,44 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Relief v3's ground seen from the side. Under its top a column is stone, so on a sheer face a top of any other rock is one odd
-     * block on a grey wall, and the tops of a smooth face or a level bed line up in stripes. Sandstone and terracotta are drawn all
-     * the way down a face when they lie under the top as well, so a sheer face is made of them; of other rocks that cannot be, and
-     * their tops are stone too. Andesite, a shade off stone, stays as faint upright streaks. High limestone is pale on slopes and scree.
+     * block on a grey wall, and the tops of a smooth face or a level bed line up in stripes. Only the rocks of {@link #cliffRock}
+     * are drawn all the way down a face when they lie under the top as well: walls of high limestone, of basalt and of dry sandstone
+     * and terracotta are made of them, top and side alike, and the tops of every other wall are stone. Andesite, a shade off stone,
+     * stays as faint upright streaks.
      */
     private Surface faces(Surface s, Local local, int x, int z, int steps, int voxel) {
         BlockState top = s.top();
         // Snow and pale ice lie on packed ice, which would show bright blue down the side of every step.
         if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
             return new Surface(s.biome(), top, top == GRAVEL ? STONE : top, 0, 0, 0, 0, 0, false);
-        if (s.under() != STONE || s.trees() > 0) return s;
+        boolean lava = s.under() == BASALT && steps >= MountainGround.STEEP, sheer = steps >= MountainGround.SHEER;
+        if (s.under() != STONE && !lava || s.trees() > 0) return s;
         boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
-        if (steps >= MountainGround.SHEER && (top == SANDSTONE || top == TERRACOTTA)) return new Surface(s.biome(), top, top, 0, 0, 0, 0, 0, false);
-        if (steps >= MountainGround.SHEER)
-            return rock && top != STONE && top != ANDESITE ? new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false) : s;
-        if (!rock && top != GRAVEL || !paleLimestone(local, x, z, voxel)) return s;
-        top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
-        return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+        if (steps >= MountainGround.STEEP && (rock || lava || sheer && top == GRAVEL)) {
+            int kind = maps == null ? EarthMaps.NO_ROCK : rock(x, z);
+            boolean basalt = kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC || lava && (kind == EarthMaps.NO_ROCK || EarthMaps.volcanic(kind));
+            // A cone is told by its shape, and some limestone and gneiss summits, such as the Dachstein, have it: their walls are no lava.
+            if (basalt && top == MOSS) return s;
+            if (basalt || lava) return wall(s, basalt ? MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(x, z, voxel), voxel) : STONE);
+        }
+        if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
+        if (lava || !rock && top != GRAVEL) return s;
+        if (paleLimestone(local, x, z, voxel)) {
+            if (sheer) return wall(s, MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(x, z, voxel), voxel));
+            top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
+            return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+        }
+        return sheer && rock && top != STONE && top != ANDESITE ? wall(s, STONE) : s;
+    }
+
+    private static Surface wall(Surface s, BlockState rock) { return new Surface(s.biome(), rock, rock, 0, 0, 0, 0, 0, false); }
+
+    /** Streaks down a wall where water runs, about -1 to 1: drawn out along the way the ground falls, so they stand upright seen from the side. */
+    private double wallStreaks(int x, int z, int voxel) {
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), span = Math.max(mpb > 0 ? 24 / mpb : 24, voxel);
+        return MountainGround.streak(patches::getValue, x - 431.7, z + 268.9, dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5),
+                dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span), 7, 150, voxel);
     }
 
     /**

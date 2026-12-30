@@ -186,12 +186,12 @@ class MountainGroundTest {
                             boolean cap = s.under().is(Blocks.STONE) && (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA) || s.top().is(Blocks.SMOOTH_BASALT));
                             if (!v3) { if (cap) capped++; continue; }
                             assertFalse(cap, () -> "class " + rock + ": " + s.top() + " over " + s.under());
-                            if (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA)) { own++; assertEquals(s.top(), s.under()); }
+                            if (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA) || s.top().is(Blocks.SMOOTH_BASALT)) { own++; assertEquals(s.top(), s.under()); }
                         }
                     }
-                    System.out.println("sheer dry wall, class " + rock + ", voxel " + voxel + ": v2 capped " + capped + ", v3 capped 0, sandstone and terracotta to the foot " + own);
+                    System.out.println("sheer dry wall, class " + rock + ", voxel " + voxel + ": v2 capped " + capped + ", v3 capped 0, its own rock to the foot " + own);
                     assertTrue(capped > 200, "v2 has the caps, or this proves nothing: class " + rock + ", " + capped);
-                    assertTrue(rock == EarthMaps.BASIC_PLUTONIC || own > 200, "class " + rock + " keeps its own rock: " + own);
+                    assertTrue(own > (rock == EarthMaps.BASIC_PLUTONIC ? 2200 : 200), "class " + rock + " keeps its own rock: " + own);
                 }
             } finally { chelsa.stop(0); }
         }
@@ -240,13 +240,19 @@ class MountainGroundTest {
                     var slab = tops(world, y, slope, voxel);
                     assertTrue(slab.entrySet().stream().filter(e -> pale.contains(e.getKey())).mapToInt(java.util.Map.Entry::getValue).sum() > 2400, "slope " + slope + ", voxel " + voxel + ": " + slab);
                 }
-                var wall = tops(world, y, 12, voxel);
-                for (int slope : new int[] {MountainGround.SHEER, 7, 12}) for (int dx = 0; dx < 300; dx++) {
-                    Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, slope, voxel, null);
-                    // Near, four blocks of a side are the top and what lies under it; far, all but the top is stone: both the same rock.
-                    assertTrue(s.under().is(Blocks.STONE) && !pale.contains(s.top().getBlock()), "side at voxel " + voxel + ", slope " + slope + ": " + s.top() + " over " + s.under());
+                // A sheer wall is one rock from top to foot, near and far: pale, quieter than the slopes, with a few grey streaks and ochre scars.
+                for (int slope : new int[] {MountainGround.SHEER, 7, 12}) {
+                    int diorite = 0, stone = 0, ochre = 0;
+                    for (int dz = 0; dz < 60; dz++) for (int dx = 0; dx < 60; dx++) {
+                        Surface s = world.generator.surface(world.homeX + 3 * dx * voxel, world.homeZ + 3 * dz * voxel, y, EarthGenerator.DRY, slope, voxel, null);
+                        assertEquals(s.top(), s.under(), "side at voxel " + voxel + ", slope " + slope);
+                        assertTrue(s.under().is(Blocks.STONE) || world.generator.cliffRock(s.under()), "drawn to the foot: " + s.under());
+                        if (s.top().is(Blocks.DIORITE)) diorite++; else if (s.top().is(Blocks.STONE)) stone++; else if (s.top().is(Blocks.SANDSTONE)) ochre++;
+                    }
+                    String seen = "voxel " + voxel + ", slope " + slope + ": diorite " + diorite + ", stone " + stone + ", ochre " + ochre;
+                    assertEquals(3600, diorite + stone + ochre, seen);
+                    assertTrue(diorite > 2500 && stone > 50 && stone < 900 && ochre < 400, seen);
                 }
-                assertFalse(wall.containsKey(Blocks.CALCITE), "pale caps on a sheer wall at voxel " + voxel + ": " + wall);
                 for (int dx = 0; dx < 200; dx++) {
                     Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, 3, voxel, null);
                     if (pale.contains(s.top().getBlock())) assertTrue(s.under().is(Blocks.DIORITE), "pale under its top");
@@ -260,6 +266,68 @@ class MountainGroundTest {
         try (var world = bareFace(46.61, 12.30)) {
             var other = tops(world, EarthGenerator.SEA + 2500, 3, 1);
             assertFalse(other.containsKey(Blocks.CALCITE), "metamorphic " + other);
+        }
+    }
+
+    /** The blocks a cliff shows four and more below its rim: cubes as they are played in, far voxels of every size and the quick stand-in. */
+    @Test void wallsAreTheirOwnRockToTheFootNearFarAndInThePreview() throws Exception {
+        double[] basalt = null;
+        for (double lat = 45.25; basalt == null && lat < 48; lat += 0.25) for (double lon = -121.75; basalt == null && lon < -117; lon += 0.25)
+            if (EarthMaps.get().rock(lat, lon) == EarthMaps.BASIC_VOLCANIC) basalt = new double[] {lat, lon};
+        assertTrue(basalt != null);
+        for (boolean lime : new boolean[] {true, false}) {
+            double[] at = lime ? new double[] {46.38, 12.05} : basalt;
+            Block own = lime ? Blocks.DIORITE : Blocks.SMOOTH_BASALT;
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], (dx, dz) -> 3000 - 5 * dx, (dx, dz) -> WorldCoverSource.BARE)) {
+                EarthGenerator earth = world.generator;
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                earth.enableReliefV3();
+                for (int level = 0; level <= 3; level++) for (boolean preview : new boolean[] {false, true}) {
+                    FarColumn column = new FarColumn();
+                    if (preview) earth.farPreview(level, world.homeX >> 4 + level, world.homeZ >> 4 + level, column);
+                    else earth.farColumnCompact(level, world.homeX >> 4 + level, world.homeZ >> 4 + level, column);
+                    int rows = 0, shown = 0;
+                    for (int cell = 0; cell < 256; cell++) {
+                        if ((cell & 15) == 15) continue;
+                        int top = column.packet.top(cell, s -> !s.isAir()), beside = column.packet.top(cell + 1, s -> !s.isAir());
+                        for (int row = beside + 1; row < top; row++) { rows++; if (column.packet.block(cell & 15, row, cell >> 4).is(own)) shown++; }
+                    }
+                    String seen = own + " voxel " + (1 << level) + (preview ? ", preview: " : ": ") + shown + " of " + rows;
+                    assertTrue(rows > 300 && shown > 0.7 * rows, seen);
+                }
+                assertTrue(nearShare(earth, world, own) > 0.65, "near, " + own);
+                earth.enableReliefV2();
+                assertTrue(nearShare(earth, world, own) < 0.1, "v2 keeps the stone, " + own);
+            }
+        }
+    }
+
+    /** How much of an eastward cliff's side is a block, four and more below the rim, in the cubes of one column. */
+    private static double nearShare(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, Block own) {
+        int cx = world.homeX >> 4, cz = world.homeZ >> 4, rows = 0, shown = 0;
+        Map<Integer, net.minecraft.world.level.chunk.LevelChunkSection> cubes = new java.util.HashMap<>();
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 15; x++) {
+            int top = earth.surfaceY((cx << 4) + x, (cz << 4) + z), beside = earth.surfaceY((cx << 4) + x + 1, (cz << 4) + z);
+            for (int y = beside + 1; y <= top - 4; y++) {
+                rows++;
+                if (cubes.computeIfAbsent(y >> 4, cy -> earth.generate(cx, cy, cz, new ArrayList<>(), new ArrayList<>())).getBlockState(x, y & 15, z).is(own)) shown++;
+            }
+        }
+        assertTrue(rows > 100, "a cliff, " + rows);
+        return shown / (double) rows;
+    }
+
+    /** Diorite and basalt lie under some tops of older worlds too, whose cliffs must stay stone. */
+    @Test void onlyReliefV3NamesNewCliffRocks() throws Exception {
+        try (var world = world(46, 8)) {
+            EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(46, 8), world.tiles, world.cover, null, null);
+            for (int relief = 0; relief <= 3; relief++) {
+                if (relief == 1) earth.enableReliefV1(); else if (relief == 2) earth.enableReliefV2(); else if (relief == 3) earth.enableReliefV3();
+                for (Block rock : List.of(Blocks.DIORITE, Blocks.SMOOTH_BASALT)) assertEquals(relief == 3, earth.cliffRock(rock.defaultBlockState()), rock + " in relief v" + relief);
+                assertTrue(earth.cliffRock(Blocks.SANDSTONE.defaultBlockState()));
+                assertFalse(earth.cliffRock(Blocks.STONE.defaultBlockState()) || earth.cliffRock(Blocks.DIRT.defaultBlockState()));
+            }
         }
     }
 
