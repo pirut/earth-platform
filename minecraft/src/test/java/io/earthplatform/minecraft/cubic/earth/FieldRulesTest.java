@@ -503,6 +503,11 @@ class FieldRulesTest {
         Surface meadow = new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 2, 0, 0, 340, 360, false);
         // Inside the field nothing changes; at its edge the grass is mown and a hedge stands.
         assertEquals(meadow, pasture(everywhere(NORMANDY, 0, 40), meadow, 100, 200));
+        // Deep inside a field nothing would change, so the hillside is not asked for.
+        FieldRules deep = everywhere(NORMANDY, 0, 40);
+        var home = new io.earthplatform.geography.GeoPoint(49.1, -0.25);
+        assertEquals(meadow, deep.reading(() -> deep.pasture(meadow, (int) GRID.blockX(home), (int) GRID.blockZ(home), 11, 700, 1, false,
+                () -> { throw new AssertionError("asked"); })));
         FieldRules edge = everywhere(NORMANDY, 0, 0.3);
         Surface strip = pasture(edge, meadow, 100, 200);
         assertEquals(meadow.top(), strip.top());
@@ -527,22 +532,18 @@ class FieldRulesTest {
     @Test void aFailedSquareIsLeftAloneLongerEachTime() {
         AtomicInteger asked = new AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean up = new java.util.concurrent.atomic.AtomicBoolean();
-        FieldRules.Areas down = (south, west, north, east) -> {
-            asked.incrementAndGet();
-            if (!up.get()) throw new MissingTerrainException("field host is down");
-            return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
-        };
+        FieldRules.Areas down = switched(up, asked);
         FieldRules online = new FieldRules(down, true, GRID);
         long[] now = {1_000_000};
         online.clock = () -> now[0];
-        // Refused, the ground is left green at once rather than waited for.
-        assertNull(plot(online, 1));
-        assertNull(plot(online, 1));
+        // A hiccup: the ground is waited for, not made without its field.
+        assertThrows(FieldRules.Missing.class, () -> plot(online, 1));
+        assertThrows(FieldRules.Missing.class, () -> plot(online, 1));
         assertEquals(1, asked.get(), "not asked again at once");
         now[0] += FieldRules.FIRST_PAUSE;
-        assertNull(plot(online, 1));
+        assertThrows(FieldRules.Missing.class, () -> plot(online, 1));
         now[0] += FieldRules.FIRST_PAUSE;
-        assertNull(plot(online, 1));
+        assertThrows(FieldRules.Missing.class, () -> plot(online, 1));
         assertEquals(2, asked.get(), "the second pause is twice the first");
         up.set(true);
         now[0] += FieldRules.LONGEST_PAUSE;
@@ -553,6 +554,131 @@ class FieldRulesTest {
         assertNull(plot(offline, 1), "offline, fields never downloaded stay green");
         assertNull(plot(offline, 1));
         assertEquals(1, asked.get());
+    }
+
+    private static FieldRules.Areas switched(java.util.concurrent.atomic.AtomicBoolean up, AtomicInteger asked) {
+        return (south, west, north, east) -> {
+            asked.incrementAndGet();
+            if (!up.get()) throw new MissingTerrainException("field host is down");
+            return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
+        };
+    }
+
+    /** Asks every so often, as ground tried again does, until the host counts as away and the ground is made green. */
+    private static int untilAway(long[] now, Runnable ground) {
+        long began = now[0];
+        for (int tries = 0; tries < 20; tries++) {
+            try {
+                ground.run();
+                return (int) (now[0] - began);
+            } catch (MissingTerrainException waiting) {
+                now[0] += FieldRules.SHORT_PAUSE;
+            }
+        }
+        throw new AssertionError("never made without its fields");
+    }
+
+    @Test void theGroundGoesGreenOnlyOnceNothingHasComeFromTheHostForAMinute() {
+        AtomicInteger asked = new AtomicInteger();
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        FieldRules rules = new FieldRules(switched(up, asked), true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        assertEquals(FieldRules.SILENCE, untilAway(now, () -> assertNull(plot(rules, 1))));
+        // Counted once for the host: the next square is green at once.
+        assertNull(crops(rules, 100_000, 200, 11, 700, 0, 1));
+        // The first square that loads ends it, and a failure after that is waited for again.
+        up.set(true);
+        assertEquals(Blocks.FARMLAND, crops(rules, 200_000, 200, 11, 700, 0, 1).top().getBlock());
+        assertEquals(Blocks.FARMLAND, plot(rules, 1).top().getBlock(), "the squares left alone are asked for again at once");
+        up.set(false);
+        assertThrows(FieldRules.Missing.class, () -> crops(rules, 300_000, 200, 11, 700, 0, 1));
+    }
+
+    @Test void failuresFarApartDoNotAddUpToAnOutage() {
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        FieldRules rules = new FieldRules(switched(up, new AtomicInteger()), true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        assertThrows(FieldRules.Missing.class, () -> plot(rules, 1));
+        now[0] += 10 * FieldRules.SILENCE;
+        assertThrows(FieldRules.Missing.class, () -> plot(rules, 1));
+    }
+
+    @Test void aFileThatStaysUnreadableIsGreenForThatSquare() {
+        AtomicInteger asked = new AtomicInteger();
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            asked.incrementAndGet();
+            throw new FieldShapes.Unreadable("Field shapes file cannot be read");
+        }, true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        for (int tried = 0; tried < 2; tried++) {
+            assertThrows(FieldRules.Missing.class, () -> plot(rules, 1));
+            now[0] += FieldRules.SHORT_PAUSE;
+        }
+        assertNull(plot(rules, 1));
+        now[0] += 10 * FieldRules.LONGEST_PAUSE;
+        assertNull(plot(rules, 1));
+        assertEquals(3, asked.get(), "kept");
+    }
+
+    @Test void aSilentHostHoldsNoWorkerAndTheLoadGoesOn() throws Exception {
+        var answer = new java.util.concurrent.CountDownLatch(1);
+        AtomicInteger asked = new AtomicInteger();
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            asked.incrementAndGet();
+            try { answer.await(); }
+            catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
+        }, true, GRID);
+        rules.patience = 200;
+        long began = System.nanoTime();
+        // A far column asks for hundreds of columns of one square: together they wait once.
+        for (int i = 0; i < 50; i++) assertThrows(FieldRules.Missing.class, () -> plot(rules, 1));
+        long waited = (System.nanoTime() - began) / 1_000_000;
+        assertTrue(waited >= 200 && waited < 5_000, waited + " ms");
+        answer.countDown();
+        rules.patience = 60_000;
+        assertEquals(Blocks.FARMLAND, plot(rules, 1).top().getBlock());
+        assertEquals(1, asked.get(), "the one load, left running");
+    }
+
+    @Test void theServerThreadIsToldToAskAgainWhileAnAwayHostIsTried() throws Exception {
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        var hold = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch>();
+        FieldRules.Areas areas = switched(up, new AtomicInteger());
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            var held = hold.get();
+            if (held != null) {
+                try { held.await(); }
+                catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            }
+            return areas.area(south, west, north, east);
+        }, true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        untilAway(now, () -> plot(rules, 1));
+        assertNull(onServer(() -> plot(rules, 1)), "refused lately: green");
+        // The pause over, or the square on its way: not to be taken for no field.
+        now[0] += FieldRules.LONGEST_PAUSE;
+        var held = new java.util.concurrent.CountDownLatch(1);
+        hold.set(held);
+        assertTrue(onServer(() -> plot(rules, 1)) instanceof MissingTerrainException, "due again");
+        assertTrue(onServer(() -> plot(rules, 1)) instanceof MissingTerrainException, "being asked");
+        held.countDown();
+    }
+
+    /** What making this threw on a thread named as the server's, or null. */
+    private static Throwable onServer(Runnable make) throws InterruptedException {
+        Throwable[] thrown = new Throwable[1];
+        Thread server = new Thread(() -> {
+            try { make.run(); }
+            catch (Throwable failure) { thrown[0] = failure; }
+        }, "Server thread");
+        server.start();
+        server.join();
+        return thrown[0];
     }
 
     @Test void theServerThreadNeverTakesUnknownForNoField() throws Exception {
@@ -694,6 +820,10 @@ class FieldRulesTest {
                 if (!up.get()) throw new MissingTerrainException("field host is down");
                 return wheat().area(south, west, north, east);
             }, true);
+            // As a world with fields is: its farmland is kept green.
+            world.generator.enableGreenFarmland();
+            long[] now = {1_000_000};
+            world.generator.rules().clock = () -> now[0];
             for (int level = 0; level <= FieldRules.LAST_FIELD_LEVEL; level++) {
                 var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
                 int x = world.homeX >> 4 + level, z = world.homeZ >> 4 + level;
@@ -702,10 +832,81 @@ class FieldRulesTest {
                 assertEquals(0, count(column, Blocks.FARMLAND), "level " + level);
                 assertFalse(world.generator.farDataReady(level, x, z), "level " + level);
             }
-            // Near cubes are not held up: they are made as green farmland is.
-            var near = world.generator.generate(world.homeX >> 4, 40 >> 4, world.homeZ >> 4);
-            for (int i = 0; i < 256; i++) for (int y = 0; y < 16; y++) assertFalse(near.getBlockState(i & 15, y, i >> 4).is(Blocks.FARMLAND));
+            // Near cubes wait while this may be a hiccup, and are made as green farmland once the host is away.
+            try (var green = cropland(49.1, -0.25); var fielded = cropland(49.1, -0.25)) {
+                green.generator.enableGreenFarmland();
+                fielded.generator.enableFields(wheat(), true);
+                int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = world.generator.surfaceY(cx << 4, cz << 4) >> 4;
+                assertTrue(count(fielded.generator.generate(cx, cy, cz), Blocks.FARMLAND) > 200, "the cube with the fields");
+                LevelChunkSection[] near = new LevelChunkSection[1];
+                untilAway(now, () -> near[0] = world.generator.generate(cx, cy, cz));
+                same(green.generator.generate(cx, cy, cz), near[0], "green farmland");
+            }
         }
+    }
+
+    @Test void aHiccupLeavesNoTraceNearFirstOrFarFirst() throws Exception {
+        withDirtTag(() -> {
+            for (boolean nearFirst : new boolean[] {true, false}) {
+                try (var expected = cropland(52.7, 5.6); var world = cropland(52.7, 5.6)) {
+                    var up = new java.util.concurrent.atomic.AtomicBoolean();
+                    long[] now = {1_000_000};
+                    expected.generator.enableFields(rows(new java.util.concurrent.atomic.AtomicBoolean(true)), true);
+                    world.generator.enableFields(rows(up), true);
+                    world.generator.rules().clock = () -> now[0];
+                    int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = world.generator.surfaceY(cx << 4, cz << 4) >> 4;
+                    if (nearFirst) assertThrows(MissingTerrainException.class, () -> world.generator.generate(cx, cy, cz));
+                    for (int level = 0; level <= 1; level++) assertTrue(far(world, level).provisional, "level " + level);
+                    assertThrows(MissingTerrainException.class, () -> world.generator.generate(cx, cy, cz));
+                    up.set(true);
+                    now[0] += FieldRules.SHORT_PAUSE;
+                    assertSameAsNeverFailed(expected, world, nearFirst);
+                }
+            }
+        });
+    }
+
+    @Test void afterALongOutageNewGroundAndFarColumnsHaveTheirFields() throws Exception {
+        withDirtTag(() -> {
+            // Once another square loads, at once; and with nothing else asked, once the green ground has grown old.
+            for (boolean elsewhere : new boolean[] {true, false}) {
+                try (var expected = cropland(52.7, 5.6); var world = cropland(52.7, 5.6)) {
+                    var up = new java.util.concurrent.atomic.AtomicBoolean();
+                    long[] now = {1_000_000};
+                    expected.generator.enableFields(rows(new java.util.concurrent.atomic.AtomicBoolean(true)), true);
+                    world.generator.enableFields(rows(up), true);
+                    world.generator.rules().clock = () -> now[0];
+                    int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = world.generator.surfaceY(cx << 4, cz << 4) >> 4;
+                    untilAway(now, () -> world.generator.generate(cx, cy, cz));
+                    // Everything that reads this place, made and kept while the host is away.
+                    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                        for (int y = cy; y <= cy + 1; y++) {
+                            LevelChunkSection green = world.generator.generate(cx + dx, y, cz + dz);
+                            assertEquals(0, count(green, Blocks.FARMLAND) + count(green, Blocks.OAK_LEAVES), "green");
+                        }
+                    }
+                    for (int level = 0; level <= 1; level++) assertTrue(far(world, level).provisional, "level " + level);
+                    up.set(true);
+                    if (elsewhere) {
+                        now[0] += 1;
+                        world.generator.generate(cx + 600, cy, cz);
+                    } else now[0] += FieldRules.LONGEST_PAUSE;
+                    assertSameAsNeverFailed(expected, world, true);
+                }
+            }
+        });
+    }
+
+    private static void assertSameAsNeverFailed(EarthShorelineTest.SyntheticWorld expected, EarthShorelineTest.SyntheticWorld world,
+            boolean nearFirst) {
+        int cx = world.homeX >> 4, cz = world.homeZ >> 4;
+        if (nearFirst) assertTrue(assertSameCubes(expected, world, cx, cz) > 200, "a tree region");
+        for (int level = 0; level <= 1; level++) {
+            var column = far(world, level);
+            assertFalse(column.provisional, "level " + level);
+            assertTrue(assertSameColumn(far(expected, level), column, "level " + level) > 0);
+        }
+        assertTrue(assertSameCubes(expected, world, cx, cz) > 200, "a tree region");
     }
 
     @Test void aTreeRowIsTheSameWhetherItsNeighboursWereMadeFirst() throws Exception {

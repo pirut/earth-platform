@@ -285,7 +285,7 @@ class EarthShorelineTest {
         final TerrariumTileSource tiles;
         final WorldCoverSource cover;
         final EarthGenerator generator;
-        private final MercatorGrid grid;
+        private final io.earthplatform.geography.globe.GlobeProjection grid;
         final int homeX, homeZ;
         private final int squareSouth, squareWest;
         private final String squareName;
@@ -316,10 +316,11 @@ class EarthShorelineTest {
             double lat = settings.latitude(), lon = settings.longitude();
             this.elevationAt = elevationAt;
             this.coverAt = coverAt;
-            this.grid = new MercatorGrid(settings.metresPerBlock());
+            this.grid = io.earthplatform.geography.globe.GlobeProjection.of(settings.projection(), settings.metresPerBlock());
             GeoPoint home = new GeoPoint(lat, lon);
-            this.homeX = (int) Math.floor(grid.blockX(home));
-            this.homeZ = (int) Math.floor(grid.blockZ(home));
+            double[] at = grid.toBlock(home);
+            this.homeX = (int) Math.floor(at[0]);
+            this.homeZ = (int) Math.floor(at[1]);
             this.squareSouth = Math.floorDiv((int) Math.floor(lat), WorldCoverSource.SQUARE) * WorldCoverSource.SQUARE;
             this.squareWest = Math.floorDiv((int) Math.floor(lon), WorldCoverSource.SQUARE) * WorldCoverSource.SQUARE;
             this.squareName = String.format(java.util.Locale.ROOT, "ESA_WorldCover_10m_2021_v200_%c%02d%c%03d_Map.tif",
@@ -381,14 +382,21 @@ class EarthShorelineTest {
                 double v = (ty * 256.0 + i + 0.5) / pixels;
                 double lon = u * 360.0 - 180.0;
                 double lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * v))));
-                bx[i] = grid.blockX(new GeoPoint(0, lon)) - homeX;
-                bz[i] = grid.blockZ(new GeoPoint(lat, 0)) - homeZ;
+                bx[i] = grid.toBlock(0, lon)[0] - homeX;
+                bz[i] = grid.toBlock(lat, 0)[1] - homeZ;
             }
             BufferedImage image = new BufferedImage(256, 256, BufferedImage.TYPE_INT_RGB);
             for (int py = 0; py < 256; py++) {
-                double dz = bz[py];
+                double dz = bz[py], v = (ty * 256.0 + py + 0.5) / pixels;
                 for (int px = 0; px < 256; px++) {
-                    double m = elevationAt.applyAsDouble(bx[px], dz);
+                    double m;
+                    // Only Mercator's rows and columns stay straight: elsewhere each pixel is placed on its own.
+                    if (grid.isWebMercator()) m = elevationAt.applyAsDouble(bx[px], dz);
+                    else {
+                        double[] at = grid.toBlock(Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * v)))),
+                                (tx * 256.0 + px + 0.5) / pixels * 360.0 - 180.0);
+                        m = elevationAt.applyAsDouble(at[0] - homeX, at[1] - homeZ);
+                    }
                     int raw = Math.max(0, Math.min(0xFFFFFF, (int) Math.round((m + 32768.0) * 256.0)));
                     image.setRGB(px, py, raw);
                 }
@@ -446,14 +454,22 @@ class EarthShorelineTest {
                 double fy = (tileRow * BLOCK_SIZE + i + 0.5) * step;
                 double lon = west + fx / WorldCoverSource.PIXELS_PER_DEGREE;
                 double lat = (squareSouth + WorldCoverSource.SQUARE) - fy / WorldCoverSource.PIXELS_PER_DEGREE;
-                dx[i] = grid.blockX(new GeoPoint(0, lon)) - homeX;
-                dz[i] = grid.blockZ(new GeoPoint(lat, 0)) - homeZ;
+                dx[i] = grid.toBlock(0, lon)[0] - homeX;
+                dz[i] = grid.toBlock(lat, 0)[1] - homeZ;
             }
             byte[] rows = new byte[16 * BLOCK_SIZE];
             for (int py = 0; py < BLOCK_SIZE; py++) {
                 int rdz = (int) Math.round(dz[py]);
                 int rowBase = py % 16 * BLOCK_SIZE;
-                for (int px = 0; px < BLOCK_SIZE; px++) rows[rowBase + px] = (byte) coverAt.applyAsInt((int) Math.round(dx[px]), rdz);
+                for (int px = 0; px < BLOCK_SIZE; px++) {
+                    if (grid.isWebMercator()) {
+                        rows[rowBase + px] = (byte) coverAt.applyAsInt((int) Math.round(dx[px]), rdz);
+                        continue;
+                    }
+                    double[] at = grid.toBlock((squareSouth + WorldCoverSource.SQUARE) - (tileRow * BLOCK_SIZE + py + 0.5) * step / WorldCoverSource.PIXELS_PER_DEGREE,
+                            west + (tileCol * BLOCK_SIZE + px + 0.5) * step / WorldCoverSource.PIXELS_PER_DEGREE);
+                    rows[rowBase + px] = (byte) coverAt.applyAsInt((int) Math.round(at[0] - homeX), (int) Math.round(at[1] - homeZ));
+                }
                 if (py % 16 == 15) out.write(rows);
             }
         }

@@ -47,6 +47,12 @@ public final class FieldShapes implements AutoCloseable {
     private final FieldArchive archive;
     private final int zoom;
 
+    /** The host answered, but what it sent does not read as the field file: asking again is unlikely to help. */
+    public static final class Unreadable extends MissingTerrainException {
+        private static final long serialVersionUID = 1L;
+        public Unreadable(String message) { super(message); }
+    }
+
     /** @param cache the Earth data cache folder, or null for memory only; {@code online} false reads only the cache */
     public FieldShapes(Path cache, boolean online) {
         this(ARCHIVE, cache == null ? null : cache.resolve(ID), online, Duration.ofSeconds(12), ZOOM);

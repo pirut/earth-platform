@@ -137,7 +137,7 @@ final class FieldArchive implements AutoCloseable {
                 DiskCache.save(folder.resolve("edition"), (seen[0].etag() + "\n" + seen[0].length() + "\n").getBytes(StandardCharsets.UTF_8));
             return edition;
         } catch (IOException damaged) {
-            throw new MissingTerrainException("Field shapes file cannot be read: " + damaged.getMessage());
+            throw new FieldShapes.Unreadable("Field shapes file cannot be read: " + damaged.getMessage());
         }
     }
 
@@ -149,7 +149,7 @@ final class FieldArchive implements AutoCloseable {
 
     /** The tile, or {@link FieldTile#EMPTY} when the file's directory has none there. */
     FieldTile tile(Edition edition, int z, int x, int y) {
-        if (!edition.holds(z)) throw new MissingTerrainException("Field shapes have no zoom " + z);
+        if (!edition.holds(z)) throw new FieldShapes.Unreadable("Field shapes have no zoom " + z);
         long id = PmTiles.tileId(z, x, y);
         FieldTile ready = edition.tiles.get(id);
         if (ready != null) return ready;
@@ -176,7 +176,7 @@ final class FieldArchive implements AutoCloseable {
             within(offset, length, header.leafLength(), PmTiles.MAX_DIRECTORY);
             directory = leaf(edition, offset, length);
         }
-        throw new MissingTerrainException("Field shapes index is deeper than any real file's");
+        throw new FieldShapes.Unreadable("Field shapes index is deeper than any real file's");
     }
 
     private PmTiles.Directory leaf(Edition edition, long offset, int length) {
@@ -191,7 +191,7 @@ final class FieldArchive implements AutoCloseable {
     }
 
     private static void within(long offset, int length, long section, int max) {
-        if (length > max || offset > section - length) throw new MissingTerrainException("Field shapes index points outside the file");
+        if (length > max || offset > section - length) throw new FieldShapes.Unreadable("Field shapes index points outside the file");
     }
 
     /** One piece of the file from the cache, or downloaded and, once it reads, saved. A damaged copy is fetched again. */
@@ -222,7 +222,7 @@ final class FieldArchive implements AutoCloseable {
             if (file != null) DiskCache.save(file, stored);
             return read;
         } catch (IOException damaged) {
-            throw new MissingTerrainException("Field shapes file cannot be read: " + damaged.getMessage());
+            throw new FieldShapes.Unreadable("Field shapes file cannot be read: " + damaged.getMessage());
         }
     }
 

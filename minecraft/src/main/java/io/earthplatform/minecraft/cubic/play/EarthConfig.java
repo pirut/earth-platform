@@ -127,8 +127,8 @@ public final class EarthConfig {
         DEFAULT_PROJECTION = common.comment("Map projection for new Earth worlds: \"web-mercator-v1\" (default, north-up) or \"bte-dymaxion-v1\" (BuildTheEarth upright conformal Modified Airocean, ~1:1 scale worldwide).",
                         "Singleplayer worlds can pick one on the Create World screen.")
                 .translation(key("defaultProjection")).define("defaultProjection", MercatorGrid.PROJECTION_ID, value -> value instanceof String text && GlobeProjection.supported(text));
-        CITIES = common.comment("Generate cities and roads from OpenStreetMap in new dedicated server worlds.",
-                        "The server downloads map tiles from OpenFreeMap and stores them with the save.")
+        CITIES = common.comment("Generate cities, roads and farm fields in new dedicated server worlds, from OpenStreetMap and Fields of The World.",
+                        "The server downloads map tiles from OpenFreeMap and field outlines from Fields of The World (CC BY 4.0) as places are explored.")
                 .translation(key("cities")).define("cities", false);
         OFFLINE = common.comment("Never download Earth data; only places already in the cache generate.")
                 .translation(key("offline")).gameRestart().define("offline", false);

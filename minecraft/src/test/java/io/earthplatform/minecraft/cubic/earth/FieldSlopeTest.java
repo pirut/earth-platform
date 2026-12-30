@@ -44,7 +44,11 @@ class FieldSlopeTest {
 
     /** Cropland everywhere, in one wheat field with no edge in sight, over ground of this shape. */
     private static EarthShorelineTest.SyntheticWorld wheat(DoubleBinaryOperator elevation) throws java.io.IOException {
-        var world = new EarthShorelineTest.SyntheticWorld(biomes, 49.1, -0.25, elevation, (dx, dz) -> 40);
+        return wheat(EarthSettings.at(49.1, -0.25), elevation);
+    }
+
+    private static EarthShorelineTest.SyntheticWorld wheat(EarthSettings settings, DoubleBinaryOperator elevation) throws java.io.IOException {
+        var world = new EarthShorelineTest.SyntheticWorld(biomes, settings, elevation, (dx, dz) -> 40);
         long id = 0;
         while (FieldRules.Region.BOCAGE.crop(id) != FieldRules.Crop.RIPE || FieldRules.Region.BOCAGE.bound(id) != FieldRules.Bound.NONE) id++;
         long ripe = id;
@@ -84,6 +88,29 @@ class FieldSlopeTest {
             boolean[][] field = farmland(world);
             assertEquals(0, count(field, true), "lone farmland blocks, of " + count(field, false) + " farmland on the face");
             assertEquals(0, count(field, false), "no farmland on a face of 60 degrees");
+        }
+    }
+
+    /** About 50 degrees: the same along x. */
+    private static final DoubleBinaryOperator BANK = (dx, dz) -> 40 + Math.floor((dx + 96) * 1.19);
+
+    /**
+     * A block is a metre up and across wherever the world was started, so the steepest hillside a field lies on is the
+     * same at every home, and in either projection.
+     */
+    @Test void theSteepestHillsideFarmedIsTheSameWhereverTheWorldWasStarted() throws Exception {
+        for (var home : new EarthSettings[] {EarthSettings.at(0.1, 37.3), EarthSettings.at(60.2, 24.9),
+                EarthSettings.at(49.1, -0.25, io.earthplatform.geography.globe.BteDymaxionProjection.PROJECTION_ID)}) {
+            String where = home.latitude() + " " + home.projection();
+            for (var face : new DoubleBinaryOperator[] {FACE, BANK}) {
+                try (var world = wheat(home, face)) {
+                    assertEquals(0, count(farmland(world), false), "farmland on a face of " + (face == FACE ? 60 : 50) + " degrees at " + where);
+                }
+            }
+            // About 36 degrees, farmed everywhere: the ground looked at is ground that grows fields.
+            try (var world = wheat(home, (dx, dz) -> 40 + 2 * Math.floorDiv((int) Math.floor(dx) + 96, 3))) {
+                assertEquals(INSIDE, count(farmland(world), false), "no holes in a field on a hillside at " + where);
+            }
         }
     }
 

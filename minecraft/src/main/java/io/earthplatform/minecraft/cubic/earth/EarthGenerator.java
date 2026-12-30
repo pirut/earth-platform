@@ -5949,6 +5949,16 @@ public class EarthGenerator extends SurfaceGenerator {
         return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
     }
 
+    @Override protected long lackMark() {
+        FieldRules rules = fields;
+        return rules == null ? 0 : rules.lackMark();
+    }
+
+    @Override @Nullable protected java.util.function.BooleanSupplier lackedSince(long mark) {
+        FieldRules rules = fields;
+        return rules == null ? null : rules.lackedSince(mark);
+    }
+
     @Override protected boolean farWithout(RuntimeException failure) {
         FieldRules rules = fields;
         return rules != null && rules.goesWithout(failure);
@@ -6137,7 +6147,7 @@ public class EarthGenerator extends SurfaceGenerator {
         GlobalElevation dem = survey(WATER_ZOOM);
         double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
         double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
-        return (Math.abs(dx) + Math.abs(dz)) / (BROAD * grid.metresPerBlock());
+        return (Math.abs(dx) + Math.abs(dz)) / BROAD;
     }
 
     /**
