@@ -1305,7 +1305,8 @@ public final class FarServer {
                 int epoch = cache.epoch(key);
                 Entry column = make(key, session != null, session != null ? session.remote : anyRemote());
                 // Most saved edits (grass spreading, a placed torch) change nothing at a voxel's size.
-                if (session != null || remake || !prints.remadeSame(key, column.print())) made.add(new Made(session, request, column, epoch, remake));
+                // One with a guess in it is always sent: noted as what players have, it would be taken for the real one later.
+                if (session != null || remake || column.provisional || !prints.remadeSame(key, column.print(), () -> cache.epoch(key) == epoch)) made.add(new Made(session, request, column, epoch, remake));
                 else {
                     unchanged.incrementAndGet();
                     settled.add(key);
@@ -1348,8 +1349,7 @@ public final class FarServer {
         for (int level = Far.FINEST_LEVEL; level <= Far.EDIT_LEVELS; level++) {
             long key = Far.key(level, cubeX >> level, cubeZ >> level);
             notePreEditPrint(key);
-            forget(key);
-            prints.edited(key);
+            prints.edited(key, this::forget);
             retries.remove(key);
             stale.add(key);
         }
@@ -1431,9 +1431,9 @@ public final class FarServer {
             // Sent, but kept nowhere and with no print: what is made once the data is there must count as new.
             data.provisional = true;
             data.guessPrint = data.print();
-            prints.dropped(key);
+            prints.guessed(key);
         }
-        else if (prints.isPending(key)) prints.made(key, data.print());
+        else if (prints.isPending(key)) prints.madeSince(key, data.print());
         if (remote) data.wire(biomeIds);
         if (!column.provisional) cache.put(key, data, cacheEpoch);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
@@ -1518,7 +1518,7 @@ public final class FarServer {
         }
         Entry data = Entry.fromWire(wire, packet, sections, remote);
         data.epoch = cacheEpoch;
-        if (prints.isPending(key)) prints.made(key, data.print());
+        if (prints.isPending(key)) prints.madeSince(key, data.print());
         cache.put(key, data, cacheEpoch);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         return data;
@@ -1782,8 +1782,7 @@ public final class FarServer {
             for (int level = Far.EDIT_LEVELS + 1; level <= Far.MAX_LEVEL; level++) {
                 long key = Far.key(level, cubeX >> level, cubeZ >> level);
                 notePreEditPrint(key);
-                forget(key);
-                prints.edited(key);
+                prints.edited(key, this::forget);
                 retries.remove(key);
                 stale.add(key);
             }
