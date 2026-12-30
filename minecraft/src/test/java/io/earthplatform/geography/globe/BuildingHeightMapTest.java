@@ -8,8 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.BuildingHeightMap.Cells;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
@@ -268,6 +271,72 @@ class BuildingHeightMapTest {
             }
             assertEquals(height(5, 5), first.decimetres(5, 5), "cells handed out do not change");
             assertFalse(map.cells(List.of(place(5, 5)), 0, 0).whole(), "the oldest went");
+        }
+    }
+
+    /** A map of 52 sheets, which is more than memory keeps. */
+    private static HeightMapFixture country() throws Exception { return new HeightMapFixture(WEST, CELL, 13 * 512, 4 * 512, BuildingHeightMapTest::height); }
+
+    /** A place in each of its sheets. */
+    private static List<double[]> all() {
+        List<double[]> places = new ArrayList<>();
+        for (int row = 0; row < 4; row++) for (int column = 0; column < 13; column++) places.add(place(5 + 512 * column, 5 + 512 * row));
+        return places;
+    }
+
+    private static void awaitReady(BuildingHeightMap map, double[] place) throws InterruptedException {
+        for (long end = System.nanoTime() + 20_000_000_000L; !map.laidOut() || !map.ready(map.needs(List.of(place), 0)); Thread.sleep(2))
+            assertTrue(System.nanoTime() < end, "never ready");
+    }
+
+    @Test void moreWaitingSheetsThanAreKeptAllBecomeReadyAndStayIt() throws Exception {
+        try (var server = country()) {
+            for (boolean network : new boolean[] {true, false}) try (var map = server.map(cache, network, 0)) {
+                for (double[] place : all()) awaitReady(map, place);
+                int asked = server.requests.get();
+                for (int i = 0; i < 100; i++) for (double[] place : all()) assertTrue(map.ready(map.needs(List.of(place), 0)), "all at once");
+                assertTrue(map.size() <= 48, "sheets " + map.size());
+                for (double[] place : all()) assertTrue(map.cells(List.of(place), 0, 10_000).whole());
+                assertEquals(asked, server.requests.get());
+            }
+        }
+    }
+
+    /** The folder the source made for this edition of the map. */
+    private Path saved() throws Exception {
+        try (var files = Files.walk(cache)) { return files.filter(f -> f.endsWith("header.bin")).findFirst().orElseThrow().getParent(); }
+    }
+
+    @Test void aSheetThatCannotBeSavedIsNotCountedAsSavedNorFetchedOverAndOver() throws Exception {
+        try (var server = country(); var map = server.map(cache, true, Duration.ofMinutes(1).toNanos())) {
+            awaitReady(map, place(5, 5));
+            Path folder = saved();
+            var before = Files.getPosixFilePermissions(folder);
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
+            try {
+                for (double[] place : all().subList(1, 52)) awaitReady(map, place);
+                int asked = server.requests.get(), ready = 0;
+                for (int i = 0; i < 50; i++, Thread.sleep(2)) {
+                    ready = 0;
+                    for (double[] place : all()) if (map.ready(map.needs(List.of(place), 0))) ready++;
+                }
+                assertTrue(ready <= 49, "only what is in memory, and the one that was saved: " + ready);
+                assertEquals(asked, server.requests.get());
+            } finally { Files.setPosixFilePermissions(folder, before); }
+        }
+    }
+
+    /** A file that is there but can't be read counts as saved until it is looked at, and never again. */
+    @Test void aSavedSheetThatTurnsOutBadIsFetchedAgain() throws Exception {
+        try (var server = country(); var map = server.map(cache, true, 0)) {
+            for (double[] place : all()) awaitReady(map, place);
+            assertFalse(map.cells(List.of(place(5, 5)), 0, 0).whole(), "dropped from memory");
+            try (var files = Files.list(saved())) {
+                for (Path file : files.filter(f -> f.getFileName().toString().startsWith("tile-")).toList()) Files.write(file, new byte[] {1});
+            }
+            int asked = server.requests.get();
+            assertEquals(height(5, 5), whole(map, List.of(place(5, 5)), 0).decimetres(5, 5));
+            assertEquals(asked + 1, server.requests.get());
         }
     }
 

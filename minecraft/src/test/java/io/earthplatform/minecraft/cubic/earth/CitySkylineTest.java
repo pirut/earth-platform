@@ -203,6 +203,39 @@ class CitySkylineTest {
         }
     }
 
+    /** On a turned projection the sheets a column needs differ from place to place, but not whether it is measured. */
+    @Test void aLevelIsMeasuredEverywhereOrNowhereOnATurnedProjection() throws Exception {
+        // DLR's cells, on a town-sized map: only how its sheets lie matters here.
+        try (var server = new HeightMapFixture(10, 2.8 / 3600, 1024, 1024, (x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            while (!map.laidOut()) Thread.sleep(2);
+            // From here on nothing more is loaded, so a column that wants heights can only be provisional.
+            map.close();
+            double[][] cities = {{40.71, -74.01}, {51.51, -0.13}, {59.33, 18.07}, {64.15, -21.94}, {78.22, 15.65}, {80, -60}, {-54.8, -68.3}, {1.35, 103.8}, {66.5, 179.9}};
+            for (double metres : new double[] {1, 2, 3.5, 7, 12, 14, 15, 19, 50}) {
+                BteDymaxionProjection grid = new BteDymaxionProjection(metres);
+                CitySkyline skyline = new CitySkyline(grid, map, () -> true);
+                for (int level = 4; level <= 8; level++) for (double[] city : cities) {
+                    double[] at = grid.toBlock(city[0], city[1]);
+                    for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++)
+                        assertEquals(!CitySkyline.tooCoarse(grid, level),
+                                skyline.column(level, column((int) at[0], level) + i, column((int) at[1], level) + j, true).provisional(),
+                                metres + " m, level " + level + " at " + city[0] + ", " + city[1]);
+                }
+            }
+        }
+    }
+
+    /** Small voxels sample lots whose middles lie half a lot outside the column, which is many map cells at a coarse scale. */
+    @Test void lotsPastTheEdgeOfASmallColumnAreMeasuredToo() throws Exception {
+        try (var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            MercatorGrid grid = new MercatorGrid(500);
+            double[] at = grid.toBlock(LAT, LON);
+            int cx = column((int) at[0], 1), cz = column((int) at[1], 1);
+            CityHeightSource heights = awaited(new CitySkyline(grid, map, () -> false), 1, cx, cz);
+            for (int z : new int[] {-2, 33}) for (int x : new int[] {-2, 33}) assertTrue(heights.lift((cx << 5) + x, (cz << 5) + z, 2, -1) > 0);
+        }
+    }
+
     @Test void columnsAreTheSameInAnyOrderAndOnAnyThread() throws Exception {
         try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 50 + (x * 131 + y * 717) % 2000)) {
             List<int[]> columns = new ArrayList<>();

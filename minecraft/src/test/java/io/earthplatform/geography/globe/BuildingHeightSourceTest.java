@@ -735,6 +735,21 @@ class BuildingHeightSourceTest {
         }
     }
 
+    @Test void aServerThatRefusesAPieceOfTheTableIsAskedOnce() throws Exception {
+        try (BuildingHeightSource source = source(true)) { cell(source, 0, 0); }
+        Files.delete(cachedFile("index-0.bin"));
+        Files.delete(cachedFile("tile-0.bin"));
+        requests.clear();
+        mode = Mode.NOT_FOUND;
+        try (BuildingHeightSource source = source(true)) {
+            source.retryNanos = TimeUnit.SECONDS.toNanos(30);
+            assertThrows(MissingTerrainException.class, () -> cell(source, 0, 0));
+            assertEquals(1, requests.size());
+            long pause = TimeUnit.NANOSECONDS.toSeconds(source.pause());
+            assertTrue(pause > 0 && pause <= 30, "the first pause, not the second: " + pause);
+        }
+    }
+
     @Test void anotherEditionOfTheFileIsNeverMixedIn() throws Exception {
         try (BuildingHeightSource source = source(true)) {
             cell(source, 0, 0);
