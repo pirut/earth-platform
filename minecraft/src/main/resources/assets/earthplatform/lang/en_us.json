@@ -96,6 +96,8 @@
   "earthplatform.configuration.showDownloads.tooltip": "A small note while Earth data downloads, and a warning when it can't be reached.",
   "earthplatform.configuration.preselectEarth": "Start Create World on Earth",
   "earthplatform.configuration.preselectEarth.tooltip": "Choose the Earth world type when you open Create World.",
+  "earthplatform.configuration.greenSlopes": "Green slopes",
+  "earthplatform.configuration.greenSlopes.tooltip": "In Earth worlds, draws the sides of grass, podzol and mycelium blocks like their tops, and like snow under snow, near and far, so hills are not crossed by brown lines. Only how blocks are drawn: the world stays the same. A resource pack with its own grass block models keeps those. Changing it on the Earth reloads the resources, which takes a few seconds.",
   "earthplatform.configuration.cloudHeight": "Cloud height (m)",
   "earthplatform.configuration.cloudHeight.tooltip": "How high clouds float in Earth worlds, in meters above sea level. They also stay at least 1200 m over the ground you stand on, so mountains and plateaus get a sky too. 0 keeps vanilla clouds at Y 192. Shader packs draw their own clouds. Default 2500.",
   "earthplatform.configuration.layeredClouds": "Layered clouds (experimental)",

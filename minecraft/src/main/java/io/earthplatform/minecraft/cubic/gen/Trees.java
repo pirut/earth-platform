@@ -701,10 +701,11 @@ final class Trees {
         BlockState survives = null;
         RandomSource random = RandomSource.create(0x434F554EL);
         for (PlacementModifier modifier : placed.placement()) {
-            JsonElement json = PlacementModifier.CODEC.encodeStart(JsonOps.INSTANCE, modifier).result().orElse(null);
-            if (json == null || !json.isJsonObject()) continue;
-            JsonObject object = json.getAsJsonObject();
             try {
+                // Inside the try: a mod's encoder can throw, not just return an error (#200).
+                JsonElement json = PlacementModifier.CODEC.encodeStart(JsonOps.INSTANCE, modifier).result().orElse(null);
+                if (json == null || !json.isJsonObject()) continue;
+                JsonObject object = json.getAsJsonObject();
                 switch (object.has("type") ? object.get("type").getAsString() : "") {
                     case "minecraft:count", "minecraft:count_on_every_layer" -> perChunk *= mean(object.get("count"), random);
                     case "minecraft:rarity_filter" -> perChunk /= Math.max(1, object.get("chance").getAsInt());
@@ -716,7 +717,7 @@ final class Trees {
                     }
                     default -> {}
                 }
-            } catch (RuntimeException unreadable) {
+            } catch (RuntimeException | LinkageError unreadable) {
                 // A placement this reading does not understand counts as one attempt.
             }
         }
