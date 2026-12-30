@@ -62,6 +62,7 @@ import net.minecraft.world.level.levelgen.feature.stateproviders.BlockStateProvi
 import net.minecraft.world.level.levelgen.feature.trunkplacers.StraightTrunkPlacer;
 import net.minecraft.world.level.levelgen.placement.CountPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -263,12 +264,15 @@ class EarthForestV2Test {
             old.setCanopyArrivals(arrivals::get);
             assertTrue(at.trees(old, 32).trunks() > 0, "forest while nothing says otherwise");
             assertTrue(old.canopy(at.x, at.z) != 0);
+            for (int cy = 2; cy <= 16; cy++) old.isPureSky(at.x >> 4, cy, at.z >> 4);
             reading.set(2);
             arrivals.incrementAndGet();
             EarthGenerator fresh = at.generator(2, (cx, cz) -> reading.get());
             assertEquals(0, fresh.canopy(at.x, at.z), "a clearing");
             assertEquals(0, old.canopy(at.x, at.z), "the near memo");
             assertEquals(at.trees(fresh, 32), at.trees(old, 32), "columns and tree lists");
+            int cx = at.x >> 4, cz = at.z >> 4;
+            for (int cy = 2; cy <= 16; cy++) assertEquals(fresh.isPureSky(cx, cy, cz), old.isPureSky(cx, cy, cz), "ceilings at " + cy);
         }
     }
 
@@ -301,6 +305,45 @@ class EarthForestV2Test {
                 }
             }
         }
+    }
+
+    /** A far column made while the canopy is refused is a guess, which is never kept, and is made again once the file is had. */
+    @Test void aFarColumnMadeWhileRefusedIsAGuessUntilTheFileIsHad() throws Exception {
+        try (Forest at = temperate()) {
+            var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            var arrivals = new AtomicInteger();
+            EarthGenerator old = at.generator(2, (cx, cz) -> reading.get()), older = at.generator(1, (cx, cz) -> reading.get());
+            old.setCanopyArrivals(arrivals::get);
+            older.setCanopyArrivals(arrivals::get);
+            for (int level : new int[] {0, 1, 2, 3}) {
+                int cx = Math.floorDiv(at.x, 16 << level), cz = Math.floorDiv(at.z, 16 << level);
+                reading.set(CanopySource.NOT_LOADED);
+                FarColumn guess = farColumn(old, level, cx, cz);
+                assertTrue(guess.provisional, "level " + level);
+                assertFalse(farColumn(older, level, cx, cz).provisional, "older worlds keep theirs, level " + level);
+                assertTrue(older.farDataReady(level, cx, cz));
+                assertFalse(old.farDataReady(level, cx, cz), "nothing has come, level " + level);
+                reading.set(2);
+                arrivals.incrementAndGet();
+                assertTrue(old.farDataReady(level, cx, cz), "level " + level);
+                FarColumn made = farColumn(old, level, cx, cz);
+                assertFalse(made.provisional, "level " + level);
+                assertEquals(blocks(farColumn(at.generator(2, (i, j) -> reading.get()), level, cx, cz)), blocks(made), "level " + level);
+            }
+        }
+    }
+
+    private static FarColumn farColumn(EarthGenerator earth, int level, int x, int z) {
+        FarColumn column = new FarColumn();
+        earth.farColumn(level, x, z, column);
+        return column;
+    }
+
+    private static List<BlockState> blocks(FarColumn column) {
+        List<BlockState> all = new ArrayList<>();
+        for (LevelChunkSection section : column.sections)
+            for (int i = 0; i < 4096; i++) all.add(section == null ? null : section.getBlockState(i & 15, i >> 8, i >> 4 & 15));
+        return all;
     }
 
     /** The file comes while one thread is making a column: what it makes is given to it and not used again. */

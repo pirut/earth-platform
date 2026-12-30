@@ -35,6 +35,7 @@ import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
+import io.earthplatform.minecraft.cubic.gen.Undergrowth;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -155,10 +156,14 @@ public class EarthGenerator extends SurfaceGenerator {
     public static final String HYDROLOGY_V2 = "v2";
     /** New worlds keep a confirmed lake surface over small depressions in the survey. */
     public static final String HYDROLOGY_V3 = "v3";
+    /** New worlds give each small and medium lake one level ({@link LakeLevels}), and its shore meets it. */
+    public static final String HYDROLOGY_V4 = "v4";
     /** Narrow rivers the land cover misses, or null in worlds made before them. */
     @Nullable private final RiverMap rivers;
     private boolean surveyedRivers;
     private boolean hydrologyV2, levelLakeInteriors;
+    /** Finds each lake's one level, or null in worlds made before it. */
+    @Nullable private LakeLevels lakeLevels;
     public static final String ALPINE_FACES = "v1";
     private boolean alpineFaces;
     /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
@@ -405,9 +410,8 @@ public class EarthGenerator extends SurfaceGenerator {
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
-        /** Whether what {@link #near} found lacked the canopy map, and the arrivals it was found at. */
-        boolean nearLacked;
-        int nearAsOf;
+        /** Null, or the test of {@link #lackedSince} for what {@link #near} found. */
+        @Nullable java.util.function.BooleanSupplier nearPassing;
 
         ColumnMemo() {
             Arrays.fill(strataKeys, Long.MIN_VALUE);
@@ -470,6 +474,7 @@ public class EarthGenerator extends SurfaceGenerator {
         crests.shed();
         mayDrown.shed();
         openSea.shed();
+        seaFinder.shed();
         cliffTiles.shed();
         seaAround.shed();
         horizonSeaAround.shed();
@@ -485,6 +490,8 @@ public class EarthGenerator extends SurfaceGenerator {
         giantCells.shed();
         groveColumns.shed();
         standColumns.shed();
+        LakeLevels lakes = lakeLevels;
+        if (lakes != null) lakes.shed();
     }
     /** How tall the trees stand, or null in worlds made before trees followed the canopy height map. */
     @Nullable private CanopySource canopy;
@@ -669,6 +676,15 @@ public class EarthGenerator extends SurfaceGenerator {
         enableHydrologyV2();
         levelLakeInteriors = true;
     }
+
+    /** Give each lake one level, over v3's rules. A world without land cover knows no lakes and stays as in v3. */
+    public void enableHydrologyV4() {
+        enableHydrologyV3();
+        if (cover != null) lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
+    }
+
+    /** Whether lakes have one level each. */
+    public boolean levelLakes() { return lakeLevels != null; }
 
     public boolean levelLakeInteriors() { return levelLakeInteriors; }
 
@@ -1050,6 +1066,19 @@ public class EarthGenerator extends SurfaceGenerator {
                 out[1] = SEA;
                 return;
             }
+            // A lake with one level has it at every column, whatever the column's own ground reads.
+            int held = river ? DRY : lakeLevel(memo, x, z, voxel);
+            if (held != DRY) {
+                // A pond on ground a sea cliff's face cuts away goes with the ground, as below.
+                if (held > SEA + 1 && voxel <= CLIFF_VOXEL) {
+                    seaCliff(dem, x, z, held, voxel, out);
+                    if (out[1] != DRY || out[0] < held) return;
+                }
+                int shallow = held - inlandLakeDepth(x, z, held, voxel), surveyedBed = Mth.floor(SEA + 0.5 + metres);
+                out[0] = surveyedBed < shallow && metres >= lakeAnswer(x, z, voxel).lowest() ? surveyedBed : shallow;
+                out[1] = held;
+                return;
+            }
             // A mountainside the land cover maps as water (#254) is land, whatever level the water round it has,
             // unless a stream is traced down it or level water lies beside it, as in any shadow reach. Its foot,
             // about the sea's level, is left to the shore's own rules, so the coast keeps the survey's line.
@@ -1124,7 +1153,8 @@ public class EarthGenerator extends SurfaceGenerator {
         else if (cover != null && y < SEA && (y >= SEA - 2 || dem.zoom() <= GlobalElevation.BATHYMETRY_ZOOM) && besideSea(x, z)) y = SEA;
         // Land under a reservoir newer than the survey, which its water closes round, is the reservoir's bed; and
         // its shore, a few metres under the water's level in the old valley's slopes, rises to it. Below its dam
-        // the valley keeps its drop.
+        // the valley keeps its drop. Beside a lake with one level that level stands, not the old valley's.
+        int beside = lakeLevels == null ? DRY : shore(dem, memo, x, z, voxel), held = lakeLevels == null ? DRY : memo.shoreHeld;
         if (cover != null) {
             DrownedMemo drownedMemo = null;
             if (this instanceof CityEarthGenerator city && city.horizonCities()) {
@@ -1134,14 +1164,17 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean[] under = drownedMemo == null ? new boolean[1] : drownedMemo.under;
             double drowned = drownedMemo == null ? drownedLevel(x, z, under) : drownedLevel(drownedMemo, x, z);
             if (!Double.isNaN(drowned)) {
-                int level = Mth.floor(SEA + 0.5 + drowned);
+                int level = Mth.floor(SEA + 0.5 + drowned), lake = drownedLake(memo, x, z, voxel, drowned);
+                if (lake != DRY) level = lake;
                 if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
                 if (y < level && y >= level - DROWNED_SHORE) y = level;
             }
         }
         // Nor does ground beside a lake or river, unless it lies well below it, as under a dam.
         if (cover != null) {
-            int shore = shore(dem, memo, x, z, voxel);
+            // A lake with one level has it whatever single readings of its shore say, so more of a shore rises to it.
+            if (held != DRY && y < held && y >= held - LAKE_SHORE) y = held;
+            int shore = lakeLevels == null ? shore(dem, memo, x, z, voxel) : beside;
             // In layered rock, terraces and the rock's noise may cut further below it, as along the Colorado.
             if (shore != DRY && y < shore && y >= shore - (rock != null ? 12 : 4)) y = shore;
             // A speck of land in a lagoon filled with coarse blocks, as a pier or a boat, takes the fill's height, tens
@@ -1150,7 +1183,11 @@ public class EarthGenerator extends SurfaceGenerator {
             // sea speck() answers at once, while asking them surveyed the detailed tiles under every far voxel inland.
             if (y > SEA + 1 && speck(dem, x, z, metres, voxel) && !towers.covers(x, z)) y = SEA + 1;
             // Low ground slopes down to the water beside it rather than standing over it in a wall.
-            if (y > SEA) y = bank(dem, x, z, y, voxel);
+            if (y > SEA) {
+                // Never back under the lake it was raised to, for lower water farther off.
+                int least = held != DRY && y >= held ? held : DRY;
+                y = Math.max(least, bank(dem, x, z, y, voxel));
+            }
             // Sea cliffs break back from the water in ledges, coves and headlands rather than standing in a wall.
             if (y > SEA + 1 && voxel <= CLIFF_VOXEL) { seaCliff(dem, x, z, y, voxel, out); return; }
         }
@@ -1314,6 +1351,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private int resolveWaterSurfaceV2(GlobalElevation dem, CoverMemo memo, int sx, int sz, double px, double pz,
                                       int voxel, double metres, double[] sample, double steep, boolean classifySea) {
         boolean river = rivers != null && rawCover(memo, sx, sz, voxel) == RIVER;
+        int held = river ? DRY : lakeLevel(memo, sx, sz, voxel);
+        if (held != DRY) return held;
         if (!river && metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel)) return DRY;
         if (river && hillsideRiver(dem, memo, sx, sz, voxel, metres, sample)) return DRY;
         boolean[] lakeFlags = river ? null : new boolean[4];
@@ -2052,8 +2091,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 int px = snap(x + (int) Math.round(RING_X[k] * reach), lattice), pz = snap(z + (int) Math.round(RING_Z[k] * reach), lattice);
                 int code = cover(px, pz, voxel);
                 if (code != WorldCoverSource.NO_DATA && code != WorldCoverSource.WATER) continue;
-                int water = code == WorldCoverSource.NO_DATA || seaWater(px, pz, voxel) ? SEA : waterSurface(dem, px, pz, voxel);
-                if (water > SEA && water <= SEA + 2 && joinsOpenSea(px, pz)) water = SEA;
+                boolean sea = code == WorldCoverSource.NO_DATA || seaWater(px, pz, voxel);
+                int held = sea ? DRY : lakeLevel(coverMemo.get(), px, pz, voxel), water = sea ? SEA : held != DRY ? held : waterSurface(dem, px, pz, voxel);
+                if (held == DRY && water > SEA && water <= SEA + 2 && joinsOpenSea(px, pz)) water = SEA;
                 if (water < y) level = water;
             }
             if (level == DRY) continue;
@@ -2592,6 +2632,11 @@ public class EarthGenerator extends SurfaceGenerator {
         /** {@link #waterless}'s answers by cell. */
         final long[] dryKeys = new long[256];
         final int[] dry = new int[256];
+        /** {@link #lakeLevel}'s answers by column, allocated only in worlds whose lakes have one level each. */
+        long[] levelKeys;
+        int[] levels;
+        /** The highest lake with one level the last {@link #shore} found, or {@link #DRY}. */
+        int shoreHeld = DRY;
         /** {@link #marginAt}'s answers, by {@link #coverKey}: they hang on nothing but land cover. */
         final long[] marginKeys = new long[1024];
         final IceMargin[] margins = new IceMargin[1024];
@@ -3278,6 +3323,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * whole water mask belongs to one reached component are cached in {@link #openSea}.
      */
     private boolean joinsOpenSea(int x, int z) {
+        if (lakeLevels != null) return followsToSea(x, z);
         int spacing = WATER_CELL / WATER_SAMPLES;
         int sx = Math.floorDiv(x, spacing), sz = Math.floorDiv(z, spacing);
         int startCx = Math.floorDiv(sx, 4), startCz = Math.floorDiv(sz, 4);
@@ -3403,7 +3449,96 @@ public class EarthGenerator extends SurfaceGenerator {
         return found;
     }
 
+    private final OpenSea seaFinder = new OpenSea(this::coverWater);
+
+    /** {@link #joinsOpenSea} in worlds whose lakes have one level, where the answer depends on the place alone ({@link OpenSea}). */
+    boolean followsToSea(int x, int z) {
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x, spacing), sz = Math.floorDiv(z, spacing);
+        if (seaFinder.water(sx, sz)) return seaFinder.joins(sx, sz);
+        // Narrow shoreline strip or tidal flat whose 64-block sample centre fell on dry land.
+        int code = cover(x, z, 1);
+        if (code == WorldCoverSource.NO_DATA) return true;
+        boolean wet = code == WorldCoverSource.WATER;
+        int overview = wet ? coverOverview(x, z, 1) : WATER_OVERVIEW;
+        for (int d = 0; d < 4; d++) {
+            int nx = sx + (int) RING_X[2 * d], nz = sz + (int) RING_Z[2 * d];
+            if (!seaFinder.water(nx, nz) || wet && !waterBetween(x + 0.5, z + 0.5, (nx + 0.5) * spacing, (nz + 0.5) * spacing, overview)) continue;
+            if (seaFinder.joins(nx, nz)) return true;
+        }
+        return false;
+    }
+
     // Lakes and inland water levels -------------------------------------------------------------
+
+    /** Widest voxels, in blocks, whose lakes take their one level: these lie within some eleven kilometres, and wider ones would read the finest land cover for the whole view. */
+    private static final int LAKE_VOXEL = 32;
+    /** Blocks the ground beside a lake with one level may lie under it and still rise to it; ground lower than that lies behind a dam. */
+    private static final int LAKE_SHORE = 12;
+
+    /**
+     * The water {@link LakeLevels} tells lakes apart on: the finest land cover's, near and far alike. Rivers only the
+     * river map has are none of it. Stray patches are, for no column of them is water to ask for a level. Beside ice
+     * the survey is often the glacier's that lay there, and such water keeps the older rules.
+     */
+    private LakeLevels.Water mappedWater(int x, int z) {
+        if (!isWorldCoverWater(coverMemo.get(), x, z, 1))
+            return worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA ? LakeLevels.Water.SEA : LakeLevels.Water.NONE;
+        if (seaWater(x, z, 1)) return LakeLevels.Water.SEA;
+        return besideIce(x, z) ? LakeLevels.Water.GLACIER : LakeLevels.Water.LAKE;
+    }
+
+    private final class LakeWater implements LakeLevels.WaterMap {
+        @Override public LakeLevels.Water at(int x, int z) { return mappedWater(x, z); }
+        @Override public boolean wet(int x, int z) { return isWorldCoverWater(coverMemo.get(), x, z, 1) || worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA; }
+        @Override public boolean joinsSea(int x, int z) { return followsToSea(x, z); }
+        @Override public boolean river(int x, int z) { return rivers != null && rawCover(coverMemo.get(), x, z, 1) == RIVER; }
+    }
+
+    /** Whether the water sample nearest a column or one beside it is snow or ice. */
+    private boolean besideIce(int x, int z) {
+        double spacing = (double) WATER_CELL / WATER_SAMPLES;
+        int sx = Mth.floor(x / spacing), sz = Mth.floor(z / spacing);
+        for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+            int cx = Math.floorDiv(sx + i, WATER_SAMPLES), cz = Math.floorDiv(sz + j, WATER_SAMPLES);
+            if (!icyCell(cx, cz)) continue;
+            int k = Math.floorMod(sz + j, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx + i, WATER_SAMPLES);
+            if ((survey(cx, cz).ice[k >> 6] >>> (k & 63) & 1) != 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Top water block of the lake a water column belongs to, the same at all its columns, or {@link #DRY} where the
+     * lake has no one level and the older rules place its water: big lakes, rivers, the sea and glacier water. Quick
+     * stand-ins and the farthest levels keep to the older rules too.
+     */
+    private int lakeLevel(CoverMemo memo, int x, int z, int voxel) {
+        if (lakeLevels == null || voxel > LAKE_VOXEL || quick()) return DRY;
+        if (memo.levelKeys == null) {
+            memo.levels = new int[COVER_MEMO_SIZE];
+            memo.levelKeys = new long[COVER_MEMO_SIZE];
+            Arrays.fill(memo.levelKeys, -1L);
+        }
+        long key = (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
+        if (memo.levelKeys[slot] == key) return memo.levels[slot];
+        int level = findLakeLevel(x, z, voxel);
+        memo.levelKeys[slot] = key;
+        memo.levels[slot] = level;
+        return level;
+    }
+
+    private int findLakeLevel(int x, int z, int voxel) {
+        if (rivers != null && rawCover(x, z, voxel) == RIVER) return DRY;
+        LakeLevels.Answer answer = lakeAnswer(x, z, voxel);
+        return answer.level() ? Mth.floor(SEA + 0.5 + answer.surface()) : DRY;
+    }
+
+    /** The finder's answer; a thread interrupted while it waits for one leaves its terrain for later, as with any missing data. */
+    private LakeLevels.Answer lakeAnswer(int x, int z, int voxel) {
+        try { return lakeLevels.at(x, z, voxel); }
+        catch (LakeLevels.Interrupted interrupted) { throw new MissingTerrainException("Interrupted while waiting for Earth data"); }
+    }
 
     /**
      * Top water block of a lake or river at a column. Real lakes and rivers are level or nearly,
@@ -4490,6 +4625,29 @@ public class EarthGenerator extends SurfaceGenerator {
         return drownedSupport(sx, sz, under);
     }
 
+    /**
+     * The level of the lake whose water drowned the land at a column to {@code level}, or {@link #DRY} where that water
+     * has no one level: the land lies under the lake's own level, not under its samples'. Other water beside it, a pond
+     * on the rim say, has no part in it.
+     */
+    private int drownedLake(CoverMemo memo, int x, int z, int voxel, double level) {
+        if (lakeLevels == null || voxel > LAKE_VOXEL || quick()) return DRY;
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing);
+        for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++) for (int step = 0; step <= ENCLOSED; step++) {
+            int px = sx + (c & 1) + (int) RING_X[2 * d] * step, pz = sz + (c >> 1) + (int) RING_Z[2 * d] * step;
+            int cx = Math.floorDiv(px, WATER_SAMPLES), cz = Math.floorDiv(pz, WATER_SAMPLES), k = Math.floorMod(pz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(px, WATER_SAMPLES);
+            // The walk ends at the first water, as it does there.
+            if (survey(cx, cz).kind[k] == DRY_LAND) continue;
+            Reaches reaches = reachLevels(cx, cz);
+            if ((reaches.drowned[k >> 6] >>> (k & 63) & 1) != 0 && reaches.samples[k] == level) {
+                int lake = lakeLevel(memo, px * spacing + spacing / 2, pz * spacing + spacing / 2, 1);
+                if (lake != DRY) return lake;
+            }
+            break;
+        }
+        return DRY;
+    }
+
     /** Exact support results, including dry answers, private to this generator and thread's CoverMemo. */
     private static final class DrownedMemo {
         final long[] keys = new long[256];
@@ -5495,6 +5653,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * none, so the shore can be kept from dipping under it.
      */
     private int shore(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel) {
+        if (lakeLevels != null) memo.shoreHeld = DRY;
         if (waterless(memo, x, z, voxel)) return DRY;
         int best = DRY;
         double near = Math.max(3, voxel), far = Math.max(8, 2.5 * voxel);
@@ -5512,8 +5671,18 @@ public class EarthGenerator extends SurfaceGenerator {
                     int surface = px == sx && pz == sz ? shoreWater(dem, memo, sx, sz, voxel, sample)
                             : shoreWaterAt(dem, memo, sx, sz, px, pz, voxel, sample);
                     if (surface != DRY) best = Math.max(best, surface);
+                    if (surface != DRY && lakeLevels != null && lakeLevel(memo, sx, sz, voxel) == surface) memo.shoreHeld = Math.max(memo.shoreHeld, surface);
                 }
             }
+        }
+        // The narrow tips of a lake lie between those points: its level is asked right beside the column too.
+        if (lakeLevels != null && voxel <= LAKE_VOXEL) for (int k = 0; k < 8; k += 2) {
+            int sx = x + (int) RING_X[k] * voxel, sz = z + (int) RING_Z[k] * voxel;
+            if (rawCover(memo, sx, sz, voxel) != WorldCoverSource.WATER || seaWater(sx, sz, voxel)) continue;
+            int surface = lakeLevel(memo, sx, sz, voxel);
+            if (surface == DRY) continue;
+            best = Math.max(best, surface);
+            memo.shoreHeld = Math.max(memo.shoreHeld, surface);
         }
         return best;
     }
@@ -5740,6 +5909,18 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether this world's tropics follow rain and ecoregion as well as Köppen. */
     public boolean seasonalTropics() { return seasonalTropics; }
+
+    /** Whether forest in the tundra's climate is the taiga's and not a snowy grove; older worlds have the grove. */
+    private volatile boolean greenTreeLine;
+
+    /**
+     * Grows the woods next to the tree line on the same ground as those below, in a world pinned so before its first cube.
+     * Without it they are vanilla's grove, where snow lies, though the open ground over them has none: a white band.
+     */
+    public void enableGreenTreeLine() { greenTreeLine = true; }
+
+    /** Whether this world's last trees stand on green ground. */
+    public boolean greenTreeLine() { return greenTreeLine; }
 
     /** The real climate at a column and height, or one from latitude and height where there is none. */
     Local local(int x, int z, int y) { return local(x, z, y, true); }
@@ -6012,6 +6193,7 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override public void farColumn(int level, int columnX, int columnZ, FarColumn out) {
         LongArrayList missing = canopyGuessed.get();
         missing.clear();
+        long mark = lackMark();
         FieldRules rules = fields;
         if (rules == null) {
             super.farColumn(level, columnX, columnZ, out);
@@ -6023,11 +6205,13 @@ public class EarthGenerator extends SurfaceGenerator {
             out.provisional |= missed;
         }
         out.provisional |= noteCanopy(level, columnX, columnZ, missing, out.provisional);
+        out.provisional |= noteLacking(level, columnX, columnZ, mark);
     }
 
     @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
         LongArrayList missing = canopyGuessed.get();
         missing.clear();
+        long mark = lackMark();
         FieldRules rules = fields;
         if (rules == null) {
             super.farColumnCompact(level, columnX, columnZ, out);
@@ -6039,12 +6223,21 @@ public class EarthGenerator extends SurfaceGenerator {
             out.provisional |= missed;
         }
         out.provisional |= noteCanopy(level, columnX, columnZ, missing, out.provisional);
+        out.provisional |= noteLacking(level, columnX, columnZ, mark);
     }
 
     @Override public boolean farDataReady(int level, int columnX, int columnZ) {
         FieldRules rules = fields;
         boolean rest = super.farDataReady(level, columnX, columnZ);
         CanopyGuess guess = canopyGuess(level, columnX, columnZ);
+        java.util.function.BooleanSupplier lacking;
+        synchronized (farLacking) { lacking = farLacking.get(Far.key(level, columnX, columnZ)); }
+        if (lacking != null && lacking.getAsBoolean()) {
+            // Nothing near asks for a refused file again, so a column that waits for one does.
+            int width = 16 << Math.max(0, level);
+            if (canopy != null) askCanopyAt((columnX + 0.5) * width, (columnZ + 0.5) * width, COARSE_VOXEL);
+            rest = false;
+        }
         // The canopy and the fields are each asked even when the rest is not there, so as to load.
         rest = canopyReady(guess) && rest;
         // A column that guessed only its canopy waits for no field square it may never have read.
@@ -6241,9 +6434,8 @@ public class EarthGenerator extends SurfaceGenerator {
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
         ColumnMemo memo = columnMemo.get();
         if (memo.nearX != x || memo.nearZ != z || memo.nearY != y || memo.nearWater != water || memo.nearSlope != slope
-                || memo.nearLacked && memo.nearAsOf != canopyArrivals())
+                || memo.nearPassing != null && !memo.nearPassing.getAsBoolean())
             columnSurface(x, z, y, water, slope, 1, null);
-        else if (memo.nearLacked) lacksCanopy(memo.nearAsOf);
         return memo;
     }
 
@@ -6309,9 +6501,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!forestV2) return mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         ColumnMemo memo = columnMemo.get();
         memo.cleared = memo.dwarfPines = false;
-        CanopyLacks lacks = canopyLacks.get();
-        int asOf = canopyArrivals();
-        long lacked = lacks.count;
+        long mark = lackMark();
         Surface made = mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         if (voxel == 1 && !quick()) {
             memo.nearX = x;
@@ -6319,8 +6509,7 @@ public class EarthGenerator extends SurfaceGenerator {
             memo.nearY = y;
             memo.nearWater = water;
             memo.nearSlope = slope;
-            memo.nearLacked = lacks.count != lacked;
-            memo.nearAsOf = asOf;
+            memo.nearPassing = lackedSince(mark);
             memo.nearCleared = memo.cleared;
             memo.nearDwarfPines = memo.dwarfPines;
         }
@@ -8309,6 +8498,17 @@ public class EarthGenerator extends SurfaceGenerator {
         return BANDS[k < 35 ? 0 : k < 55 ? 1 : k < 65 ? 2 : k < 75 ? 3 : k < 85 ? 4 : k < 93 ? 5 : 6];
     }
 
+    /** Forest v2's woods have the plants of their own part of the world under them; every other column keeps its biome's. */
+    @Override @Nullable protected Undergrowth undergrowth(Surface surface, int x, int z) {
+        if (!forestV2 || surface.trees() <= EarthRegionalWoods.SCATTERED) return null;
+        int eco = ecoregion(x, z);
+        // Only one ecoregion's woods are told apart by their rain, so only there is the climate read.
+        Local local = eco == EarthRegionalWoods.RAIN_PARTED ? local(x, z, surfaceY(x, z)) : null;
+        return EarthRegionalWoods.undergrowth(EarthRegionalWoods.country(eco, local == null ? 0 : local.rain()), eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco), surface.biome());
+    }
+
+    @Override protected boolean wholePlants() { return forestV2; }
+
     /** Whether cacti grow wild at a column: only in the Americas, the Nearctic and Neotropic realms. */
     @Override protected boolean cacti(int x, int z) {
         if (!realms) return oldRegion(x, z, OldRegions::americas);
@@ -8387,6 +8587,27 @@ public class EarthGenerator extends SurfaceGenerator {
         return metres;
     }
 
+    /**
+     * Far columns made while data was lacking, by their tests: drawn as guesses, so never kept, and made again once a
+     * test says no. As many as {@link #canopyMissing}.
+     */
+    private final Long2ObjectLinkedOpenHashMap<java.util.function.BooleanSupplier> farLacking = new Long2ObjectLinkedOpenHashMap<>();
+
+    /** Keeps the test of a far column made since {@code mark}; whether it lacked anything. */
+    private boolean noteLacking(int level, int columnX, int columnZ, long mark) {
+        long key = Far.key(level, columnX, columnZ);
+        var passing = lackedSince(mark);
+        synchronized (farLacking) {
+            if (passing == null) {
+                farLacking.remove(key);
+            } else {
+                farLacking.putAndMoveToLast(key, passing);
+                if (farLacking.size() > MOST_CANOPY_MISSING) farLacking.removeFirst();
+            }
+        }
+        return passing != null;
+    }
+
     /** Keeps what a far column just made did not find loaded; whether there was any. */
     private boolean noteCanopy(int level, int columnX, int columnZ, LongArrayList missing, boolean more) {
         if (!coarse(1 << level)) return false;
@@ -8453,20 +8674,61 @@ public class EarthGenerator extends SurfaceGenerator {
     private final HydroCache<Byte> giantCells = new HydroCache<>(1 << 14);
     private final HydroCache<Byte> groveColumns = new HydroCache<>(1 << 16), standColumns = new HydroCache<>(1 << 16);
 
-    // Ground made while the canopy map is refused ---------------------------------------------------
-    // It is kept, with the number of refused files the map had since been given (its arrivals), and used until that
-    // number moves. So a host that stays closed costs nothing, and once a file does come, every thread makes it anew.
+    // Ground made while data is lacking -------------------------------------------------------------
+    // It may be kept, with a test of whether it may still be used. So a host that stays closed costs nothing, and once
+    // it answers, every thread makes the ground anew. Each kind of data that can be lacking calls lacks() with its
+    // test; a thing made without several is used while every one of their tests says so.
+
+    /** One thing a thread has lacked: its test, and when the thread last lacked it. */
+    private static final class Lack {
+        final java.util.function.BooleanSupplier good;
+        long at;
+        Lack(java.util.function.BooleanSupplier good) { this.good = good; }
+    }
+
+    private static final class Lacks {
+        long count;
+        final List<Lack> all = new ArrayList<>(2);
+    }
+
+    private final ThreadLocal<Lacks> lacks = ThreadLocal.withInitial(Lacks::new);
+
+    /** Notes that what this thread is making lacks data, and may be used only while {@code good} says so. */
+    private void lacks(java.util.function.BooleanSupplier good) {
+        Lacks now = lacks.get();
+        long at = ++now.count;
+        for (Lack lack : now.all)
+            if (lack.good == good) {
+                lack.at = at;
+                return;
+            }
+        Lack lack = new Lack(good);
+        lack.at = at;
+        now.all.add(lack);
+    }
+
+    @Override protected long lackMark() { return lacks.get().count; }
+
+    @Override @Nullable protected java.util.function.BooleanSupplier lackedSince(long mark) {
+        Lacks then = lacks.get();
+        if (then.count == mark) return null;
+        List<java.util.function.BooleanSupplier> since = new ArrayList<>(1);
+        for (Lack lack : then.all) if (lack.at > mark) since.add(lack.good);
+        return () -> {
+            for (var good : since) if (!good.getAsBoolean()) return false;
+            since.forEach(this::lacks); // The caller's work lacks it too.
+            return true;
+        };
+    }
+
+    // The canopy map, while its host refuses it. A refused file is never asked for again in an older world's session,
+    // so only forest v2 counts it as lacking.
 
     /** A cache's mark for an answer made without the map. No height, count or yes is negative. */
     private static final byte REFUSED = -1;
 
-    /** How often this thread's ground lacked the map, the arrivals at the last time, and {@link #lackMark} when those moved. */
-    private static final class CanopyLacks {
-        long count, moved;
-        int asOf = -1;
-    }
-
-    private final ThreadLocal<CanopyLacks> canopyLacks = ThreadLocal.withInitial(CanopyLacks::new);
+    /** By {@link CanopySource#arrivals}, the test for what was made without the map then. */
+    private final Map<Integer, java.util.function.BooleanSupplier> canopyLacked = new ConcurrentHashMap<>();
 
     /** Always 0 in older worlds: they keep what a refusal made, as they always have. */
     private int canopyArrivals() {
@@ -8483,25 +8745,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private void lacksCanopy(int asOf) {
-        CanopyLacks now = canopyLacks.get();
-        if (now.asOf != asOf) {
-            now.moved = lackMark();
-            now.asOf = asOf;
-        }
-        now.count++;
-    }
-
-    @Override protected long lackMark() { return canopyLacks.get().count; }
-
-    @Override @Nullable protected java.util.function.BooleanSupplier lackedSince(long mark) {
-        if (lackMark() == mark) return null;
-        CanopyLacks then = canopyLacks.get();
-        // A file arrived between two of the lacks: part of this is older than that, so it is not used again.
-        int asOf = then.moved > mark ? -1 : then.asOf;
-        return () -> {
-            lacksCanopy(asOf); // The caller's work lacks it too.
-            return asOf == canopyArrivals();
-        };
+        lacks(canopyLacked.computeIfAbsent(asOf, then -> () -> then == canopyArrivals()));
     }
 
     /**
@@ -8713,13 +8957,14 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null && lakeLevels == null) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 ? SHORE_V2 : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
+        if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();
     }
@@ -9092,12 +9337,15 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The forest of a climate: rainforest, bamboo, dry tropical woodland, pine, oak, birch, dark oak, cherry or taiga. */
     private Surface forest(Local local, double patch, int x, int z, int y, int voxel, ModdedBiomes modded) {
         if (forestV2 && EarthForestV2.aboveTreeLine(local)) return clearing(x, z, y, local, false, patch, false, 0, voxel, modded);
+        // The tree line has woods of its own. Old growth and giants are measured near only, so there they would stand
+        // on other ground than the same woods from afar.
+        boolean treeLine = (forestV2 || greenTreeLine) && (local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE);
         // Giant sequoias and coast redwoods among old conifers, on duff, in the real groves.
-        if (sequoias(x, z, y, voxel)) {
+        if (!treeLine && sequoias(x, z, y, voxel)) {
             boolean redwood = canopy == null || local.rain() < 1500 || local.temperature() >= 10.5;
             return new Surface(redwood ? modded.redwoodForest : modded.oldGrowthConifer, patch > -0.2 ? PODZOL : GRASS, DIRT, 70, 7, 0, 90, 100, true, Tree.SEQUOIA);
         }
-        if (oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
+        if (!treeLine && oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
             return new Surface(modded.oldGrowthConifer, patch > 0.3 ? PODZOL : GRASS, DIRT, 80, 8, 0, 110, 120, true);
         if (forestV2) {
             EarthRegionalWoods.Country country = country(x, z, local);
@@ -9115,7 +9363,24 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Forest near the treeline is the taiga's and the forest type map's kinds whatever the canopy map reads, or reads not:
         // the reading only thins it, so neither snow nor kind changes round a clearing or with the distance.
-        if (forestV2) local = woodClimate(local);
+        if (!treeLine) return climateForest(local, patch, x, z, modded);
+        // The last trees have snow under them where the open ground beside them has, and where it is so cold that all taiga does.
+        boolean snowy = coldSnowy(x, z, local);
+        if (snowy && !forestV2) return climateForest(local, patch, x, z, modded);
+        Local woods = woodClimate(local);
+        if (snowy) woods = new Local(woods.zone(), Math.min(woods.temperature(), SNOWY_TAIGA - 1), woods.warmest(), woods.rain(), woods.koppen());
+        Surface made = climateForest(woods, patch, x, z, modded);
+        if (forestV2) return made;
+        // Trees stay as thin at the tree line as v1 has them there, and too stunted for old growth's giants.
+        return new Surface(made.biome() == oldTaiga ? taiga : made.biome(), made.top(), made.under(), Math.min(made.trees(), TREE_LINE_TREES), made.spruce(), made.birch(),
+                made.grass(), made.flowers(), made.ferns(), made.broadleaf(), made.scrub());
+    }
+
+    /** Tree cover of the stunted woods at the tree line, in percent. */
+    private static final int TREE_LINE_TREES = 30;
+
+    /** The kinds of forest the forest type map and the climate choose. */
+    private Surface climateForest(Local local, double patch, int x, int z, ModdedBiomes modded) {
         double t = local.temperature();
         Surface typed = typed(local, patch, x, z, modded);
         if (typed != null) return typed;
@@ -9166,7 +9431,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 yield new Surface(patch > podzol && local.rain() > 500 ? oldTaiga : taiga, patch > podzol ? PODZOL : GRASS, DIRT, 75, 9, 1, 110, 120, true);
             }
             // Stunted trees at the treeline.
-            case TUNDRA, ICE -> new Surface(t < -5 ? modded.snowyConiferousForest : grove, GRASS, DIRT, 30, 10, 0, 60, 70, false);
+            case TUNDRA, ICE -> new Surface(t < -5 ? modded.snowyConiferousForest : grove, GRASS, DIRT, TREE_LINE_TREES, 10, 0, 60, 70, false);
         };
     }
 

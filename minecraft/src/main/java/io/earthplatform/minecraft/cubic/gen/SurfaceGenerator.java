@@ -278,6 +278,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     protected boolean onlyNamedTrees(int x, int z) { return false; }
 
+    /** What grows on the ground of a column with soil in place of its biome's own grass and flowers, or null for those. */
+    @Nullable protected Undergrowth undergrowth(Surface surface, int x, int z) { return null; }
+
+    /** Whether no plant two blocks tall may be left with one half where a tree takes the other. Older worlds leave such halves. */
+    protected boolean wholePlants() { return false; }
+
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 
@@ -373,40 +379,59 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         long key = columnKey(cx, cz);
         Column cached = kept(key);
         if (cached != null) return cached;
-        Column shared = RotatingCache.singleFlight(columnInflight, key, () -> {
-            Column again = kept(key);
-            if (again != null) return again;
-            long mark = lackMark();
-            int[] h = new int[18 * 18], w = new int[18 * 18], sample = new int[2];
-            int x0 = cx << 4, z0 = cz << 4;
-            for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
-                ground(x0 + dx, z0 + dz, sample);
-                h[(dz + 1) * 18 + dx + 1] = sample[0];
-                w[(dz + 1) * 18 + dx + 1] = sample[1];
-            }
-            Surface[] surface = new Surface[256];
-            Strata.Layers[] layers = new Strata.Layers[256];
-            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, maxWater = DRY;
-            for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
-                int i = (dz + 1) * 18 + dx + 1, y = h[i];
-                min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
-                int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
-                surface[dz * 16 + dx] = nearSurface(x0 + dx, z0 + dz, y, w[i], slope);
-                layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
-            }
-            // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
-            // (excluding the four diagonal corners, which falls() never inspects).
-            for (int d = 1; d <= 16; d++) {
-                maxWater = Math.max(maxWater, Math.max(Math.max(w[d], w[17 * 18 + d]), Math.max(w[d * 18], w[d * 18 + 17])));
-            }
-            Column made = new Column(h, w, surface, layers, min, max, maxWater, lackedSince(mark));
-            columns.put(key, made);
-            maxGrounds.putIfAbsent(key, max);
-            return made;
-        });
-        // Another thread may have made it: what it lacks, this one's work lacks too.
-        if (shared.passing != null) shared.passing.getAsBoolean();
-        return shared;
+        for (int flight = 0; flight < FLIGHTS; flight++) {
+            boolean[] mine = {false};
+            Column shared = RotatingCache.singleFlight(columnInflight, key, () -> {
+                mine[0] = true;
+                return makeColumn(cx, cz, key);
+            }, () -> joining(cx, cz));
+            // Another thread may have made it: what it lacks, this one's work lacks too. Where that may no longer be used,
+            // because what was lacking has come since, it is made again.
+            if (mine[0] || shared.passing == null || shared.passing.getAsBoolean()) return shared;
+        }
+        // Made on this thread, so that whatever it lacks is noted here.
+        return makeColumn(cx, cz, key);
+    }
+
+    /** How often a thread takes another's work that may no longer be used before it makes its own. */
+    static final int FLIGHTS = 3;
+
+    /**
+     * The calling thread is about to wait for what another is making for this chunk column. A generator whose making
+     * may wait for loads overrides this to throw on a thread that must not wait.
+     */
+    protected void joining(int chunkX, int chunkZ) {}
+
+    private Column makeColumn(int cx, int cz, long key) {
+        Column again = kept(key);
+        if (again != null) return again;
+        long mark = lackMark();
+        int[] h = new int[18 * 18], w = new int[18 * 18], sample = new int[2];
+        int x0 = cx << 4, z0 = cz << 4;
+        for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
+            ground(x0 + dx, z0 + dz, sample);
+            h[(dz + 1) * 18 + dx + 1] = sample[0];
+            w[(dz + 1) * 18 + dx + 1] = sample[1];
+        }
+        Surface[] surface = new Surface[256];
+        Strata.Layers[] layers = new Strata.Layers[256];
+        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE, maxWater = DRY;
+        for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+            int i = (dz + 1) * 18 + dx + 1, y = h[i];
+            min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
+            int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
+            surface[dz * 16 + dx] = nearSurface(x0 + dx, z0 + dz, y, w[i], slope);
+            layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
+        }
+        // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
+        // (excluding the four diagonal corners, which falls() never inspects).
+        for (int d = 1; d <= 16; d++) {
+            maxWater = Math.max(maxWater, Math.max(Math.max(w[d], w[17 * 18 + d]), Math.max(w[d * 18], w[d * 18 + 17])));
+        }
+        Column made = new Column(h, w, surface, layers, min, max, maxWater, lackedSince(mark));
+        columns.put(key, made);
+        maxGrounds.putIfAbsent(key, max);
+        return made;
     }
 
     /** The cube column's own lowest ground, from the column its cubes are made from. */
@@ -554,7 +579,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         if (water >= ground) return false;
         Column cached = kept(columnKey(x >> 4, z >> 4));
         Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
-        return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
+        return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL) || surface.top().is(Blocks.MOSS_BLOCK));
     }
 
     /** Ground and water packed as {@code (long) ground << 32 | (water & 0xFFFFFFFFL)} in a single lookup. */
@@ -1430,6 +1455,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         }
 
         @Nullable @Override public LevelChunkSection cube(int cx, int cy, int cz) {
+            long mark = lackMark();
             Column col = column(cx, cz);
             int y0 = cy << 4;
             if (y0 > Math.max(col.max + 16, col.maxWater) && !vegetation.hasTreesReaching(cx, cz, y0, col.max)) return null;
@@ -1437,6 +1463,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             LevelChunkSection cached = bases.get(key);
             if (cached != null) return cached;
             LevelChunkSection made = terrain(cx, cy, cz, new ArrayList<>(), new ArrayList<>());
+            // One made while data was lacking is not kept: with the data there it is made again.
+            if (lackedSince(mark) != null) return made;
             if (bases.size() > MemoryPressure.scaled(4096)) bases.clear();
             bases.putIfAbsent(key, made);
             return made;
