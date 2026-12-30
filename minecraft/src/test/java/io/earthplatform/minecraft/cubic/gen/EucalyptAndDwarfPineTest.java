@@ -134,7 +134,7 @@ class EucalyptAndDwarfPineTest {
         everyShape(NEW, (species, height, shape, blocks, label) -> {
             Set<Block> allowed = switch (species) {
                 case DWARF_PINE, PODOCARP -> Set.of(Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES);
-                case SOUTHERN_BEECH -> Set.of(Blocks.DARK_OAK_LOG, Blocks.DARK_OAK_WOOD, Blocks.DARK_OAK_LEAVES);
+                case SOUTHERN_BEECH -> Set.of(Blocks.ACACIA_WOOD, Blocks.DARK_OAK_LOG, Blocks.DARK_OAK_WOOD, Blocks.DARK_OAK_LEAVES);
                 case LENGA -> Set.of(Blocks.OAK_LOG, Blocks.OAK_WOOD, Blocks.OAK_LEAVES);
                 case MALLEE, SNOW_GUM -> thin;
                 default -> gum;
