@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 import java.util.zip.DataFormatException;
 
@@ -194,7 +195,9 @@ public final class CanopySource implements AutoCloseable {
     long retryNanos = RETRY_NANOS;
     /** The soonest {@link #askRefused} walks the refused files again. */
     private static final long ASK_NANOS = 1_000_000_000L;
-    private volatile long nextAsk = System.nanoTime();
+    private final AtomicLong nextAsk = new AtomicLong(System.nanoTime());
+    /** For tests: run between finding no header in memory and looking for one on disk. */
+    Runnable lookingOnDisk = () -> {};
     private volatile ExecutorService background;
     private boolean closed;
 
@@ -335,22 +338,37 @@ public final class CanopySource implements AutoCloseable {
         CompletableFuture<Header> have = headers.get(tile);
         if (have != null) return have.isDone() && !have.isCompletedExceptionally() ? have.join() : null;
         if (cacheRoot == null) return null;
+        lookingOnDisk.run();
         String name = name(tile);
         if (RangeFiles.settledMissing(cacheRoot.resolve(name + ".none"), allowNetwork)) {
-            headers.putIfAbsent(tile, CompletableFuture.completedFuture(Header.MISSING));
-            arrived(tile, Header.MISSING);
-            return Header.MISSING;
+            return settle(tile, Header.MISSING);
         }
         Path cached = cacheRoot.resolve(name + ".header");
         if (!Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return null;
         try {
             Header header = parse(DiskCache.read(cached));
-            headers.putIfAbsent(tile, CompletableFuture.completedFuture(header));
-            arrived(tile, header);
-            return header;
+            return settle(tile, header);
         } catch (IOException | RuntimeException unreadable) {
             return null;
         }
+    }
+
+    /**
+     * Puts a header found on disk in the map, over a refusal another reader has put there meanwhile, and answers with
+     * the one that is there; null while another is still reading it. Only what gets into the map counts as an arrival,
+     * so no file is forgotten as refused while the map still says it is.
+     */
+    private Header settle(int tile, Header found) {
+        CompletableFuture<Header> mine = CompletableFuture.completedFuture(found);
+        while (true) {
+            CompletableFuture<Header> there = headers.putIfAbsent(tile, mine);
+            if (there == null) break;
+            if (!there.isDone() || there.isCompletedExceptionally()) return null;
+            if (there.join() != Header.REFUSED) return there.join();
+            if (headers.replace(tile, there, mine)) break;
+        }
+        arrived(tile, found);
+        return found;
     }
 
     private void fetchLater(long key) {
@@ -508,9 +526,9 @@ public final class CanopySource implements AutoCloseable {
      */
     public void askRefused() {
         if (refused.isEmpty()) return;
-        long now = System.nanoTime();
-        if (now - nextAsk < 0) return;
-        nextAsk = now + Math.min(retryNanos, ASK_NANOS);
+        long now = System.nanoTime(), next = nextAsk.get();
+        // One caller walks: another that saw the same time comes too late.
+        if (now - next < 0 || !nextAsk.compareAndSet(next, now + Math.min(retryNanos, ASK_NANOS))) return;
         for (int tile : refused) fetchLater(headerKey(tile));
     }
 

@@ -164,6 +164,35 @@ class CanopySourceTest {
         }
     }
 
+    /** While a lookup goes to the disk, a near reader is refused the file, and only then does the disk have it. */
+    @Test void aHeaderFoundOnDiskTakesThePlaceOfARefusalMadeMeanwhile(@TempDir Path cache) throws Exception {
+        for (boolean absent : new boolean[] {true, false}) {
+            var status = new AtomicInteger(403);
+            HttpServer server = CanopyFile.serve(CanopyFile.bytes(), status::get);
+            Path folder = cache.resolve("absent-" + absent);
+            String name = CanopySource.name(64 << 7 | 64);
+            try (CanopySource canopy = new CanopySource(base(server), folder, true, 4, 1, Duration.ofSeconds(5))) {
+                canopy.lookingOnDisk = () -> {
+                    canopy.lookingOnDisk = () -> {};
+                    assertEquals(CanopySource.NOT_LOADED, canopy.reading(-0.01, 0.01, 1));
+                    // Another reader of this cache has since heard of the file.
+                    if (absent) RangeFiles.markMissing(folder.resolve(name + ".none"));
+                    else DiskCache.save(folder.resolve(name + ".header"), CanopyFile.bytes());
+                };
+                canopy.loadedMetres(-0.01, 0.01, 1);
+                assertEquals(1, canopy.arrivals(), "absent: " + absent);
+                if (absent) assertEquals(CanopySource.UNKNOWN, canopy.reading(-0.01, 0.01, 1), "the map holds the refusal no more");
+                else {
+                    status.set(206);
+                    canopy.forgetRefusals();
+                    assertEquals(17, canopy.reading(-0.01, 0.01, 1), "the map holds the refusal no more");
+                }
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
     @Test void withoutADiskCacheOnlyWhatIsInMemoryCountsAsHere() throws Exception {
         HttpServer server = CanopyFile.serve(CanopyFile.bytes());
         try (CanopySource canopy = new CanopySource(base(server), null, true, 1, 2, Duration.ofSeconds(5))) {
