@@ -1,0 +1,136 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import javax.annotation.Nullable;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * The surface of glaciers, and the bare soil of summer-dry country, in worlds with relief v3. Materials only.
+ *
+ * <p>Everything is a function of the column and the ground round it, so it is the same in any order and across any
+ * border. Marks never lie finer than a far voxel can show: they span several voxels while the share of the ground they
+ * cover stays, so far terrain has the mean colour of the ground it stands for and does not speckle.
+ */
+final class MountainGround {
+    private MountainGround() {}
+
+    /** Smooth noise, about -1 to 1. */
+    @FunctionalInterface interface Noise { double at(double x, double z); }
+
+    private static final BlockState SNOW = Blocks.SNOW_BLOCK.defaultBlockState(), PALE_ICE = Blocks.CALCITE.defaultBlockState(),
+            GREY_ICE = Blocks.DIORITE.defaultBlockState(), PACKED_ICE = Blocks.PACKED_ICE.defaultBlockState(), BLUE_ICE = Blocks.BLUE_ICE.defaultBlockState(),
+            GRAVEL = Blocks.GRAVEL.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
+            BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
+            GRASS = Blocks.GRASS_BLOCK.defaultBlockState();
+
+    /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
+    private static final int DIRECTIONS = 16;
+    private static final double[] COS = new double[DIRECTIONS], SIN = new double[DIRECTIONS];
+    static {
+        for (int k = 0; k < DIRECTIONS; k++) { COS[k] = Math.cos(Math.PI * k / DIRECTIONS); SIN[k] = Math.sin(Math.PI * k / DIRECTIONS); }
+    }
+
+    /** Voxels to a mark of far ground. Much fewer and neighbouring voxels share nothing, so the marks read as white noise. */
+    static final double FAR_MARK = 5.5;
+
+    /** The size of a mark at a voxel: its own, or as many voxels as let neighbours look alike. */
+    private static double mark(double blocks, int voxel) { return Math.max(blocks, (voxel < 8 ? 2.5 : FAR_MARK) * voxel); }
+
+    /**
+     * Noise drawn out along a line: soft streaks {@code width} blocks across and {@code length} long, wider for wide
+     * voxels. Turning the coordinates to the line itself would tear the noise wherever the line bends, far from the
+     * origin by whole blocks for a hair of a turn, so only fixed directions are used and the nearest three blended.
+     * Three, so that the peaks are about as high along a fixed direction as between two of them.
+     */
+    static double streak(Noise noise, double x, double z, double alongX, double alongZ, double width, double length, int voxel) {
+        double wide = mark(width, voxel), far = Math.max(length, 2 * wide);
+        double turn = Math.atan2(alongZ, alongX) / Math.PI * DIRECTIONS;
+        int middle = Mth.floor(turn + 0.5);
+        double off = turn - middle, before = 0.5 * (0.5 - off) * (0.5 - off), after = 0.5 * (0.5 + off) * (0.5 + off), at = 1 - before - after;
+        // What difference in the peaks is left, the last factor takes out.
+        return (1.04 - 0.32 * off * off) * (before * drawn(noise, x, z, Math.floorMod(middle - 1, DIRECTIONS), wide, far) + at * drawn(noise, x, z, Math.floorMod(middle, DIRECTIONS), wide, far)
+                + after * drawn(noise, x, z, Math.floorMod(middle + 1, DIRECTIONS), wide, far)) / Math.sqrt(before * before + at * at + after * after);
+    }
+
+    private static double drawn(Noise noise, double x, double z, int k, double wide, double far) {
+        return noise.at((x * COS[k] + z * SIN[k]) / far + 37.7 * k, (z * COS[k] - x * SIN[k]) / wide - 19.3 * k);
+    }
+
+    /**
+     * Crevasses and snow, the first of what lies on a glacier, or null where its ice lies bare.
+     *
+     * @param downX   the unit direction down the broad slope, with {@code downZ}
+     * @param slope   that slope, rise per run
+     * @param melt    0 well above the snow line, where the snow lies all summer, to 1 well below it, where the ice is bare
+     */
+    @Nullable static BlockState cracksAndSnow(Noise noise, int x, int z, double downX, double downZ, double slope, double melt, int voxel) {
+        // Crevasses open across the slope, where the ice steepens over a break; few show through the snow above.
+        double open = Mth.clamp((slope - 0.08) / 0.4, 0, 1), crevasse = 1.3 - 0.75 * open + 0.5 * (1 - melt);
+        double across = crevasse > 1.25 ? 0 : streak(noise, x + 911.3, z - 377.1, -downZ, downX, 5, 60, voxel);
+        // A few blocks of blue would grow into bright flecks many blocks wide on far voxels: there a crevasse is only grey.
+        if (across > crevasse) return voxel >= 8 ? GREY_ICE : across > crevasse + 0.25 ? BLUE_ICE : PACKED_ICE;
+        if (melt <= 0) return SNOW;
+        // The last snow lies in long bands along the contour, more of it the nearer the snow line.
+        double drift = streak(noise, x - 5021.7, z + 1733.9, -downZ, downX, 26, 210, voxel);
+        return (melt - 0.5) * 2.8 < drift ? SNOW : null;
+    }
+
+    /** The long lines, about -1 to 1, in which ice carries its rock and dirt down to the snout. */
+    static double lines(Noise noise, int x, int z, double flowX, double flowZ, int voxel) { return streak(noise, x, z, flowX, flowZ, 24, 700, voxel); }
+
+    /** Spread of {@link #lines}, as the scale of a logistic curve. */
+    private static final double LINES_SPREAD = 0.22;
+
+    /**
+     * Whether rock lies on the ice, fallen from its sides and drawn out along it.
+     *
+     * @param edge  1 beside the ground the glacier lies in, falling evenly to 0 out on the ice
+     * @param share how much of the margin's rock is left: under 1 for voxels wider than the margin, and on narrow ice
+     */
+    static boolean rocky(double lines, double melt, double edge, double share) {
+        // Out on clean ice only the highest lines: more of them read as short brown dashes strewn over it.
+        double over = 1.25 - 0.25 * melt, line = over - 2.3 * edge;
+        if (share < 1 && edge > 0) {
+            // A wide voxel sees a margin wider than there is, and on narrow ice both sides at once.
+            double clear = 1 / (1 + Math.exp(over / LINES_SPREAD)), margin = 1 / (1 + Math.exp(line / LINES_SPREAD));
+            double wanted = clear + (margin - clear) * share;
+            line = LINES_SPREAD * Math.log((1 - wanted) / wanted);
+        }
+        return lines > line;
+    }
+
+    /** A glacier's rock and dirt; {@code dark} where the rock round it is young lava. */
+    static BlockState moraine(Noise noise, int x, int z, boolean dark, int voxel) {
+        double size = mark(9, voxel), kind = noise.at(x / size + 71.3, z / size - 33.1);
+        return dark ? kind < 0 ? TUFF : BASALT : kind < -0.2 ? ANDESITE : kind < 0.45 ? GRAVEL : TUFF;
+    }
+
+    /** Bare ice: pale, with thin paler bands down the flow, and grey where it is dirtier. Blue is for crevasses alone: as bands it strewed flecks. */
+    static BlockState ice(Noise noise, int x, int z, double lines, double flowX, double flowZ, double melt, double edge, int voxel) {
+        // The bands are a few blocks across: wide voxels leave them out rather than speckle with them.
+        double fine = voxel >= 8 ? 0 : streak(noise, x + 217.9, z + 88.4, flowX, flowZ, 6, 130, voxel);
+        double broad = Math.max(170, 5 * voxel), tone = 0.6 * lines - 0.4 * fine + 0.5 * noise.at(x / broad - 9.7, z / broad + 3.1);
+        return tone > 0.55 - 0.55 * melt - 0.5 * edge ? GREY_ICE : PALE_ICE;
+    }
+
+    /**
+     * Bare soil under summer-dry grass and scrub, where coarse dirt alone lay in broad sheets that read bright orange
+     * in the sun: part of it is under grass after all, and the rest is grit, stones and brown earth.
+     *
+     * @param granite whether the rock under it is granite, which weathers to pale grey grit
+     * @param cool    whether it is mountain ground, stonier than the lowlands
+     * @param grassy  whether some of it may be grass
+     * @param grain   a value in [0, 1) fixed for the column
+     */
+    static BlockState soil(Noise noise, int x, int z, boolean granite, boolean cool, boolean grassy, double grain, int voxel) {
+        double wide = mark(34, voxel), clump = mark(6, voxel);
+        // A grain of its own to each column blurs the marks near; on far voxels it would only speckle.
+        if (voxel >= 8) grain = 0.5;
+        double bare = 0.8 * noise.at(x / wide - 41.9, z / wide + 7.3) + 0.25 * noise.at(x / clump + 5.1, z / clump + 19.7) + (grain - 0.5) * 0.5;
+        if (grassy && bare < (cool ? -0.05 : 0.12)) return GRASS;
+        double kind = 0.5 + 0.42 * noise.at(x / clump + 63.7, z / clump - 12.1) + (voxel >= 8 ? 0 : (grain * 7919 % 1 - 0.5) * 0.3);
+        if (granite) return kind < (cool ? 0.45 : 0.3) ? GRAVEL : kind < (cool ? 0.62 : 0.4) ? ANDESITE : COARSE_DIRT;
+        return kind < (cool ? 0.45 : 0.3) ? GRAVEL : kind < (cool ? 0.6 : 0.5) ? TUFF : COARSE_DIRT;
+    }
+}
