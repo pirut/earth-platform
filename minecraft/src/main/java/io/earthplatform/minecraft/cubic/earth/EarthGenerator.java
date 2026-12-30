@@ -5,6 +5,7 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CanopySource;
+import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.GlobalElevation;
@@ -45,6 +46,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
@@ -759,6 +763,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (climate == null ? "" : ". Climate: " + ClimateSource.ATTRIBUTION)
                 + (imagery == null ? "" : ". Imagery: " + ImagerySource.ATTRIBUTION)
                 + (cover == null ? "" : ". " + Ecoregions.ATTRIBUTION)
+                + (fields == null ? "" : ". " + FieldShapes.ATTRIBUTION + "; cut into blocks and given crops")
                 + (canopy == null ? "" : ". " + CanopySource.ATTRIBUTION)
                 + (maps == null ? "" : ". " + EarthMaps.ATTRIBUTION)
                 + (forestTypes == null ? "" : ". " + ForestTypes.ATTRIBUTION)
@@ -889,7 +894,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The surface for a quick stand-in: every rule of {@link #surface}, read with the coarse climate (see {@link #local}), no cones, and no rock layers. */
     @Override protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) {
-        return surface(x, z, ground, water, slope, 1 << level);
+        Surface made = surface(x, z, ground, water, slope, 1 << level);
+        FieldRules rules = fields;
+        return rules == null || cover == null || quick() ? made : rules.far(made, x, z, level);
     }
 
     /**
@@ -5798,7 +5805,9 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected Surface surface(int x, int z, int y, int water, int slope) { return surface(x, z, y, water, slope, 1); }
 
     @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
-        return surface(x, z, ground, water, slope, 1 << level);
+        Surface made = surface(x, z, ground, water, slope, 1 << level);
+        FieldRules rules = fields;
+        return rules == null || cover == null || quick() ? made : rules.far(made, x, z, level);
     }
 
     private Surface surface(int x, int z, int y, int water, int slope, int voxel) { return surface(x, z, y, water, slope, voxel, imageryGround); }
@@ -5826,6 +5835,54 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether this world keeps its farmland green. */
     public boolean greenFarmland() { return greenFarmland; }
+
+    /** The value of {@code earth.farmland} for real fields; it names the data they are drawn from. */
+    public static final String FARMLAND_FIELDS = "fields-ftw2e-2024";
+
+    /** Real fields on cropland (#343), or null in worlds without them. */
+    @Nullable private volatile FieldRules fields;
+
+    /** Draws the real fields on cropland, in a world pinned so before its first cube (#343). */
+    public void enableFields(FieldShapes shapes, boolean online) {
+        enableFields((south, west, north, east) -> shapes.area(south, west, north, east)::at, online);
+    }
+
+    void enableFields(FieldRules.Areas areas, boolean online) { fields = new FieldRules(areas, online, grid); }
+
+    /** Whether this world draws the real fields on its cropland. */
+    public boolean fields() { return fields != null; }
+
+    /** Whether a column has room for a field's plants; false where something else is built on it. */
+    protected boolean fieldsOpen(int x, int z) { return true; }
+
+    @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
+            List<io.earthplatform.minecraft.cubic.CubeCodec.PendingTick<Block>> blockTicks,
+            List<io.earthplatform.minecraft.cubic.CubeCodec.PendingTick<net.minecraft.world.level.material.Fluid>> fluidTicks) {
+        LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blockTicks, fluidTicks);
+        plantFields(section, cx, cy, cz);
+        return section;
+    }
+
+    @Override public LevelChunkSection generateZoom(int cx, int cy, int cz) {
+        LevelChunkSection section = super.generateZoom(cx, cy, cz);
+        plantFields(section, cx, cy, cz);
+        return section;
+    }
+
+    private void plantFields(LevelChunkSection section, int cx, int cy, int cz) {
+        FieldRules rules = fields;
+        if (rules == null || cover == null || quick()) return;
+        rules.plant(section, cx, cy, cz, this::surfaceY, i -> {
+            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), y = surfaceY(x, z), water = waterY(x, z);
+            if (water != DRY && water > y || !fieldsOpen(x, z)) return false;
+            int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
+            // What the ground is made of, asked again where it lies in the cube below.
+            BlockState top = y >= cy << 4 ? section.getBlockState(i & 15, y - (cy << 4), i >> 4) : surface(x, z, y, water, slope, 1).top();
+            // Tilled ground always has its crop; bales and hedges stand on grass, which only cropland's fields may have.
+            return top.is(Blocks.FARMLAND)
+                    || top.is(Blocks.GRASS_BLOCK) && slope <= FieldRules.STEEPEST && groundCover(x, z, 1) == WorldCoverSource.CROPLAND;
+        });
+    }
 
     /** Imagery ground rules for this world's grid and seed, reading from any imagery source; for {@link ImageryCalibration}. */
     ImageryGround imageryGround(ImagerySource source) {
@@ -6537,6 +6594,11 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             case WorldCoverSource.CROPLAND -> {
                 if (cliff) return rock(x, z, y, voxel);
+                FieldRules rules = fields;
+                if (rules != null && rocky == null && !quick()) {
+                    Surface plot = rules.plot(x, z, t, local.rain(), slope, voxel, plains);
+                    if (plot != null) return plot;
+                }
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
                 if (dry || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE)
                     return new Surface(plains, rocky != null ? rocky : GRASS, DIRT, 2, 0, 0, 340, 360, false);
@@ -7624,13 +7686,14 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 ? SHORE_V2 : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
+        if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();
     }
 
@@ -8103,6 +8166,8 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** How far {@link #prepareNear} fetches: the cubes about a player and the far levels' first squares. */
     private static final double NEAR_REACH = 3500;
+    /** How far about an arrival the fields are fetched ahead of the cubes that read them. */
+    private static final double FIELD_REACH = 512;
     /** How far from its point a famous place's landing may be searched for, and a little more. */
     private static final double LANDING_REACH = 2300;
 
@@ -8249,6 +8314,16 @@ public class EarthGenerator extends SurfaceGenerator {
                 add.accept("land cover sea", () -> {
                     try { cover.prefetch(box.minLat(), box.minLon(), box.maxLat(), box.maxLon(), seaOverview); }
                     catch (RuntimeException failure) { missed.accept("land cover", failure); }
+                });
+            }
+        }
+        FieldRules farm = fields;
+        if (farm != null) {
+            // The fields under the ground the landing cubes make; the rest is read as columns are made.
+            for (GeoBox box : geoBoxes(x, z, Math.min(most, FIELD_REACH))) {
+                add.accept("fields", () -> {
+                    try { farm.prefetch(box.minLat(), box.minLon(), box.maxLat(), box.maxLon()); }
+                    catch (RuntimeException failure) { missed.accept("fields", failure); }
                 });
             }
         }

@@ -130,6 +130,15 @@ License: [Public Data License 1.0](https://www.digital.go.jp/resources/open_data
 Zanaga, D., Van De Kerchove, R., Daems, D., et al. (2022). ESA WorldCover 10 m 2021 v200. https://doi.org/10.5281/zenodo.7254221
 License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3.
 
+## Field boundaries: Fields of The World
+
+**What it gives Earth Platform:** The real outlines of farm fields, so that farm country is a patchwork of fields. Only in worlds set to `earth.farmland=fields-ftw2e-2024`; new worlds are not yet. These are a model's fields seen from space, not surveyed or legal parcels.
+
+**Attribution and license:**
+
+Fields of The World, Global Data 2nd Edition (2024 predictions), Taylor Geospatial and contributors. https://source.coop/ftw/global-data-2e
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); derived from modified Copernicus Sentinel data. Changes: field outlines are cut into one-block squares and each field is given a crop, a grass edge and in some countries a hedge or trees. The crops are chosen by the game, not read from the data.
+
 ## Climate: CHELSA
 
 **What it gives Earth Platform:** The real climate of every place, which picks its biomes: jungle, savanna, taiga, tundra and everything between.

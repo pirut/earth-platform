@@ -434,6 +434,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return c == null || c.open();
     }
 
+    // No crops on roads or under buildings: the city is stamped over the ground after the fields are planted.
+    @Override protected boolean fieldsOpen(int x, int z) {
+        CityPlan.Cell cell = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
+        return cell == null || cell.keepsVegetation();
+    }
+
     @Override protected int extraColumnTop(int cx, int cz) { return plan(cx, cz).highest; }
 
     // A ray can cross hundreds of kilometres. Use only buildings we have already planned

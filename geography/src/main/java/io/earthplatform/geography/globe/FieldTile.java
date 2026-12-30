@@ -23,7 +23,7 @@ final class FieldTile {
     private static final int CELLS = 16, SORTED_FROM = 192;
     /** Cells listed for each edge, on average, past which sorting costs more memory than it saves time. */
     private static final int MAX_PER_EDGE = 8;
-    /** How far from empty a cut ring must be; less is rounding, in the cut points, of one that is. */
+    /** How far off a line, in tile units, a cut ring must reach; less is rounding, in the cut points, of one on it. */
     private static final double ROUNDING = 1e-9;
 
     /** x, y pairs, and for each point whether the line to the next one was drawn by the cut. */
@@ -292,7 +292,7 @@ final class FieldTile {
     }
 
     /**
-     * Whether no point is more than {@code slack}, as a cross product, off the line from the first to the one
+     * Whether no point is more than {@code slack} tile units off the line from the first to the one
      * farthest from it. The farthest, because two cut points can differ by rounding alone and give no line.
      */
     private static boolean onOneLine(double[] ring, double slack) {
@@ -304,8 +304,10 @@ final class FieldTile {
                 dy = y;
             }
         }
+        double limit = slack * Math.hypot(dx, dy);
         for (int i = 2; i < ring.length; i += 2) {
-            if (Math.abs(dx * (ring[i + 1] - ring[1]) - dy * (ring[i] - ring[0])) > slack) return false;
+            // The cross product is the distance off the line times the line's length.
+            if (Math.abs(dx * (ring[i + 1] - ring[1]) - dy * (ring[i] - ring[0])) > limit) return false;
         }
         return true;
     }

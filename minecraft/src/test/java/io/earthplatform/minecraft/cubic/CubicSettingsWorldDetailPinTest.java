@@ -67,6 +67,32 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
+    void realFieldsAreSetByHandAndOtherWorldsStayAsTheyWere() throws Exception {
+        Path world = tempDir.resolve("new-world");
+        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+        assertEquals("green", loadProps(world).getProperty("earth.farmland"), "new worlds keep green");
+        String green = open(world).farFingerprint();
+        assertFalse(open(world).fields());
+        assertFalse(green.contains("farmland"), "the far tiles of green worlds are still theirs");
+
+        Path file = world.resolve("generator.properties");
+        String saved = Files.readString(file);
+        Files.writeString(file, saved.replace("earth.farmland=green", "earth.farmland=fields-ftw2e-2024"));
+        EarthGenerator fields = open(world);
+        assertTrue(fields.fields() && fields.greenFarmland());
+        assertEquals(green + ",farmland=fields-ftw2e-2024", fields.farFingerprint());
+
+        Files.writeString(file, saved.replace("earth.farmland=green\n", "").replace("earth.farmland=green\r\n", ""));
+        assertNull(loadProps(world).getProperty("earth.farmland"));
+        assertFalse(open(world).fields());
+        assertFalse(open(world).greenFarmland(), "a world from before build 89 keeps its fallow patches");
+
+        Files.writeString(file, saved.replace("earth.farmland=green", "earth.farmland=fields-ftw9"));
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> open(world));
+        assertTrue(refused.getMessage().contains("earth.farmland"), refused.getMessage());
+    }
+
+    @Test
     void pinParsingAcceptsSupportedVersionsAndRejectsUnknowns() {
         assertFalse(CubicSettings.isReliefV1(null));
         assertFalse(CubicSettings.isReliefV1(""));
