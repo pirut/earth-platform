@@ -467,6 +467,50 @@ class EarthShoreV2Test {
         }
     }
 
+    /** Docks past the sea's samples stood blocks over the harbour, behind straight steps. */
+    @Test
+    void docksLieLevelWithTheHarbour() throws Exception {
+        DoubleBinaryOperator metres = (x, z) -> x > 0 ? -3 : 6;
+        // A town by the sea, and a dock running a long way in between two rows of the sea's samples. Its row is known once the world is.
+        int[] row = {0};
+        IntBinaryOperator cover = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA
+                : x > 0 || Math.abs(z - row[0]) < 14 && x > -900 ? WorldCoverSource.WATER : WorldCoverSource.BUILT_UP;
+        try (SyntheticWorld v1 = world(metres, cover, false); SyntheticWorld v2 = world(metres, cover, true)) {
+            row[0] = -Math.floorMod(v1.homeZ, EarthDocks.SAMPLE);
+            for (SyntheticWorld world : new SyntheticWorld[] {v1, v2}) world.generator.enableHydrologyV4();
+            assertEquals(v1.homeZ, v2.homeZ);
+            int[] out = new int[2];
+            int raised = 0;
+            for (int x = -800; x < 0; x += 7) for (int level : new int[] {0, 2}) {
+                v1.generator.farGround(level, v1.homeX + x, v1.homeZ + row[0], out);
+                if (out[1] > SEA) raised++;
+                v2.generator.farGround(level, v2.homeX + x, v2.homeZ + row[0], out);
+                assertEquals(SEA, out[1], "level " + level + ", " + -x + " blocks up the dock");
+                assertTrue(out[0] < SEA);
+            }
+            assertTrue(raised > 40, "the drawn dock should stand over v1's sea: " + raised);
+        }
+    }
+
+    /** Along a town's quays, sand needs a beach on the map. */
+    @Test
+    void townShoresGetNoStripOfSand() throws Exception {
+        DoubleBinaryOperator metres = (x, z) -> x > 0 ? -3 : 1.2;
+        IntBinaryOperator wild = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        IntBinaryOperator town = (x, z) -> x < -30 ? WorldCoverSource.BUILT_UP : wild.applyAsInt(x, z);
+        try (SyntheticWorld open = world(metres, wild, true); SyntheticWorld built = world(metres, town, true)) {
+            int sand = 0;
+            Square a = square(open, -128, -128, 256, 0), b = square(built, -128, -128, 256, 0);
+            for (int k = 0; k < a.n * a.n; k++) {
+                // The town's own ground, farther in, is made by other rules.
+                if (a.x(k) - open.homeX < -20) continue;
+                if (a.sand(k)) sand++;
+                assertTrue(!b.sand(k), "sand by a quay at " + (b.x(k) - built.homeX));
+            }
+            assertTrue(sand > 300, "an open coast has its strip: " + sand);
+        }
+    }
+
     @Test
     void shoreOfALandlockedLakeStaysUnderTheSea() throws Exception {
         for (int depth : new int[] {-8, -3}) landlocked(depth);

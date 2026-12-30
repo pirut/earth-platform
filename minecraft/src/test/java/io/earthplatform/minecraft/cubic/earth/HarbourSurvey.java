@@ -23,7 +23,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 
 /**
  * Opt-in: writes what harbours are made of once the city is laid, for pictures and counts. It downloads Earth and map data,
- * so no test runs it. {@code java ... HarbourSurvey <folder> <size> <city style|none> <v1|v2> <level,level...> <name,lat,lon>...}
+ * so no test runs it. {@code -Dshore.backwards=true} asks from the last row to the first. {@code java ... HarbourSurvey <folder> <size> <city style|original|none> <v1|v2> <level,level...> <name,lat,lon>...}
  * writes {@code <folder>/raw/<name>-<style>-<pin>-<level>.bin} from finished cubes (level 0) or far columns.
  */
 final class HarbourSurvey {
@@ -43,11 +43,18 @@ final class HarbourSurvey {
         cache.set(null, root.resolve("cache"));
         EarthShorelineTest.bootRegistries();
         boolean cities = !args[2].equals("none");
-        if (cities) System.setProperty("earthplatform.earth.cityStyle", args[2]);
+        boolean today = args[2].equals("horizon-v3") || args[2].equals("streets-v4");
+        if (today) System.setProperty("earthplatform.earth.cityStyle", args[2]);
         for (String pin : args[3].split(",")) {
             Path world = Files.createTempDirectory("harbour-survey");
             Files.createSymbolicLink(world.resolve("cities"), root.resolve("cities"));
             CubicSettings.pinEarth(world, EarthSettings.at(EarthSettings.DEFAULT_LATITUDE, EarthSettings.DEFAULT_LONGITUDE), "", cities);
+            // New worlds never get the older styles, so their pin is written as an old world's file has it.
+            if (cities && !today) {
+                Path file = world.resolve("generator.properties");
+                String style = args[2].equals("original") ? "" : "earth.cityStyle=" + args[2];
+                Files.write(file, Files.readAllLines(file).stream().map(line -> line.startsWith("earth.cityStyle=") ? style : line).toList());
+            }
             EarthGenerator earth = (EarthGenerator) CubicSettings.open(world, 1234L, EarthShorelineTest.biomes);
             if (pin.equals("v2")) earth.enableShoreV2(); else earth.enableShoreV1();
             CitySource map = cities ? new CitySource(world, earth.grid(), true) : null;
@@ -135,7 +142,7 @@ final class HarbourSurvey {
         List<Future<?>> parts = new ArrayList<>();
         try (ExecutorService pool = Executors.newFixedThreadPool(Integer.getInteger("shore.threads", 4))) {
             for (int from = 0; from < n; from++) {
-                int j = from;
+                int j = Boolean.getBoolean("shore.backwards") ? n - 1 - from : from;
                 parts.add(pool.submit(() -> {
                     for (int tries = 0; ; tries++) {
                         try { row.run(j); return null; }

@@ -29,7 +29,8 @@ class CityShoreTest {
     private static class Terrain implements CityPlan.Terrain, CityShore.Urban {
         int heights, waters, climates, contexts;
         final java.util.Set<Long> climateGroups=new java.util.HashSet<>();
-        boolean detailed = true, warm;
+        boolean detailed = true, warm, harbours;
+        @Override public boolean harbours() { return harbours; }
         IntBinaryOperator height = (x,z) -> SEA+3;
         IntBinaryOperator water = (x,z) -> -100;
         CitySource.Features surroundings;
@@ -94,6 +95,83 @@ class CityShoreTest {
         }
         assertEquals(0,terrain.waters, "ocean correction must not expand fine hydrology probes");
         assertEquals(0,terrain.climates);
+    }
+
+    /** Yellow sandstone round every quay read as a strip of sand. */
+    @Test void quaysAreStoneInShoreV2AndSandstoneBefore() {
+        for (int step : new int[] {1, 2, 4}) for (boolean harbours : new boolean[] {false, true}) {
+            var terrain = new Terrain();
+            terrain.harbours = harbours;
+            var plan = CityShore.plan(0,0,step,terrain,features(map((x,z) -> x >= 8 ? OCEAN : 0),STREET));
+            int i = 8/step-1+3*16;
+            assertNotNull(plan[i],"no quay at step " + step);
+            assertEquals(SEA+2,plan[i].top());
+            assertTrue(plan[i].state(SEA+2,step).is(harbours ? Blocks.POLISHED_ANDESITE : Blocks.SMOOTH_SANDSTONE));
+            for (int y=SEA; y<SEA+2; y++) assertTrue(plan[i].state(y,step).is(harbours ? Blocks.STONE_BRICKS : Blocks.SANDSTONE));
+            assertTrue(plan[i].state(SEA-3,step).is(Blocks.STONE));
+        }
+    }
+
+    /** A dozen sheds round the origin, clear of the water. */
+    private static List<CitySource.Building> sheds() {
+        List<CitySource.Building> sheds = new ArrayList<>();
+        for (int i=0; i<12; i++) {
+            double x=-100+(i%4)*20, z=-60+(i/4)*40;
+            sheds.add(new CitySource.Building(i+1,List.of(new double[] {x,z,x+10,z,x+10,z+10,x,z+10,x,z}),8,0,""));
+        }
+        return sheds;
+    }
+
+    /** Off Copenhagen's piers the land cover has water where the map has land, and a pale shelf stood there with the map's straight edge. */
+    @Test void harbourBedIsEvenWhereTheMapHasLand() {
+        for (int step : new int[] {1, 2}) for (boolean harbours : new boolean[] {false, true}) {
+            var terrain = new Terrain();
+            terrain.harbours = harbours;
+            // Water from x = 4 on, a block or two deep; the map's sea only starts at 12.
+            terrain.height = (x,z) -> x >= 4 ? SEA-2 : SEA+1;
+            terrain.water = (x,z) -> x >= 4 ? SEA : -100;
+            var features = new CitySource.Features(sheds(),List.of(STREET),map((x,z) -> x >= 12 ? OCEAN : 0));
+            terrain.surroundings = features;
+            var plan = CityShore.plan(0,0,step,terrain,features);
+            for (int i=0; i<256; i++) {
+                int x = (i & 15)*step+(step >> 1);
+                if (x < 4 || x >= 12) continue;
+                if (!harbours) { assertTrue(plan[i] == null || !plan[i].overWater()); continue; }
+                assertTrue(plan[i].overWater());
+                assertTrue(plan[i].state(SEA-6,step).is(Blocks.WATER),"shallow at " + x);
+                assertTrue(plan[i].state(SEA-7,step).is(Blocks.COARSE_DIRT));
+            }
+            if (!harbours) continue;
+            var quay = plan[4/step-1+5*16];
+            assertTrue(quay.quayEdge(),"the quay stands where the water ends");
+            assertTrue(quay.state(SEA+2,step).is(Blocks.POLISHED_ANDESITE));
+            assertTrue(quay.state(SEA-1,step).is(Blocks.STONE_BRICKS));
+        }
+    }
+
+    @Test void harbourBedNeedsATownAndMappedWaterNearAndKeepsBeaches() {
+        var terrain = new Terrain();
+        terrain.harbours = true;
+        terrain.height = (x,z) -> SEA-2;
+        terrain.water = (x,z) -> SEA;
+        var town = new CitySource.Features(sheds(),List.of(),map((x,z) -> x >= 200 ? OCEAN : 0));
+        terrain.surroundings = town;
+        assertNull(CityShore.plan(0,0,1,terrain,town),"water among towers far from any on the map is a shadow");
+        var wild = features(map((x,z) -> x >= 20 ? OCEAN : 0),STREET);
+        terrain.surroundings = wild;
+        var untouched = CityShore.plan(0,0,1,terrain,wild);
+        assertTrue(untouched == null || untouched[0] == null || !untouched[0].overWater(),"a road alone is no town");
+        var beach = new CitySource.Features(sheds(),List.of(),map((x,z) -> x < -2 ? SAND : x >= 40 ? OCEAN : 0));
+        terrain.surroundings = beach;
+        var shelf = CityShore.plan(0,0,1,terrain,beach);
+        assertTrue(shelf[5*16].state(SEA-2,1).is(Blocks.SAND),"a beach keeps its sandy shallows");
+        assertNull(shelf[5*16].state(SEA-6,1),"nothing is dug there");
+    }
+
+    @Test void townIsTheSameSeenFromAnySquare() {
+        var all = new CitySource.Features(sheds(),List.of(),CityWaterfront.EMPTY);
+        for (int z=-128; z<=128; z+=16) for (int side : new int[] {-128, 0, 128})
+            assertEquals(new CityShore.Town(side-128,z & ~127,all).at(side,z),new CityShore.Town(side,z & ~127,all).at(side,z),1e-12);
     }
 
     /** High in the Alps a mapped area of grass lay as a straight-edged green sheet over rock. */
