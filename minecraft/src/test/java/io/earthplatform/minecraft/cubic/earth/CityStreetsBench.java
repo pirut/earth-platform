@@ -1,0 +1,423 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.BareEarth;
+import io.earthplatform.geography.globe.CitySource;
+import io.earthplatform.geography.globe.CitySource.Road;
+import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.minecraft.cubic.CubicSettings;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.Polygon;
+import java.awt.image.BufferedImage;
+import java.lang.management.ManagementFactory;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+/**
+ * Measures the streets of real towns in the blocks that are generated: steps across and along, width, and what lies
+ * between the carriageway and the fronts. Set {@code EARTH_STREETS_BENCH} to a cache folder and {@code EARTH_STREETS_OUT}
+ * to a folder for the drawings; {@code EARTH_STREETS_ONLINE=1} fills the cache. {@code EARTH_STREETS_STYLE} picks the style.
+ * The climate is the tests' own, the same everywhere.
+ */
+@EnabledIfEnvironmentVariable(named = "EARTH_STREETS_BENCH", matches = ".+")
+class CityStreetsBench {
+    record Place(String name, double latitude, double longitude) {}
+    static final List<Place> PLACES = List.of(new Place("Sydney", -33.8690, 151.2060), new Place("Rothenburg", 49.3775, 10.1790),
+            new Place("Edam", 52.5125, 5.0490));
+    private static final int SIDE = 320;
+    private static final Path ROOT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_BENCH", "."));
+    private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_OUT", "."));
+    private static final boolean ONLINE = "1".equals(System.getenv("EARTH_STREETS_ONLINE"));
+    private static final String TAG = System.getenv().getOrDefault("EARTH_STREETS_TAG", "after");
+    private static final CityEarthGenerator.Style STYLE =
+            CityEarthGenerator.Style.parse(System.getenv().getOrDefault("EARTH_STREETS_STYLE", "streets-v4"));
+
+    @BeforeAll static void boot() throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+    }
+
+    static final class World implements AutoCloseable {
+        final HttpServer chelsa = EarthForestPlacementTest.chelsa(2832, 2912, 9000, ClimateSource.CFB);
+        final ClimateSource climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"),
+                null, true, 64, 2, Duration.ofSeconds(10));
+        final java.lang.reflect.Field folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
+        final BareEarth bare;
+        World() throws Exception {
+            folder.setAccessible(true);
+            folder.set(null, ROOT);
+            if (!ONLINE) System.setProperty("earthplatform.earth.offline", "true");
+            bare = new BareEarth(CubicSettings.tiles(), CubicSettings.cover(), ROOT.resolve("bench-bare-earth"));
+        }
+        CityEarthGenerator city(Place place, CityEarthGenerator.Style style) {
+            CityEarthGenerator made = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(place.latitude, place.longitude),
+                    CubicSettings.tiles(), CubicSettings.cover(), climate, null, null, bare, ROOT.resolve("city-" + place.name), ONLINE, style);
+            made.enableShoreV1();
+            return made;
+        }
+        @Override public void close() throws Exception {
+            folder.set(null, null);
+            climate.close();
+            chelsa.stop(0);
+        }
+    }
+
+    interface Work<T> { T run() throws Exception; }
+    static <T> T patiently(Work<T> work) throws Exception {
+        for (long end = System.nanoTime() + 900_000_000_000L; ; Thread.sleep(20)) {
+            try { return work.run(); }
+            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+        }
+    }
+
+    /** The generated blocks of a square, and the height people walk at. */
+    static final class Town {
+        final CityEarthGenerator city;
+        final int x0, z0;
+        final Map<Long, LevelChunkSection[]> chunks = new HashMap<>();
+        final int[] low = new int[SIDE / 16 * SIDE / 16];
+        /** Walking height in half blocks, and what is walked on. */
+        final int[] walk = new int[SIDE * SIDE];
+        final BlockState[] on = new BlockState[SIDE * SIDE];
+        final boolean[] built = new boolean[SIDE * SIDE];
+        /** The walking height of the ground floor in the doorways, in half blocks. */
+        final Map<Integer, Integer> doorways = new HashMap<>();
+
+        Town(World world, Place place, CityEarthGenerator.Style style) throws Exception {
+            city = world.city(place, style);
+            double[] at = city.grid().toBlock(place.latitude, place.longitude);
+            x0 = ((int) Math.floor(at[0]) & ~15) - SIDE / 2;
+            z0 = ((int) Math.floor(at[1]) & ~15) - SIDE / 2;
+            try (var threads = Executors.newFixedThreadPool(3)) {
+                List<Future<LevelChunkSection[]>> made = new ArrayList<>();
+                for (int j = 0; j < SIDE / 16; j++) for (int i = 0; i < SIDE / 16; i++) {
+                    int cx = (x0 >> 4) + i, cz = (z0 >> 4) + j, k = j * SIDE / 16 + i;
+                    made.add(threads.submit(() -> patiently(() -> {
+                        int floor = Integer.MAX_VALUE;
+                        for (int n = 0; n < 256; n++) floor = Math.min(floor, city.surfaceY((cx << 4) + (n & 15), (cz << 4) + (n >> 4)));
+                        low[k] = (floor - 12) >> 4;
+                        LevelChunkSection[] out = new LevelChunkSection[5];
+                        for (int y = 0; y < out.length; y++) out[y] = city.generate(cx, low[k] + y, cz);
+                        return out;
+                    })));
+                }
+                var plan = CityEarthGenerator.class.getDeclaredMethod("plan", int.class, int.class);
+                var parts = CityPlan.Cell.class.getDeclaredField("parts");
+                plan.setAccessible(true);
+                parts.setAccessible(true);
+                for (int k = 0; k < made.size(); k++) {
+                    int cx = k % (SIDE / 16), cz = k / (SIDE / 16);
+                    chunks.put((long) k, made.get(k).get());
+                    CityPlan layout = (CityPlan) plan.invoke(city, (x0 >> 4) + cx, (z0 >> 4) + cz);
+                    for (int n = 0; n < 256; n++) if (layout.cells[n] != null && parts.get(layout.cells[n]) instanceof List<?> slices) {
+                        int column = (cz * 16 + (n >> 4)) * SIDE + cx * 16 + (n & 15);
+                        built[column] = true;
+                        var last = (CityBuilding.Slice) slices.getLast();
+                        if (last.entry() && last.edge() && last.building().bottom == last.building().ground) doorways.put(column, 2 * last.building().ground + 2);
+                    }
+                }
+            }
+            for (int z = 0; z < SIDE; z++) for (int x = 0; x < SIDE; x++) {
+                int k = z * SIDE + x, y = city.surfaceY(x0 + x, z0 + z) + 9;
+                while (!floor(block(x, y, z))) y--;
+                on[k] = block(x, y, z);
+                boolean half = on[k].getBlock() instanceof SlabBlock && on[k].getValue(SlabBlock.TYPE) == SlabType.BOTTOM;
+                walk[k] = 2 * y + (half ? 1 : 2);
+            }
+        }
+        BlockState block(int x, int y, int z) {
+            int k = (z >> 4) * (SIDE / 16) + (x >> 4), s = (y >> 4) - low[k];
+            if (s < 0) return Blocks.STONE.defaultBlockState();
+            LevelChunkSection[] column = chunks.get((long) k);
+            return s >= column.length ? Blocks.AIR.defaultBlockState() : column[s].getBlockState(x & 15, y & 15, z & 15);
+        }
+        private static boolean floor(BlockState s) {
+            Block b = s.getBlock();
+            if (s.isAir() || b instanceof net.minecraft.world.level.block.LeavesBlock || b == Blocks.IRON_BARS || b == Blocks.POLISHED_DEEPSLATE
+                    || b == Blocks.OCHRE_FROGLIGHT || b instanceof net.minecraft.world.level.block.RotatedPillarBlock && s.ignitedByLava()) return false;
+            return !s.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty() || !s.getFluidState().isEmpty();
+        }
+        boolean inside(double x, double z) { return x >= x0 && z >= z0 && x < x0 + SIDE && z < z0 + SIDE; }
+        int at(double x, double z) { return ((int) Math.floor(z) - z0) * SIDE + (int) Math.floor(x) - x0; }
+    }
+
+    private static final java.util.Set<Block> CARRIAGE = java.util.Set.of(Blocks.GRAY_CONCRETE, Blocks.WHITE_CONCRETE, Blocks.YELLOW_TERRACOTTA,
+            Blocks.DEEPSLATE_TILE_SLAB, Blocks.DEEPSLATE_TILES, Blocks.COBBLESTONE, Blocks.COBBLESTONE_SLAB, Blocks.BRICKS, Blocks.BRICK_SLAB,
+            Blocks.SMOOTH_QUARTZ_SLAB, Blocks.CUT_SANDSTONE_SLAB);
+    private static boolean setts(BlockState s) { return s.is(Blocks.COBBLESTONE) || s.is(Blocks.COBBLESTONE_SLAB); }
+    private static boolean green(BlockState s) {
+        Block b = s.getBlock();
+        return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.PODZOL || b == Blocks.MOSS_BLOCK || b == Blocks.ROOTED_DIRT;
+    }
+
+    private static int rank(String kind) {
+        return switch (kind) {
+            case "motorway", "trunk" -> 0;
+            case "primary" -> 6;
+            case "secondary" -> 5;
+            case "tertiary" -> 4;
+            case "minor", "residential", "living_street", "unclassified" -> 3;
+            default -> 0;
+        };
+    }
+
+    /**
+     * Metres of carriageway to expect where no lanes or width are mapped: a usual cross-section of the class, less what a
+     * pavement of a metre and a half on each side takes from the space between the fronts, and at least one lane.
+     */
+    static double expected(int rank, boolean oneWay, double gap) {
+        double usual = switch (rank) {
+            case 6, 5 -> oneWay ? 9.5 : 13;
+            case 4 -> oneWay ? 7 : 9.5;
+            default -> oneWay ? 5 : 7;
+        };
+        return Math.max(3, Math.min(usual, gap - 3));
+    }
+
+    private static final class Tally {
+        int samples, uneven, steps, range, run, full, half, turns, pavement, sides, fronts;
+        double used, wanted, off;
+        final Map<String, Integer> between = new TreeMap<>();
+        int columns, green, rough, shared;
+    }
+
+    static void measure(Town town, String name) {
+        Tally all = new Tally();
+        Map<Road, Road> roads = new HashMap<>();
+        for (int z = 0; z < SIDE; z += 64) for (int x = 0; x < SIDE; x += 64)
+            for (Road r : town.city.nearby(town.x0 + x, town.z0 + z, 64).roads()) roads.put(r, r);
+        for (Road r : roads.keySet()) {
+            int rank = rank(r.kind());
+            if (rank == 0 || r.bridge() || r.dirt() || r.info().ramp() || r.info().expressway()) continue;
+            double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), length = Math.hypot(dx, dz);
+            dx /= length;
+            dz /= length;
+            int before = Integer.MIN_VALUE, trend = 0;
+            for (double t = .5; t < length; t++) {
+                double px = r.x() + t * dx, pz = r.z() + t * dz;
+                if (!town.inside(px, pz)) { before = Integer.MIN_VALUE; continue; }
+                int here = town.at(px, pz);
+                if (town.built[here]) { before = Integer.MIN_VALUE; continue; }
+                int step = before == Integer.MIN_VALUE ? 0 : town.walk[here] - before;
+                before = town.walk[here];
+                all.run++;
+                if (Math.abs(step) >= 2) {
+                    all.full++;
+                    if ("1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) System.out.println("step " + step + " at " + px + " " + pz + " " + r + " on " + town.on[here]);
+                }
+                else if (step != 0) all.half++;
+                if (step != 0) {
+                    if (trend != 0 && Integer.signum(step) != trend) all.turns++;
+                    trend = Integer.signum(step);
+                }
+                // Sections stand clear of crossings.
+                if ((int) t % 4 != 2 || crossed(roads.keySet(), r, px, pz)) continue;
+                double[] front = new double[2];
+                int[] edge = new int[2];
+                int lowest = town.walk[here], highest = lowest;
+                boolean whole = true;
+                for (int side = 0; side < 2; side++) {
+                    int sign = side == 0 ? 1 : -1, last = town.walk[here];
+                    boolean on = CARRIAGE.contains(town.on[here].getBlock());
+                    front[side] = Double.POSITIVE_INFINITY;
+                    for (int d = 1; d <= 22; d++) {
+                        double qx = px - sign * d * dz, qz = pz + sign * d * dx;
+                        if (!town.inside(qx, qz)) { whole = false; break; }
+                        int k = town.at(qx, qz);
+                        if (town.built[k]) { front[side] = d; break; }
+                        if (on && CARRIAGE.contains(town.on[k].getBlock())) {
+                            if (Math.abs(town.walk[k] - last) >= 2) all.steps++;
+                            last = town.walk[k];
+                            // Where the paving has no edge, the middle seven blocks are the carriageway.
+                            if (d <= 3 || !setts(town.on[here])) {
+                                lowest = Math.min(lowest, last);
+                                highest = Math.max(highest, last);
+                            }
+                            edge[side] = d;
+                        } else on = false;
+                    }
+                }
+                if (!whole) continue;
+                all.samples++;
+                if (highest - lowest >= 2) all.uneven++;
+                all.range += highest - lowest;
+                double scale = town.city.scale((int) px, (int) pz), gap = Math.min(22, front[0]) + Math.min(22, front[1]);
+                double used = (edge[0] + edge[1] + 1) * scale, wanted = r.info().width() > 0 ? r.info().width()
+                        : r.info().lanes() > 0 ? r.info().lanes() * 3.1 : expected(rank, r.oneWay(), gap * scale);
+                // Setts from wall to wall have no carriageway to measure.
+                if (setts(town.on[here])) { all.shared++; continue; }
+                all.used += used;
+                all.wanted += wanted;
+                all.off += Math.abs(used - wanted) / wanted;
+                for (int side = 0; side < 2; side++) {
+                    int sign = side == 0 ? 1 : -1;
+                    all.sides++;
+                    double qx = px - sign * (edge[side] + 1) * dz, qz = pz + sign * (edge[side] + 1) * dx;
+                    if (front[side] > edge[side] + 1 && !green(town.on[town.at(qx, qz)])) all.pavement++;
+                    if (front[side] > 18) continue;
+                    all.fronts++;
+                    int last = town.walk[town.at(px - sign * edge[side] * dz, pz + sign * edge[side] * dx)];
+                    for (int d = edge[side] + 1; d < front[side]; d++) {
+                        int k = town.at(px - sign * d * dz, pz + sign * d * dx);
+                        BlockState s = town.on[k];
+                        if (Math.abs(town.walk[k] - last) >= 2) all.rough++;
+                        last = town.walk[k];
+                        all.columns++;
+                        if (green(s)) all.green++;
+                        all.between.merge(s.getBlock().getDescriptionId().substring(16), 1, Integer::sum);
+                    }
+                }
+            }
+        }
+        int doors = 0, reach = 0, flush = 0;
+        for (var door : town.doorways.entrySet()) {
+            int best = Integer.MAX_VALUE, k = door.getKey();
+            if (k < SIDE || k >= SIDE * (SIDE - 1) || k % SIDE == 0 || k % SIDE == SIDE - 1) continue;
+            for (int d : new int[] {1, -1, SIDE, -SIDE}) if (!town.built[k + d]) best = Math.min(best, Math.abs(town.walk[k + d] - door.getValue()));
+            if (best == Integer.MAX_VALUE) continue;
+            doors++;
+            if (best <= 2) reach++;
+            if (best <= 1) flush++;
+        }
+        String mix = all.between.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(6)
+                .map(e -> e.getKey() + " " + Math.round(100.0 * e.getValue() / Math.max(1, all.columns)) + "%").reduce((a, b) -> a + ", " + b).orElse("");
+        double n = Math.max(1, all.samples), run = Math.max(1, all.run);
+        System.out.printf(Locale.ROOT, "| %s %s | %d sections | uneven across %.0f%% | rise across %.2f | full steps across per section %.2f |"
+                        + " along per 100 blocks: full steps %.1f, half steps %.1f, turns %.1f | width %.1f of %.1f m, off by %.0f%%, wall to wall %.0f%% | edge paved %.0f%% |"
+                        + " to the fronts: green %.0f%% of %d (%s) | full steps between carriageway and front %.2f a side | doorways reached %d, without a jump %d, of %d |%n",
+                name, TAG, all.samples, 100 * all.uneven / n, all.range / 2.0 / n, all.steps / n, 100 * all.full / run, 100 * all.half / run, 100 * all.turns / run,
+                all.used / (n - all.shared), all.wanted / (n - all.shared), 100 * all.off / (n - all.shared), 100 * all.shared / n, 100.0 * all.pavement / Math.max(1, all.sides), 100.0 * all.green / Math.max(1, all.columns),
+                all.columns, mix, all.rough / (double) Math.max(1, all.fronts), reach, flush, doors);
+    }
+
+    private static boolean crossed(Iterable<Road> roads, Road road, double x, double z) {
+        for (Road r : roads) {
+            if (r == road || rank(r.kind()) == 0) continue;
+            double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), len = dx * dx + dz * dz;
+            double t = Math.clamp(((x - r.x()) * dx + (z - r.z()) * dz) / len, 0, 1);
+            if (Math.hypot(x - r.x() - t * dx, z - r.z() - t * dz) > 9) continue;
+            double cos = Math.abs(dx * (road.endX() - road.x()) + dz * (road.endZ() - road.z()))
+                    / Math.sqrt(len) / Math.hypot(road.endX() - road.x(), road.endZ() - road.z());
+            if (cos < .8) return true;
+        }
+        return false;
+    }
+
+    // Drawings ------------------------------------------------------------------------------------
+
+    private static final Map<Block, Integer> COLOURS = Map.ofEntries(Map.entry(Blocks.GRAY_CONCRETE, 0x36393d), Map.entry(Blocks.DEEPSLATE_TILE_SLAB, 0x363637),
+            Map.entry(Blocks.WHITE_CONCRETE, 0xcfd5d6), Map.entry(Blocks.SMOOTH_STONE, 0x9e9e9e), Map.entry(Blocks.SMOOTH_STONE_SLAB, 0x9e9e9e),
+            Map.entry(Blocks.POLISHED_ANDESITE, 0x848784), Map.entry(Blocks.POLISHED_ANDESITE_SLAB, 0x848784), Map.entry(Blocks.ANDESITE, 0x888889),
+            Map.entry(Blocks.STONE_BRICKS, 0x7a7a7a), Map.entry(Blocks.STONE_BRICK_SLAB, 0x7a7a7a), Map.entry(Blocks.COBBLESTONE, 0x7f7f7f),
+            Map.entry(Blocks.COBBLESTONE_SLAB, 0x7f7f7f), Map.entry(Blocks.BRICKS, 0x966153), Map.entry(Blocks.BRICK_SLAB, 0x966153),
+            Map.entry(Blocks.GRASS_BLOCK, 0x6fa04a), Map.entry(Blocks.WATER, 0x3f6fd0), Map.entry(Blocks.YELLOW_TERRACOTTA, 0xba8523));
+
+    static int colour(BlockState s) {
+        Integer known = COLOURS.get(s.getBlock());
+        if (known != null) return known;
+        return s.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).col;
+    }
+
+    private static Color shade(int rgb, double by) {
+        return new Color((int) Math.min(255, (rgb >> 16 & 255) * by), (int) Math.min(255, (rgb >> 8 & 255) * by), (int) Math.min(255, (rgb & 255) * by));
+    }
+
+    /** Seen from the south-east and above, buildings cut off a storey up so the streets show. */
+    static BufferedImage draw(Town town, int west, int north, int side) {
+        int w = 5, h = 3, tall = 6, lowest = Integer.MAX_VALUE, highest = Integer.MIN_VALUE;
+        for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
+            lowest = Math.min(lowest, town.walk[(north + z) * SIDE + west + x]);
+            highest = Math.max(highest, town.walk[(north + z) * SIDE + west + x]);
+        }
+        BufferedImage image = new BufferedImage(2 * side * w, 2 * side * h + (highest - lowest + 2) * tall / 2, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        g.setColor(new Color(0xdfe7ee));
+        g.fillRect(0, 0, image.getWidth(), image.getHeight());
+        int base = (highest - lowest + 1) * tall / 2;
+        for (int sum = 0; sum <= 2 * side - 2; sum++) for (int x = Math.max(0, sum - side + 1); x <= Math.min(sum, side - 1); x++) {
+            int z = sum - x, k = (north + z) * SIDE + west + x, top = town.walk[k];
+            int south = z + 1 < side ? town.walk[k + SIDE] : lowest - 1, east = x + 1 < side ? town.walk[k + 1] : lowest - 1;
+            int cx = (x - z + side) * w, cy = base + (x + z) * h - (top - lowest) * tall / 2;
+            for (int half = top; half > Math.min(south, east); half--) {
+                BlockState s = half == top ? town.on[k] : town.block(west + x, (half - 1) >> 1, north + z);
+                int c = s.isAir() ? 0x777777 : colour(s), at = cy + (top - half) * tall / 2, deep = tall / 2;
+                if (half > south) { g.setColor(shade(c, .82)); g.fillPolygon(new Polygon(new int[] {cx - w, cx, cx, cx - w}, new int[] {at + h, at + 2 * h, at + 2 * h + deep, at + h + deep}, 4)); }
+                if (half > east) { g.setColor(shade(c, .66)); g.fillPolygon(new Polygon(new int[] {cx, cx + w, cx + w, cx}, new int[] {at + 2 * h, at + h, at + h + deep, at + 2 * h + deep}, 4)); }
+            }
+            g.setColor(town.built[k] ? new Color(0xb9a58c) : shade(colour(town.on[k]), 1));
+            g.fillPolygon(new Polygon(new int[] {cx, cx + w, cx, cx - w}, new int[] {cy, cy + h, cy + 2 * h, cy + h}, 4));
+        }
+        g.dispose();
+        return image;
+    }
+
+    @Test void streets() throws Exception {
+        String only = System.getenv().getOrDefault("EARTH_STREETS_PLACE", "");
+        try (World world = new World()) {
+            for (Place place : PLACES) {
+                if (!place.name.startsWith(only)) continue;
+                Town town = new Town(world, place, STYLE);
+                measure(town, place.name);
+                javax.imageio.ImageIO.write(draw(town, 80, 80, 160), "png", OUT.resolve(place.name + "-" + TAG + ".png").toFile());
+            }
+        }
+    }
+
+    /** CPU time of the cubes at street level, and of the finest far columns, each generator from cold plans but warm data. */
+    @Test @EnabledIfEnvironmentVariable(named = "EARTH_STREETS_TIME", matches = "1") void time() throws Exception {
+        var cpu = ManagementFactory.getThreadMXBean();
+        try (World world = new World()) {
+            for (Place place : PLACES) {
+                double[] cube = new double[9], far = new double[9];
+                for (int pass = -2; pass < cube.length; pass++) {
+                    CityEarthGenerator city = world.city(place, STYLE);
+                    double[] at = city.grid().toBlock(place.latitude, place.longitude);
+                    int cx = (int) at[0] >> 4, cz = (int) at[1] >> 4, cy = city.surfaceY((int) at[0], (int) at[1]) >> 4, made = 0;
+                    patiently(() -> city.generate(cx + 40, cy, cz + 40));
+                    long began = cpu.getCurrentThreadCpuTime();
+                    for (int j = -6; j <= 6; j++) for (int i = -6; i <= 6; i++) for (int y = -1; y <= 3; y++, made++) {
+                        int x = cx + i, z = cz + j, level = cy + y;
+                        patiently(() -> city.generate(x, level, z));
+                    }
+                    if (pass >= 0) cube[pass] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
+                    CityEarthGenerator fresh = world.city(place, STYLE);
+                    patiently(() -> { fresh.farColumnCompact(1, (cx >> 1) + 30, (cz >> 1) + 30, new FarColumn()); return 0; });
+                    began = cpu.getCurrentThreadCpuTime();
+                    made = 0;
+                    for (int level = 1; level <= 3; level++) for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++, made++) {
+                        int l = level, x = (cx >> l) + i, z = (cz >> l) + j;
+                        patiently(() -> { fresh.farColumnCompact(l, x, z, new FarColumn()); return 0; });
+                    }
+                    if (pass >= 0) far[pass] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
+                }
+                Arrays.sort(cube);
+                Arrays.sort(far);
+                System.out.printf(Locale.ROOT, "| %s %s | %.3f ms a cube (best %.3f) | %.2f ms a far column of levels 1 to 3 (best %.2f) |%n", place.name, TAG,
+                        cube[cube.length / 2], cube[0], far[far.length / 2], far[0]);
+            }
+        }
+    }
+}

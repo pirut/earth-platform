@@ -65,6 +65,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final CityBridges bridges;
     @Nullable private final ClimateSource cityClimate;
     @Nullable private final WorldCoverSource cityCover;
+    @Nullable private final CityStreets streets;
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
@@ -83,6 +84,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         shoreContext.shed();
         shoreEvidence.shed();
         urbanMarkers.shed();
+        shedStreets();
     });
     private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
     private volatile MinecraftServer server;
@@ -120,6 +122,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         this.heights = this.skyline == null ? CityHeightSource.INFERRED : new CitySkyline(grid(), skyline, this::onTick);
         this.detailed = style.atLeast(Style.WATERFRONT_V2);
         this.bridges = this.detailed ? new CityBridges(source) : null;
+        this.streets = style.atLeast(Style.STREETS_V4) ? new CityStreets(this, source::query) : null;
         this.cityClimate = climate;
         this.cityCover = cover;
     }
@@ -136,7 +139,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case WATERFRONT_V2 -> ",cityStyle=waterfront-v2,cityHeights=city-heights-3dep-v1";
             case HORIZON_V3 -> ",cityStyle=horizon-v3,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
             // A change to what streets-v4 draws far away needs a new token here, or old far columns stay on disk.
-            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=" + heights.stamp();
+            case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=" + heights.stamp() + ",streets=v1";
         };
     }
     @Override public void prepareNear(int x, int z, boolean awaited) {
@@ -160,6 +163,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean horizonCities() { return style.atLeast(Style.HORIZON_V3); }
     @Override public boolean streetCities() { return style.atLeast(Style.STREETS_V4); }
     @Override public CityBridges bridges() { return bridges; }
+    @Override public CityStreets streets() { return streets; }
+    private void shedStreets() { if (streets != null) streets.shed(); }
+    @Override public String country(int x, int z) {
+        var p = grid().tryBlockCentre(x, z);
+        return p == null ? "" : CityRegions.at(p.latitude(), p.longitude());
+    }
+    @Override public BlockState[] cover(int x, int z) {
+        int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
+        Surface natural = super.surface(x, z, surfaceY(x, z), waterY(x, z), slope);
+        return new BlockState[] {natural.top(), natural.under()};
+    }
     @Override public CitySource.Features surroundings(int x0, int z0, int width) {
         if (!detailed) return null;
         // Fixed shoreline evidence windows are shared by nearby chunks and their far levels.

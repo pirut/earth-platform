@@ -284,7 +284,10 @@ final class CityBuilding {
             }
             h = floors * 3 + 2;
         }
-        ground = Math.max(terrain.land(x, z), terrain.water(x, z));
+        // In streets-v4 the ground floor is level with the street at the front, not with the ground under the middle.
+        int before = front == 0 ? outline.length - 2 : front - 2;
+        ground = terrain.streets() == null ? Math.max(terrain.land(x, z), terrain.water(x, z))
+                : terrain.streets().doorstep((outline[front] + outline[before]) / 2, (outline[front+1] + outline[before+1]) / 2);
         bottom = ground + feature.base();
         height = h - feature.base();
         top = ground + h;
