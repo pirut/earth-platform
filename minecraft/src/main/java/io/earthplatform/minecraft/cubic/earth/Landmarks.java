@@ -309,6 +309,19 @@ final class Landmarks {
             return false;
         }
 
+        /**
+         * Whether the horizon makes up no district in a cell: where a landmark is, and right beside one that brings its own
+         * ground, whose quay counts as built-up land. Past 32 m a cell is more than that quay.
+         */
+        boolean clears(int i, int j) {
+            if (fills(i, j)) return true;
+            if (step > 32) return false;
+            for (int k = 0; k < places.size(); k++) if (places.get(k).mark.footing() == Landmark.Footing.SEA)
+                for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++)
+                    if (places.get(k).shape(seats.get(k), x0 + (i+di)*step, z0 + (j+dj)*step, step) != Shape.NONE) return true;
+            return false;
+        }
+
         /** Whether a mapped building makes way for a landmark. The same for each column it reaches into. */
         boolean claims(CitySource.Building building) {
             double minX = Double.MAX_VALUE, minZ = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;

@@ -794,9 +794,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             return (Math.abs(naturalGround[index + 1] - naturalGround[index - 1])
                     + Math.abs(naturalGround[index + 18] - naturalGround[index - 18])) / step;
         }
-        /** Whether a landmark fills a cell of the lattice, whose first row and column are its neighbours'. */
+        /** Whether a landmark takes or clears a cell of the lattice, whose first row and column are its neighbours'. */
         boolean landmark(int index) {
-            return landmarks != null && landmarks.fills(index%18 - 1, index/18 - 1);
+            return landmarks != null && landmarks.clears(index%18 - 1, index/18 - 1);
         }
         void sampled(int x, int z, int[] sample) {
             if (ground != null) {

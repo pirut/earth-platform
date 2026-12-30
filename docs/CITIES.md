@@ -38,6 +38,14 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 
 The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
 
+These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots:
+
+![The Statue of Liberty from its front, its right, above and at an angle](images/landmarks/statue-of-liberty-near.png)
+![Christ the Redeemer from his front, his right, above and at an angle](images/landmarks/christ-the-redeemer-near.png)
+![The Sydney Opera House from the north, the east, above and at an angle](images/landmarks/sydney-opera-house-near.png)
+
+The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

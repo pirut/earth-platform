@@ -16,9 +16,9 @@ final class SydneyOperaHouseModel {
     /** The highest shell and the top of the podium over the sea. */
     private static final double HEIGHT = 67, DECK = 13;
 
-    /** The edge of the podium. */
+    /** The edge of the podium, with the raised walk round its north end. */
     private static final double[] PODIUM = {
-            -81,-106, -56,-3, -59,13, -56,51, -39,55, -9,52, 2,30, 4,14, 20,34, 44,27, 55,19, 48,-10, 38,-23, 18,-105, 3,-126
+            -81,-106, -56,-3, -60,13, -59,52, -38,57, -6,55, 3,49, 4,36, 20,34, 44,27, 55,19, 48,-10, 38,-23, 18,-105, 3,-126
     };
     /** Back of the ridge, tip, left foot and right foot: each x, y, z. */
     private static final double[][] SHELLS = {
@@ -82,7 +82,8 @@ final class SydneyOperaHouseModel {
         }, (x, y, z) -> {
             double[] p = {x, y, z};
             double deep = SPHERE - length(minus(p, centre));
-            if (deep > 2) return over(mouth, p) < 3.6 ? glass : hall;
+            // Glass in the mouth, and closed behind and below, where the roof comes down to the podium.
+            if (deep > 2) return over(mouth, p) < 3.6 ? glass : over(rear, p) < 3 ? tile : hall;
             double[] from = minus(p, foot);
             double angle = Math.toDegrees(Math.atan2(dot(from, across), dot(from, a)));
             return length(from) > 9 && Math.floorMod((int) Math.floor(angle/3.2), 3) == 0 ? rib : tile;
@@ -107,6 +108,9 @@ final class SydneyOperaHouseModel {
         double steps = Math.floor(4 + Math.max(0, from-2)*.33);
         return along > 4 && along < 84 ? Math.min(DECK, steps) : DECK;
     }
+
+    /** Whether something mapped here is a piece of the building: what lines the podium belongs to it too. */
+    static boolean belongs(double x, double z) { return inside(x, z) || edge(x, z) < 12; }
 
     static boolean inside(double x, double z) {
         boolean in = false;

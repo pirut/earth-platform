@@ -44,7 +44,7 @@ record Landmark(String id, double latitude, double longitude, double bearing, Fo
                     once(ChristTheRedeemerModel::whole), null, (x, z, height) -> Math.hypot(x, z) < 14),
             // Its two halls differ in direction, so the model is laid out by the compass.
             new Landmark("sydney-opera-house", -33.8568, 151.2153, 0, Footing.SEA, 170,
-                    once(SydneyOperaHouseModel::whole), null, (x, z, height) -> SydneyOperaHouseModel.inside(x, z))
+                    once(SydneyOperaHouseModel::whole), null, (x, z, height) -> SydneyOperaHouseModel.belongs(x, z))
     );
 
     /** Models are the same for every world, and only made once somebody comes near. */

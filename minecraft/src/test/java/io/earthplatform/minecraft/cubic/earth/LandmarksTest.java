@@ -338,6 +338,30 @@ class LandmarksTest {
         }
     }
 
+    @Test void whatLinesThePodiumBelongsToTheOperaHouse() {
+        // The arcade on its west side, whose middle is just off the podium, and a pier by the quay.
+        assertTrue(OPERA.claim().takes(-66, -34, 5));
+        assertFalse(OPERA.claim().takes(-118, -132, 5));
+    }
+
+    @Test void noMadeUpDistrictStandsOnTheQuayOfALandmark() {
+        MercatorGrid grid = new MercatorGrid(1);
+        Landmarks marks = new Landmarks(grid, SEA);
+        for (Landmark mark : Landmark.ALL) for (int step : new int[] {16, 32, 64}) {
+            double[] at = grid.toBlock(mark.latitude(), mark.longitude());
+            Landmarks.Stamp stamp = marks.stamp(Math.floorDiv((int) at[0], step*16)*step*16, Math.floorDiv((int) at[1], step*16)*step*16, step, FLAT);
+            int beside = 0;
+            for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) {
+                boolean next = false;
+                for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) next |= stamp.fills(i+di, j+dj);
+                boolean quay = mark == OPERA && step <= 32;
+                assertEquals(quay ? next : stamp.fills(i, j), stamp.clears(i, j), mark.id() + " at " + step + ": " + i + ", " + j);
+                if (next && !stamp.fills(i, j)) beside++;
+            }
+            assertTrue(beside > 0, "something is beside it");
+        }
+    }
+
     @Test void nothingChangesAwayFromLandmarks() throws Exception {
         CityStyleFixtureTest.writeTown(save);
         try (var land = CityStyleFixtureTest.land()) {

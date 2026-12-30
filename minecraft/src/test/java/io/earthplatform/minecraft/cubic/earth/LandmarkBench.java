@@ -129,12 +129,12 @@ class LandmarkBench {
         if (opera) top = EarthGenerator.SEA + 67;
         int low = top - (opera ? 75 : liberty ? 100 : 60);
         Volume near = near(city, x-reach, z-reach, 2*reach, low, top+4);
-        double middle = opera ? top-30 : liberty ? top-46 : top-19, zoom = opera ? 3.1 : liberty ? 8.2 : 17;
+        double middle = opera ? top-30 : liberty ? top-46 : top-19, zoom = opera ? 3.1 : liberty ? 6.6 : 14;
         double eastish = opera ? -60 : 0;
         List<BufferedImage> four = List.of(
                 shot(near, x, middle, z, opera ? 0 : turn, 2, zoom, 720, "Front" + (opera ? ", from the north" : "")),
                 shot(near, x, middle, z, opera ? 90 : turn+90, 2, zoom, 720, opera ? "Side, from the east" : "Its right side"),
-                shot(near, x, middle, z, turn, 89.9, zoom, 720, "From above"),
+                shot(near, x - (opera ? 13 : 0), middle, z + (opera ? 35 : 0), turn, 89.9, zoom*(opera ? 1 : 1.2), 720, "From above"),
                 shot(near, x, middle, z, opera ? 60 : turn-35, 18, zoom*.95, 720, "Near, at an angle"));
         sheet(mark, "near", four, 2);
         if (!opera) {
@@ -147,8 +147,9 @@ class LandmarkBench {
         for (int level = 1; level <= 6; level++) {
             int wide = Math.max(reach*2, 40 << level), up = Math.max(60, 4 << level);
             Volume made = far(city, level, x-wide/2, z-wide/2, wide, top - (opera ? 75 : liberty ? 105 : 70), top + up);
-            double distance = 370 << (level-1);
-            far.add(shot(made, x, middle, z, opera ? 60 : turn-25, 4, zoom*.72, 480, "Level " + level + ", " + (1 << level) + " m voxels, seen from " + Math.round(distance/100)/10.0 + " km on"));
+            // The coarsest ones from further back, or one voxel would fill the picture.
+            double distance = 370 << (level-1), back = (opera ? .72 : .5)/(level < 5 ? 1 : level < 6 ? 1.5 : 2.4);
+            far.add(shot(made, x, middle, z, opera ? 60 : turn-25, 4, zoom*back, 480, "Level " + level + ", " + (1 << level) + " m voxels, seen from " + Math.round(distance/100)/10.0 + " km on"));
         }
         sheet(mark, "far", far, 3);
     }
@@ -226,6 +227,8 @@ class LandmarkBench {
         Graphics2D g = image.createGraphics();
         g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 15));
         g.setColor(new Color(20, 30, 40));
+        for (int i = 0; i < 9; i++) g.drawString(title, 9 + i%3, 19 + i/3);
+        g.setColor(Color.WHITE);
         g.drawString(title, 10, 20);
         g.dispose();
         return image;
