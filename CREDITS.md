@@ -130,6 +130,27 @@ License: [Public Data License 1.0](https://www.digital.go.jp/resources/open_data
 Zanaga, D., Van De Kerchove, R., Daems, D., et al. (2022). ESA WorldCover 10 m 2021 v200. https://doi.org/10.5281/zenodo.7254221
 License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: land cover classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by the surrounding wild land for terrain and used to infer distant city district silhouettes in horizon-v3.
 
+## Field boundaries: Fields of The World
+
+**What it gives Earth Platform:** The real outlines of farm fields, so that farm country is a patchwork of fields. Only in worlds set to `earth.farmland=fields-ftw2e-2024`; new worlds are not yet. These are a model's fields seen from space, not surveyed or legal parcels.
+
+**Thank you** to Taylor Geospatial and the Fields of The World contributors for mapping the world's fields and sharing them openly.
+
+**Attribution and license:**
+
+Fields of The World, Global Data 2nd Edition (2024 predictions), Taylor Geospatial and contributors. https://source.coop/ftw/global-data-2e
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); derived from modified Copernicus Sentinel data. Changes: field outlines are cut into one-block squares and each field is given a crop, a grass edge and in some countries a hedge or trees. The crops are chosen by the game, not read from the data.
+
+## Crop shares: Eurostat
+
+**What it gives Earth Platform:** How much of each region's farmland grows each crop, in worlds set to real fields.
+
+**Thank you** to Eurostat for publishing Europe's crop areas for anyone to reuse.
+
+**Attribution and license:**
+
+Source: Eurostat, [apro_cpshr](https://ec.europa.eu/eurostat/databrowser/view/apro_cpshr) (2023), reused under [Eurostat's copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice). Changes: the shares are Earth Platform's own adaptation of Eurostat data (regions added together, crops grouped and rounded). Eurostat is not responsible for this adaptation.
+
 ## Building heights far away: WSF 3D (downloaded while you play)
 
 **What it gives Earth Platform:** How tall the buildings are in every city on Earth, on a grid of about 90 m, for the distant skyline of worlds with the `streets-v4` city style.

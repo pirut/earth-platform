@@ -818,6 +818,8 @@ final class CityStreets {
                 double px = road.x() + t * dx, pz = road.z() + t * dz, distance = Math.hypot(bx - px, bz - pz);
                 double side = ((bx - road.x()) * dz - (bz - road.z()) * dx) / length, out = distance - design.reach(side);
                 if (out > BANK || distance > REACH) continue;
+                // Nor is there a bank where the path itself leaves no mark, as on a glacier.
+                if (CityPlan.path(road) && terrain.pathless(x0 + x, z0 + z, step)) continue;
                 if (least == null) {
                     least = new double[256];
                     most = new double[256];

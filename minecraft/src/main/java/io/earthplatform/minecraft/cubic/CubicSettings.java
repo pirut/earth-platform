@@ -5,6 +5,7 @@ import io.earthplatform.geography.globe.BuildingHeightMap;
 import io.earthplatform.geography.globe.BuildingHeightSource;
 import io.earthplatform.geography.globe.DiskCache;
 import io.earthplatform.geography.globe.CanopySource;
+import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
@@ -82,6 +83,7 @@ public final class CubicSettings {
     private static final UsgsElevation[] usgs = new UsgsElevation[UsgsElevation.Reading.values().length];
     private static WorldCoverSource cover;
     private static CanopySource canopy;
+    private static FieldShapes fields;
     /** The {@code earth.plants} pin of worlds whose cacti, bamboo and cherries grow by ecoregion realm and climate. */
     public static final String PLANT_REALMS = "realms-v1";
     private static final String DGM5_SUFFIX = "+" + Dgm5Elevation.ID;
@@ -211,7 +213,10 @@ public final class CubicSettings {
                 // Worlds keep coarse dirt unless they were made with it off.
                 if (!coarseDirt(properties)) earth.disableCoarseDirt();
                 // Worlds made before build 89 keep their farmland's brown fallow patches (#342).
-                if (FARMLAND_GREEN.equals(properties.getProperty("earth.farmland"))) earth.enableGreenFarmland();
+                // Worlds made with real fields (#343) keep their farmland green and draw each field on it.
+                String farmland = farmlandVersion(properties.getProperty("earth.farmland", ""), file);
+                if (!farmland.isEmpty()) earth.enableGreenFarmland();
+                if (FARMLAND_FIELDS.equals(farmland) && land != null) earth.enableFields(fields(), !Boolean.getBoolean("earthplatform.earth.offline"));
                 // Worlds made before build 91 keep rainforest wherever Köppen has it (#369).
                 if (TROPICS_SEASONAL.equals(properties.getProperty("earth.tropics"))) earth.enableSeasonalTropics();
                 // Worlds keep vanilla's cave lava depth unless they were made with another (#345).
@@ -299,6 +304,14 @@ public final class CubicSettings {
 
     /** The farmland pin of worlds made since build 89: all green, with no fallow patches of coarse dirt (#342). */
     static final String FARMLAND_GREEN = "green";
+    /** Green farmland with the real fields drawn on it (#343), and the data they are drawn from; set by hand so far. */
+    static final String FARMLAND_FIELDS = EarthGenerator.FARMLAND_FIELDS;
+
+    static String farmlandVersion(String value) {
+        if (value == null || value.isEmpty()) return "";
+        if (FARMLAND_GREEN.equals(value) || FARMLAND_FIELDS.equals(value)) return value;
+        throw new IllegalStateException("Unsupported earth.farmland '" + value + "'");
+    }
 
     /** The tropics pin of worlds made since build 91: rainforest climates on little rain or in dry ecoregions are seasonal (#369). */
     static final String TROPICS_SEASONAL = "seasonal";
@@ -392,6 +405,10 @@ public final class CubicSettings {
     static boolean isShoreV1(String value) { return EarthGenerator.SHORE_V1.equals(shoreVersion(value)); }
     static boolean isForestV1(String value) { return EarthGenerator.FOREST_V1.equals(forestVersion(value)); }
 
+    private static String farmlandVersion(String value, Path file) {
+        try { return farmlandVersion(value); }
+        catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.farmland '" + value + "' in " + file, failure); }
+    }
     private static String reliefVersion(String value, Path file) {
         try { return reliefVersion(value); }
         catch (IllegalStateException failure) { throw new IllegalStateException("Unsupported earth.relief '" + value + "' in " + file, failure); }
@@ -772,6 +789,7 @@ public final class CubicSettings {
         if (climate != null) { climate.close(); climate = null; }
         if (surfaceWater != null) { surfaceWater.close(); surfaceWater = null; }
         if (canopy != null) { canopy.close(); canopy = null; }
+        if (fields != null) { fields.close(); fields = null; }
         if (imagery != null) { imagery.close(); imagery = null; }
         if (buildingHeights != null) { buildingHeights.close(); buildingHeights = null; }
         if (copernicus != null) { copernicus.close(); copernicus = null; }
@@ -857,6 +875,12 @@ public final class CubicSettings {
             }
         }
         return canopy;
+    }
+
+    /** Field boundaries shared by every Earth world in this game, cached on disk beside the elevation tiles. */
+    public static synchronized FieldShapes fields() {
+        if (fields == null) fields = new FieldShapes(cacheFolder(), !Boolean.getBoolean("earthplatform.earth.offline"));
+        return fields;
     }
 
     /** Land cover shared by every Earth world in this game, cached on disk beside the elevation tiles. */

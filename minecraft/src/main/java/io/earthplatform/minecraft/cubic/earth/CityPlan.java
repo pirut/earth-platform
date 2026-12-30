@@ -39,6 +39,8 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
+        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
+        default boolean pathless(int x, int z, int step) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
         /** Heights, widths and paving of streets-v4; null in older styles. */
@@ -166,6 +168,7 @@ final class CityPlan {
                     : terrain.horizonCities() && !(step >= 4 && rank < 3 || step >= 8 && rank < 5) ? CityRoads.design(r, rank, scale) : null;
             // A town paved from front to front keeps its small streets to the last mapped level.
             if ((step >= 4 && rank < 3 || step >= 8 && rank < 5) && (design == null || design.section == null || !design.section.paved())) continue;
+            boolean path = path(r);
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
             double extent = design == null ? radius + (rank >= 3 && rank < 7 && !r.dirt() ? 2 : rank >= 7 || r.bridge() ? 1 : 0)
                     : design.extent;
@@ -187,6 +190,7 @@ final class CityPlan {
                 if (design != null && !design.contains(dist, signed)) continue;
                 // A mapped lawn or water beyond the pavement ends the paving of a town centre.
                 if (streets != null && dist > radius+design.verge && !CityStreets.open(features.waterfront(), (int)Math.floor(bx), (int)Math.floor(bz))) continue;
+                if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1), step)) continue;
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
                         px, pz, Math.min(r.before() + t*length, r.after() + (1-t)*length),
@@ -273,6 +277,9 @@ final class CityPlan {
         if (cells[i] == null) cells[i] = new Cell();
         return cells[i];
     }
+
+    /** A footpath or track, which some ground takes no mark of. */
+    static boolean path(Road r) { return !r.bridge() && (rank(r.kind()) == 1 || r.kind().equals("track")); }
 
     static int rank(String kind) {
         return switch (kind) {

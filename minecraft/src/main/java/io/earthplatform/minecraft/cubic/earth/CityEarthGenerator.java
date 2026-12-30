@@ -315,6 +315,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return p == null ? 0 : p.latitude();
     }
     @Override public double scale(int x, int z) { return grid().groundMetresPerBlock(x, z); }
+    @Override public boolean pathless(int x, int z, int step) { return snowedUnder(x, z, step); }
 
     @Override public int realm(int x, int z) {
         var p = grid().tryBlockCentre(x, z);
@@ -408,7 +409,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     // stamped lot. The near surface is also used to choose individual trees at fine LODs.
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
-        Surface s = super.surface(x, z, y, water, slope);
+        Surface s = super.placementSurface(x, z, y, water, slope);
         if (s.trees() == 0) return s;
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
@@ -469,6 +470,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private static boolean open(CityPlan plan, int x, int z) {
         CityPlan.Cell c = plan.cells[(z & 15)*16 + (x & 15)];
         return c == null || c.open();
+    }
+
+    // No crops on roads or under buildings: the city is stamped over the ground after the fields are planted.
+    @Override protected boolean fieldsOpen(int x, int z) {
+        CityPlan.Cell cell = plan(x >> 4, z >> 4).cells[(z & 15)*16 + (x & 15)];
+        return cell == null || cell.keepsVegetation();
     }
 
     @Override protected int extraColumnTop(int cx, int cz) { return plan(cx, cz).highest; }

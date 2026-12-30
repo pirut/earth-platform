@@ -47,6 +47,7 @@ class CityStreetsTest {
         IntBinaryOperator water = (x, z) -> -100;
         java.util.function.IntFunction<String> border;
         boolean shore;
+        int ice = Integer.MAX_VALUE;
 
         Town(IntBinaryOperator land, String country, double latitude, boolean streets, Features features) {
             this.land = land;
@@ -65,6 +66,7 @@ class CityStreetsTest {
         @Override public CityStreets streets() { return streets; }
         @Override public String country(int x, int z) { return border == null ? country : border.apply(x); }
         @Override public boolean detailedCities() { return shore; }
+        @Override public boolean pathless(int x, int z, int step) { return x >= ice; }
 
         /** What the map gives for a square: as in the game, buildings that touch it and roads up to 18 blocks away. */
         Features local(int x0, int z0, int width) {
@@ -595,6 +597,21 @@ class CityStreetsTest {
         // Both centre lines lie in the square from 0 to 64, whose middle is Dutch.
         for (int x : new int[] {0, 52}) assertEquals(BRICKS, base(paving(town.cell(x, 26))));
         assertEquals(COBBLESTONE, base(paving(town.cell(156, 26))));
+    }
+
+    @Test void trackOverAGlacierLeavesNoBank() {
+        for (String kind : List.of("track", "path", "service")) {
+            var town = new Town((x, z) -> 64 + Math.floorMod(z, 7), "Switzerland", new Features(List.of(), List.of(road(-80, 8.5, 80, 8.5, kind, false, false, "Switzerland"))));
+            town.ice = 24;
+            var cells = town.area(0, 0, 48, 16);
+            int before = 0, on = 0;
+            for (int x = 0; x < 48; x++) for (var cell : cells[x]) if (cell != null) {
+                if (x < 24) before++;
+                else on++;
+            }
+            assertTrue(before > 24, kind + ": " + before);
+            assertEquals(kind.equals("service"), on > 0, kind + ": " + on);
+        }
     }
 
     @Test void dykeBesideAStreetIsNotCutBelowTheWater() {
