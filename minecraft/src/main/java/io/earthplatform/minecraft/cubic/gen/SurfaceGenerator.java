@@ -278,6 +278,12 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     protected boolean onlyNamedTrees(int x, int z) { return false; }
 
+    /** What grows on the ground of a column with soil in place of its biome's own grass and flowers, or null for those. */
+    @Nullable protected Undergrowth undergrowth(Surface surface, int x, int z) { return null; }
+
+    /** Whether no plant two blocks tall may be left with one half where a tree takes the other. Older worlds leave such halves. */
+    protected boolean wholePlants() { return false; }
+
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 
@@ -554,7 +560,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         if (water >= ground) return false;
         Column cached = kept(columnKey(x >> 4, z >> 4));
         Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
-        return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
+        return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL) || surface.top().is(Blocks.MOSS_BLOCK));
     }
 
     /** Ground and water packed as {@code (long) ground << 32 | (water & 0xFFFFFFFFL)} in a single lookup. */
