@@ -77,7 +77,7 @@ class MountainGroundTest {
                 last = snow;
             }
             double blue = share(world, bare, 200, BLUE), pale = share(world, bare, 200, Set.of(Blocks.CALCITE, Blocks.DIORITE));
-            assertTrue(blue > 0 && blue < 0.1, "blue " + blue);
+            assertTrue(blue < 0.02, "blue on gently sloping ice " + blue);
             assertTrue(pale > 0.75, "pale and grey ice " + pale);
             // The bare ice's biome has no snowfall, which would lie on it near and cover it far.
             for (int dx = 0; dx < 200; dx++) {
@@ -86,6 +86,17 @@ class MountainGroundTest {
             }
             world.generator.enableReliefV2();
             assertTrue(share(world, bare, 200, BLUE) > 0.5, "the pinned old rule is as blue as it was");
+        }
+    }
+
+    @Test void blueIsForCrevassesOnSteepIceNearBy() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 2600 - 0.5 * dx, (dx, dz) -> WorldCoverSource.SNOW_AND_ICE)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            double near = share(world, 700, 200, BLUE);
+            assertTrue(near > 0.01 && near < 0.15, "blue in an icefall " + near);
+            for (int voxel : new int[] {8, 32}) for (int dx = -40; dx < 40; dx++) for (int dz = -40; dz < 40; dz++)
+                assertFalse(BLUE.contains(at(world, dx * voxel, dz * voxel, 700, voxel).top().getBlock()), "a far voxel is no crevasse");
         }
     }
 

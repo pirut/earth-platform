@@ -68,7 +68,8 @@ final class MountainGround {
         // Crevasses open across the slope, where the ice steepens over a break; few show through the snow above.
         double open = Mth.clamp((slope - 0.08) / 0.4, 0, 1), crevasse = 1.3 - 0.75 * open + 0.5 * (1 - melt);
         double across = crevasse > 1.25 ? 0 : streak(noise, x + 911.3, z - 377.1, -downZ, downX, 5, 60, voxel);
-        if (across > crevasse) return across > crevasse + 0.25 ? BLUE_ICE : PACKED_ICE;
+        // A few blocks of blue would grow into bright flecks many blocks wide on far voxels: there a crevasse is only grey.
+        if (across > crevasse) return voxel >= 8 ? GREY_ICE : across > crevasse + 0.25 ? BLUE_ICE : PACKED_ICE;
         if (melt <= 0) return SNOW;
         // The last snow lies in long bands along the contour, more of it the nearer the snow line.
         double drift = streak(noise, x - 5021.7, z + 1733.9, -downZ, downX, 26, 210, voxel);
@@ -88,11 +89,13 @@ final class MountainGround {
      * @param share how wide the true margin is against the one {@code edge} was read over: under 1 for voxels wider than it
      */
     static boolean rocky(double lines, double melt, double edge, double share) {
-        double over = 1.05 - 0.25 * melt, line = over - 2.1 * edge;
+        // Out on clean ice only the highest lines: more of them read as short brown dashes strewn over it.
+        double over = 1.25 - 0.25 * melt, line = over - 2.3 * edge;
         if (share < 1 && edge > 0) {
-            // A wide voxel sees a margin wider than there is: thin its rock to what the true one has.
+            // A wide voxel sees a margin wider than there is, and on narrow ice both sides at once: thin its rock to what
+            // the true one has.
             double clear = 1 / (1 + Math.exp(over / LINES_SPREAD)), margin = 1 / (1 + Math.exp(line / LINES_SPREAD));
-            double wanted = clear + (margin - clear) * share;
+            double wanted = clear + (margin - clear) * share * Math.sqrt(share);
             line = LINES_SPREAD * Math.log((1 - wanted) / wanted);
         }
         return lines > line;
@@ -104,12 +107,10 @@ final class MountainGround {
         return dark ? kind < 0 ? TUFF : BASALT : kind < -0.2 ? ANDESITE : kind < 0.45 ? GRAVEL : TUFF;
     }
 
-    /** Bare ice: pale with thin blue bands down the flow, and grey where it is dirtier. */
+    /** Bare ice: pale, with thin paler bands down the flow, and grey where it is dirtier. Blue is for crevasses alone: as bands it strewed flecks. */
     static BlockState ice(Noise noise, int x, int z, double lines, double flowX, double flowZ, double melt, double edge, int voxel) {
-        // The bands are a few blocks across and a twentieth of the ice: wide voxels leave them out, which its mean
-        // colour hardly shows, rather than speckle with them.
+        // The bands are a few blocks across: wide voxels leave them out rather than speckle with them.
         double fine = voxel >= 8 ? 0 : streak(noise, x + 217.9, z + 88.4, flowX, flowZ, 6, 130, voxel);
-        if (fine > 0.7) return PACKED_ICE;
         double broad = Math.max(170, 5 * voxel), tone = 0.6 * lines - 0.4 * fine + 0.5 * noise.at(x / broad - 9.7, z / broad + 3.1);
         return tone > 0.55 - 0.55 * melt - 0.5 * edge ? GREY_ICE : PALE_ICE;
     }
