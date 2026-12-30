@@ -20,7 +20,8 @@ import java.util.*;
  * while the game does: every item that is a volcano or a kind of volcano by any statement not marked wrong, or that has
  * a number in the Smithsonian's Global Volcanism Program (property P1886), and its place on Earth. Left out are mud, sand and
  * asphalt volcanoes, submarine ones and seamounts, volcanic necks, plugs and pipes, items dated only to before the
- * Pliocene, and those that are no more than a small cone or vent on the side of a mountain.
+ * Pliocene, and those that are no more than a small cone or vent on the side of a mountain. Two mistakes in the data are
+ * put right by hand: see {@link #WRONG} and {@link #MOVED}.
  *
  * <p>Run it from the {@code minecraft} folder with Java 21: {@code java scripts/Volcanoes.java [report.tsv]}. The report
  * holds each item's number, name, place, kinds and whether it was kept. Wikidata changes from day to day, so a new run
@@ -42,6 +43,11 @@ public class Volcanoes {
     private static final Set<String> SMALL = Set.of("Q1142381", "Q1806785", "Q2143039", "Q6151660", "Q100365971", "Q11566951", "Q28231909", "Q56351568", "Q48770619", "Q123469891");
     /** Ages of which one is enough to keep a dated item: Pliocene, Zanclean, Piacenzian, Quaternary, Pleistocene and its parts, Holocene. */
     private static final Set<String> YOUNG = Set.of("Q76259", "Q146094", "Q212646", "Q26185", "Q25546", "Q498831", "Q492596", "Q25445");
+
+    /** Items that are called volcanoes but are not: Dillon Cone in New Zealand is greywacke. */
+    private static final Set<String> WRONG = Set.of("Q24998665");
+    /** Items placed too far from their summit, with the summit's place in the elevation data: Makian is listed some three kilometres off. */
+    private static final Map<String, String> MOVED = Map.of("Q587915", "0.317,127.393");
 
     public static void main(String[] args) throws Exception {
         Set<String> types = first(ask("SELECT ?c WHERE { ?c wdt:P279* wd:Q8072 }"));
@@ -71,12 +77,13 @@ public class Volcanoes {
             String item = place.getKey();
             List<String> is = kinds.getOrDefault(item, List.of()), aged = ages.getOrDefault(item, List.of());
             String reason = "kept";
-            if (is.stream().anyMatch(NEVER::contains)) reason = "mud, submarine or other";
+            if (WRONG.contains(item)) reason = "no volcano";
+            else if (is.stream().anyMatch(NEVER::contains)) reason = "mud, submarine or other";
             else if (is.stream().anyMatch(k -> ROOTS.contains(called.getOrDefault(k, List.of("")).getFirst().toLowerCase(Locale.ROOT)))) reason = "root";
             else if (!numbered.contains(item) && is.stream().filter(types::contains).allMatch(SMALL::contains)) reason = "small";
             else if (!numbered.contains(item) && !aged.isEmpty() && aged.stream().noneMatch(YOUNG::contains)) reason = "old";
             why.merge(reason, 1, Integer::sum);
-            for (String at : place.getValue()) {
+            for (String at : MOVED.containsKey(item) ? List.of(MOVED.get(item)) : place.getValue()) {
                 String[] p = at.split(",");
                 double lat = Double.parseDouble(p[0]), lon = Double.parseDouble(p[1]);
                 report.add(item + "\t" + names.getOrDefault(item, List.of("")).getFirst() + "\t" + lat + "\t" + lon + "\t"

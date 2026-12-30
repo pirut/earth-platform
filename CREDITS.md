@@ -304,7 +304,7 @@ Licenses: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (HydroATLAS)
 
 **Thank you** to everyone who adds to Wikidata.
 
-**Attribution and license:** Volcanoes: [Wikidata](https://www.wikidata.org/), read on 2026-12-30. License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Changes: only the coordinates of some 3,800 volcanoes are kept, to three decimals of a degree; mud volcanoes, submarine ones, small vents and volcanoes dated only to before the Pliocene are left out. `minecraft/scripts/Volcanoes.java` makes the list.
+**Attribution and license:** Volcanoes: [Wikidata](https://www.wikidata.org/), read on 2026-12-30. License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Changes: only the coordinates of some 3,800 volcanoes are kept, to three decimals of a degree; mud volcanoes, submarine ones, small vents and volcanoes dated only to before the Pliocene are left out, as is one hill that is no volcano, and one volcano is moved to its summit. `minecraft/scripts/Volcanoes.java` makes the list.
 
 ## Red ground: NASA Blue Marble (bundled)
 

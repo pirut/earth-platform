@@ -25,6 +25,10 @@ class VolcanoesTest {
     @Test void volcanoesAreListedAndOtherLoneSummitsAreNot() {
         double[][] volcanoes = {{37.751, 14.993}, {43.353, 42.439}, {19.030, -97.268}, {-1.507, 29.450}, {-39.637, -71.502}, {-39.420, -71.940}, {-39.296, 174.064}, {13.257, 123.685}, {35.361, 138.728}};
         for (double[] at : volcanoes) assertTrue(near(at[0], at[1], 2000), at[0] + " " + at[1]);
+        // Makian, at its summit and not where Wikidata has it.
+        assertTrue(near(0.317, 127.393, 200) && !near(0.333, 127.367, 1000));
+        // Dillon Cone is greywacke.
+        assertFalse(near(-42.272, 173.224, 11_000));
         // Dachstein, Athos, Hermon, Psiloritis, Kinabalu, San Jacinto, Canigou, Olympus, Triglav, Matterhorn and Mont Blanc.
         double[][] others = {{47.475, 13.606}, {40.157, 24.327}, {33.416, 35.857}, {35.226, 24.771}, {6.075, 116.558}, {33.815, -116.679}, {42.519, 2.457}, {40.086, 22.359}, {46.378, 13.837}, {45.976, 7.658}, {45.833, 6.865}};
         for (double[] at : others) assertFalse(near(at[0], at[1], 11_000), at[0] + " " + at[1]);

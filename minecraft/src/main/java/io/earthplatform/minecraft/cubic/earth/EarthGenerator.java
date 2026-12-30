@@ -7712,7 +7712,8 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         if (feet[i] != 0) return feet[i];
         double top = -1e9, sum = 0;
-        for (int j = -2; j <= 2; j++) for (int k = -2; k <= 2; k++) top = Math.max(top, heightBy(list, i, k * 600, j * 600));
+        // The listed place may be a kilometre off the summit, and a sharp top is missed between points further apart than the tiles' own.
+        for (int j = -24; j <= 24; j++) for (int k = -24; k <= 24; k++) top = Math.max(top, heightBy(list, i, k * 50, j * 50));
         for (int k = 0; k < 16; k++) sum += heightBy(list, i, CONE_RADIUS * Math.cos(k * Math.PI / 8), CONE_RADIUS * Math.sin(k * Math.PI / 8));
         float foot = top - sum / 16 < CONE_RISE ? Float.POSITIVE_INFINITY : sum == 0 ? Float.MIN_VALUE : (float) (sum / 16);
         feet[i] = foot;

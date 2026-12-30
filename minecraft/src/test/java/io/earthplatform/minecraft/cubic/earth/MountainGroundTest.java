@@ -404,6 +404,19 @@ class MountainGroundTest {
             }
     }
 
+    /** A summit so sharp that it stands a kilometre over its foot only close to its top, and away from the listed place, still makes a cone. */
+    @Test void aSharpTopIsNotMissed() throws Exception {
+        for (int height : new int[] {1100, 900})
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 40.822, 14.426, (dx, dz) -> 500 + Math.max(0, height - 0.9 * Math.hypot(dx - 300, dz - 300)), (dx, dz) -> WorldCoverSource.BARE)) {
+                EarthGenerator earth = world.generator;
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                earth.enableReliefV3();
+                for (int dx = -300; dx <= 900; dx += 100) for (int dz = -300; dz <= 900; dz += 100)
+                    if (Math.hypot(dx - 300, dz - 300) < 600) assertEquals(height > 1000, earth.cone(world.homeX + dx, world.homeZ + dz), height + " m at " + dx + " " + dz);
+            }
+    }
+
     /** Orizaba stands in mapped limestone: ground too steep for its ice is lava, with real slopes and at every level, not speckled with pale rock. */
     @Test void facesThroughAConesIceAreLavaToo() throws Exception {
         assertEquals(EarthMaps.CARBONATE, EarthMaps.get().rock(19.03, -97.27));
