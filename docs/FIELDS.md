@@ -13,11 +13,15 @@ The shares for four regions come from public crop areas. The other regions are e
 | Po valley | Lombardy, 2023: maize 35 %, grass and fodder 30 %, other cereals 25 %, soya 6 %, vegetables 3 % | Eurostat `apro_cpshr` |
 | US corn belt | Iowa, 2024: maize 12.9 million acres, soya beans 10.05, hay 1.07 | [USDA NASS state overview](https://www.nass.usda.gov/Quick_Stats/Ag_Overview/stateOverview.php?state=Iowa&year=2024) |
 
-Eurostat data may be reused with the source named ([Eurostat copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice)); USDA NASS figures are works of the US government.
+The shares in the game are our own adaptation of Eurostat data (regions added together, crops grouped and rounded); Eurostat is not responsible for this adaptation. Eurostat data may be reused with the source named and changes stated ([Eurostat copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice)); USDA NASS figures are works of the US government.
 
 Permanent grassland is not in these shares: WorldCover maps most of it as grassland, which the game draws as pasture already.
 
+Central Kansas is left out of the corn belt box: it is wheat country.
+
 A cereal field is drawn in late summer: six in ten ripe, three cut to stubble, one ploughed. Every crop is full grown, because a younger one would go on growing up close and leave its far colour behind. Carrot plants stand for sugar beet and vegetables, potato plants also for soya, large ferns for maize and sunflowers for rape.
+
+Where the ground is such that a two-block plant would lie in two cubes (one height in sixteen), a low one stands there instead: a fern for maize (ΔE 2 to the large ferns, up close) and a dandelion for rape (ΔE 16, visibly greener; no one-block plant comes nearer).
 
 ## Colours
 

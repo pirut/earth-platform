@@ -139,6 +139,14 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: lan
 Fields of The World, Global Data 2nd Edition (2024 predictions), Taylor Geospatial and contributors. https://source.coop/ftw/global-data-2e
 License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); derived from modified Copernicus Sentinel data. Changes: field outlines are cut into one-block squares and each field is given a crop, a grass edge and in some countries a hedge or trees. The crops are chosen by the game, not read from the data.
 
+## Crop shares: Eurostat
+
+**What it gives Earth Platform:** How much of each region's farmland grows each crop, in worlds set to real fields.
+
+**Attribution and license:**
+
+Source: Eurostat, [apro_cpshr](https://ec.europa.eu/eurostat/databrowser/view/apro_cpshr) (2023), reused under [Eurostat's copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice). Changes: the shares are Earth Platform's own adaptation of Eurostat data (regions added together, crops grouped and rounded). Eurostat is not responsible for this adaptation.
+
 ## Climate: CHELSA
 
 **What it gives Earth Platform:** The real climate of every place, which picks its biomes: jungle, savanna, taiga, tundra and everything between.

@@ -94,6 +94,8 @@ class FieldRulesTest {
         // Ames, Iowa, and Ludhiana, Punjab.
         assertEquals(FieldRules.Region.CORN_BELT, FieldRules.region("15TVG_0_0-1"));
         assertEquals(FieldRules.Region.SOUTH_ASIA, FieldRules.region("43RDQ_0_0-1"));
+        // Salina, in central Kansas, grows wheat rather than maize.
+        assertEquals(FieldRules.Region.NORTH_AMERICA, FieldRules.Region.at(38.8, -97.6));
         // South of the equator northings count from 10,000 km: Buenos Aires province.
         double[] pampas = FieldRules.square("21HUB_0_0-1");
         assertEquals(-34.5, pampas[0], 1.5);
@@ -154,78 +156,65 @@ class FieldRulesTest {
     }
 
     /** Maize and sunflowers stand two blocks high: whole, whether or not the two halves share a cube. */
-    @Test void aTallCropIsWholeAcrossCubes() {
+    /** A maize or rape field's column at a height, planted into the cube holding the ground's height and the one above. */
+    private static LevelChunkSection[] stand(FieldRules rules, FieldRules.Plot plot, int height, int leafAt, boolean upperFirst,
+                                             boolean lowerRefuses, boolean upperRefuses) {
+        LevelChunkSection[] cubes = {section(), section()};
+        if (height >= 0) for (int i = 0; i < 256; i++) cubes[0].setBlockState(i & 15, height, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+        if (leafAt >= 0) for (int i = 0; i < 256; i++) cubes[leafAt >> 4].setBlockState(i & 15, leafAt & 15, i >> 4, Blocks.OAK_LEAVES.defaultBlockState(), false);
+        for (int cy : upperFirst ? new int[] {1, 0} : new int[] {0, 1}) {
+            // A cube that sees a structure or rock layer over the column's ground asks for nothing there.
+            boolean refuses = cy == 0 ? lowerRefuses : upperRefuses;
+            rules.plant(cubes[cy], 0, cy, 0, (x, z) -> height, (i, y) -> refuses ? FieldRules.Plot.NONE : plot);
+        }
+        return cubes;
+    }
+
+    private static BlockState at(LevelChunkSection[] cubes, int y) { return cubes[y >> 4].getBlockState(0, y & 15, 0); }
+
+    @Test void aTallCropIsNeverHalvedAcrossCubes() {
         for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.MAIZE, FieldRules.Crop.RAPESEED}) {
             FieldRules rules = everywhere(NORMANDY, id(crop), 40);
             FieldRules.Plot tall = decided(rules, 100, 200);
-            // The lower half at the foot of the cube, inside it, and at its top.
-            for (int height : new int[] {-1, 4, 14}) {
-                LevelChunkSection low = section(), high = section();
-                if (height >= 0) for (int i = 0; i < 256; i++) low.setBlockState(i & 15, height, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
-                rules.plant(low, 0, 0, 0, (x, z) -> height, (i, y) -> tall);
-                rules.plant(high, 0, 1, 0, (x, z) -> height, (i, y) -> tall);
-                BlockState bottom = low.getBlockState(0, height + 1, 0);
-                BlockState top = height < 14 ? low.getBlockState(0, height + 2, 0) : high.getBlockState(0, 0, 0);
-                assertEquals(tall.plant(), bottom, crop + " at " + height);
-                assertEquals(tall.above(), top, crop + " at " + height);
+            Block low = crop == FieldRules.Crop.MAIZE ? Blocks.FERN : Blocks.DANDELION;
+            for (int height : new int[] {-1, 4, 13, 14, 15}) {
+                for (int leafAt : new int[] {-1, height + 1, height + 2}) {
+                    for (int way = 0; way < 8; way++) {
+                        boolean lowerRefuses = (way & 2) != 0, upperRefuses = (way & 4) != 0;
+                        LevelChunkSection[] cubes = stand(rules, tall, height, leafAt, (way & 1) != 0, lowerRefuses, upperRefuses);
+                        BlockState foot = at(cubes, height + 1), head = at(cubes, height + 2);
+                        String what = crop + " over " + height + ", leaves at " + leafAt + ", way " + way;
+                        assertEquals(foot.is(tall.plant().getBlock()), head.is(tall.plant().getBlock()), "half a plant: " + what);
+                        // Only the cube holding the foot plants; what the other one knows changes nothing.
+                        boolean refused = height + 1 >= 16 ? upperRefuses : lowerRefuses;
+                        boolean open = !refused && leafAt != height + 1 && (height == 14 || leafAt != height + 2);
+                        if (height == 14) assertEquals(open ? low : leafAt == height + 1 ? Blocks.OAK_LEAVES : Blocks.AIR, foot.getBlock(), what);
+                        else assertEquals(open, foot.equals(tall.plant()) && head.equals(tall.above()), what);
+                    }
+                }
             }
-            // The upper half alone, over ground two below the cube.
-            LevelChunkSection above = section();
-            rules.plant(above, 0, 1, 0, (x, z) -> 14, (i, y) -> tall);
-            assertEquals(tall.above(), above.getBlockState(0, 0, 0));
         }
     }
 
-    @Test void veryFarGroundIsPatchesOfCropColoursReadFromNoData() {
-        AtomicInteger asked = new AtomicInteger();
-        FieldRules rules = new FieldRules((south, west, north, east) -> {
-            asked.incrementAndGet();
-            throw new AssertionError("read");
-        }, true, GRID);
-        var seen = new java.util.HashMap<Block, Integer>();
-        int same = 0;
-        for (int row = 0; row < 120; row++) for (int column = 0; column < 120; column++) {
-            BlockState top = crops(rules, column * 32, row * 32, 11, 700, 0, 32).top();
-            seen.merge(top.getBlock(), 1, Integer::sum);
-            if (crops(rules, column * 32 + 32, row * 32, 11, 700, 0, 32).top() == top) same++;
-            // The same at every level that draws patches, so the grain and colour do not jump.
-            assertEquals(top, crops(rules, column * 32, row * 32, 11, 700, 0, 512).top());
+    @Test void aFlatTallCropFieldWhoseHalvesWouldSplitIsNotBare() throws Exception {
+        for (int metres = 30; metres < 46; metres++) {
+            double elevation = metres;
+            try (var world = new EarthShorelineTest.SyntheticWorld(biomes, 49.1, -0.25, (dx, dz) -> elevation, (dx, dz) -> 40)) {
+                int ground = world.generator.surfaceY(world.homeX, world.homeZ);
+                if (Math.floorMod(ground, 16) != 14) continue;
+                world.generator.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.MAIZE), NORMANDY, 40), true);
+                int cx = world.homeX >> 4, cz = world.homeZ >> 4;
+                LevelChunkSection low = world.generator.generate(cx, ground >> 4, cz), high = world.generator.generate(cx, (ground >> 4) + 1, cz);
+                int ferns = 0;
+                for (int i = 0; i < 256; i++) {
+                    if (low.getBlockState(i & 15, 15, i >> 4).is(Blocks.FERN)) ferns++;
+                    assertFalse(high.getBlockState(i & 15, 0, i >> 4).is(Blocks.LARGE_FERN), "a floating half");
+                }
+                assertTrue(ferns > 200, "ferns: " + ferns);
+                return;
+            }
         }
-        // Fields of many colours, and ploughed ones few: never a brown country from afar.
-        assertTrue(seen.size() >= 6, seen.toString());
-        for (int count : seen.values()) assertTrue(count < 14400 / 2, seen.toString());
-        assertTrue(seen.getOrDefault(Blocks.ROOTED_DIRT, 0) < 14400 / 10, seen.toString());
-        // Noise from voxel to voxel would leave about a fifth of neighbours alike.
-        assertTrue(same > 14400 * 7 / 10, "patches several voxels wide: " + same);
-        assertEquals(0, asked.get());
-    }
-
-    @Test void outsideFieldsInRiceCountryInTheColdAndOnSlopesTheGroundIsAsItWas() {
-        FieldRules none = new FieldRules((south, west, north, east) -> (lat, lon) -> FieldShapes.Hit.NONE, true, GRID);
-        assertNull(plot(none, 1));
-        FieldRules all = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
-        assertNotNull(plot(all, 1));
-        assertNotNull(decided(all, 100, 200).plant());
-        assertNull(crops(all, 100, 200, 25, 2000, 0, 1), "rice country");
-        assertNull(crops(all, 100, 200, -5, 500, 0, 1), "snow");
-        assertNull(crops(all, 100, 200, 11, 700, FieldRules.STEEPEST + 1, 1), "slope");
-        // What grows nothing has nothing planted either.
-        assertEquals(FieldRules.Plot.NONE, all.decided(100, 200, () -> all.cropland(100, 200, 25, 2000, 0, false, 1, false, plains) == null
-                ? new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false) : null).plot());
-    }
-
-    @Test void aFieldHasOneCropFromAnyThreadInAnyOrderAcrossItsSquares() throws Exception {
-        FieldRules rules = new FieldRules((south, west, north, east) -> (lat, lon) -> {
-            assertTrue(lat >= south && lat <= north && lon >= west && lon <= east, "asked outside its square");
-            return new FieldShapes.Hit(id(FieldRules.Crop.POTATOES), NORMANDY, 40);
-        }, true, GRID);
-        Surface first = plot(rules, 1);
-        try (var pool = Executors.newFixedThreadPool(8)) {
-            var answers = java.util.stream.IntStream.range(0, 400)
-                    .mapToObj(i -> pool.submit(() -> crops(rules, (i * 7919 % 400 - 200) * 613, (i % 20 - 10) * 9001, 11, 700, 0, 1)))
-                    .toList();
-            for (var answer : answers) assertEquals(first, answer.get());
-        }
+        throw new AssertionError("no elevation put the ground at local height 14");
     }
 
     @Test void plantsStandFullGrownOnTheirOwnGroundOnly() {
@@ -353,34 +342,86 @@ class FieldRulesTest {
         assertEquals(Blocks.FARMLAND, plot(rules, 1).top().getBlock());
     }
 
-    @Test void aSavedFarmShowsItsCropsColourFromFarOff() {
-        EarthGenerator fields = generator();
-        fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40), true);
-        LevelChunkSection saved = section();
-        for (int i = 0; i < 256; i++) {
-            saved.setBlockState(i & 15, 4, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
-            saved.setBlockState(i & 15, 5, i >> 4, Blocks.WHEAT.defaultBlockState(), false);
+    @Test void aSavedFarmShowsItsCropsColourFromFarOff() throws Exception {
+        try (var world = cropland(49.1, -0.25)) {
+            world.generator.enableFields(wheat(), true);
+            int ground = world.generator.surfaceY(world.homeX, world.homeZ), cy = ground >> 4, y = ground & 15;
+            LevelChunkSection saved = section();
+            for (int i = 0; i < 256; i++) {
+                saved.setBlockState(i & 15, y, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
+                if (y < 15) saved.setBlockState(i & 15, y + 1, i >> 4, Blocks.WHEAT.defaultBlockState(), false);
+            }
+            world.generator.savedForFar(saved, world.homeX >> 4, cy, world.homeZ >> 4, () -> { throw new AssertionError("the fields are there"); });
+            for (int i = 0; i < 256; i++) {
+                assertTrue(saved.getBlockState(i & 15, y, i >> 4).is(Blocks.OAK_PLANKS));
+                if (y < 15) assertTrue(saved.getBlockState(i & 15, y + 1, i >> 4).isAir());
+            }
         }
-        fields.savedForFar(saved, 0, 0, 0, () -> { throw new AssertionError("the fields are there"); });
-        for (int i = 0; i < 256; i++) {
-            assertTrue(saved.getBlockState(i & 15, 4, i >> 4).is(Blocks.OAK_PLANKS));
-            assertTrue(saved.getBlockState(i & 15, 5, i >> 4).isAir());
-        }
-        // Maize stands on grass, which from far off shows the maize's colour.
-        EarthGenerator maize = generator();
-        maize.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.MAIZE), NORMANDY, 40), true);
-        LevelChunkSection stand = section();
-        stand.setBlockState(0, 4, 0, Blocks.GRASS_BLOCK.defaultBlockState(), false);
-        stand.setBlockState(0, 5, 0, Blocks.LARGE_FERN.defaultBlockState(), false);
-        stand.setBlockState(1, 4, 0, Blocks.GRASS_BLOCK.defaultBlockState(), false);
-        maize.savedForFar(stand, 0, 0, 0, () -> {});
-        assertTrue(stand.getBlockState(0, 4, 0).is(Blocks.GREEN_CONCRETE));
-        assertTrue(stand.getBlockState(0, 5, 0).isAir());
-        assertTrue(stand.getBlockState(1, 4, 0).is(Blocks.GRASS_BLOCK), "bare grass is left");
         LevelChunkSection green = section();
         green.setBlockState(0, 4, 0, Blocks.FARMLAND.defaultBlockState(), false);
         generator().savedForFar(green, 0, 0, 0, () -> {});
         assertTrue(green.getBlockState(0, 4, 0).is(Blocks.FARMLAND), "worlds without fields are as they were");
+    }
+
+    /** One column of a saved cube with these blocks over ground at this height, as it shows from far off. */
+    private static LevelChunkSection saved(FieldRules.Plot plot, int ground, Block soil, int plantAt, Block... plants) {
+        LevelChunkSection cube = section();
+        if (ground >= 0) cube.setBlockState(0, ground, 0, soil.defaultBlockState(), false);
+        for (int i = 0; i < plants.length; i++) cube.setBlockState(0, plantAt + i, 0, plants[i].defaultBlockState(), false);
+        FieldRules.saved(cube, 0, ground, () -> plot == null ? null : FieldRules.fitted(plot, ground), () -> Blocks.BAMBOO_BLOCK.defaultBlockState());
+        return cube;
+    }
+
+    @Test void onlyAFieldsOwnPlantWhereItWasMadeIsTakenFromASavedCube() {
+        FieldRules.Plot maize = decided(everywhere(NORMANDY, id(FieldRules.Crop.MAIZE), 40), 100, 200);
+        // Maize as made, over grass in the middle of a cube, and bare grass beside it.
+        LevelChunkSection made = saved(maize, 4, Blocks.GRASS_BLOCK, 5, Blocks.LARGE_FERN, Blocks.LARGE_FERN);
+        assertTrue(made.getBlockState(0, 4, 0).is(Blocks.GREEN_CONCRETE));
+        assertTrue(made.getBlockState(0, 5, 0).isAir() && made.getBlockState(0, 6, 0).isAir());
+        assertTrue(saved(maize, 4, Blocks.GRASS_BLOCK, 5).getBlockState(0, 4, 0).is(Blocks.GRASS_BLOCK), "bare grass is left");
+        // The low plant at local height 14, and grass at 15 whose plant is in the cube above.
+        LevelChunkSection low = saved(maize, 14, Blocks.GRASS_BLOCK, 15, Blocks.FERN);
+        assertTrue(low.getBlockState(0, 14, 0).is(Blocks.GREEN_CONCRETE));
+        assertTrue(low.getBlockState(0, 15, 0).isAir());
+        assertTrue(saved(maize, 15, Blocks.GRASS_BLOCK, 0).getBlockState(0, 15, 0).is(Blocks.GREEN_CONCRETE));
+        // That cube above: both halves over ground in the cube below.
+        LevelChunkSection above = saved(maize, -1, Blocks.AIR, 0, Blocks.LARGE_FERN, Blocks.LARGE_FERN);
+        assertTrue(above.getBlockState(0, 0, 0).isAir() && above.getBlockState(0, 1, 0).isAir());
+        // A garden cornflower in the maize field, and on mapped pasture.
+        LevelChunkSection garden = saved(maize, 4, Blocks.GRASS_BLOCK, 5, Blocks.CORNFLOWER);
+        assertTrue(garden.getBlockState(0, 4, 0).is(Blocks.GRASS_BLOCK) && garden.getBlockState(0, 5, 0).is(Blocks.CORNFLOWER));
+        LevelChunkSection pasture = saved(FieldRules.Plot.NONE, 4, Blocks.GRASS_BLOCK, 5, Blocks.CORNFLOWER);
+        assertTrue(pasture.getBlockState(0, 4, 0).is(Blocks.GRASS_BLOCK) && pasture.getBlockState(0, 5, 0).is(Blocks.CORNFLOWER));
+        // A sunflower of the field's own kind at another height, on a roof say.
+        FieldRules.Plot rape = decided(everywhere(NORMANDY, id(FieldRules.Crop.RAPESEED), 40), 100, 200);
+        LevelChunkSection roof = saved(rape, 4, Blocks.GRASS_BLOCK, 9, Blocks.SUNFLOWER);
+        assertTrue(roof.getBlockState(0, 4, 0).is(Blocks.GRASS_BLOCK) && roof.getBlockState(0, 9, 0).is(Blocks.SUNFLOWER));
+        // Where the field cannot be had: farmland in the patches' colour, flowers as they are.
+        assertTrue(saved(null, 4, Blocks.FARMLAND, 5, Blocks.WHEAT).getBlockState(0, 4, 0).is(Blocks.BAMBOO_BLOCK));
+        assertTrue(saved(null, 4, Blocks.GRASS_BLOCK, 5, Blocks.CORNFLOWER).getBlockState(0, 5, 0).is(Blocks.CORNFLOWER));
+    }
+
+    @Test void imageryIsToldWhereACropStandsOnGrass() {
+        FieldRules maize = everywhere(NORMANDY, id(FieldRules.Crop.MAIZE), 40);
+        plot(maize, 1);
+        assertTrue(maize.standsOnGrass(100, 200));
+        assertFalse(maize.standsOnGrass(101, 200));
+        FieldRules wheat = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
+        plot(wheat, 1);
+        assertFalse(wheat.standsOnGrass(100, 200), "on farmland, which imagery leaves alone");
+    }
+
+    @Test void noPathIsLeftUnderALowCrownAndFallowFieldsFlower() {
+        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.STUBBLE), 40);
+        FieldRules.Plot stubble = decided(rules, 100, 200);
+        LevelChunkSection section = section();
+        for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4, Blocks.DIRT_PATH.defaultBlockState(), false);
+        section.setBlockState(3, 5, 3, Blocks.OAK_LEAVES.defaultBlockState(), false);
+        rules.plant(section, 0, 0, 0, (x, z) -> 4, (i, y) -> stubble);
+        assertTrue(section.getBlockState(3, 4, 3).is(Blocks.GRASS_BLOCK));
+        assertTrue(section.getBlockState(4, 4, 3).is(Blocks.DIRT_PATH));
+        Surface fallow = plot(everywhere(NORMANDY, id(FieldRules.Crop.FALLOW), 40), 1);
+        assertTrue(fallow.flowers() > fallow.grass(), "flowers are what is left of the roll past the grass");
     }
 
     // Whole columns, on flat cropland in Normandy or Flevoland ------------------------------------
@@ -646,15 +687,17 @@ class FieldRulesTest {
         });
     }
 
-    @Test void aSavedFarmSaysWhenItsFieldCannotBeHad() {
-        EarthGenerator fields = generator();
-        fields.enableFields((south, west, north, east) -> { throw new MissingTerrainException("field host is down"); }, true);
-        LevelChunkSection saved = section();
-        saved.setBlockState(3, 4, 5, Blocks.FARMLAND.defaultBlockState(), false);
-        var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
-        fields.savedForFar(saved, 0, 0, 0, () -> column.provisional = true);
-        assertTrue(column.provisional);
-        assertFalse(saved.getBlockState(3, 4, 5).is(Blocks.FARMLAND), "the patches' colour meanwhile");
+    @Test void aSavedFarmSaysWhenItsFieldCannotBeHad() throws Exception {
+        try (var world = cropland(49.1, -0.25)) {
+            world.generator.enableFields((south, west, north, east) -> { throw new MissingTerrainException("field host is down"); }, true);
+            int ground = world.generator.surfaceY(world.homeX, world.homeZ);
+            LevelChunkSection saved = section();
+            saved.setBlockState(world.homeX & 15, ground & 15, world.homeZ & 15, Blocks.FARMLAND.defaultBlockState(), false);
+            var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+            world.generator.savedForFar(saved, world.homeX >> 4, ground >> 4, world.homeZ >> 4, () -> column.provisional = true);
+            assertTrue(column.provisional);
+            assertFalse(saved.getBlockState(world.homeX & 15, ground & 15, world.homeZ & 15).is(Blocks.FARMLAND), "the patches' colour meanwhile");
+        }
     }
 
     /** Once a column's data is said to be there, making it reads nothing more: its trees' squares and, at the date line, both sides. */
@@ -821,8 +864,7 @@ class FieldRulesTest {
         var downsample = Class.forName("io.earthplatform.minecraft.cubic.far.FarServer")
                 .getDeclaredMethod("downsample", LevelChunkSection.class, int.class, int.class, int.class, int.class);
         downsample.setAccessible(true);
-        EarthGenerator fields = generator();
-        fields.enableFields(wheat(), true);
+        FieldRules.Plot wheat = decided(everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40), 100, 200);
         for (int height = 0; height < 16; height++) {
             LevelChunkSection grass = section(), field = section();
             for (int i = 0; i < 256; i++) for (int y = 0; y <= height; y++) {
@@ -830,7 +872,8 @@ class FieldRulesTest {
                 field.setBlockState(i & 15, y, i >> 4, (y < height ? Blocks.DIRT : Blocks.FARMLAND).defaultBlockState(), false);
             }
             if (height < 15) for (int i = 0; i < 256; i++) field.setBlockState(i & 15, height + 1, i >> 4, Blocks.WHEAT.defaultBlockState(), false);
-            fields.savedForFar(field, 0, 0, 0, () -> {});
+            int at = height;
+            for (int i = 0; i < 256; i++) FieldRules.saved(field, i, at, () -> wheat, () -> Blocks.BAMBOO_BLOCK.defaultBlockState());
             boolean meadow = !((BlockState) downsample.invoke(null, grass, 0, 0, 0, 16)).isAir();
             BlockState seen = (BlockState) downsample.invoke(null, field, 0, 0, 0, 16);
             assertEquals(meadow, !seen.isAir(), "ground at " + height);

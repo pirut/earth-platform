@@ -123,7 +123,8 @@ final class FieldRules {
             if (latitude >= 44.3 && latitude < 46 && longitude >= 7 && longitude < 13) return PO_VALLEY;
             if (latitude >= 30 && latitude < 44.3 && longitude >= -10 && longitude < 40) return MEDITERRANEAN;
             if (latitude >= 44.3 && latitude < 66 && longitude >= -10 && longitude < 60) return EUROPE;
-            if (latitude >= 37 && latitude < 47 && longitude >= -100 && longitude < -80.5) return CORN_BELT;
+            // Not central Kansas, south-west of the maize: that is wheat country.
+            if (latitude >= 37 && latitude < 47 && longitude >= -100 && longitude < -80.5 && !(latitude < 40 && longitude < -96.5)) return CORN_BELT;
             if (latitude >= 15 && longitude >= -140 && longitude < -52) return NORTH_AMERICA;
             if (latitude >= 5 && latitude < 37 && longitude >= 60 && longitude < 98) return SOUTH_ASIA;
             return ELSEWHERE;
@@ -258,6 +259,8 @@ final class FieldRules {
         /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
         long wanted;
         Plot plot = Plot.NONE;
+        /** The last column decided to have something standing on grass. */
+        long onGrass = NOWHERE;
         final long[] columns = new long[1 << 10];
         final FieldShapes.Hit[] hits = new FieldShapes.Hit[1 << 10];
         final boolean[] edged = new boolean[1 << 10];
@@ -281,9 +284,12 @@ final class FieldRules {
         }
 
         void decide(int x, int z, Plot made) {
+            if (made.plant() != null && made.soil() == Blocks.GRASS_BLOCK) onGrass = packed(x, z);
             if (wanted == packed(x, z)) plot = made;
         }
     }
+
+    private static final long NOWHERE = Long.MIN_VALUE;
 
     private static long packed(int x, int z) { return (long) x << 32 | z & 0xFFFFFFFFL; }
 
@@ -454,6 +460,7 @@ final class FieldRules {
     @Nullable Surface cropland(int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch,
                                Holder<Biome> plains) {
         Work now = work.get();
+        now.onGrass = NOWHERE;
         if (!now.reading || !grows(temperature, rain, slope, rocky)) return null;
         if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return patches(x, z, plains);
         FieldShapes.Hit hit;
@@ -494,11 +501,13 @@ final class FieldRules {
                 now.decide(x, z, new Plot(Blocks.ROOTED_DIRT, Blocks.HAY_BLOCK.defaultBlockState(), null, farColour(crop)));
                 return new Surface(plains, Blocks.ROOTED_DIRT.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
             }
+            // Noted, so that a path under a low crown can be turned to grass, as farmland is.
+            now.decide(x, z, new Plot(Blocks.DIRT_PATH, null, null, farColour(crop)));
             return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
         }
         // Rooted dirt grows no grass, and unlike coarse dirt is left as it is in every world.
         if (crop == Crop.PLOUGHED) return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
-        return new Surface(plains, grass(), dirt(), 0, 0, 0, crop == Crop.GRASS ? 450 : 250, crop == Crop.GRASS ? 0 : 90, false);
+        return new Surface(plains, grass(), dirt(), 0, 0, 0, crop == Crop.GRASS ? 450 : 250, crop == Crop.GRASS ? 0 : 340, false);
     }
 
     /**
@@ -507,6 +516,7 @@ final class FieldRules {
      */
     Surface pasture(Surface made, int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch) {
         Work now = work.get();
+        now.onGrass = NOWHERE;
         if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain, slope, rocky) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
         GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
         if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
@@ -584,19 +594,66 @@ final class FieldRules {
                 made.ferns(), made.broadleaf(), made.scrub());
     }
 
+    /** Whether the column being made was just decided to have something on grass, which imagery must not turn to soil. */
+    boolean standsOnGrass(int x, int z) { return work.get().onGrass == packed(x, z); }
+
+    /** The patches' colour at a column, for where its field cannot be had. */
+    BlockState patch(int x, int z, Holder<Biome> plains) { return patches(x, z, plains).top(); }
+
     /**
-     * The colour of the field at a column, for field ground in a saved cube seen from far off; null outside every
-     * field. Where the fields cannot be had it is the patches' colour, and {@code lacking} is told.
+     * A plot as it stands on ground at this height. A tall plant over ground at local height 14 would lie in two cubes,
+     * which cannot see each other, and whatever is in one half's place would leave the other alone: a low plant of much
+     * the same colour stands there instead. A fern is all but maize's colour; a dandelion is the nearest to rape's.
      */
-    @Nullable BlockState savedColour(int x, int z, Holder<Biome> plains, Runnable lacking) {
-        try {
-            FieldShapes.Hit hit = at(x, z, false);
-            return hit.inField() ? farColour(region(hit.name()).crop(hit.id())) : null;
-        } catch (Missing missing) {
-            lacking.run();
-            return patches(x, z, plains).top();
-        }
+    static Plot fitted(Plot plot, int ground) {
+        if (plot.above() == null || !(plot.plant().getBlock() instanceof DoublePlantBlock) || Math.floorMod(ground, 16) != 14) return plot;
+        Block low = plot.plant().is(Blocks.LARGE_FERN) ? Blocks.FERN : Blocks.DANDELION;
+        return new Plot(plot.soil(), low.defaultBlockState(), null, plot.farTop());
     }
+
+    /**
+     * One column of a saved cube as it shows from far off: where the column's plot still stands, at the height it was
+     * made, its ground shows the field's colour and its plant goes, as plants are not drawn from there. Anything else,
+     * such as a player's own flowers or a crop at another height, is left as it is.
+     *
+     * @param column  as {@code z * 16 + x}
+     * @param ground  the generated ground's height in this cube; it may be in the cube below
+     * @param plot    the column's plot, fitted to its ground, or null where its field cannot be had; asked at most once
+     * @param patches what farmland shows where the field cannot be had
+     * @return whether anything changed
+     */
+    static boolean saved(LevelChunkSection cube, int column, int ground, Supplier<Plot> plot, Supplier<BlockState> patches) {
+        if (ground < -2 || ground > 15) return false;
+        int x = column & 15, z = column >> 4;
+        BlockState soil = ground < 0 ? null : cube.getBlockState(x, ground, z);
+        boolean tilled = soil != null && soil.is(Blocks.FARMLAND);
+        // Grass at the top of the cube may have its plant in the next, out of sight from here.
+        boolean unseen = ground == 15 && soil.is(Blocks.GRASS_BLOCK);
+        boolean stem = sownAt(cube, x, ground + 1, z), top = sownAt(cube, x, ground + 2, z);
+        if (!tilled && !unseen && !stem && !top) return false;
+        Plot decided = plot.get();
+        if (decided == null) {
+            if (tilled) cube.setBlockState(x, ground, z, patches.get(), false);
+            boolean crop = stem && cube.getBlockState(x, ground + 1, z).getBlock() instanceof CropBlock;
+            if (crop) cube.setBlockState(x, ground + 1, z, Blocks.AIR.defaultBlockState(), false);
+            return tilled || crop;
+        }
+        if (decided.plant() == null || !sown(decided.plant()) || soil != null && !tilled && !soil.is(decided.soil())) return false;
+        boolean stood = false;
+        for (int y = ground + 1; y <= ground + (decided.above() == null ? 1 : 2); y++) {
+            if (y < 0 || y > 15 || !cube.getBlockState(x, y, z).is(decided.plant().getBlock())) continue;
+            cube.setBlockState(x, y, z, Blocks.AIR.defaultBlockState(), false);
+            stood = true;
+        }
+        // Harvested farmland keeps its field's colour; bare grass is left, unless its plant would be in the next cube.
+        boolean recolour = soil != null && (tilled || stood || unseen);
+        if (recolour) cube.setBlockState(x, ground, z, decided.farTop(), false);
+        return stood || recolour;
+    }
+
+    private static boolean sown(BlockState state) { return state.getBlock() instanceof CropBlock || fieldPlant(state); }
+
+    private static boolean sownAt(LevelChunkSection cube, int x, int y, int z) { return y >= 0 && y <= 15 && sown(cube.getBlockState(x, y, z)); }
 
     /** The plot of a column of a cube, as {@code z * 16 + x}, whose ground is at this height. */
     interface Plots { Plot at(int column, int ground); }
@@ -611,41 +668,41 @@ final class FieldRules {
         int y0 = cy << 4;
         boolean changed = false;
         for (int i = 0; i < 256; i++) {
-            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), y = ground.applyAsInt(x, z) + 1 - y0;
-            // From one below this cube: there only the upper half of a tall plant is in it.
-            if (y < -1 || y > 15) continue;
-            Plot plot = plots.at(i, y + y0 - 1);
-            if (plot.plant() == null) continue;
-            boolean tall = plot.plant().getBlock() instanceof DoublePlantBlock;
-            if (y < 0) {
-                if (tall && section.getBlockState(i & 15, 0, i >> 4).isAir()) {
-                    section.setBlockState(i & 15, 0, i >> 4, plot.above(), false);
-                    changed = true;
-                }
+            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), height = ground.applyAsInt(x, z), y = height + 1 - y0;
+            // A plant and the half above it are always in one cube, so only the cube holding its foot plants it.
+            if (y < 0 || y > 15) continue;
+            Plot plot = fitted(plots.at(i, height), height);
+            if (plot.plant() == null) {
+                if (plot.soil() == Blocks.DIRT_PATH) changed |= underCrown(section, i, y, plot.soil());
                 continue;
             }
+            boolean tall = plot.plant().getBlock() instanceof DoublePlantBlock;
             // The ground is in this cube unless the plant is at its foot; there the caller has answered for it.
             if (y > 0 && !section.getBlockState(i & 15, y - 1, i >> 4).is(plot.soil())) continue;
             BlockState here = section.getBlockState(i & 15, y, i >> 4);
             // Half a tall plant would break: none where something is in the way of its top.
-            if (tall && y < 15 && !section.getBlockState(i & 15, y + 1, i >> 4).isAir()) continue;
+            if (tall && !section.getBlockState(i & 15, y + 1, i >> 4).isAir()) continue;
             // Short grass and flowers that the ground's own scattering put there give way.
             if (!here.isAir() && !(here.canBeReplaced() && here.getFluidState().isEmpty())) {
-                // Farmland under a low crown turns to dirt at its first neighbour update.
-                if (y > 0 && plot.soil() == Blocks.FARMLAND && here.isSolid()) {
-                    section.setBlockState(i & 15, y - 1, i >> 4, grass(), false);
-                    changed = true;
-                }
+                if (plot.soil() == Blocks.FARMLAND) changed |= underCrown(section, i, y, plot.soil());
                 continue;
             }
             section.setBlockState(i & 15, y, i >> 4, plot.plant(), false);
             changed = true;
-            // A hedge is two high in places, but only where both halves are in one cube. A tall plant's top may be in the next.
+            // A hedge is two high in places, but only where both halves are in one cube.
             if (plot.above() != null && y < 15 && section.getBlockState(i & 15, y + 1, i >> 4).isAir()) {
                 section.setBlockState(i & 15, y + 1, i >> 4, plot.above(), false);
             }
         }
         if (changed) section.recalcBlockCounts();
+    }
+
+    /** Farmland or a path under something solid, such as a low crown, turns to dirt at its first neighbour update: grass instead. */
+    private static boolean underCrown(LevelChunkSection section, int column, int y, Block ground) {
+        int x = column & 15, z = column >> 4;
+        if (y <= 0 || !section.getBlockState(x, y - 1, z).is(ground) || !section.getBlockState(x, y, z).isSolid()) return false;
+        section.setBlockState(x, y - 1, z, grass(), false);
+        return true;
     }
 
     // The data -----------------------------------------------------------------------------------
@@ -807,7 +864,8 @@ final class FieldRules {
 
     /** Whether a block is a plant only a field's look puts on grass. */
     static boolean fieldPlant(BlockState state) {
-        return state.is(Blocks.LARGE_FERN) || state.is(Blocks.SUNFLOWER) || state.is(Blocks.CORNFLOWER);
+        return state.is(Blocks.LARGE_FERN) || state.is(Blocks.SUNFLOWER) || state.is(Blocks.CORNFLOWER) || state.is(Blocks.FERN)
+                || state.is(Blocks.DANDELION);
     }
 
     /**
