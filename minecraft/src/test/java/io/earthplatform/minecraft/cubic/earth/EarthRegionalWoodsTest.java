@@ -1119,39 +1119,27 @@ class EarthRegionalWoodsTest {
             }
     }
 
-    /** A forest that the maps end along a straight line ends in tongues on a cool mountain, near and far on the same columns; in warm lowland it stays as mapped. */
-    @Test void mountainForestsEndInTonguesAndNotAlongALine() throws Exception {
-        for (int base : new int[]{1600, 300}) for (int straight = 0; straight < 2; straight++) {
-            boolean alongX = straight == 0;
-            try (Forest at = new Forest(47.39, 12.57, 12, 20, 1500, ClimateSource.DFC, (dx, dz) -> (alongX ? dz : dx) > 0 ? WorldCoverSource.TREE_COVER : WorldCoverSource.GRASSLAND,
-                    (dx, dz) -> base + 0.25 * (dx + dz), EarthShorelineTest.biomes)) {
-                EarthGenerator[] made = {null, at.generator(1, (cx, cz) -> 12), at.generator(2, (cx, cz) -> 12)};
-                double[] spread = new double[3];
-                for (int version = 1; version <= 2; version++) {
-                    double sum = 0, squares = 0;
-                    int n = 0;
-                    for (int along = -300; along < 300; along += 10, n++) {
-                        int trees = 0;
-                        for (int off = -120; off < 120; off += 2)
-                            if (made[version].groundCover(at.x + (alongX ? along : off), at.z + (alongX ? off : along), 1) == WorldCoverSource.TREE_COVER) trees += 2;
-                        sum += trees;
-                        squares += (double) trees * trees;
-                    }
-                    spread[version] = Math.sqrt(squares / n - sum / n * sum / n);
-                }
-                int same = 0, all = 0, old = 0;
-                for (int along = -300; along < 300; along += 11) for (int off = -120; off < 120; off += 7) {
-                    int x = at.x + (alongX ? along : off), z = at.z + (alongX ? off : along), y = made[2].surfaceY(x, z);
-                    all++;
-                    if (made[2].surface(x, z, y, Integer.MIN_VALUE, 0, 1, null).trees() > 30 == made[2].surface(x, z, y, Integer.MIN_VALUE, 0, 8, null).trees() > 30) same++;
-                    if (made[1].surface(x, z, y, Integer.MIN_VALUE, 0, 1, null).trees() > 30 == made[1].surface(x, z, y, Integer.MIN_VALUE, 0, 8, null).trees() > 30) old++;
-                }
-                System.out.println("A straight forest edge at " + base + " m wanders " + spread[1] + " blocks in v1 and " + spread[2] + " in v2; " + same + " of " + all + " columns alike at voxels 1 and 8, " + old + " in v1");
-                // Near by every column reads a few blocks off, so that no edge follows the map's pixels: v1 differs there too.
-                assertTrue(same > all * 0.94 && same > old - all * 0.04, same + " of " + all + ", v1 " + old);
-                if (base == 300) assertEquals(spread[1], spread[2], 1e-9, "lowland");
-                else assertTrue(spread[2] > 15 && spread[2] > 3 * spread[1], spread[1] + " " + spread[2]);
+    /** At 8-block voxels, too, the crowns take their closed forest from the height their ground is drawn at, on both sides of the tree line. */
+    @Test void farCrownsAgreeWithTheirGroundAtTheTreeLine() throws Exception {
+        // Bumps that the coarser tiles of far ground smooth away, on a slope that crosses the tree line at home.
+        try (Forest at = new Forest(-45.42, 167.60, 1 + 900 * 0.0065, 6 + 900 * 0.0065, 2500, ClimateSource.ET, WorldCoverSource.TREE_COVER,
+                (dx, dz) -> 1100 + 0.1 * dx + 25 * Math.sin(dx / 7.0) * Math.sin(dz / 6.0), EarthShorelineTest.biomes)) {
+            EarthGenerator earth = at.generator(2, (cx, cz) -> 0);
+            int under = 0, over = 0, apart = 0;
+            int[] ground = new int[2];
+            for (int dx = -300; dx < 300; dx += 8) for (int dz = -300; dz < 300; dz += 8) {
+                int x = at.x + dx, z = at.z + dz;
+                earth.farGround(3, x, z, ground);
+                double warmest = earth.local(x, z, ground[0]).warmest();
+                if (Math.abs(warmest - 6) > 0.25) continue;
+                if (earth.local(x, z, earth.surfaceY(x, z)).warmest() < 6 != warmest < 6) apart++;
+                boolean wooded = earth.surface(x, z, ground[0], Integer.MIN_VALUE, 0, 8, null).trees() > 0;
+                assertEquals(warmest >= 6, wooded, "at " + warmest);
+                assertEquals(wooded, earth.farCanopy(x, z, 8) > 0, "crowns at " + warmest);
+                if (wooded) under++; else over++;
             }
+            System.out.println("Far columns within a quarter degree of the tree line: " + under + " under it, " + over + " over it, " + apart + " on its other side near by");
+            assertTrue(under > 100 && over > 100 && apart > 50, under + " " + over + " " + apart);
         }
     }
 }

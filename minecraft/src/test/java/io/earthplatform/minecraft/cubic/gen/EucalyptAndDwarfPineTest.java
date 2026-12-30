@@ -524,11 +524,12 @@ class EucalyptAndDwarfPineTest {
         var rock = new Surface(snowy, Blocks.STONE.defaultBlockState(), Blocks.STONE.defaultBlockState(), 0, 0, 0, 0, 0, false);
         // A pond a block or two deep, full to its bank, and a strip of rock, each across the cube borders at 0 and 16.
         java.util.function.BiPredicate<Integer, Integer> pond = (x, z) -> x >= -5 && x < 6 && z >= -5 && z < 6, strip = (x, z) -> x >= 14 && x < 18;
+        int[] asked = new int[1];
         var gen = new SurfaceGenerator(0, biomes, RandomSource.create(0)) {
             @Override protected boolean customTrees() { return true; }
             @Override protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface s, Tree k, long roll) { return Species.DWARF_PINE; }
             @Override protected void ground(int x, int z, int[] out) { out[0] = pond.test(x, z) ? 64 - (x & 1) : 65; out[1] = pond.test(x, z) ? 65 : DRY; }
-            @Override protected Surface surface(int x, int z, int ground, int water, int slope) { return strip.test(x, z) ? rock : pond.test(x, z) ? new Surface(snowy, dirt, dirt, 0, 0, 0, 0, 0, false) : turf; }
+            @Override protected Surface surface(int x, int z, int ground, int water, int slope) { asked[0]++; return strip.test(x, z) ? rock : pond.test(x, z) ? new Surface(snowy, dirt, dirt, 0, 0, 0, 0, 0, false) : turf; }
             @Override public String id() { return "test_pond"; }
             @Override public int seaLevel() { return 63; }
             @Override protected int shoreLevel() { return 63; }
@@ -546,6 +547,14 @@ class EucalyptAndDwarfPineTest {
         assertTrue(whole.values().stream().anyMatch(s -> s.contains("minecraft:snow")), "snow lies on them");
         assertEquals(List.of(), whole.keySet().stream().filter(p -> pond.test(p.getX(), p.getZ())).toList(), "in the pond");
         assertEquals(List.of(), whole.keySet().stream().filter(p -> strip.test(p.getX(), p.getZ())).toList(), "on the rock");
+        // Voxels of two blocks and more draw no mats, so planting them for those asks nothing of the ground under them.
+        var trees = new Trees(gen);
+        trees.place(-32, 48, -32, 31, 95, 31, false, false, (x, y, z, state, k) -> { throw new AssertionError("a mat afar"); });
+        int planting = asked[0];
+        trees.place(-32, 48, -32, 31, 95, 31, false, false, (x, y, z, state, k) -> {});
+        assertEquals(planting, asked[0]);
+        trees.place(-32, 48, -32, 31, 95, 31, false, (x, y, z, state, k) -> {});
+        assertTrue(asked[0] > planting + 100, "the soil is asked for when the mats are drawn: " + (asked[0] - planting));
     }
 
     /** Far terrain knows a tree by its kind alone, so what a kind may grow has to have that kind's leaves. */

@@ -386,9 +386,6 @@ public class EarthGenerator extends SurfaceGenerator {
         double frayLat, frayLon;
         int ecoX = Integer.MIN_VALUE, ecoZ = Integer.MIN_VALUE, ecoVal;
         int shadeX = Integer.MIN_VALUE, shadeZ = Integer.MIN_VALUE;
-        /** The column {@link #woodsShift} was last asked of, and its answer. */
-        int edgeX = Integer.MIN_VALUE, edgeZ, edgeZoom;
-        long edge;
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
         boolean cleared, nearCleared;
@@ -3133,58 +3130,11 @@ public class EarthGenerator extends SurfaceGenerator {
      * edge of a 10 m pixel. Water and the open sea are never taken from a neighbour: they come only from the column's
      * own reading, so no lone ground column turns into a pond.
      */
-    int groundCover(int x, int z, int voxel) {
+    private int groundCover(int x, int z, int voxel) {
         int code = landCover(x, z, voxel);
-        if (voxel == 1) {
-            int near = landCover(x + grain(x, z, 0x47524EL), z + grain(x, z, 0x47525AL), voxel);
-            if (near != WorldCoverSource.WATER && near != WorldCoverSource.NO_DATA) code = near;
-        }
-        if (!forestV2 || !woodsOrOpen(code)) return code;
-        long shift = woodsShift(x, z, voxel);
-        if (shift == 0) return code;
-        int there = landCover(x + (int) (shift >> 32) + (voxel == 1 ? grain(x, z, 0x47524EL) : 0), z + (int) shift + (voxel == 1 ? grain(x, z, 0x47525AL) : 0), voxel);
-        return woodsOrOpen(there) && treeCover(there) != treeCover(code) ? there : code;
-    }
-
-    /** The covers a mountain forest's edge lies between. */
-    private static boolean woodsOrOpen(int code) { return code == WorldCoverSource.TREE_COVER || code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.SHRUBLAND; }
-
-    /** Metres above the sea from which mountain forests' edges wander, and over which they come to do so in full. */
-    private static final double EDGE_HEIGHT = 800, EDGE_RISE = 300;
-
-    /**
-     * How far off, in blocks, a column of a cool mountain reads whether it is wooded, for forest v2: x in the high half, z in the
-     * low. The land cover and canopy maps have forests end along dead straight lines hundreds of metres long. Read some tens of
-     * metres up or down the slope, by noise, the edge climbs and falls in tongues, higher on ribs and lower on steep faces.
-     * Both maps are read off the same point, so a wood keeps its own clearings and height. The same at every distance.
-     */
-    private long woodsShift(int x, int z, int voxel) {
-        if (!forestV2 || quick() || climate == null) return 0;
-        ColumnMemo memo = columnMemo.get();
-        int zoom = voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM;
-        if (memo.edgeX == x && memo.edgeZ == z && memo.edgeZoom == zoom) return memo.edge;
-        long shift = woodsShift(x, z, survey(zoom));
-        memo.edgeX = x;
-        memo.edgeZ = z;
-        memo.edgeZoom = zoom;
-        return memo.edge = shift;
-    }
-
-    private long woodsShift(int x, int z, GlobalElevation dem) {
-        double cx = x + 0.5, cz = z + 0.5, metres = dem.metres(cx, cz), mpb = grid.groundMetresPerBlock(cx, cz);
-        if (!(metres > EDGE_HEIGHT) || !(mpb > 0)) return 0;
-        Local local = local(x, z, SEA + Mth.floor(metres));
-        double much = local == null ? 0 : Mth.clamp((metres - EDGE_HEIGHT) / EDGE_RISE, 0, 1) * Mth.clamp((15 - local.warmest()) / 2, 0, 1);
-        if (much <= 0) return 0;
-        double f = 24 / mpb, w = dem.metres(cx - f, cz), e = dem.metres(cx + f, cz), n = dem.metres(cx, cz - f), s = dem.metres(cx, cz + f);
-        double east = (e - w) / 48, south = (s - n) / 48, slope = Math.hypot(east, south);
-        double rib = Mth.clamp((metres - (w + e + n + s) / 4) / 24, -0.15, 0.15);
-        // Positive reads further down the slope, so that forest climbs here.
-        double down = 150 * patches.getValue(x / 150.0 + 21.7, z / 150.0 - 63.1) + 75 * patches.getValue(x / 47.0 - 8.3, z / 47.0 + 52.9)
-                + 180 * rib - 30 * Mth.clamp((slope - 0.7) / 0.5, 0, 1);
-        double lean = slope <= 0 ? 0 : -down * Math.min(1, slope / 0.15) / slope;
-        double dx = east * lean + 70 * patches.getValue(x / 120.0 - 77.7, z / 120.0 + 14.9), dz = south * lean + 70 * patches.getValue(x / 120.0 + 35.1, z / 120.0 + 91.3);
-        return (long) Math.round((float) (dx * much / mpb)) << 32 | Math.round((float) (dz * much / mpb)) & 0xFFFFFFFFL;
+        if (voxel > 1) return code;
+        int near = landCover(x + grain(x, z, 0x47524EL), z + grain(x, z, 0x47525AL), voxel);
+        return near == WorldCoverSource.WATER || near == WorldCoverSource.NO_DATA ? code : near;
     }
 
     /**
@@ -8010,11 +7960,6 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private double blended(int x, int z, boolean tallest) {
         if (quick() || canopy == null && canopyReadings == null) return -1;
-        if (forestV2) {
-            long shift = woodsShift(x, z, 1);
-            x += (int) (shift >> 32);
-            z += (int) shift;
-        }
         int ix = x - 8 >> 4, iz = z - 8 >> 4;
         double tx = (x - 8 - (ix << 4)) / 16.0, tz = (z - 8 - (iz << 4)) / 16.0, sum = 0, weight = 0;
         for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
@@ -8476,14 +8421,16 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * {@link #closedWoods} for the height of a tree, near or far, at a column the canopy map reads low. Far voxels take their
-     * climate at the elevation map's height, as they do nearer to within a few blocks, rather than fetching finer tiles.
+     * {@link #closedWoods} for the height of a tree, near or far, at a column the canopy map reads low. The climate is
+     * taken at the height the voxel's own surface was made with, or the two could lie on either side of the tree line.
      */
     private boolean closedWoods(int x, int z, int voxel) {
         int eco = ecoregion(x, z);
         if (EarthRegionalWoods.country(eco, 0) != EarthRegionalWoods.Country.NEW_ZEALAND || groundCover(x, z, voxel) != WorldCoverSource.TREE_COVER) return false;
-        int y = voxel == 1 ? surfaceY(x, z) : SEA + Mth.floor(survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM).metres(x + 0.5, z + 0.5));
-        Local local = local(x, z, y);
+        int[] ground = {0, 0};
+        if (voxel == 1) ground[0] = surfaceY(x, z);
+        else farGround(Integer.numberOfTrailingZeros(voxel), x, z, ground);
+        Local local = local(x, z, ground[0]);
         return local != null && closedWoods(eco, x, z, local);
     }
 

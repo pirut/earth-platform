@@ -125,27 +125,51 @@ final class Trees {
      * A tree standing at (x, y, z), its origin the block above the ground, turned {@code turn} quarters, snowed on
      * where it is cold, with {@code lift} blocks of trunk added under its crown.
      */
-    private record Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, int lift, boolean aquatic, long dry) {
+    private record Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, int lift, boolean aquatic, @Nullable Soil soil) {
         Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, boolean aquatic) {
             this(x, y, z, shape, turn, seed, snow, 0, aquatic);
         }
         Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, int lift, boolean aquatic) {
-            this(x, y, z, shape, turn, seed, snow, lift, aquatic, -1L);
+            this(x, y, z, shape, turn, seed, snow, lift, aquatic, null);
         }
 
-        /** Whether a creeping tree lies on a column, by the bits {@link #crept} noted when it was planted. */
-        boolean creepsOver(int gx, int gz) {
-            int dx = gx - x + MAT_REACH, dz = gz - z + MAT_REACH;
-            return dx >= 0 && dz >= 0 && dx < MAT_SIDE && dz < MAT_SIDE && (dry >>> dz * MAT_SIDE + dx & 1) != 0;
-        }
+        /** Whether a creeping tree lies on a column, by its chunk's {@link Soil}. */
+        boolean creepsOver(int gx, int gz) { return soil == null || Math.abs(gx - x) <= MAT_REACH && Math.abs(gz - z) <= MAT_REACH && soil.dry(gx, gz); }
 
         void place(int x0, int y0, int z0, int x1, int y1, int z1, IntBinaryOperator ground, TreeShape.Sink sink) {
             shape.place(x, y, z, turn, seed, snow, lift, x0, y0, z0, x1, y1, z1, ground, sink);
         }
     }
 
-    /** Blocks a creeping tree reaches each way at most, and across. */
-    private static final int MAT_REACH = 3, MAT_SIDE = 2 * MAT_REACH + 1;
+    /** Blocks a creeping tree reaches each way at most. */
+    private static final int MAT_REACH = 3;
+
+    /**
+     * Which columns under a chunk's creeping trees are dry with soil on top: rock, scree and the bed of a pond stay bare. Each
+     * is asked once, when a mat is first drawn there, as wide voxels never do, and the mats and cubes share its answer.
+     * Threads may ask at once: they find the same.
+     */
+    private final class Soil {
+        private static final int SIDE = 16 + 2 * MAT_REACH;
+        private final byte[] known = new byte[SIDE * SIDE];
+        private final int x0, z0;
+
+        Soil(int cx, int cz) {
+            x0 = (cx << 4) - MAT_REACH;
+            z0 = (cz << 4) - MAT_REACH;
+        }
+
+        boolean dry(int x, int z) {
+            int at = (z - z0) * SIDE + x - x0;
+            byte answer = known[at];
+            if (answer == 0) {
+                long gw = gen.groundAndWater(x, z);
+                int h = (int) (gw >> 32), water = (int) gw;
+                known[at] = answer = (byte) (water <= h && RegionalTrees.matSoil(gen.treeCoverAt(x, z, h, water).top()) ? 1 : 2);
+            }
+            return answer == 1;
+        }
+    }
 
     /** Shapes a tree chooses among for the one nearest the real forest's height. */
     private static final int CHOICES = 4;
@@ -365,36 +389,17 @@ final class Trees {
                 Planted tree = added((cx << 4) + dx, (cz << 4) + dz);
                 if (tree != null) trees.add(tree);
             }
-            crept(trees, cx, cz);
+            Soil soil = null;
+            for (int i = 0; i < trees.size(); i++) {
+                Planted t = trees.get(i);
+                if (!t.shape.creeping()) continue;
+                if (soil == null) soil = new Soil(cx, cz);
+                trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, soil));
+            }
             Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
             chunks.putIfAbsent(key, made);
             return made;
         });
-    }
-
-    /**
-     * Notes for a chunk's creeping trees which columns they lie on, dry ones with soil on top, once for every cube and
-     * distance: rock, scree and the bed of a pond stay bare. Neighbouring mats share a column's answer.
-     */
-    private void crept(List<Planted> trees, int cx, int cz) {
-        byte[] known = null;
-        int side = 16 + 2 * MAT_REACH, x0 = (cx << 4) - MAT_REACH, z0 = (cz << 4) - MAT_REACH;
-        for (int i = 0; i < trees.size(); i++) {
-            Planted t = trees.get(i);
-            if (!t.shape.creeping()) continue;
-            if (known == null) known = new byte[side * side];
-            long dry = 0;
-            for (int dz = -MAT_REACH; dz <= MAT_REACH; dz++) for (int dx = -MAT_REACH; dx <= MAT_REACH; dx++) {
-                int x = t.x + dx, z = t.z + dz, at = (z - z0) * side + x - x0;
-                if (known[at] == 0) {
-                    long gw = gen.groundAndWater(x, z);
-                    int h = (int) (gw >> 32), water = (int) gw;
-                    known[at] = (byte) (water <= h && RegionalTrees.matSoil(gen.treeCoverAt(x, z, h, water).top()) ? 1 : 2);
-                }
-                if (known[at] == 1) dry |= 1L << (dz + MAT_REACH) * MAT_SIDE + dx + MAT_REACH;
-            }
-            trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, dry));
-        }
     }
 
     /**
