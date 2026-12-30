@@ -51,6 +51,10 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     private final Map<String, CompletableFuture<float[]>> inFlight = new ConcurrentHashMap<>();
     private final LruMap<String, float[]> memory = new LruMap<>(32);
     private final int kept;
+    /** When a tile that a source which {@link #alwaysAnswers} refused, or failed to send, may be asked for again. */
+    private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
+    /** How long that is; shorter in tests. */
+    static volatile long refusedNanos = Duration.ofSeconds(30).toNanos();
 
     MercatorTileLayer(String id, String what, String threadName, TileCoverage coverage, int minZoom, Path cacheRoot, boolean allowNetwork,
                       int maxTilesInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
@@ -74,6 +78,12 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
 
     /** Whether a source tile is kept on disk gzipped, as raw floats are. */
     boolean gzip() { return false; }
+
+    /**
+     * Whether this source has every tile its {@link TileCoverage} lists, so a refusal, a 404 or an answer that is not a tile
+     * is a server in trouble: the tile then waits and is tried again, and is never made without the source nor marked absent.
+     */
+    boolean alwaysAnswers() { return false; }
 
     @Override public String id() { return id; }
 
@@ -182,7 +192,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     }
 
     /** The source tiles, read at once; null for one the server lacks. */
-    private List<float[]> load(List<Piece> pieces) {
+    final List<float[]> load(List<Piece> pieces) {
         List<float[]> out = new ArrayList<>(java.util.Collections.nCopies(pieces.size(), null));
         if (pieces.size() == 1) {
             out.set(0, tile(pieces.get(0)));
@@ -238,11 +248,22 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
             }
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " tile " + piece.file() + " not cached and network access is disabled");
-        byte[] bytes = files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
+        Long until = refusedUntil.get(piece.file());
+        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " failed to send " + piece.uri() + " a moment ago");
+        byte[] bytes;
+        try {
+            bytes = alwaysAnswers() ? files.fetch(piece.uri(), 0, MAX_BYTES) : files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
+        } catch (MissingTerrainException failed) {
+            // Such a service answers every tile at one path, so HostBackoff never counts enough of them to call it down.
+            if (alwaysAnswers()) pause(piece);
+            throw failed;
+        }
+        if (bytes == null && alwaysAnswers()) throw refused(piece, "a refusal");
         float[] decoded;
         try {
             decoded = bytes == null ? null : decode(piece, bytes);
         } catch (IOException malformed) {
+            if (alwaysAnswers()) throw refused(piece, "something other than a tile: " + malformed.getMessage());
             // The server answered with something other than a tile: not a missing tile to try again
             // later, but a source that is not working, which leaves the tile to the composite.
             return BROKEN;
@@ -259,6 +280,17 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
         }
         if (cached != null) DiskCache.save(cached, gzip() ? gzipped(bytes) : bytes);
         return decoded;
+    }
+
+    /** The tile is asked for again, but not before {@link #refusedNanos}, so a server answering wrongly is not flooded. */
+    private MissingTerrainException refused(Piece piece, String answer) {
+        pause(piece);
+        return new MissingTerrainException(what + " answered " + piece.uri() + " with " + answer);
+    }
+
+    private void pause(Piece piece) {
+        if (refusedUntil.size() >= 4096) refusedUntil.clear();
+        refusedUntil.put(piece.file(), System.nanoTime() + refusedNanos);
     }
 
     private static byte[] gzipped(byte[] bytes) throws IOException {
