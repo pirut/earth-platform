@@ -30,15 +30,19 @@ final class EarthShoreV2 {
     static final int WIDEST_VOXEL = 64;
 
     private final EarthGenerator earth;
+    /** Where the tide comes. Without land cover no column is beach or marsh, and none asks. */
+    final EarthTide tide;
 
-    EarthShoreV2(EarthGenerator earth) { this.earth = earth; }
+    EarthShoreV2(EarthGenerator earth) {
+        this.earth = earth;
+        tide = new EarthTide(earth, earth.landCover());
+    }
 
     void shed() {
         wetTiles.shed();
         tiles.shed();
         openWater.shed();
-        tidalWater.shed();
-        banks.shed();
+        tide.shed();
     }
 
     /** What a thread read last, and the arrays it reads into: neighbouring columns mostly ask for the same tiles. */
@@ -51,8 +55,6 @@ final class EarthShoreV2 {
         short[] tile;
         int openX, openZ;
         double[] open;
-        int bankX, bankZ;
-        float[] bank;
         final double[] planes = new double[PLANES];
     }
     private final ThreadLocal<Last> last = ThreadLocal.withInitial(Last::new);
@@ -204,17 +206,12 @@ final class EarthShoreV2 {
 
     /** Points across a tile, and blocks it looks round itself: as far as a beach is told from other bare ground. */
     static final int TILE = 64, LOOK = 352;
-    /**
-     * The planes: blocks to the sea; shares of bare ground and of marsh; metres of the survey, blurred a little and
-     * widely; and blocks the tide runs from the sea, over low sand, marsh and water alone, so not across a dike.
-     */
-    static final int D = 0, BARE = 1, MARSH = 2, RISE = 3, TALL = 4, TIDE = 5, PLANES = 6;
+    /** The planes: blocks to the sea; shares of bare ground and of marsh; metres of the survey, blurred a little and widely. */
+    static final int D = 0, BARE = 1, MARSH = 2, RISE = 3, TALL = 4, PLANES = 5;
     /** What a plane's shorts are multiples of. */
-    private static final double[] UNIT = {1 / 64.0, 1 / 16384.0, 1 / 16384.0, 1 / 64.0, 1 / 64.0, 1 / 64.0};
+    private static final double[] UNIT = {1 / 64.0, 1 / 16384.0, 1 / 16384.0, 1 / 64.0, 1 / 64.0};
     /** Metres from the water within which bare ground is beach. */
     static final double WIDEST = 250;
-    /** Metres over the sea from which sand and marsh keep the tide out, as a dike or a dune does. */
-    static final double DIKE = 3;
     private static final short[] NO_SHORE = new short[0];
 
     private record Tile(int x, int z, int voxel) {}
@@ -269,30 +266,22 @@ final class EarthShoreV2 {
         GlobalElevation dem = earth.shoreElevation(voxel);
         double[] sample = new double[3], d = new double[n * n];
         float[] land = new float[n * n], bare = new float[n * n], marsh = new float[n * n], rise = new float[n * n], dry = new float[n * n];
-        byte[] tidal = new byte[n * n];
         boolean any = false;
         for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
             int k = j * n + i;
             double px = (ox + i + 0.5) * spacing, pz = (oz + j + 0.5) * spacing;
-            if (earth.sea(dem, px, pz, voxel, sample, false)) { any = true; tidal[k] = OPEN_SEA; continue; }
+            if (earth.sea(dem, px, pz, voxel, sample, false)) { any = true; continue; }
             d[k] = 1e12;
             int code = earth.cover(px, pz, voxel);
-            if (water(code)) { tidal[k] = WATERY; continue; }
+            if (water(code)) continue;
             land[k] = 1;
             if (code == WorldCoverSource.BARE) bare[k] = 1;
-            boolean marshy = EarthGenerator.marshy(code);
-            if (marshy) marsh[k] = 1;
+            if (EarthGenerator.marshy(code)) marsh[k] = 1;
             double metres = dem.metres(px, pz);
             if (metres > 0) { rise[k] = (float) metres; dry[k] = 1; }
-            if ((marshy || code == WorldCoverSource.BARE) && metres <= DIKE) tidal[k] = LOW;
         }
         if (!any) return NO_SHORE;
         squaredDistances(d, n);
-        int[] tide = tide(tidal, n, spacing, (LOOK + spacing) * 5 / spacing, (i, j) -> {
-            double px = (ox + i / 2.0 + 0.5) * spacing, pz = (oz + j / 2.0 + 0.5) * spacing;
-            int code = earth.cover(px, pz, voxel);
-            return water(code) || (code == WorldCoverSource.BARE || EarthGenerator.marshy(code)) && dem.metres(px, pz) <= DIKE;
-        });
         Blur blur = new Blur(n, margin, (i, j) -> 11 / earth.metresPerBlock((Math.floorDiv(ox + i, TILE) + 0.5) * TILE * spacing, (oz + j + 0.5) * spacing) / spacing);
         float[] tall = blur.of(rise, 5), solid = blur.of(dry, 5);
         rise = blur.of(rise, 2); dry = blur.of(dry, 2);
@@ -307,7 +296,6 @@ final class EarthShoreV2 {
             put(tile, MARSH, k, marsh[k] / Math.max(0.02F, land[k]));
             put(tile, RISE, k, dry[k] < 0.01F ? 0 : rise[k] / dry[k]);
             put(tile, TALL, k, solid[k] < 0.01F ? 0 : tall[k] / solid[k]);
-            put(tile, TIDE, k, Mth.clamp((tide[at] / 5.0 - 0.5) * spacing, 0, LOOK));
         }
         return tile;
     }
@@ -316,67 +304,18 @@ final class EarthShoreV2 {
         tile[plane * (TILE + 1) * (TILE + 1) + k] = (short) Math.min(Short.MAX_VALUE, Math.round(value / UNIT[plane]));
     }
 
-    /** Kinds of point the tide starts from or crosses: the sea, other water, and low sand or marsh. */
-    static final byte OPEN_SEA = 1, WATERY = 2, LOW = 3;
-
-    interface Between { boolean low(int i, int j); }
-
-    /**
-     * Fifths of a step the tide runs to each point of a square grid, or {@code most} where it runs farther or never comes.
-     * Points it does not cross take it from their neighbours, but pass it on no farther.
-     *
-     * @param between whether the tide crosses a point half way between two, by twice their numbers: asked between
-     *                points far apart, where a dike could stand
-     */
-    static int[] tide(byte[] tidal, int n, int spacing, int most, Between between) {
-        int[] far = new int[n * n];
-        java.util.Arrays.fill(far, most);
-        it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue queue = new it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue(n * 4);
-        for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
-            int k = j * n + i;
-            if (tidal[k] != OPEN_SEA) continue;
-            far[k] = 0;
-            if (i > 0 && tidal[k - 1] != OPEN_SEA || i + 1 < n && tidal[k + 1] != OPEN_SEA || j > 0 && tidal[k - n] != OPEN_SEA || j + 1 < n && tidal[k + n] != OPEN_SEA) queue.enqueue(k);
-        }
-        // Whether the way to the next point east, and south, is barred: 0 not asked, 1 no, 2 yes.
-        byte[][] barred = {new byte[n * n], new byte[n * n]};
-        while (!queue.isEmpty()) {
-            int k = queue.dequeueInt(), i = k % n, j = k / n;
-            for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++) {
-                int a = i + di, b = j + dj, to = b * n + a, reach = far[k] + (di != 0 && dj != 0 ? 7 : 5);
-                if (a < 0 || b < 0 || a >= n || b >= n || reach >= far[to]) continue;
-                if (di != 0 && dj != 0) {
-                    // Past a corner only where both ways round it are open, or the tide would slip through a slanting dike.
-                    if (tidal[to] == 0 || tidal[j * n + a] == 0 || tidal[b * n + i] == 0) continue;
-                    if (spacing >= 16 && (barred(barred, tidal, n, between, i, j, a, j) || barred(barred, tidal, n, between, i, j, i, b)
-                            || barred(barred, tidal, n, between, a, j, a, b) || barred(barred, tidal, n, between, i, b, a, b))) continue;
-                } else if (spacing >= 16 && tidal[to] != 0 && barred(barred, tidal, n, between, i, j, a, b)) continue;
-                far[to] = reach;
-                if (tidal[to] != 0) queue.enqueue(to);
-            }
-        }
-        return far;
-    }
-
-    private static boolean barred(byte[][] known, byte[] tidal, int n, Between between, int i, int j, int a, int b) {
-        int k = Math.min(j, b) * n + Math.min(i, a);
-        byte[] way = known[i == a ? 1 : 0];
-        if (way[k] == 0) way[k] = (byte) (tidal[j * n + i] != LOW && tidal[b * n + a] != LOW || between.low(i + a, j + b) ? 1 : 2);
-        return way[k] == 2;
-    }
-
     /** Metres from the water within which bare ground is beach here: no farther than a tile looks. */
     private static double widest(double metresPerBlock) { return Math.min(WIDEST, LOOK * metresPerBlock); }
 
     // Wide water and wide sand ----------------------------------------------------------------------
 
-    /** Blocks between the points the share of sea round about is counted at. */
+    /** Blocks between the points the share of water round about is counted at. */
     private static final int OPEN_STEP = 256;
-    private final RotatingCache<Long, Float> openWater = new RotatingCache<>(1 << 12), tidalWater = new RotatingCache<>(1 << 12);
+    private final RotatingCache<Long, Float> openWater = new RotatingCache<>(1 << 12);
 
     private static long cell(int ix, int iz) { return (long) ix << 32 | iz & 0xFFFFFFFFL; }
 
-    /** The share of sea round a point, about half on an open straight coast; the same for every voxel. */
+    /** The share of water round a point, about half on an open straight coast; the same for every voxel. */
     private double open(int x, int z) {
         double gx = (double) x / OPEN_STEP, gz = (double) z / OPEN_STEP;
         int ix = Mth.floor(gx), iz = Mth.floor(gz);
@@ -391,63 +330,14 @@ final class EarthShoreV2 {
 
     private float openAt(int ix, int iz) {
         Float known = openWater.get(cell(ix, iz));
-        if (known == null) openWater.putIfAbsent(cell(ix, iz), known = (float) earth.openWater((double) ix * OPEN_STEP, (double) iz * OPEN_STEP, false));
+        if (known == null) openWater.putIfAbsent(cell(ix, iz), known = (float) earth.openWater((double) ix * OPEN_STEP, (double) iz * OPEN_STEP));
         return known;
     }
 
-    /** {@link #openAt} counting only sea the tide comes from, straight over low sand, marsh and water; -1 on ground it does not cross. */
-    private float tidalAt(int ix, int iz) {
-        Float known = tidalWater.get(cell(ix, iz));
-        if (known == null) tidalWater.putIfAbsent(cell(ix, iz), known = (float) earth.openWater((double) ix * OPEN_STEP, (double) iz * OPEN_STEP, true));
-        return known;
-    }
-
-    /** Blocks between the points of a bank's tile, and points across one. */
-    private static final int BANK_STEP = 16, BANK = OPEN_STEP / BANK_STEP + 1;
-    private final RotatingCache<Long, float[]> banks = new RotatingCache<>(1 << 11);
-
-    /** The share of sea the tide comes from round a point far from the water: high amid a wide sandbank, none behind a dike. */
-    private double bank(int x, int z) {
-        int cx = Math.floorDiv(x, OPEN_STEP), cz = Math.floorDiv(z, OPEN_STEP);
-        Last last = this.last.get();
-        float[] tile = last.bank;
-        if (tile == null || last.bankX != cx || last.bankZ != cz) {
-            tile = banks.get(cell(cx, cz));
-            if (tile == null) banks.putIfAbsent(cell(cx, cz), tile = computeBank(cx, cz));
-            last.bankX = cx; last.bankZ = cz; last.bank = tile;
-        }
-        double gx = (double) Math.floorMod(x, OPEN_STEP) / BANK_STEP, gz = (double) Math.floorMod(z, OPEN_STEP) / BANK_STEP;
-        int i = (int) gx, j = (int) gz, k = j * BANK + i;
-        return Mth.lerp2(gx - i, gz - j, tile[k], tile[k + 1], tile[k + BANK], tile[k + BANK + 1]);
-    }
-
-    /** Each point blends the corners the tide could come from straight, by nearness; points on an edge turn on the edge alone. */
-    private float[] computeBank(int cx, int cz) {
-        float[] tile = new float[BANK * BANK], corners = {tidalAt(cx, cz), tidalAt(cx + 1, cz), tidalAt(cx, cz + 1), tidalAt(cx + 1, cz + 1)};
-        if (Math.max(Math.max(corners[0], corners[1]), Math.max(corners[2], corners[3])) <= 0) return tile;
-        boolean[] low = new boolean[BANK * BANK];
-        for (int j = 0; j < BANK; j++) for (int i = 0; i < BANK; i++)
-            low[j * BANK + i] = earth.tidal((double) cx * OPEN_STEP + i * BANK_STEP, (double) cz * OPEN_STEP + j * BANK_STEP);
-        int most = BANK - 1;
-        for (int j = 0; j < BANK; j++) for (int i = 0; i < BANK; i++) {
-            double sum = 0, weight = 0;
-            for (int c = 0; c < 4; c++) {
-                int a = (c & 1) * most, b = (c >> 1) * most;
-                double near = (double) (most - Math.abs(i - a)) * (most - Math.abs(j - b));
-                if (near == 0 || corners[c] < 0 || !straight(low, i, j, a, b)) continue;
-                sum += near * corners[c];
-                weight += near;
-            }
-            tile[j * BANK + i] = weight == 0 ? 0 : (float) (sum / weight);
-        }
-        return tile;
-    }
-
-    private static boolean straight(boolean[] low, int i, int j, int a, int b) {
-        int steps = Math.max(Math.abs(a - i), Math.abs(b - j));
-        for (int s = 1; s < steps; s++)
-            if (!low[(j + Math.round((float) (b - j) * s / steps)) * BANK + i + Math.round((float) (a - i) * s / steps)]) return false;
-        return true;
+    /** Whether the tide comes to a column, over low sand, marsh and water alone, 0 to 1 ({@link EarthTide#at}). */
+    private double tide(int x, int z) {
+        GeoPoint point = earth.grid().tryGeographic(x + 0.5, z + 0.5);
+        return point == null ? 0 : tide.at(point.latitude(), point.longitude());
     }
 
     // The ground ----------------------------------------------------------------------------------
@@ -455,8 +345,8 @@ final class EarthShoreV2 {
     /**
      * A dry column's metres over the sea. Beach climbs from the water's edge by its distance to it, following the survey
      * blurred over its pixels, so the steps of the survey's sea mask are gone. Marsh does too, lower. Farther from the
-     * water both keep the survey, but where the tide comes they never lie under it. Ground under the sea's level that
-     * it does not reach, behind a dike or round a landlocked lake, keeps the survey too.
+     * water both keep the survey, but where the tide comes ({@link EarthTide}) they never lie under it. Ground under the
+     * sea's level that it does not reach, behind a dike or round a landlocked lake, keeps the survey too.
      *
      * @param masked how much of the survey here is its mask of the sea, 0 to 1, whose depth says nothing of the ground
      * @param out    {@code out[0]} takes how much of the ground's small relief to leave out, 0 to 1
@@ -465,29 +355,31 @@ final class EarthShoreV2 {
         out[0] = 0;
         if (metres >= 14) return metres;
         double[] f = last.get().planes;
-        boolean near = at(x, z, voxel, f);
-        double d = WIDEST, lifted = metres, tide = 0;
         // Sand that lies bare at low water is no deeper than the tide's range, but its survey may be: off Sankt Peter-Ording
-        // it has the bank's sand down to 11 metres under the sea. What the tide cannot reach is left out below, by the way to it.
-        double shallow = Mth.clamp((metres + 16) / 4, 0, 1);
-        if (near) {
-            double mpb = earth.metresPerBlock(x + 0.5, z + 0.5);
+        // it has the bank's sand down to 11 metres under the sea.
+        double d = WIDEST, lifted = metres, shallow = Mth.clamp((metres + 16) / 4, 0, 1), marshes = 0, tide = -1;
+        if (at(x, z, voxel, f)) {
+            double mpb = earth.metresPerBlock(x + 0.5, z + 0.5), left = LOOK - f[D];
             d = f[D] * mpb;
-            tide = Mth.clamp((LOOK - f[TIDE]) / 40, 0, 1) * Math.max(Math.max(shallow, Math.min(1, 2 * masked)), Mth.clamp((60 - d) / 30, 0, 1));
+            shallow = Math.max(shallow, Math.max(Math.min(1, 2 * masked) * Mth.clamp(left / 40, 0, 1), Mth.clamp((60 - d) / 30, 0, 1)));
+            marshes = Mth.clamp(left / 96, 0, 1);
             double low = Mth.clamp((22 - f[TALL]) / 10, 0, 1) * Mth.clamp((14 - metres) / 3, 0, 1);
             double flat = low * share(f[BARE]) * Mth.clamp((widest(mpb) - d) / 50, 0, 1) * Mth.clamp((9 - f[RISE]) / 3, 0, 1);
-            double marsh = low * share(f[MARSH]) * Mth.clamp((4 - f[RISE]) / 2, 0, 1) * Mth.clamp((LOOK - f[D]) / 96, 0, 1);
-            double reached = Mth.lerp(Mth.clamp(-metres, 0, 1), 1, tide);
-            out[0] = flat * reached;
-            lifted = Mth.lerp(Math.max(flat, marsh) * reached, metres, Mth.clamp(f[RISE], Math.min(flat >= marsh ? 1.5 : 1, d / 50), 0.3 + d / 12));
+            double marsh = low * share(f[MARSH]) * Mth.clamp((4 - f[RISE]) / 2, 0, 1) * marshes;
+            if (Math.max(flat, marsh) > 0) {
+                if (metres < 0) tide = shallow == 0 ? 0 : shallow * tide(x, z);
+                double reached = metres < 0 ? Mth.lerp(Math.min(-metres, 1), 1, tide) : 1;
+                out[0] = flat * reached;
+                lifted = Mth.lerp(Math.max(flat, marsh) * reached, metres, Mth.clamp(f[RISE], Math.min(flat >= marsh ? 1.5 : 1, d / 50), 0.3 + d / 12));
+            }
         }
+        // Ground a metre over the sea or higher never asks for the tide.
         double least = Math.min(1, d / 50);
-        if (lifted >= least) return lifted;
+        if (lifted >= least || shallow == 0) return lifted;
         int code = earth.cover(x, z, voxel);
-        if (code != WorldCoverSource.BARE && !EarthGenerator.marshy(code)) return lifted;
-        // The middle of a wide sandbank is no pit, though too far from water to be joined to it.
-        if (tide < 1 && shallow > 0 && code == WorldCoverSource.BARE) tide = Math.max(tide, shallow * Mth.clamp((bank(x, z) - 0.01) / 0.03, 0, 1));
-        return Mth.lerp(tide, lifted, least);
+        double kept = code == WorldCoverSource.BARE ? 1 : EarthGenerator.marshy(code) ? marshes : 0;
+        if (kept == 0) return lifted;
+        return Mth.lerp(kept * (tide >= 0 ? tide : shallow * tide(x, z)), lifted, least);
     }
 
     private static double share(double covered) { return Mth.clamp((covered - 0.3) / 0.3, 0, 1); }
@@ -509,17 +401,17 @@ final class EarthShoreV2 {
     private double wander(int x, int z) { return earth.shoreNoise(x / 97.0 + 7.7, z / 97.0 - 41.3); }
     private double fine(int x, int z) { return earth.shoreNoise(x / 11.0 - 3.1, z / 11.0 + 9.2); }
 
-    /** Whether a column is sand of a flat too wide for {@link #at}: low, level, mapped bare, with much water round about. */
+    /** Whether a column is sand of a flat too wide for {@link #at}: low, level, mapped bare, and the tide comes there. */
     private boolean wide(int x, int z, int y, int voxel, double steep) {
         return y <= EarthGenerator.SEA + 5 && earth.cover(x, z, voxel) == WorldCoverSource.BARE
                 && (voxel < 12 ? earth.broadSteep(x, z) : steep) < 0.3
-                && bank(x, z) + 0.01 * wander(x, z) + 0.005 * fine(x, z) + 0.005 * earth.shoreGrain(x, z) > 0.03 && !earth.inTown(x, z, voxel);
+                && !earth.inTown(x, z, voxel) && tide(x, z) + 0.3 * wander(x, z) + 0.15 * fine(x, z) + 0.2 * (earth.shoreGrain(x, z) - 0.5) > 0.5;
     }
 
     private Kind kind(int x, int z, int y, int voxel, double steep, double[] f) {
         double metres = earth.metresPerBlock(x + 0.5, z + 0.5), d = f[D] * metres;
         double wander = wander(x, z), fine = fine(x, z), grain = earth.shoreGrain(x, z) - 0.5;
-        if (d + 25 * wander + 8 * fine + 6 * grain > widest(metres) - 35) return wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
+        if (d + 25 * wander + 8 * fine + 6 * grain > widest(metres) - 37) return wide(x, z, y, voxel, steep) ? Kind.DUNE : Kind.NONE;
         boolean mapped = f[BARE] + 0.08 * wander + 0.06 * fine + 0.14 * grain > 0.5;
         if (!mapped && d > 14) return Kind.NONE;
         // The first dunes are mapped as sand too. The beach ends at their foot, and grass takes over up their face.

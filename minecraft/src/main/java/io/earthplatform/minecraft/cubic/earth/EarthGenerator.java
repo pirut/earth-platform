@@ -1769,7 +1769,10 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The cover of a point, with shore v1's waterline in a world on v2 too if asked. */
     private int coastCover(double x, double z, int voxel, boolean v1) {
-        return v1 && shoreV2(voxel) != null ? water(coverAt(x, z, voxel, null)) : cover(x, z, voxel);
+        if (!v1 || shoreV2(voxel) == null) return cover(x, z, voxel);
+        // The cover memo holds v2's answers, but a cell of one kind of land with no water near is the same in both.
+        int ix = (int) x, iz = (int) z, kind = ix == x && iz == z ? cellCover(coverMemo.get(), ix, iz, voxel) : CELL_WET;
+        return kind >= 0 ? kind : water(coverAt(x, z, voxel, null));
     }
 
     /**
@@ -6044,6 +6047,8 @@ public class EarthGenerator extends SurfaceGenerator {
             int overview = overview(grid.groundMetresPerBlock(x, z), voxel);
             low = Math.min(low, overview); high = Math.max(high, overview);
         }
+        // Across the date line the box would run round the globe.
+        if (east - west > 5) return false;
         // A point's cover is read a little to one side of it.
         double beyond = 8.0 * (1 << high) / WorldCoverSource.PIXELS_PER_DEGREE;
         for (int overview = low; overview <= high; overview++) {
@@ -6053,39 +6058,24 @@ public class EarthGenerator extends SurfaceGenerator {
         return true;
     }
 
-    /**
-     * Share of the sea among the land cover's water samples on sixteen lines out to 2048 blocks: about half on an open
-     * straight coast. Lakes that do not join the open sea count as land.
-     *
-     * @param tidal whether each line ends where the tide would stop ({@link #tidal}); then -1 for a point it does not cross
-     */
-    double openWater(double x, double z, boolean tidal) {
-        if (tidal && !tidal(x, z)) return -1;
+    /** Share of water among the land cover's water samples on sixteen lines out to 2048 blocks: about half on an open straight coast. */
+    double openWater(double x, double z) {
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         int wet = 0;
-        for (int k = 0; k < 16; k++) {
-            double dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8);
-            for (int r = 256, from = 0; r <= 2048; from = r, r += 256) {
-                boolean stopped = false;
-                for (int s = from + 16; tidal && !stopped && s <= r; s += 16) stopped = !tidal(x + dx * s, z + dz * s);
-                if (stopped) break;
-                double px = x + dx * r, pz = z + dz * r;
-                int sx = Mth.floor(px / spacing), sz = Mth.floor(pz / spacing);
-                long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
-                int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
-                if ((mask[NO_SEA.length + (bit >> 6)] >>> (bit & 63) & 1) != 0
-                        || (mask[bit >> 6] >>> (bit & 63) & 1) != 0 && joinsOpenSea(Mth.floor(px), Mth.floor(pz))) wet++;
-            }
+        for (int k = 0; k < 16; k++) for (int r = 256; r <= 2048; r += 256) {
+            int sx = Mth.floor((x + Math.cos(k * Math.PI / 8) * r) / spacing), sz = Mth.floor((z + Math.sin(k * Math.PI / 8) * r) / spacing);
+            long[] mask = coverWater(Math.floorDiv(sx, WATER_SAMPLES), Math.floorDiv(sz, WATER_SAMPLES));
+            int bit = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES), word = bit >> 6;
+            if (((mask[NO_SEA.length + word] | mask[word]) >>> (bit & 63) & 1) != 0) wet++;
         }
         return wet / 128.0;
     }
 
-    /** Whether the tide would cross a point: water, or sand and marsh lower than a dike, read as coarsely as the water samples. */
-    boolean tidal(double x, double z) {
-        GeoPoint point = grid.tryGeographic(x, z);
-        int code = point == null ? WorldCoverSource.NO_DATA : cover.code(point.latitude(), point.longitude(), WATER_OVERVIEW);
-        return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA
-                || (code == WorldCoverSource.BARE || marshy(code)) && plain[WATER_ZOOM].metres(x, z) <= EarthShoreV2.DIKE;
+    @Nullable WorldCoverSource landCover() { return cover; }
+    /** The survey the tide is held out by: one zoom for every voxel, so all see the same ground. */
+    double tideMetres(double latitude, double longitude) {
+        double[] block = grid.toBlock(latitude, longitude);
+        return plain[WATER_ZOOM].metres(block[0], block[1]);
     }
 
     /**
@@ -7793,7 +7783,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
-        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".2" : SHORE_V1));
+        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".3" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         return stamp.toString();
     }

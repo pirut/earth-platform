@@ -487,6 +487,98 @@ class EarthShoreV2Test {
         assertTrue(low(metres, cover, -1920, -1024, 2048, 4, polder, -4) > 8_000);
     }
 
+    /**
+     * The share of a bare polder four metres under the sea that shore v2 raises, from two blocks behind its dike on. Sea,
+     * 40 blocks of beach and a grass dike lie east of it.
+     *
+     * @param water blocks of water at the dike's inner foot; its bank, which v1 raises to it too, is not counted
+     */
+    private static double raised(double lat, double slope, int dike, int water, int size, int... levels) throws Exception {
+        DoubleBinaryOperator in = (x, z) -> (slope * z - x) / Math.hypot(1, slope);
+        DoubleBinaryOperator metres = (x, z) -> { double d = in.applyAsDouble(x, z); return d < 0 ? -5 : d < 40 ? 1 : d < 40 + dike ? 8 : -4; };
+        IntBinaryOperator cover = (x, z) -> {
+            double d = in.applyAsDouble(x, z);
+            return d < -900 ? WorldCoverSource.NO_DATA : d < 0 ? WorldCoverSource.WATER : d < 40 ? WorldCoverSource.BARE : d < 40 + dike ? WorldCoverSource.GRASSLAND
+                    : d < 40 + dike + water ? Math.abs(z) < 3000 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND : WorldCoverSource.BARE;
+        };
+        int all = 0, high = 0;
+        try (SyntheticWorld world = farNorth(lat, metres, cover)) {
+            EarthGenerator earth = world.generator;
+            EarthGenerator v1 = new EarthGenerator(1234L, EarthShorelineTest.biomes, earth.settings(), world.tiles, world.cover, null, null);
+            pin(earth, true);
+            pin(v1, false);
+            int[] out = new int[2];
+            for (int level : levels) {
+                int voxel = 1 << level, across = level == 0 ? size : 4 * size;
+                for (int dz = -across / 2 + voxel / 2; dz < across / 2; dz += voxel) for (int dx = -across - water + voxel / 2; dx < 0; dx += voxel) {
+                    if (in.applyAsDouble(dx, dz) < 42 + dike + (water > 0 ? water + 10 : 0)) continue;
+                    // At its foot the survey blends the dike's height in.
+                    double survey = earth.shoreElevation(voxel).metres(world.homeX + dx + 0.5, world.homeZ + dz + 0.5);
+                    if (survey > -3) continue;
+                    earth.farGround(level, world.homeX + dx, world.homeZ + dz, out);
+                    all++;
+                    if (out[0] <= SEA + survey + 1.5) continue;
+                    // Not where v1 has it as high: beside water it raises a few columns too.
+                    int now = out[0];
+                    v1.farGround(level, world.homeX + dx, world.homeZ + dz, out);
+                    if (now > out[0]) high++;
+                }
+            }
+        }
+        assertTrue(all > size * size / 4, "polder " + all);
+        return (double) high / all;
+    }
+
+    @Test
+    void narrowDikesKeepTheirPoldersLow() throws Exception {
+        for (double lat : new double[] {31, 36.2, 52.5}) for (double slope : new double[] {0, 0.15, 0.4}) for (int dike : new int[] {12, 16, 20, 25})
+            assertEquals(0, raised(lat, slope, dike, 0, 160, 0, 3, 4, 5, 6), dike + " blocks of dike at " + lat + " north, slope " + slope);
+    }
+
+    @Test
+    void waterBehindADikeIsNoSea() throws Exception {
+        // A canal, and a lake as wide as a bay.
+        for (int water : new int[] {60, 900}) for (int dike : new int[] {16, 40})
+            assertEquals(0, raised(52.5, 0.15, dike, water, 256, 0, 3, 4, 5, 6), water + " blocks of water behind " + dike + " of dike");
+    }
+
+    @Test
+    void groundIsTheSameWhateverWasAskedBefore() throws Exception {
+        // A lake that a channel joins to the sea so far off that v1's search finds it only from the lake's far end.
+        DoubleBinaryOperator metres = (x, z) -> x < 200 ? -4 : x > 9500 ? -5 : -3;
+        IntBinaryOperator cover = (x, z) -> x > 11000 ? WorldCoverSource.NO_DATA : x > 9500 || x > 200 && x < 8600 && Math.abs(z) < 1000 || x >= 8600 && Math.abs(z - 40) < 70 ? WorldCoverSource.WATER
+                : x <= 200 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = world(metres, cover, true)) {
+            EarthSettings settings = EarthSettings.at(36.2, -75.8);
+            EarthGenerator warm = again(world, settings);
+            EarthShoreV2 first = new EarthShoreV2(again(world, settings)), later = new EarthShoreV2(warm);
+            double[] out = new double[1];
+            for (int dx = 8000; dx > 0; dx -= 1024) { warm.joinsOpenSea(world.homeX + dx, world.homeZ - 96); later.lift(world.homeX + dx, world.homeZ - 96, -3, 1, 0, out); }
+            for (int voxel = 64; voxel >= 1; voxel /= 2) for (int dx = -600; dx < 200; dx += 80) for (int dz = -200; dz <= 200; dz += 80) {
+                double lift = first.lift(world.homeX + dx, world.homeZ + dz, -4, voxel, 0, out);
+                assertEquals(lift, later.lift(world.homeX + dx, world.homeZ + dz, -4, voxel, 0, out), "voxel " + voxel + " at " + dx + " " + dz);
+                assertEquals(-4, lift, "raised beside a lake, voxel " + voxel + " at " + dx + " " + dz);
+            }
+        }
+    }
+
+    @Test
+    void theTidesWayIsWorkedOutOnceAndOnlyForLowGround() throws Exception {
+        IntBinaryOperator bare = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        try (SyntheticWorld world = world((x, z) -> x > 0 ? -5 : -2, bare, true)) {
+            EarthShoreV2 shore = new EarthShoreV2(world.generator);
+            for (int dx = -2000; dx < 0; dx += 50) for (int voxel : new int[] {1, 16}) shore.lift(world.homeX + dx, world.homeZ, 2, voxel, 0, new double[1]);
+            assertEquals(0, shore.tide.made.get(), "tiles for ground two metres over the sea");
+            List<Future<Double>> asked = new ArrayList<>();
+            java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(8);
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                for (int t = 0; t < 8; t++) asked.add(pool.submit(() -> { start.await(); return shore.lift(world.homeX - 700, world.homeZ, -2, 1, 0, new double[1]); }));
+                for (Future<Double> one : asked) assertEquals(1, one.get());
+            }
+            assertEquals(1, shore.tide.made.get());
+        }
+    }
+
     /** A drawn coast far from home, where a block is a fraction of a metre. */
     private static SyntheticWorld farNorth(double lat, DoubleBinaryOperator metres, IntBinaryOperator cover) throws Exception {
         return new SyntheticWorld(EarthShorelineTest.biomes, lat, 20.2, metres, cover);

@@ -1,0 +1,282 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import io.earthplatform.geography.globe.RotatingCache;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
+import it.unimi.dsi.fastutil.longs.LongHeapPriorityQueue;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.util.Mth;
+
+/**
+ * Where the tide comes, for shore v2: which low sand and marsh it may raise to the sea's level, and which lies behind a
+ * dike or round a landlocked lake and keeps its survey.
+ *
+ * <p>The tide starts from the open sea and runs {@value #REACH} land cover pixels, from pixel to pixel side by side,
+ * over water and over sand and marsh no higher than a dike. The pixels are always the finest, about 9 metres across, so
+ * nothing else a pixel wide or wider lets it through, whichever way it runs. A square of {@value #SQUARE} by
+ * {@value #SQUARE} pixels is open sea if all of it is water and it joins the unmapped sea through such squares alone,
+ * side by side: a dike would show in them, and no canal is as wide. Where no way is found the ground keeps its survey.
+ *
+ * <p>Each answer is a pure function of the maps and a pixel's place, the same for every voxel, thread and order.
+ */
+final class EarthTide {
+    /** Pixels across a tile, how many the tide runs, those across a square of sea, and those it slackens over at the end. */
+    static final int TILE = 128, REACH = 256, SQUARE = 32, SLACK = 64;
+    /** Metres over the sea from which sand and marsh keep the tide out, as a dune does. */
+    static final double DIKE = 3;
+    private static final int PER = WorldCoverSource.PIXELS_PER_DEGREE;
+
+    private final EarthGenerator earth;
+    private final WorldCoverSource cover;
+
+    EarthTide(EarthGenerator earth, WorldCoverSource cover) { this.earth = earth; this.cover = cover; }
+
+    void shed() {
+        tiles.shed();
+        squares.shed();
+        joined.shed();
+        charts.shed();
+    }
+
+    private static long key(int row, int column) { return (long) row << 32 | column & 0xFFFFFFFFL; }
+
+    private static double latitude(long row) { return Mth.clamp(90 - (row + 0.5) / PER, -90, 90); }
+    private static double longitude(long column) { return (column + 0.5) / PER - 180; }
+
+    private static boolean water(int code) { return code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA; }
+
+    // The tide's way over the ground --------------------------------------------------------------
+
+    /** Tiles the tide leaves alone, and covers all over. */
+    private static final byte[] DRY = new byte[0], WHOLE = new byte[0];
+    /** At most 8 MB. */
+    private final RotatingCache<Long, byte[]> tiles = new RotatingCache<>(512);
+    private final ConcurrentHashMap<Long, CompletableFuture<byte[]>> tilesInFlight = new ConcurrentHashMap<>();
+    /** How many tiles were worked out. */
+    final java.util.concurrent.atomic.AtomicInteger made = new java.util.concurrent.atomic.AtomicInteger();
+
+    private static final class Last { long key = Long.MIN_VALUE; byte[] tile; }
+    private final ThreadLocal<Last> last = ThreadLocal.withInitial(Last::new);
+
+    /** Whether the tide comes to the land cover pixel at a place: 1, less near the end of its reach, or 0. */
+    double at(double latitude, double longitude) {
+        int row = Mth.clamp((int) Math.floor((90 - latitude) * PER), 0, 180 * PER - 1);
+        int column = Math.floorMod((int) Math.floor((longitude + 180) * PER), 360 * PER);
+        long key = key(row / TILE, column / TILE);
+        Last last = this.last.get();
+        if (last.key != key) { last.tile = tile(key); last.key = key; }
+        return last.tile == DRY ? 0 : last.tile == WHOLE ? 1 : last.tile[row % TILE * TILE + column % TILE] / (double) SLACK;
+    }
+
+    private byte[] tile(long key) {
+        byte[] known = tiles.get(key);
+        if (known != null) return known;
+        return RotatingCache.singleFlight(tilesInFlight, key, () -> {
+            byte[] tile = tiles.get(key);
+            if (tile == null) tiles.putIfAbsent(key, tile = compute((int) (key >> 32), (int) key));
+            return tile;
+        });
+    }
+
+    /** A tile, from its own pixels and all as far round it as the tide runs, so tiles agree along their edges. */
+    private byte[] compute(int tileRow, int tileColumn) {
+        made.incrementAndGet();
+        final int n = TILE + 2 * REACH, across = n / SQUARE;
+        int row = tileRow * TILE - REACH, column = tileColumn * TILE - REACH;
+        // A square all of water is water on the coarse map too: without any that may join the sea, the fine one is not read.
+        boolean[] sea = new boolean[across * across];
+        boolean any = false;
+        for (int j = 0; j < across; j++) for (int i = 0; i < across; i++)
+            any |= sea[j * across + i] = mayJoin(row / SQUARE + j, Math.floorDiv(column, SQUARE) + i);
+        if (!any) return DRY;
+        double[] latitudes = new double[n], longitudes = new double[n];
+        for (int i = 0; i < n; i++) { latitudes[i] = latitude(row + i); longitudes[i] = longitude(column + i); }
+        byte[] codes = new byte[n * n];
+        cover.codes(latitudes, longitudes, codes);
+        IntArrayFIFOQueue queue = new IntArrayFIFOQueue(4 * n);
+        short[] far = new short[n * n];
+        Arrays.fill(far, Short.MAX_VALUE);
+        for (int k = 0; k < sea.length; k++) sea[k] = sea[k] && allWater(codes, n, k / across * SQUARE * n + k % across * SQUARE) != LAND;
+        boolean[] asked = new boolean[sea.length];
+        for (int k = 0; k < sea.length; k++) if (sea[k] && !asked[k]) {
+            // Squares side by side join the sea or not together: the first one asks.
+            boolean joins = joins(row / SQUARE + k / across, Math.floorMod(Math.floorDiv(column, SQUARE) + k % across, 360 * PER / SQUARE));
+            asked[k] = true;
+            queue.enqueue(k);
+            while (!queue.isEmpty()) {
+                int at = queue.dequeueInt(), i = at % across, j = at / across;
+                if (joins) for (int b = 0; b < SQUARE; b++) Arrays.fill(far, (j * SQUARE + b) * n + i * SQUARE, (j * SQUARE + b) * n + (i + 1) * SQUARE, (short) 0);
+                for (int side = 0; side < 4; side++) {
+                    int a = i + (side == 0 ? 1 : side == 1 ? -1 : 0), b = j + (side == 2 ? 1 : side == 3 ? -1 : 0), next = b * across + a;
+                    if (a < 0 || b < 0 || a >= across || b >= across || !sea[next] || asked[next]) continue;
+                    asked[next] = true;
+                    queue.enqueue(next);
+                }
+            }
+        }
+        // 0 not asked, 1 lets the tide through, 2 does not.
+        byte[] open = new byte[n * n];
+        for (int k = 0; k < far.length; k++) if (far[k] == 0) queue.enqueue(k);
+        if (queue.isEmpty()) return DRY;
+        while (!queue.isEmpty()) {
+            int k = queue.dequeueInt(), i = k % n;
+            if (far[k] >= REACH) continue;
+            for (int side = 0; side < 4; side++) {
+                if (side == 0 && i == n - 1 || side == 1 && i == 0) continue;
+                int next = k + (side == 0 ? 1 : side == 1 ? -1 : side == 2 ? n : -n);
+                if (next < 0 || next >= far.length || far[next] != Short.MAX_VALUE || !open(open, codes, next, n, row, column)) continue;
+                far[next] = (short) (far[k] + 1);
+                queue.enqueue(next);
+            }
+        }
+        byte[] tile = new byte[TILE * TILE];
+        int least = SLACK, most = 0;
+        for (int j = 0; j < TILE; j++) for (int i = 0; i < TILE; i++) {
+            int k = (j + REACH) * n + i + REACH, run = far[k];
+            if (run == Short.MAX_VALUE && !open(open, codes, k, n, row, column)) {
+                // Grass at the edge of low sand: reached if all the open ground that touches it is, so never beside a polder.
+                run = -1;
+                for (int b = -n; b <= n; b += n) for (int a = -1; a <= 1; a++)
+                    if (far[k + b + a] != Short.MAX_VALUE || open(open, codes, k + b + a, n, row, column)) run = Math.max(run, far[k + b + a]);
+                if (run < 0) run = Short.MAX_VALUE;
+            }
+            byte value = tile[j * TILE + i] = (byte) Mth.clamp(REACH - run, 0, SLACK);
+            least = Math.min(least, value);
+            most = Math.max(most, value);
+        }
+        return most == 0 ? DRY : least == SLACK ? WHOLE : tile;
+    }
+
+    private boolean open(byte[] known, byte[] codes, int k, int n, int row, int column) {
+        if (known[k] == 0) {
+            int code = codes[k] & 0xFF;
+            known[k] = (byte) (water(code) || (code == WorldCoverSource.BARE || EarthGenerator.marshy(code))
+                    && earth.tideMetres(latitude(row + k / n), longitude(column + k % n)) <= DIKE ? 1 : 2);
+        }
+        return known[k] == 1;
+    }
+
+    // The open sea --------------------------------------------------------------------------------
+
+    private static final byte LAND = 1, SEA = 2, UNMAPPED = 3;
+    private final RotatingCache<Long, Byte> squares = new RotatingCache<>(1 << 14);
+    private final RotatingCache<Long, Boolean> joined = new RotatingCache<>(1 << 10);
+    private final ConcurrentHashMap<Long, CompletableFuture<Boolean>> joinedInFlight = new ConcurrentHashMap<>();
+
+    /** What a square's pixels are: {@link #UNMAPPED} all, {@link #SEA} all water or unmapped, or {@link #LAND} some other. */
+    private static byte allWater(byte[] codes, int width, int from) {
+        byte kind = UNMAPPED;
+        for (int j = 0; j < SQUARE; j++) for (int i = 0; i < SQUARE; i++) {
+            int code = codes[from + j * width + i] & 0xFF;
+            if (!water(code)) return LAND;
+            if (code != WorldCoverSource.NO_DATA) kind = SEA;
+        }
+        return kind;
+    }
+
+    private byte square(int row, int column) {
+        Byte known = squares.get(key(row, column));
+        if (known == null) {
+            double[] latitudes = new double[SQUARE], longitudes = new double[SQUARE];
+            for (int i = 0; i < SQUARE; i++) { latitudes[i] = latitude((long) row * SQUARE + i); longitudes[i] = longitude((long) column * SQUARE + i); }
+            byte[] codes = new byte[SQUARE * SQUARE];
+            cover.codes(latitudes, longitudes, codes);
+            squares.putIfAbsent(key(row, column), known = allWater(codes, SQUARE, 0));
+        }
+        return known;
+    }
+
+    /** Squares the search for the unmapped sea reads at most before it gives up. */
+    private static final int SEARCH = 1 << 14;
+
+    /** Whether a square joins the unmapped sea. It publishes its own answer alone, though the search crosses others. */
+    private boolean joins(int row, int column) {
+        Boolean known = joined.get(key(row, column));
+        if (known != null) return known;
+        return RotatingCache.singleFlight(joinedInFlight, key(row, column), () -> {
+            Boolean answer = joined.get(key(row, column));
+            if (answer == null) joined.putIfAbsent(key(row, column), answer = search(row, column));
+            return answer;
+        });
+    }
+
+    /** Follows the coarse map's shortest way to the unmapped sea first, over squares the finest pixels show to be all water. */
+    private boolean search(int row, int column) {
+        int chartRow = row / CHART, chartColumn = column / CHART, top = chartRow * CHART - AROUND, left = chartColumn * CHART - AROUND;
+        short[] chart = chart(chartRow, chartColumn);
+        BitSet seen = new BitSet(chart.length);
+        LongHeapPriorityQueue queue = new LongHeapPriorityQueue();
+        int start = (row - top) * WIDE + column - left;
+        seen.set(start);
+        if (chart[start] >= 0) queue.enqueue((long) chart[start] << 32 | start);
+        for (int read = 0; !queue.isEmpty() && read < SEARCH; read++) {
+            int k = (int) queue.dequeueLong(), i = k % WIDE, j = k / WIDE;
+            byte kind = square(top + j, Math.floorMod(left + i, 360 * PER / SQUARE));
+            if (kind == UNMAPPED) return true;
+            if (kind == LAND) continue;
+            for (int side = 0; side < 4; side++) {
+                int a = i + (side == 0 ? 1 : side == 1 ? -1 : 0), b = j + (side == 2 ? 1 : side == 3 ? -1 : 0), next = b * WIDE + a;
+                if (a < 0 || b < 0 || a >= WIDE || b >= WIDE || chart[next] < 0 || seen.get(next)) continue;
+                seen.set(next);
+                queue.enqueue((long) chart[next] << 32 | next);
+            }
+        }
+        return false;
+    }
+
+    /** The overview with one pixel to a square; squares across a chart, as far as it looks round itself, and in all. */
+    private static final int OVERVIEW = 5, CHART = 128, AROUND = 512, WIDE = CHART + 2 * AROUND;
+    /** At most 21 MB; one serves some 38 km of coast. */
+    private final RotatingCache<Long, short[]> charts = new RotatingCache<>(8);
+    private final ConcurrentHashMap<Long, CompletableFuture<short[]>> chartsInFlight = new ConcurrentHashMap<>();
+
+    private int coarse(int row, int column) {
+        if (row < 0 || row >= 180 * PER / SQUARE) return WorldCoverSource.SNOW_AND_ICE;
+        return cover.code(90 - (row + 0.5) * SQUARE / PER, (column + 0.5) * SQUARE / PER - 180, OVERVIEW);
+    }
+
+    /** Whether the coarse map lets a square join the unmapped sea; the finest pixels may still bar its way. */
+    private boolean mayJoin(int row, int column) {
+        if (!water(coarse(row, column))) return false;
+        column = Math.floorMod(column, 360 * PER / SQUARE);
+        int chartRow = row / CHART, chartColumn = column / CHART;
+        return chart(chartRow, chartColumn)[(row - chartRow * CHART + AROUND) * WIDE + column - chartColumn * CHART + AROUND] >= 0;
+    }
+
+    private short[] chart(int row, int column) {
+        short[] known = charts.get(key(row, column));
+        if (known != null) return known;
+        return RotatingCache.singleFlight(chartsInFlight, key(row, column), () -> {
+            short[] chart = charts.get(key(row, column));
+            if (chart == null) charts.putIfAbsent(key(row, column), chart = computeChart(row, column));
+            return chart;
+        });
+    }
+
+    /** Squares from each square to the unmapped sea by the coarse map, or -1 where none joins it in the chart. */
+    private short[] computeChart(int row, int column) {
+        short[] chart = new short[WIDE * WIDE];
+        IntArrayFIFOQueue queue = new IntArrayFIFOQueue(4 * WIDE);
+        for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
+            int code = coarse(row * CHART - AROUND + j, column * CHART - AROUND + i), k = j * WIDE + i;
+            // -2 is water no way has been found for yet.
+            chart[k] = (short) (code == WorldCoverSource.NO_DATA ? 0 : code == WorldCoverSource.WATER ? -2 : -1);
+            if (chart[k] == 0) queue.enqueue(k);
+        }
+        while (!queue.isEmpty()) {
+            int k = queue.dequeueInt(), i = k % WIDE;
+            for (int side = 0; side < 4; side++) {
+                if (side == 0 && i == WIDE - 1 || side == 1 && i == 0) continue;
+                int next = k + (side == 0 ? 1 : side == 1 ? -1 : side == 2 ? WIDE : -WIDE);
+                if (next < 0 || next >= chart.length || chart[next] != -2) continue;
+                chart[next] = (short) Math.min(Short.MAX_VALUE, chart[k] + 1);
+                queue.enqueue(next);
+            }
+        }
+        for (int k = 0; k < chart.length; k++) if (chart[k] == -2) chart[k] = -1;
+        return chart;
+    }
+}
