@@ -114,8 +114,8 @@ class IcelandicRiversTest {
     }
 
     @Test void theBundledDataLoadsWhole() {
-        assertEquals(113_741, IcelandicRivers.lineCount());
-        assertEquals(1_313_519, IcelandicRivers.vertexCount());
+        assertEquals(147_395, IcelandicRivers.lineCount());
+        assertEquals(1_360_303, IcelandicRivers.vertexCount());
         assertEquals(1_362, IcelandicRivers.waterfallCount());
     }
 
@@ -232,6 +232,79 @@ class IcelandicRiversTest {
         assertTrue(IcelandicRivers.nearest(grid, atSea[0], atSea[1], 1_000).isEmpty());
     }
 
+    /** Points on the middle of a wide river answer with that river, not with a wider stretch up or down it. */
+    @Test void coveringAnswersWithTheRiverUnderThePoint() {
+        MercatorGrid grid = new MercatorGrid(1);
+        for (GeoPoint falls : new GeoPoint[]{new GeoPoint(65.8147, -16.3846), new GeoPoint(65.8051, -16.3869),
+                new GeoPoint(64.3261, -20.1199), SKOGAFOSS}) {
+            double[] at = grid.toBlock(falls);
+            var river = IcelandicRivers.nearest(grid, at[0], at[1], 300).orElseThrow();
+            double x = river.x(), z = river.z();
+            int measured = 0;
+            for (int step = 0; step < 40; step++) {
+                var here = IcelandicRivers.covering(grid, x, z).orElseThrow();
+                assertTrue(here.distanceMetres() < 1, falls + " step " + step + ": " + here);
+                if (here.widthMetres().isPresent()) measured++;
+                // On to the next point of this line's middle.
+                var next = IcelandicRivers.nearest(grid, x + here.downstreamX() * 25, z + here.downstreamZ() * 25, 200)
+                        .orElseThrow();
+                x = next.x();
+                z = next.z();
+            }
+            assertTrue(measured > 0, falls.toString());
+        }
+    }
+
+    /**
+     * The Jokulsa a Fjollum flows north. Where the data claims to know its direction it must never point the other
+     * way; where the terrain model cannot tell, it has to say so.
+     */
+    @Test void theUpperJokulsaIsRightOrUnknown() {
+        MercatorGrid grid = new MercatorGrid(1);
+        // Along the river from below Vatnajokull to Dettifoss, and the branch the last version turned round.
+        for (GeoPoint point : new GeoPoint[]{new GeoPoint(65.16, -16.20), new GeoPoint(65.40, -16.20),
+                new GeoPoint(65.64, -16.20), new GeoPoint(65.70, -16.33), new GeoPoint(65.75, -16.35),
+                new GeoPoint(65.7938, -16.38), new GeoPoint(65.8147, -16.3846)}) {
+            double[] at = grid.toBlock(point);
+            for (int east = -20; east <= 20; east++) {
+                for (int south = -20; south <= 20; south++) {
+                    var here = IcelandicRivers.covering(grid, at[0] + east * 40, at[1] + south * 40).orElse(null);
+                    if (here != null && here.flowKnown() && here.widthMetres().orElse(0) > 100)
+                        assertTrue(here.downstreamZ() < 0.7, point + " " + here);
+                }
+            }
+        }
+    }
+
+    /** Where the terrain model shows the fall, the direction is stored as known and points down it. */
+    @Test void theRiverAtDettifossIsKnownToFlowNorth() {
+        MercatorGrid grid = new MercatorGrid(1);
+        double[] at = grid.toBlock(new GeoPoint(65.8147, -16.3846));
+        var river = IcelandicRivers.nearest(grid, at[0], at[1], 300).orElseThrow();
+        assertTrue(river.flowKnown() && river.downstreamZ() < 0, river.toString());
+    }
+
+    @Test void aNegativeRadiusFindsNothing() {
+        MercatorGrid grid = new MercatorGrid(1);
+        var river = at(grid, SELJALANDSFOSS, 100);
+        assertTrue(IcelandicRivers.nearest(grid, river.x(), river.z(), -1).isEmpty());
+        assertTrue(IcelandicRivers.nearest(grid, river.x(), river.z(), 0).isPresent());
+    }
+
+    /** A box far bigger than Iceland, whose middle the projection cannot turn back into a place, still has it all. */
+    @Test void aHugeDymaxionBoxHasEveryFall() {
+        BteDymaxionProjection grid = new BteDymaxionProjection();
+        double[] iceland = grid.toBlock(65, -19);
+        for (double[] shift : new double[][]{{0, 0}, {15_000_000, 0}, {-15_000_000, 0}, {0, 15_000_000},
+                {0, -15_000_000}, {25_000_000, 25_000_000}}) {
+            var found = IcelandicRivers.waterfalls(grid, Math.min(iceland[0], iceland[0] + 2 * shift[0]) - 2_000_000,
+                    Math.min(iceland[1], iceland[1] + 2 * shift[1]) - 2_000_000,
+                    Math.max(iceland[0], iceland[0] + 2 * shift[0]) + 2_000_000,
+                    Math.max(iceland[1], iceland[1] + 2 * shift[1]) + 2_000_000);
+            assertEquals(IcelandicRivers.waterfallCount(), found.size(), shift[0] + " " + shift[1]);
+        }
+    }
+
     /** Follows the lines downstream from the river at {@code from} until one ends within 1.5 km of {@code mouth}. */
     private static void assertRunsTo(String name, GeoPoint from, GeoPoint mouth) {
         MercatorGrid grid = new MercatorGrid(1);
@@ -277,5 +350,21 @@ class IcelandicRiversTest {
         // Lagarfljot is mostly a lake on the map: the river into it, and the river out of it to the sea.
         assertRunsTo("Jokulsa i Fljotsdal", new GeoPoint(65.06848, -14.86327), new GeoPoint(65.0755, -14.8322));
         assertRunsTo("Lagarfljot", new GeoPoint(65.63, -14.33), new GeoPoint(65.6681, -14.2785));
+    }
+
+    /** The same from the glacier or the source, not from below the falls. */
+    @Test void theGreatRiversRunToTheSeaFromFarUpstream() {
+        GeoPoint jokulsa = new GeoPoint(66.1491, -16.7151);
+        assertRunsTo("Jokulsa a Fjollum", new GeoPoint(65.0109, -16.2403), jokulsa);
+        assertRunsTo("Kreppa", new GeoPoint(65.2005, -16.0445), jokulsa);
+        assertRunsTo("Skjalfandafljot", new GeoPoint(64.9631, -17.6340), new GeoPoint(65.9846, -17.5722));
+        assertRunsTo("Hvita", new GeoPoint(64.5602, -19.7886), new GeoPoint(63.8790, -21.2092));
+        assertRunsTo("Skafta", new GeoPoint(63.7854, -18.0544), new GeoPoint(63.6606, -17.7915));
+        assertRunsTo("Kudafljot", new GeoPoint(63.6206, -18.1234), new GeoPoint(63.6398, -17.8165));
+        assertRunsTo("Skeidara", new GeoPoint(63.9539, -16.9305), new GeoPoint(63.7826, -16.9195));
+        // Tungnaa and the upper Thjorsa end in reservoirs; below them the Thjorsa runs on to the sea.
+        assertRunsTo("Tungnaa", new GeoPoint(64.0802, -19.0005), new GeoPoint(64.1443, -19.0760));
+        assertRunsTo("upper Thjorsa", new GeoPoint(64.5750, -18.6134), new GeoPoint(64.2742, -19.3299));
+        assertRunsTo("lower Thjorsa", new GeoPoint(64.1636, -19.6078), new GeoPoint(63.7747, -20.8053));
     }
 }
