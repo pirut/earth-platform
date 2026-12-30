@@ -269,6 +269,128 @@ class FieldRulesTest {
         }
     }
 
+    /** A flat world of one land cover whose ground lies at this height in its cube. */
+    private static EarthShorelineTest.SyntheticWorld flat(int local, int code) throws java.io.IOException {
+        for (int metres = 30; metres < 62; metres++) {
+            double elevation = metres;
+            var world = new EarthShorelineTest.SyntheticWorld(biomes, 49.1, -0.25, (dx, dz) -> elevation, (dx, dz) -> code);
+            if (Math.floorMod(world.generator.surfaceY(world.homeX, world.homeZ), 16) == local) return world;
+            world.close();
+        }
+        throw new AssertionError("no elevation put the ground at local height " + local);
+    }
+
+    private static int count(LevelChunkSection cube, Block block) {
+        int found = 0;
+        for (int i = 0; i < 4096; i++) if (cube.getBlockState(i & 15, i >> 8, i >> 4 & 15).is(block)) found++;
+        return found;
+    }
+
+    private static LevelChunkSection grassAt(int y) {
+        LevelChunkSection cube = section();
+        for (int i = 0; i < 256; i++) cube.setBlockState(i & 15, y, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+        return cube;
+    }
+
+    @Test void anEditedGrassCubeNeverFailsForFieldsThatCannotBeHad() throws Exception {
+        // Cropland and grassland: both read fields in hedge country.
+        for (int code : new int[] {40, 30}) {
+            try (var world = flat(15, code)) {
+                var asked = new AtomicInteger();
+                world.generator.enableFields((south, west, north, east) -> {
+                    asked.incrementAndGet();
+                    throw new MissingTerrainException("field host is down");
+                }, true);
+                int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = world.generator.surfaceY(world.homeX, world.homeZ) >> 4;
+                var lacked = new AtomicInteger();
+                LevelChunkSection top = grassAt(15);
+                world.generator.savedForFar(top, cx, cy, cz, lacked::incrementAndGet);
+                assertTrue(lacked.get() > 0, "cover " + code + " says it lacks its fields");
+                assertEquals(256, count(top, Blocks.GRASS_BLOCK), "and leaves the grass");
+            }
+        }
+    }
+
+    @Test void plainGrassBelowTheTopOfItsCubeAsksForNothing() throws Exception {
+        try (var world = cropland(49.1, -0.25)) {
+            world.generator.enableFields((south, west, north, east) -> { throw new AssertionError("a field was asked for"); }, true);
+            int cx = world.homeX >> 4, cz = world.homeZ >> 4;
+            for (int y = 0; y < 15; y++) world.generator.savedForFar(grassAt(y), cx, 2, cz, () -> { throw new AssertionError("lacking"); });
+            assertEquals(0, world.terrariumRequests.get(), "no ground was read");
+        }
+    }
+
+    @Test void anEditedCubeGoesOnWithoutItsElevation() throws Exception {
+        try (var world = cropland(49.1, -0.25); var offline = new io.earthplatform.geography.globe.TerrariumTileSource(
+                world.terrariumBase, null, false, 128, 8, java.time.Duration.ofSeconds(10), List.of())) {
+            var generator = new EarthGenerator(1234L, biomes, EarthSettings.at(49.1, -0.25), offline, world.cover, null, null);
+            generator.enableFields(wheat(), true);
+            var lacked = new AtomicInteger();
+            generator.savedForFar(grassAt(15), world.homeX >> 4, 2, world.homeZ >> 4, lacked::incrementAndGet);
+            assertTrue(lacked.get() > 0);
+        }
+    }
+
+    @Test void generatedFieldsLeaveNoPlantInTheirSavedCubes() throws Exception {
+        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.MAIZE, FieldRules.Crop.RAPESEED, FieldRules.Crop.FLAX}) {
+            for (int local : new int[] {13, 14, 15}) {
+                try (var world = flat(local, 40)) {
+                    world.generator.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(crop), NORMANDY, 40), true);
+                    int cx = world.homeX >> 4, cz = world.homeZ >> 4, ground = world.generator.surfaceY(world.homeX, world.homeZ);
+                    for (int cy = ground >> 4; cy <= (ground >> 4) + 1; cy++) {
+                        LevelChunkSection cube = world.generator.generate(cx, cy, cz);
+                        world.generator.savedForFar(cube, cx, cy, cz, () -> { throw new AssertionError("the fields are there"); });
+                        for (int i = 0; i < 4096; i++) {
+                            BlockState state = cube.getBlockState(i & 15, i >> 8, i >> 4 & 15);
+                            assertFalse(state.getBlock() instanceof CropBlock || FieldRules.fieldPlant(state) || state.is(Blocks.FARMLAND),
+                                    crop + " at " + local + ": " + state);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test void aPlayersSunflowerOverRapeInTheCubeBelowStays() throws Exception {
+        try (var world = flat(15, 40)) {
+            world.generator.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RAPESEED), NORMANDY, 40), true);
+            int cx = world.homeX >> 4, cz = world.homeZ >> 4, cy = (world.generator.surfaceY(world.homeX, world.homeZ) >> 4) + 1;
+            BlockState lower = Blocks.SUNFLOWER.defaultBlockState();
+            BlockState upper = lower.setValue(net.minecraft.world.level.block.DoublePlantBlock.HALF, net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER);
+            LevelChunkSection cube = grassAt(0);
+            for (int i = 0; i < 256; i++) {
+                cube.setBlockState(i & 15, 1, i >> 4, lower, false);
+                cube.setBlockState(i & 15, 2, i >> 4, upper, false);
+            }
+            world.generator.savedForFar(cube, cx, cy, cz, () -> {});
+            assertEquals(512, count(cube, Blocks.SUNFLOWER), "neither half is taken for the field's");
+        }
+    }
+
+    @Test void whatOneSurfaceStoodOnGrassSaysNothingOfTheNext() throws Exception {
+        try (var world = cropland(49.1, -0.25); var scrub = flat(0, 20)) {
+            scrub.generator.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.MAIZE), NORMANDY, 40), true);
+            FieldRules rules = scrub.generator.rules();
+            int x = scrub.homeX, z = scrub.homeZ;
+            // As a neighbouring cropland column's ground may have left it, at the same coordinates.
+            crops(rules, x, z, 11, 700, 0, 1);
+            assertTrue(rules.standsOnGrass(x, z));
+            scrub.generator.surface(x, z, scrub.generator.surfaceY(x, z), -1000, 0, 1, null);
+            assertFalse(rules.standsOnGrass(x, z));
+            // And a decision made within another's scope leaves it as it found it.
+            decided(rules, x, z);
+            assertFalse(rules.standsOnGrass(x, z));
+        }
+    }
+
+    @Test void aCropPlantedAfreshOnAFieldGoesFromItsFarView() {
+        FieldRules.Plot wheat = decided(everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40), 100, 200);
+        LevelChunkSection carrots = saved(wheat, 4, Blocks.FARMLAND, 5, Blocks.CARROTS);
+        assertTrue(carrots.getBlockState(0, 4, 0).is(Blocks.OAK_PLANKS));
+        assertTrue(carrots.getBlockState(0, 5, 0).isAir());
+        assertTrue(saved(wheat, 4, Blocks.FARMLAND, 5, Blocks.DANDELION).getBlockState(0, 5, 0).is(Blocks.DANDELION));
+    }
+
     @Test void plantsStandFullGrownOnTheirOwnGroundOnly() {
         for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.BEET, FieldRules.Crop.POTATOES}) {
             LevelChunkSection section = section();
@@ -419,7 +541,14 @@ class FieldRulesTest {
     private static LevelChunkSection saved(FieldRules.Plot plot, int ground, Block soil, int plantAt, Block... plants) {
         LevelChunkSection cube = section();
         if (ground >= 0) cube.setBlockState(0, ground, 0, soil.defaultBlockState(), false);
-        for (int i = 0; i < plants.length; i++) cube.setBlockState(0, plantAt + i, 0, plants[i].defaultBlockState(), false);
+        for (int i = 0; i < plants.length; i++) {
+            BlockState state = plants[i].defaultBlockState();
+            // The second of two of one tall plant is its upper half.
+            if (i > 0 && plants[i] == plants[i - 1] && plants[i] instanceof net.minecraft.world.level.block.DoublePlantBlock) {
+                state = state.setValue(net.minecraft.world.level.block.DoublePlantBlock.HALF, net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER);
+            }
+            cube.setBlockState(0, plantAt + i, 0, state, false);
+        }
         FieldRules.saved(cube, 0, ground, () -> plot == null ? null : FieldRules.fitted(plot, ground), () -> Blocks.BAMBOO_BLOCK.defaultBlockState());
         return cube;
     }

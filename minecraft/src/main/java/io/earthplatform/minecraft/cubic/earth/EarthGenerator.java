@@ -5999,20 +5999,29 @@ public class EarthGenerator extends SurfaceGenerator {
         return rules.ready((double) columnX * width - TREE_REACH, (double) columnZ * width - TREE_REACH, width + 2 * TREE_REACH) && rest;
     }
 
-    /** Fields in an edited cube show their colour from far off, as the generated ground does ({@link FieldRules#saved}). */
+    /**
+     * Fields in an edited cube show their colour from far off, as the generated ground does ({@link FieldRules#saved}).
+     * Every edited cube near a player passes through here, so it asks only what a column could show: never for the
+     * cube column's near column, and nothing at all for plain grass below the cube's top. Where data is missing it says
+     * so through {@code lacking} and goes on.
+     */
     @Override public LevelChunkSection savedForFar(LevelChunkSection cube, int cubeX, int cubeY, int cubeZ, Runnable lacking) {
         FieldRules rules = fields;
         if (rules == null || cover == null) return cube;
+        boolean drawn = cube.maybeHas(FieldRules::mayShow);
+        if (!drawn && !cube.maybeHas(state -> state.is(Blocks.GRASS_BLOCK))) return cube;
         int y0 = cubeY << 4;
-        // Most cubes hold nothing of a field, and most grass is nowhere near the top of its cube.
-        if (!cube.maybeHas(state -> state.is(Blocks.FARMLAND) || state.getBlock() instanceof CropBlock || FieldRules.fieldPlant(state))
-                && (!cube.maybeHas(state -> state.is(Blocks.GRASS_BLOCK)) || y0 + 15 < lowestGround(cubeX, cubeZ) || y0 + 15 > highestSurface(cubeX, cubeZ))) {
-            return cube;
-        }
         boolean changed = false;
         for (int i = 0; i < 256; i++) {
-            int x = (cubeX << 4) + (i & 15), z = (cubeZ << 4) + (i >> 4), ground = surfaceY(x, z);
-            changed |= FieldRules.saved(cube, i, ground - y0, () -> savedPlot(rules, x, z, ground, lacking), () -> rules.patch(x, z, plains));
+            // Grass at the top of the cube may have a field's plant in the next one.
+            if (!cube.getBlockState(i & 15, 15, i >> 4).is(Blocks.GRASS_BLOCK) && !(drawn && FieldRules.mayShow(cube, i))) continue;
+            int x = (cubeX << 4) + (i & 15), z = (cubeZ << 4) + (i >> 4);
+            try {
+                int ground = surfaceY(x, z);
+                changed |= FieldRules.saved(cube, i, ground - y0, () -> savedPlot(rules, x, z, ground, lacking), () -> rules.patch(x, z, plains));
+            } catch (MissingTerrainException missing) {
+                lacking.run();
+            }
         }
         if (changed) cube.recalcBlockCounts();
         return cube;
@@ -6032,7 +6041,8 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             plot = again.plot();
         }
-        return fieldsOpen(x, z) ? FieldRules.fitted(plot, ground) : FieldRules.Plot.NONE;
+        // Asked last and only for a column with a plant: with cities it takes the chunk's city plan.
+        return plot.plant() == null || fieldsOpen(x, z) ? FieldRules.fitted(plot, ground) : FieldRules.Plot.NONE;
     }
 
     @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
@@ -6246,6 +6256,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private Surface mappedSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
+        FieldRules farming = fields;
+        if (farming != null) farming.newSurface();
         if (mercator == null && grid.tryGeographic(x + 0.5, z + 0.5) == null) {
             return new Surface(deepOcean, GRAVEL, GRAVEL, 0, 0, 0, 0, 0, false);
         }
@@ -6344,7 +6356,6 @@ public class EarthGenerator extends SurfaceGenerator {
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             // A field's plants stand on grass: imagery that turned it to soil would take them off, as it cannot with farmland.
-            FieldRules farming = fields;
             Surface ground = imageryGround == null || built || farming != null && farming.standsOnGrass(x, z) ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             if (reliefV3 && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);

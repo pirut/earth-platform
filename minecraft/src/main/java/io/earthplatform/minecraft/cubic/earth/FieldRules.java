@@ -246,7 +246,7 @@ final class FieldRules {
     private record Failure(long until, long pause, String why) {}
 
     /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
-    record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted) {}
+    record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted, long onGrass) {}
 
     /** What a thread is making, and its last answers. */
     private static final class Work {
@@ -259,7 +259,7 @@ final class FieldRules {
         /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
         long wanted;
         Plot plot = Plot.NONE;
-        /** The last column decided to have something standing on grass. */
+        /** The column of the surface being made, where it was decided to have something standing on grass. */
         long onGrass = NOWHERE;
         final long[] columns = new long[1 << 10];
         final FieldShapes.Hit[] hits = new FieldShapes.Hit[1 << 10];
@@ -268,7 +268,7 @@ final class FieldRules {
         long chunk;
         @Nullable Plot[] chunkPlots;
 
-        Scope enter() { return new Scope(reading, far, missed, plot, wanted); }
+        Scope enter() { return new Scope(reading, far, missed, plot, wanted, onGrass); }
 
         void leave(Scope was) {
             reading = was.reading;
@@ -276,6 +276,7 @@ final class FieldRules {
             missed = was.missed;
             plot = was.plot;
             wanted = was.wanted;
+            onGrass = was.onGrass;
         }
 
         void want(int x, int z) {
@@ -460,7 +461,6 @@ final class FieldRules {
     @Nullable Surface cropland(int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch,
                                Holder<Biome> plains) {
         Work now = work.get();
-        now.onGrass = NOWHERE;
         if (!now.reading || !grows(temperature, rain, slope, rocky)) return null;
         if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return patches(x, z, plains);
         FieldShapes.Hit hit;
@@ -516,7 +516,6 @@ final class FieldRules {
      */
     Surface pasture(Surface made, int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch) {
         Work now = work.get();
-        now.onGrass = NOWHERE;
         if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain, slope, rocky) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
         GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
         if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
@@ -594,6 +593,9 @@ final class FieldRules {
                 made.ferns(), made.broadleaf(), made.scrub());
     }
 
+    /** Before each surface is decided: what an earlier one stood on grass says nothing of it, though it be at the same column. */
+    void newSurface() { work.get().onGrass = NOWHERE; }
+
     /** Whether the column being made was just decided to have something on grass, which imagery must not turn to soil. */
     boolean standsOnGrass(int x, int z) { return work.get().onGrass == packed(x, z); }
 
@@ -623,26 +625,36 @@ final class FieldRules {
      * @return whether anything changed
      */
     static boolean saved(LevelChunkSection cube, int column, int ground, Supplier<Plot> plot, Supplier<BlockState> patches) {
-        if (ground < -2 || ground > 15) return false;
+        // A tall plant never lies in two cubes, so ground further below than one has nothing of its plant here.
+        if (ground < -1 || ground > 15) return false;
         int x = column & 15, z = column >> 4;
         BlockState soil = ground < 0 ? null : cube.getBlockState(x, ground, z);
         boolean tilled = soil != null && soil.is(Blocks.FARMLAND);
         // Grass at the top of the cube may have its plant in the next, out of sight from here.
         boolean unseen = ground == 15 && soil.is(Blocks.GRASS_BLOCK);
-        boolean stem = sownAt(cube, x, ground + 1, z), top = sownAt(cube, x, ground + 2, z);
-        if (!tilled && !unseen && !stem && !top) return false;
+        int foot = ground + 1;
+        boolean stem = foot <= 15 && sown(cube.getBlockState(x, foot, z));
+        if (!tilled && !unseen && !stem) return false;
         Plot decided = plot.get();
         if (decided == null) {
             if (tilled) cube.setBlockState(x, ground, z, patches.get(), false);
-            boolean crop = stem && cube.getBlockState(x, ground + 1, z).getBlock() instanceof CropBlock;
-            if (crop) cube.setBlockState(x, ground + 1, z, Blocks.AIR.defaultBlockState(), false);
+            boolean crop = stem && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock;
+            if (crop) cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
             return tilled || crop;
         }
         if (decided.plant() == null || !sown(decided.plant()) || soil != null && !tilled && !soil.is(decided.soil())) return false;
         boolean stood = false;
-        for (int y = ground + 1; y <= ground + (decided.above() == null ? 1 : 2); y++) {
-            if (y < 0 || y > 15 || !cube.getBlockState(x, y, z).is(decided.plant().getBlock())) continue;
-            cube.setBlockState(x, y, z, Blocks.AIR.defaultBlockState(), false);
+        if (decided.above() == null) {
+            // A crop by its kind, whatever its age; on the field's farmland any crop, whatever was planted there since.
+            if (stem && (cube.getBlockState(x, foot, z).is(decided.plant().getBlock())
+                    || tilled && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock)) {
+                cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+                stood = true;
+            }
+        } else if (stem && foot < 15 && cube.getBlockState(x, foot, z) == decided.plant() && cube.getBlockState(x, foot + 1, z) == decided.above()) {
+            // Both halves in their places, or neither: two flowers that only share a kind with them stay.
+            cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+            cube.setBlockState(x, foot + 1, z, Blocks.AIR.defaultBlockState(), false);
             stood = true;
         }
         // Harvested farmland keeps its field's colour; bare grass is left, unless its plant would be in the next cube.
@@ -653,7 +665,16 @@ final class FieldRules {
 
     private static boolean sown(BlockState state) { return state.getBlock() instanceof CropBlock || fieldPlant(state); }
 
-    private static boolean sownAt(LevelChunkSection cube, int x, int y, int z) { return y >= 0 && y <= 15 && sown(cube.getBlockState(x, y, z)); }
+    /** Whether a column of a saved cube holds anything a field's look puts there, but for the grass under a plant. */
+    static boolean mayShow(LevelChunkSection cube, int column) {
+        for (int y = 0; y < 16; y++) {
+            BlockState state = cube.getBlockState(column & 15, y, column >> 4);
+            if (mayShow(state)) return true;
+        }
+        return false;
+    }
+
+    static boolean mayShow(BlockState state) { return state.is(Blocks.FARMLAND) || sown(state); }
 
     /** The plot of a column of a cube, as {@code z * 16 + x}, whose ground is at this height. */
     interface Plots { Plot at(int column, int ground); }
