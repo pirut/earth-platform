@@ -99,7 +99,7 @@ class NeededHostTest {
                 var told = waits.lacking().getFirst();
                 assertEquals(one.why, told.why());
                 if (one.status != 200) assertEquals(one.status, told.status());
-                waits.dropped("cube");
+                waits.done("cube");
             }
         }
     }
@@ -152,6 +152,83 @@ class NeededHostTest {
         } finally { HostBackoff.clear(file); }
     }
 
+    @Test void groundThatIsMadeEndsItsOwnWaitAlone() throws Exception {
+        try (var files = files(); var host = new Host(403)) {
+            var failure = missing(files, host.uri().resolve("a"));
+            needed("one", failure);
+            needed("two", failure);
+            waits.done("one");
+            assertEquals(1, waits.lacking().size());
+            waits.done("two");
+            assertEquals(List.of(), waits.lacking());
+            assertEquals(Long.MIN_VALUE, waits.back(host.name()), "no bytes came");
+        }
+    }
+
+    private static MissingTerrainException refused(URI file, long offset, long length) {
+        return HostBackoff.missing(file, offset, length, "Climate", 403, HostBackoff.clock(), "missing");
+    }
+
+    @Test void onlyBytesThatCoverAllItLacksEndAWait() {
+        URI file = URI.create("https://data.test/a");
+        needed("part", refused(file, 100, 800));
+        needed("whole", refused(file, 0, HostBackoff.WHOLE));
+        GroundWaits.delivered(file, 100, 1);
+        GroundWaits.delivered(file, 100, 799);
+        GroundWaits.delivered(file, 101, 5000);
+        assertEquals(1, waits.lacking().size());
+        GroundWaits.delivered(file, 0, 900);
+        waits.done("part");
+        assertEquals(1, waits.lacking().size(), "the whole file is still lacking");
+        GroundWaits.delivered(file, 0, HostBackoff.WHOLE);
+        assertEquals(List.of(), waits.lacking());
+        assertEquals(now.get(), waits.back("data.test"));
+        // One path of a service may answer for every tile.
+        needed("tile", refused(file.resolve("?tile=1"), 0, 8));
+        GroundWaits.delivered(file.resolve("?tile=2"), 0, 8);
+        assertEquals(1, waits.lacking().size());
+    }
+
+    @Test void aFailureNotedAfterItsFileCameIsNoWait() {
+        URI file = URI.create("https://data.test/a");
+        var failure = refused(file, 100, 800);
+        now.set(HostBackoff.clock() + 1);
+        GroundWaits.delivered(file, 100, 700);
+        needed("part", failure);
+        assertEquals(1, waits.lacking().size());
+        waits.done("part");
+        GroundWaits.delivered(file, 100, 800);
+        needed("part", failure);
+        assertEquals(List.of(), waits.lacking());
+        GroundWaits.without(file, null);
+        needed("block", refused(file, 5000, 10));
+        assertEquals(1, waits.lacking().size(), "a failure after that is a new one");
+    }
+
+    /** A reader that goes on without a file it waited for says neither that it lacks nor that it comes again. */
+    @Test void aFileDoneWithoutEndsItsWaitUnsaid() throws Exception {
+        var second = Duration.ofSeconds(5);
+        for (int status : new int[]{404, 403}) {
+            try (var host = new Host(500);
+                 var dem = new CopernicusSource(host.uri(), null, true, 4, 2, second);
+                 var cover = new WorldCoverSource(host.uri(), null, true, 4, 2, second);
+                 var canopy = new CanopySource(host.uri(), null, true, 4, 2, second)) {
+                for (org.junit.jupiter.api.function.Executable read : List.<org.junit.jupiter.api.function.Executable>of(
+                        () -> dem.metres(10.5, 20.5, 0), () -> cover.code(10.5, 20.5, 0), () -> canopy.metres(10.5, 20.5, 0))) {
+                    host.status = 500;
+                    needed("cube", assertThrows(MissingTerrainException.class, read));
+                    HostBackoff.clear(host.uri());
+                    assertEquals(Why.ERROR, waits.lacking().getFirst().why());
+                    host.status = status;
+                    assertDoesNotThrow(read);
+                    assertEquals(List.of(), waits.lacking());
+                    assertEquals(Long.MIN_VALUE, waits.back(host.name()));
+                    waits.done("cube");
+                }
+            }
+        }
+    }
+
     @Test void groundNobodyWantsAnyMoreIsLetGoAndIsNotBack() throws Exception {
         try (var files = files(); var host = new Host(404)) {
             var failure = missing(files, host.uri().resolve("a"));
@@ -159,7 +236,7 @@ class NeededHostTest {
             waits.needed("one", failure, wanted::get);
             waits.needed("two", failure, wanted::get);
             waits.prune();
-            waits.dropped("one");
+            waits.done("one");
             assertEquals(1, waits.lacking().size());
             wanted.set(false);
             waits.prune();
@@ -211,7 +288,7 @@ class NeededHostTest {
                     needed(read, failure);
                     assertEquals(Why.WRONG, waits.lacking().getFirst().why());
                 }
-                waits.dropped(read);
+                waits.done(read);
             }
         } finally {
             server.stop(0);

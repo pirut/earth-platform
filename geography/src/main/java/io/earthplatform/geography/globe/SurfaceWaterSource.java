@@ -218,7 +218,10 @@ public final class SurfaceWaterSource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Surface water " + name + " not cached and network access is disabled");
         URI uri = base.resolve(name);
         byte[] head = files.fetchOrMark(uri, 0, 8, missing);
-        if (head == null) return Index.MISSING;
+        if (head == null) {
+            files.without(uri, null);
+            return Index.MISSING;
+        }
         if (head.length < 8) throw files.wrong(uri, 0, 8, "Short surface water header " + name);
         ByteOrder order = head[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
         ByteBuffer in = ByteBuffer.wrap(head).order(order);

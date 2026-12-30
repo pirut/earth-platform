@@ -4,6 +4,7 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.HostBackoff.Trouble;
 import io.earthplatform.geography.globe.HostBackoff.Why;
 import java.net.URI;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -16,9 +17,10 @@ import java.util.function.LongSupplier;
 
 /**
  * The files that ground of the running world waits for now, by the host that has not sent them. A cube, a far column or
- * an arrival that could not be made for want of a file waits for it until that file came, the ground was made after all,
- * or nobody wants that ground any more. A host lacks while anything waits for a file of its own; nothing else it sends
- * or answers ends that. A source that is done without when it fails never gets here.
+ * an arrival that could not be made for want of a file waits for it until a reader accepted all it lacked of that file or
+ * settled on doing without the file, or until that ground was made after all or nobody wants it any more. A host lacks
+ * while anything waits for a file of its own; nothing else it sends or answers ends that. Only accepted bytes say that the
+ * file came.
  *
  * <p>Each world has its own: what still fails for a world that was left counts for that one, which nobody reads any more.
  */
@@ -26,6 +28,8 @@ public final class GroundWaits {
     private static final long NEVER = Long.MIN_VALUE;
     /** Most cubes, columns and arrivals noted; beyond it what waits already says enough. */
     private static final int MOST = 8192;
+    /** How many of the last ends are kept: the failures they came after are noted a tick or so later. */
+    private static final int ENDS = 1024;
 
     private static volatile GroundWaits current = new GroundWaits();
 
@@ -59,12 +63,21 @@ public final class GroundWaits {
     }
 
     private static final class Host {
-        /** By the file's path. */
+        /** By {@link #fileKey}. */
         final Map<String, List<Need>> files = new HashMap<>();
         int needs;
         /** When it began to lack, or last did; when it last ceased to, and whether that was because the file came. */
         long since, ended = NEVER;
         boolean came;
+    }
+
+    /** Part of a file, all but the failures {@code except} names, was accepted or done without at this time. */
+    private record End(String host, String file, long offset, long length, Why except, long at) {
+        boolean ends(Trouble wanted) {
+            // Written so that a whole file's length does not overflow.
+            return wanted.why() != except && offset <= wanted.offset()
+                    && (length == HostBackoff.WHOLE || wanted.length() <= length - (wanted.offset() - offset));
+        }
     }
 
     private record Waiter(BooleanSupplier still, Set<Need> needs) {}
@@ -73,6 +86,8 @@ public final class GroundWaits {
     private final long begun;
     private final Map<String, Host> hosts = new HashMap<>();
     private final Map<Object, Waiter> waiters = new HashMap<>();
+    /** The last ends, oldest first. */
+    private final ArrayDeque<End> ends = new ArrayDeque<>();
     /** Whether anything waits: read without the lock by the many that wait for nothing. */
     private volatile boolean any;
 
@@ -90,8 +105,15 @@ public final class GroundWaits {
             if (cause instanceof MissingTerrainException missing) { trouble = missing.trouble(); break; }
         Waiter known = waiters.get(waiter);
         if (trouble == null || known == null && waiters.size() >= MOST) return;
-        Host host = hosts.computeIfAbsent(HostBackoff.hostKey(trouble.uri()), h -> new Host());
-        List<Need> file = host.files.computeIfAbsent(HostBackoff.pathKey(trouble.uri()), p -> new ArrayList<>());
+        String name = HostBackoff.hostKey(trouble.uri()), path = fileKey(trouble.uri());
+        // Another reader may have had the file since it failed here.
+        for (var last = ends.descendingIterator(); last.hasNext(); ) {
+            End end = last.next();
+            if (end.at <= trouble.since()) break;
+            if (end.host.equals(name) && end.file.equals(path) && end.ends(trouble)) return;
+        }
+        Host host = hosts.computeIfAbsent(name, h -> new Host());
+        List<Need> file = host.files.computeIfAbsent(path, p -> new ArrayList<>());
         Need need = null;
         for (Need one : file) if (one.trouble.offset() == trouble.offset() && one.trouble.length() == trouble.length()) need = one;
         if (need == null) {
@@ -108,18 +130,21 @@ public final class GroundWaits {
         any = true;
     }
 
-    /** The ground was made: every file it waited for has come. Any thread. */
-    public void made(Object waiter) { if (any) end(waiter, true); }
+    /** Which file of its host: with the query, as one path of some services answers for every tile. */
+    private static String fileKey(URI uri) {
+        String query = uri.getRawQuery();
+        return query == null ? HostBackoff.pathKey(uri) : HostBackoff.pathKey(uri) + "?" + query;
+    }
 
-    /** Nobody wants that ground any more. Any thread. */
-    public void dropped(Object waiter) { if (any) end(waiter, false); }
+    /** That ground was made, or nobody wants it any more: its own waits end, not those of others for the same files. Any thread. */
+    public void done(Object waiter) { if (any) end(waiter); }
 
-    private synchronized void end(Object waiter, boolean came) {
+    private synchronized void end(Object waiter) {
         Waiter gone = waiters.remove(waiter);
         if (gone == null) return;
         for (Need need : gone.needs) {
             need.waiters.remove(waiter);
-            if (came || need.waiters.isEmpty()) end(need, came);
+            if (need.waiters.isEmpty()) end(need, false);
         }
         any = !waiters.isEmpty();
     }
@@ -127,7 +152,7 @@ public final class GroundWaits {
     /** Called holding the lock, after the need's own waiter was dealt with. */
     private void end(Need need, boolean came) {
         Host host = hosts.get(HostBackoff.hostKey(need.trouble.uri()));
-        String path = HostBackoff.pathKey(need.trouble.uri());
+        String path = fileKey(need.trouble.uri());
         List<Need> file = host.files.get(path);
         if (file == null || !file.remove(need)) return;
         if (file.isEmpty()) host.files.remove(path);
@@ -142,22 +167,21 @@ public final class GroundWaits {
         host.came = came;
     }
 
-    /** A reader has accepted these bytes of a file: whoever waits for any of them waits for them no more. */
-    static void delivered(URI uri, long offset, long length) { current.came(uri, offset, length); }
+    /** A reader has accepted these bytes of a file: whoever lacked no more than them of it waits for it no more. */
+    static void delivered(URI uri, long offset, long length) { current.end(uri, offset, length, null, true); }
 
-    private void came(URI uri, long offset, long length) {
-        if (!any) return;
-        synchronized (this) {
-            Host host = hosts.get(HostBackoff.hostKey(uri));
-            List<Need> file = host == null ? null : host.files.get(HostBackoff.pathKey(uri));
-            if (file == null) return;
-            for (Need need : List.copyOf(file)) {
-                Trouble wanted = need.trouble;
-                // Written so that a whole file's length does not overflow.
-                if (wanted.offset() - offset < length && offset - wanted.offset() < wanted.length()) end(need, true);
-            }
-            any = !waiters.isEmpty();
-        }
+    /** A reader has settled on doing without this file, but for those that failed as {@code except} says (null for none): the others wait for it no more, and it is not said to come again. */
+    static void without(URI uri, Why except) { current.end(uri, 0, HostBackoff.WHOLE, except, false); }
+
+    private synchronized void end(URI uri, long offset, long length, Why except, boolean came) {
+        End end = new End(HostBackoff.hostKey(uri), fileKey(uri), offset, length, except, clock.getAsLong());
+        if (ends.size() >= ENDS) ends.removeFirst();
+        ends.addLast(end);
+        Host host = hosts.get(end.host);
+        List<Need> file = host == null ? null : host.files.get(end.file);
+        if (file == null) return;
+        for (Need need : List.copyOf(file)) if (end.ends(need.trouble)) end(need, came);
+        any = !waiters.isEmpty();
     }
 
     /** Lets go of ground nobody wants or tries for any more. On the thread that may ask {@code still}: the server's. */
@@ -169,7 +193,7 @@ public final class GroundWaits {
             if (one.still.getAsBoolean()) return;
             synchronized (this) {
                 // Unless it failed again meanwhile.
-                if (waiters.get(waiter) == one) end(waiter, false);
+                if (waiters.get(waiter) == one) end(waiter);
             }
         });
     }

@@ -892,6 +892,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
         RangeFiles.FetchResult answer = files.fetchResult(uri, 0, MAX_BYTES);
         if (answer.isNotFound()) {
             RangeFiles.markMissing(none);
+            files.without(uri, null);
             return NONE;
         }
         if (!answer.isOk()) throw refused(key, uri, 403, "a refusal");

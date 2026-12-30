@@ -309,12 +309,14 @@ public final class CopernicusSource implements AutoCloseable {
             RangeFiles.FetchResult result = files.fetchResult(target, 0, size);
             if (result.isNotFound()) {
                 if (missing != null) DiskCache.save(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
+                files.without(target, null);
                 return Header.MISSING;
             }
             if (result.isForbidden()) {
                 if (size > HEADER_BYTES) throw files.missing(target, 0, size, result, "Copernicus elevation " + name + " temporarily forbidden while reading header (HTTP 403)");
                 // Keep newly observed 403s strictly in memory and preserve any legacy .none marker for future offline sessions.
                 rememberForbidden(square);
+                files.without(target, null);
                 return Header.FORBIDDEN;
             }
             byte[] bytes = result.bytes();

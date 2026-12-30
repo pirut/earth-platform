@@ -232,7 +232,10 @@ public final class CanopySource implements AutoCloseable {
         while (true) {
             URI file = base.resolve(name);
             byte[] bytes = files.fetchOrMark(file, 0, size, missing);
-            if (bytes == null) return Header.MISSING;
+            if (bytes == null) {
+                files.without(file, null);
+                return Header.MISSING;
+            }
             try {
                 Header header = parse(bytes);
                 files.accepted(file, 0, size);

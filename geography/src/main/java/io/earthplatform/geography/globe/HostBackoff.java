@@ -479,6 +479,12 @@ public final class HostBackoff {
     /** When anything of a reply of any data host last came, {@link Long#MIN_VALUE} for never: whether there is a network at all. */
     public static long lastHeard() { return LINE_HEARD.get(); }
 
+    /** When a reply last came whole from a host, by its name in {@link Trouble#uri}, {@link Long#MIN_VALUE} for never. */
+    public static long lastAnswered(String host) {
+        Health health = HEALTH.get(host);
+        return health == null ? NEVER : health.answered.get();
+    }
+
     static boolean slowDown(int status) { return status == 429 || status == 503; }
 
     /** Whether the uri's host is paused now. */

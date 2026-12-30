@@ -234,7 +234,7 @@ public final class EarthWorlds {
             ServerCubeWorld spawnCubes = cubes();
             if (spawnCubes != null) {
                 for (UUID id : spots.keySet()) spawnCubes.release(holder(id));
-                spawnCubes.waits().dropped(ARRIVAL);
+                spawnCubes.waits().done(ARRIVAL);
             }
             spots.clear();
             retryAt = 0;
@@ -325,10 +325,11 @@ public final class EarthWorlds {
                     // A spawn of their own: travel there, held up here until the trip lands; tried again if it fails.
                     hold(player);
                     if (now >= sent.getOrDefault(id, 0L) && !CubicEvents.tripPending(player)) {
-                        sent.put(id, now + 30_000);
+                        sent.put(id, now + CubicEvents.ARRIVAL_AGAIN_MS);
                         EarthSpawns.Spot spot = own.get();
-                        CubicEvents.travel(server.createCommandSourceStack().withSuppressedOutput(), player,
-                                spot.latitude(), spot.longitude(), spot.viewLatitude(), spot.viewLongitude());
+                        var source = server.createCommandSourceStack().withSuppressedOutput();
+                        CubicEvents.travel(source, player, spot.latitude(), spot.longitude(), spot.viewLatitude(), spot.viewLongitude(),
+                                null, CubicEvents.beginArrival(source, player));
                     }
                     status.send(player, status.payload(EarthStatus.PREPARING, EarthStatus.OK, (int) ((now - firstWait) / 1000), own.get().label()), now);
                     continue;
@@ -397,7 +398,7 @@ public final class EarthWorlds {
                     return null;
                 }
                 scatterRetry.remove(id);
-                cubes.waits().made("scatter:" + id);
+                cubes.waits().done("scatter:" + id);
                 HomeApproach.Spot sample = task.resultNow();
                 spots.put(id, spot = new Spot(sample.column(), sample.ground(), ArrivalWait.Wait.NEW));
             }
@@ -450,7 +451,7 @@ public final class EarthWorlds {
                 } else {
                     landing = preparing.resultNow();
                     ready = true;
-                    cubes.waits().made(ARRIVAL);
+                    cubes.waits().done(ARRIVAL);
                     // A landing that had to wait for the network missed the horizon's data too, which the world's load
                     // fetches once: asked for again behind it. What is already here is only read from the disk.
                     var generator = cubes.generator();

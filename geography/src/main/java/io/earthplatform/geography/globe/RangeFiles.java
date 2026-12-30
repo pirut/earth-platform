@@ -136,12 +136,9 @@ final class RangeFiles implements AutoCloseable {
         return result.isOk() ? result.bytes() : null;
     }
 
-    /** The bytes of a file ground cannot do without: exactly {@code length} of them, or a {@link MissingTerrainException} that says which host did not send them and why. */
+    /** The bytes of a file ground cannot do without, unread (a server without ranges may send a page with a 200): exactly {@code length} of them, or a {@link MissingTerrainException} that says which host did not send them and why. */
     byte[] fetchNeeded(URI uri, long offset, int length, String message) throws IOException, InterruptedException {
-        FetchResult result = fetchResult(uri, offset, length, response -> {
-            // Not the range asked for but some page, as a filtered network's or a sign-in's: asking again brings the same.
-            if (response.statusCode() == 200) throw wrong(uri, offset, length, message + ": the server sent something else");
-        });
+        FetchResult result = fetchResult(uri, offset, length);
         if (!result.isOk() || result.bytes().length != length) throw missing(uri, offset, length, result, message);
         return result.bytes();
     }
@@ -165,6 +162,9 @@ final class RangeFiles implements AutoCloseable {
 
     /** These bytes of a file came and were read. */
     void accepted(URI uri, long offset, long length) { GroundWaits.delivered(uri, offset, length); }
+
+    /** The ground is made without this file from now, but where it failed as {@code except} says (null for nowhere). */
+    void without(URI uri, HostBackoff.Why except) { GroundWaits.without(uri, except); }
 
     /** The exception for part of a file in whose place the host sent something else. */
     MissingTerrainException wrong(URI uri, long offset, long length, String message) {

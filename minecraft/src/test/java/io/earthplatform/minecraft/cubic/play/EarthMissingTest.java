@@ -145,7 +145,7 @@ class EarthMissingTest {
     @Test void aNeedThatEndedWithoutTheFileIsToldToNobodyWhoJoinsLaterNorCalledBack() {
         refused();
         assertEquals(List.of(CHAT), play(60, ONE));
-        world.dropped("cube");
+        world.done("cube");
         assertEquals(List.of(), play(60, ONE));
         assertEquals(List.of(), play(60, TWO));
         delivers();
@@ -223,6 +223,35 @@ class EarthMissingTest {
         play(status, 12);
         assertEquals(List.of("The connection is back. Missing land fills in now."), texts(status.chat(ONE, now.get())));
         } finally { line.stop(0); }
+    }
+
+    @Test void aHostHeardJustBeforeAFailedCheckMeansThereIsANetwork() throws Exception {
+        // The clocks of the test and of the hosts are one here, so that "just before" is that.
+        now.set(HostBackoff.clock());
+        world = GlobeForTests.world(now::get);
+        GlobeForTests.heard(COVER);
+        now.addAndGet(1_000_000_000L);
+        silent();
+        var status = new EarthStatus(List.of(nobody()));
+        status.missing(world, true, now.get());
+        for (int i = 0; i < 40; i++) {
+            Thread.sleep(25);
+            status.missing(world, false, now.get());
+            assertFalse(status.missing().any());
+            assertFalse(status.unreachable());
+        }
+        assertEquals(List.of("", "No connection to any of the map servers. Trying again."), play(status, 60), "once nothing was heard for a while");
+    }
+
+    @Test void aSlowHostThatStillSendsFilesIsNotCalledSilent() {
+        var status = new EarthStatus(List.of());
+        now.addAndGet(-600_000_000_000L);
+        world = GlobeForTests.world(now::get);
+        world.needed(1, failure("Elevation tiles", TILES, Why.SILENT, 0), () -> true);
+        GlobeForTests.answered(TILES);
+        now.set(HostBackoff.clock());
+        status.missing(world, false, now.get());
+        assertFalse(status.missing().any());
     }
 
     @Test void aSilentElevationHostWhileOthersAnswerIsNamedAlone() throws Exception {

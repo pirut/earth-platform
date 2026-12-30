@@ -746,9 +746,10 @@ public final class ServerCubeWorld extends CubeWorld {
     /** Server thread. Lands what {@code holder} waited for, then lets go of its cubes however that ends, so none is stranded. */
     public void landHeld(Object holder, Runnable land) { resident.landing(holder, land); }
 
-    /** For checks: how many arrivals keep cubes, and whether a cube is kept. */
     /** What this world's ground waits for (see {@link GroundWaits}). */
     public GroundWaits waits() { return waits; }
+
+    /** For checks: how many arrivals keep cubes, and whether a cube is kept. */
     public int residentHolders() { return resident.holders(); }
     public boolean resident(long cubeKey) { return resident.holds(cubeKey); }
 
@@ -1141,7 +1142,7 @@ public final class ServerCubeWorld extends CubeWorld {
                     && (pending.contains(result.key) || ticks < state.nextRetryTick() + RETRY_LATE_TICKS));
             return;
         }
-        waits.made(result.key);
+        waits.done(result.key);
         failureRetries.recordSuccess(result.key);
         Cube cube = new Cube(result.x, result.y, result.z, result.section);
         CubeCodec.PendingTicks validTicks = CubeCodec.filterForCube(result.key, result.pendingTicks);

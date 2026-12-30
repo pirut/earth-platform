@@ -1315,10 +1315,7 @@ public final class FarServer {
                     unchanged.incrementAndGet();
                     settled.add(key);
                 }
-                if (session != null) {
-                    // One with a guess in it is there, but what it waited for has not come.
-                    if (column.provisional) waits.dropped(List.of(session, key)); else waits.made(List.of(session, key));
-                }
+                if (session != null) waits.done(List.of(session, key));
                 Timings.FAR_MAKE.since(start);
             }
             catch (RuntimeException | IOException | Error failure) {
@@ -1332,6 +1329,7 @@ public final class FarServer {
                 else (isMissingTerrain(failure) ? lost : settled).add(key);
                 failures.incrementAndGet();
                 PerfFailures.record(PerfFailures.Stage.FAR_GENERATION,failure);
+                // With no session its players all have the column, as it was before the edit or with a guess in it: nobody waits for it.
                 if (session != null) {
                     // Its player asks for it again some seconds after it was dropped.
                     long failed = System.nanoTime();

@@ -119,6 +119,8 @@ public final class EarthStatus {
         private static final long HEARD_LATELY = 15 * SECOND, CHECKED_LATELY = 45 * SECOND, CHECK_EVERY = 15 * SECOND;
         /** Once the network is back, hosts that did not answer are checked again within a minute. */
         private static final long COMING_BACK = 60 * SECOND;
+        /** For how long before a failed check no host may have been heard either, for there to be no network. */
+        private static final long UNHEARD = 30 * SECOND;
 
         private final List<URI> servers;
         private CompletableFuture<Boolean> check;
@@ -140,7 +142,10 @@ public final class EarthStatus {
         List<Lacking> judge(List<Lacking> lacking, boolean failing, long clock) {
             if (check != null && check.isDone()) {
                 if (check.getNow(false)) answered = clock;
-                else if (HostBackoff.lastHeard() <= checked) down = true;
+                else {
+                    long last = Math.max(answered, HostBackoff.lastHeard());
+                    if (last == NEVER || last <= checked - UNHEARD) down = true;
+                }
                 check = null;
             }
             if (down && Math.max(answered, HostBackoff.lastHeard()) > checked) {
@@ -159,8 +164,12 @@ public final class EarthStatus {
             List<Lacking> told = new ArrayList<>();
             for (Lacking one : lacking) {
                 if (one.why() != HostBackoff.Why.SILENT) told.add(one);
-                else if (heard || within(answered, clock, CHECKED_LATELY))
-                    told.add(backAt == NEVER ? one : new Lacking(one.what(), one.host(), one.why(), one.status(), Math.max(one.since(), backAt + COMING_BACK)));
+                else if (heard || within(answered, clock, CHECKED_LATELY)) {
+                    // Silent only since it last sent anything whole: a slow one still brings other files.
+                    long since = Math.max(one.since(), HostBackoff.lastAnswered(one.host()));
+                    if (backAt != NEVER) since = Math.max(since, backAt + COMING_BACK);
+                    told.add(new Lacking(one.what(), one.host(), one.why(), one.status(), since));
+                }
             }
             told.sort(java.util.Comparator.comparingLong(Lacking::since));
             return told;

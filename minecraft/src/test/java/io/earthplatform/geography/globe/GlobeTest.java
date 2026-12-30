@@ -816,6 +816,10 @@ public final class GlobeTest {
         // Block (row 2, column 3) spans these degrees: west half tree cover, east half water.
         double north = 39 - 2 * 1024 / 12000.0, west = -120 + 3 * 1024 / 12000.0;
         double treeLat = north - 100.5 / 12000, treeLon = west + 10.5 / 12000, waterLon = west + 900.5 / 12000;
+        HttpServer whole = wholeServer(Map.of(name, file));
+        try (var cover = new WorldCoverSource(URI.create("http://127.0.0.1:" + whole.getAddress().getPort() + "/"), null, true, 4, 2, Duration.ofSeconds(5))) {
+            equal(WorldCoverSource.WATER, cover.code(treeLat, waterLon, 0), "a server that sends the whole file for each range");
+        } finally { whole.stop(0); }
         try {
             try (var cover = new WorldCoverSource(base, cache, true, 4, 2, Duration.ofSeconds(5))) {
                 var pool = Executors.newFixedThreadPool(8);
@@ -954,6 +958,21 @@ public final class GlobeTest {
         return server;
     }
 
+    /** A server that knows no ranges: every answer is a 200 with the whole file. */
+    private static HttpServer wholeServer(Map<String, byte[]> files) throws Exception {
+        HttpServer server = LocalServers.create();
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            byte[] file = files.get(path.substring(path.lastIndexOf('/') + 1));
+            exchange.sendResponseHeaders(file == null ? 404 : 200, file == null ? -1 : file.length);
+            // The reader leaves once it has its part.
+            try { if (file != null) exchange.getResponseBody().write(file); } catch (java.io.IOException left) { }
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
     private static void copernicus() throws Exception {
         equal("Copernicus_DSM_COG_10_N66_00_W024_00_DEM", CopernicusSource.name(66, -24), "Copernicus file name");
         equal("Copernicus_DSM_COG_10_S45_00_E167_00_DEM", CopernicusSource.name(-45, 167), "southern and eastern file name");
@@ -961,6 +980,10 @@ public final class GlobeTest {
         files.put(CopernicusSource.name(10, 20) + ".tif", syntheticCopernicus(10, 20, 512, 128));
         AtomicInteger reads = new AtomicInteger();
         HttpServer server = copernicusServer(files, reads);
+        HttpServer whole = wholeServer(files);
+        try (var dem = new CopernicusSource(URI.create("http://127.0.0.1:" + whole.getAddress().getPort() + "/"), null, true, 4, 2, Duration.ofSeconds(5))) {
+            near(copernicusGround(10.7, 20.3), dem.metres(10.7, 20.3, 0), 0.5, "a server that sends the whole file for each range");
+        } finally { whole.stop(0); }
         Path cache = Files.createTempDirectory("copernicus-test");
         URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/cop/");
         try {
@@ -1409,6 +1432,25 @@ public final class GlobeTest {
                     equal(HostBackoff.Why.WRONG, failure.trouble().why(), "a page in place of heights is no answer");
                     check(!Files.exists(heights), "and is not kept");
                 }
+            }
+            // The same server without ranges, but with the real bytes, a few of them far out of place: read as ever.
+            server.createContext("/plain/", exchange -> {
+                String path = exchange.getRequestURI().getPath().substring("/plain/".length());
+                byte[] body = served.get(path);
+                if (body == null) {
+                    String[] span = exchange.getRequestHeaders().getFirst("Range").substring("bytes=".length()).split("-");
+                    var floats = java.nio.ByteBuffer.wrap(Arrays.copyOf(sound, (int) (Long.parseLong(span[1]) - Long.parseLong(span[0]) + 1))).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    float[] odd = {Float.POSITIVE_INFINITY, Float.NaN, -3.4e38f, 9.97e36f};
+                    for (int i = 0; i < odd.length; i++) floats.putFloat(i * 4, odd[i]);
+                    body = floats.array();
+                    exchange.getResponseHeaders().set("Content-Range", "bytes " + span[0] + "-" + span[1] + "/*");
+                }
+                exchange.sendResponseHeaders(served.containsKey(path) ? 200 : 206, body.length);
+                try { exchange.getResponseBody().write(body); } catch (java.io.IOException left) { }
+                exchange.close();
+            });
+            try (var climate = new ClimateSource(base.resolve("/plain/"), null, true, 64, 2, Duration.ofSeconds(5))) {
+                near(17.55, climate.at(lat, lon + quarter, 1000).meanTemperature(), 1e-6, "climate from a server that sends the whole file for each range");
             }
             // One an earlier version kept is fetched again.
             DiskCache.save(heights, Arrays.copyOf(blocked, 8192));

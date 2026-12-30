@@ -267,9 +267,10 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
             if (alwaysAnswers()) throw refused(piece, HostBackoff.WRONG_ANSWER, "something other than a tile: " + malformed.getMessage());
             // The server answered with something other than a tile: not a missing tile to try again
             // later, but a source that is not working, which leaves the tile to the composite.
+            files.without(piece.uri(), null);
             return BROKEN;
         }
-        if (bytes != null) files.accepted(piece.uri(), 0, MAX_BYTES);
+        if (bytes != null) files.accepted(piece.uri(), 0, MAX_BYTES); else files.without(piece.uri(), null);
         if (decoded != null) {
             boolean any = false;
             for (float v : decoded) if (!Float.isNaN(v)) { any = true; break; }

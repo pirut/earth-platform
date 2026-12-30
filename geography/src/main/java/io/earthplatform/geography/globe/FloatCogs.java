@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.*;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
@@ -533,6 +535,7 @@ final class FloatCogs implements AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " " + name + " not cached and network access is disabled");
         Pieces pieces = new Pieces();
+        List<long[]> parts = new ArrayList<>();
         long offset = 0;
         int length = HEADER_BYTES;
         String trouble = "damaged";
@@ -546,10 +549,11 @@ final class FloatCogs implements AutoCloseable {
                 break;
             }
             pieces.add(offset, read.bytes());
+            parts.add(new long[] {offset, length});
             try {
                 Header header = CogHeader.parse(pieces, skipLevels, true);
                 if (!placed.test(file, header)) throw new IOException("not on its grid");
-                files.accepted(base.resolve(name), 0, HostBackoff.WHOLE);
+                accepted(name, parts);
                 if (cached != null) DiskCache.save(cached, pieces.bytes());
                 return header;
             } catch (HeaderTooShort need) {
@@ -587,6 +591,11 @@ final class FloatCogs implements AutoCloseable {
         return why;
     }
 
+    /** Every part a header was read from has come: another may still be missing, as a block is. */
+    private void accepted(String name, List<long[]> parts) {
+        for (long[] part : parts) files.accepted(base.resolve(name), part[0], part[1]);
+    }
+
     private Header readHeader(int file) throws IOException, InterruptedException {
         if (versions != null) return readKnownHeader(file);
         String name = names.apply(file);
@@ -612,20 +621,25 @@ final class FloatCogs implements AutoCloseable {
         RangeFiles.FetchResult startResult = fetch(file, 0, HEADER_BYTES);
         if (startResult.isNotFound()) {
             if (missing != null) DiskCache.save(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
+            files.without(base.resolve(name), null);
             return Header.MISSING;
         }
         if (startResult.isForbidden()) {
             // Preserve any legacy .none marker for future offline sessions; record 403 strictly in memory.
             rememberForbidden(file);
+            files.without(base.resolve(name), null);
             return Header.FORBIDDEN;
         }
         Pieces pieces = new Pieces();
         pieces.add(0, startResult.bytes());
+        List<long[]> parts = new ArrayList<>();
+        parts.add(new long[] {0, HEADER_BYTES});
         // Directories and their arrays may lie anywhere in the file, even at its end: each part the
         // parse finds it lacks is fetched where it lies, and the parse runs again.
         while (true) {
             try {
                 Header header = CogHeader.parse(pieces, skipLevels);
+                accepted(name, parts);
                 forbiddenUntil.remove(file);
                 if (legacyNone && missing != null) Files.deleteIfExists(missing);
                 if (cached != null) DiskCache.save(cached, pieces.bytes());
@@ -635,11 +649,13 @@ final class FloatCogs implements AutoCloseable {
                 // tiles about it ease off its edge as at any edge of the data, rather than each failing.
                 // Not marked on disk, so a later version that reads it fetches it again.
                 TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + "; leaving it out", unsupported);
+                files.without(base.resolve(name), null);
                 return Header.MISSING;
             } catch (HeaderTooShort need) {
                 int length = (int) Math.max(need.length, HEADER_BYTES);
                 if (need.offset < 0 || need.length > MAX_HEADER_BYTES || pieces.size() + length > MAX_HEADER_BYTES * 4L) {
                     TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + "; leaving it out", need);
+                    files.without(base.resolve(name), null);
                     return Header.MISSING;
                 }
                 RangeFiles.FetchResult moreResult = fetch(file, need.offset, length);
@@ -650,9 +666,11 @@ final class FloatCogs implements AutoCloseable {
                 // A file that ends before its own header says is as unreadable however often it is asked for.
                 if (more == null || more.length < need.length) {
                     TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + ": it ends before its header does; leaving it out", need);
+                    files.without(base.resolve(name), null);
                     return Header.MISSING;
                 }
                 pieces.add(need.offset, more);
+                parts.add(new long[] {need.offset, length});
             }
         }
     }

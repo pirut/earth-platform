@@ -347,6 +347,11 @@ public final class ClimateSource implements AutoCloseable {
             byte[] run;
             URI file = base.resolve(layer.file);
             try { run = files.fetchNeeded(file, start, (int) (end - start), "Climate rows of " + layer.stem() + " are missing"); }
+            catch (MissingTerrainException failure) {
+                // Named by its first row: another run, or that row alone, may bring what this one lacked.
+                int row = missing.get(first);
+                throw failure.trouble() == null ? failure : new MissingTerrainException(failure.getMessage(), failure.trouble().of(header.offsets[row], header.counts[row]));
+            }
             catch (IOException failure) { throw new MissingTerrainException("Climate rows of " + layer.stem() + " failed: " + failure); }
             catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -576,11 +581,18 @@ public final class ClimateSource implements AutoCloseable {
         return metres;
     }
 
-    /** Whether these can be the elevation grid's values, which have no other mark: text read as floats is far beyond any height. */
+    /**
+     * Whether these can be the elevation grid's values, which have no other mark: text read as floats is mostly far beyond
+     * any height. What is read as no data is no sign of that, nor are a few values out of place.
+     */
     private static boolean heights(byte[] raw) {
         ByteBuffer in = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-        while (in.hasRemaining()) if (Math.abs(in.getFloat()) > MOST_GEOPOTENTIAL) return false;
-        return true;
+        int beyond = 0;
+        while (in.hasRemaining()) {
+            float value = in.getFloat();
+            if (Float.isFinite(value) && value > MOST_GEOPOTENTIAL) beyond++;
+        }
+        return beyond <= raw.length / 4 / 100;
     }
 
     static short[] decode(byte[] raw, Header header) throws IOException {

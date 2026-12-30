@@ -15,6 +15,9 @@ public final class GlobeForTests {
     /** Plays any data host being heard. */
     public static void heard(URI uri) { HostBackoff.heard(uri); }
 
+    /** Plays a host that sent something whole. */
+    public static void answered(URI uri) { HostBackoff.answered(uri); }
+
     public static void clear(URI uri) { HostBackoff.clear(uri); }
 
     /**

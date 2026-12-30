@@ -341,8 +341,13 @@ public final class WorldCoverSource implements AutoCloseable {
         while (true) {
             URI file = base.resolve(name);
             RangeFiles.FetchResult answer = files.fetchOrMarkResult(file, 0, size, missing);
-            if (answer.isNotFound()) return Header.MISSING;
+            if (answer.isNotFound()) {
+                files.without(file, null);
+                return Header.MISSING;
+            }
             if (!answer.isOk()) {
+                // Those who cannot do without it (see certainCode) wait for as long as it is refused.
+                files.without(file, HostBackoff.Why.REFUSED);
                 refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
                 return Header.REFUSED;
             }
