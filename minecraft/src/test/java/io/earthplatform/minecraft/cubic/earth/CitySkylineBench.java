@@ -1,11 +1,13 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.BuildingHeightMap;
 import io.earthplatform.geography.globe.BuildingHeightSource;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.Downloads;
 import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.CubicSettings;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.awt.Color;
@@ -98,8 +100,7 @@ class CitySkylineBench {
             return column[(Math.floorMod(z, width) >> level) * 16 + (Math.floorMod(x, width) >> level)];
         }
         private int[] make(int level, int cx, int cz) {
-            CityHorizon horizon = new CityHorizon(city, level, cx, cz, heights);
-            horizon.prepare();
+            CityHorizon horizon = new CityHorizon(city, level, cx, cz, heights).real();
             int v = 1 << level, half = v / 2;
             int[] out = new int[256], sample = new int[2];
             for (int i = 0; i < 256; i++) {
@@ -108,8 +109,19 @@ class CitySkylineBench {
                 horizon.raise((cx * 16 + i % 16) * v + half, (cz * 16 + i / 16) * v + half, sample);
                 out[i] = sample[0];
             }
+            if (horizon.provisional()) throw new MissingTerrainException("Heights are on their way");
             return out;
         }
+    }
+
+    /** A finished far column with its heights in it. */
+    private static FarColumn finished(CityEarthGenerator city, int level, int cx, int cz) throws Exception {
+        return patiently(() -> {
+            FarColumn out = new FarColumn();
+            city.farColumn(level, cx, cz, out);
+            if (out.provisional) throw new MissingTerrainException("Heights are on their way");
+            return out;
+        });
     }
 
     /** The mapped buildings of a square, every fourth block: height, or -1 where none stands. */
@@ -177,8 +189,8 @@ class CitySkylineBench {
         }
 
         /**
-         * The outline against the sky from a distance on one side, in metres at the square's middle, averaged over
-         * each voxel's width: taller things nearer hide what is behind them.
+         * The outline against the sky from a distance to the nearest side, in metres at that side, averaged over each
+         * voxel's width: taller things nearer hide what is behind them.
          */
         static double[] outline(float[] heights, int bin, int side, double distance) {
             double[] out = new double[SAMPLES / bin];
@@ -191,7 +203,7 @@ class CitySkylineBench {
                         case 2 -> a * SAMPLES + b;
                         default -> a * SAMPLES + SAMPLES - 1 - b;
                     };
-                    best = Math.max(best, heights[at] * distance / (distance - SIDE / 2.0 + b * STEP));
+                    best = Math.max(best, heights[at] * distance / (distance + b * STEP));
                 }
                 out[a / bin] += best / bin;
             }
@@ -274,7 +286,7 @@ class CitySkylineBench {
                     List<Double> all = new ArrayList<>();
                     for (int z = z0; z < z0 + side; z += width) for (int x = x0; x < x0 + side; x += width) {
                         int cx = Math.floorDiv(x, width), cz = Math.floorDiv(z, width);
-                        FarColumn made = patiently(() -> { FarColumn out = new FarColumn(); city.farColumn(level, cx, cz, out); return out; });
+                        FarColumn made = finished(city, level, cx, cz);
                         for (double roof : roofs(made, level, flat)) all.add(roof);
                     }
                     Collections.sort(all);
@@ -283,6 +295,70 @@ class CitySkylineBench {
                 }
             }
         }
+    }
+
+    /**
+     * From level 4 the far ground is read from the elevation tiles as they are, which outside the best surveyed countries
+     * have roofs in them, and the skyline goes on top. How far that lifts it, on the elevation a new world reads: against
+     * the bare ground the near city stands on, over built-up land.
+     */
+    @Test void theGroundUnderTheRoofs() throws Exception {
+        var folder = CubicSettings.class.getDeclaredField("cacheFolderOverride");
+        folder.setAccessible(true);
+        folder.set(null, ROOT);
+        if (!ONLINE) System.setProperty("earthplatform.earth.offline", "true");
+        var tiles = CubicSettings.tiles();
+        var cover = CubicSettings.cover();
+        var bare = new BareEarth(tiles, cover, ROOT.resolve("bench-bare-earth"));
+        try (BuildingHeightMap heights = new BuildingHeightMap(BuildingHeightSource.wsf3d(ROOT, ONLINE), 128)) {
+            for (Place place : List.of(new Place("Tokyo, Marunouchi", 35.6812, 139.7640), new Place("Tokyo, Shinjuku", 35.6900, 139.6950),
+                    new Place("Paris", 48.8700, 2.3320), new Place("Paris, La Defense", 48.8910, 2.2410), new Place("Edam", 52.5140, 5.0500),
+                    new Place("Sao Paulo", -23.5614, -46.6560))) {
+                CityEarthGenerator city = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(place.latitude, place.longitude), tiles, cover,
+                        null, null, null, bare, ROOT.resolve("city-" + place.name.replaceAll("[^A-Za-z]", "")), ONLINE, CityEarthGenerator.Style.STREETS_V4, heights);
+                Skyline skyline = new Skyline(city, heights);
+                double[] centre = city.grid().toBlock(place.latitude, place.longitude);
+                int side = 4096, x0 = ((int) centre[0] & ~1023) - side / 2 + 512, z0 = ((int) centre[1] & ~1023) - side / 2 + 512;
+                int[] near = new int[2], far = new int[2];
+                for (int level = 4; level <= 6; level++) {
+                    int v = 1 << level, l = level;
+                    List<Double> under = new ArrayList<>(), over = new ArrayList<>();
+                    for (int z = z0; z < z0 + side; z += 16 * v) for (int x = x0; x < x0 + side; x += 16 * v) {
+                        int west = x, north = z;
+                        double[] tops = roofs(finished(city, level, Math.floorDiv(x, 16 * v), Math.floorDiv(z, 16 * v)), level, 0);
+                        for (int i = 0; i < 256; i++) {
+                            int atX = west + i % 16 * v + v / 2, atZ = north + i / 16 * v + v / 2, lift = skyline.lift(level, atX, atZ);
+                            if (lift <= 0) continue;
+                            patiently(() -> { city.farGround(l, atX, atZ, far); city.farGround(3, atX, atZ, near); return 0; });
+                            if (far[1] != EarthGenerator.DRY || near[1] != EarthGenerator.DRY) continue;
+                            under.add((double) far[0] - near[0]);
+                            over.add(tops[i] - 1 - near[0] - lift);
+                        }
+                    }
+                    Collections.sort(under);
+                    int n = under.size();
+                    long voxelsOff = under.stream().filter(d -> Math.abs(d) > v).count();
+                    System.out.printf("| %s | %d | %.1f | %.0f to %.0f | %.1f%% | %.1f |%n", place.name, level, under.stream().mapToDouble(d -> d).average().orElse(0),
+                            under.get(n / 10), under.get(n * 9 / 10), 100.0 * voxelsOff / n, over.stream().mapToDouble(d -> d).average().orElse(0));
+                }
+                // The step where mapped buildings give way: roofs over the bare ground, on the middle two kilometres.
+                for (int level = 3; level <= 4; level++) {
+                    int v = 1 << level;
+                    List<Double> all = new ArrayList<>();
+                    for (int z = z0 + 1024; z < z0 + 3072; z += 16 * v) for (int x = x0 + 1024; x < x0 + 3072; x += 16 * v) {
+                        double[] tops = roofs(finished(city, level, Math.floorDiv(x, 16 * v), Math.floorDiv(z, 16 * v)), level, 0);
+                        for (int i = 0; i < 256; i++) {
+                            int atX = x + i % 16 * v + v / 2, atZ = z + i / 16 * v + v / 2;
+                            patiently(() -> { city.farGround(3, atX, atZ, near); return 0; });
+                            if (near[1] == EarthGenerator.DRY && tops[i] - 1 - near[0] >= 2.5) all.add(tops[i] - 1 - near[0]);
+                        }
+                    }
+                    Collections.sort(all);
+                    System.out.printf("| %s | roofs over bare ground, level %d | mean %.1f | median %.1f | 99th %.0f |%n", place.name, level,
+                            all.stream().mapToDouble(d -> d).average().orElse(0), all.get(all.size() / 2), all.get(all.size() * 99 / 100));
+                }
+            }
+        } finally { folder.set(null, null); }
     }
 
     @Test void timeOfAFarColumn() throws Exception {
@@ -302,7 +378,7 @@ class CitySkylineBench {
                         int made = 0;
                         for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++, made++) {
                             int x = cx + i, z = cz + j;
-                            if (pass == 0) patiently(() -> { city.farColumnCompact(l, x, z, new FarColumn()); return 0; });
+                            if (pass == 0) finished(city, l, x, z);
                             else city.farColumnCompact(l, x, z, new FarColumn());
                         }
                         if (pass >= 10) passes.add((System.nanoTime() - began) / 1e6 / made);
@@ -313,6 +389,13 @@ class CitySkylineBench {
                 System.out.printf("level %d: %.2f ms a column before, %.2f after (best %.2f, %.2f)%n", level, times[0][0], times[1][0], times[0][1], times[1][1]);
             }
         }
+    }
+
+    private static boolean provisional(CityEarthGenerator city, CityHeightSource heights, int level, int cx, int cz) {
+        CityHorizon horizon = new CityHorizon(city, level, cx, cz, heights).real();
+        int v = 1 << level;
+        for (int i = 0; i < 256; i++) horizon.raise((cx * 16 + i % 16) * v + v / 2, (cz * 16 + i / 16) * v + v / 2, new int[] {0, EarthGenerator.DRY});
+        return horizon.provisional();
     }
 
     /** Everything the far terrain round a place asks DLR for, from an empty cache. Land cover comes from the bench's cache. */
@@ -327,12 +410,16 @@ class CitySkylineBench {
             Map<String, long[]> earlier = Downloads.totals();
             long began = System.nanoTime();
             for (int level = 4; level <= 8; level++) {
-                int width = 16 << level, cx = Math.floorDiv((int) centre[0], width), cz = Math.floorDiv((int) centre[1], width), reach = 22, waited = 0, l = level;
+                int width = 16 << level, cx = Math.floorDiv((int) centre[0], width), cz = Math.floorDiv((int) centre[1], width), reach = 22, l = level;
+                List<int[]> waiting = new ArrayList<>();
                 for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
                     int x = cx + i, z = cz + j;
                     if (!Far.inReach(Far.key(l, x, z), (int) centre[0], (int) centre[1])) continue;
-                    patiently(() -> { new CityHorizon(city, l, x, z, heights).prepare(); return 0; });
+                    if (patiently(() -> provisional(city, heights, l, x, z))) waiting.add(new int[] {x, z});
                 }
+                int first = waiting.size();
+                for (; !waiting.isEmpty(); Thread.sleep(50)) waiting.removeIf(at -> heights.ready(l, at[0], at[1]));
+                System.out.printf("level %d: %d columns came provisional first%n", level, first);
                 System.out.printf("level %d ready after %.0f s: %s, %s%n", level, (System.nanoTime() - began) / 1e9, map.stats(), Downloads.since(earlier));
             }
         }

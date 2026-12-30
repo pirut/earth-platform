@@ -149,7 +149,7 @@ public final class BuildingHeightMap implements AutoCloseable {
         public boolean tooMany() { return tooMany; }
 
         /** Asks for the sheets that are not here, without waiting. */
-        public void request() { for (long key : missing) BuildingHeightMap.this.request(key); }
+        public void request() { BuildingHeightMap.this.request(missing); }
 
         /** Cells in degrees. */
         public double cellWidth() { return grid.cellWidth; }
@@ -209,7 +209,7 @@ public final class BuildingHeightMap implements AutoCloseable {
         Cells found = cells(places, margin);
         while (patienceMillis > 0 && !found.whole() && !found.tooMany()) {
             boolean layout = found.grid == null, came = false;
-            for (long key : found.missing) request(key);
+            request(found.missing);
             for (long key : found.missing) {
                 Load load = loads.get(key);
                 came |= load == null || await(load, patienceMillis);
@@ -280,17 +280,25 @@ public final class BuildingHeightMap implements AutoCloseable {
     /** Stands for the map's header, which says how the sheets lie. */
     private static final long FIRST = Long.MIN_VALUE;
 
-    private void request(long key) {
-        Wait wait = waits.get(key);
-        if (closed || wait != null && System.nanoTime() - wait.until < 0) return;
-        Load mine = new Load(key, order.getAndIncrement()), theirs = loads.putIfAbsent(key, mine);
-        if (theirs != null) theirs.ask();
-        else run(reader, mine, () -> look(mine));
+    /** Asks for sheets. All are looked for on disk before the first is downloaded, so that neighbours come together. */
+    private void request(long[] keys) {
+        List<Load> mine = new ArrayList<>();
+        for (long key : keys) {
+            Wait wait = waits.get(key);
+            if (closed || wait != null && System.nanoTime() - wait.until < 0) continue;
+            Load load = new Load(key, order.getAndIncrement()), theirs = loads.putIfAbsent(key, load);
+            if (theirs != null) theirs.ask();
+            else mine.add(load);
+        }
+        if (!mine.isEmpty()) run(reader, mine, () -> {
+            for (Load load : mine) look(load);
+            for (Load load : mine) if (load.unsaved) run(downloader, List.of(load), this::next);
+        });
     }
 
-    private void run(ThreadPoolExecutor thread, Load load, Runnable work) {
+    private void run(ThreadPoolExecutor thread, List<Load> loads, Runnable work) {
         try { thread.execute(work); }
-        catch (RejectedExecutionException shut) { finish(load, false); }
+        catch (RejectedExecutionException shut) { for (Load load : loads) finish(load, false); }
     }
 
     /** Whether the disk was looked at in time, counted from when the sheet was asked for. */
@@ -325,7 +333,7 @@ public final class BuildingHeightMap implements AutoCloseable {
         synchronized (sheets) { return sheets.containsKey(key); }
     }
 
-    /** Reads a sheet from disk, or passes it on to be downloaded. */
+    /** Reads a sheet from disk, or says that it must be downloaded. */
     private void look(Load load) {
         boolean read = false;
         try { read = load.key == FIRST ? layout(true) : read(load.key, 1, true); }
@@ -334,7 +342,6 @@ public final class BuildingHeightMap implements AutoCloseable {
         else if (source.online()) {
             load.unsaved = true;
             load.looked.complete(null);
-            run(downloader, load, this::next);
         } else {
             if (unsaved.compareAndSet(false, true)) System.getLogger("earthplatform").log(System.Logger.Level.INFO,
                     "Building heights are not saved for every place here and the game is offline; distant cities there keep an estimated skyline");
