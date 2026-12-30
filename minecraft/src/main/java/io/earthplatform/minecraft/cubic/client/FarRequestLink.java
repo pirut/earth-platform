@@ -44,9 +44,16 @@ final class FarRequestLink {
      * so the next plan asks again for what it still wants. A column that has come meanwhile keeps its place until read.
      */
     void readRefusals(Long2IntOpenHashMap requested, Long2IntOpenHashMap standIns, LongPredicate waitingReal) {
+        readRefusals(requested, standIns, waitingReal, key -> {});
+    }
+
+    /** The same, telling {@code missed} of each column refused, which counts as unanswered (see {@link FarUnanswered}). */
+    void readRefusals(Long2IntOpenHashMap requested, Long2IntOpenHashMap standIns, LongPredicate waitingReal, LongConsumer missed) {
         for (var it = refused.iterator(); it.hasNext(); ) {
             long key = it.nextLong();
-            if (!waitingReal.test(key)) requested.remove(key);
+            if (waitingReal.test(key)) continue;
+            if (requested.containsKey(key)) missed.accept(key);
+            requested.remove(key);
         }
         for (var it = refusedStandIns.iterator(); it.hasNext(); ) standIns.remove(it.nextLong());
         refused.clear();
@@ -60,6 +67,12 @@ final class FarRequestLink {
      */
     void planned(Long2IntOpenHashMap requested, Long2IntOpenHashMap standIns, LongPredicate unwanted, LongPredicate waitingReal,
                  LongPredicate held, int tick, int retry, LongConsumer mesh) {
+        planned(requested, standIns, unwanted, waitingReal, held, tick, retry, mesh, key -> {});
+    }
+
+    /** The same, telling {@code missed} of each column still wanted that nothing came for in time. */
+    void planned(Long2IntOpenHashMap requested, Long2IntOpenHashMap standIns, LongPredicate unwanted, LongPredicate waitingReal,
+                 LongPredicate held, int tick, int retry, LongConsumer mesh, LongConsumer missed) {
         LongLinkedOpenHashSet gone = new LongLinkedOpenHashSet();
         for (var it = requested.long2IntEntrySet().fastIterator(); it.hasNext(); ) {
             var entry = it.next();
@@ -68,6 +81,7 @@ final class FarRequestLink {
             if (!FarRequests.letGo(no, tick - entry.getIntValue() > retry, waitingReal.test(key))) continue;
             it.remove();
             if (no) gone.add(key);
+            else missed.accept(key);
         }
         for (var it = standIns.keySet().iterator(); it.hasNext(); ) {
             long key = it.nextLong();

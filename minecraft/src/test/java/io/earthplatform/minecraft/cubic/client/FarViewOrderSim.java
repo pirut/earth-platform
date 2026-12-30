@@ -251,14 +251,15 @@ final class FarViewOrderSim implements AutoCloseable {
             if (!real.contains(key)) missing.add(key);
         });
         LongArrayList order = new LongArrayList(), standInOrder = new LongArrayList();
-        FarRequests.order(order, new LongArrayList(), missing, key -> FarRenderer.priority(key, bx, bz, lookX, lookZ, finest, previews, this::childrenReady));
+        FarRenderer.sortByRank(missing, key -> FarRenderer.priority(key, bx, bz, lookX, lookZ, finest, Far.hole(), Far.outer(), this::childrenReady));
+        order.addAll(missing);
         if (previews) {
             // As the renderer: those asked for and still awaited are not planned again.
             java.util.function.LongPredicate awaited = key -> previewsAsked.containsKey(key) && ticks - previewsAsked.get(key) <= RETRY_TICKS;
             bare.removeIf(awaited);
             bareLater.removeIf(awaited);
-            FarRequests.sortByRank(bare, key -> FarRenderer.standInOrder(key, bx, bz, lookX, lookZ, finest));
-            FarRequests.sortByRank(bareLater, key -> FarRenderer.standInOrder(key, bx, bz, lookX, lookZ, finest));
+            FarRenderer.sortByRank(bare, key -> FarRenderer.standInOrder(key, bx, bz, lookX, lookZ, finest, Far.hole(), Far.outer()));
+            FarRenderer.sortByRank(bareLater, key -> FarRenderer.standInOrder(key, bx, bz, lookX, lookZ, finest, Far.hole(), Far.outer()));
             standInOrder.addAll(bare);
             if (near[1] * 8 <= near[0]) standInOrder.addAll(bareLater);
         }

@@ -24,6 +24,8 @@ final class FarOutbox {
         @Nullable FarServer.Entry column;
         /** Whether the client asked for the column itself, and for a stand-in it goes in place of; neither if it is sent unasked. */
         private boolean asked, forStandIn;
+        /** Whether its finished column took the place of something that waited to be sent: an edit, or a column made again. */
+        private boolean replaced;
         private int round;
         private Item prev, next;
 
@@ -34,6 +36,7 @@ final class FarOutbox {
         }
         boolean asked() { return asked; }
         boolean forStandIn() { return forStandIn; }
+        boolean replaced() { return replaced; }
     }
 
     private final Long2ObjectOpenHashMap<Item> items = new Long2ObjectOpenHashMap<>();
@@ -71,6 +74,9 @@ final class FarOutbox {
     void forStandIn(long key) { items.get(key).forStandIn = true; }
 
     @Nullable Item item(long key) { return items.get(key); }
+
+    /** Notes {@link Item#replaced} of a column here. */
+    void replaced(long key) { items.get(key).replaced = true; }
 
     private Item place(long key, boolean zoom) {
         Item item = items.get(key);
@@ -157,6 +163,11 @@ final class FarOutbox {
     }
 
     boolean contains(long key) { return items.containsKey(key); }
+    /** The column here and made, or null. */
+    @Nullable FarServer.Entry column(long key) {
+        Item item = items.get(key);
+        return item == null ? null : item.column;
+    }
     /** Whether a column is here and made. */
     boolean finished(long key) {
         Item item = items.get(key);
