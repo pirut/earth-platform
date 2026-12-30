@@ -6,7 +6,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * The surface of glaciers, and the bare soil of summer-dry country, in worlds with relief v3. Materials only.
+ * The surface of glaciers, the bare soil of summer-dry country and open alpine turf, in worlds with relief v3. Materials only.
  *
  * <p>Everything is a function of the column and the ground round it, so it is the same in any order and across any
  * border. Marks never lie finer than a far voxel can show: they span several voxels while the share of the ground they
@@ -22,7 +22,8 @@ final class MountainGround {
             GREY_ICE = Blocks.DIORITE.defaultBlockState(), PACKED_ICE = Blocks.PACKED_ICE.defaultBlockState(), BLUE_ICE = Blocks.BLUE_ICE.defaultBlockState(),
             GRAVEL = Blocks.GRAVEL.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
-            GRASS = Blocks.GRASS_BLOCK.defaultBlockState();
+            GRASS = Blocks.GRASS_BLOCK.defaultBlockState(),
+            MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState();
 
     /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
     private static final int DIRECTIONS = 16;
@@ -132,5 +133,18 @@ final class MountainGround {
         double kind = 0.5 + 0.42 * noise.at(x / clump + 63.7, z / clump - 12.1) + (voxel >= 8 ? 0 : (grain * 7919 % 1 - 0.5) * 0.3);
         if (granite) return kind < (cool ? 0.45 : 0.3) ? GRAVEL : kind < (cool ? 0.62 : 0.4) ? ANDESITE : COARSE_DIRT;
         return kind < (cool ? 0.45 : 0.3) ? GRAVEL : kind < (cool ? 0.6 : 0.5) ? TUFF : COARSE_DIRT;
+    }
+
+    /**
+     * Open subarctic and alpine turf: grass, with moss and the brown peat of heath in tufts a few blocks across, more of them
+     * in some stretches than in others. Voxels of 4 blocks and up leave the tufts out: they would show as single specks, or as sheets if they were made wider.
+     *
+     * @param grain a value in [0, 1) fixed for the column
+     */
+    static BlockState heath(Noise noise, int x, int z, double grain, int voxel) {
+        if (voxel >= 4) return GRASS;
+        double rough = 0.2 * noise.at(x / 110.0 + 23.9, z / 110.0 - 57.1), jitter = (grain - 0.5) * 0.3;
+        if (noise.at(x / 6.0 - 88.1, z / 6.0 + 14.6) + jitter > 0.72 - rough) return MOSS;
+        return noise.at(x / 5.0 + 35.4, z / 5.0 + 91.8) + jitter > 0.78 - rough ? PODZOL : GRASS;
     }
 }

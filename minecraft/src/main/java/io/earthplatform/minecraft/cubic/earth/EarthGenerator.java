@@ -393,6 +393,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean dwarfPines, nearDwarfPines;
         /** The patch noise the belt was made with, for its mats afar. */
         double dwarfPatch;
+        /** Whether relief v3 lays a floe on the surface made last. */
+        boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
 
         ColumnMemo() {
@@ -5698,7 +5700,10 @@ public class EarthGenerator extends SurfaceGenerator {
     public boolean seasonalTropics() { return seasonalTropics; }
 
     /** The real climate at a column and height, or one from latitude and height where there is none. */
-    private Local local(int x, int z, int y) {
+    private Local local(int x, int z, int y) { return local(x, z, y, true); }
+
+    /** {@link #local(int, int, int)}, with its borders frayed or, off the map as it is, blended evenly between its pixels. */
+    private Local local(int x, int z, int y, boolean frayed) {
         int metres = Math.max(0, y - SEA);
         if (climate != null && quick()) {
             // A quick stand-in reads every thirty-second row alone, at the column's own longitude and height.
@@ -5719,11 +5724,14 @@ public class EarthGenerator extends SurfaceGenerator {
         } else if (climate != null) {
             // Zone borders follow the 1 km grid; a gentle warp of a few hundred metres bends them, and finer layers down
             // to a few blocks fray them, so forest gives way to taiga in tongues and patches rather than along a curve.
-            double perBlock = 1 / grid.groundMetresPerBlock(x, z);
-            double wx = x + 0.5 + (warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
-                    + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C58L) * 3;
-            double wz = z + 0.5 + (warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
-                    + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C5AL) * 3;
+            double wx = x + 0.5, wz = z + 0.5;
+            if (frayed) {
+                double perBlock = 1 / grid.groundMetresPerBlock(x, z);
+                wx = frayed(x, warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                        + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16, perBlock, grain(x, z, 0x434C58L));
+                wz = frayed(z, warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                        + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16, perBlock, grain(x, z, 0x434C5AL));
+            }
             double lat, lon;
             boolean ok;
             if (mercator != null) {
@@ -5742,6 +5750,9 @@ public class EarthGenerator extends SurfaceGenerator {
         double t = temperature(x, z, y);
         return new Local(ClimateZone.of(ClimateSource.NO_DATA, t, t + 10), t, t + 10, 800, ClimateSource.NO_DATA);
     }
+
+    /** Where a column reads the climate, along one axis. Added up from the left, for in another order some columns of the worlds that exist would move by a last bit. */
+    static double frayed(int block, double metres, double perBlock, int grain) { return block + 0.5 + metres * perBlock + grain * 3; }
 
     private double wetness(int x, int z) { return fbm(wetBroad, x / 9000.0, z / 9000.0, 2) * 0.7 + wetLocal.getValue(x / 1400.0, z / 1400.0) * 0.3; }
 
@@ -5977,9 +5988,14 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
+        ColumnMemo memo = columnMemo.get();
+        memo.floe = false;
         Surface column = columnSurface(x, z, y, water, slope, voxel, imageryGround);
+        boolean floe = memo.floe;
         if (shoreV2) column = EarthShoreV2.surface(this, x, z, y, water, slope, voxel, column);
-        return withoutCoarseDirt(column);
+        column = withoutCoarseDirt(column);
+        // Last, so that no rule that makes the bed anew can lose the floe.
+        return floe ? floe(column) : column;
     }
 
     /**
@@ -6032,13 +6048,19 @@ public class EarthGenerator extends SurfaceGenerator {
         if (mercator == null && grid.tryGeographic(x + 0.5, z + 0.5) == null) {
             return new Surface(deepOcean, GRAVEL, GRAVEL, 0, 0, 0, 0, 0, false);
         }
-        Local local = cover == null ? null : local(x, z, y);
+        // Relief v3 takes a lake's climate at its surface: at the bed, warmer the deeper it is, lakes froze in rings. And
+        // it takes it smoothly, for what frays a forest's edge would tear a lake's ice and a river's into pieces.
+        boolean lakeV3 = reliefV3 && water != DRY && water != SEA && cover != null;
+        Local local = cover == null ? null : lakeV3 ? local(x, z, water, false) : local(x, z, y);
         double t = local == null ? temperature(x, z, y) : local.temperature();
         if (water != DRY && water != SEA && cover != null) {
-            Surface lake = lake(x, z, y, water, t, voxel);
+            LakeIce.State state = lakeV3 ? frozenLake(x, z, local, voxel) : t < -2 ? LakeIce.State.ICE : LakeIce.State.OPEN;
+            boolean frozen = state == LakeIce.State.ICE;
+            Surface lake = lake(x, z, y, water, t, frozen, voxel);
             // Keep the ice and glacial-flour biomes, and the lagoon classifier, exactly as before.
-            if (!shoreV1 || t < -2 || lake.biome() == glacialLake || lake.biome() == warmOcean) return lake;
-            return shoreBed(lake, x, z, water - y, t, slope / 2.4, false);
+            if (shoreV1 && !frozen && lake.biome() != glacialLake && lake.biome() != warmOcean) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, false);
+            columnMemo.get().floe = state == LakeIce.State.FLOE;
+            return lake;
         }
         if (water != DRY) {
             Surface ocean = oceanSurface(x, z, water - y, t);
@@ -6202,6 +6224,11 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override protected boolean underwaterPlants(Surface surface, int x, int z) {
         if (!super.underwaterPlants(surface, x, z)) return false;
+        // Lily pads and weed in the leads between floes, or on a lake that is ice for most of the year, are out of place.
+        if (reliefV3 && cover != null && (surface.biome() == river || surface.biome() == glacialLake)) {
+            int water = waterY(x, z);
+            return water == DRY || water == SEA || local(x, z, water, false).temperature() >= 0;
+        }
         if (surface.biome() != coldOcean && surface.biome() != deepColdOcean) return true;
         // Ice covers only part of a freezing sea. Its open channels should not become kelp/seagrass beds.
         double t = cover == null ? temperature(x, z, SEA) : local(x, z, SEA).temperature();
@@ -6213,6 +6240,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * it the colder the coast, until it is closed pack ice in the high Arctic and off Antarctica.
      */
     @Override protected boolean iced(Surface surface, int x, int z) {
+        if (surface.scrub() && (surface.biome() == river || surface.biome() == glacialLake)) return true;
         boolean southern = (surface.biome() == coldOcean || surface.biome() == deepColdOcean) && latitude(x, z) < -50;
         if (!southern && !super.iced(surface, x, z)) return false;
         if (surface.biome() != frozenOcean && !southern) return true;
@@ -6231,7 +6259,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** A lake or river bed: sand by the shore, then gravel, clay or mud further out. */
-    private Surface lake(int x, int z, int y, int water, double t, int voxel) {
+    private Surface lake(int x, int z, int y, int water, double t, boolean frozen, int voxel) {
         int depth = water - y;
         long r = mix(x, 11, z);
         // Shallow tropical ponds, such as the Mekong delta's, are mostly muddy rather than rimmed with bright sand.
@@ -6240,8 +6268,26 @@ public class EarthGenerator extends SurfaceGenerator {
         if (depth > 8 && patches.getValue(x / 19.0, z / 19.0) > 0.2) floor = MUD;
         // Tropical lagoons behind a reef, as at Bora Bora, are clear turquoise sea over sand, not river water.
         if (t > 20 && water <= SEA + 24 && lagoon(x, z, water, voxel)) return new Surface(warmOcean, SAND, SAND, 0, 0, 0, 0, 0, false);
-        if (t < -2) return new Surface(frozenRiver, floor, floor, 0, 0, 0, 0, 0, false);
+        if (frozen) return new Surface(frozenRiver, floor, floor, 0, 0, 0, 0, 0, false);
         return new Surface(glacial(x, z, water, t) ? glacialLake : river, floor, floor, 0, 0, 0, 0, 0, false);
+    }
+
+    /**
+     * An open lake's column with a floe on it. It keeps the lake's biome, which is stored four blocks at a time: the
+     * frozen river's would colour the water round every floe dark, and its leads would freeze over. The mark for
+     * {@link #iced} is {@code scrub}, as {@link Surface} says.
+     */
+    private static Surface floe(Surface open) {
+        return new Surface(open.biome(), open.top(), open.under(), 0, 0, 0, 0, 0, false, Tree.OAK, true);
+    }
+
+    /**
+     * What ice relief v3 has on a column of a lake or river.
+     *
+     * @param local the climate at the water's surface, as {@link #local(int, int, int, boolean)} reads it unfrayed
+     */
+    LakeIce.State frozenLake(int x, int z, Local local, int voxel) {
+        return LakeIce.state(patches::getValue, x, z, LakeIce.margin(local.temperature(), local.warmest()), voxel);
     }
 
     private final HydroCache<Boolean> glacierFed = new HydroCache<>(1 << 15);
@@ -6282,8 +6328,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether glaciers or snowfields lie within about eight kilometres of a cell's middle, for cells of 128 or 1024 blocks. */
     private boolean glacierCell(int gx, int gz, int size) {
         long key = glacierKey(gx, gz, size);
-        // A v3 preview reads its own overview even if a final job has already surveyed this cell.
-        boolean preview = this instanceof CityEarthGenerator city && city.horizonCities() && quick();
+        // A v3 preview, of cities or of relief, reads its own overview even if a final job has already surveyed this cell.
+        boolean preview = quick() && (reliefV3 || this instanceof CityEarthGenerator city && city.horizonCities());
         Boolean known = preview ? null : glacierFed.get(key);
         if (known != null) return known;
         int cx = gx * size + size / 2, cz = gz * size + size / 2;
@@ -6672,8 +6718,8 @@ public class EarthGenerator extends SurfaceGenerator {
                     }
                     // Boreal scrub and bog: dark taiga ground, moss and podzol, stunted spruce.
                     case SUBARCTIC -> t < -3 ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 250, 260, false)
-                            : subpolarOpen(local) ? new Surface(modded.shrubland, borealGround(top, patch), DIRT, lowStand(x, z, voxel) ? 0 : trees, 2, 8, 250, 260, false)
-                            : boreal(top, patch, trees, modded);
+                            : subpolarOpen(local) ? new Surface(modded.shrubland, borealGround(top, patch, x, z, voxel), DIRT, lowStand(x, z, voxel) ? 0 : trees, 2, 8, 250, 260, false)
+                            : boreal(borealGround(top, patch, x, z, voxel), trees, modded);
                     case TUNDRA, ICE -> new Surface(coldSnowy(x, z, local) ? snowyPlains : modded.tundra, top, DIRT, 0, 0, 0, 250, 300, false);
                     // Heath with azaleas in half of the humid temperate scrub.
                     default -> new Surface(modded.shrubland, top, DIRT, 9 * trees, t < 6 ? 6 : 0, 1, 330, 350, false, patch < 0 ? Tree.AZALEA : Tree.OAK);
@@ -7141,7 +7187,7 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean above = EarthForestV2.aboveTreeLine(local);
         boolean snowy = above ? coldSnowy(x, z, local)
                 : local.temperature() < 0 && forest(local, patch, x, z, y, voxel, modded).biome().value().getBaseTemperature() < 0.15f;
-        if (snowy) return opened(new Surface(snowyPlains, borealGround(GRASS, patch), DIRT, 0, 0, 0, 160, 170, false));
+        if (snowy) return opened(new Surface(snowyPlains, borealGround(GRASS, patch, x, z, voxel), DIRT, 0, 0, 0, 160, 170, false));
         if (dwarf) {
             if (customTrees() && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return dwarfPineBelt(patch, voxel, modded);
             return opened(EarthForestV2.dwarfBelt(modded, GRASS, DIRT));
@@ -7195,8 +7241,8 @@ public class EarthGenerator extends SurfaceGenerator {
             case SUBPOLAR_OCEANIC -> new Surface(modded.grassland, top, DIRT, 0, 0, 0, 330, 350, false);
             // Iceland's lowlands are subarctic by Köppen but their open grass has no spruce on it, as on the subpolar coasts.
             // The ground keeps the moss and peat among its grass that any subarctic heath has: all grass, it lay as a lawn.
-            case SUBARCTIC -> subpolarOpen(local) ? new Surface(modded.grassland, borealGround(top, patch), DIRT, 0, 0, 0, 330, 350, false)
-                    : boreal(top, patch, top == GRASS ? 1 : 0, modded);
+            case SUBARCTIC -> subpolarOpen(local) ? new Surface(modded.grassland, borealGround(top, patch, x, z, voxel), DIRT, 0, 0, 0, 330, 350, false)
+                    : boreal(borealGround(top, patch, x, z, voxel), top == GRASS ? 1 : 0, modded);
             // Sunflower fields on the continental steppes and farmland.
             case CONTINENTAL -> patch > 0.45 ? new Surface(sunflowerPlains, top, DIRT, 1, 0, 1, 330, 420, false)
                     : new Surface(modded.prairie, top, DIRT, 1, 0, 1, 330, 380, false);
@@ -7229,8 +7275,14 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Open boreal ground, between the forests of the taiga: moss and podzol among dark grass, a few spruces. */
-    private Surface boreal(BlockState top, double patch, int trees, ModdedBiomes modded) {
-        return new Surface(modded.firClearing, borealGround(top, patch), DIRT, 8 * trees, 10, 1, 300, 320, true);
+    private Surface boreal(BlockState top, int trees, ModdedBiomes modded) {
+        return new Surface(modded.firClearing, top, DIRT, 8 * trees, 10, 1, 300, 320, true);
+    }
+
+    /** {@link #borealGround(BlockState, double)}, but in relief v3 turf with tufts: the patches drew orange and green swirls on every alpine meadow. */
+    private BlockState borealGround(BlockState top, double patch, int x, int z, int voxel) {
+        return !reliefV3 ? borealGround(top, patch) : top != GRASS ? top
+                : MountainGround.heath(patches::getValue, x, z, (mix(x, 0x48454154L, z) >>> 11) * 0x1.0p-53, voxel);
     }
 
     /** Open subarctic ground: patches of moss and of podzol among the grass, wherever the ground is not rock or snow already. */
