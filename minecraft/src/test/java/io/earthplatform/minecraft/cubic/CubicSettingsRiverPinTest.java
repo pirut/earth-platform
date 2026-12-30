@@ -74,6 +74,14 @@ class CubicSettingsRiverPinTest {
         assertThrows(IllegalStateException.class, () -> CubicSettings.isHydrologyV2("v99"));
     }
 
+    private static boolean asksAgain(RiverMap rivers) throws Exception {
+        var source = RiverMap.class.getDeclaredField("source");
+        source.setAccessible(true);
+        var asks = SurfaceWaterSource.class.getDeclaredMethod("asksAgain");
+        asks.setAccessible(true);
+        return (boolean) asks.invoke(source.get(rivers));
+    }
+
     @Test
     void openRoundTripsNewAndLegacyHydrologyAndRiverPins(@TempDir Path tempDir) throws Exception {
         String prevOffline = System.getProperty("earthplatform.earth.offline");
@@ -110,6 +118,20 @@ class CubicSettingsRiverPinTest {
 
             assertNotNull(openedNew.rivers(), "new world must load RiverMap");
             assertTrue(openedNew.rivers().isGlobalJoin(), "new world reopened via CubicSettings.open must use RiverMap v2");
+
+            // Only worlds with hydrology v4 ask again for river files the server refused: no river comes out half made in an older one.
+            assertTrue(asksAgain(openedNew.rivers()));
+            assertFalse(asksAgain(v3.rivers()));
+            assertFalse(asksAgain(old.rivers()));
+            Path streamless = tempDir.resolve("streamless");
+            for (boolean four : new boolean[] {true, false}) {
+                writeEarthProperties(streamless, CubicSettings.legacyBaseline(), RiverMap.V2_ID, four ? EarthGenerator.HYDROLOGY_V4 : EarthGenerator.HYDROLOGY_V3);
+                Properties without = new Properties();
+                try (Reader reader = Files.newBufferedReader(streamless.resolve("generator.properties"), StandardCharsets.UTF_8)) { without.load(reader); }
+                without.remove("earth.streams");
+                try (Writer writer = Files.newBufferedWriter(streamless.resolve("generator.properties"), StandardCharsets.UTF_8)) { without.store(writer, null); }
+                assertEquals(four, asksAgain(((EarthGenerator) CubicSettings.open(streamless, 42L, biomes)).rivers()));
+            }
 
             // 2. Legacy world with legacyBaseline elevation, v1 rivers, and absent earth.hydrology stays on legacy rules + v1 rivers.
             Path legacyAbsent = tempDir.resolve("legacy-absent");

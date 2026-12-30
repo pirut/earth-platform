@@ -89,7 +89,8 @@ public final class CubicSettings {
     private static final String DGM5_SUFFIX = "+" + Dgm5Elevation.ID;
     private static final Map<String, BareEarth> ground = new HashMap<>();
     private static ClimateSource climate;
-    private static SurfaceWaterSource surfaceWater;
+    /** The second asks again for files the server refused, for worlds with hydrology v4. */
+    private static SurfaceWaterSource surfaceWater, surfaceWaterAskingAgain;
     private static final Map<String, Drainage> drainages = new HashMap<>();
     private static RiverMap rivers, riversV2;
     private static final Map<String, RiverMap> riversAndStreamsByKey = new HashMap<>();
@@ -168,8 +169,10 @@ public final class CubicSettings {
                 WorldCoverSource land = coverId.isEmpty() ? null : cover();
                 ClimateSource weather = land == null ? null : climate();
                 ImagerySource colour = land == null || imageryId.isEmpty() ? null : imagery();
+                // A river file the server refused reads dry for the session in older worlds, as ever.
+                boolean asksAgain = EarthGenerator.HYDROLOGY_V4.equals(hydrologyId);
                 RiverMap channels = land == null || riversId.isEmpty() ? null
-                        : streamsId.isEmpty() ? rivers(globalRiverJoin) : riversAndStreams(globalRiverJoin, elevationId);
+                        : streamsId.isEmpty() ? rivers(globalRiverJoin, asksAgain) : riversAndStreams(globalRiverJoin, elevationId, asksAgain);
                 BareEarth ground = land == null || groundId.isEmpty() ? null : bareEarth(elevationId);
                 EarthGenerator earth = cities.isEmpty()
                         ? new EarthGenerator(seed, biomes, settings, elevation, land, weather, colour, channels, ground)
@@ -795,6 +798,7 @@ public final class CubicSettings {
         if (cover != null) { cover.close(); cover = null; }
         if (climate != null) { climate.close(); climate = null; }
         if (surfaceWater != null) { surfaceWater.close(); surfaceWater = null; }
+        if (surfaceWaterAskingAgain != null) { surfaceWaterAskingAgain.close(); surfaceWaterAskingAgain = null; }
         if (canopy != null) { canopy.close(); canopy = null; }
         if (fields != null) { fields.close(); fields = null; }
         if (imagery != null) { imagery.close(); imagery = null; }
@@ -960,18 +964,25 @@ public final class CubicSettings {
         return rivers(false);
     }
 
-    static synchronized RiverMap rivers(boolean globalJoin) {
+    static synchronized RiverMap rivers(boolean globalJoin) { return rivers(globalJoin, false); }
+
+    /** @param asksAgain whether river files the server refused are asked for again in this session */
+    static synchronized RiverMap rivers(boolean globalJoin, boolean asksAgain) {
+        if (asksAgain) {
+            String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|no-streams";
+            return riversAndStreamsByKey.computeIfAbsent(ASKING_AGAIN + key, k -> new RiverMap(surfaceWater(true), null, 256, globalJoin, processedCache("rivers", key), key));
+        }
         // Each traced square keeps 64 KiB.
         if (globalJoin) {
             if (riversV2 == null) {
                 String key = RiverMap.V2_ID + "|no-streams";
-                riversV2 = new RiverMap(surfaceWater(), null, 256, true, processedCache("rivers", key), key);
+                riversV2 = new RiverMap(surfaceWater(false), null, 256, true, processedCache("rivers", key), key);
             }
             return riversV2;
         }
         if (rivers == null) {
             String key = SurfaceWaterSource.DATASET_ID + "|no-streams";
-            rivers = new RiverMap(surfaceWater(), null, 256, false, processedCache("rivers", key), key);
+            rivers = new RiverMap(surfaceWater(false), null, 256, false, processedCache("rivers", key), key);
         }
         return rivers;
     }
@@ -988,11 +999,17 @@ public final class CubicSettings {
         return riversAndStreams(globalJoin, baselineElevation());
     }
 
-    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin) {
+    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin) { return riversAndStreams(globalJoin, elevationPin, false); }
+
+    /** Before the key of a river map that asks again for refused files. What it saves is the same, so its cache is too. */
+    private static final String ASKING_AGAIN = "asking again|";
+
+    /** @param asksAgain whether river files the server refused are asked for again in this session */
+    static synchronized RiverMap riversAndStreams(boolean globalJoin, String elevationPin, boolean asksAgain) {
         String basePin = baseElevationPin(elevationPin);
         String key = (globalJoin ? RiverMap.V2_ID : SurfaceWaterSource.DATASET_ID) + "|" + Drainage.ID + "|" + basePin;
-        return riversAndStreamsByKey.computeIfAbsent(key, k -> new RiverMap(
-                surfaceWater(), drainage(basePin), 256, globalJoin, processedCache("rivers", k), k));
+        return riversAndStreamsByKey.computeIfAbsent(asksAgain ? ASKING_AGAIN + key : key, k -> new RiverMap(
+                surfaceWater(asksAgain), drainage(basePin), 256, globalJoin, processedCache("rivers", key), key));
     }
 
     private static synchronized Drainage drainage(String elevationPin) {
@@ -1005,18 +1022,20 @@ public final class CubicSettings {
     }
 
     /** Surface water occurrence, cached on disk beside the elevation tiles. */
-    private static synchronized SurfaceWaterSource surfaceWater() {
-        if (surfaceWater == null) {
+    private static synchronized SurfaceWaterSource surfaceWater(boolean asksAgain) {
+        SurfaceWaterSource source = asksAgain ? surfaceWaterAskingAgain : surfaceWater;
+        if (source == null) {
             Path cache = cacheFolder().resolve(SurfaceWaterSource.DATASET_ID);
             try {
                 // Blocks are 64 KiB decoded and cover 7 km.
-                surfaceWater = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
-                        96, 16, Duration.ofSeconds(30));
+                source = new SurfaceWaterSource(SurfaceWaterSource.JRC_GSW, cache, !Boolean.getBoolean("earthplatform.earth.offline"),
+                        96, 16, Duration.ofSeconds(30), asksAgain);
             } catch (IOException failure) {
                 throw new UncheckedIOException("Could not open the surface water cache at " + cache, failure);
             }
+            if (asksAgain) surfaceWaterAskingAgain = source; else surfaceWater = source;
         }
-        return surfaceWater;
+        return source;
     }
 
     /** Climate shared by every Earth world in this game, cached on disk beside the elevation tiles. */

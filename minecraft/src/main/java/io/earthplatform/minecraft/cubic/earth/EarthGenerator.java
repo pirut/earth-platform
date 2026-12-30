@@ -2,6 +2,7 @@ package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CanopySource;
@@ -690,6 +691,8 @@ public class EarthGenerator extends SurfaceGenerator {
         if (cover == null) return;
         lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
         coverSlopes = new SlopeWater(new CoverSlopes());
+        java.util.function.IntSupplier land = cover.arrivalCounter(), record = rivers == null ? () -> 0 : rivers.arrivalCounter();
+        mapArrivals = () -> land.getAsInt() + record.getAsInt();
     }
 
     /** Whether lakes have one level each. */
@@ -3587,8 +3590,12 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int SEEN_OFTEN = 40;
     /** Directions from north, in degrees, the sun stands in as the mapping satellites pass, at ten to half past ten in the morning; mirrored south of the equator. */
     private static final int[] MORNING = {115, 140, 165};
-    /** The sun's height at the equinox then, as a share of its height at noon on the equator. */
+    /** The cosine of the sun's way from noon then. */
     private static final double MORNING_SUN = Math.cos(Math.toRadians(22.5));
+    /** The latitude past which the land cover was imaged in summer alone, under snow and a low sun for the rest of the year, and how far the sun then stands from the equator, in degrees. */
+    private static final double SUMMER_LATITUDE = 60, SUMMER_SUN = 18;
+    /** The latitudes the surface water record has data between. Its files reach 80 north, but hold nothing past 78. */
+    private static final double RECORD_NORTH = 78, RECORD_SOUTH = -60;
     /** The nearest and farthest ground, in metres, that may shade a column, and how much farther each reading goes. */
     private static final double SHADE_NEAR = 30, SHADE_FAR = 3000, SHADE_STEP = 1.35;
 
@@ -3609,8 +3616,14 @@ public class EarthGenerator extends SurfaceGenerator {
             return !iceRound(warpCoverX(x, z, 1, perBlock), warpCoverZ(x, z, 1, perBlock), overview(perBlock, 1), perBlock, true);
         }
 
-        /** The open sea, which has no land cover, and water about as low as the tides reach, which may be the sea's. */
-        @Override public boolean sea(int x, int z) { return code(x, z) == WorldCoverSource.NO_DATA || metres(x, z) <= TIDAL; }
+        /**
+         * The open sea, which has no land cover, and water about as low as the tides reach, which may be the sea's. Water
+         * where there is no record goes with it, so that nothing joined to it is judged: that it was never seen says nothing there.
+         */
+        @Override public boolean sea(int x, int z) {
+            double latitude = latitude(x, z);
+            return latitude > RECORD_NORTH || latitude < RECORD_SOUTH || code(x, z) == WorldCoverSource.NO_DATA || metres(x, z) <= TIDAL;
+        }
 
         @Override public double metres(int x, int z) { return plain[WATER_ZOOM].metres(x + 0.5, z + 0.5); }
         @Override public double metresPerBlock(int x, int z) { return grid.groundMetresPerBlock(x + 0.5, z + 0.5); }
@@ -3619,7 +3632,9 @@ public class EarthGenerator extends SurfaceGenerator {
             GeoPoint here = grid.tryGeographic(x + 0.5, z + 0.5);
             double perBlock = metresPerBlock(x, z);
             if (here == null || Math.abs(here.latitude()) > 85 || !(perBlock > 0)) return false;
-            double sun = Math.tan(Math.asin(Math.cos(Math.toRadians(here.latitude())) * MORNING_SUN)), low = metres(x, z);
+            // At the equinox, so that it is a shadow half the year; where the images are of the summer, under the summer's sun.
+            double latitude = Math.toRadians(Math.abs(here.latitude())), season = Math.toRadians(Math.abs(here.latitude()) > SUMMER_LATITUDE ? SUMMER_SUN : 0);
+            double sun = Math.tan(Math.asin(Math.sin(latitude) * Math.sin(season) + Math.cos(latitude) * Math.cos(season) * MORNING_SUN)), low = metres(x, z);
             // True east in blocks; south lies a quarter turn from it.
             double[] unit = grid.eastUnit(x + 0.5, z + 0.5);
             for (int degrees : MORNING) {
@@ -3637,6 +3652,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
 
         @Override public boolean stream(int x, int z) { return drainedAt(x, z, 1); }
+        @Override public int arrivals() { return mapArrivals.getAsInt(); }
         @Override public boolean reservoir(int x, int z) { return lakeAnswer(x, z, 1).why() == LakeLevels.Why.DROWNED; }
     }
 
@@ -3648,21 +3664,29 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /**
      * Whether water the land cover maps, with no level of its own, is a mountainside in shadow ({@link SlopeWater}).
-     * A stream traced through it stays. Near and far alike as far as lakes are ({@link #LAKE_VOXEL}). Where data to tell
-     * by is missing or refused it is not, for now: the older rules place the water and the ground need not wait.
+     * A stream traced through it stays. Near and far alike as far as lakes are ({@link #LAKE_VOXEL}). Where a server refused
+     * the data to tell by it is not, for now: the older rules place the water, for the ground cannot wait as long as that
+     * may last, and it is made anew once the file has come. Data missing for another reason is waited for, as ever.
      */
     private boolean shadedSlope(int x, int z, int voxel) {
         if (coverSlopes == null || voxel > LAKE_VOXEL || quick()) return false;
+        int asOf = mapArrivals.getAsInt();
         try {
             return coverSlopes.mountainside(x, z, voxel) && !drainedAt(x, z, voxel);
         } catch (LakeLevels.Interrupted interrupted) {
             throw new MissingTerrainException("Interrupted while waiting for Earth data");
-        } catch (MissingTerrainException missing) {
+        } catch (RefusedDataException refused) {
             // An interrupted thread leaves its terrain for later, as with any wait.
-            if (Thread.currentThread().isInterrupted()) throw missing;
+            if (Thread.currentThread().isInterrupted()) throw refused;
+            lacks(mapLacked.computeIfAbsent(asOf, then -> until(mapArrivals, then)));
             return false;
         }
     }
+
+    /** How many files of the land cover and the surface water record their servers refused have since been answered for. Holds no generator. */
+    private java.util.function.IntSupplier mapArrivals = () -> 0;
+    /** By {@link #mapArrivals}, the test for what the older rules placed for want of a refused file then. */
+    private final Map<Integer, java.util.function.BooleanSupplier> mapLacked = new ConcurrentHashMap<>();
 
     /**
      * Whether all the drowned water that gives a column its level ({@link #drownedLake}, by the same walk) is a mountainside
@@ -6001,7 +6025,10 @@ public class EarthGenerator extends SurfaceGenerator {
                 | Integer.numberOfTrailingZeros(voxel) & 15;
         int slot = (int) (key * 0x9E3779B97F4A7C15L >>> COVER_MEMO_SHIFT);
         if (memo.shoreKeys[slot] == key && memo.shoreTiles[slot] == dem) return memo.shoreLevels[slot];
+        long mark = lackMark();
         int surface = shoreWaterAt(dem, memo, sx, sz, sx, sz, voxel, sample);
+        // Not kept where a refused file was lacking: it is worked out anew when that comes.
+        if (lackMark() != mark) return surface;
         memo.shoreKeys[slot] = key;
         memo.shoreTiles[slot] = dem;
         memo.shoreLevels[slot] = surface;
@@ -6431,6 +6458,10 @@ public class EarthGenerator extends SurfaceGenerator {
             // Nothing near asks for a refused file again, so a column that waits for one does: for every refused file,
             // as the column may have read across a file's edge.
             if (canopy != null) canopy.askRefused();
+            if (coverSlopes != null) {
+                cover.askRefused();
+                if (rivers != null) rivers.askRefused();
+            }
             rest = false;
         }
         // The canopy and the fields are each asked even when the rest is not there, so as to load.

@@ -1,6 +1,7 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.zip.DataFormatException;
+import java.util.function.IntSupplier;
 
 /**
  * How often the ground was under water from 1984 to 2021, from the JRC Global Surface Water
@@ -41,8 +43,9 @@ public final class SurfaceWaterSource implements AutoCloseable {
     private static final byte[] EMPTY = new byte[0];
     /** What every block of a refused file is. */
     private static final byte[] REFUSED_BLOCK = new byte[0];
-    /** When a refused file is asked for again, by its square. */
-    private final Map<Integer, Long> refusedUntil = new ConcurrentHashMap<>();
+    private final Refusals refusals = new Refusals();
+    /** Whether a refused file is asked for again in this session. */
+    private final boolean asksAgain;
     private final URI base;
     private final Path cacheRoot;
     private final boolean allowNetwork;
@@ -74,6 +77,17 @@ public final class SurfaceWaterSource implements AutoCloseable {
      * @param maxBlocksInMemory decoded blocks kept (each 64 KiB)
      */
     public SurfaceWaterSource(URI base, Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+        this(base, cacheRoot, allowNetwork, maxBlocksInMemory, maxConcurrentTransfers, timeout, false);
+    }
+
+    /**
+     * As above.
+     *
+     * @param asksAgain whether a file the server refused is asked for again once its wait is over. Else it reads dry for the
+     *                  whole session, so that no river comes out half made while someone plays
+     */
+    public SurfaceWaterSource(URI base, Path cacheRoot, boolean allowNetwork, int maxBlocksInMemory, int maxConcurrentTransfers, Duration timeout, boolean asksAgain) throws IOException {
+        this.asksAgain = asksAgain;
         this.base = Objects.requireNonNull(base);
         if (!base.toString().endsWith("/")) throw new IllegalArgumentException("Surface water base URI must end with /");
         if (maxBlocksInMemory < 1 || maxConcurrentTransfers < 1 || timeout.isNegative() || timeout.isZero()) throw new IllegalArgumentException("Invalid surface water source budget");
@@ -117,7 +131,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
                 block = block(square, index);
                 if (block == REFUSED_BLOCK) {
                     // Not remembered: the file may be there when the server is asked again.
-                    if (certain) throw new MissingTerrainException("Surface water " + name(squareRow, squareColumn) + " was refused");
+                    if (certain) throw new RefusedDataException("Surface water " + name(squareRow, squareColumn) + " was refused");
                     return 0;
                 }
                 int next = (c + 1) & (Last.SLOTS - 1);
@@ -136,10 +150,16 @@ public final class SurfaceWaterSource implements AutoCloseable {
      * means every pixel is dry. Visit each intersecting TIFF block once, even at the short
      * final block of a 10-degree square. The next square starts a fresh block grid.
      */
-    int[] riverWindow(int column, int row, int span, int threshold) { return riverWindow(column, row, span, threshold, new boolean[1]); }
+    int[] riverWindow(int column, int row, int span, int threshold) { return riverWindow(column, row, span, threshold, new Refused()); }
 
-    /** As above, telling in {@code refused[0]} whether some of it reads dry only because the server refused a file. */
-    int[] riverWindow(int column, int row, int span, int threshold, boolean[] refused) {
+    /** Whether some of a window reads dry only because the server refused a file, and when the first such file may be asked for again. */
+    static final class Refused {
+        boolean any;
+        long until;
+    }
+
+    /** As above, noting what was refused. */
+    int[] riverWindow(int column, int row, int span, int threshold, Refused refused) {
         int side = SQUARE * PIXELS_PER_DEGREE, across = Math.ceilDiv(side, TILE);
         int[] out = null;
         for (int y = Math.max(0, -row); y < span && row + y < DOWN; ) {
@@ -151,7 +171,11 @@ public final class SurfaceWaterSource implements AutoCloseable {
                 int width = Math.min(span - x, Math.min(side - px, TILE - px % TILE));
                 int square = (row + y) / side * 64 + gx / side;
                 byte[] data = block(square, py / TILE * across + px / TILE);
-                if (data == REFUSED_BLOCK) refused[0] = true;
+                if (data == REFUSED_BLOCK) {
+                    long until = refusals.until(square);
+                    if (!refused.any || until - refused.until < 0) refused.until = until;
+                    refused.any = true;
+                }
                 if (data.length != 0) {
                     for (int j = 0; j < height; j++) {
                         int src = (py % TILE + j) * TILE + px % TILE, dst = (y + j) * span + x;
@@ -216,14 +240,17 @@ public final class SurfaceWaterSource implements AutoCloseable {
         if (have != null && have.isDone() && !have.isCompletedExceptionally()) {
             Index index = have.join();
             if (index != Index.REFUSED) return index;
-            // Kept until its wait is over, so all who ask meanwhile get the same answer.
-            Long until = refusedUntil.get(square);
-            if (until != null && System.nanoTime() - until < 0) return index;
+            // Kept until its wait is over, or for good, so all who ask meanwhile get the same answer.
+            if (!asksAgain || refusals.now() - refusals.until(square) < 0) return index;
             indexes.remove(square, have);
         }
         CompletableFuture<Index> mine = new CompletableFuture<>(), shared = indexes.putIfAbsent(square, mine);
         if (shared == null) {
-            try { mine.complete(readIndex(square)); }
+            try {
+                Index read = readIndex(square);
+                mine.complete(read);
+                if (read != Index.REFUSED) refusals.answered(square);
+            }
             catch (Throwable failure) {
                 files.failures.incrementAndGet();
                 mine.completeExceptionally(failure);
@@ -252,7 +279,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         URI uri = base.resolve(name);
         RangeFiles.FetchResult result = files.fetchOrMarkResult(uri, 0, 8, missing);
         if (result.isForbidden()) {
-            refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
+            refusals.refused(square);
             return Index.REFUSED;
         }
         byte[] head = result.bytes();
@@ -273,10 +300,24 @@ public final class SurfaceWaterSource implements AutoCloseable {
         return index;
     }
 
+    /** Tells how many files the server refused have since been answered for: what was made without one is made anew when this moves. */
+    IntSupplier arrivalCounter() { return refusals.arrivalCounter(); }
+
+    /** Asks again, in the background, for every refused file whose wait is over. */
+    void askRefused() { if (asksAgain) refusals.ask(this::index); }
+
+    boolean asksAgain() { return asksAgain; }
+
+    /** The time refusals are measured by. */
+    long now() { return refusals.now(); }
+
     /** For tests: as when a refusal's wait has gone by. */
-    void forgetRefusals() {
+    void forgetRefusals() { pass(RangeFiles.FORBIDDEN_TTL_NANOS); }
+
+    /** For tests: as when so much time has gone by. */
+    void pass(long nanos) {
         files.forgetRefusals();
-        refusedUntil.clear();
+        refusals.pass(nanos);
     }
 
     interface Ranges { byte[] read(long offset, int length) throws IOException, InterruptedException; }

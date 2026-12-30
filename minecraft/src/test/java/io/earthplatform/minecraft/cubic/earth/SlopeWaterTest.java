@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -34,6 +35,7 @@ class SlopeWaterTest {
         At wet = WALL, sea = NOWHERE, shaded = EVERYWHERE, seen = NOWHERE, stream = NOWHERE, reservoir = NOWHERE;
         double scale = 1;
         Metres metres = STEEP;
+        int arrivals;
 
         @Override public boolean wet(int x, int z) { return wet.at(x, z); }
         @Override public boolean sea(int x, int z) { return sea.at(x, z); }
@@ -43,6 +45,7 @@ class SlopeWaterTest {
         @Override public boolean stream(int x, int z) { return stream.at(x, z); }
 
         @Override public boolean reservoir(int x, int z) { return reservoir.at(x, z); }
+        @Override public int arrivals() { return arrivals; }
         @Override public double metresPerBlock(int x, int z) { return scale; }
 
         SlopeWater cover() { return new SlopeWater(this); }
@@ -205,14 +208,14 @@ class SlopeWaterTest {
     }
 
     @Test
-    void whatDataIsMissingForIsNotJudgedNorKeptNorAskedForAgainAtOnce() {
+    void whatDataIsRefusedForIsNotJudgedNorKeptNorAskedForAgainAtOnce() {
         String[] names = {"wet", "sea", "metres", "shaded", "seen", "stream", "reservoir"};
         for (int kind = 0; kind < names.length; kind++) {
             Country country = new Country();
             boolean[] refused = {true};
             AtomicInteger asked = new AtomicInteger();
             At missing = (x, z) -> {
-                if (refused[0] && z < -100) { asked.incrementAndGet(); throw new MissingTerrainException("refused"); }
+                if (refused[0] && z < -100) { asked.incrementAndGet(); throw new RefusedDataException("refused"); }
                 return false;
             };
             Metres heights = country.metres;
@@ -230,12 +233,92 @@ class SlopeWaterTest {
             finder.clock = now::get;
             for (int[] p : columns(WALL, 300, 7)) assertThrows(MissingTerrainException.class, () -> finder.mountainside(p[0], p[1], 1), names[kind]);
             assertEquals(0, finder.judged(), names[kind]);
-            // Each tile of the body notes it for itself, so only a few walk it before all wait.
+            // The whole body waits, so it is not walked for every column.
             assertTrue(asked.get() < 40, names[kind] + " asked for " + asked.get() + " times");
             refused[0] = false;
             now.addAndGet(SlopeWater.RETRY + 1);
             assertTrue(land(finder, WALL, 300), names[kind]);
         }
+    }
+
+    @Test
+    void dataMissingForAnyOtherReasonIsAskedForEveryTime() {
+        Country country = new Country();
+        boolean[] missing = {true};
+        AtomicInteger asked = new AtomicInteger();
+        country.seen = (x, z) -> {
+            if (missing[0]) { asked.incrementAndGet(); throw new MissingTerrainException("HTTP 500"); }
+            return false;
+        };
+        SlopeWater finder = country.cover();
+        finder.clock = () -> 0;
+        for (int k = 1; k <= 3; k++) {
+            assertThrows(MissingTerrainException.class, () -> finder.mountainside(0, 0, 1));
+            assertEquals(k, asked.get(), "no wait is noted");
+        }
+        missing[0] = false;
+        assertTrue(land(finder, WALL, 300), "at once, with no time gone by");
+    }
+
+    @Test
+    void aBodyThatCouldNotBeJudgedTellsNothingOfAnotherInTheSameTile() {
+        // Two walls 40 m apart, both in the tile east of x = 0. The record is refused west of that, where only one of them reaches.
+        At west = (x, z) -> x >= -150 && x < 30 && z >= 0 && z < 220, east = (x, z) -> x >= 70 && x < 250 && z >= 0 && z < 220;
+        for (boolean westFirst : new boolean[] {true, false}) {
+            Country country = new Country();
+            country.wet = (x, z) -> west.at(x, z) || east.at(x, z);
+            country.seen = (x, z) -> {
+                if (x < 0) throw new RefusedDataException("refused");
+                return false;
+            };
+            SlopeWater finder = country.cover();
+            finder.clock = () -> 0;
+            if (!westFirst) assertTrue(land(finder, east, 300));
+            for (int[] p : columns(west, 300, 7)) assertThrows(RefusedDataException.class, () -> finder.mountainside(p[0], p[1], 1));
+            assertTrue(land(finder, east, 300), westFirst ? "asked after the western" : "still");
+        }
+    }
+
+    @Test
+    void aWaitEndsWhenAFileComesAndIsOneForTheWholeBody() {
+        Country country = new Country();
+        boolean[] refused = {true};
+        country.seen = (x, z) -> {
+            if (refused[0]) throw new RefusedDataException("refused");
+            return false;
+        };
+        SlopeWater finder = country.cover();
+        long[] now = {0};
+        finder.clock = () -> now[0];
+        assertThrows(RefusedDataException.class, () -> finder.mountainside(0, 0, 1));
+        refused[0] = false;
+        now[0] = SlopeWater.RETRY / 2;
+        for (int[] p : columns(WALL, 300, 7)) assertThrows(RefusedDataException.class, () -> finder.mountainside(p[0], p[1], 1));
+        now[0] = SlopeWater.RETRY;
+        assertTrue(land(finder, WALL, 300), "no column began the wait anew");
+        // Nor does a walk that comes upon a cell another walk left waiting.
+        refused[0] = true;
+        Country half = new Country();
+        half.wet = (x, z) -> {
+            if (refused[0] && x < -100) throw new RefusedDataException("refused");
+            return WALL.at(x, z);
+        };
+        SlopeWater third = half.cover();
+        third.clock = () -> now[0];
+        now[0] = 0;
+        assertThrows(RefusedDataException.class, () -> third.mountainside(-60, 0, 1));
+        refused[0] = false;
+        now[0] = SlopeWater.RETRY / 2;
+        for (int[] p : columns((x, z) -> x > -100 && WALL.at(x, z), 300, 7)) assertThrows(RefusedDataException.class, () -> third.mountainside(p[0], p[1], 1));
+        now[0] = SlopeWater.RETRY;
+        assertTrue(land(third, WALL, 300));
+        refused[0] = true;
+        SlopeWater other = country.cover();
+        other.clock = () -> 0;
+        assertThrows(RefusedDataException.class, () -> other.mountainside(0, 0, 1));
+        refused[0] = false;
+        country.arrivals++;
+        assertTrue(land(other, WALL, 300), "a file has come");
     }
 
     @Test

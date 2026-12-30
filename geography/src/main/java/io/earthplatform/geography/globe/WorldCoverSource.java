@@ -1,6 +1,7 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.geography.globe.ClassicTiff.HeaderTooShort;
 import java.io.IOException;
 import java.net.URI;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.zip.DataFormatException;
+import java.util.function.IntSupplier;
 
 import static io.earthplatform.geography.globe.ClassicTiff.array;
 import static io.earthplatform.geography.globe.ClassicTiff.scalar;
@@ -129,7 +131,7 @@ public final class WorldCoverSource implements AutoCloseable {
             byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10));
             if (read == REFUSED_BLOCK) {
                 // Not remembered: the file may be there when the server is asked again.
-                if (certain) throw new MissingTerrainException("Land cover " + name(south, west) + " was refused");
+                if (certain) throw new RefusedDataException("Land cover " + name(south, west) + " was refused");
                 return NO_DATA;
             }
             cached.blocks[slot] = read;
@@ -266,8 +268,7 @@ public final class WorldCoverSource implements AutoCloseable {
     }
     /** What every block of a refused file is. */
     private static final byte[] REFUSED_BLOCK = new byte[0];
-    /** When a refused file is asked for again, by its square. */
-    private final Map<Integer, Long> refusedUntil = new ConcurrentHashMap<>();
+    private final Refusals refusals = new Refusals();
 
     private static int square(int south, int west) { return (south + 90) * 1000 + (west + 180); }
     private static int south(int square) { return square / 1000 - 90; }
@@ -308,13 +309,16 @@ public final class WorldCoverSource implements AutoCloseable {
             Header header = have.join();
             if (header != Header.REFUSED) return header;
             // Kept until its wait is over, so all who ask meanwhile get the same answer.
-            Long until = refusedUntil.get(square);
-            if (until != null && System.nanoTime() - until < 0) return header;
+            if (refusals.now() - refusals.until(square) < 0) return header;
             headers.remove(square, have);
         }
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(square, mine);
         if (shared == null) {
-            try { mine.complete(readHeader(square)); }
+            try {
+                Header read = readHeader(square);
+                mine.complete(read);
+                if (read != Header.REFUSED) refusals.answered(square);
+            }
             catch (Throwable failure) {
                 files.failures.incrementAndGet();
                 mine.completeExceptionally(failure);
@@ -346,7 +350,7 @@ public final class WorldCoverSource implements AutoCloseable {
             RangeFiles.FetchResult answer = files.fetchOrMarkResult(base.resolve(name), 0, size, missing);
             if (answer.isNotFound()) return Header.MISSING;
             if (!answer.isOk()) {
-                refusedUntil.put(square, System.nanoTime() + RangeFiles.FORBIDDEN_TTL_NANOS);
+                refusals.refused(square);
                 return Header.REFUSED;
             }
             byte[] bytes = answer.bytes();
@@ -462,10 +466,16 @@ public final class WorldCoverSource implements AutoCloseable {
 
     public record Stats(long downloads, long diskHits, long failures, int residentBlocks) {}
 
+    /** Tells how many files the server refused have since been answered for: what was made without one is made anew when this moves. */
+    public IntSupplier arrivalCounter() { return refusals.arrivalCounter(); }
+
+    /** Asks again, in the background, for every refused file whose wait is over. */
+    public void askRefused() { refusals.ask(this::header); }
+
     /** For tests: as when the wait after every refusal is over. */
     void forgetRefusals() {
         files.forgetRefusals();
-        refusedUntil.clear();
+        refusals.pass(RangeFiles.FORBIDDEN_TTL_NANOS);
     }
 
     @Override public void close() { files.close(); }

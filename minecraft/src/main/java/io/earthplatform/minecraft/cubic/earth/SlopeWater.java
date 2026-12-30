@@ -1,6 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
-import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.RefusedDataException;
 import io.earthplatform.minecraft.cubic.earth.EarthGenerator.HydroCache;
 import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -41,8 +41,8 @@ import java.util.function.LongSupplier;
  *
  * <p>Safe from any thread. What it reads through must give the same answer every time and must not call back into it. Where
  * that throws, for data that is missing or refused, so does this, and nothing of the body is kept: it is judged when
- * the data is there. Until {@link #RETRY} has gone by it throws at once, so a refusing server is not asked, nor the body
- * followed, again for every column. A thread interrupted while it waits for another gets {@link LakeLevels.Interrupted}.
+ * the data is there. A refusal is thrown at once until {@link #RETRY} has gone by or a file has come, so the body is not
+ * followed again for every column. A thread interrupted while it waits for another gets {@link LakeLevels.Interrupted}.
  */
 final class SlopeWater {
     /** What the map and the land have at a block. */
@@ -70,6 +70,9 @@ final class SlopeWater {
 
         /** Whether the water there is a reservoir newer than the survey, which reads the valley under it. */
         default boolean reservoir(int x, int z) { return false; }
+
+        /** A number that moves when data that was refused has come, so that it is asked for at once. */
+        default int arrivals() { return 0; }
     }
 
     static final int CELL = LakeLevels.CELL;
@@ -109,11 +112,13 @@ final class SlopeWater {
     private final HydroCache<long[]> known = new HydroCache<>(1 << 13);
     /** The walks going on now, by the cells they have come to. */
     private final ConcurrentHashMap<Long, Walk> walks = new ConcurrentHashMap<>();
-    /** How long, in nanoseconds, data that was missing is not asked for again. */
+    /** How long, in nanoseconds, a refused answer is given without a look at the data. */
     static final long RETRY = TimeUnit.SECONDS.toNanos(10);
-    /** The tiles where data was missing, and when that may be tried again. No answer: only a wait. */
-    private final ConcurrentHashMap<Long, Long> lacking = new ConcurrentHashMap<>();
-    private static final int MOST_LACKING = 1 << 14;
+    /** Until when a refusal is believed, and {@link Site#arrivals} at that time. */
+    private record Pause(long until, int arrivals) {}
+    /** The tiles that could not be read, and the cells of bodies that could not be judged. No answers: only a wait. */
+    private final ConcurrentHashMap<Long, Pause> lackingTiles = new ConcurrentHashMap<>(), lackingCells = new ConcurrentHashMap<>();
+    private static final int MOST_LACKING = 1 << 17;
     /** For tests. */
     LongSupplier clock = System::nanoTime;
     private final AtomicLong walkIds = new AtomicLong();
@@ -127,6 +132,8 @@ final class SlopeWater {
         final LongArrayList cells = new LongArrayList();
         final LongOpenHashSet in = new LongOpenHashSet();
         volatile boolean over;
+        /** The wait this walk came upon. */
+        Pause pause;
 
         Walk(long id) { this.id = id; }
     }
@@ -182,7 +189,8 @@ final class SlopeWater {
         long at = tileOf(cx, cz);
         long[] tile = tiles.get(at);
         if (tile != null) return tile;
-        checkLacking(at);
+        checkLacking(lackingTiles, at);
+        int asOf = site.arrivals();
         tile = new long[2 * WORDS];
         boolean any = false;
         try {
@@ -193,26 +201,35 @@ final class SlopeWater {
                 tile[k >> 6] |= 1L << (k & 63);
                 if (site.sea(bx, bz)) tile[WORDS + (k >> 6)] |= 1L << (k & 63);
             }
-        } catch (MissingTerrainException missing) {
-            lack(at);
-            throw missing;
+        } catch (RefusedDataException refused) {
+            lack(lackingTiles, at, pauseFrom(asOf));
+            throw refused;
         }
         tiles.put(at, any ? tile : DRY);
         return any ? tile : DRY;
     }
 
-    private void checkLacking(long tile) {
-        Long until = lacking.isEmpty() ? null : lacking.get(tile);
-        if (until == null) return;
-        if (clock.getAsLong() - until < 0) throw new MissingTerrainException("Data to judge water by was missing a moment ago");
-        lacking.remove(tile, until);
+    /** The wait that goes on at a tile or cell, or null. */
+    private Pause pause(ConcurrentHashMap<Long, Pause> lacking, long at) {
+        Pause pause = lacking.isEmpty() ? null : lacking.get(at);
+        if (pause == null || clock.getAsLong() - pause.until < 0 && pause.arrivals == site.arrivals()) return pause;
+        lacking.remove(at, pause);
+        return null;
     }
 
-    /** Notes that a tile's data was missing, unless this thread was only interrupted. */
-    private void lack(long tile) {
+    private void checkLacking(ConcurrentHashMap<Long, Pause> lacking, long at) {
+        if (pause(lacking, at) != null) throw waiting();
+    }
+
+    private static RefusedDataException waiting() { return new RefusedDataException("Data to judge water by was refused a moment ago"); }
+
+    private Pause pauseFrom(int asOf) { return new Pause(clock.getAsLong() + RETRY, asOf); }
+
+    /** Notes a refusal, unless this thread was only interrupted. */
+    private static void lack(ConcurrentHashMap<Long, Pause> lacking, long at, Pause pause) {
         if (Thread.currentThread().isInterrupted()) return;
         if (lacking.size() >= MOST_LACKING) lacking.clear();
-        lacking.put(tile, clock.getAsLong() + RETRY);
+        lacking.put(at, pause);
     }
 
     /** What is known of a cell of water: null for nothing yet. */
@@ -227,7 +244,8 @@ final class SlopeWater {
         while (true) {
             Boolean found = knownAt(cx, cz);
             if (found != null) return found;
-            checkLacking(tileOf(cx, cz));
+            checkLacking(lackingCells, key(cx, cz));
+            int asOf = site.arrivals();
             Walk mine = new Walk(walkIds.incrementAndGet());
             Walk other;
             try {
@@ -236,6 +254,11 @@ final class SlopeWater {
                     keep(mine.cells, answer);
                     mine.answer.complete(answer);
                     return answer;
+                }
+                if (end instanceof Pause pause) {
+                    // The same wait for the whole body, not one begun anew.
+                    mine.pause = pause;
+                    throw waiting();
                 }
                 other = (Walk) end;
                 if (other == null) {
@@ -254,7 +277,11 @@ final class SlopeWater {
                 // Another thread's interruption is not this one's.
                 if (Thread.currentThread().isInterrupted()) throw interrupted;
             } catch (Throwable failure) {
-                if (failure instanceof MissingTerrainException) for (int c = 0; c < mine.cells.size(); c++) lack(tileOf(x(mine.cells.getLong(c)), z(mine.cells.getLong(c))));
+                // The body's own cells: another body in the same tile may well be judged.
+                if (failure instanceof RefusedDataException) {
+                    Pause pause = mine.pause != null ? mine.pause : pauseFrom(asOf);
+                    for (int c = 0; c < mine.cells.size(); c++) lack(lackingCells, mine.cells.getLong(c), pause);
+                }
                 // Nor is what this one could not have for being interrupted missing for those who wait for it.
                 mine.answer.completeExceptionally(Thread.currentThread().isInterrupted() ? LakeLevels.interrupted() : failure);
                 throw failure;
@@ -277,8 +304,8 @@ final class SlopeWater {
     /**
      * Follows a body from one of its cells. What it comes back with is a Boolean where the answer is plain on the
      * way, as every cell of a body has the same one: false at the sea, at a level pool or past any size that is judged, or
-     * what a cell is known to have. It is another thread's walk over the same body where that is the one to wait for, and null
-     * where the body was followed to its end.
+     * what a cell is known to have. It is a {@link Pause} where a cell or tile of the body waits for refused data, another thread's
+     * walk over the same body where that is the one to wait for, and null where the body was followed to its end.
      */
     private Object follow(int cx, int cz, Walk walk) {
         double span = span(key(cx, cz));
@@ -295,6 +322,8 @@ final class SlopeWater {
             if (has(tile(ax, az), WORDS, bit(ax, az))) return false;
             Boolean found = knownAt(ax, az);
             if (found != null) return found;
+            Pause pause = pause(lackingCells, at);
+            if (pause != null) return pause;
             Walk other = walks.putIfAbsent(at, walk);
             if (other != null && other != walk) {
                 if (other.id < walk.id || other.over) return other;
@@ -308,6 +337,8 @@ final class SlopeWater {
             if (poolAt(ax, az)) return false;
             for (int d = 0; d < 4; d++) {
                 int nx = ax + DX[d], nz = az + DZ[d];
+                Pause unread = pause(lackingTiles, tileOf(nx, nz));
+                if (unread != null) return unread;
                 if (wet(nx, nz) && walk.in.add(key(nx, nz))) walk.cells.add(key(nx, nz));
             }
             if (walk.cells.size() > most) return false;
