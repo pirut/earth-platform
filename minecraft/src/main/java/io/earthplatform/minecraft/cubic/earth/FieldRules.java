@@ -970,14 +970,19 @@ final class FieldRules {
         int tries = anew ? 1 : before.tries + 1;
         boolean givenUp = tries >= SQUARE_TRIES && now - first >= SILENCE;
         long pause = anew ? FIRST_PAUSE : Math.min(before.pause * 2, away || givenUp ? LONGEST_PAUSE : SHORT_PAUSE);
-        if (failures.size() >= MOST_COLUMNS) failures.clear();
+        // Full: the square that failed longest ago is forgotten.
+        if (before == null && failures.size() >= MOST_COLUMNS) {
+            failures.entrySet().stream().min(java.util.Comparator.comparingLong(entry -> entry.getValue().last))
+                    .ifPresent(oldest -> failures.remove(oldest.getKey()));
+        }
         failures.put(key, new Failure(now + pause, pause, why, first, now, tries, !anew && before.released));
     }
 
     /**
      * Something came from the host, so it is not away. Where it was a square and loads had failed, the squares left alone
-     * are asked for again: after the host was away, all of them afresh; else each once ahead of its pause, so that one
-     * which fails by itself keeps its count and is asked for less and less often.
+     * are asked for again, each keeping the count of its failures: after the host was away, every one at once, and one not
+     * given up with its pauses short again; else each once ahead of its pause, so that one which fails by itself is asked
+     * for less and less often. Only loading a square forgets it.
      */
     private synchronized void answered(boolean loaded) {
         lastAnswer = clock.getAsLong();
@@ -986,11 +991,11 @@ final class FieldRules {
         if (!loaded || !failedSince) return;
         failedSince = false;
         answers++;
-        if (wasAway) {
-            wasAway = false;
-            failures.clear();
-        } else failures.replaceAll((key, failed) -> failed.released ? failed
-                : new Failure(lastAnswer, failed.pause, failed.why, failed.first, failed.last, failed.tries, true));
+        boolean back = wasAway;
+        wasAway = false;
+        failures.replaceAll((key, failed) -> !back && failed.released ? failed
+                : new Failure(lastAnswer, back && !failed.givenUp() ? FIRST_PAUSE : failed.pause, failed.why, failed.first,
+                        failed.last, failed.tries, !back));
     }
 
     /** A load that began then got nothing from the host. */

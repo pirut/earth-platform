@@ -691,6 +691,110 @@ class FieldRulesTest {
         assertEquals(Blocks.FARMLAND, plot(rules, 1).top().getBlock(), "a load of it clears it");
     }
 
+    /** A cube over a square, asking on the ladder's times until it is made. */
+    private static final class Cube {
+        final int square;
+        final long came;
+        long due;
+        int tries;
+        Cube(int square, long now) { this.square = square; this.came = this.due = now; }
+    }
+
+    /**
+     * Cubes come, one every six seconds from the first second given, over so many squares that always fail, while a new
+     * healthy square loads every so often; each cube asks again on the times given. The longest any cube waited.
+     */
+    private static long longestWait(int broken, int coming, int firstAt, long[] every, long healthyEvery) {
+        var bad = java.util.concurrent.ConcurrentHashMap.<Double>newKeySet();
+        var breaking = new java.util.concurrent.atomic.AtomicBoolean(true);
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            if (breaking.get()) bad.add(west);
+            if (bad.contains(west)) throw new MissingTerrainException("HTTP 404");
+            return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
+        }, true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        // The broken squares are those asked for first.
+        for (int i = 0; i < broken; i++) {
+            int square = i;
+            assertThrows(FieldRules.Missing.class, () -> crops(rules, 100 + square * 100_000, 200, 11, 700, 0, 1));
+        }
+        breaking.set(false);
+        var cubes = new java.util.ArrayList<Cube>();
+        long began = now[0], longest = 0;
+        int made = 0, healthy = 100;
+        for (int second = 1; second <= 3_000; second++) {
+            now[0] = began + second * 1_000L;
+            if (second % (healthyEvery / 1_000) == 0) crops(rules, ++healthy * 100_000, 200, 11, 700, 0, 1);
+            if (second >= firstAt && (second - firstAt) % 6 == 0 && made < coming) cubes.add(new Cube(made++ % broken, now[0]));
+            for (var waiting = cubes.iterator(); waiting.hasNext(); ) {
+                Cube cube = waiting.next();
+                if (cube.due > now[0]) continue;
+                try {
+                    crops(rules, 100 + cube.square * 100_000, 200, 11, 700, 0, 1);
+                    longest = Math.max(longest, now[0] - cube.came);
+                    waiting.remove();
+                } catch (MissingTerrainException missing) {
+                    cube.due = now[0] + every[Math.min(cube.tries++, every.length - 1)];
+                }
+            }
+        }
+        for (Cube cube : cubes) longest = Math.max(longest, now[0] - cube.came);
+        return longest;
+    }
+
+    @Test void aBrokenSquareIsNotForgottenWithTheOutageItLooksLike() {
+        // One cube, at the top of the ladder with two seconds' slack: the square is asked for only when it is tried again,
+        // twice between two healthy loads.
+        long longest = longestWait(1, 1, 64, new long[] {62_000}, 124_000);
+        assertTrue(longest <= 240_000, longest + " ms");
+    }
+
+    @Test void brokenSquaresKeepTheirCountsBetweenHealthyLoads() {
+        long longest = longestWait(5, 300, 6, LADDER, 70_000);
+        assertTrue(longest <= 240_000, longest + " ms");
+    }
+
+    @Test void aSquareKeepsItsFailuresThroughAnOutage() {
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        var bad = new java.util.concurrent.atomic.AtomicReference<Double>();
+        FieldRules.Areas host = switched(up, new AtomicInteger());
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            bad.compareAndSet(null, west);
+            if (west == bad.get()) throw new MissingTerrainException("HTTP 404");
+            return host.area(south, west, north, east);
+        }, true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        assertThrows(FieldRules.Missing.class, () -> plot(rules, 1));
+        now[0] += 61_000;
+        assertNull(plot(rules, 1), "two failures a minute apart and nothing else: the host is away");
+        up.set(true);
+        crops(rules, 100_000, 200, 11, 700, 0, 1);
+        // Its third failure: given up, where forgetting the two would have it waited for again.
+        assertNull(plot(rules, 1));
+    }
+
+    @Test void healthySquaresAfterALongOutageLoadAtOnce() {
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        FieldRules rules = new FieldRules(switched(up, new AtomicInteger()), true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        // Asked on and off for twenty minutes: every square is given up and left alone for long.
+        for (int i = 0; i < 100; i++) {
+            now[0] += 12_000;
+            for (int square = 0; square < 5; square++) {
+                try { crops(rules, 100 + square * 100_000, 200, 11, 700, 0, 1); }
+                catch (MissingTerrainException waiting) {}
+            }
+        }
+        up.set(true);
+        crops(rules, 900_000, 200, 11, 700, 0, 1);
+        for (int square = 0; square < 5; square++) {
+            assertEquals(Blocks.FARMLAND, crops(rules, 100 + square * 100_000, 200, 11, 700, 0, 1).top().getBlock());
+        }
+    }
+
     @Test void silenceIsCountedThroughTheLongestWaitsOfTheLadder() {
         var up = new java.util.concurrent.atomic.AtomicBoolean();
         FieldRules rules = new FieldRules(switched(up, new AtomicInteger()), true, GRID);
