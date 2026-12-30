@@ -1400,6 +1400,21 @@ public final class GlobeTest {
                 check(offline.ifLoaded(-40, 100, 0) == null, "ifLoaded returns null for uncached row offline");
                 fail(() -> offline.at(-40, 100, 0), MissingTerrainException.class, "uncached row offline");
             }
+            // The store moved: what a cache has from the old address is used first, whatever the new one answers.
+            AtomicInteger refused = new AtomicInteger();
+            server.createContext("/moved/", exchange -> { refused.incrementAndGet(); exchange.sendResponseHeaders(403, -1); exchange.close(); });
+            Set<Path> kept;
+            try (var files = Files.walk(cache)) { kept = files.collect(java.util.stream.Collectors.toSet()); }
+            try (var moved = new ClimateSource(base.resolve("/moved/"), cache, true, 64, 2, Duration.ofSeconds(5))) {
+                near(17.55, moved.at(lat, lon + quarter, 1000).meanTemperature(), 1e-6, "a cache from the old address");
+                near(500, moved.precipitation(lat, lon + quarter), 1e-6, "its precipitation");
+                equal(ClimateSource.CFB, moved.coarse(33.2, -121.6, 0).koppen(), "its coarse rows");
+                moved.prefetch(33.9, -121.8, 34.1, -121.5);
+                equal(0, refused.get(), "nothing is asked for that the cache has");
+                fail(() -> moved.at(-40, 100, 0), MissingTerrainException.class, "a row a refusing server holds");
+                check(refused.get() > 0, "a row not in the cache is asked for");
+            }
+            try (var files = Files.walk(cache)) { equal(kept, files.collect(java.util.stream.Collectors.toSet()), "a refusal leaves the cache as it was"); }
         } finally {
             server.stop(0);
             ((ExecutorService) server.getExecutor()).shutdownNow();
