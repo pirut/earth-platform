@@ -281,6 +281,21 @@ public final class FarLod {
         }
     }
 
+    /** Which draw buffers blend: a pack may have them differ too. */
+    static boolean[] blending() {
+        boolean[] on = new boolean[maxDrawBuffers()];
+        for (int buffer = 0; buffer < on.length; buffer++) on[buffer] = GL30C.glIsEnabledi(GL11C.GL_BLEND, buffer);
+        return on;
+    }
+
+    /** Puts {@link #blending()}'s back, each on its own draw buffer. */
+    static void blending(boolean[] on) {
+        for (int buffer = 0; buffer < on.length; buffer++) {
+            if (on[buffer]) GL30C.glEnablei(GL11C.GL_BLEND, buffer);
+            else GL30C.glDisablei(GL11C.GL_BLEND, buffer);
+        }
+    }
+
     /** Projects from the game's projection if far terrain hasn't this frame, so the pack always gets a current one. */
     static void projectIfNeeded(Matrix4fc game) {
         if (!projected) project(new Matrix4f(game));
@@ -333,7 +348,7 @@ public final class FarLod {
         dhDraw = packTargets != null;
         faceLocation = patch == null ? 1 : patch.faceDepthLocation();
         if (dhDraw) {
-            dhBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
+            dhBlend = blending();
             GL11C.glDisable(GL11C.GL_BLEND);
         } else if (voxyBuffers.size() > 1 && faceLocation >= voxyBuffers.size()
                 && faceLocation < maxDrawBuffers() && voxyBuffers.size() < maxColorAttachments()) {
@@ -396,7 +411,9 @@ public final class FarLod {
     private static int maxDrawBuffers, maxColorAttachments, faceLocation;
     /** Color textures for the pack's fragment outputs on this draw, or null for the original first target. */
     @Nullable private static int[] packTargets;
-    private static boolean dhDraw, dhBlend;
+    private static boolean dhDraw;
+    /** The pack's blending, for each draw buffer, while its Distant Horizons program draws without any. */
+    private static boolean[] dhBlend;
 
     /** Attachment 1 is held for far terrain's face depth, whichever output writes it. */
     private static int packAttachment(int output) {
@@ -505,7 +522,7 @@ public final class FarLod {
                 GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, packAttachment(i), GL11C.GL_TEXTURE_2D, 0, 0);
             }
         }
-        if (dhDraw && dhBlend) GL11C.glEnable(GL11C.GL_BLEND);
+        if (dhDraw) blending(dhBlend);
         packTargets = null;
         unbind(SCRATCH_UNIT);
         unbind(VANILLA_UNIT);

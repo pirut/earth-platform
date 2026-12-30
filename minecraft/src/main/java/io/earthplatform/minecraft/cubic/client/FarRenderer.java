@@ -177,6 +177,15 @@ public final class FarRenderer {
      * middle columns (see {@link FarShaders#fade}), rather than meeting it at a seam.
      */
     private static final boolean FADE = !"false".equals(System.getProperty("earthplatform.far.fade"));
+    /**
+     * Whether a shader pack also gets that fade over the ring. Off: the two levels there are different surfaces, each
+     * drawn at some of the pixels, and a pack's screen-space shadows and ambient occlusion read the depth between
+     * them as holes, which lays a dark band where the levels meet. {@code true} turns it on again, for comparing.
+     */
+    private static final boolean BAND_FADE = Boolean.getBoolean("earthplatform.far.bandFade");
+    /** The ring is for a pack jittered for its TAA, which blends the dither; without a pack the levels never had it. */
+    static boolean bandFades(boolean pack, boolean jittered) { return bandFades(BAND_FADE, FADE, pack, jittered); }
+    static boolean bandFades(boolean asked, boolean fade, boolean pack, boolean jittered) { return asked && fade && pack && jittered; }
     /** Whether this frame's levels fade into each other over a ring, or meet at a seam (see {@link #drawColumns}). */
     private boolean bandFade;
     /** How long each level's fades last at the camera's speed. */
@@ -261,6 +270,8 @@ public final class FarRenderer {
     /** Whether the camera cruises high over the ground, and smoothing reaches down to {@link FarAtmosphere#FIRST_SMOOTH}. */
     private boolean cruising;
     private final Long2IntOpenHashMap requested = new Long2IntOpenHashMap();
+    /** Keys asked for that brought nothing back, which share half the window (see {@link FarUnanswered}). */
+    private final FarUnanswered unanswered = new FarUnanswered();
     /**
      * Whether the server sends quick stand-ins for the coarsest levels' columns (see
      * {@link CubePayloads.FarPreviewRequest}), and when each was last asked for.
@@ -1221,7 +1232,10 @@ public final class FarRenderer {
             if (have != null && !have.preview) return;
             previewsReceived++;
         }
-        else requested.remove(key);
+        else {
+            requested.remove(key);
+            unanswered.answered(key);
+        }
         // One that can't be read is left out and asked for again like any column that never came.
         if (column == null) return;
         column.lastWanted = ticks;
@@ -1832,13 +1846,21 @@ public final class FarRenderer {
         settled = counts[1];
         wantedInView = counts[2];
         settledInView = counts[3];
-        requested.long2IntEntrySet().removeIf(entry -> !waitingReal(entry.getLongKey())
-                && (!Far.kept(entry.getLongKey(), bx, bz, input.finest, hole, input.outer)
-                && (lead == null || !Far.kept(entry.getLongKey(), lead[0], lead[1], input.finest, hole, input.outer)) && !zoomed.contains(entry.getLongKey())
-                || ticks - entry.getIntValue() > RETRY_TICKS));
+        // A request the server dropped (its player had moved on) or one for a place left behind
+        // frees its place for the columns wanted now; one still wanted is asked for again later.
+        // One whose real column came and waits to be read stays, so the 192 asked for still count it (see FarDecodeQueue).
+        requested.long2IntEntrySet().removeIf(entry -> {
+            boolean late = ticks - entry.getIntValue() > RETRY_TICKS;
+            boolean unwanted = !Far.kept(entry.getLongKey(), bx, bz, input.finest, hole, input.outer)
+                    && (lead == null || !Far.kept(entry.getLongKey(), lead[0], lead[1], input.finest, hole, input.outer)) && !zoomed.contains(entry.getLongKey());
+            boolean go = FarRequests.letGo(unwanted, late, waitingReal(entry.getLongKey()));
+            if (go && late && !unwanted) unanswered.missed(entry.getLongKey());
+            return go;
+        });
         focus = out.focus;
         decodes.focus(focus);
         plan = out.plan;
+        unanswered.planned(plan, requested.keySet());
         planned = 0;
         replanned = true;
         previewPlan = out.previews;
@@ -1958,24 +1980,12 @@ public final class FarRenderer {
     private void refresh() {
         if (requested.isEmpty()) return;
         LongArrayList keys = new LongArrayList();
-        LongOpenHashSet batch = new LongOpenHashSet();
-        int room = fillingPatch() ? 0 : Math.min(MOST_IN_FLIGHT, 2 * requestWindow()) - requested.size(), fresh = 0, upTo = 0;
-        boolean full = room <= 0;
-        for (int i = 0; i < plan.size() && keys.size() < REFRESH; i++) {
-            long key = plan.getLong(i);
-            if (requested.containsKey(key) && !waitingReal(key)) { if (batch.add(key)) keys.add(key); }
-            else if (!full && !waitingReal(key)) {
-                Column have = held(key);
-                if ((have == null || have.preview) && batch.add(key)) {
-                    keys.add(key);
-                    requested.put(key, ticks);
-                    full = ++fresh >= room;
-                }
-            }
-            if (!full) upTo = i + 1;
-        }
+        LongArrayList fresh = new LongArrayList();
+        int room = fillingPatch() ? 0 : Math.min(MOST_IN_FLIGHT, 2 * requestWindow()) - requested.size();
+        planned = FarRequests.again(plan, REFRESH, room, key -> requested.containsKey(key) && !waitingReal(key),
+                unanswered.fresh(FarRequests.onItsWay(key -> { Column have = held(key); return have != null && !have.preview; }, requested::containsKey, this::waitingReal)), keys, fresh);
         if (keys.isEmpty()) return;
-        planned = upTo;
+        for (int i = 0; i < fresh.size(); i++) requested.put(fresh.getLong(i), ticks);
         Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(new long[0]));
         for (int from = 0; from < keys.size(); from += CubePayloads.FarRequest.MAX_KEYS)
             Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(keys.subList(from, Math.min(keys.size(), from + CubePayloads.FarRequest.MAX_KEYS)).toLongArray()));
@@ -1989,20 +1999,18 @@ public final class FarRenderer {
             replanned = false;
             if (REFRESH > 0) refresh();
         }
-        int window = requestWindow();
-        if (planned >= plan.size() || requested.size() >= window) return;
+        int room = requestWindow() - requested.size();
+        if (room <= 0 || planned >= plan.size() && unanswered.isEmpty()) return;
         LongArrayList keys = new LongArrayList();
-        for (int packets = 0; packets < MAX_REQUEST_PACKETS_PER_TICK && planned < plan.size() && requested.size() < window; packets++) {
+        var onItsWay = FarRequests.onItsWay(key -> { Column have = held(key); return have != null && !have.preview; }, requested::containsKey, this::waitingReal);
+        for (int packets = 0; packets < MAX_REQUEST_PACKETS_PER_TICK && room > 0; packets++) {
             keys.clear();
-            while (planned < plan.size() && requested.size() < window && keys.size() < CubePayloads.FarRequest.MAX_KEYS) {
-                long key = plan.getLong(planned++);
-                Column have = held(key);
-                if (have != null && !have.preview || requested.containsKey(key) || waitingReal(key)) continue;
-                requested.put(key, ticks);
-                keys.add(key);
-            }
+            // A real column received and not read yet is on its way as much as one asked for; a stand-in waiting is not.
+            planned = unanswered.next(plan, planned, Math.min(room, CubePayloads.FarRequest.MAX_KEYS), requestWindow(), requested.keySet(), onItsWay, keys);
             if (keys.isEmpty()) break;
+            for (int i = 0; i < keys.size(); i++) requested.put(keys.getLong(i), ticks);
             Platform.INSTANCE.sendToServer(new CubePayloads.FarRequest(keys.toLongArray()));
+            room -= keys.size();
         }
     }
 
@@ -2879,7 +2887,8 @@ public final class FarRenderer {
             if (EarthView.ENABLED) curve(gpu, height, position.x, position.z, false);
         }
         // Spatial dither still runs in the shaders every frame; only timed arrivals need a new pick.
-        boolean band = FADE && pack && gpu.jittered();
+        boolean band = bandFades(pack, gpu.jittered());
+        gpu.fadeRing(band);
         FrustumAccess plain = frustum.getClass() == Frustum.class && frustum instanceof FrustumAccess view ? view : null;
         // The fade clock, read once for the frame: a walk is due, and is walked, by the same time.
         int now = FarGpu.now();

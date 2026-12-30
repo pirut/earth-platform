@@ -5,11 +5,13 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.CanopySource;
+import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.IslandsDemElevation;
+import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.Dgm5Elevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.EstonianRivers;
@@ -28,6 +30,7 @@ import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.cubic.far.Far;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
@@ -49,6 +52,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
@@ -62,6 +68,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.synth.SimplexNoise;
@@ -393,8 +400,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean cleared, nearCleared;
         /** The same for whether the surface is the dwarf pine belt. */
         boolean dwarfPines, nearDwarfPines;
-        /** The patch noise the belt was made with, for its mats afar. */
-        double dwarfPatch;
+        /** How thick the pines stand in the belt, for its mats afar. */
+        double dwarfThick;
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
@@ -621,6 +628,11 @@ public class EarthGenerator extends SurfaceGenerator {
         this.pressure = MemoryPressure.keep(this::shedCaches);
     }
 
+    /**
+     * In relief v3 limestone and basalt walls and the pale and grey ice of glacier fronts, calcite and diorite, are one rock from
+     * top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them.
+     */
+    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE) || super.cliffRock(under); }
     @Override protected Strata.Layers layers(int x, int z) { return cachedStrata(x, z); }
 
     @Override public String id() { return ID; }
@@ -777,13 +789,16 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof SwissAlti3dElevation) ? ". " + SwissAlti3dElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof GaLidarElevation) ? ". " + GaLidarElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof IslandsDemElevation) ? ". " + IslandsDemElevation.ATTRIBUTION : "")
+                + (tiles.layers().stream().anyMatch(layer -> layer instanceof MapterhornElevation) ? ". " + MapterhornElevation.CREDIT : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof Dgm5Elevation) ? ". " + Dgm5Elevation.ATTRIBUTION : "")
                 + (cover == null ? "" : ". Land cover: " + WorldCoverSource.ATTRIBUTION)
                 + (climate == null ? "" : ". Climate: " + ClimateSource.ATTRIBUTION)
                 + (imagery == null ? "" : ". Imagery: " + ImagerySource.ATTRIBUTION)
                 + (cover == null ? "" : ". " + Ecoregions.ATTRIBUTION)
+                + (fields == null ? "" : ". " + FieldShapes.ATTRIBUTION + "; cut into blocks and given crops")
                 + (canopy == null ? "" : ". " + CanopySource.ATTRIBUTION)
                 + (maps == null ? "" : ". " + EarthMaps.ATTRIBUTION)
+                + (reliefV3 ? ". " + Volcanoes.ATTRIBUTION : "")
                 + (forestTypes == null ? "" : ". " + ForestTypes.ATTRIBUTION)
                 + (rivers == null ? "" : ". Rivers: " + io.earthplatform.geography.globe.SurfaceWaterSource.ATTRIBUTION)
                 + (surveyedRivers ? ". " + EstonianRivers.ATTRIBUTION : "");
@@ -912,7 +927,9 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The surface for a quick stand-in: every rule of {@link #surface}, read with the coarse climate (see {@link #local}), no cones, and no rock layers. */
     @Override protected Surface previewSurface(int level, int x, int z, int ground, int water, int slope) {
-        return surface(x, z, ground, water, slope, 1 << level);
+        FieldRules rules = fields;
+        if (rules == null) return surface(x, z, ground, water, slope, 1 << level);
+        return rules.reading(() -> surface(x, z, ground, water, slope, 1 << level));
     }
 
     /**
@@ -5778,7 +5795,7 @@ public class EarthGenerator extends SurfaceGenerator {
     public boolean seasonalTropics() { return seasonalTropics; }
 
     /** The real climate at a column and height, or one from latitude and height where there is none. */
-    private Local local(int x, int z, int y) { return local(x, z, y, true); }
+    Local local(int x, int z, int y) { return local(x, z, y, true); }
 
     /** {@link #local(int, int, int)}, with its borders frayed or, off the map as it is, blended evenly between its pixels. */
     private Local local(int x, int z, int y, boolean frayed) {
@@ -5929,7 +5946,11 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected Surface surface(int x, int z, int y, int water, int slope) { return surface(x, z, y, water, slope, 1); }
 
     @Override protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) {
-        return surface(x, z, ground, water, slope, 1 << level);
+        FieldRules rules = fields;
+        if (rules == null) return surface(x, z, ground, water, slope, 1 << level);
+        Surface[] made = new Surface[1];
+        FieldRules.Plot plot = rules.decided(x, z, () -> made[0] = surface(x, z, ground, water, slope, 1 << level)).plot();
+        return rules.far(made[0], plot, level);
     }
 
     private Surface surface(int x, int z, int y, int water, int slope, int voxel) { return surface(x, z, y, water, slope, voxel, imageryGround); }
@@ -5957,6 +5978,204 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Whether this world keeps its farmland green. */
     public boolean greenFarmland() { return greenFarmland; }
+
+    /** The value of {@code earth.farmland} for real fields; it names the data they are drawn from. */
+    public static final String FARMLAND_FIELDS = "fields-ftw2e-2024";
+
+    /** Real fields on cropland (#343), or null in worlds without them. */
+    @Nullable private volatile FieldRules fields;
+
+    /** Draws the real fields on cropland, in a world pinned so before its first cube (#343). */
+    public void enableFields(FieldShapes shapes, boolean online) {
+        enableFields((south, west, north, east) -> {
+            var area = shapes.area(south, west, north, east);
+            return new FieldRules.Lookup() {
+                @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
+                @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
+            };
+        }, online);
+    }
+
+    void enableFields(FieldRules.Areas areas, boolean online) { fields = new FieldRules(areas, online, grid); }
+
+    /** Whether this world draws the real fields on its cropland. */
+    public boolean fields() { return fields != null; }
+
+    @Nullable FieldRules rules() { return fields; }
+
+    /** Whether a column has room for a field's plants; false where something else is built on it. */
+    protected boolean fieldsOpen(int x, int z) { return true; }
+
+    // Fields are read for surfaces that are drawn, not for probes such as a biome search.
+    @Override protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
+        FieldRules rules = fields;
+        if (rules == null) return super.placementSurface(x, z, ground, water, slope);
+        // Kept in a near column or in the tree lists, which are shared: never made without its fields.
+        return rules.exact(() -> super.placementSurface(x, z, ground, water, slope));
+    }
+
+    @Override protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
+        FieldRules rules = fields;
+        if (rules == null) return super.nearSurface(x, z, ground, water, slope);
+        return rules.near(x, z, () -> super.nearSurface(x, z, ground, water, slope));
+    }
+
+    // As on green farmland, whatever is loaded: the answer must not change or wait, so no field is asked for, and the
+    // near column's cover, which has the fields, is not used.
+    @Override protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
+        FieldRules rules = fields;
+        if (rules == null) return super.woodedSurface(x, z, ground, water, kept);
+        return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
+    }
+
+    @Override protected boolean farWithout(RuntimeException failure) {
+        FieldRules rules = fields;
+        return rules != null && rules.goesWithout(failure);
+    }
+
+    @Override protected Surface farCover(Surface near, int x, int z) {
+        FieldRules rules = fields;
+        if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.ROOTED_DIRT))) return near;
+        FieldRules.Plot plot = rules.known(x, z);
+        if (plot != null) return rules.far(near, plot, 0);
+        FieldRules.Decided again = fieldPlot(rules, x, z);
+        return again.lacked() && again.plot().soil() == null ? rules.sketched(near, x, z) : rules.far(near, again.plot(), 0);
+    }
+
+    /** A column's plot, worked out again from its surface. */
+    private FieldRules.Decided fieldPlot(FieldRules rules, int x, int z) {
+        int y = surfaceY(x, z), water = waterY(x, z);
+        int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
+        return rules.decided(x, z, () -> surface(x, z, y, water, slope, 1));
+    }
+
+    @Override public void farColumn(int level, int columnX, int columnZ, FarColumn out) {
+        FieldRules rules = fields;
+        if (rules == null) {
+            super.farColumn(level, columnX, columnZ, out);
+            return;
+        }
+        FieldRules.Scope was = rules.beginFar();
+        boolean missed = false;
+        try { super.farColumn(level, columnX, columnZ, out); }
+        finally { missed = rules.endFar(was); }
+        out.provisional |= missed;
+    }
+
+    @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
+        FieldRules rules = fields;
+        if (rules == null) {
+            super.farColumnCompact(level, columnX, columnZ, out);
+            return;
+        }
+        FieldRules.Scope was = rules.beginFar();
+        boolean missed = false;
+        try { super.farColumnCompact(level, columnX, columnZ, out); }
+        finally { missed = rules.endFar(was); }
+        out.provisional |= missed;
+    }
+
+    @Override public boolean farDataReady(int level, int columnX, int columnZ) {
+        FieldRules rules = fields;
+        boolean rest = super.farDataReady(level, columnX, columnZ);
+        if (rules == null || level > FieldRules.LAST_FIELD_LEVEL) return rest;
+        int width = 16 << Math.max(0, level);
+        // What the column reads: itself and the trees rooted round it. Asked even when the rest is not there, so as to load.
+        return rules.ready((double) columnX * width - TREE_REACH, (double) columnZ * width - TREE_REACH, width + 2 * TREE_REACH) && rest;
+    }
+
+    /**
+     * Fields in an edited cube show their colour from far off, as the generated ground does ({@link FieldRules#saved}).
+     * Every edited cube near a player passes through here, so it asks only what a column could show: never for the
+     * cube column's near column, and nothing at all for plain grass below the cube's top. Where data is missing it says
+     * so through {@code lacking} and leaves the rest of the cube as it is: the far column is made again, and every
+     * other column would only wait out the same missing data.
+     */
+    @Override public LevelChunkSection savedForFar(LevelChunkSection cube, int cubeX, int cubeY, int cubeZ, Runnable lacking) {
+        FieldRules rules = fields;
+        if (rules == null || cover == null) return cube;
+        boolean drawn = cube.maybeHas(FieldRules::mayShow);
+        if (!drawn && !cube.maybeHas(state -> state.is(Blocks.GRASS_BLOCK))) return cube;
+        int y0 = cubeY << 4;
+        boolean changed = false;
+        for (int i = 0; i < 256; i++) {
+            // Grass at the top of the cube may have a field's plant in the next one.
+            if (!cube.getBlockState(i & 15, 15, i >> 4).is(Blocks.GRASS_BLOCK) && !(drawn && FieldRules.mayShow(cube, i))) continue;
+            int x = (cubeX << 4) + (i & 15), z = (cubeZ << 4) + (i >> 4);
+            try {
+                int ground = surfaceY(x, z);
+                changed |= FieldRules.saved(cube, i, ground - y0, () -> savedPlot(rules, x, z, ground, lacking), () -> rules.patch(x, z, plains));
+            } catch (MissingTerrainException missing) {
+                lacking.run();
+                break;
+            }
+        }
+        if (changed) cube.recalcBlockCounts();
+        return cube;
+    }
+
+    /** A column's plot for a saved cube; null, with {@code lacking} told, where its field cannot be had. */
+    @Nullable private FieldRules.Plot savedPlot(FieldRules rules, int x, int z, int ground, Runnable lacking) {
+        FieldRules.Plot plot = rules.known(x, z);
+        if (plot == null) {
+            FieldRules.Scope was = rules.beginFar();
+            FieldRules.Decided again;
+            try { again = fieldPlot(rules, x, z); }
+            finally { rules.endFar(was); }
+            if (again.lacked()) {
+                lacking.run();
+                if (again.plot().soil() == null) return null;
+            }
+            plot = again.plot();
+        }
+        // Asked last and only for a column with a plant: with cities it takes the chunk's city plan.
+        return plot.plant() == null || fieldsOpen(x, z) ? FieldRules.fitted(plot, ground) : FieldRules.Plot.NONE;
+    }
+
+    @Override public LevelChunkSection generate(int cx, int cy, int cz, List<CompoundTag> blockEntities, List<CompoundTag> entities,
+            List<io.earthplatform.minecraft.cubic.CubeCodec.PendingTick<Block>> blockTicks,
+            List<io.earthplatform.minecraft.cubic.CubeCodec.PendingTick<net.minecraft.world.level.material.Fluid>> fluidTicks) {
+        LevelChunkSection section = super.generate(cx, cy, cz, blockEntities, entities, blockTicks, fluidTicks);
+        plantFields(section, cx, cy, cz);
+        return section;
+    }
+
+    @Override public LevelChunkSection generateZoom(int cx, int cy, int cz) {
+        LevelChunkSection section = super.generateZoom(cx, cy, cz);
+        plantFields(section, cx, cy, cz);
+        return section;
+    }
+
+    private void plantFields(LevelChunkSection section, int cx, int cy, int cz) {
+        FieldRules rules = fields;
+        if (rules == null || cover == null || quick()) return;
+        int y0 = cy << 4;
+        // Most cubes hold no ground: a plant is in this cube only over ground from one block below it.
+        if (y0 + 14 < lowestGround(cx, cz) || y0 - 1 > highestSurface(cx, cz)) return;
+        rules.plant(section, cx, cy, cz, this::surfaceY, (i, y) -> {
+            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4);
+            FieldRules.Plot plot = rules.known(x, z);
+            if (plot != null && plot.plant() == null && plot.soil() != Blocks.DIRT_PATH) return FieldRules.Plot.NONE;
+            int water = waterY(x, z);
+            if (water != DRY && water > y) return FieldRules.Plot.NONE;
+            if (plot == null) plot = fieldPlot(rules, x, z).plot();
+            if (!fieldsOpen(x, z)) return FieldRules.Plot.NONE;
+            // A plant at the foot of the cube cannot see its ground: none where a building or bare rock may lie there.
+            if (y < y0 && (builtOver(x, y, z) || cachedStrata(x, z) != null)) return FieldRules.Plot.NONE;
+            return plot;
+        });
+    }
+
+    /** Whether a structure's piece covers a column's ground. */
+    private boolean builtOver(int x, int y, int z) {
+        for (var start : structureStarts(x >> 4, z >> 4)) {
+            for (var piece : start.getPieces()) {
+                var box = piece.getBoundingBox();
+                if (x >= box.minX() && x <= box.maxX() && z >= box.minZ() && z <= box.maxZ() && box.minY() <= y + 1 && box.maxY() >= y) return true;
+            }
+        }
+        return false;
+    }
 
     /** Imagery ground rules for this world's grid and seed, reading from any imagery source; for {@link ImageryCalibration}. */
     ImageryGround imageryGround(ImagerySource source) {
@@ -6154,6 +6373,12 @@ public class EarthGenerator extends SurfaceGenerator {
      * @param code the column's mapped cover, before any stand-in for missing data
      */
     @Nullable private Surface relieved(@Nullable Surface made, int code, Local local, int x, int z, int y, int voxel) {
+        if (forestV2 && made != null && made.top() == MOSS && made.under() == DIRT) {
+            // Moss on soil goes where turf would. Older worlds keep it, green amid the rock.
+            Surface turf = new Surface(made.biome(), GRASS, DIRT, made.trees(), made.spruce(), made.birch(), made.grass(), made.flowers(), made.ferns(), made.broadleaf(), made.scrub());
+            Surface left = relieved(turf, code, local, x, z, y, voxel);
+            return left == turf ? made : left;
+        }
         if (made == null || y <= SEA + 4 || !reliefTop(made.top()) || !ReliefRock.natural(code) || inTown(x, z, voxel)) return made;
         // Far voxels read their own level's coarser tiles rather than fetching fine ones over their whole square.
         int level = Integer.numberOfTrailingZeros(voxel);
@@ -6197,6 +6422,8 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     private Surface mappedSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
+        FieldRules farming = fields;
+        if (farming != null) farming.newSurface();
         if (mercator == null && grid.tryGeographic(x + 0.5, z + 0.5) == null) {
             return new Surface(deepOcean, GRAVEL, GRAVEL, 0, 0, 0, 0, 0, false);
         }
@@ -6220,6 +6447,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Summed block steps over two blocks each way, as a rough rise per run.
         double steep = slope / 2.4;
+        int steps = slope;
         if (steep > 0.6 && voxel < BROAD && broadSteep(x, z) < 0.55) {
             // Steep only over a few blocks, as at a road cut, embankment or ditch: ground, not bare rock.
             steep = 0.6;
@@ -6289,17 +6517,18 @@ public class EarthGenerator extends SurfaceGenerator {
             // Layered country already shows its own beds, so relief rock stays off it.
             Strata.Layers rock = quick() ? null : cachedStrata(x, z);
             if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
-            // Before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
-            if (forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick())) {
-                ColumnMemo memo = columnMemo.get();
-                if (memo.dwarfPines) covered = flatMats(covered, x, z, memo.dwarfPatch);
-            }
+            // Asked before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
+            boolean mat = forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick()) && matAt(covered, x, z);
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
-            Surface ground = imageryGround == null || built ? covered
+            // A field's plants stand on grass: imagery that turned it to soil would take them off, as it cannot with farmland.
+            Surface ground = imageryGround == null || built || farming != null && farming.standsOnGrass(x, z) ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             if (reliefV3 && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
-            return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
+            if (reliefV3 && rock == null && ground != null && !built) ground = faces(ground, local, x, z, steps, voxel);
+            Surface dressed = dressed(rock, ground, modded.driedSalt, y, steep, voxel);
+            // Laid last, on soil: where a face, the strata or the imagery show rock no pine stands near by either.
+            return mat && RegionalTrees.matSoil(dressed.top()) ? flatMat(dressed) : dressed;
         }
         if (t < -8) {
             BlockState top = steep > 1.4 ? STONE : SNOW_BLOCK;
@@ -6629,14 +6858,15 @@ public class EarthGenerator extends SurfaceGenerator {
         Surface s = groundCovered(code, x, z, y, local, steep, roll, slope, voxel, modded);
         if (memo == null || s == null || memo.dwarfPines) return s;
         // The maps mostly call dwarf pine grass or bare ground, so over the last trees it follows warmth, slope and soil instead.
-        if (dwarfPinePatch(code, x, z, y, local, steep, s)) return dwarfPineBelt(patches.getValue(x / 31.0 + 9.4, z / 31.0 - 3.7), voxel, modded);
+        double thick = dwarfPinePatch(code, x, z, y, local, steep, s, voxel);
+        if (thick > 0) return dwarfPineBelt(x, z, thick, patches.getValue(x / 31.0 + 9.4, z / 31.0 - 3.7), voxel, modded);
         // Dry gum country is one biome under its woods and between them, or rain would stop at every glade.
         if (s.biome() == savanna || s.biome() == windsweptSavanna) {
             Holder<Biome> own = EarthRegionalWoods.gumBiome(country(x, z, local), local.rain(), modded, savanna, plains);
             if (own != null) s = new Surface(own, s.top(), s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
         }
         s = withoutBrownRash(s, code, x, z, y, local);
-        return ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y), x, z, local);
+        return ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y, x, z), x, z, local);
     }
 
     /**
@@ -6651,42 +6881,72 @@ public class EarthGenerator extends SurfaceGenerator {
         ClimateZone zone = local.zone();
         if (!s.under().is(Blocks.DIRT) || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.COLD_STEPPE) return s;
         int eco = ecoregion(x, z);
-        if (eco == EarthRegionalWoods.PATAGONIAN_STEPPE) return s;
+        // The steppe's bare soil is meant, at any height; podzol on its high open ground is not.
+        if (eco == EarthRegionalWoods.PATAGONIAN_STEPPE && (wooded || s.top() != PODZOL || y - SEA <= EarthForestV2.DWARF_HEIGHT)) return s;
         boolean evergreen = EarthRegionalWoods.evergreenGround(EarthRegionalWoods.country(eco, local.rain()));
         if (!evergreen && (wooded || y - SEA <= EarthForestV2.DWARF_HEIGHT || local.temperature() <= EarthForestV2.DWARF_MEAN || !EarthForestV2.cold(zone))) return s;
         BlockState top = wooded && patches.getValue(x / 95.0 - 61.3, z / 95.0 + 19.7) + 0.12 * patches.getValue(x / 17.0 + 3.1, z / 17.0 - 8.9) > BROWN_GROUND ? PODZOL : GRASS;
         return top == s.top() ? s : new Surface(s.biome(), top, DIRT, s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), false);
     }
 
-    /** Whether a thicket of dwarf pine stands on open ground, by {@link EarthRegionalWoods#dwarfPineStrength} and patches some tens of metres wide. */
-    private boolean dwarfPinePatch(int code, int x, int z, int y, Local local, double steep, Surface s) {
-        if (s.trees() > 0 && code == WorldCoverSource.TREE_COVER || bareRock(s.top()) || !customTrees()) return false;
+    /**
+     * How thick dwarf pine stands on open ground, 0 for none to 1, by {@link EarthRegionalWoods#dwarfPineStrength}, the lie of
+     * the ground, and thickets some tens of metres wide that thin out towards their edge.
+     */
+    private double dwarfPinePatch(int code, int x, int z, int y, Local local, double steep, Surface s, int voxel) {
+        if (s.trees() > 0 && code == WorldCoverSource.TREE_COVER || bareRock(s.top()) || !customTrees()) return 0;
         double strength = EarthRegionalWoods.dwarfPineStrength(code, y - SEA, local, steep);
-        if (strength <= 0 || !EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return false;
-        double thicket = patches.getValue(x / 43.0 + 71.9, z / 43.0 - 20.3) + 0.35 * patches.getValue(x / 11.0 - 6.1, z / 11.0 + 44.7);
-        return thicket > 0.65 - 0.75 * strength;
+        if (strength <= 0 || !EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return 0;
+        double thicket = thicket(x, z);
+        if (thicket <= 0.65 - 0.75 * strength) return 0;
+        // Steep ground and crests have fewer thickets, and thinner ones.
+        double ground = matGround(x, z, voxel);
+        return ground <= 0 ? 0 : ground * Mth.clamp((thicket - 0.65 + 0.75 * strength * ground) / THICKET_EDGE, 0, 1);
+    }
+
+    /** Thicket noise over which a dwarf pine thicket goes from its first mats to its thickest. */
+    private static final double THICKET_EDGE = 0.4;
+
+    private double thicket(int x, int z) { return patches.getValue(x / 43.0 + 71.9, z / 43.0 - 20.3) + 0.35 * patches.getValue(x / 11.0 - 6.1, z / 11.0 + 44.7); }
+
+    /** {@link EarthRegionalWoods#matGround} of a column, from the same elevation tiles up to 8-block voxels, so near and far agree. */
+    private double matGround(int x, int z, int voxel) {
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (!(mpb > 0)) return 1;
+        double cx = x + 0.5, cz = z + 0.5, d = 12 / mpb, f = 24 / mpb;
+        double slope = Math.hypot(dem.metres(cx + d, cz) - dem.metres(cx - d, cz), dem.metres(cx, cz + d) - dem.metres(cx, cz - d)) / 24;
+        double crest = dem.metres(cx, cz) - (dem.metres(cx + f, cz) + dem.metres(cx - f, cz) + dem.metres(cx, cz + f) + dem.metres(cx, cz - f)) / 4;
+        return EarthRegionalWoods.matGround(slope, crest / 24);
     }
 
     /** The rock a steep mountain face shows, by {@link #faceRock}. */
     private static boolean bareRock(BlockState top) { return top == STONE || top == ANDESITE || top == DIORITE || top == TUFF; }
 
-    /** The dwarf pine belt, noted for {@link #dwarfPines}: its mats, or from afar the grass {@link #flatMats} lays them on. */
-    private Surface dwarfPineBelt(double patch, int voxel, ModdedBiomes modded) {
+    /** The dwarf pine belt, noted for {@link #dwarfPines}: its mats, or from afar the ground {@link #flatMat} lays them on. */
+    private Surface dwarfPineBelt(int x, int z, double thick, double patch, int voxel, ModdedBiomes modded) {
         ColumnMemo memo = columnMemo.get();
         boolean flat = voxel >= EarthRegionalWoods.FLAT_MATS || quick();
         memo.cleared = flat;
         memo.dwarfPines = true;
-        memo.dwarfPatch = patch;
-        return flat ? EarthForestV2.dwarfBelt(modded, GRASS, DIRT) : EarthRegionalWoods.dwarfPineBelt(patch, modded.firClearing, GRASS, DIRT);
+        memo.dwarfThick = thick * Mth.clamp((0.9 - patch) / 0.4, 0.3, 1);
+        // Moss cushions a few blocks across lie among the mats, where they stand thick.
+        BlockState top = thick > 0.5 && patches.getValue(x / 5.0 + 17.3, z / 5.0 - 40.1) > 0.45 ? MOSS : GRASS;
+        return flat ? EarthForestV2.dwarfBelt(modded, top, DIRT) : EarthRegionalWoods.dwarfPineBelt(memo.dwarfThick, modded.firClearing, top, DIRT);
     }
 
     /**
-     * Dwarf pine as a wide voxel can show it. Knee-high mats fill too little of a voxel of 4 blocks or more to be drawn as trees:
-     * there the ground itself is dark, voxel by voxel, over as much of the belt as the mats cover, and nothing stands on it.
-     * Laid on what the relief left as grass, for near by no mat grows on its rock.
+     * Whether dwarf pine as a wide voxel can show it covers a column. Mats one block high fill too little of a voxel of 2 blocks or
+     * more to be drawn as trees: there the ground itself is dark, voxel by voxel, over as much of the belt as the mats cover,
+     * and nothing stands on it. Asked of what the relief left as turf, for near by no mat grows on its rock.
      */
-    private Surface flatMats(Surface s, int x, int z, double patch) {
-        if (s.top() != GRASS || Math.floorMod(mix(x, 0x4D415453L, z) >>> 20, 100) >= EarthRegionalWoods.matShare(patch)) return s;
+    private boolean matAt(Surface s, int x, int z) {
+        ColumnMemo memo = columnMemo.get();
+        return memo.dwarfPines && (s.top() == GRASS || s.top() == MOSS)
+                && Math.floorMod(mix(x, 0x4D415453L, z) >>> 20, 100) < EarthRegionalWoods.matShare(memo.dwarfThick);
+    }
+
+    private static Surface flatMat(Surface s) {
         return new Surface(s.biome(), Blocks.SPRUCE_LEAVES.defaultBlockState(), DIRT, 0, 0, 0, 0, 0, false);
     }
 
@@ -6715,9 +6975,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // Patches tens of metres across: clearings, rock and scree that the 10 m map averages away.
         // Warped, with a finer layer and a grain-by-grain jitter, so the patches are ragged and their edges break up,
         // rather than one smooth noise whose contours read as a maze of hard-edged blobs from above.
-        double wx = x / 31.0 + 0.7 * patches.getValue(x / 70.0 + 41.3, z / 70.0 - 7.7), wz = z / 31.0 + 0.7 * patches.getValue(x / 70.0 - 13.9, z / 70.0 + 28.1);
-        double patch = 0.8 * patches.getValue(wx, wz) + 0.25 * patches.getValue(x / 7.0 + 5.5, z / 7.0 - 2.2)
-                + ((mix(x, 0x50415443L, z) & 1023) / 511.5 - 1) * 0.18;
+        double wx = patchX(x, z), wz = patchZ(x, z), patch = groundPatch(x, z, wx, wz);
         boolean dry = zone == ClimateZone.COLD_DESERT || zone == ClimateZone.COLD_STEPPE;
         // Heather moorland where summers are cool and the rain never stops, as in Scotland, Ireland and Norway's coast.
         boolean moor = (zone == ClimateZone.OCEANIC || zone == ClimateZone.SUBPOLAR_OCEANIC) && local.warmest() < 14 && local.rain() > 800;
@@ -6764,7 +7022,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 || code == WorldCoverSource.WETLAND || code == PARKLAND;
         // Forest v2 asks the canopy map once a column, before the wet woods below, which open where it reads bare as other woods do.
         boolean mappedForest = forestV2 && code == WorldCoverSource.TREE_COVER;
-        double reading = mappedForest ? openStand(x, z, voxel) : -1;
+        double reading = mappedForest && !closedWoods(eco, x, z, local) ? openStand(x, z, voxel) : -1;
         EarthForestV2.Stand stand = mappedForest ? standing(x, z, y, local, reading) : EarthForestV2.Stand.FOREST;
         boolean wooded = stand == EarthForestV2.Stand.FOREST;
         if (eco != 0 && ground && !cliff && level(steep, 0.4, x, z, voxel) && t >= 10) {
@@ -6881,6 +7139,11 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             case WorldCoverSource.CROPLAND -> {
                 if (cliff) return rock(x, z, y, voxel);
+                FieldRules rules = fields;
+                if (rules != null) {
+                    Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains);
+                    if (plot != null) return plot;
+                }
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
                 if (dry || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE)
                     return new Surface(plains, rocky != null ? rocky : GRASS, DIRT, 2, 0, 0, 340, 360, false);
@@ -6905,10 +7168,12 @@ public class EarthGenerator extends SurfaceGenerator {
             case WorldCoverSource.GRASSLAND -> {
                 if (cliff || rocky != null && t < -3) return rock(x, z, y, voxel);
                 BlockState top = rocky != null ? rocky : GRASS;
-                if (coldSnowy(x, z, local)) return new Surface(snowyPlains, top, DIRT, 0, 0, 0, 160, 170, false);
-                // Cold steppe, as in Mongolia and the Great Basin: tufts of grass on bare ground, about a third grass.
-                if (dry && top == GRASS && (patch > 0.35 || roll < 60)) return sagebrush(scrubGround(x, z), 0, modded);
-                return grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
+                Surface made = coldSnowy(x, z, local) ? new Surface(snowyPlains, top, DIRT, 0, 0, 0, 160, 170, false)
+                        // Cold steppe, as in Mongolia and the Great Basin: tufts of grass on bare ground, about a third grass.
+                        : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z), 0, modded)
+                        : grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
+                FieldRules rules = fields;
+                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), slope, rocky != null, voxel, quick());
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule
@@ -6968,12 +7233,9 @@ public class EarthGenerator extends SurfaceGenerator {
             case WorldCoverSource.SNOW_AND_ICE -> {
                 // The map's snow and ice is snow: only faces too steep to hold it show their rock.
                 // Drifts of powder snow lie on the gentler slopes.
-                // Judged on the survey's slope over a few blocks, not the block steps, which detail roughens.
-                double face = surveySlope(x, z);
                 double melt = ICE_MELT + (alpineFaces ? 1.5 * Mth.clamp((y - SEA - 600) / 900.0, 0, 1) : 0);
                 double bare = Mth.clamp((local.warmest() - melt) / GLACIER_MELT + 0.25, 0, 1);
-                double drift = alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch;
-                if (exposedFace(alpineFaces, y, face, drift)) {
+                if (tooSteepForSnow(x, z, y, wx, wz, patch, voxel)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
                     // Where summer melts them v3 draws them as it does the rest; in the cold they stay all ice.
                     if (y < SEA + 600 && reliefV3 && bare > 0) {
@@ -6988,7 +7250,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
                 // following the map's 10 m pixels.
                 double ragged = reliefV3 ? raggedness(x, z, voxel) : 1;
-                if (ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16))) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
+                if (meltedBack(patch, ragged, x, z, voxel)) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
                 // Below the snowline summer melts the winter's snow off a glacier's tongue, baring its ice: pale blue, with
                 // deep blue where it is cleanest and patches of old snow, as Perito Moreno's and Greenland's
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
@@ -7237,6 +7499,116 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
+     * Relief v3's ground seen from the side. Under its top a column is stone, so on a sheer face a top of any other rock is one odd
+     * block on a grey wall, and the tops of a smooth face or a level bed line up in stripes. Only the rocks of {@link #cliffRock}
+     * are drawn all the way down a face when they lie under the top as well: walls of high limestone, of basalt and of dry sandstone
+     * and terracotta are made of them, top and side alike, and the tops of every other wall are stone. Andesite, a shade off stone,
+     * stays as faint upright streaks.
+     */
+    private Surface faces(Surface s, Local local, int x, int z, int steps, int voxel) {
+        BlockState top = s.top();
+        // Snow and pale ice lie on packed ice, which would show bright blue down the side of every step.
+        if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
+            return new Surface(s.biome(), top, top == GRAVEL ? STONE : top, 0, 0, 0, 0, 0, false);
+        boolean lava = s.under() == BASALT, sheer = steps >= MountainGround.SHEER;
+        if (s.under() != STONE && !lava || s.trees() > 0) return s;
+        boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
+        // Where the ground falls at this column: read once, by whichever wall asks first.
+        Fall fall = null;
+        boolean asked = false, onCone = false;
+        if (steps >= 1 && (rock || lava || sheer && top == GRAVEL)) {
+            int kind = maps == null ? EarthMaps.NO_ROCK : rock(x, z);
+            // A cone is lava whatever the map calls its rock, on faces that break through its ice too.
+            boolean basalt = lava || kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC;
+            if (!basalt) { asked = true; onCone = cone(x, z); }
+            if (basalt || onCone) {
+                if (top == MOSS) return s;
+                fall = fall(x, z, voxel);
+                if (sheer || MountainGround.steepBasalt(patches::getValue, x, z, fall.slope(), voxel))
+                    return wall(s, MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
+            }
+        }
+        if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
+        if (lava || !rock && top != GRAVEL) return s;
+        if (coolLimestone(local, x, z, voxel) && !(asked ? onCone : cone(x, z))) {
+            if (fall == null) fall = fall(x, z, voxel);
+            if (MountainGround.mountainside(patches::getValue, x, z, fall.slope(), voxel)) {
+                if (sheer) return wall(s, MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
+                top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
+                return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+            }
+        }
+        return sheer && rock && top != STONE && top != ANDESITE ? wall(s, STONE) : s;
+    }
+
+    private static Surface wall(Surface s, BlockState rock) { return new Surface(s.biome(), rock, rock, 0, 0, 0, 0, 0, false); }
+
+    /** How the survey's ground falls over a few tens of metres round a column: metres to the east and south, and rise per run (0 where the grid has no scale). */
+    private record Fall(double dx, double dz, double slope) {}
+
+    /** The tiles relieved() reads, over a few tens of metres, so that no single step makes a slope. */
+    private Fall fall(int x, int z, int voxel) {
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), span = Math.max(mpb > 0 ? 24 / mpb : 24, voxel);
+        double dx = dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5), dz = dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span);
+        return new Fall(dx, dz, mpb > 0 ? Math.hypot(dx, dz) / (2 * span * mpb) : 0);
+    }
+
+    /** Streaks down a wall where water runs, about -1 to 1: drawn out along the way the ground falls, so they stand upright seen from the side. */
+    private double wallStreaks(Fall fall, int x, int z, int voxel) {
+        return MountainGround.wallStreak(patches::getValue, x - 431.7, z + 268.9, fall.dx(), fall.dz(), voxel);
+    }
+
+    /**
+     * Whether relief v3 draws a column's bare rock or scree as fresh, pale limestone, if it is a {@link MountainGround#mountainside}: the
+     * rock map gives one class to a whole river basin, so its valley fill and plains count as limestone too, and there the ground stays as it was.
+     */
+    private boolean coolLimestone(Local local, int x, int z, int voxel) {
+        if (local.temperature() >= 9 || maps == null || rock(x, z) != EarthMaps.CARBONATE) return false;
+        // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
+        double wide = MountainGround.mark(90, voxel);
+        return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5;
+    }
+
+    /**
+     * Whether a mapped path has no surface of its own at a voxel: relief v3 lays none on snow and ice, where a real one is only
+     * footprints and marker poles. It asks what the ground is drawn from, frayed edge, bare faces and the unmapped ice of Antarctica included.
+     */
+    boolean snowedUnder(int x, int z, int voxel) {
+        if (!reliefV3 || cover == null) return false;
+        int code = groundCover(x, z, voxel);
+        if (code != WorldCoverSource.SNOW_AND_ICE && code != WorldCoverSource.NO_DATA) return false;
+        int[] ground = {0, DRY};
+        if (voxel == 1) ground[0] = surfaceY(x, z); else farGround(Integer.numberOfTrailingZeros(voxel), x, z, ground);
+        int y = ground[0];
+        // Where the map ends the ground has its climate's cover, but for the beaches.
+        if (code == WorldCoverSource.NO_DATA && (y <= SEA + 4 || typical(local(x, z, y).zone()) != WorldCoverSource.SNOW_AND_ICE)) return false;
+        double wx = patchX(x, z), wz = patchZ(x, z), patch = groundPatch(x, z, wx, wz);
+        // A face too steep for snow is ice low down and rock higher up.
+        if (tooSteepForSnow(x, z, y, wx, wz, patch, voxel)) return y < SEA + 600;
+        return !meltedBack(patch, raggedness(x, z, voxel), x, z, voxel);
+    }
+
+    /** Whether ground mapped as snow and ice is a face too steep to hold snow, on the survey's slope over a few blocks, not the block steps, which detail roughens. */
+    private boolean tooSteepForSnow(int x, int z, int y, double wx, double wz, double patch, int voxel) {
+        return exposedFace(alpineFaces, y, surveySlope(x, z), alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch);
+    }
+
+    private double patchX(int x, int z) { return x / 31.0 + 0.7 * patches.getValue(x / 70.0 + 41.3, z / 70.0 - 7.7); }
+    private double patchZ(int x, int z) { return z / 31.0 + 0.7 * patches.getValue(x / 70.0 - 13.9, z / 70.0 + 28.1); }
+
+    /** The noise a ground's patches follow, about -1 to 1, at its warped place. */
+    private double groundPatch(int x, int z, double wx, double wz) {
+        return 0.8 * patches.getValue(wx, wz) + 0.25 * patches.getValue(x / 7.0 + 5.5, z / 7.0 - 2.2)
+                + ((mix(x, 0x50415443L, z) & 1023) / 511.5 - 1) * 0.18;
+    }
+
+    /** Whether a snowfield's ragged edge has melted back from a column the map calls snow and ice. */
+    private boolean meltedBack(double patch, double ragged, int x, int z, int voxel) {
+        return ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16));
+    }
+
+    /**
      * How much of a snowfield's ragged edge relief v3 draws at a voxel, 0 to 1. Voxels wider than the strip would fray one
      * many times its width, so theirs stay whole. A metre changes its blocks with latitude, so it fades out over a range
      * rather than ending at a parallel; at a metre a block every voxel lies well off the slope.
@@ -7343,7 +7715,12 @@ public class EarthGenerator extends SurfaceGenerator {
                 : local.temperature() < 0 && forest(local, patch, x, z, y, voxel, modded).biome().value().getBaseTemperature() < 0.15f;
         if (snowy) return opened(new Surface(snowyPlains, borealGround(GRASS, patch, x, z, voxel), DIRT, 0, 0, 0, 160, 170, false));
         if (dwarf) {
-            if (customTrees() && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return dwarfPineBelt(patch, voxel, modded);
+            if (customTrees() && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) {
+                // The map sees low trees here, so all but the gaps between the thickets are mats, as far as the ground holds them.
+                double thick = Mth.clamp((thicket(x, z) + 0.45) / THICKET_EDGE, 0, 1);
+                if (thick > 0) thick *= matGround(x, z, voxel);
+                if (thick > 0) return dwarfPineBelt(x, z, thick, patch, voxel, modded);
+            }
             return opened(EarthForestV2.dwarfBelt(modded, GRASS, DIRT));
         }
         return opened(grassland(GRASS, x, z, y, above ? local : woodClimate(local), patch, moor, roll, null, true, voxel, modded));
@@ -7706,10 +8083,13 @@ public class EarthGenerator extends SurfaceGenerator {
      * Popocatépetl: a lone summit standing well over a kilometre above the land five kilometres round it on every side,
      * with no other high ground in that ring, falling on to its foot ten kilometres out. Peaks in ranges, such as
      * the Matterhorn, Everest and Mont Blanc, have high neighbours and ridges that rise again, and fail the test.
+     * Some lone summits of limestone, gneiss and granite, such as the Dachstein, Athos and Kinabalu, pass it, and each cell of
+     * the search judges for itself, so relief v3 asks a list of real volcanoes instead: see {@link #listedCone}.
      */
-    private boolean cone(int x, int z) {
+    boolean cone(int x, int z) {
         // Quick stand-in previews stay lightweight and skip the 41-sample volcanic cone elevation scan.
         if (quick()) return false;
+        if (reliefV3) return listedCone(x, z);
         // Each cell finds its own summit, so a cone is looked for from the cells round about too: its edge then follows its
         // own ring and height, not the cells' square borders. The ring wanders a little, so it is no perfect circle either.
         double wx = x + warpX.getValue(x / 700.0, z / 700.0) * 600, wz = z + warpZ.getValue(x / 700.0, z / 700.0) * 600;
@@ -7721,6 +8101,46 @@ public class EarthGenerator extends SurfaceGenerator {
             if (dx * dx + dz * dz < 5000.0 * 5000.0 && dem.metres(x, z) > c[2]) return true;
         }
         return false;
+    }
+
+    /** How far a volcano's lava reaches from its listed place, and how high it must stand over the ring that far out, both in metres. */
+    private static final double CONE_RADIUS = 5000, CONE_RISE = 1000;
+    /** The mean height of the ring round each listed volcano this world has asked for: 0 before, infinite if it stands too low over it. Every thread works out the same. */
+    private volatile float[] coneFeet;
+
+    /**
+     * Relief v3's cones: ground within five kilometres of a listed volcano and above the mean height of the ring that far
+     * round it, if the summit stands a kilometre over that ring. All of it is measured in ground metres round the listed
+     * place, so a mountain gets one answer, in every world. The edge wanders as those of the maps do.
+     */
+    private boolean listedCone(int x, int z) {
+        Volcanoes list = Volcanoes.get();
+        if (list == null) return false;
+        ColumnMemo memo = frayedMemo(x, z);
+        return memo.frayValid && list.near(memo.frayLat, memo.frayLon, CONE_RADIUS, i -> plain[FAR_ZOOM].metres(x, z) > coneFoot(list, i));
+    }
+
+    private double coneFoot(Volcanoes list, int i) {
+        float[] feet = coneFeet;
+        if (feet == null) synchronized (cones) {
+            if (coneFeet == null) coneFeet = new float[list.size()];
+            feet = coneFeet;
+        }
+        if (feet[i] != 0) return feet[i];
+        double top = -1e9, sum = 0;
+        // The listed place may be a kilometre off the summit, and a sharp top is missed between points further apart than the tiles' own.
+        for (int j = -24; j <= 24; j++) for (int k = -24; k <= 24; k++) top = Math.max(top, heightBy(list, i, k * 50, j * 50));
+        for (int k = 0; k < 16; k++) sum += heightBy(list, i, CONE_RADIUS * Math.cos(k * Math.PI / 8), CONE_RADIUS * Math.sin(k * Math.PI / 8));
+        float foot = top - sum / 16 < CONE_RISE ? Float.POSITIVE_INFINITY : sum == 0 ? Float.MIN_VALUE : (float) (sum / 16);
+        feet[i] = foot;
+        return foot;
+    }
+
+    /** The survey's height so many ground metres east and north of a listed volcano. */
+    private double heightBy(Volcanoes list, int i, double east, double north) {
+        double lat = Mth.clamp(list.latitude(i) + north / Volcanoes.DEGREE, -85, 85);
+        double[] at = grid.toBlock(lat, GeoPoint.wrapLongitude(list.longitude(i) + east / Volcanoes.DEGREE / Math.cos(Math.toRadians(list.latitude(i)))));
+        return plain[FAR_ZOOM].metres(at[0], at[1]);
     }
 
     /** The volcanic cone a 1024-block cell's search finds: its summit's x and z and the mean height of the ring round it, or none. */
@@ -8085,6 +8505,15 @@ public class EarthGenerator extends SurfaceGenerator {
         return weight < 0.25 ? -1 : sum / weight;
     }
 
+    /** Just past the highest roll a field's row of oaks can take: 180 percent cover, nine attempts, 256 columns. */
+    private static final int MOST_ROW_ROLL = 180 * 9 * 256 / 100 + 1;
+
+    private boolean treeRows(int x, int z) {
+        if (fields == null) return false;
+        var point = grid.tryGeographic(x + 0.5, z + 0.5);
+        return point != null && FieldRules.Region.treeRowsNear(point.latitude(), point.longitude());
+    }
+
     /**
      * Fast, conservative upper bound on {@code surface.trees() * Trees.full(kind) * 256 / 100} at {@code (x, z)}
      * without evaluating 4-neighbour slope or {@link #surface}: skips water immediately and bounds sparse land
@@ -8100,19 +8529,20 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Dwarf pine stands on ground the map calls open, with more attempts than any forest.
         if (forestV2 && ground > SEA + EarthForestV2.DWARF_HEIGHT && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return -1;
-        return treeRolls(code, ground);
+        return treeRolls(code, ground, x, z);
     }
 
     /** The most a town garden's trees may roll, the same upper bound as parkland. */
     private static final int TOWN_TREES = 738;
 
     /** The most a land cover's trees may roll, in 65536ths a column; -1 where it has no bound of its own. */
-    private int treeRolls(int code, int ground) {
+    private int treeRolls(int code, int ground, int x, int z) {
         return switch (code) {
             case WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE ->
                     ground >= SEA + 300 ? 0 : ground > SEA + 4 ? 308 : 1383;
             case WorldCoverSource.MOSS_AND_LICHEN -> 162;
-            case WorldCoverSource.CROPLAND -> 308;
+            // Rows of trees are thicker than the wild growth of cropland.
+            case WorldCoverSource.CROPLAND -> treeRows(x, z) ? MOST_ROW_ROLL : 308;
             case WorldCoverSource.GRASSLAND -> ground > SEA + 4 ? 308 : 1383;
             case WorldCoverSource.WETLAND -> ground > SEA + 4 ? 70 : 1383;
             case WorldCoverSource.SHRUBLAND -> ground > SEA + 4 ? 922 : 1383;
@@ -8197,14 +8627,15 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && fields == null) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
-        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".3" : SHORE_V1));
+        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".4" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
+        if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
         return stamp.toString();
     }
 
@@ -8228,7 +8659,8 @@ public class EarthGenerator extends SurfaceGenerator {
             if (forestV2) {
                 if (EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z)) return RegionalTrees.Species.DWARF_PINE;
                 var site = new EarthRegionalWoods.Site(local == null ? EarthRegionalWoods.Country.NONE : country(x, z, local), eco, ecoBiome, realm, local,
-                        coastal, sandy, lowland, steep, openNeighbors, surface.biome());
+                        coastal, sandy, lowland, steep, openNeighbors, surface.biome(),
+                        kind == Tree.SPRUCE && local != null && EarthRegionalWoods.country(eco, local.rain()).beech() && plantation(eco, x, z, local));
                 return EarthRegionalWoods.species(site, kind, chance, modulatedCanopy(x, z, 1));
             }
             return EarthForestRules.chooseRegionalTreeV1(
@@ -8372,20 +8804,25 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Override protected int farCanopy(int x, int z, int voxel) {
-        // Far crowns only use canopy to distinguish treeless columns. Keep the measured
-        // height without terrain, climate or edge sampling, including at voxel 8.
+        // Far crowns only use canopy to distinguish treeless columns, so this is the measured height, without the
+        // slope, climate and edge rules that shape the trees near by, including at voxel 8.
         double height = standHeight(x, z, voxel);
+        // The one exception asks the ground's height and climate: closed rainforest stands where the canopy map reads
+        // bare, up to the tree line, by the rule the trees near by have.
+        if (forestV2 && height >= 0 && height < EarthForestV2.OPEN && closedWoods(x, z, voxel)) return EarthRegionalWoods.RAINFOREST_STAND;
         return height < 0 ? -1 : (int) Math.round(height);
     }
 
     private int modulatedCanopy(int x, int z, int voxel) {
         double height = standHeight(x, z, voxel);
         if (height < 0) return -1;
+        double reading = forestV2 ? openStand(x, z, voxel) : -1;
+        boolean closed = forestV2 && (height < EarthForestV2.OPEN || reading >= 0 && reading < EarthForestV2.OPEN) && closedWoods(x, z, voxel);
+        if (closed) height = Math.max(height, EarthRegionalWoods.RAINFOREST_STAND);
         if (!forestV1 || height == 0) return (int) Math.round(height);
         Local local = local(x, z, surfaceY(x, z));
         double steep = voxel <= 4 ? broadSteep(x, z) : 0.0;
-        if (forestV2) {
-            double reading = openStand(x, z, voxel);
+        if (forestV2 && !closed) {
             height = EarthForestV2.height(height, reading, shaded(x, z, reading), local);
         }
         int openNeighbors = voxel <= 8 ? forestEdgeOpen(x, z, voxel) : 0;
@@ -8517,6 +8954,32 @@ public class EarthGenerator extends SurfaceGenerator {
         return known;
     }
 
+    /** Whether the forest type map has a pine plantation here in a country with woods of its own: conifers Fiordland has are podocarps. */
+    private boolean plantation(int eco, int x, int z, Local local) {
+        if (eco == EarthRegionalWoods.FIORDLAND) return false;
+        Surface planted = typed(local, 0, x, z, modded);
+        return planted != null && planted.spruce() >= 9;
+    }
+
+    /** Whether ground mapped as trees is closed forest whatever the canopy map reads. In plantations a low reading is a clearfell. */
+    private boolean closedWoods(int eco, int x, int z, Local local) {
+        return EarthRegionalWoods.closed(eco, local) && !plantation(eco, x, z, local);
+    }
+
+    /**
+     * {@link #closedWoods} for the height of a tree, near or far, at a column the canopy map reads low. The climate is
+     * taken at the height the voxel's own surface was made with, or the two could lie on either side of the tree line.
+     */
+    private boolean closedWoods(int x, int z, int voxel) {
+        int eco = ecoregion(x, z);
+        if (EarthRegionalWoods.country(eco, 0) != EarthRegionalWoods.Country.NEW_ZEALAND || groundCover(x, z, voxel) != WorldCoverSource.TREE_COVER) return false;
+        int[] ground = {0, 0};
+        if (voxel == 1) ground[0] = surfaceY(x, z);
+        else farGround(Integer.numberOfTrailingZeros(voxel), x, z, ground);
+        Local local = local(x, z, ground[0]);
+        return local != null && closedWoods(eco, x, z, local);
+    }
+
     /** The forest of a climate: rainforest, bamboo, dry tropical woodland, pine, oak, birch, dark oak, cherry or taiga. */
     private Surface forest(Local local, double patch, int x, int z, int y, int voxel, ModdedBiomes modded) {
         if (forestV2 && EarthForestV2.aboveTreeLine(local)) return clearing(x, z, y, local, false, patch, false, 0, voxel, modded);
@@ -8531,8 +8994,7 @@ public class EarthGenerator extends SurfaceGenerator {
             EarthRegionalWoods.Country country = country(x, z, local);
             if (country.ownWoods()) {
                 // Pine plantations, as at Kaingaroa, stay what the forest type map says they are.
-                Surface planted = typed(local, patch, x, z, modded);
-                return planted != null && planted.spruce() >= 9 ? EarthRegionalWoods.plantation(planted)
+                return plantation(ecoregion(x, z), x, z, local) ? EarthRegionalWoods.plantation(typed(local, patch, x, z, modded))
                         : EarthRegionalWoods.forest(country, local, patch, kindRoll(x, z), voxel >= 8 || quick(), modded, savanna, plains, GRASS, DIRT, PODZOL, MOSS);
             }
         }
@@ -8705,6 +9167,10 @@ public class EarthGenerator extends SurfaceGenerator {
      * see the reaches below, and those of the land cover in {@link #fetchArea}.
      */
     private static final double NEAR_REACH = 3500;
+    /** How far about an arrival the fields are fetched ahead of the cubes that read them. */
+    private static final double FIELD_REACH = 512;
+    /** How long an arrival waits for those fields, from when the fetching began, in nanoseconds. */
+    private static final long FIELD_WAIT = 4_000_000_000L;
     /** How far from its point a famous place's landing may be searched for, and a little more. */
     private static final double LANDING_REACH = 2300;
     /** How far round a place the water survey reads. */
@@ -8792,7 +9258,7 @@ public class EarthGenerator extends SurfaceGenerator {
             zooms.merge(TOWER_ZOOM, NEAR_REACH, Math::max);
             // Volcanic cones are told by these tiles kilometres off, and the rock layers look for dry country by the
             // climate at their heights, as far as the climate below.
-            plainZooms.put(FAR_ZOOM, Math.max(LANDING_REACH + CONE_REACH, climate == null ? 0 : dryReach(x, z)));
+            plainZooms.put(FAR_ZOOM, Math.max(LANDING_REACH + (reliefV3 ? Math.max(CONE_REACH, (2 * CONE_RADIUS + 1000) / grid.groundMetresPerBlock(x, z)) : CONE_REACH), climate == null ? 0 : dryReach(x, z)));
             // Mires are told by the ground itself.
             zooms.merge(FAR_ZOOM, LANDING_REACH + MIRE_REACH, Math::max);
         }
@@ -8887,9 +9353,26 @@ public class EarthGenerator extends SurfaceGenerator {
                 });
             }
         }
+        FieldRules farm = fields;
+        // The fields under the ground the landing cubes make; the rest is read as columns are made. On a thread of
+        // its own, waited for only so long: a slow field host must not hold an arrival.
+        Thread fieldsAhead = null;
+        if (farm != null) {
+            List<GeoBox> boxes = geoBoxes(x, z, Math.min(most, FIELD_REACH));
+            fieldsAhead = Thread.ofVirtual().name("earth-fields-ahead").start(() -> {
+                try {
+                    for (GeoBox box : boxes) farm.prefetch(box.minLat(), box.minLon(), box.maxLat(), box.maxLon());
+                } catch (RuntimeException failure) { missed.accept("fields", failure); }
+            });
+        }
+        long fieldsDue = System.nanoTime() + FIELD_WAIT;
         boolean inherited = MemoryPressure.inHeavy();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             for (Runnable load : loads) pool.execute(() -> MemoryPressure.runWithInheritedHeavy(inherited, () -> MemoryPressure.runHeavy(load)));
+        }
+        if (fieldsAhead != null) {
+            try { fieldsAhead.join(java.time.Duration.ofNanos(Math.max(0, fieldsDue - System.nanoTime()))); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         }
         if (finished != null) {
             List<String> last = new ArrayList<>(finished);

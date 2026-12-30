@@ -10,6 +10,7 @@ import io.earthplatform.minecraft.cubic.compat.CubicMaps;
 import io.earthplatform.minecraft.cubic.compat.FlywheelCompat;
 import io.earthplatform.minecraft.cubic.net.CubePayloads;
 import io.earthplatform.minecraft.cubic.net.LocalPipe;
+import io.earthplatform.minecraft.platform.ClientPlatform;
 import io.earthplatform.minecraft.platform.Platform;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -31,6 +32,8 @@ public final class ClientCubeWorld extends CubeWorld {
     private final ClientLevel client;
     private final Registry<Biome> biomes;
     final CubeRenderer renderer;
+    private final FarRequestLink farLink = new FarRequestLink(
+            () -> ClientPlatform.INSTANCE.canSendToServer(CubePayloads.FarForget.TYPE), Platform.INSTANCE::sendToServer);
     private final FarRenderer far;
     private final Object localPipeToken;
     private boolean drainingLocalPipe;
@@ -63,6 +66,9 @@ public final class ClientCubeWorld extends CubeWorld {
     public FarRenderer far() { return far; }
     @Override public double earthMetresPerBlock() { return far.metresPerBlock(); }
     @Override @javax.annotation.Nullable public io.earthplatform.geography.globe.GlobeProjection earthProjection() { return far.projection(); }
+    FarRequestLink farLink() { return farLink; }
+    /** The server will not send these far columns now (see {@link FarRequestLink}). */
+    public void farRefused(CubePayloads.FarRefused payload) { farLink.refused(payload); }
 
     /** Unknown columns count as open sky until the server sends their tops. */
     @Override protected int baselineTop(int x, int z) { return MIN_Y - 1; }

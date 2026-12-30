@@ -12,6 +12,7 @@ import com.mojang.serialization.Lifecycle;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.ImagerySource;
 import io.earthplatform.geography.globe.CityFixture;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,7 +27,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
-import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -225,7 +225,7 @@ class EarthGeneratorDetailPinTest {
     @Test
     void forestFarCanopyKeepsRawReadingsWithoutTerrainClimateOrEdgeFetches() throws Exception {
         AtomicInteger requests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             requests.incrementAndGet();
             exchange.sendResponseHeaders(404, -1);
@@ -281,7 +281,7 @@ class EarthGeneratorDetailPinTest {
         ByteArrayOutputStream jpg = new ByteArrayOutputStream();
         ImageIO.write(colour, "jpg", jpg);
         byte[] tile = jpg.toByteArray();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             exchange.sendResponseHeaders(200, tile.length);
             try (var out = exchange.getResponseBody()) { out.write(tile); }

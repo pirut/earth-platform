@@ -39,6 +39,8 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
+        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
+        default boolean pathless(int x, int z, int step) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
@@ -150,6 +152,7 @@ final class CityPlan {
         for (Road r : roads) {
             int rank = rank(r.kind());
             if (step >= 4 && rank < 3 || step >= 8 && rank < 5) continue;
+            boolean path = !r.bridge() && (rank == 1 || r.kind().equals("track"));
             CityRoads design = profiles != null ? profiles.get(r)
                     : terrain.horizonCities() ? CityRoads.design(r, rank, scale) : null;
             double radius = design == null ? Math.clamp(radius(rank, r.oneWay()) / scale, 1, 13) : design.radius;
@@ -169,6 +172,7 @@ final class CityPlan {
                 if (dist > extent) continue;
                 double signed = ((bx-r.x())*dz - (bz-r.z())*dx)/length;
                 if (design != null && !design.contains(dist, signed)) continue;
+                if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1), step)) continue;
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
                         (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),

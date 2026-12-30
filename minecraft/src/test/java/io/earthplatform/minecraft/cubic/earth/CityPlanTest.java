@@ -81,6 +81,29 @@ class CityPlanTest {
         assertNull(plan(16,river,List.of(),untagged).cells[128+6]);
     }
 
+    @Test void pathsAndTracksLeaveNoMarkOnIceButRoadsAndBridgesStay() {
+        // Ice from x = 8 on.
+        Plain ice = new Plain() { @Override public boolean pathless(int x, int z, int step) { return x >= 8; } };
+        for (String kind : List.of("path","track","pedestrian")) for (int step : new int[] {1, 2}) {
+            var road = new Road(0,8.5*step,32,8.5*step,kind,true,false,false,0,0,0);
+            var plan = CityPlan.build(0,0,step,ice,new Features(List.of(),List.of(road)),f -> new CityBuilding(f,1234,ice));
+            assertNotNull(plan.cells[128+2], kind + " beside the ice at step " + step);
+            for (int i=0; i<256; i++) if ((i & 15)*step >= 8) assertNull(plan.cells[i], kind + " on the ice at step " + step);
+        }
+        for (String kind : List.of("minor","service","primary"))
+            assertNotNull(plan(0,ice,List.of(),new Road(0,8.5,32,8.5,kind,false,false,false,0,0,0)).cells[128+12], kind);
+        assertNotNull(plan(0,ice,List.of(),new Road(0,8.5,32,8.5,"path",true,true,false,1,0,0)).cells[128+12], "a footbridge");
+    }
+
+    @Test void aDiagonalPathAsksForTheGroundItCoversOnly() {
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        Plain counting = new Plain() { @Override public boolean pathless(int x, int z, int step) { asked.incrementAndGet(); return false; } };
+        var plan = plan(0,counting,List.of(),new Road(0,0,16,16,"path",true,false,false,0,0,0));
+        long laid = java.util.Arrays.stream(plan.cells).filter(java.util.Objects::nonNull).count();
+        assertTrue(laid > 10 && laid < 100, "a path across the chunk: " + laid);
+        assertEquals(laid, asked.get());
+    }
+
     @Test void courtyardStaysOpenAndBuildingBeatsStreetInEitherOrder() {
         Building outer = new Building(1, List.of(new double[]{0,0,32,0,32,16,0,16},
                 new double[]{10,4,10,12,22,12,22,4}), 30,0,"beige");

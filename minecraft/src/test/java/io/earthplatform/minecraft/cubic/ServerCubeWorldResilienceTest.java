@@ -6,13 +6,13 @@ import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.HostBackoff;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.minecraft.diagnostics.PerfFailures;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -191,7 +191,7 @@ class ServerCubeWorldResilienceTest {
     void stalledHttpBodyReleasesTopPrimerAndServerCubeWorldPendingSlot(@TempDir Path cache) throws Exception {
         CountDownLatch releaseStall = new CountDownLatch(1);
         AtomicBoolean stall = new AtomicBoolean(true);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             if (stall.get()) {

@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
@@ -480,7 +479,7 @@ class RiverMapSeamAndCancelTest {
                 (lat, lon) -> 800.0,
                 4);
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/water/", exchange -> {
             try { streamsStarted.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
             exchange.sendResponseHeaders(500, -1);
