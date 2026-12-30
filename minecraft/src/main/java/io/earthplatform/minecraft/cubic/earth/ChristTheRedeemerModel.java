@@ -18,7 +18,7 @@ final class ChristTheRedeemerModel {
     };
 
     static LandmarkModel whole() {
-        Builder b = new Builder(-15, 15, 0, 38, -11, 11, true);
+        Builder b = new Builder(-15, 15, 0, 38, -11, 11);
         int stone = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 2)), fold = b.matter(Blocks.POLISHED_DIORITE);
         int granite = b.matter(Blocks.POLISHED_DEEPSLATE), paving = b.matter(Blocks.STONE_BRICKS);
         b.add(-11, 11, 0, 1, -11, 11, (x, y, z) -> Math.hypot(x, z) <= 10.5, paving);

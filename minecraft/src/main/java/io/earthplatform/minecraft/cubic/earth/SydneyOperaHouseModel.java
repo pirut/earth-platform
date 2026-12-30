@@ -20,6 +20,11 @@ final class SydneyOperaHouseModel {
     private static final double[] PODIUM = {
             -81,-106, -56,-3, -60,13, -59,52, -38,57, -6,55, 3,49, 4,36, 20,34, 44,27, 55,19, 48,-10, 38,-23, 18,-105, 3,-126
     };
+    /** The broadwalk round it and the forecourt before its steps, to the edge of the point. That edge is an estimate. */
+    private static final double[] QUAY = {
+            -114,-150, -109,-122, -67,60, -62,70, -48,76, -14,78, 14,77, 40,70, 58,56, 70,40, 69,18, 61,-12, 50,-30, 29,-106, 21,-150
+    };
+    private static final double PAVING = 4;
     /** Back of the ridge, tip, left foot and right foot: each x, y, z. */
     private static final double[][] SHELLS = {
             // The restaurant.
@@ -36,10 +41,14 @@ final class SydneyOperaHouseModel {
     private static final double[][] SPINES = {{-31,-54, -29,30, 17, 29}, {5,-46, 32,10, 13, 25}, {-55,-86, -54,-68, 9, 20}};
 
     static LandmarkModel whole() {
-        Builder b = new Builder(-84, 58, 0, HEIGHT, -128, 58, true);
+        Builder b = new Builder(-115, 71, 0, HEIGHT, -151, 79);
         int granite = b.matter(Matter.of(Blocks.WHITE_TERRACOTTA, Blocks.WHITE_TERRACOTTA, 2)), window = b.matter(Blocks.BROWN_TERRACOTTA);
         int tile = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 12)), rib = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.SMOOTH_QUARTZ, 12));
         int glass = b.matter(Matter.of(Blocks.BROWN_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), hall = b.matter(Matter.of(Blocks.BLACK_CONCRETE, Blocks.GRAY_CONCRETE, 1));
+        int paving = b.matter(Blocks.SMOOTH_STONE), wall = b.matter(Blocks.STONE_BRICKS);
+        // A sea wall one block over the paving on every side but the land's.
+        b.add(-115, 71, 0, PAVING+1, -151, 79, (x, y, z) -> LandmarkModel.within(QUAY, x, z)
+                && (y < PAVING || LandmarkModel.edge(QUAY, false, x, z) < 1.1), (x, y, z) -> LandmarkModel.edge(QUAY, false, x, z) < 1.1 ? wall : paving);
         b.add(-84, 58, 0, DECK, -128, 58, (x, y, z) -> inside(x, z) && y < deck(x, z), (x, y, z) -> {
             double edge = edge(x, z);
             return edge < 1.5 && deck(x, z) > DECK-1 && y > 7 && y < 9 ? window : granite;
@@ -105,30 +114,15 @@ final class SydneyOperaHouseModel {
     private static double deck(double x, double z) {
         // Broad steps up from the south, over most of that side.
         double u = x+81, v = z+106, along = (u*84 - v*20)/86.4, from = (u*20 + v*84)/86.4;
-        double steps = Math.floor(4 + Math.max(0, from-2)*.33);
+        double steps = Math.floor(PAVING + Math.max(0, from-2)*.33);
         return along > 4 && along < 84 ? Math.min(DECK, steps) : DECK;
     }
 
-    /** Whether something mapped here is a piece of the building: what lines the podium belongs to it too. */
-    static boolean belongs(double x, double z) { return inside(x, z) || edge(x, z) < 12; }
+    /** Whether something mapped here is a piece of the building or stands on its quay. */
+    static boolean belongs(double x, double z) { return LandmarkModel.within(QUAY, x, z); }
 
-    static boolean inside(double x, double z) {
-        boolean in = false;
-        for (int i = 0, j = PODIUM.length-2; i < PODIUM.length; j = i, i += 2) {
-            double xi = PODIUM[i], zi = PODIUM[i+1], xj = PODIUM[j], zj = PODIUM[j+1];
-            if (zi > z != zj > z && x < (xj-xi)*(z-zi)/(zj-zi) + xi) in = !in;
-        }
-        return in;
-    }
-    private static double edge(double x, double z) {
-        double best = Double.MAX_VALUE;
-        for (int i = 0, j = PODIUM.length-2; i < PODIUM.length; j = i, i += 2) {
-            double dx = PODIUM[i]-PODIUM[j], dz = PODIUM[i+1]-PODIUM[j+1];
-            double t = Math.clamp(((x-PODIUM[j])*dx + (z-PODIUM[j+1])*dz)/(dx*dx + dz*dz), 0, 1);
-            best = Math.min(best, Math.hypot(x-PODIUM[j]-t*dx, z-PODIUM[j+1]-t*dz));
-        }
-        return best;
-    }
+    private static boolean inside(double x, double z) { return LandmarkModel.within(PODIUM, x, z); }
+    private static double edge(double x, double z) { return LandmarkModel.edge(PODIUM, true, x, z); }
 
     /** A plane through three points as a unit normal and distance, positive on the side of a fourth. */
     private static double[] plane(double[] a, double[] b, double[] c, double[] inside) {

@@ -14,7 +14,7 @@ final class StatueOfLibertyModel {
     private StatueOfLibertyModel() {}
 
     /** The top of the pedestal above the ground outside the fort, in metres. */
-    static final int PEDESTAL = 47;
+    private static final int PEDESTAL = 47;
 
     // Height, then half width, half depth and the middle of the robe there, ahead of the axis.
     private static final double[][] ROBE = {
@@ -22,35 +22,51 @@ final class StatueOfLibertyModel {
             {21, 4.5, 3.7, 0}, {24, 4.6, 3.5, 0}, {26.5, 4.5, 3.0, 0}, {27.8, 3.6, 2.4, 0}, {28.8, 2.0, 1.8, .1}, {29.6, 1.45, 1.45, .2}
     };
 
-    static LandmarkModel figure() {
-        Builder b = new Builder(-10, 10, 0, 46, -8, 9, false);
-        figure(b);
-        return b.build();
-    }
+    /** Fort Wood, a star of eleven points, with the corners where OpenStreetMap's outline has them. */
+    private static final double[] FORT = {
+            35,-35.5, 18,-34.5, 12.5,-48, 4,-39.5, -1.5,-40, -9.5,-48.5, -16.5,-35, -33,-35, -32.5,-18.5, -45,-13, -35,-1.5, -46.5,9.5,
+            -33,16.5, -33,36.5, -18,33, .5,52, 19,33, 35,36, 35.5,17, 49,10, 38,-1, 49.5,-13, 35,-19
+    };
 
-    /** With a fort and a pedestal of its own, for where the map's are not drawn. */
     static LandmarkModel whole() {
-        Builder b = new Builder(-52, 52, -PEDESTAL, 46, -52, 52, true);
-        int granite = b.matter(Blocks.SMOOTH_SANDSTONE), dark = b.matter(Blocks.STONE_BRICKS), shade = b.matter(Blocks.GRAY_CONCRETE);
+        Builder b = new Builder(-48, 51, -PEDESTAL, 46, -50, 53);
+        int granite = b.matter(Matter.of(Blocks.SMOOTH_SANDSTONE, Blocks.SMOOTH_SANDSTONE, 2)), ledge = b.matter(Matter.of(Blocks.CUT_SANDSTONE, Blocks.SMOOTH_SANDSTONE, 2));
+        int wall = b.matter(Blocks.STONE_BRICKS), coping = b.matter(Blocks.POLISHED_ANDESITE), terrace = b.matter(Blocks.SMOOTH_STONE), shade = b.matter(Blocks.GRAY_CONCRETE);
         double p = -PEDESTAL;
-        // Fort Wood: a star of eleven points, of which eight or so are left at this size.
-        b.add(-50, 50, p, p+10, -50, 50, (x, y, z) -> Math.hypot(x, z) <= 40 + 9*Math.abs(star(Math.atan2(x, z))), dark);
-        b.box(-20, 20, p+10, p+14, -20, 20, granite);
-        b.box(-14, 14, p+14, p+18, -14, 14, granite);
-        b.add(-10, 10, p+18, p+44, -10, 10, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) <= 9.4 - (y-p-18)*.055, (x, y, z) -> {
-            // The loggia: a dark row of openings on each side.
-            double side = Math.min(Math.abs(x), Math.abs(z));
-            return y > p+30 && y < p+38 && side < 5 && Math.floorMod((int) Math.floor(side + 1), 3) != 2 ? shade : granite;
-        });
-        b.box(-8.7, 8.7, p+43.5, p+47, -8.7, 8.7, granite);
+        // The fort: plain walls with a parapet round a level terrace.
+        b.add(-48, 51, p, p+11, -50, 53, (x, y, z) -> LandmarkModel.within(FORT, x, z) && (y < p+10 || LandmarkModel.edge(FORT, true, x, z) < 1.6),
+                (x, y, z) -> LandmarkModel.edge(FORT, true, x, z) < 1.6 ? y > p+10 ? coping : wall : y > p+9 ? terrace : wall);
+        // The base, in two steps, each with stairs up both ways before and behind it.
+        b.box(-19.7, 19.7, p+10, p+14, -19.7, 19.7, granite);
+        stairs(b, p+10, 13.8, 22.4, granite);
+        b.box(-12.8, 12.8, p+14, p+18, -12.8, 12.8, granite);
+        stairs(b, p+14, 8.9, 14.8, granite);
+        // The pedestal, narrower towards the top, with a door below and an open loggia between columns above on each side.
+        b.box(-9.2, 9.2, p+18, p+26, -9.2, 9.2, granite);
+        b.add(-9, 9, p+26, p+45, -9, 9, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) <= shaft(y-p), granite);
+        for (double y : new double[] {p+25, p+31, p+41}) {
+            double half = y == p+25 ? 9.8 : shaft(y-p) + .8;
+            b.box(-half, half, y, y+1, -half, half, ledge);
+        }
+        b.add(-10, 10, p+18, p+40, -10, 10, (x, y, z) -> {
+            double out = Math.max(Math.abs(x), Math.abs(z)), along = Math.min(Math.abs(x), Math.abs(z));
+            if (y < p+22.5) return y > p+18 && along < 1.2 && out > 7.6;
+            return y > p+32 && along < 4.6 && Math.abs(along - 1.8) > .6 && out > shaft(y-p) - 2.4;
+        }, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) > (y < p+22.5 ? 8.4 : shaft(y-p) - 1.4) ? 0 : shade);
+        // The gallery round her feet.
+        b.box(-8.4, 8.4, p+44, p+47, -8.4, 8.4, ledge);
+        b.add(-8, 8, p+46, p+47, -8, 8, (x, y, z) -> Math.max(Math.abs(x), Math.abs(z)) < 7.4 && Math.max(Math.abs(x), Math.abs(z)) > 6.2, 0);
         b.line(0, p, 0, 0, 0, 0, granite, 64);
         figure(b);
         return b.build();
     }
 
-    private static double star(double angle) {
-        double t = (angle/(2*Math.PI) + 1)*11 % 1;
-        return Math.max(0, 1 - Math.abs(t-.5)*2);
+    /** Half the width of the pedestal's upper part. */
+    private static double shaft(double height) { return 8.1 - (height-26)*.055; }
+
+    /** Two flights that meet in the middle, before and behind a step of the base. */
+    private static void stairs(Builder b, double y0, double half, double out, int stone) {
+        b.add(-half, half, y0, y0+4, -out, out, (x, y, z) -> Math.abs(x) < half && Math.abs(z) < out && y < y0 + Math.min(4, 1 + Math.floor((half-Math.abs(x))/half*4.4)), stone);
     }
 
     private static void figure(Builder b) {

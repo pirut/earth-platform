@@ -723,7 +723,7 @@ final class CityPlan {
                 BlockState state = under || landmark.over(y) ? null : landmark.state(y, purpose);
                 if (state != null) return state;
                 if (bare) return !under ? AIR.defaultBlockState() : landmark.grounded
-                        && Math.floorDiv(y, voxel) > Math.floorDiv(landmarkGround, voxel) ? landmark.fill() : null;
+                        && Math.floorDiv(y, voxel) > Math.floorDiv(landmarkGround, voxel) ? landmark.fill(purpose) : null;
                 y = landmark.shown(y);
                 if (!under && y > top) return AIR.defaultBlockState();
             }

@@ -3,13 +3,20 @@ package io.earthplatform.minecraft.cubic.earth;
 import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.GlobeProjection;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.IntBinaryOperator;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.annotation.Nullable;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -24,13 +31,17 @@ final class Landmarks {
     /** What a landmark needs from the world around it, at full precision, as long as it takes to load. */
     interface Ground {
         int land(int x, int z);
-        /** The top block of the highest mapped building over a block, of those up to a height, or {@link Integer#MIN_VALUE}. */
-        int mappedTop(int x, int z, int height);
+        /** A mark on what this thread has lacked so far, and whether it lacked anything since. What it then made is not kept. */
+        default long mark() { return 0; }
+        default boolean lacked(long mark) { return false; }
+        /** Whether the caller may not wait for what another thread is working out. */
+        default boolean hurried() { return false; }
     }
 
-    private static final int COARSE = 4;
     private static final long RETRY = 30_000_000_000L;
     private static final double METRES = 20;
+    /** How far out Minecraft goes, in blocks. */
+    private static final double EDGE = 30_000_000;
 
     private final List<Placed> placed = new ArrayList<>();
     private final int sea;
@@ -47,15 +58,16 @@ final class Landmarks {
             double[] e = grid.toBlock(mark.latitude(), mark.longitude()+over), w = grid.toBlock(mark.latitude(), mark.longitude()-over);
             if (n == null || s == null || e == null || w == null) continue;
             // Directions come from the projection, but lengths from what the rest of the city uses for a metre there.
-            double metre = 1/grid.groundMetresPerBlock(at[0], at[1]);
+            double scale = grid.groundMetresPerBlock(at[0], at[1]), metre = 1/scale;
+            if (scale > Landmark.COARSEST_GROUND) continue;
             double[] east = unit(e[0]-w[0], e[1]-w[1], metre), north = unit(n[0]-s[0], n[1]-s[1], metre);
             double turn = Math.toRadians(mark.bearing()), sin = Math.sin(turn), cos = Math.cos(turn);
             double rx = east[0]*cos - north[0]*sin, rz = east[1]*cos - north[1]*sin;
             double fx = east[0]*sin + north[0]*cos, fz = east[1]*sin + north[1]*cos;
-            // A cylindrical world goes on past its edge with the same places again.
-            int around = grid.wrapsEastWest() ? 1 : 0;
-            for (int k = -around; k <= around; k++)
-                placed.add(new Placed(mark, at[0] + k*grid.worldWidthBlocks(), at[1], rx, rz, fx, fz));
+            // A cylindrical world goes on past its edge with the same places again, as often as Minecraft has room for.
+            double around = grid.worldWidthBlocks();
+            int first = grid.wrapsEastWest() ? (int) Math.ceil((-EDGE - at[0])/around) : 0, last = grid.wrapsEastWest() ? (int) Math.floor((EDGE - at[0])/around) : 0;
+            for (int k = first; k <= last; k++) placed.add(new Placed(mark, at[0] + k*around, at[1], rx, rz, fx, fz));
         }
     }
 
@@ -75,25 +87,30 @@ final class Landmarks {
         Stamp out = null;
         for (Placed p : placed) if (p.near(x0, z0, 16*step)) {
             if (out == null) out = new Stamp(x0, z0, step);
-            p.stamp(p.close(ground), out);
+            p.stamp(p.settled(ground), out);
         }
         return out;
+    }
+
+    /** Whether a landmark fills one block's column. */
+    boolean fills(int x, int z, Ground ground) {
+        for (Placed p : placed) if (p.near(x, z, 1) && p.shape(p.settled(ground), x, z, 1) != Shape.NONE) return true;
+        return false;
     }
 
     /**
      * The same for a coarse or passing column, where the map's buildings are not drawn.
      *
-     * @param ground the real ground, or null not to wait for it
+     * @param ground the real ground, or null for a quick stand-in, which may not wait for it
      * @param drawn  the ground that is drawn there, for a guess until the real one is known
      */
-    @Nullable Stamp distant(int x0, int z0, int step, @Nullable Ground ground, IntBinaryOperator drawn) {
+    @Nullable Stamp distant(int x0, int z0, int step, @Nullable Ground ground, Ground drawn) {
         Stamp out = null;
-        // One cell more on each side, whose ground a far column asks about too.
-        for (Placed p : placed) if (p.near(x0-step, z0-step, 18*step)) {
+        for (Placed p : placed) if (p.nearDistant(x0, z0, step)) {
             if (out == null) out = new Stamp(x0, z0, step);
-            Seat seat = p.distant(ground);
+            Seat seat = p.known(ground);
             if (seat == null) {
-                seat = p.sit(drawn, null);
+                seat = p.guess(step, ground == null, drawn);
                 out.guessed = true;
             }
             p.stamp(seat, out);
@@ -101,16 +118,21 @@ final class Landmarks {
         return out;
     }
 
-    /** False while a column drawn from a guess had better stay as it is. */
-    boolean ready(int x0, int z0, int width) {
-        for (Placed p : placed) if (p.near(x0, z0, width) && p.far == null && System.nanoTime() - p.tried < RETRY) return false;
-        return true;
+    /**
+     * False while a column drawn from a guess would only come out the same. Where the ground could not be had, it is asked for
+     * again from time to time by itself, not by making columns again: those are only made again so many times.
+     */
+    boolean ready(int x0, int z0, int step, Ground ground, Executor workers) {
+        boolean ready = true;
+        for (Placed p : placed) if (p.missed && p.seat == null && p.nearDistant(x0, z0, step)) {
+            p.again(ground, workers);
+            ready &= p.seat != null;
+        }
+        return ready;
     }
 
-    /** Where a landmark stands: the middle of its foot, the first block over what it stands on, and its shape there. */
-    private record Seat(double x, double z, int y, LandmarkModel model, ConcurrentHashMap<Long, Shape> shapes) {
-        Seat(double x, double z, int y, LandmarkModel model) { this(x, z, y, model, new ConcurrentHashMap<>()); }
-    }
+    /** Where a landmark stands: the middle of its foot, and the first block over what it stands on. */
+    private record Seat(double x, double z, int y) {}
 
     /** A landmark in this world. Everything about it is worked out from the world's own settings and data. */
     private final class Placed {
@@ -119,8 +141,16 @@ final class Landmarks {
         /** Back from blocks to the model's metres. */
         final double ix, iz, jx, jz;
         final double minX, maxX, minZ, maxZ;
-        volatile Seat near, far;
-        volatile long tried;
+        private final ReentrantLock lock = new ReentrantLock();
+        /** Set once, from ground that lacked nothing. */
+        volatile Seat seat;
+        /** Whether the ground could not be had yet, and when that was last tried. */
+        volatile boolean missed;
+        private volatile long missedAt;
+        private final AtomicBoolean trying = new AtomicBoolean();
+        /** By level and kind, the places guessed from ground that lacked nothing. */
+        private final Map<Integer, Seat> guesses = new ConcurrentHashMap<>();
+        private final Map<Foot, Layout> layouts = new ConcurrentHashMap<>();
 
         Placed(Landmark mark, double x, double z, double rx, double rz, double fx, double fz) {
             this.mark = mark;
@@ -133,47 +163,77 @@ final class Landmarks {
             // One voxel to spare: a cell at the edge can be filled for the sake of a thin part.
             double wide = reach*Math.hypot(rx, fx) + 1, deep = reach*Math.hypot(rz, fz) + 1;
             minX = x-wide; maxX = x+wide; minZ = z-deep; maxZ = z+deep;
+            if (mark.footing() == Landmark.Footing.SEA) seat = new Seat(x, z, sea+1);
         }
 
-        boolean near(int x0, int z0, int width) { return x0 <= maxX && z0 <= maxZ && (double) x0+width >= minX && (double) z0+width >= minZ; }
+        boolean near(int x0, int z0, int width) { return near((double) x0, z0, width); }
+        private boolean near(double x0, double z0, double width) { return x0 <= maxX && z0 <= maxZ && x0+width >= minX && z0+width >= minZ; }
+        /** With the cells round a column, whose ground it asks about too, and round those where a quay is kept clear. */
+        boolean nearDistant(int x0, int z0, int step) {
+            double more = (keepsQuay(step) ? 2.0 : 1.0)*step;
+            return near(x0-more, z0-more, 16.0*step + 2*more);
+        }
+        boolean keepsQuay(int step) { return mark.footing() == Landmark.Footing.SEA && step <= 32; }
 
-        Seat close(Ground ground) {
-            Seat known = near;
+        /** Where it stands. Kept, unless something was lacking. One thread works it out, and others wait for that. */
+        Seat settled(Ground ground) {
+            Seat known = seat;
             if (known != null) return known;
-            return near = mark.figure() == null ? settled(ground) : sit(ground::land, ground);
+            if (!ground.hurried()) lock.lock();
+            else if (!lock.tryLock()) throw new MissingTerrainException("Awaiting the ground of a landmark at " + (int) x + ", " + (int) z);
+            try {
+                if (seat != null) return seat;
+                long before = ground.mark();
+                Seat made = sit(ground);
+                if (!ground.lacked(before)) seat = made;
+                return made;
+            } finally { lock.unlock(); }
         }
 
-        private Seat settled(Ground ground) {
-            Seat known = far;
-            return known != null ? known : (far = sit(ground::land, null));
-        }
-
-        @Nullable Seat distant(@Nullable Ground ground) {
-            Seat known = far;
+        /** The same where nothing depends on having it now, or null. */
+        @Nullable Seat known(@Nullable Ground ground) {
+            Seat known = seat;
             if (known != null || ground == null) return known;
-            try { return settled(ground); }
-            catch (MissingTerrainException missing) {
-                tried = System.nanoTime();
-                return null;
+            try { settled(ground); }
+            catch (MissingTerrainException missing) { /* a guess until then */ }
+            if (seat == null) {
+                missedAt = System.nanoTime();
+                missed = true;
             }
+            return seat;
         }
 
-        /** @param ground for the map's own buildings, or null where they are not drawn */
-        Seat sit(IntBinaryOperator land, @Nullable Ground ground) {
-            int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
-            switch (mark.footing()) {
-                case SEA: return new Seat(x, z, sea+1, mark.whole().get());
-                case MAPPED_TOP:
-                    int floor = land.applyAsInt(bx, bz), high = -(int) mark.whole().get().floor, usual = floor + high;
-                    int top = ground == null ? Integer.MIN_VALUE : ground.mappedTop(bx, bz, high + 12);
-                    // Something much lower is not what it stands on.
-                    if (Math.abs((long) top - usual) <= 12) return new Seat(x, z, top+1, mark.figure().get());
-                    return new Seat(x, z, usual+1, mark.whole().get());
-                default: return summit(land);
-            }
+        void again(Ground ground, Executor workers) {
+            if (System.nanoTime() - missedAt < RETRY || !trying.compareAndSet(false, true)) return;
+            try {
+                workers.execute(() -> {
+                    try { known(ground); }
+                    finally { trying.set(false); }
+                });
+            } catch (RejectedExecutionException closing) { trying.set(false); }
         }
 
-        private Seat summit(IntBinaryOperator land) {
+        /** Where it seems to stand on the ground a level draws. */
+        Seat guess(int step, boolean quick, Ground drawn) {
+            int kind = quick ? -step : step;
+            Seat known = guesses.get(kind);
+            if (known != null) return known;
+            long before = drawn.mark();
+            // One height for each voxel, as it is drawn.
+            Map<Long, Integer> heights = new HashMap<>();
+            Seat made = sit((bx, bz) -> {
+                int i = Math.floorDiv(bx, step), j = Math.floorDiv(bz, step);
+                return heights.computeIfAbsent((long) i << 32 | j & 0xffffffffL, cell -> drawn.land(i*step + (step >> 1), j*step + (step >> 1)));
+            });
+            if (!drawn.lacked(before)) guesses.put(kind, made);
+            return made;
+        }
+
+        private Seat sit(Ground land) {
+            return mark.footing() == Landmark.Footing.SUMMIT ? summit(land) : new Seat(x, z, land.land((int) Math.floor(x), (int) Math.floor(z)) + 1);
+        }
+
+        private Seat summit(Ground land) {
             double bestX = 0, bestZ = 0;
             int best = Integer.MIN_VALUE;
             for (int step : new int[] {16, 4, 1}) {
@@ -182,7 +242,7 @@ final class Landmarks {
                 for (int j = -reach; j <= reach; j++) for (int i = -reach; i <= reach; i++) {
                     double mx = cx + i*step, mz = cz + j*step;
                     if (Math.hypot(mx, mz) > Landmark.SUMMIT_REACH) continue;
-                    int y = land.applyAsInt((int) Math.floor(x + mx*rx + mz*fx), (int) Math.floor(z + mx*rz + mz*fz));
+                    int y = land.land((int) Math.floor(x + mx*rx + mz*fx), (int) Math.floor(z + mx*rz + mz*fz));
                     // On a level top, the place nearest to the real one.
                     if (y < best || y == best && Math.hypot(mx, mz) >= Math.hypot(bestX, bestZ)) continue;
                     best = y;
@@ -190,32 +250,52 @@ final class Landmarks {
                     bestZ = mz;
                 }
             }
-            return new Seat(x + bestX*rx + bestZ*fx, z + bestX*rz + bestZ*fz, best+1, mark.whole().get());
+            return new Seat(x + bestX*rx + bestZ*fx, z + bestX*rz + bestZ*fz, best+1);
         }
 
         void stamp(Seat seat, Stamp out) {
             int x0 = out.x0, z0 = out.z0, step = out.step;
             out.places.add(this);
             out.seats.add(seat);
-            LandmarkModel model = seat.model;
+            double floor = mark.model().get().floor;
             for (int i = 0; i < 256; i++) {
                 int cellX = x0 + (i & 15)*step, cellZ = z0 + (i >> 4)*step;
                 Shape shape = shape(seat, cellX, cellZ, step);
                 if (shape == Shape.NONE) continue;
-                Column made = new Column(shape, seat.y + shape.top, step, model.grounded && shape.bottom() <= model.floor);
+                Column made = new Column(shape, seat.y - (int) floor + shape.top, step, shape.bottom() <= floor);
                 // Two that overlap: the higher one, whatever the order of the table.
                 if (out.cells[i] == null || made.top > out.cells[i].top) out.cells[i] = made;
             }
         }
 
-        private Shape shape(Seat seat, int cellX, int cellZ, int step) {
-            if (step < 1 << COARSE) return sample(seat, cellX, cellZ, step);
-            // Few and costly, and asked for by each column around them.
-            return seat.shapes.computeIfAbsent(((long) (cellX/step) << 36) ^ ((long) (cellZ/step) & 0xfffffffL) << 8 ^ Integer.numberOfTrailingZeros(step), k -> sample(seat, cellX, cellZ, step));
+        Shape shape(Seat seat, int cellX, int cellZ, int step) { return layout(seat, step).at(Math.floorDiv(cellX, step), Math.floorDiv(cellZ, step)); }
+
+        /** All cells of one size, so that each part can be seen to hold on to the rest. */
+        private Layout layout(Seat seat, int step) {
+            Foot foot = new Foot(seat.x, seat.z, step);
+            Layout known = layouts.get(foot);
+            if (known != null) return known;
+            // Guesses that are not kept can come out in many places.
+            if (layouts.size() > 64) layouts.clear();
+            return layouts.computeIfAbsent(foot, this::lay);
         }
 
-        private Shape sample(Seat seat, int cellX, int cellZ, int step) {
-            LandmarkModel model = seat.model;
+        private Layout lay(Foot foot) {
+            LandmarkModel model = mark.model().get();
+            int step = foot.step;
+            double midX = (model.minX+model.maxX())*.5, midZ = (model.minZ+model.maxZ())*.5;
+            double halfX = model.maxX()-midX, halfZ = model.maxZ()-midZ;
+            double wide = Math.abs(rx)*halfX + Math.abs(fx)*halfZ;
+            double deep = Math.abs(rz)*halfX + Math.abs(fz)*halfZ;
+            double atX = foot.x + midX*rx + midZ*fx, atZ = foot.z + midX*rz + midZ*fz;
+            int cx = (int) Math.floor((atX-wide)/step), cz = (int) Math.floor((atZ-deep)/step);
+            Layout out = new Layout(cx, cz, (int) Math.floor((atX+wide)/step) - cx + 1, (int) Math.floor((atZ+deep)/step) - cz + 1);
+            for (int j = 0; j < out.nz; j++) for (int i = 0; i < out.nx; i++) out.cells[j*out.nx + i] = sample(foot, model, (cx+i)*step, (cz+j)*step, step);
+            out.tie(step, model.floor);
+            return out;
+        }
+
+        private Shape sample(Foot seat, LandmarkModel model, int cellX, int cellZ, int step) {
             double ox = cellX - seat.x, oz = cellZ - seat.z;
             // The cell's own extent in the model's metres.
             double midX = (ox+step*.5)*ix + (oz+step*.5)*iz, midZ = (ox+step*.5)*jx + (oz+step*.5)*jz;
@@ -268,7 +348,7 @@ final class Landmarks {
                 matters[row] = model.matters.get(best-1);
                 last = row;
             }
-            return new Shape((int) model.floor + top, last+1 == rows ? matters : Arrays.copyOf(matters, last+1), step);
+            return new Shape((int) model.floor + top, Arrays.asList(last+1 == rows ? matters : Arrays.copyOf(matters, last+1)), step);
         }
 
         /** How many samples are filled in these blocks, where one that is filled to the top counts as one a block. */
@@ -281,9 +361,133 @@ final class Landmarks {
     }
 
     /** One cell of a landmark, whatever the ground is: rows of one voxel each, down from its exact top over the foot. */
-    private record Shape(int top, LandmarkModel.Matter[] rows, int step) {
-        static final Shape NONE = new Shape(0, new LandmarkModel.Matter[0], 1);
-        int bottom() { return top+1 - rows.length*step; }
+    private record Shape(int top, List<LandmarkModel.Matter> rows, int step) {
+        static final Shape NONE = new Shape(0, List.of(), 1);
+        int bottom() { return top+1 - rows.size()*step; }
+        boolean has(int row) { return row >= 0 && row < rows.size() && rows.get(row) != null; }
+        /** The lower side of a row. */
+        int under(int row) { return top+1 - (row+1)*step; }
+        /** With one voxel more, whose lower side is some whole voxels from its own, over them or under them. */
+        Shape with(int under, LandmarkModel.Matter matter) {
+            int row = (under(0) - under)/step, over = Math.max(0, -row);
+            List<LandmarkModel.Matter> more = new ArrayList<>(java.util.Collections.nCopies(over, null));
+            more.addAll(rows);
+            while (more.size() <= row) more.add(null);
+            if (more.get(row + over) == null) more.set(row + over, matter);
+            return new Shape(top + over*step, more, step);
+        }
+    }
+
+    /** Where a model's middle is, and the size of its voxels. The height of its foot makes no difference to its shape. */
+    private record Foot(double x, double z, int step) {}
+
+    /** A whole landmark in voxels of one size. */
+    private static final class Layout {
+        final int cx, cz, nx, nz;
+        final Shape[] cells;
+
+        Layout(int cx, int cz, int nx, int nz) {
+            this.cx = cx; this.cz = cz; this.nx = nx; this.nz = nz;
+            cells = new Shape[nx*nz];
+        }
+
+        Shape at(int x, int z) {
+            int i = x-cx, j = z-cz;
+            return i < 0 || j < 0 || i >= nx || j >= nz ? Shape.NONE : cells[j*nx + i];
+        }
+
+        /**
+         * Thin parts can come apart in voxels, or hang on by an edge alone. Each such piece is tied, by the shortest way from side
+         * to side, to what leads down to the foot.
+         */
+        void tie(int step, double floor) {
+            boolean[][] held = new boolean[cells.length][], seen = new boolean[cells.length][];
+            for (int c = 0; c < cells.length; c++) held[c] = new boolean[cells[c].rows.size()];
+            IntArrayList from = new IntArrayList();
+            for (int c = 0; c < cells.length; c++) if (cells[c] != Shape.NONE && cells[c].bottom() <= floor) from.add(voxel(c, cells[c].rows.size()-1));
+            flood(from, held);
+            for (int c = 0; c < cells.length; c++) for (int r = 0; r < cells[c].rows.size(); r++) {
+                if (held[c][r] || !cells[c].has(r)) continue;
+                for (int k = 0; k < cells.length; k++) seen[k] = new boolean[held[k].length];
+                IntArrayList piece = flood(IntArrayList.of(voxel(c, r)), seen);
+                // Voxels by their cell and lower side, and how each was come to.
+                List<long[]> way = new ArrayList<>();
+                Set<Long> known = new HashSet<>();
+                for (int k = 0; k < piece.size(); k++) {
+                    int cell = piece.getInt(k) >>> 9, under = cells[cell].under(piece.getInt(k) & 511);
+                    way.add(new long[] {cell, under, -1});
+                    known.add((long) cell << 32 | under & 0xffffffffL);
+                }
+                int at = 0;
+                while (way.get(at)[1] > floor && !touches(held, (int) way.get(at)[0], (int) way.get(at)[1], step)) {
+                    int cell = (int) way.get(at)[0], under = (int) way.get(at)[1];
+                    if (known.add((long) cell << 32 | under-step & 0xffffffffL)) way.add(new long[] {cell, under-step, at});
+                    for (int side = 0; side < 4; side++) {
+                        int next = beside(cell, side);
+                        if (next < 0) continue;
+                        // Its voxels need not be level with these.
+                        int off = cells[next] == Shape.NONE ? 0 : Math.floorMod(cells[next].under(0) - under, step);
+                        if (known.add((long) next << 32 | under+off-(off*2 > step ? step : 0) & 0xffffffffL)) way.add(new long[] {next, under+off-(off*2 > step ? step : 0), at});
+                    }
+                    at++;
+                }
+                int start = at;
+                while (way.get(start)[2] >= 0) start = (int) way.get(start)[2];
+                int first = (int) way.get(start)[0];
+                LandmarkModel.Matter matter = cells[first].rows.get((cells[first].under(0) - (int) way.get(start)[1])/step);
+                for (int k = at; way.get(k)[2] >= 0; k = (int) way.get(k)[2]) {
+                    int cell = (int) way.get(k)[0], under = (int) way.get(k)[1], before = cells[cell].top;
+                    boolean none = cells[cell] == Shape.NONE;
+                    cells[cell] = none ? new Shape(under + step-1, List.of(matter), step) : cells[cell].with(under, matter);
+                    boolean[] more = new boolean[cells[cell].rows.size()];
+                    if (!none) System.arraycopy(held[cell], 0, more, (cells[cell].top - before)/step, held[cell].length);
+                    held[cell] = more;
+                }
+                int end = (int) way.get(at)[0];
+                flood(IntArrayList.of(voxel(end, (cells[end].under(0) - (int) way.get(at)[1])/step)), held);
+                if (!held[c][r]) r--;
+            }
+            // Most columns of a wall or a floor are alike.
+            Map<Shape, Shape> alike = new HashMap<>();
+            for (int c = 0; c < cells.length; c++) if (cells[c] != Shape.NONE) cells[c] = alike.computeIfAbsent(cells[c], shape -> shape);
+        }
+
+        private static int voxel(int cell, int row) { return cell << 9 | row; }
+
+        /** Everything filled that is reached side by side, itself marked too. */
+        private IntArrayList flood(IntArrayList from, boolean[][] seen) {
+            IntArrayList all = new IntArrayList(from);
+            for (int k = 0; k < all.size(); k++) seen[all.getInt(k) >>> 9][all.getInt(k) & 511] = true;
+            for (int k = 0; k < all.size(); k++) {
+                int cell = all.getInt(k) >>> 9, row = all.getInt(k) & 511;
+                for (int r = row-1; r <= row+1; r += 2) if (cells[cell].has(r) && !seen[cell][r]) { seen[cell][r] = true; all.add(voxel(cell, r)); }
+                for (int side = 0; side < 4; side++) {
+                    int next = beside(cell, side);
+                    if (next < 0 || cells[next] == Shape.NONE) continue;
+                    int level = Math.floorDiv(cells[next].under(0) - cells[cell].under(row), cells[cell].step);
+                    for (int r = level-1; r <= level+1; r++)
+                        if (cells[next].has(r) && !seen[next][r] && Math.abs(cells[next].under(r) - cells[cell].under(row)) < cells[cell].step) { seen[next][r] = true; all.add(voxel(next, r)); }
+                }
+            }
+            return all;
+        }
+
+        /** Whether a voxel, filled or not, has one of these at a side, or over or under it. */
+        private boolean touches(boolean[][] held, int cell, int under, int step) {
+            for (int side = -1; side < 4; side++) {
+                int next = side < 0 ? cell : beside(cell, side);
+                if (next < 0 || cells[next] == Shape.NONE) continue;
+                int level = Math.floorDiv(cells[next].under(0) - under, step);
+                for (int r = Math.max(0, level-1); r <= level+1 && r < held[next].length; r++)
+                    if (held[next][r] && Math.abs(cells[next].under(r) - under) < (side < 0 ? step+1 : step)) return true;
+            }
+            return false;
+        }
+
+        private int beside(int cell, int side) {
+            int i = cell%nx + (side == 0 ? 1 : side == 1 ? -1 : 0), j = cell/nx + (side == 2 ? 1 : side == 3 ? -1 : 0);
+            return i < 0 || j < 0 || i >= nx || j >= nz ? -1 : j*nx + i;
+        }
     }
 
     /** All that landmarks do to one column of cells. */
@@ -315,8 +519,7 @@ final class Landmarks {
          */
         boolean clears(int i, int j) {
             if (fills(i, j)) return true;
-            if (step > 32) return false;
-            for (int k = 0; k < places.size(); k++) if (places.get(k).mark.footing() == Landmark.Footing.SEA)
+            for (int k = 0; k < places.size(); k++) if (places.get(k).keepsQuay(step))
                 for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++)
                     if (places.get(k).shape(seats.get(k), x0 + (i+di)*step, z0 + (j+dj)*step, step) != Shape.NONE) return true;
             return false;
@@ -335,7 +538,7 @@ final class Landmarks {
                 // One that goes on where nobody asks the landmark would be cut in half.
                 if (minX < p.minX || minZ < p.minZ || maxX > p.maxX || maxZ > p.maxZ) continue;
                 double dx = (minX+maxX)*.5 - seat.x, dz = (minZ+maxZ)*.5 - seat.z;
-                if (p.mark.claim().takes(dx*p.ix + dz*p.iz, dx*p.jx + dz*p.jz, building.height())) return true;
+                if (p.mark.claim().takes(dx*p.ix + dz*p.iz, dx*p.jx + dz*p.jz)) return true;
             }
             return false;
         }
@@ -343,7 +546,6 @@ final class Landmarks {
 
     /** A landmark in one cell of a plan. */
     static final class Column {
-        private static final BlockState FILL = Blocks.STONE.defaultBlockState();
         private final Shape shape;
         private final int step;
         /** The highest block and the lowest. */
@@ -356,19 +558,23 @@ final class Landmarks {
             this.top = top;
             this.step = step;
             this.grounded = grounded;
-            low = top+1 - shape.rows.length*step;
+            low = top+1 - shape.rows.size()*step;
         }
 
         /** Rows go down from the row the top is in. The engine then lowers a far cell until its top is where it should be. */
         private int row(int y) { return Math.floorDiv(top, step) - Math.floorDiv(y, step); }
         boolean over(int y) { return row(y) < 0; }
-        boolean under(int y) { return row(y) >= shape.rows.length; }
+        boolean under(int y) { return row(y) >= shape.rows.size(); }
         /** Where the middle of a voxel ends up once the cell is lowered. */
         int shown(int y) { return step == 1 ? y : top + 1 + (step >> 1) - (row(y)+1)*step; }
         @Nullable BlockState state(int y, CitySampling purpose) {
-            LandmarkModel.Matter matter = shape.rows[row(y)];
+            LandmarkModel.Matter matter = shape.rows.get(row(y));
             return matter == null ? null : purpose == CitySampling.FAR ? matter.far() : matter.near();
         }
-        BlockState fill() { return FILL; }
+        /** What goes down from its foot to ground that lies lower: more of the same. */
+        BlockState fill(CitySampling purpose) {
+            LandmarkModel.Matter matter = shape.rows.getLast();
+            return purpose == CitySampling.FAR ? matter.far() : matter.near();
+        }
     }
 }

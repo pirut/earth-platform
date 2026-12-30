@@ -175,30 +175,31 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         super.attach(level);
     }
 
-    /** What landmarks stand on. A building of the map counts only where its own tile is there, so this can wait for one. */
+    /** What landmarks stand on. This can wait for a tile. */
     private final Landmarks.Ground footings = new Landmarks.Ground() {
         @Override public int land(int x, int z) { return surfaceY(x, z); }
-        @Override public int mappedTop(int x, int z, int height) {
-            int top = Integer.MIN_VALUE;
-            for (CitySource.Building f : features(x & ~15, z & ~15, 16).buildings()) {
-                CityBuilding.Slice over = f.height() > height ? null : building(f).sample(x+.5, z+.5, 1);
-                if (over != null) top = Math.max(top, over.roof());
-            }
-            return top;
-        }
+        @Override public long mark() { return lackMark(); }
+        @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
+        @Override public boolean hurried() { return onTick(); }
     };
     @Override @Nullable public Landmarks.Stamp landmarks(int x0, int z0, int step) {
         return landmarks == null ? null : landmarks.stamp(x0, z0, step, footings);
     }
     /** The landmarks of a column the map's buildings are not drawn in: a coarse one, or any quick stand-in, which can't wait. */
     @Nullable private Landmarks.Stamp distantLandmarks(int level, int x0, int z0, boolean preview) {
-        return landmarks == null ? null : landmarks.distant(x0, z0, 1 << level, preview ? null : footings,
-                (x, z) -> drawn(level, x, z, preview));
+        return landmarks == null ? null : landmarks.distant(x0, z0, 1 << level, preview ? null : footings, new Landmarks.Ground() {
+            @Override public int land(int x, int z) { return drawn(level, x, z, preview); }
+            @Override public long mark() { return lackMark(); }
+            @Override public boolean lacked(long mark) { return lackedSince(mark) != null; }
+        });
     }
-    /** The bare ground of a far level, without what the horizon raises on it. */
+    /** The bare ground of a far level, without what the horizon raises on it: the column's own where it has it. */
     private int drawn(int level, int x, int z, boolean preview) {
-        int[] out = new int[2];
         FarJob job = farJob.get();
+        int[] own = job == null || job.preview != preview || job.level != level ? null : job.ground != null ? job.ground : job.naturalGround;
+        int index = own == null ? -1 : job.sampleIndex(x, z);
+        if (index >= 0) return own[index];
+        int[] out = new int[2];
         if (job != null) job.depth++;
         try {
             if (preview) previewGround(level, x, z, out);
@@ -207,10 +208,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return out[0];
     }
     @Override public int drawnLand(int x, int z, int step) {
-        if (step == 1) return land(x, z);
-        FarJob job = farJob.get();
-        int index = job == null || job.preview || job.step != step || job.ground == null ? -1 : job.sampleIndex(x, z);
-        return index >= 0 ? job.ground[index] : drawn(Integer.numberOfTrailingZeros(step), x, z, false);
+        return step == 1 ? land(x, z) : drawn(Integer.numberOfTrailingZeros(step), x, z, false);
     }
 
     @Override public boolean detailedCities() { return detailed; }
@@ -438,7 +436,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return raced == null ? made : raced;
     }
     @Override public RoomPlans roomPlans() { return roomPlans; }
-    @Override public int footing(int x, int z) { return ground(x >> 4, z >> 4).footing(this, x, z); }
+    /** Nobody walks through a landmark, so no way in leads there. */
+    @Override public int footing(int x, int z) {
+        return landmarks != null && landmarks.fills(x, z, footings) ? CityPlan.NO_FOOTING : ground(x >> 4, z >> 4).footing(this, x, z);
+    }
     @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
     @Override public int standingWater(int x, int z) { return Math.max(water(x, z), ground(x >> 4, z >> 4).mappedWater(x, z)); }
     @Override public boolean cleared(int x, int z, int roof) {
@@ -716,7 +717,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean farDataReady(int level, int x, int z) {
         int width = 16 << level;
         return super.farDataReady(level, x, z) && (level <= LAST_CITY_LEVEL || heights.ready(level, x, z)
-                && (landmarks == null || landmarks.ready(x*width, z*width, width)));
+                && (landmarks == null || landmarks.ready(x*width, z*width, 1 << level, footings, net.minecraft.Util.ioPool())));
     }
 
     private FarJob beginFarJob(int level, int cx, int cz, boolean preview) {
@@ -727,7 +728,12 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
             if (!preview && job.horizon != null) job.horizon.real();
-            if (job.horizon != null) job.landmarks = distantLandmarks(level, job.x0, job.z0, preview);
+            if (job.horizon != null && landmarks != null) {
+                // Around the column itself, so the rules that read less for a stand-in have to be told here too.
+                if (preview) previewing(level);
+                try { job.landmarks = distantLandmarks(level, job.x0, job.z0, preview); }
+                finally { if (preview) previewing(0); }
+            }
             return job;
         } catch (RuntimeException | Error failure) {
             restoreFarJob(job.previous);
@@ -895,7 +901,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     /** Landmarks stand on every horizon they are tall enough for. */
     private void stampDistant(FarJob job, int cx, int cz, FarColumn out) {
         if (job.landmarks == null) return;
-        overlay(job.level, CityPlan.landmarks(job.landmarks, job.x0, job.z0, job.step, (x, z) -> drawn(job.level, x, z, job.preview)), out);
+        if (job.preview) previewing(job.level);
+        try { overlay(job.level, CityPlan.landmarks(job.landmarks, job.x0, job.z0, job.step, (x, z) -> drawn(job.level, x, z, job.preview)), out); }
+        finally { if (job.preview) previewing(0); }
         out.provisional |= !job.preview && job.landmarks.guessed;
     }
 

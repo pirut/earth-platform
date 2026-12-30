@@ -40,8 +40,6 @@ final class LandmarkModel {
     final int rows;
     /** The height of the lowest row and of the top. */
     final double floor, top;
-    /** Whether the lowest row stands on the ground, which is then filled up to it, or on something else. */
-    final boolean grounded;
     /** Runs of one column after another: end row and matter, 0 for nothing. */
     private final short[] ends;
     private final byte[] kinds;
@@ -55,7 +53,6 @@ final class LandmarkModel {
         nx = b.nx;
         nz = b.nz;
         floor = b.floor;
-        grounded = b.grounded;
         first = new int[nx*nz + 1];
         short[] e = new short[1024];
         byte[] k = new byte[1024];
@@ -102,6 +99,26 @@ final class LandmarkModel {
     }
     int runs() { return ends.length; }
 
+    /** Whether a point is within an outline: x and z of each corner in turn. */
+    static boolean within(double[] ring, double x, double z) {
+        boolean in = false;
+        for (int i = 0, j = ring.length-2; i < ring.length; j = i, i += 2) {
+            double xi = ring[i], zi = ring[i+1], xj = ring[j], zj = ring[j+1];
+            if (zi > z != zj > z && x < (xj-xi)*(z-zi)/(zj-zi) + xi) in = !in;
+        }
+        return in;
+    }
+    /** How far a point is from an outline, with or without the side from its last corner to its first. */
+    static double edge(double[] ring, boolean closed, double x, double z) {
+        double best = Double.MAX_VALUE;
+        for (int i = closed ? 0 : 2, j = closed ? ring.length-2 : 0; i < ring.length; j = i, i += 2) {
+            double dx = ring[i]-ring[j], dz = ring[i+1]-ring[j+1];
+            double t = Math.clamp(((x-ring[j])*dx + (z-ring[j+1])*dz)/(dx*dx + dz*dz), 0, 1);
+            best = Math.min(best, Math.hypot(x-ring[j]-t*dx, z-ring[j+1]-t*dz));
+        }
+        return best;
+    }
+
     /** Whether a point is inside a part. */
     @FunctionalInterface interface Solid { boolean has(double x, double y, double z); }
     /** What is at a point of a part. */
@@ -111,16 +128,14 @@ final class LandmarkModel {
     static final class Builder {
         private final double minX, minZ, floor;
         private final int nx, nz, rows;
-        private final boolean grounded;
         private final byte[] cells;
         private final List<Matter> matters = new ArrayList<>();
         private final List<Line> lines = new ArrayList<>();
 
-        Builder(double minX, double maxX, double floor, double maxY, double minZ, double maxZ, boolean grounded) {
+        Builder(double minX, double maxX, double floor, double maxY, double minZ, double maxZ) {
             this.minX = Math.floor(minX);
             this.minZ = Math.floor(minZ);
             this.floor = floor;
-            this.grounded = grounded;
             nx = (int) Math.ceil((maxX-this.minX)*FINE);
             nz = (int) Math.ceil((maxZ-this.minZ)*FINE);
             rows = (int) Math.ceil((maxY-floor)*FINE);
