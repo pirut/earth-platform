@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.minecraft.cubic.CubeCodec;
 import io.earthplatform.minecraft.cubic.CubeStorage;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
@@ -43,7 +44,6 @@ class FarServerSendTest {
             out[0] += raised;
         }
         @Override public boolean farPreviews(int level) { return true; }
-        @Override public boolean missingData(Throwable failure) { return missing; }
         private static void await(CountDownLatch latch) {
             if (latch != null) try { latch.await(60, TimeUnit.SECONDS); } catch (InterruptedException closing) { Thread.currentThread().interrupt(); }
         }
@@ -58,7 +58,7 @@ class FarServerSendTest {
             started.incrementAndGet();
             await(before);
             if (slow) java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);
-            if (fails) throw new IllegalStateException("made to fail");
+            if (fails) throw missing ? new MissingTerrainException("made to fail") : new IllegalStateException("made to fail");
             uneven();
             super.farColumnCompact(level, columnX, columnZ, out);
             uneven();

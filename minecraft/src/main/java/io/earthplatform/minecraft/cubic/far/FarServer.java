@@ -1604,6 +1604,9 @@ public final class FarServer {
         }
     }
 
+    /** For tests: waits until every summary asked for so far is kept. */
+    void settle() throws Exception { summarizer.submit(() -> {}).get(); }
+
     /** Stands the summarized builds under a coarse column on its ground. */
     private void foldBuilds(int level, int columnX, int columnZ, FarColumn column) {
         int cubes = 1 << level, minX = columnX * cubes, minZ = columnZ * cubes;

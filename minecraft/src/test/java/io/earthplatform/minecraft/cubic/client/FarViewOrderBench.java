@@ -11,8 +11,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * How soon a new view is sent to a player who turns round or teleports while the last one is still coming, over a
- * Cubic world's own far terrain (see {@link FarViewOrderSim}). Run with {@code EARTH_VIEW_ORDER_BENCH=1}; it prints
+ * How soon a new view is sent to a player who turns round or teleports while the last one is still coming, over
+ * made-up surface terrain (see {@link FarViewOrderSim}). Run with {@code EARTH_VIEW_ORDER_BENCH=1}; it prints
  * a table, and appends it to {@code EARTH_VIEW_ORDER_OUT} if that names a file.
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_VIEW_ORDER_BENCH", matches = "1")
@@ -28,7 +28,7 @@ class FarViewOrderBench {
         for (int[] setting : SETTINGS) for (boolean teleport : new boolean[] {false, true}) for (boolean linked : halves) {
             int every = setting[0];
             Path world = Files.createTempDirectory(worlds, "world");
-            var pace = new FarViewOrderSim.Pace(SurfacePacketFixtures.overworld(1234), setting[1], setting[2]);
+            var pace = new FarViewOrderSim.Pace(new SurfacePacketFixtures.Country(0), setting[1], setting[2]);
             try (var sim = new FarViewOrderSim(pace, world, every, linked)) {
                 // Five seconds of the first view at the full rate, or as much of it at a quarter.
                 int load = every == 0 ? 3 : 100 * every;
@@ -56,7 +56,7 @@ class FarViewOrderBench {
 
     /** What one thread takes to make a real column and a stand-in here, for judging {@link #SETTINGS}. */
     private static String made() {
-        var generator = SurfacePacketFixtures.overworld(1234);
+        var generator = new SurfacePacketFixtures.Country(0);
         double[] millis = new double[2];
         for (int kind = 0; kind < 2; kind++) for (int round = 0; round < 2; round++) {
             long start = System.nanoTime();

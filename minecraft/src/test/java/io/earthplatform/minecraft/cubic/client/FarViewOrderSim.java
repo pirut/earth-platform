@@ -203,7 +203,7 @@ final class FarViewOrderSim implements AutoCloseable {
     }
 
     private void receive(CustomPacketPayload packet) {
-        if (packet instanceof CubePayloads.FarScale scale) previews = scale.previews();
+        if (packet instanceof CubePayloads.EarthScale scale) previews = scale.previews();
         else if (packet instanceof CubePayloads.FarColumnData column) receive(column.key(), column.preview());
         else if (packet instanceof CubePayloads.FarRefused no) {
             refused += no.keys().length + no.standIns().length;
