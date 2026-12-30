@@ -558,16 +558,24 @@ public final class CanopySource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Canopy height " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            RangeFiles.FetchResult result = files.fetchOrMarkResult(base.resolve(name), 0, size, missing);
-            if (!result.isOk()) return result.isForbidden() ? Header.REFUSED : Header.MISSING;
+            URI file = base.resolve(name);
+            RangeFiles.FetchResult result = files.fetchOrMarkResult(file, 0, size, missing);
+            if (!result.isOk()) {
+                // Ground is made without either, but a refused file is asked for again: what waits for one that is refused still does.
+                files.without(file, result.isForbidden() ? HostBackoff.Why.REFUSED : null);
+                return result.isForbidden() ? Header.REFUSED : Header.MISSING;
+            }
             byte[] bytes = result.bytes();
             try {
                 Header header = parse(bytes);
+                files.accepted(file, 0, size);
                 if (cached != null) DiskCache.save(cached, bytes);
                 return header;
             } catch (HeaderTooShort tooShort) {
-                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw new IOException("Unreadable canopy height header " + name);
+                if (bytes.length < size || size >= MAX_HEADER_BYTES) throw files.wrong(file, 0, size, "Unreadable canopy height header " + name);
                 size *= 4;
+            } catch (IOException | RuntimeException unsound) {
+                throw files.wrong(file, 0, size, "Unreadable canopy height header " + name + ": " + unsound);
             }
         }
     }
@@ -595,9 +603,9 @@ public final class CanopySource implements AutoCloseable {
         if (offset == 0 || count == 0) return new byte[0];
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized canopy height block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Canopy height block of " + name + " not cached and network access is disabled");
-        raw = files.fetch(base.resolve(name), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Canopy height block of " + name + " is missing");
-        byte[] decoded = decode(raw, header);
+        String message = "Canopy height block of " + name + " is missing";
+        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, message);
+        byte[] decoded = files.accept(base.resolve(name), offset, count, message, raw, bytes -> decode(bytes, header));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }

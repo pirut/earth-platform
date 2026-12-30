@@ -144,7 +144,11 @@ public final class CubicEvents {
     }
 
     /** A trip as it set off: its token and the dimension it left from, taken before its first step (a random trip's search for land). */
-    public record TripStart(long token, ResourceKey<Level> from) {}
+    public record TripStart(long token, ResourceKey<Level> from, boolean again) {
+        public TripStart(long token, ResourceKey<Level> from) { this(token, from, false); }
+    }
+    /** How long after a try to land a player at a spawn of their own the next one sets off. */
+    public static final long ARRIVAL_AGAIN_MS = 30_000;
 
     /**
      * Server thread. Whether a trip's step may go on: false, and silently, when a newer trip has
@@ -360,6 +364,7 @@ public final class CubicEvents {
      */
     public static void cancelTrip(ServerCubeWorld cubes, ServerPlayer player) {
         TRIPS.cancel(player.getUUID());
+        cubes.waits().done("trip:" + player.getUUID());
         for (int i = ARRIVALS.size() - 1; i >= 0; i--) {
             Arrival arrival = ARRIVALS.get(i);
             if (arrival.player != player) continue;
@@ -378,8 +383,17 @@ public final class CubicEvents {
      * leaves, dies or goes to another dimension, and {@code source} is told why if they are still here.
      */
     public static TripStart beginTrip(CommandSourceStack source, ServerPlayer player) {
+        // An arrival at their own spawn that waited for data is not what they wait for now.
+        io.earthplatform.geography.globe.GroundWaits.current().done("trip:" + player.getUUID());
+        return begin(source, player, false);
+    }
+
+    /** As {@link #beginTrip}, for an arrival at a player's own spawn, which its caller tries again every {@link #ARRIVAL_AGAIN_MS}. */
+    public static TripStart beginArrival(CommandSourceStack source, ServerPlayer player) { return begin(source, player, true); }
+
+    private static TripStart begin(CommandSourceStack source, ServerPlayer player, boolean again) {
         ResourceKey<Level> from = player.level().dimension();
-        return new TripStart(TRIPS.begin(player.getUUID(), () -> whyCalledOff(player, from), why -> tellCalledOff(source, player, why)), from);
+        return new TripStart(TRIPS.begin(player.getUUID(), () -> whyCalledOff(player, from), why -> tellCalledOff(source, player, why)), from, again);
     }
 
     /**
@@ -668,6 +682,7 @@ public final class CubicEvents {
                              @Nullable io.earthplatform.minecraft.cubic.play.EarthRules.Fare fare, @Nullable TripStart begun) {
         ServerLevel level = source.getServer().getLevel(Cubic.LEVEL);
         if (level == null || !(CubicLevel.of(level) instanceof ServerCubeWorld cubes) || !(cubes.generator() instanceof EarthGenerator earth)) {
+            if (begun != null) TRIPS.end(player.getUUID(), begun.token);
             source.sendFailure(Component.literal("This save's cubic world is not the Earth."));
             return 0;
         }
@@ -758,6 +773,10 @@ public final class CubicEvents {
             if (!stillOn(source, player, setOff)) return; // told in one line when a death or another dimension called it off
             if (failure != null) {
                 TRIPS.end(id, trip);
+                // Only a trip that is tried again waits, until a while after its next try was due; the others end here.
+                long failed = Util.getMillis();
+                if (setOff.again) cubes.waits().needed("trip:" + id, failure, () -> !player.hasDisconnected() && !player.isRemoved()
+                        && !Cubic.isCubic(player.level().dimension()) && (tripPending(player) || Util.getMillis() - failed < ARRIVAL_AGAIN_MS + 10_000));
                 // The data's own words, without the exception's class names: most often a data server can't be reached.
                 Throwable cause = failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure;
                 source.sendFailure(Component.literal(cause instanceof io.earthplatform.geography.MissingTerrainException
@@ -766,6 +785,7 @@ public final class CubicEvents {
                 io.earthplatform.minecraft.cubic.play.EarthMap.failed(player);
                 return;
             }
+            cubes.waits().done("trip:" + id);
             // A new try of the same place (a personal spawn's) keeps the wait a dropped try had, so its deadline still comes.
             ARRIVALS.removeIf(waiting -> {
                 if (waiting.player != player) return false;
