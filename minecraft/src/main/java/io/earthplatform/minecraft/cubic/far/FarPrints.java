@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.far;
 import io.earthplatform.minecraft.cubic.gen.FarSurfacePacket;
 import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
@@ -31,6 +32,8 @@ final class FarPrints {
         final Long2LongOpenHashMap made = new Long2LongOpenHashMap();
         /** The print of each edited column as players held it, until it is remade. */
         final Long2LongOpenHashMap before = new Long2LongOpenHashMap();
+        /** Those of {@link #before} that players may hold in more than one form: their remake is sent whatever it looks like. */
+        final LongOpenHashSet differ = new LongOpenHashSet();
     }
 
     private final Stripe[] stripes = new Stripe[STRIPES];
@@ -58,7 +61,12 @@ final class FarPrints {
     void edited(long key) {
         Stripe s = stripe(key);
         synchronized (s) {
-            if (s.made.containsKey(key) && !s.before.containsKey(key) && s.before.size() < STRIPE_MOST) {
+            if (s.before.containsKey(key)) {
+                // Edited again before it was remade: someone may have been given it as it was between the two edits.
+                if (!s.made.containsKey(key) || s.made.get(key) != s.before.get(key)) s.differ.add(key);
+            } else if (s.before.size() < STRIPE_MOST) {
+                // How players hold one not noted, or no longer, is not known: a make noted before its remake does not tell.
+                if (!s.made.containsKey(key)) s.differ.add(key);
                 s.before.put(key, s.made.get(key));
                 pendingEdits.incrementAndGet();
             }
@@ -74,27 +82,44 @@ final class FarPrints {
         }
     }
 
-    /** An edited column was remade, its print just recorded: whether it came out as players already have it. */
-    boolean remadeSame(long key) {
+    /**
+     * An edited column was remade and has this print: whether it came out as all who hold it already have it. The print
+     * is the remake's own, not the last noted, which may be from an older make of the column that ended after it.
+     */
+    boolean remadeSame(long key, long print) {
         if (pendingEdits.get() == 0) return false;
         Stripe s = stripe(key);
         synchronized (s) {
             if (!s.before.containsKey(key)) return false;
             long was = s.before.remove(key);
             pendingEdits.decrementAndGet();
-            return s.made.containsKey(key) && s.made.get(key) == was;
+            s.made.put(key, print);
+            return !s.differ.remove(key) && print == was;
         }
     }
 
-    /** An edited column no one holds is not remade. */
-    void dropped(long key) {
-        if (pendingEdits.get() == 0) return;
+    /** Someone was given a column as it was before an edit: its next remake is sent whatever it looks like. */
+    void differ(long key) {
         Stripe s = stripe(key);
         synchronized (s) {
-            if (s.before.containsKey(key)) {
-                s.before.remove(key);
-                pendingEdits.decrementAndGet();
+            if (!s.before.containsKey(key)) {
+                if (s.before.size() >= STRIPE_MOST) return;
+                s.before.put(key, 0);
+                pendingEdits.incrementAndGet();
             }
+            s.differ.add(key);
+        }
+    }
+
+    /** An edited column no one holds is not remade; what it looked like before tells nothing about who asks for it next. */
+    void dropped(long key) {
+        Stripe s = stripe(key);
+        synchronized (s) {
+            s.made.remove(key);
+            if (!s.before.containsKey(key)) return;
+            s.before.remove(key);
+            s.differ.remove(key);
+            pendingEdits.decrementAndGet();
         }
     }
 
