@@ -165,9 +165,9 @@ class CityStreetsBench {
     }
 
     private static final java.util.Set<Block> CARRIAGE = java.util.Set.of(Blocks.GRAY_CONCRETE, Blocks.WHITE_CONCRETE, Blocks.YELLOW_TERRACOTTA,
-            Blocks.DEEPSLATE_TILE_SLAB, Blocks.DEEPSLATE_TILES, Blocks.COBBLESTONE, Blocks.COBBLESTONE_SLAB, Blocks.BRICKS, Blocks.BRICK_SLAB,
+            Blocks.DEEPSLATE_TILE_SLAB, Blocks.DEEPSLATE_TILES, Blocks.TUFF_BRICKS, Blocks.TUFF_BRICK_SLAB, Blocks.BRICKS, Blocks.BRICK_SLAB,
             Blocks.SMOOTH_QUARTZ_SLAB, Blocks.CUT_SANDSTONE_SLAB);
-    private static boolean setts(BlockState s) { return s.is(Blocks.COBBLESTONE) || s.is(Blocks.COBBLESTONE_SLAB); }
+    private static boolean setts(BlockState s) { return s.is(Blocks.TUFF_BRICKS) || s.is(Blocks.TUFF_BRICK_SLAB); }
     private static boolean green(BlockState s) {
         Block b = s.getBlock();
         return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.PODZOL || b == Blocks.MOSS_BLOCK || b == Blocks.ROOTED_DIRT;

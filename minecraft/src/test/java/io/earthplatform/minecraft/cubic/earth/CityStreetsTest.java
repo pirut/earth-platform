@@ -177,7 +177,7 @@ class CityStreetsTest {
         for (int x = 0; x < 104; x++) for (int z = 0; z < 104; z++) {
             if (!inHouse(x, z)) {
                 double off = Math.min(Math.min(Math.floorMod(x, 52) + .5, 51.5 - Math.floorMod(x, 52)), Math.min(Math.floorMod(z, 52) + .5, 51.5 - Math.floorMod(z, 52)));
-                assertEquals(off <= 3.5 ? COBBLESTONE : off <= 4.5 ? TUFF_BRICKS : SMOOTH_STONE, base(paving(cells[x][z])), "paved at " + x + ", " + z);
+                assertEquals(off <= 3.5 ? TUFF_BRICKS : off <= 4.5 ? COBBLESTONE : SMOOTH_STONE, base(paving(cells[x][z])), "paved at " + x + ", " + z);
                 continue;
             }
             int hx = x, hz = z;
@@ -236,7 +236,7 @@ class CityStreetsTest {
     }
 
     @Test void surfaceFollowsTheCountryAndTheTown() {
-        assertEquals(COBBLESTONE, street("Germany", 49.4, "minor", 9));
+        assertEquals(TUFF_BRICKS, street("Germany", 49.4, "minor", 9));
         assertEquals(BRICKS, street("Germany", 53.5, "minor", 9));
         assertEquals(BRICKS, street("Netherlands", 52.5, "minor", 9));
         assertEquals(GRAY_CONCRETE, street("Netherlands", 52.5, "primary", 9));
@@ -322,7 +322,7 @@ class CityStreetsTest {
                     Block shown = base(paving(near));
                     // Paint and kerbstones are narrower than a voxel.
                     if (shown != WHITE_CONCRETE && shown != YELLOW_TERRACOTTA && shown != SMOOTH_QUARTZ_SLAB && shown != BAMBOO_MOSAIC_SLAB
-                            && shown != POLISHED_ANDESITE && shown != TUFF_BRICKS) assertEquals(shown, seen.getBlock(), where);
+                            && shown != POLISHED_ANDESITE && shown != COBBLESTONE) assertEquals(shown, seen.getBlock(), where);
                     BlockState above = cell.state(Math.max(halves >> 1, cell.top()) + 1, step, CitySampling.FAR);
                     assertTrue(above == null || above.isAir(), "slabs would stand a voxel high: " + where);
                 }
@@ -609,7 +609,7 @@ class CityStreetsTest {
         for (int z = 0; z < 100; z++) for (int x = 0; x < 100; x++) {
             Block block = base(paving(farm.cell(x, z)));
             if (x % 34 < 26 && z % 34 < 26 || block == null) continue;
-            assertNotEquals(COBBLESTONE, block, "at " + x + ", " + z);
+            assertNotEquals(TUFF_BRICKS, block, "at " + x + ", " + z);
             if (x > 62 && z > 62) fail("paved yard at " + x + ", " + z);
         }
     }
@@ -621,8 +621,8 @@ class CityStreetsTest {
         houses.add(house(500, 24, 6, 22, 40, 9));
         var cells = new Town(FLAT, "Germany", new Features(houses, List.of(road(0, 6, 0, 46, "minor", false, true, "Germany")))).area(-16, 16, 48, 16);
         for (int z = 0; z < 16; z++) {
-            assertEquals(COBBLESTONE, base(paving(cells[16][z])));
-            assertEquals(TUFF_BRICKS, base(paving(cells[16 - 5][z])));
+            assertEquals(TUFF_BRICKS, base(paving(cells[16][z])));
+            assertEquals(COBBLESTONE, base(paving(cells[16 - 5][z])));
             assertEquals(SMOOTH_STONE, base(paving(cells[16 - 6][z])));
             assertEquals(STONE_BRICKS, base(paving(cells[16 + 12][z])));
         }
@@ -636,7 +636,7 @@ class CityStreetsTest {
         town.border = x -> x < 90 ? "Netherlands" : "Germany";
         // Both centre lines lie in the square from 0 to 64, whose middle is Dutch.
         for (int x : new int[] {0, 52}) assertEquals(BRICKS, base(paving(town.cell(x, 26))));
-        assertEquals(COBBLESTONE, base(paving(town.cell(156, 26))));
+        assertEquals(TUFF_BRICKS, base(paving(town.cell(156, 26))));
     }
 
     @Test void trackOverAGlacierLeavesNoBank() {

@@ -701,14 +701,14 @@ final class CityStreets {
         Block pavement = rank == 1 && old && !bricks ? STONE_BRICKS : SMOOTH_STONE;
         Block surface = rank == 1 ? town ? pavement : null
                 : bricks && info.urban() && rank <= (town ? 4 : 3) ? BRICKS
-                : setts ? COBBLESTONE : rank == 2 && town ? GRAY_CONCRETE : null;
+                : setts ? TUFF_BRICKS : rank == 2 && town ? GRAY_CONCRETE : null;
         double width = 0;
         if (rank >= 3 && info.width() <= 0 && info.lanes() <= 0) {
             if (road.bridge()) width = deck(road).width;
             else if (info.urban()) width = width(rank, road.oneWay(), shared, faced, 2 * Math.min(left, right) * scale, scale);
         }
         boolean kerb = info.urban() && rank >= 3 && !setts && !shared && !road.bridge();
-        Block gutter = rank < 3 || !info.urban() ? null : setts ? TUFF_BRICKS : POLISHED_ANDESITE;
+        Block gutter = rank < 3 || !info.urban() ? null : setts ? COBBLESTONE : POLISHED_ANDESITE;
         if (!town || access || road.bridge()) return new Section(width, 0, 0, 0, 0, surface, SMOOTH_STONE, gutter, null, kerb, false);
         // Two blocks past the usual front take in the recesses between houses that don't line up. A path or a yard is only
         // widened where there is a wall close by to widen it to.
