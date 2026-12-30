@@ -145,6 +145,8 @@ class CityDecksBench {
             meets++;
             where.add(String.format(Locale.ROOT, "street %.0f %.0f: %s", x - x0, z - z0, r.kind()));
         }
+        List<double[]> banks = new ArrayList<>();
+        for (Road r : pieces) for (int e = 0; e < 2; e++) if (forwards.bridge(r).ends(r, e == 0)) banks.add(new double[] {e == 0 ? r.x() : r.endX(), e == 0 ? r.z() : r.endZ()});
         // Room below, column by column, as it is built.
         Set<Long> chunks = new TreeSet<>();
         for (Road r : pieces) {
@@ -155,7 +157,7 @@ class CityDecksBench {
             }
         }
         Set<Long> tight = new HashSet<>();
-        int under = 0, beside = 0;
+        int under = 0, beside = 0, away = 0;
         Map<Long, CityPlan> near = new HashMap<>();
         for (long key : chunks) {
             int cx = (int) (key >> 32), cz = (int) key;
@@ -172,6 +174,11 @@ class CityDecksBench {
                     continue;
                 }
                 under++;
+                double middleX = cx * 16 + (i & 15) + .5, middleZ = cz * 16 + (i >> 4) + .5;
+                if (air < 3 && banks.stream().noneMatch(b -> Math.hypot(b[0] - middleX, b[1] - middleZ) < 12)) {
+                    away++;
+                    where.add(String.format(Locale.ROOT, "away %.0f %.0f", middleX - x0 - .5, middleZ - z0 - .5));
+                }
                 if (air < 3) tight.add((long) (cx * 16 + (i & 15)) << 32 | cz * 16 + (i >> 4) & 0xffffffffL);
             }
             near.put(key, plan);
@@ -204,13 +211,16 @@ class CityDecksBench {
                     int x = (cx * 16 + (i & 15)) * step + step / 2, z = (cz * 16 + (i >> 4)) * step + step / 2;
                     CityPlan close = near.get((long) (x >> 4) << 32 | z >> 4 & 0xffffffffL);
                     if (close == null || !has(BRIDGE, close.cells[(z & 15) * 16 + (x & 15)])) continue;
+                    // From afar small bridges are left out, and then another one can be on top.
+                    Road seen = road(BRIDGE.get(plan.cells[i])), own = road(BRIDGE.get(close.cells[(z & 15) * 16 + (x & 15)]));
+                    if (seen.layer() != own.layer() || !seen.kind().equals(own.kind())) continue;
                     far[l]++;
                     if (Math.abs(close.cells[(z & 15) * 16 + (x & 15)].top() - plan.cells[i].top()) > 1) off[l]++;
                 }
             }
         }
-        System.out.printf(Locale.ROOT, "DECKS %-10s pieces %d, differ by order %d (by up to %.1f); steps along %d, at joints %d, at streets %d; under decks %d columns, tight %d in %d spots, %d on pavements; far %s off %s; %.0f ms for all, slowest %.0f, first run %.0f%n",
-                place.name, pieces.size(), differ.size(), most, along, joints, meets, under, columns, spots, beside, Arrays.toString(far), Arrays.toString(off), cold, slowest / 1e6, tiles / 1e6);
+        System.out.printf(Locale.ROOT, "DECKS %-10s pieces %d, differ by order %d (by up to %.1f); steps along %d, at joints %d, at streets %d; under decks %d columns, tight %d in %d spots (%d not within 12 of an end), %d on pavements; far %s off %s; %.0f ms for all, slowest %.0f, first run %.0f%n",
+                place.name, pieces.size(), differ.size(), most, along, joints, meets, under, columns, spots, away, beside, Arrays.toString(far), Arrays.toString(off), cold, slowest / 1e6, tiles / 1e6);
         if ("1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) where.forEach(w -> System.out.println("   " + w));
     }
 
@@ -221,6 +231,11 @@ class CityDecksBench {
             field.setAccessible(true);
             return field;
         } catch (NoSuchFieldException e) { throw new AssertionError(e); }
+    }
+    private static Road road(Object street) throws ReflectiveOperationException {
+        var field = street.getClass().getDeclaredField("road");
+        field.setAccessible(true);
+        return (Road) field.get(street);
     }
     private static double number(Object street, String name) throws ReflectiveOperationException {
         var field = street.getClass().getDeclaredField(name);

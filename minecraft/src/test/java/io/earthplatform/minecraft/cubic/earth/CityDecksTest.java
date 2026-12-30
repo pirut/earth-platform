@@ -367,12 +367,10 @@ class CityDecksTest {
         roads.add(bridge(2000, 0, 2100, 4, 1, 0, 100, 7));
         roads.add(bridge(2100, 4, 2200, 30, 1, 100, 0, 7));
         Town town = town(CityStreetsTest.FLAT, roads);
-        double last = Double.NaN;
         for (int x = 1500; x < 2600; x++) {
             Road r = roads.get(x / 100);
             double here = town.streets.bridge(r).at(r, x, 0);
-            if (!Double.isNaN(last)) assertEquals(last, here, .5, "at " + x);
-            last = here;
+            assertEquals(74, here, .01, "at " + x);
         }
         Road ramp = roads.get(n), main = roads.get(20);
         assertEquals(town.streets.bridge(main).at(main, 2000, 0), town.streets.bridge(ramp).at(ramp, 2000, 0), .01);
@@ -412,5 +410,65 @@ class CityDecksTest {
             Town town = town(CityStreetsTest.FLAT, roads);
             for (int x : new int[] {10, 40, 80}) assertEquals(14, IntStream.range(0, 64).filter(z -> CityStreetsTest.carriage(town.cell(x, z))).count(), 1, kind + " at " + x);
         }
+    }
+
+    @Test void deckOverAStreetRightAtItsEndClimbsAtMostABlockABlock() {
+        // The street crosses at 4 blocks from the bank, which is too close to climb over all of it.
+        List<Road> roads = List.of(street(-80, .5, 0, .5, "minor", 7), bridge(0, .5, 80, .5, 1, 0, 0, 7), street(80, .5, 160, .5, "minor", 7), street(4, -60, 4, 60, "minor", 7));
+        Town town = town(CityStreetsTest.FLAT, roads);
+        var deck = town.streets.bridge(roads.get(1));
+        assertEquals(64, deck.at(roads.get(1), 0, .5), .01);
+        assertEquals(69, deck.at(roads.get(1), 6, .5), .01);
+        for (int x = 1; x < 80; x++) assertTrue(Math.abs(deck.at(roads.get(1), x, .5) - deck.at(roads.get(1), x - 1, .5)) <= 1.001, "step at " + x);
+    }
+
+    @Test void rampOnARampOnADeckOverOthersMeetsEach() {
+        // Every deck crosses one that crosses another, so the last ones are only right after the first ones are.
+        List<Road> roads = new ArrayList<>();
+        for (int i = 0; i < 7; i++) roads.add(bridge(i * 60, -200 + (i % 2) * 10, i * 60 + 150, 200, i + 1, 0, 0, 7));
+        roads.add(bridge(-200, 0, 700, 0, 8, 100, 100, 7));
+        roads.add(bridge(700, 0, 1000, 0, 8, 100, 100, 7));
+        for (int i = 0; i < 4; i++) roads.add(bridge(700 + 20 * i, 60 * i, 720 + 20 * i, 60 * i + 60, 8, 0, 0, 7));
+        roads.add(bridge(720, 60, 900, 100, 8, 0, 0, 7));
+        roads.add(bridge(900, 100, 900, 200, 8, 0, 0, 7));
+        roads.add(bridge(900, 100, 1000, 40, 7, 0, 0, 7));
+        Town town = town(HILLS, roads);
+        Map<List<Double>, Double> joints = new HashMap<>();
+        for (Road r : roads) for (int e = 0; e < 2; e++) {
+            double x = e == 0 ? r.x() : r.endX(), z = e == 0 ? r.z() : r.endZ(), here = town.streets.bridge(r).at(r, x, z);
+            Double other = joints.putIfAbsent(List.of(x, z), here);
+            if (other != null) assertEquals(other, here, .01, "at " + x + ", " + z);
+        }
+    }
+
+    private static double[] ends(List<Road> roads, Road piece) {
+        Road line = new CityDecks(town(CityStreetsTest.FLAT, roads).streets, town(CityStreetsTest.FLAT, roads)::local).line(piece);
+        return new double[] {line.x(), line.z(), line.endX(), line.endZ()};
+    }
+
+    @Test void linesKeepTheirRealEnds() {
+        // A cut that is rounded to just past the end of the line doesn't move it.
+        List<Road> cut = List.of(bridge(0, 0, 200, 0, 1, 0, 0, 0), bridge(100, 0, 200.4, 0, 1, 100, 100, 0));
+        for (Road r : cut) assertArrayEquals(new double[] {0, 0, 200, 0}, ends(cut, r));
+        // Far from the banks two lines part at a narrow angle: the short one isn't a part of the long one.
+        List<Road> fork = List.of(bridge(0, 0, 200, 0, 1, 0, 100, 0), bridge(200, 0, 400, 0, 1, 100, 100, 0), bridge(200, 0, 214, .8, 1, 100, 100, 0), bridge(214, .8, 300, 30, 1, 100, 100, 0));
+        assertArrayEquals(new double[] {200, 0, 214, .8}, ends(fork, fork.get(2)));
+        assertArrayEquals(new double[] {200, 0, 400, 0}, ends(fork, fork.get(1)));
+    }
+
+    @Test void twoKindsOnOneLineAreOneBridge() {
+        List<Road> roads = List.of(bridge(0, 0, 100, 0, 1, 0, 0, 0), new Road(100, 0, 0, 0, "secondary", false, true, false, 1, 0, 0, info(12, false)), bridge(0, 0, 100, 0, 2, 0, 0, 0));
+        Town town = town(CityStreetsTest.FLAT, roads);
+        assertSame(town.streets.bridge(roads.get(0)), town.streets.bridge(roads.get(1)));
+        assertEquals(12, town.streets.bridge(roads.get(0)).width, .01);
+        assertNotSame(town.streets.bridge(roads.get(0)), town.streets.bridge(roads.get(2)));
+    }
+
+    @Test void decksThatMeetAtOnePointStayInTheirLayer() {
+        // Straight on is the other deck, a little to the side the own one.
+        List<Road> roads = List.of(bridge(-100, 0, 0, 0, 1, 0, 100, 0), bridge(0, 0, 100, 9, 1, 100, 0, 0), bridge(-100, 9, 0, 0, 2, 0, 100, 0), bridge(0, 0, 100, 0, 2, 100, 0, 0));
+        Town town = town(CityStreetsTest.FLAT, roads);
+        assertSame(town.streets.bridge(roads.get(0)), town.streets.bridge(roads.get(1)));
+        assertSame(town.streets.bridge(roads.get(2)), town.streets.bridge(roads.get(3)));
     }
 }

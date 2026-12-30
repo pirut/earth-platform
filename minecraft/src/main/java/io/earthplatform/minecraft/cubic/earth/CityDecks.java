@@ -188,17 +188,18 @@ final class CityDecks {
             if ((start ? r.before() : r.after()) <= 99.9) return false;
             double x = start ? r.x() : r.endX(), z = start ? r.z() : r.endZ(), farX = start ? r.endX() : r.x(), farZ = start ? r.endZ() : r.z();
             read(Math.floorDiv((int) Math.floor(x), CELL), Math.floorDiv((int) Math.floor(z), CELL));
-            boolean goesOn = false;
+            List<Road> past = new ArrayList<>();
+            for (Road other : seen.values()) if (other.layer() == r.layer() && other.oneWay() == r.oneWay() && other.kind().equals(r.kind()) && distance(x, z, other) < CLOSE
+                    && Math.min(Math.hypot(x - other.x(), z - other.z()), Math.hypot(x - other.endX(), z - other.endZ())) > 2 * CLOSE) past.add(other);
             for (Road next : seen.values()) {
-                if (next.layer() == r.layer() && next.oneWay() == r.oneWay() && next.kind().equals(r.kind()) && distance(x, z, next) < CLOSE
-                        && Math.min(Math.hypot(x - next.x(), z - next.z()), Math.hypot(x - next.endX(), z - next.endZ())) > 2 * CLOSE
-                        && Math.abs((farX - x) * (next.endX() - next.x()) + (farZ - z) * (next.endZ() - next.z())) > .998 * length(r) * length(next)) return true;
                 boolean starts = starts(next, x, z);
                 if (!starts && !ends(next, x, z)) continue;
-                double ox = (starts ? next.endX() : next.x()) - x, oz = (starts ? next.endZ() : next.z()) - z;
-                if ((farX - x) * ox + (farZ - z) * oz < .9 * length(r) * length(next)) goesOn = true;
+                double nextX = starts ? next.endX() : next.x(), nextZ = starts ? next.endZ() : next.z();
+                if ((farX - x) * (nextX - x) + (farZ - z) * (nextZ - z) >= .9 * length(r) * length(next)) continue;
+                // Where a line runs through the corner of four tiles, two of its cut pieces can end at one point. A third one goes past it.
+                if (past.stream().noneMatch(p -> distance(nextX, nextZ, p) < CLOSE || distance(p.x(), p.z(), next) < CLOSE || distance(p.endX(), p.endZ(), next) < CLOSE)) return false;
             }
-            return !goesOn;
+            return true;
         }
 
         private boolean cut(Road r) { return cut(r, true) || cut(r, false); }
