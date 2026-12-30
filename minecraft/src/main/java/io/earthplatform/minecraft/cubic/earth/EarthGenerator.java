@@ -5908,12 +5908,16 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Draws the real fields on cropland, in a world pinned so before its first cube (#343). */
     public void enableFields(FieldShapes shapes, boolean online) {
-        enableFields((south, west, north, east) -> {
-            var area = shapes.area(south, west, north, east);
-            return new FieldRules.Lookup() {
-                @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
-                @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
-            };
+        enableFields(new FieldRules.Areas() {
+            @Override public FieldRules.Lookup area(double south, double west, double north, double east) {
+                var area = shapes.area(south, west, north, east);
+                return new FieldRules.Lookup() {
+                    @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
+                    @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
+                };
+            }
+
+            @Override public long replies() { return shapes.replies(); }
         }, online);
     }
 

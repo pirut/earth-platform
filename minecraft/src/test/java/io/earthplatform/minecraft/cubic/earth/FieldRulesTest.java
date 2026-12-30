@@ -595,6 +595,37 @@ class FieldRulesTest {
         assertThrows(FieldRules.Missing.class, () -> crops(rules, 300_000, 200, 11, 700, 0, 1));
     }
 
+    @Test void aSquareFromTheDiskCacheDoesNotEndAnOutage() {
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        var cached = new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicInteger replies = new AtomicInteger(), asked = new AtomicInteger();
+        FieldRules.Areas host = switched(up, asked);
+        FieldRules rules = new FieldRules(new FieldRules.Areas() {
+            @Override public FieldRules.Lookup area(double south, double west, double north, double east) {
+                if (cached.get()) return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
+                FieldRules.Lookup made = host.area(south, west, north, east);
+                replies.incrementAndGet();
+                return made;
+            }
+
+            @Override public long replies() { return replies.get(); }
+        }, true, GRID);
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        untilAway(now, () -> assertNull(plot(rules, 1)));
+        cached.set(true);
+        assertEquals(Blocks.FARMLAND, crops(rules, 100_000, 200, 11, 700, 0, 1).top().getBlock(), "what the cache holds");
+        cached.set(false);
+        assertNull(crops(rules, 200_000, 200, 11, 700, 0, 1), "still away: green at once");
+        int before = asked.get();
+        assertNull(plot(rules, 1));
+        assertEquals(before, asked.get(), "the squares that failed are still left alone");
+        up.set(true);
+        assertEquals(Blocks.FARMLAND, crops(rules, 300_000, 200, 11, 700, 0, 1).top().getBlock());
+        up.set(false);
+        assertThrows(FieldRules.Missing.class, () -> crops(rules, 400_000, 200, 11, 700, 0, 1));
+    }
+
     @Test void failuresFarApartDoNotAddUpToAnOutage() {
         var up = new java.util.concurrent.atomic.AtomicBoolean();
         FieldRules rules = new FieldRules(switched(up, new AtomicInteger()), true, GRID);

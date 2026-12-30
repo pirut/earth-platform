@@ -45,7 +45,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  * <p>A square is loaded on its own thread, and ground waits {@value #PATIENCE} ms for it at most; after that the cube or
  * column is tried again later, while the load goes on. A failed load is tried again, less and less often, and near
  * ground waits through it. Only once nothing at all has come from the host for {@value #SILENCE} ms of asking is ground
- * made as green farmland; the first square that loads ends that. Nothing made so is kept as an answer, but cubes saved
+ * made as green farmland; the first square that comes from the host ends that. Nothing made so is kept as an answer, but cubes saved
  * in the meantime stay green. Offline, and where the file stays unreadable, the ground is green at once and stays so. A
  * far column never waits for a host that fails: it is made without the fields and marked to be made again. The server
  * thread never waits.
@@ -229,7 +229,12 @@ final class FieldRules {
     }
 
     /** The fields over a box, as {@link FieldShapes#area} gives them. */
-    interface Areas { Lookup area(double south, double west, double north, double east); }
+    interface Areas {
+        Lookup area(double south, double west, double north, double east);
+
+        /** As {@link FieldShapes#replies}; -1 where that cannot be told, and every box that comes is taken for a reply. */
+        default long replies() { return -1; }
+    }
 
     /** As {@link FieldShapes.Area#at}. */
     interface Lookup {
@@ -908,25 +913,29 @@ final class FieldRules {
         if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why);
         // A hair wide, so that rounding never leaves one of the square's own points outside it.
         double hair = 1e-9;
-        long began = clock.getAsLong();
+        long began = clock.getAsLong(), replies = areas.replies();
         try {
             Lookup made = areas.area(Math.max(-90, row * CELL - hair), column * CELL - hair,
                     Math.min(90, (row + 1) * CELL + hair), (column + 1) * CELL + hair);
-            answered(true);
+            // Only what came over the network says the host is there: a square from the disk cache says nothing of it.
+            if (replies < 0 || areas.replies() != replies) answered(true);
             failures.remove(key);
             unreadable.remove(key);
             return made;
         } catch (MissingTerrainException missing) {
             // Offline nothing will ever come, so the ground stays as it was.
             if (!online) return NOTHING;
+            // A reply may have come before the failure.
+            boolean heard = replies >= 0 && areas.replies() != replies;
             if (missing instanceof FieldShapes.Unreadable) {
-                answered(false);
+                if (replies < 0 || heard) answered(false);
                 // Still broken after its tries: no fields here, and that is kept.
                 if (unreadable.merge(key, 1, Integer::sum) >= UNREADABLE_TRIES) {
                     failures.remove(key);
                     return NOTHING;
                 }
-            } else silent(began);
+            } else if (heard) answered(false);
+            else silent(began);
             long pause = failed == null ? FIRST_PAUSE : Math.min(failed.pause * 2, away ? LONGEST_PAUSE : SHORT_PAUSE);
             if (failures.size() >= MOST_COLUMNS) failures.clear();
             failures.put(key, new Failure(clock.getAsLong() + pause, pause, missing.getMessage()));

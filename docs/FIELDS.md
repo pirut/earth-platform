@@ -4,7 +4,7 @@ New worlds made with **Cities & Roads** on draw each mapped farm field with one 
 
 The save records two things. `earth.farmland=fields-ftw2e-2024` names the data the fields are drawn from, and every new world has it. `earth.cities` says whether the world has cities, and so fields. Worlds made by releases before this have `earth.farmland=green`, or no line, and stay exactly as they were, with cities too.
 
-Fields are loaded in the background, and ground waits two seconds for them at most. When a load fails, or is still on its way, the cube is tried again a little later, so a hiccup of the field host leaves no mark. Only when nothing at all has come from the host for a minute of asking is ground made as green farmland; the first square that loads ends that, and cubes made afterwards have their fields. Offline with nothing downloaded, and where the file stays unreadable, the ground is green at once. A far column made without its fields is made again.
+Fields are loaded in the background, and ground waits two seconds for them at most. When a load fails, or is still on its way, the cube is tried again a little later, so a hiccup of the field host leaves no mark. Only when nothing at all has come from the host for a minute of asking is ground made as green farmland; the first square that comes from the host ends that (one read from the disk cache does not), and cubes made afterwards have their fields. Offline with nothing downloaded, and where the file stays unreadable, the ground is green at once. A far column made without its fields is made again.
 
 Cubes saved during a long outage stay green.
 

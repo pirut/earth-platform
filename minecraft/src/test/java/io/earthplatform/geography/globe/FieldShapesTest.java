@@ -234,9 +234,15 @@ class FieldShapesTest {
         URI uri;
         try (FieldFixture.Server server = new FieldFixture.Server(twoTiles())) {
             uri = server.uri;
-            try (FieldShapes shapes = open(server, cache)) { assertTrue(at(shapes, X, 3500, 2000).inField()); }
+            try (FieldShapes shapes = open(server, cache)) {
+                assertTrue(at(shapes, X, 3500, 2000).inField());
+                assertTrue(shapes.replies() > 0, "it came from the server");
+            }
             int before = server.asked.size();
-            try (FieldShapes shapes = open(server, cache)) { assertTrue(at(shapes, X, 3500, 2000).inField()); }
+            try (FieldShapes shapes = open(server, cache)) {
+                assertTrue(at(shapes, X, 3500, 2000).inField());
+                assertEquals(0, shapes.replies(), "the cache is not a reply");
+            }
             assertEquals(before, server.asked.size());
 
             Path tile;

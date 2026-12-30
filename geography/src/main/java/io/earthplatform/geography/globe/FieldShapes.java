@@ -63,6 +63,9 @@ public final class FieldShapes implements AutoCloseable {
         this.zoom = zoom;
     }
 
+    /** How many good replies the server has sent: it does not move while areas are answered from the cache. */
+    public long replies() { return archive.replies(); }
+
     /**
      * The fields over a box of latitudes and longitudes, in degrees. {@code west} is not more than
      * {@code east}; a box across the date line runs on past 180. A box may span at most about eight tiles

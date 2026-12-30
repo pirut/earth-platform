@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -64,6 +65,8 @@ final class FieldArchive implements AutoCloseable {
     private final ConcurrentHashMap<Boolean, CompletableFuture<Edition>> opening = new ConcurrentHashMap<>();
     /** Versions the server was seen to have replaced, never read from disk again. */
     private final Set<Version> replaced = ConcurrentHashMap.newKeySet();
+    /** Good replies from the server so far; what the cache answers is not one. */
+    private final AtomicLong replies = new AtomicLong();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
         Edition edition = current.get();
         if (edition != null) {
@@ -79,6 +82,8 @@ final class FieldArchive implements AutoCloseable {
         this.online = online;
         this.files = new RangeFiles("Field shapes", "ftw-fields-v1", "earth-fields-io", 4, timeout);
     }
+
+    long replies() { return replies.get(); }
 
     /** The version of the file this session reads: the one last cached, or the one on the server. */
     Edition edition() {
@@ -233,6 +238,7 @@ final class FieldArchive implements AutoCloseable {
             if (!result.isOk()) throw new MissingTerrainException("Field shapes file is " + (result.isNotFound() ? "missing" : "refused") + ": " + archive);
             // The first read may reach past the end of a small file; every other length is exact.
             if (offset > 0 && result.bytes().length != length) throw new MissingTerrainException("Field shapes download came up short: " + archive);
+            replies.incrementAndGet();
             return result.bytes();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
