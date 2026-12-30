@@ -1285,11 +1285,10 @@ public final class FarRenderer {
     private void scheduleNeighbour(Column arrived, Column neighbour) {
         if (!neighbour.meshed) {
             if (neighbour.due < 0) due(neighbour, now() + FIRST_SETTLE_TICKS);
-        } else if (neighbour.due < 0) {
-            due(neighbour, now() + NEIGHBOUR_SETTLE_TICKS);
+            return;
         }
         int delay = arrived.preview ? NEIGHBOUR_SETTLE_TICKS : SETTLE_TICKS;
-        int target = ticks + delay;
+        int target = now() + delay;
         if (neighbour.due < 0 || neighbour.due > target) due(neighbour, target);
     }
 

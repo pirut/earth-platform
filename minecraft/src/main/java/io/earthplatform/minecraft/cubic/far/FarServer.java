@@ -75,7 +75,6 @@ public final class FarServer {
     private final IdMap<Holder<Biome>> biomeIds;
     /** What players built, for the coarse levels whose voxels cover several cubes. */
     private final FarBuilds builds;
-    /** In-memory index of cube columns known to have edited (non-untouched) saved cubes, and columns verified clean. */
     private static final byte[] EMPTY_BYTES = new byte[0];
     /** Summarizes saved builds off the server thread, in the order they were saved. */
     private final java.util.concurrent.ExecutorService summarizer = java.util.concurrent.Executors.newSingleThreadExecutor(

@@ -454,6 +454,19 @@ final class FarGpu {
         blocksBound = this.ground;
         previousProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
         use(program);
+        // Known only now, with the pack's samplers on their units. The programs built next leave the array out or in
+        // plain colours, so this happens once for a pack.
+        if (packMode && packPatched && program.arrayUnit == FarSamplerUnits.NONE) {
+            if (program.irisUniforms != null) program.irisUniforms.done();
+            noArrayUnit();
+            program = packProgram(patch, NO_FADE);
+            if (program == null) {
+                GlStateManager._glUseProgram(previousProgram);
+                current = null;
+                return false;
+            }
+            use(program);
+        }
 
         int lightmap = RenderSystem.getShaderTexture(2);
         previousActive = GlStateManager._getActiveTexture();
