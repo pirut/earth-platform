@@ -93,22 +93,50 @@ public final class FakeViewer extends ServerPlayer {
 
     /** Waits until a far server has made all it was asked for. */
     public static void settle(FarServer server) throws InterruptedException {
-        long end = System.nanoTime() + 300_000_000_000L;
-        for (var pool : pools(server)) while (pool.getActiveCount() > 0 || !pool.getQueue().isEmpty() || pool.getCompletedTaskCount() < pool.getTaskCount()) {
-            if (System.nanoTime() > end) throw new AssertionError("still at work: " + pool);
-            Thread.sleep(1);
-        }
+        for (long end = System.nanoTime() + 300_000_000_000L; !idle(server); Thread.sleep(1))
+            if (System.nanoTime() > end) throw new AssertionError("still at work: " + pools(server) + ", threads seen " + threads());
+    }
+
+    /**
+     * Whether a far server's threads have nothing left to do. The pools' own counts do not tell: a job just taken off the
+     * queue is counted nowhere until its thread has marked itself busy. That thread is running, not waiting, so the threads
+     * are looked at after the queues and before the counts, and no job may have ended meanwhile (it may have left another).
+     */
+    static boolean idle(FarServer server) {
+        var pools = pools(server);
+        long ended = 0;
+        for (var pool : pools) ended += pool.getCompletedTaskCount();
+        for (var pool : pools) if (!pool.getQueue().isEmpty()) return false;
+        List<Thread> threads = threads();
+        int expected = 0;
+        for (var pool : pools) expected += pool.getPoolSize();
+        if (threads.size() < expected) return false; // one just begun, or their names have changed
+        for (Thread thread : threads) if (!waits(thread)) return false;
+        for (var pool : pools) if (pool.getActiveCount() > 0) return false;
+        for (var pool : pools) ended -= pool.getCompletedTaskCount();
+        return ended == 0;
     }
 
     /** Whether a thread of a far server is doing anything but wait, for whatever it waits. */
     public static boolean working(FarServer server) {
-        Thread[] threads = new Thread[Thread.activeCount() + 64];
-        int n = Thread.enumerate(threads);
-        for (int i = 0; i < n; i++) {
-            if (!threads[i].getName().startsWith("Far terrain") && !threads[i].getName().startsWith("Far stand-ins")) continue;
-            if (threads[i].getState() != Thread.State.WAITING && threads[i].getState() != Thread.State.TIMED_WAITING) return true;
-        }
+        for (Thread thread : threads()) if (!waits(thread)) return true;
         return false;
+    }
+
+    private static boolean waits(Thread thread) {
+        return switch (thread.getState()) {
+            case WAITING, TIMED_WAITING, TERMINATED -> true;
+            default -> false;
+        };
+    }
+
+    /** The threads far servers make columns and stand-ins on, by name: a pool does not give out its own. */
+    private static List<Thread> threads() {
+        Thread[] all = new Thread[Thread.activeCount() + 64];
+        List<Thread> out = new ArrayList<>();
+        for (int i = 0, n = Thread.enumerate(all); i < n; i++)
+            if (all[i].getName().startsWith("Earth far terrain") || all[i].getName().startsWith("Earth far stand-ins")) out.add(all[i]);
+        return out;
     }
 
     private static final class Wire extends ServerGamePacketListenerImpl {
