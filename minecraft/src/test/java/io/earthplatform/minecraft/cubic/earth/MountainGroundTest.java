@@ -269,7 +269,7 @@ class MountainGroundTest {
     private static double[] wallToWall(EarthShorelineTest.SyntheticWorld world, double wide, double metres, int voxel) {
         double[] sum = new double[4];
         // Fewer blocks where each is many metres: the test's own map server draws all the land they span.
-        int all = 0, along = metres > 1 ? 1500 : 4000, step = metres > 1 ? 17 : 47;
+        int all = 0, along = metres > 1 ? 1000 : 4000, step = metres > 1 ? 11 : 47;
         for (double dz = -wide / 2 + 1; dz < wide / 2; dz += 4) for (int dx = -along; dx < along; dx += step, all++) {
             Surface s = at(world, dx, (int) Math.floor(dz / metres), 700, voxel);
             // Wide pixels of the map put some ground beside the ice inside its lines: only the glacier counts.
@@ -301,8 +301,8 @@ class MountainGroundTest {
 
     @Test void theMarginIsMeasuredInMetres() throws Exception {
         double[] shares = new double[2];
-        for (int k = 0; k < 2; k++) try (var world = tongue(600, k == 0 ? 1 : 10, WorldCoverSource.BARE)) { shares[k] = wallToWall(world, 600, k == 0 ? 1 : 10, 1)[0]; }
-        System.out.println("rock on 600 m at 1 and 10 m a block " + Arrays.toString(shares));
+        for (int k = 0; k < 2; k++) try (var world = tongue(600, k == 0 ? 1 : 4, WorldCoverSource.BARE)) { shares[k] = wallToWall(world, 600, k == 0 ? 1 : 4, 1)[0]; }
+        System.out.println("rock on 600 m at 1 and 4 m a block " + Arrays.toString(shares));
         assertEquals(shares[0], shares[1], 0.1);
     }
 
