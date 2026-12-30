@@ -2425,6 +2425,7 @@ public final class ServerCubeWorld extends CubeWorld {
             // its region's lock against the last save.
             closing = true;
             zoom.close();
+            far.stopScan();
             reads.shutdownNow();
             // A read already reading holds its region until it is done: give it a moment, never longer. The storage's own close
             // waits only on regions that stop making progress, and logs the edits of any region it could not save.
@@ -2440,6 +2441,8 @@ public final class ServerCubeWorld extends CubeWorld {
             try { finishShutdownDrain(untouchedStores, storage::close); }
             catch (IOException failure) { EarthPlatformMod.LOGGER.error("Could not finish saving cube regions on shutdown", failure); }
             closed = true;
+            // Reads the ground from the generator.
+            far.awaitScan();
             generator.detach();
             surveys.close();
             workers.shutdownNow();
