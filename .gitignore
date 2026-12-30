@@ -14,3 +14,4 @@
 .env.*
 recovered-snapshot/
 **/.gradle-home/
+javac.*.args
