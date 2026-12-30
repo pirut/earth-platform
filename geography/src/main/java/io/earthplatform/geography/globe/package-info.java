@@ -27,7 +27,9 @@
  *       composite's own Web Mercator grid, asked only inside their
  *       {@link io.earthplatform.geography.globe.TileCoverage} lists:
  *       {@link io.earthplatform.geography.globe.IgnElevation} ({@code ign-rgealti-v1}, France) and
- *       {@link io.earthplatform.geography.globe.GsiElevation} ({@code gsi-dem-v1}, Japan).</li>
+ *       {@link io.earthplatform.geography.globe.GsiElevation} ({@code gsi-dem-v1}, Japan). Blocks of the source's own
+ *       latitude and longitude grid instead: {@link io.earthplatform.geography.globe.GaLidarElevation}
+ *       ({@code ga-lidar5-v1}, Australia's lidar).</li>
  *   <li>{@link io.earthplatform.geography.globe.GlobalElevation}: Catmull-Rom bicubic in true
  *       metres across tile seams and the antimeridian. Above zoom 10 open sea is stored as 0 m, so
  *       those pixels take zoom-10 bathymetry.</li>
