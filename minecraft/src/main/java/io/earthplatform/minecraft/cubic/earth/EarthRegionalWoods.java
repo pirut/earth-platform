@@ -64,6 +64,8 @@ final class EarthRegionalWoods {
     private static final int KIMBERLEY = 186, VICTORIA_PLAINS = 189;
     /** The Great Western Woodlands: tall salmon gum and gimlet, with mallee where they stand low. */
     private static final int COOLGARDIE = 197;
+    /** Dry steppe with southern beech along its western edge. */
+    private static final int PATAGONIAN_STEPPE = 578;
 
     static Country country(int ecoregion, double rain) {
         return switch (ecoregion) {
@@ -76,7 +78,7 @@ final class EarthRegionalWoods {
             case 181, 183, 184, KIMBERLEY, VICTORIA_PLAINS -> Country.GUM_SAVANNA;
             case 169, 170, 171, 172, 173, 174, 175, 180, 190, 194 -> Country.NEW_ZEALAND;
             case 563 -> Country.VALDIVIA;
-            case 561, 578 -> Country.PATAGONIA;
+            case 561, PATAGONIAN_STEPPE -> Country.PATAGONIA;
             case 36, 39, 42 -> Country.MIOMBO;
             default -> Country.NONE;
         };
@@ -129,8 +131,9 @@ final class EarthRegionalWoods {
     }
 
     /** Whether a country is green the year round, where the odd bare or brown column among the grass reads as a rash. */
-    static boolean evergreenGround(Country country) {
-        return switch (country) {
+    static boolean evergreenGround(int ecoregion, double rain) {
+        if (ecoregion == PATAGONIAN_STEPPE) return false;
+        return switch (country(ecoregion, rain)) {
             case WET_GUM, GONDWANA, SNOW_GUM, NEW_ZEALAND, VALDIVIA, PATAGONIA -> true;
             default -> false;
         };
@@ -159,7 +162,7 @@ final class EarthRegionalWoods {
     }
 
     /** Voxel width in blocks from which far terrain cannot draw dwarf pine's mats, so the ground shows them. */
-    static final int FLAT_MATS = 4;
+    static final int FLAT_MATS = RegionalTrees.FLAT_MATS;
 
     /** Percent of the dwarf pine belt that its mats cover, seen from above. */
     static int matShare(double patch) { return patch > 0.5 ? 17 : 52; }

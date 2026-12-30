@@ -75,10 +75,15 @@ class EarthForestV2Test {
 
         Forest(double latitude, double longitude, double mean, double warmest, double rain, int koppen, int code,
                DoubleBinaryOperator height, Registry<Biome> biomes) throws Exception {
+            this(latitude, longitude, mean, warmest, rain, koppen, (dx, dz) -> code, height, biomes);
+        }
+
+        Forest(double latitude, double longitude, double mean, double warmest, double rain, int koppen, IntBinaryOperator code,
+               DoubleBinaryOperator height, Registry<Biome> biomes) throws Exception {
             this.latitude = latitude;
             this.biomes = biomes;
             chelsa = EarthForestPlacementTest.chelsa((int) (KELVIN + mean * 10), (int) (KELVIN + warmest * 10), (int) (rain * 10), koppen);
-            world = new EarthShorelineTest.SyntheticWorld(biomes, latitude, longitude, height, (dx, dz) -> code);
+            world = new EarthShorelineTest.SyntheticWorld(biomes, latitude, longitude, height, code);
             climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10));
             x = (world.homeX >> 4 << 4) + 8;
             z = (world.homeZ >> 4 << 4) + 8;

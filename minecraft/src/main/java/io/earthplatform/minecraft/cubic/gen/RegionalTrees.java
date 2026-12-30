@@ -45,6 +45,15 @@ public final class RegionalTrees {
 
     static final int VARIANTS = 8;
 
+    /** Voxel width in blocks from which {@link Species#DWARF_PINE} is flat dark ground and no longer a tree. */
+    public static final int FLAT_MATS = 4;
+
+    /** Whether a shape is one of {@link Species#DWARF_PINE}'s. */
+    static boolean mat(TreeShape shape) {
+        for (TreeShape mat : shapes(Species.DWARF_PINE)) if (mat == shape) return true;
+        return false;
+    }
+
     private static final BlockState JUNGLE_LOG = Blocks.JUNGLE_LOG.defaultBlockState();
     private static final BlockState JUNGLE_WOOD = Blocks.JUNGLE_WOOD.defaultBlockState();
     private static final BlockState JUNGLE_LEAVES = Blocks.JUNGLE_LEAVES.defaultBlockState();

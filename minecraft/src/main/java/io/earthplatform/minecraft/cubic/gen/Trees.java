@@ -260,7 +260,12 @@ final class Trees {
      * Skips ground-height probes for {@link TreeShape#GROUND} blocks since far-tree sinks ignore them.
      */
     void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, TreeShape.Sink sink) {
-        place(x0, y0, z0, x1, y1, z1, giantsOnly, false, SKIP_GROUND, (x, y, z, state, kind, aquatic) -> sink.put(x, y, z, state, kind));
+        place(x0, y0, z0, x1, y1, z1, giantsOnly, true, sink);
+    }
+
+    /** As {@link #place(int, int, int, int, int, int, boolean, TreeShape.Sink)}; without {@code mats} no dwarf pine, which wide voxels show as ground. */
+    void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean mats, TreeShape.Sink sink) {
+        place(x0, y0, z0, x1, y1, z1, giantsOnly, false, mats, SKIP_GROUND, (x, y, z, state, kind, aquatic) -> sink.put(x, y, z, state, kind));
     }
 
     /**
@@ -269,10 +274,10 @@ final class Trees {
      * rather than cut to stumps as the ground is cleared.
      */
     void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean clear, Sink sink) {
-        place(x0, y0, z0, x1, y1, z1, giantsOnly, clear, ground, sink);
+        place(x0, y0, z0, x1, y1, z1, giantsOnly, clear, true, ground, sink);
     }
 
-    private void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean clear,
+    private void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean clear, boolean mats,
                        IntBinaryOperator groundLookup, Sink sink) {
         int cx0 = Math.floorDiv(x0 - REACH, 16), cx1 = Math.floorDiv(x1 + REACH, 16);
         int cz0 = Math.floorDiv(z0 - REACH, 16), cz1 = Math.floorDiv(z1 + REACH, 16);
@@ -280,7 +285,7 @@ final class Trees {
         TreeShape.Sink wetSink = (x, y, z, state, kind) -> sink.put(x, y, z, state, kind, true);
         if (!giantsOnly) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++)
             for (Planted tree : chunk(cx, cz)) {
-                if (clear && gen.cleared(tree.x, tree.z)) continue;
+                if (clear && gen.cleared(tree.x, tree.z) || !mats && RegionalTrees.mat(tree.shape)) continue;
                 tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
             }
         for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {

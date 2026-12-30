@@ -631,4 +631,219 @@ class EarthRegionalWoodsTest {
                 assertEquals(2, kinds.size(), p[0] + " " + kinds);
             }
     }
+
+    /** How v2's open ground differs from v1's round a place: columns that v1 has brown or loose, and those of them v2 turned to grass. */
+    private static int[] greened(Forest at, int code, int metres, EarthGenerator.Local local) {
+        EarthGenerator v1 = lava(at.generator(1, (cx, cz) -> 0), code), v2 = lava(at.generator(2, (cx, cz) -> 0), code);
+        int[] found = new int[2];
+        for (int dx = -300; dx < 300; dx += 7) for (int dz = -300; dz < 300; dz += 7) {
+            int x = at.x + dx, z = at.z + dz, roll = Math.floorMod(dx * 31 + dz * 17, 100);
+            Surface before = v1.covered(code, x, z, EarthGenerator.SEA + metres, local, 0.1, roll, 0, 1);
+            Surface now = v2.covered(code, x, z, EarthGenerator.SEA + metres, local, 0.1, roll, 0, 1);
+            if (!before.top().is(Blocks.COARSE_DIRT) && !before.top().is(Blocks.PODZOL)) continue;
+            // The rock map's lava ends near by: past it moss lies on soil, and may turn green.
+            if (code == WorldCoverSource.MOSS_AND_LICHEN && !before.under().is(Blocks.SMOOTH_BASALT)) continue;
+            found[0]++;
+            if (now.top().is(Blocks.GRASS_BLOCK)) found[1]++;
+            else assertEquals(before.under(), now.under());
+        }
+        return found;
+    }
+
+    /** Moss on the maps' young lava, for which the rock map is needed. */
+    private static EarthGenerator lava(EarthGenerator earth, int code) {
+        if (code == WorldCoverSource.MOSS_AND_LICHEN) earth.data(null, true, false);
+        return earth;
+    }
+
+    /** Dust, cinder and the steppe's bare soil are meant; only an alpine meadow's and the evergreen countries' brown is not. */
+    @Test void groundThatIsBareOnPurposeStaysBare() throws Exception {
+        var steppe = new EarthGenerator.Local(ClimateZone.COLD_STEPPE, 7, 14, 250, ClimateSource.BSK);
+        var wetter = new EarthGenerator.Local(ClimateZone.SUBPOLAR_OCEANIC, 5, 11, 700, ClimateSource.CFC);
+        var high = new EarthGenerator.Local(ClimateZone.TUNDRA, 3, 7, 400, ClimateSource.ET);
+        var volcano = new EarthGenerator.Local(ClimateZone.OCEANIC, 7, 12, 2500, ClimateSource.CFB);
+        var alpine = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 3, 11.5, 1400, ClimateSource.DFC);
+        assertEquals(578, Ecoregions.get().ecoregion(-47.0, -70.0));
+        assertEquals(Ecoregions.MONTANE_GRASSLAND, Ecoregions.get().biome(Ecoregions.get().ecoregion(-19.0, -67.0)), "the puna");
+        assertEquals(Ecoregions.MONTANE_GRASSLAND, Ecoregions.get().biome(Ecoregions.get().ecoregion(33.0, 88.0)), "Tibet");
+        Map<String, Integer> wrong = new LinkedHashMap<>();
+        record Place(String name, double latitude, double longitude, int code, int metres, EarthGenerator.Local local, boolean meadow) {}
+        for (Place p : List.of(new Place("Patagonian steppe", -47.0, -70.0, WorldCoverSource.SHRUBLAND, 400, steppe, false),
+                new Place("wetter Patagonian steppe", -47.0, -70.0, WorldCoverSource.SHRUBLAND, 400, wetter, false),
+                new Place("puna", -19.0, -67.0, WorldCoverSource.GRASSLAND, 3900, high, false),
+                new Place("Tibet", 33.0, 88.0, WorldCoverSource.GRASSLAND, 4800, high, false),
+                new Place("cinder over lava by Puyehue", -40.70, -72.20, WorldCoverSource.MOSS_AND_LICHEN, 1200, volcano, false),
+                new Place("cinder over lava in Iceland", 64.5, -18.0, WorldCoverSource.MOSS_AND_LICHEN, 1200, alpine, false),
+                new Place("alpine meadow", 46.61, 12.30, WorldCoverSource.SHRUBLAND, 1400, alpine, true)))
+            try (Forest at = new Forest(p.latitude, p.longitude, 5, 12, 700, ClimateSource.CFB)) {
+                if (p.code == WorldCoverSource.MOSS_AND_LICHEN) {
+                    int cinder = 0;
+                    EarthGenerator v2 = lava(at.generator(2, (cx, cz) -> 0), p.code);
+                    for (int d = -300; d < 300; d++) {
+                        Surface s = v2.covered(p.code, at.x + d, at.z, EarthGenerator.SEA + p.metres, p.local, 0.1, Math.floorMod(d, 100), 0, 1);
+                        if (s.under().is(Blocks.SMOOTH_BASALT)) cinder++;
+                    }
+                    assertTrue(cinder > 300, "the fixture is lava: " + cinder);
+                }
+                int[] found = greened(at, p.code, p.metres, p.local);
+                System.out.println("Brown columns and those v2 greens, " + p.name + ": " + found[0] + " / " + found[1]);
+                assertTrue(found[0] > 50, p.name + " has bare ground in v1: " + found[0]);
+                if (found[1] != (p.meadow ? found[0] : 0)) wrong.put(p.name, found[1]);
+            }
+        assertEquals(Map.of(), wrong, "greened columns");
+    }
+
+    /** With custom trees off nothing has a gum's shape, so its birch leaves would be vanilla's birch. */
+    @Test void withoutCustomTreesGumCountryHasNoBirchForest() throws Exception {
+        for (double[] p : new double[][]{{-31.888, 152.455, 15, 21, 1200, ClimateSource.CFA}, {-36.4, 148.35, 7, 13, 1500, ClimateSource.CFB},
+                {-34.75, 142.3, 17, 25, 320, ClimateSource.BSK}, {-12.9, 132.6, 27, 30, 1400, ClimateSource.AW}})
+            for (int code : new int[]{WorldCoverSource.TREE_COVER, WorldCoverSource.BUILT_UP, WorldCoverSource.GRASSLAND, WorldCoverSource.SHRUBLAND})
+                try (Forest at = new Forest(p[0], p[1], p[2], p[3], p[4], (int) p[5], code, (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+                    for (boolean custom : new boolean[]{true, false}) {
+                        EarthGenerator earth = code == WorldCoverSource.BUILT_UP ? town(at, 2) : at.generator(2, (cx, cz) -> 25);
+                        earth.customTrees(custom);
+                        int trees = 0, birch = 0;
+                        for (int dx = -200; dx < 200; dx += 8) for (int dz = -200; dz < 200; dz += 8) {
+                            Surface s = at.surface(earth, at.x + dx, at.z + dz);
+                            if (s.trees() <= 0) continue;
+                            trees++;
+                            if (s.birch() > 0) birch++;
+                        }
+                        if (custom && code == WorldCoverSource.TREE_COVER) assertTrue(birch == trees && trees > 1000, "the gums are the birch tenths: " + birch + " of " + trees);
+                        if (!custom) assertEquals(0, birch, "of " + trees + " at " + p[0] + ", cover " + code);
+                        if (!custom && code == WorldCoverSource.TREE_COVER) {
+                            assertTrue(trees > 1000);
+                            assertFalse(leaves(planted(at, earth, 32)).contains(Blocks.BIRCH_LEAVES));
+                        }
+                    }
+                }
+    }
+
+    /** A swamp in gum country is one of gums. */
+    @Test void aSwampInGumCountryHasGums() throws Exception {
+        try (Forest at = new Forest(-31.888, 152.455, 18, 24, 1300, ClimateSource.CFA, WorldCoverSource.TREE_COVER, (dx, dz) -> 20, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = at.generator(2, (cx, cz) -> 25);
+            int swamp = 0;
+            for (int dx = -300; dx < 300; dx += 10) for (int dz = -300; dz < 300; dz += 10) {
+                Surface s = at.surface(earth, at.x + dx, at.z + dz);
+                if (!s.biome().is(Biomes.SWAMP)) continue;
+                swamp++;
+                assertTrue(s.birch() >= 9, s.toString());
+            }
+            assertTrue(swamp > 100, "the fixture has swamp: " + swamp);
+        }
+    }
+
+    /** The relief's rock is under the belt near by, so far mats must not lie over it. */
+    @Test void farMatsLeaveTheReliefsRockBare() throws Exception {
+        for (double rise : new double[]{0.2, 0.95})
+            try (Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.GRASSLAND,
+                    (dx, dz) -> Math.max(1300, Math.min(2300, 1800 + rise * dx)), EarthShorelineTest.biomes)) {
+                EarthGenerator plain = alps.generator(2, (cx, cz) -> 0), earth = alps.generator(2, (cx, cz) -> 0);
+                earth.enableReliefV2();
+                int slope = (int) Math.round(rise * 2);
+                for (int voxel : new int[]{4, 8}) {
+                    int belt = 0, rock = 0, dark = 0, wrong = 0;
+                    for (int dx = -160; dx < 160; dx += 5) for (int dz = -160; dz < 160; dz += 5) {
+                        int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                        if (plain.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null).trees() < 60) continue;
+                        belt++;
+                        Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null), far = earth.surface(x, z, y, Integer.MIN_VALUE, slope, voxel, null);
+                        boolean grass = near.top().is(Blocks.GRASS_BLOCK), mat = far.top().is(Blocks.SPRUCE_LEAVES);
+                        if (!grass) rock++;
+                        if (mat) dark++;
+                        if (mat && !grass) wrong++;
+                    }
+                    System.out.println("Belt on a slope of " + rise + ", voxel " + voxel + ": " + belt + " columns, " + rock + " bare near by, " + dark + " dark afar, " + wrong + " dark over rock");
+                    assertTrue(belt > 300, "" + belt);
+                    if (rise > 0.5) assertTrue(rock > belt * 0.5, "the fixture is steep: " + rock + " of " + belt);
+                    else assertTrue(dark > belt * 0.3, dark + " of " + belt);
+                    assertEquals(0, wrong, "voxel " + voxel);
+                }
+            }
+    }
+
+    /** Needles at 4-block voxels that stand on a ground voxel: a mat laid flat is the ground, with soil under it. */
+    private static int standing(Forest at, EarthGenerator earth) {
+        int found = 0;
+        for (int cx = at.x - 128 >> 6; cx <= at.x + 127 >> 6; cx++) for (int cz = at.z - 128 >> 6; cz <= at.z + 127 >> 6; cz++) {
+            FarColumn far = new FarColumn();
+            earth.farColumn(2, cx, cz, far);
+            for (int i = 0; i < 256; i++) for (int y = 1; y < far.sections.size() * 16; y++) {
+                LevelChunkSection here = far.sections.get(y >> 4), below = far.sections.get(y - 1 >> 4);
+                if (here == null || below == null || !here.getBlockState(i & 15, y & 15, i >> 4).is(Blocks.SPRUCE_LEAVES)) continue;
+                BlockState under = below.getBlockState(i & 15, y - 1 & 15, i >> 4);
+                if (under.is(Blocks.GRASS_BLOCK) || under.is(Blocks.SPRUCE_LEAVES)) found++;
+            }
+        }
+        return found;
+    }
+
+    /** Wherever the ground lies in its voxel, a mat is flat ground from 4-block voxels on, with no pine standing in it. */
+    @Test void noDwarfPineStandsInFarVoxelsAtAnyHeight() throws Exception {
+        for (int height = 1700; height < 1704; height++) {
+            int metres = height;
+            try (Forest alps = new Forest(47.0, 11.5, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.TREE_COVER, (dx, dz) -> metres, EarthShorelineTest.biomes)) {
+                EarthGenerator earth = alps.generator(2, (cx, cz) -> 2);
+                double[] seen = needles(alps, earth, 2);
+                System.out.println("Dwarf pine at voxel 4 with the ground at " + Math.floorMod(earth.surfaceY(alps.x, alps.z), 4) + " in it: " + seen[0] + "%, standing voxels " + standing(alps, earth));
+                assertEquals(0, standing(alps, earth), "a pine stands up, ground at " + metres);
+                assertEquals(49, seen[0], 8, "ground at " + metres);
+            }
+        }
+    }
+
+    /** The belt is painted once, with one noise, at every distance and in the quick stand-in: as many mats everywhere. */
+    @Test void theBeltHasOneShareOfMatsAtEveryDistance() throws Exception {
+        try (Forest alps = new Forest(47.0, 11.5, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.TREE_COVER, (dx, dz) -> 1700, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = alps.generator(2, (cx, cz) -> 2);
+            for (int voxel : new int[]{4, 8}) {
+                int[][] count = new int[2][2];
+                for (int dx = -400; dx < 400; dx += 5) for (int dz = -400; dz < 400; dz += 5) {
+                    int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                    int trees = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null).trees();
+                    if (trees != 60 && trees != 240) continue;
+                    int thick = trees == 240 ? 1 : 0;
+                    count[thick][0]++;
+                    if (earth.surface(x, z, y, Integer.MIN_VALUE, 0, voxel, null).top().is(Blocks.SPRUCE_LEAVES)) count[thick][1]++;
+                }
+                double thin = 100.0 * count[0][1] / count[0][0], thick = 100.0 * count[1][1] / count[1][0];
+                System.out.println("Mats at voxel " + voxel + " where the belt is thin and thick: " + thin + "% of " + count[0][0] + ", " + thick + "% of " + count[1][0]);
+                assertEquals(17, thin, 4, "voxel " + voxel);
+                assertEquals(52, thick, 4, "voxel " + voxel);
+            }
+            // Asked of a dwarf pine column first, the next column's cover must not take it for one too.
+            EarthGenerator.Local belt = belt(9.5);
+            Surface pine = null;
+            for (int d = 0; d < 400 && pine == null; d++) {
+                Surface s = earth.covered(WorldCoverSource.TREE_COVER, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1);
+                if (s.spruce() == 10 && s.trees() >= 60) pine = s;
+            }
+            assertTrue(pine != null);
+            int dark = 0;
+            for (int d = 0; d < 400; d++) {
+                earth.covered(WorldCoverSource.TREE_COVER, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1);
+                if (earth.covered(WorldCoverSource.SHRUBLAND, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1).trees() >= 60) dark++;
+            }
+            assertTrue(dark > 100, "the mapped scrub has its own thickets after a dwarf pine column: " + dark);
+        }
+    }
+
+    /** A town's parkland on a mangrove coast has more trees than other parkland; the first look must not leave them out. */
+    @Test void mangroveParklandIsTheSameWhicheverIsAskedFirst() throws Exception {
+        assertEquals(Ecoregions.MANGROVE, Ecoregions.get().biome(Ecoregions.get().ecoregion(21.9, 89.2)));
+        try (Forest at = new Forest(21.9, 89.2, 26, 30, 1800, ClimateSource.AW,
+                (dx, dz) -> Math.abs(dx) < 150 && Math.abs(dz) < 150 ? WorldCoverSource.BUILT_UP : WorldCoverSource.TREE_COVER, (dx, dz) -> 3.4, EarthShorelineTest.biomes)) {
+            EarthGenerator trees = at.generator(2, (cx, cz) -> 12), columns = at.generator(2, (cx, cz) -> 12);
+            Surface park = at.surface(trees, at.x, at.z);
+            assertEquals(Tree.MANGROVE, park.broadleaf(), park.toString());
+            var column = SurfaceGenerator.class.getDeclaredMethod("column", int.class, int.class);
+            column.setAccessible(true);
+            for (int cx = (at.x >> 4) - 6; cx <= (at.x >> 4) + 6; cx++) for (int cz = (at.z >> 4) - 6; cz <= (at.z >> 4) + 6; cz++) column.invoke(columns, cx, cz);
+            Set<Long> first = origins(trees, at.x, at.z, 5), second = origins(columns, at.x, at.z, 5);
+            System.out.println("Mangrove parkland, trees asked first and columns first: " + first.size() + " / " + second.size());
+            assertTrue(second.size() > 200, "" + second.size());
+            assertEquals(second, first);
+        }
+    }
 }

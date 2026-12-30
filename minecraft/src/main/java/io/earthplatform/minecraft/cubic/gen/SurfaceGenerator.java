@@ -1015,7 +1015,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { int k = scratch.mark(i); scratch.logCount[k]++; scratch.logKind[k] = state; }
                 else if (block == Blocks.SNOW) { int k = scratch.mark(i); scratch.snowCount[k]++; }
             };
-            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
+            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, v < RegionalTrees.FLAT_MATS, sink);
             int touchedCount = scratch.slots.size();
             int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
             BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
