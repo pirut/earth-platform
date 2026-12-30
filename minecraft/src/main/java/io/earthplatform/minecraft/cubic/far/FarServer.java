@@ -1157,7 +1157,7 @@ public final class FarServer {
             CompoundTag tag = storage.read(key);
             // Cubes saved just as generated already match the far terrain made from the generator.
             if (tag == null || tag.getBoolean(CubeCodec.UNTOUCHED)) continue;
-            LevelChunkSection cube = codec.read(tag).section();
+            LevelChunkSection cube = generator.savedForFar(codec.read(tag).section(), CubeKey.x(key), CubeKey.y(key), CubeKey.z(key));
             int voxelY = (CubeKey.y(key) * 16) >> level, sectionIndex = (voxelY >> 4) - column.bottom;
             // Edits below the column's ground are out of sight from afar.
             if (sectionIndex < 0 || sectionIndex >= Far.MAX_SECTIONS) continue;

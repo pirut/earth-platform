@@ -273,7 +273,7 @@ public abstract class CubeWorld {
         if (old == state) return null;
         Block block = state.getBlock();
         cube.markModified();
-        cube.reshaped = true;
+        if (reshapes(old, state)) cube.reshaped = true;
         updateTop(pos, state);
         onStateStored(cube, pos, old, state);
         boolean hadEntity = old.hasBlockEntity();
@@ -294,6 +294,9 @@ public abstract class CubeWorld {
         }
         return old;
     }
+
+    /** Farmland wetting or drying changes nothing seen from afar, and rain does it everywhere: saved, but no reshape. */
+    static boolean reshapes(BlockState old, BlockState state) { return !(old.is(Blocks.FARMLAND) && state.is(Blocks.FARMLAND)); }
 
     /** Hook for derived data (sky tops, meshes) after a state lands in storage. */
     protected void onStateStored(Cube cube, BlockPos pos, BlockState old, BlockState state) {}

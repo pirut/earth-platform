@@ -156,6 +156,29 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return surface(x, z, ground, water, slope);
     }
 
+    /** The cover of a column being made for near cubes, which keep it: {@link #placementSurface}, unless more is asked of them. */
+    protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
+        return placementSurface(x, z, ground, water, slope);
+    }
+
+    /**
+     * Whether a level 0 far column whose near column could not be made may sample its own ground instead. Such a column
+     * must be marked {@link FarColumn#provisional}.
+     */
+    protected boolean farWithoutNear() { return false; }
+
+    /** A near column's cover as a level 0 far column, which draws no plants, shows it. */
+    protected Surface farCover(Surface near, int x, int z) { return near; }
+
+    private @Nullable Column nearColumnForFar(int cx, int cz) {
+        try {
+            return column(cx, cz);
+        } catch (RuntimeException failure) {
+            if (!farWithoutNear()) throw failure;
+            return null;
+        }
+    }
+
     /** The same for a far level's voxel centre; levels with big voxels may use coarser, cheaper data. */
     protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
@@ -325,7 +348,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int i = (dz + 1) * 18 + dx + 1, y = h[i];
                 min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
                 int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
-                surface[dz * 16 + dx] = placementSurface(x0 + dx, z0 + dz, y, w[i], slope);
+                surface[dz * 16 + dx] = nearSurface(x0 + dx, z0 + dz, y, w[i], slope);
                 layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
             }
             // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
@@ -631,9 +654,10 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     private void fillFarColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets,
                                boolean materialize, boolean dense, boolean preview, FarGrid grid) {
         out.packet = null;
+        out.provisional = false;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
-        Column cachedL0 = !preview && level == 0 ? column(columnX, columnZ) : null;
+        Column cachedL0 = !preview && level == 0 ? nearColumnForFar(columnX, columnZ) : null;
         int[] ground = grid.ground, water = grid.water;
         if (cachedL0 != null) {
             System.arraycopy(cachedL0.water, 0, water, 0, water.length);
@@ -670,7 +694,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             Surface surface;
             Strata.Layers cellRock;
             if (cachedL0 != null) {
-                surface = cachedL0.surface[cell];
+                surface = farCover(cachedL0.surface[cell], wx, wz);
                 cellRock = cachedL0.layers[cell];
             } else {
                 int slope = (Math.abs(ground[g + 1] - ground[g - 1]) + Math.abs(ground[g + 18] - ground[g - 18])) / v;

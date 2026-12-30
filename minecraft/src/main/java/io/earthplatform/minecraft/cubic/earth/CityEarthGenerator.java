@@ -371,7 +371,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     // stamped lot. The near surface is also used to choose individual trees at fine LODs.
     // Preview and coarse canopy sampling use farSurface, which never enters this method.
     @Override protected Surface placementSurface(int x, int z, int y, int water, int slope) {
-        Surface s = super.surface(x, z, y, water, slope);
+        Surface s = super.placementSurface(x, z, y, water, slope);
         if (s.trees() == 0) return s;
         // A synchronous column probe must never wait for map downloads.
         MinecraftServer current = server;
