@@ -152,6 +152,7 @@ SPACING = 10.0  # Mercator metres between points along an area's banks.
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com"
 ARM = 20.0  # Ground metres: a river arm this wide gets its own line.
 SLACK = 10.0  # Metres a mapped line may rise on the way from one river area to the next.
+BANK_WIDTH = 6.0  # Ground metres of width stored where a mapped stream meets an area's bank.
 STEP = 100.0  # Ground metres: the longest stretch whose direction is decided in one piece.
 ACROSS = 45.0  # Ground metres each side of a channel, at least, where its height is looked for.
 LOW = 20  # The percentile of the heights across a channel that is taken for its water.
