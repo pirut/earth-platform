@@ -178,6 +178,30 @@ class ModdedVegetationAndTreesTest {
         assertEquals(0, clearingBlocks.get(), "treeless ground in a modded biome stays treeless");
     }
 
+    /** A mod's placement modifier whose encoder throws counts as one attempt, as one that returns an error does (#200). */
+    @Test void throwingPlacementModifierEncoderNeverFailsTheCube() {
+        PlacedFeature plain = acaciaTestTree();
+        var unwritable = new net.minecraft.world.level.levelgen.placement.PlacementModifier() {
+            @Override public java.util.stream.Stream<net.minecraft.core.BlockPos> getPositions(
+                    net.minecraft.world.level.levelgen.placement.PlacementContext context, RandomSource random, net.minecraft.core.BlockPos pos) {
+                return java.util.stream.Stream.of(pos);
+            }
+            @Override public net.minecraft.world.level.levelgen.placement.PlacementModifierType<?> type() {
+                throw new NullPointerException("synthetic encoder failure");
+            }
+        };
+        PlacedFeature feature = new PlacedFeature(plain.feature(), List.of(CountPlacement.of(8), unwritable));
+        Registry<Biome> biomes = registryWithModded("biomesoplenty:redwood_forest", moddedBiome(0.6f, feature));
+        Holder<Biome> redwood = biomes.getHolderOrThrow(ResourceKey.create(Registries.BIOME, ResourceLocation.parse("biomesoplenty:redwood_forest")));
+        var wooded = new SurfaceGenerator.Surface(redwood, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                90, 10, 0, 0, 0, false);
+        AtomicInteger logs = new AtomicInteger();
+        new Trees(flatGenerator(biomes, wooded)).place(-32, 0, -32, 32, 32, 32, false, (x, y, z, state, kind) -> {
+            if (state.is(Blocks.ACACIA_LOG)) logs.incrementAndGet();
+        });
+        assertTrue(logs.get() > 0, "the tree still grows from the placements that can be read");
+    }
+
     /**
      * A tree another mod builds with a null root placer (vanilla has an empty Optional there) used to throw out of
      * tree growing and fail the whole cube, leaving a square hole in the world (issue #340).

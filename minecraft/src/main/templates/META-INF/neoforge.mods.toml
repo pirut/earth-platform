@@ -60,6 +60,7 @@ Japan: source, Geospatial Information Authority of Japan website (出典：国�
 Switzerland and Liechtenstein: swissALTI3D and swissALTIRegio © swisstopo, resampled by Earth Platform. Regional credits in META-INF/CREDITS.md.
 Australia: © Commonwealth of Australia (Geoscience Australia) 2015, DEM of Australia derived from LiDAR 5 metre grid, CC BY 4.0, resampled by Earth Platform.
 Iceland: ÍslandsDEM v1.0, Natural Science Institute of Iceland (Náttúrufræðistofnun), CC BY 4.0, resampled by Earth Platform.
+Ground heights: merged by Mapterhorn (https://mapterhorn.com/attribution), resampled and blended by Earth Platform, from Austria: BEV - Bundesamt für Eich- und Vermessungswesen; geoland.at, Land Kärnten - data.gv.at; Land Burgenland; Land Oberösterreich; Land Salzburg (CC BY 4.0); Czechia: ČÚZK - Land Survey Office (CC BY 4.0); Denmark: Klimadatastyrelsen, Danmarks Højdemodel (CC BY 4.0); Finland: National Land Survey of Finland, Elevation model 2 m, 2025 (CC BY 4.0); Germany: Baden-Württemberg: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0, https://www.lgl-bw.de/Produkte/3D-Produkte/Digitale-Gelaendemodelle/; Bavaria: Bayerische Vermessungsverwaltung - www.geodaten.bayern.de (CC BY 4.0); Berlin: Geoportal Berlin, ATKIS DGM (dl-de/zero-2-0); Brandenburg: © GeoBasis-DE/LGB, dl-de/by-2-0, https://data.geobasis-bb.de/geobasis/daten/dgm/tif/; Bremen: Landesamt GeoInformation Bremen (CC BY 4.0); Hamburg: Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV), dl-de/by-2-0, https://metaver.de/trefferanzeige?docuuid=A39B4E86-15E2-4BF7-BA82-66F9913D5640; Hesse: Hessische Verwaltung für Bodenmanagement und Geoinformation (dl-de/zero-2-0); Mecklenburg-Vorpommern: © GeoBasis-DE/M-V 2025 (CC BY 4.0); Lower Saxony: LGLN 2025 (CC BY 4.0); North Rhine-Westphalia: Geobasis NRW (dl-de/zero-2-0); Rhineland-Palatinate: © GeoBasis-DE / LVermGeoRP 2025, dl-de/by-2-0, https://lvermgeo.rlp.de/geodaten-geoshop/open-data; Saarland: © GeoBasis DE/LVGL-SL 2025, dl-de/by-2-0, https://www.shop.lvgl.saarland.de/cloud/index.php/s/wWELJP3D5aRsrqi?path=%2FOD_DGM1_tiff_LK; Saxony: GeoSN, dl-de/by-2-0, https://www.geodaten.sachsen.de/downloadbereich-digitale-hoehenmodelle-4851.html; Saxony-Anhalt: © GeoBasis-DE / LVermGeo ST, dl-de/by-2-0, https://www.lvermgeo.sachsen-anhalt.de/de/gdp-dgm-dom-lsa.html; Schleswig-Holstein: © GeoBasis-DE/LVermGeo SH/CC BY 4.0; Thuringia: © GDI-Th, dl-de/by-2-0, https://tlbg.thueringen.de/geobasisdaten/3d-informationen/digitale-gelaendemodelle; Luxembourg: Administration du cadastre et de la topographie (CC0); New Zealand: sourced from the LINZ Data Service and licensed for reuse under CC BY 4.0; Norway: © Kartverket (CC BY 4.0); Spain: MDT02, MDT05, MDT50 and LiDAR 3rd coverage, CC BY 4.0 scne.es; sea and lakes: Copernicus DEM GLO-30. Licences: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ ; dl-de/by-2-0 https://www.govdata.de/dl-de/by-2-0 ; dl-de/zero-2-0 https://www.govdata.de/dl-de/zero-2-0
 Helgoland: ATKIS DGM5, ©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert), resampled by Earth Platform.
 Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium. Zanaga, D. et al. (2022), ESA WorldCover 10 m 2021 v200, doi:10.5281/zenodo.7254221. CC BY 4.0.
 Field boundaries (only in worlds set to real fields): Fields of The World, Global Data 2nd Edition (2024 predictions), Taylor Geospatial and contributors, https://source.coop/ftw/global-data-2e, CC BY 4.0; derived from modified Copernicus Sentinel data. Changed: cut into blocks and given crops.
@@ -176,6 +177,16 @@ config="${mod_id}.create.mixins.json"
     modId="c2chunk"
     type="incompatible"
     reason="C2Chunk is another cubic-chunks engine. It changes the world height and the dimension types that Earth Platform builds on (it shrinks the cubic world to Y 0..16), so both cannot run together. Remove C2Chunk to play."
+    versionRange="*"
+    ordering="NONE"
+    side="BOTH"
+
+# Chunks3 is this same cubic engine as a mod of its own. With both installed, the two copies patch the same lines and
+# the game stops while loading (pirut/mc-mods#164). Take this out when Earth Platform depends on Chunks3 instead.
+[[dependencies.${mod_id}]]
+    modId="chunks3"
+    type="incompatible"
+    reason="Earth Platform already includes this cubic engine, so both cannot run together. Remove Chunks3 to play Earth Platform, or remove Earth Platform to use Chunks3."
     versionRange="*"
     ordering="NONE"
     side="BOTH"

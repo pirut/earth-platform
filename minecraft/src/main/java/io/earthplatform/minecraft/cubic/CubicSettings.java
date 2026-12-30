@@ -15,6 +15,7 @@ import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.GlobalElevation;
 import io.earthplatform.geography.globe.IgnElevation;
 import io.earthplatform.geography.globe.IslandsDemElevation;
+import io.earthplatform.geography.globe.MapterhornElevation;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.RemaElevation;
@@ -74,6 +75,7 @@ public final class CubicSettings {
     private static IgnElevation ign;
     private static GaLidarElevation ga;
     private static IslandsDemElevation islands;
+    private static MapterhornElevation mapterhorn;
     private static GsiElevation gsi;
     /** 3DEP by each way of reading it a world may pin. */
     private static final UsgsElevation[] usgs = new UsgsElevation[UsgsElevation.Reading.values().length];
@@ -441,16 +443,25 @@ public final class CubicSettings {
 
     /**
      * The elevation pin for new worlds: the Terrarium composite, then the layers laid over it, joined
-     * by '+'. The Copernicus fill, Canada from HRDEM, the United States from 3DEP, Antarctica from REMA,
+     * by '+'. The Copernicus fill, the national lidar surveys Mapterhorn merges, Canada from HRDEM, the United States from 3DEP, Antarctica from REMA,
      * France from IGN, Japan from GSI, Switzerland from swisstopo, Australia from Geoscience Australia and Iceland from ÍslandsDEM are on unless the game runs with
-     * {@code -Dearthplatform.earth.copernicus=false}, {@code -Dearthplatform.earth.hrdem=false},
+     * {@code -Dearthplatform.earth.copernicus=false}, {@code -Dearthplatform.earth.mapterhorn=false}, {@code -Dearthplatform.earth.hrdem=false},
      * {@code -Dearthplatform.earth.3dep=false}, {@code -Dearthplatform.earth.rema=false},
      * {@code -Dearthplatform.earth.ign=false}, {@code -Dearthplatform.earth.gsi=false},
      * {@code -Dearthplatform.earth.swiss=false}, {@code -Dearthplatform.earth.ga=false} or {@code -Dearthplatform.earth.islands=false}. Each national
      * source covers only its own country, so their order matters only at a border: 3DEP follows HRDEM,
-     * and the United States keeps 3DEP.
+     * and the United States keeps 3DEP. Mapterhorn comes straight after the fill, so that along a border the
+     * neighbour's own source stays on top.
      */
-    public static String elevation() { return baselineElevation() + "+" + Dgm5Elevation.ID; }
+    public static String elevation() {
+        String pin = baselineElevation();
+        if (!"false".equals(System.getProperty("earthplatform.earth.mapterhorn"))) {
+            String below = TerrariumTileSource.V2_ID;
+            if (pin.startsWith(below + "+" + CopernicusFill.LAKE_ID)) below += "+" + CopernicusFill.LAKE_ID;
+            pin = below + "+" + MapterhornElevation.DATASET_ID + pin.substring(below.length());
+        }
+        return pin + "+" + Dgm5Elevation.ID;
+    }
 
     /**
      * Frozen pre-DGM5 baseline elevation pin used by {@link #bareEarth(String)} for legacy worlds
@@ -467,6 +478,7 @@ public final class CubicSettings {
         return pin;
     }
 
+    /** The sources before {@link #elevation()} took up Mapterhorn, which {@link #riversAndStreams(boolean)} reads: a source of new worlds alone does not go here. */
     private static String baselineElevation() {
         String pin = TerrariumTileSource.V2_ID;
         if (!"false".equals(System.getProperty("earthplatform.earth.copernicus"))) pin += "+" + CopernicusFill.LAKE_ID;
@@ -557,6 +569,7 @@ public final class CubicSettings {
             else if (SwissAlti3dElevation.ID.equals(ids[i])) layers.add(swiss());
             else if (GaLidarElevation.ID.equals(ids[i])) layers.add(ga((zoom, x, y) -> made[0].mended(zoom, x, y)));
             else if (IslandsDemElevation.ID.equals(ids[i])) layers.add(islands((zoom, x, y) -> made[0].mended(zoom, x, y)));
+            else if (MapterhornElevation.DATASET_ID.equals(ids[i])) layers.add(mapterhorn());
             else if (Dgm5Elevation.ID.equals(ids[i])) layers.add(new Dgm5Elevation());
             else throw new IllegalStateException("Unsupported elevation layer '" + ids[i] + "' in '" + pin + "'");
         }
@@ -743,6 +756,20 @@ public final class CubicSettings {
         return gsi;
     }
 
+    /** The national lidar surveys Mapterhorn merges, cached on disk beside the elevation tiles. Land cover tells it a harbour's water. */
+    public static synchronized MapterhornElevation mapterhorn() {
+        if (mapterhorn == null) {
+            Path cache = cacheFolder().resolve(MapterhornElevation.DATASET_ID);
+            try {
+                mapterhorn = new MapterhornElevation(MapterhornElevation.TILES, cover()::certainCode, cache,
+                        !Boolean.getBoolean("earthplatform.earth.offline"), blocksKept(), 16, Duration.ofSeconds(30));
+            } catch (IOException failure) {
+                throw new UncheckedIOException("Could not open the Mapterhorn elevation cache at " + cache, failure);
+            }
+        }
+        return mapterhorn;
+    }
+
     private static Path cacheFolder() {
         Path override = cacheFolderOverride;
         return override != null ? override : Loader.INSTANCE.gameDir().resolve("earthplatform").resolve("cache");
@@ -767,6 +794,7 @@ public final class CubicSettings {
         if (ign != null) { ign.close(); ign = null; }
         if (ga != null) { ga.close(); ga = null; }
         if (islands != null) { islands.close(); islands = null; }
+        if (mapterhorn != null) { mapterhorn.close(); mapterhorn = null; }
         if (gsi != null) { gsi.close(); gsi = null; }
         for (int i = 0; i < usgs.length; i++) {
             if (usgs[i] != null) { usgs[i].close(); usgs[i] = null; }
@@ -818,7 +846,8 @@ public final class CubicSettings {
         for (String token : elevationPin.split("\\+")) {
             if (SwissAlti3dElevation.ID.equals(token) || HrdemElevation.DETAILED_ID.equals(token)
                     || UsgsElevation.DETAILED_ID.equals(token) || CopernicusFill.LAKE_ID.equals(token)
-                    || GaLidarElevation.ID.equals(token) || IslandsDemElevation.ID.equals(token)) base = base.resolve(token);
+                    || GaLidarElevation.ID.equals(token) || IslandsDemElevation.ID.equals(token)
+                    || MapterhornElevation.DATASET_ID.equals(token)) base = base.resolve(token);
             if (TerrariumTileSource.V2_ID.equals(token)) hasV2 = true;
             else if (CopernicusFill.GEOID_ID.equals(token)) hasGeoid = true;
         }

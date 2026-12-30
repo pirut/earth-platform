@@ -11,7 +11,7 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL30C;
 
-/** A pack's colour masks, one for each draw buffer, come back as they were, with {@code EARTH_GL_TESTS=1}. */
+/** A pack's colour masks and blending, one for each draw buffer, come back as they were, with {@code EARTH_GL_TESTS=1}. */
 @EnabledIfEnvironmentVariable(named = "EARTH_GL_TESTS", matches = "1")
 class FarColourMaskGlTest {
     private static long window;
@@ -45,5 +45,25 @@ class FarColourMaskGlTest {
         FarLod.colourMask(before);
         assertArrayEquals(before, FarLod.colourMask());
         assertEquals(GL11C.GL_NO_ERROR, GL11C.glGetError());
+    }
+
+    /** As around a pack's Distant Horizons program, which draws with blending off on every buffer. */
+    @Test void blendingThatDiffersPerDrawBufferComesBack() {
+        for (boolean first : new boolean[] {true, false}) {
+            set(0, first);
+            set(1, !first);
+            boolean[] before = FarLod.blending();
+            assertEquals(first, before[0]);
+            assertEquals(!first, before[1]);
+            GL11C.glDisable(GL11C.GL_BLEND);
+            FarLod.blending(before);
+            assertArrayEquals(before, FarLod.blending());
+        }
+        assertEquals(GL11C.GL_NO_ERROR, GL11C.glGetError());
+    }
+
+    private static void set(int buffer, boolean on) {
+        if (on) GL30C.glEnablei(GL11C.GL_BLEND, buffer);
+        else GL30C.glDisablei(GL11C.GL_BLEND, buffer);
     }
 }

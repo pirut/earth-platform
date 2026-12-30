@@ -33,6 +33,7 @@ public final class EarthConfig {
     public static final ModConfigSpec.IntValue FAR_TEXTURED_LEVELS;
     public static final ModConfigSpec.BooleanValue SHOW_DOWNLOADS;
     public static final ModConfigSpec.BooleanValue PRESELECT_EARTH;
+    public static final ModConfigSpec.BooleanValue GREEN_SLOPES;
     public static final ModConfigSpec.IntValue CLOUD_HEIGHT;
     public static final ModConfigSpec.BooleanValue LAYERED_CLOUDS;
     public static final ModConfigSpec.EnumValue<CloudQuality> CLOUD_QUALITY;
@@ -100,6 +101,10 @@ public final class EarthConfig {
                 .translation(key("showDownloads")).define("showDownloadStatus", true);
         PRESELECT_EARTH = client.comment("Pick the Earth world type when you open Create World.")
                 .translation(key("preselectEarth")).define("preselectEarth", true);
+        GREEN_SLOPES = client.comment("In Earth worlds, draw the sides of grass, podzol and mycelium blocks like their tops, and like snow under snow,",
+                        "near and far, so hills are not crossed by brown lines. Only how blocks are drawn: the world stays the same, and other",
+                        "worlds keep their look. A resource pack with its own grass block models keeps those. Changing it on the Earth reloads the resources.")
+                .translation(key("greenSlopes")).define("greenSlopes", true);
         CLOUD_HEIGHT = client.comment("Height of the clouds in Earth worlds, in meters above sea level; they also stay at least 1200 m over",
                         "the ground you stand on. 0 keeps vanilla clouds at Y 192. Shader packs draw their own clouds. Default 2500.")
                 .translation(key("cloudHeight")).defineInRange("cloudHeight", 2500, 0, 9000);
