@@ -129,6 +129,7 @@ TOLERANCE = 5.0  # Ground metres a simplified line may stray from the mapped one
 WIDTH_TOLERANCE = 3.0  # Ground metres a stored width may differ from the measured one.
 SPACING = 10.0  # Mercator metres between points along an area's banks.
 ARM = 20.0  # Ground metres: a river arm this wide gets its own line.
+NOMINAL = 3.0  # Ground metres of half-width the reader gives a line with no width.
 BANK_WIDTH = 6.0  # Ground metres of width stored where a mapped stream meets an area's bank.
 NECK = 150.0  # Ground metres across which the middle of one area is rejoined, through its water.
 THIN = 15.0  # Ground metres: the cell in which one point stands for a piece of a middle when necks are sought.
@@ -557,11 +558,47 @@ def chain(paths):
     return out
 
 
-def simplify(path):
-    """Douglas-Peucker on the course and the width together."""
+def pin_falls(paths, falls):
+    """Gives a line a vertex where it passes closest to each fall inside its channel, so that simplifying
+    cannot move the channel off the fall. Returns the paths and, for each, which vertices to keep."""
+    tree = shapely.STRtree([shapely.LineString(path[:, :2]) for path in paths])
+    reach = max(path[:, 2].max() for path in paths) / 2
+    wanted = collections.defaultdict(list)
+    for _, x, y in falls:
+        metre, point, best = ground(y), np.array((x, y)), None
+        for i in sorted(tree.query(shapely.Point(point), predicate="dwithin", distance=max(reach, NOMINAL) / metre)):
+            start, step = paths[i][:-1], np.diff(paths[i], axis=0)
+            squared = (step[:, :2] ** 2).sum(axis=1)
+            t = np.clip(((point - start[:, :2]) * step[:, :2]).sum(axis=1) / np.where(squared > 0, squared, 1), 0, 1)
+            distance = np.linalg.norm(start[:, :2] + t[:, None] * step[:, :2] - point, axis=1) * metre
+            a, b = start[:, 2], paths[i][1:, 2]
+            width = np.where((a > 0) & (b > 0), a + t * (b - a), np.where(t < 0.5, a, b))
+            inside = np.flatnonzero(distance <= np.where(width > 0, width / 2, NOMINAL))
+            if len(inside):
+                v = int(inside[np.argmin(distance[inside])])
+                if best is None or distance[v] < best[0]:
+                    best = distance[v], i, v, float(t[v]), width[v]
+        if best is not None:
+            wanted[best[1]].append(best[2:])
+    paths, pins = list(paths), [np.zeros(len(path), bool) for path in paths]
+    for i, found in wanted.items():
+        path = paths[i]
+        along = np.arange(len(path), dtype=float)
+        added = [(v + t, [*(path[v, :2] + t * (path[v + 1, :2] - path[v, :2])), width]) for v, t, width in found]
+        pins[i][[int(at) for at, _ in added if at == int(at)]] = True
+        added = sorted({at: vertex for at, vertex in added if at != int(at)}.items())
+        if added:
+            order = np.argsort(np.concatenate((along, [at for at, _ in added])), kind="stable")
+            paths[i] = np.vstack((path, [vertex for _, vertex in added]))[order]
+            pins[i] = np.concatenate((pins[i], np.ones(len(added), bool)))[order]
+    return paths, pins
+
+
+def simplify(path, pinned):
+    """Douglas-Peucker on the course and the width together; pinned vertices stay."""
     scale = ground(path[0, 1])
     point = path * [scale / TOLERANCE, scale / TOLERANCE, 1 / WIDTH_TOLERANCE]
-    keep = np.zeros(len(path), bool)
+    keep = pinned.copy()
     keep[[0, -1]] = True
     # A width that starts or stops is a vertex of its own, so unknown stays unknown.
     changes = np.flatnonzero((path[1:, 2] > 0) != (path[:-1, 2] > 0))
@@ -604,7 +641,9 @@ def pack(paths, falls):
         width = np.where(path[:, 2] > 0, np.maximum(1, np.round(path[:, 2])), 0).astype(int)
         moved = np.concatenate(([True], (np.diff(x) != 0) | (np.diff(z) != 0)))
         if moved.sum() > 1:
-            record = x[moved].tolist(), z[moved].tolist(), width[moved].tolist()
+            # Vertices that round to one place keep the widest of their widths, so that no measured width is lost.
+            widest = np.maximum.reduceat(width, np.flatnonzero(moved))
+            record = x[moved].tolist(), z[moved].tolist(), widest.tolist()
             # The smaller end first, so that nobody reads a meaning into the order.
             vertices = list(zip(*record))
             if vertices[::-1] < vertices:
@@ -642,7 +681,7 @@ def build(cache, output, report=print):
     centres = river_areas(lines, areas, lakes, read_coast(cache), report)
     paths = [np.column_stack((line, np.zeros(len(line)))) for line in lines] + centres
     del lines, centres
-    paths = [simplify(path) for path in chain(paths)]
+    paths = [simplify(path, pinned) for path, pinned in zip(*pin_falls(chain(paths), falls))]
     disc_cover(paths, areas, lakes, report)
     header, data, records = pack(paths, falls)
     with output.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0) as out:
