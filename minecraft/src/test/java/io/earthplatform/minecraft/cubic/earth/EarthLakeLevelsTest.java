@@ -147,8 +147,8 @@ class EarthLakeLevelsTest {
         try (SyntheticWorld world = new SyntheticWorld(CLIMBS, LAKE)) {
             Path heights = folder.resolve("heights"), land = folder.resolve("cover"), away = folder.resolve("away");
             int[] first;
-            try (var tiles = new TerrariumTileSource(world.base.resolve("terrarium/"), heights, true, 128, 8, Duration.ofSeconds(10));
-                 var cover = new WorldCoverSource(world.base.resolve("worldcover/"), land, true, 64, 8, Duration.ofSeconds(10))) {
+            try (var tiles = new TerrariumTileSource(world.terrariumBase, heights, true, 128, 8, Duration.ofSeconds(10));
+                 var cover = new WorldCoverSource(world.coverBase, land, true, 64, 8, Duration.ofSeconds(10))) {
                 first = columns(world, generator(world, tiles, cover, 4), inOrder(), 4);
             }
             // Started again, without a network and with one height tile of the finder's zoom gone.
@@ -163,8 +163,8 @@ class EarthLakeLevelsTest {
                     Files.move(file, to);
                 }
             }
-            try (var tiles = new TerrariumTileSource(world.base.resolve("terrarium/"), heights, false, 128, 8, Duration.ofSeconds(10));
-                 var cover = new WorldCoverSource(world.base.resolve("worldcover/"), land, false, 64, 8, Duration.ofSeconds(10))) {
+            try (var tiles = new TerrariumTileSource(world.terrariumBase, heights, false, 128, 8, Duration.ofSeconds(10));
+                 var cover = new WorldCoverSource(world.coverBase, land, false, 64, 8, Duration.ofSeconds(10))) {
                 EarthGenerator again = generator(world, tiles, cover, 4);
                 assertThrows(MissingTerrainException.class, () -> again.ground(world.homeX, world.homeZ, new int[2]));
                 assertThrows(MissingTerrainException.class, () -> again.ground(world.homeX + 40, world.homeZ, new int[2]), "nothing half known is kept");

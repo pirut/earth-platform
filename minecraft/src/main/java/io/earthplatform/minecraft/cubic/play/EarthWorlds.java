@@ -409,7 +409,7 @@ public final class EarthWorlds {
                         && !"false".equals(System.getProperty("earthplatform.earth.parallelArrival"));
                 preparing = approach.start(() -> {
                     try {
-                        generator.prepareNear(home[0], home[1]);
+                        CubicEvents.prepareStart(generator, home);
                     } catch (RuntimeException failure) {
                         if (!overlap) throw failure;
                         EarthPlatformMod.LOGGER.debug("Home surroundings not fully cached", failure);

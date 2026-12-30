@@ -16,7 +16,8 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  * A far column as exact vertical runs: for each of its 256 voxel columns, the few spans of one block
  * from the bottom up. The base and its revisioned sparse block overlay are immutable. The server sends
  * and keeps a column this way where its generator can make one (see {@link CubeGenerator#farColumnCompact});
- * columns with trees, strata or builds standing in them stay dense sections.
+ * trees and rock layers are runs too. Columns with builds standing in them, and the few too broken up for
+ * {@link #MAX_RUNS} runs or {@link #MAX_BYTES}, stay dense sections.
  */
 public final class FarSurfacePacket {
     private static final int MAGIC = 0x45505231, VERSION = 2;
@@ -169,7 +170,7 @@ public final class FarSurfacePacket {
     }
     /** Filled the first time a mesh needs sections, and never changed after. */
     private volatile List<LevelChunkSection> meshing;
-    /** The column as sections for the meshes that need them (masked or smooth ones); the same list each time, not to be changed. */
+    /** The column as sections for edit overlays and reference meshes; the same list each time, not to be changed. */
     public List<LevelChunkSection> materializeForMeshing() {
         List<LevelChunkSection> made = meshing;
         if (made == null) meshing = made = java.util.Collections.unmodifiableList(fillForMeshing());
@@ -216,6 +217,11 @@ public final class FarSurfacePacket {
             if (changed.size() > MAX_EDITS) throw new IllegalArgumentException("Use dense fallback for a large edit overlay");
         }
         return new FarSurfacePacket(this, nextRevision, changed);
+    }
+
+    /** Mutable sections to receive saved builds. Uniform rock already gets a one-state palette here. */
+    public List<LevelChunkSection> materializeForEdits(IdMap<Holder<Biome>> biomeIds) {
+        return materialize(biomeIds);
     }
 
     /** Existing section/palette and traversal order, including biome defaults and all block states. */
