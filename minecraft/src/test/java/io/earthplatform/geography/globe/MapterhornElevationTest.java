@@ -432,9 +432,9 @@ public class MapterhornElevationTest {
         }
     }
 
-    /** As by Cadiz: a deck with a hill of 55 pixels in the survey where its pylons are, over water read at 2 m. */
+    /** As by Cadiz: a deck with a hill of 55 pixels in the survey where its pylons are, over water read at 2 m. The land cover has the deck and the pylons' feet as built-up. */
     @Test void aBridgesPylonsAreNoIsland() throws Exception {
-        float[] tile = coast((i, j) -> Math.hypot(i - 250, j - 128) < 27 ? 50 : Math.abs(j - 128) < 5 ? 30 : 2, (i, j) -> WorldCoverSource.WATER, 15, 0, 0, 0, 1, 1)[0];
+        float[] tile = coast((i, j) -> Math.hypot(i - 250, j - 128) < 27 ? 50 : Math.abs(j - 128) < 5 ? 30 : 2, (i, j) -> Math.abs(j - 128) < 5 || Math.hypot(i - 250, j - 128) < 14 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, 15, 0, 0, 0, 1, 1)[0];
         for (float metres : tile) assertEquals(0, metres, 0);
     }
 
@@ -456,6 +456,130 @@ public class MapterhornElevationTest {
         assertEquals(1, bank[128 * SIZE + 100], 0);
     }
 
+    /**
+     * What stands in the sea and is no bridge stays, though the land cover is too coarse for it or has it as built-up: a stack and an
+     * islet it has as water, a dam and a breakwater. A deck as high and as wide as the dam goes: it falls straight to the water.
+     */
+    @Test void stacksDamsAndBreakwatersStayAndDecksOfTheirHeightGo() throws Exception {
+        java.util.function.BiFunction<Integer, Integer, Integer> sea = (i, j) -> WorldCoverSource.WATER, builtUp = (i, j) -> Math.abs(i - 128) < 12 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        record Case(String what, Height survey, java.util.function.BiFunction<Integer, Integer, Integer> cover, boolean stays) {}
+        for (Case c : List.of(
+                new Case("stack", (i, j) -> Math.max(.25, 47 - 4 * Math.hypot(i - 128, j - 128)), sea, true),
+                new Case("flat islet", (i, j) -> Math.hypot(i - 128, j - 128) < 13 ? 30 : .25, sea, true),
+                new Case("long rock", (i, j) -> Math.abs(i - 128) < 6 && Math.abs(j - 128) < 60 ? 25 + 6 * Math.sin(j) : .25, sea, true),
+                new Case("dam", (i, j) -> Math.clamp(14 - 1.25 * (Math.abs(i - 128) - 3), .25, 12), builtUp, true),
+                new Case("breakwater", (i, j) -> Math.abs(i - 128) < 5 ? 9 : .25, builtUp, true),
+                new Case("deck", (i, j) -> Math.abs(i - 128) < 8 ? 12 : .25, builtUp, false),
+                new Case("deck on water cover", (i, j) -> Math.abs(i - 128) < 8 ? 12 : .25, sea, false))) {
+            for (float today : new float[] {0, -4, .05f}) {
+                float[] tile = coast(c.survey, c.cover, 15, today, 0, 0, 1, 1)[0];
+                for (int j : new int[] {120, 128, 136}) assertEquals(c.stays ? c.survey.at(128, j) : today, tile[j * SIZE + 128], .07, c.what + " over " + today);
+                assertEquals(today, tile[128 * SIZE + 30], 0, c.what + ", the sea beside it over " + today);
+            }
+        }
+    }
+
+    /** As in the Little Belt: the composite has the sound as ground at 13 m. The survey has the water there, so a deck over it goes down to the lower of its two waters. */
+    @Test void aDeckOverASoundTheCompositeHasAsGroundGoesDownToTheWater() throws Exception {
+        Height deck = (i, j) -> Math.abs(i - 128) < 7 ? 40 : i < 128 ? 2 : 1.75;
+        java.util.function.BiFunction<Integer, Integer, Integer> cover = (i, j) -> Math.abs(i - 128) < 8 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        float[] tile = coast(deck, cover, 15, 13, 0, 0, 1, 1)[0];
+        for (int j = 0; j < SIZE; j++) for (int i = 0; i < SIZE; i++) assertEquals(i <= 121 ? 2 : 1.75, tile[j * SIZE + i], Math.abs(i - 128) < 7 ? .25 : 0, i + "," + j);
+        assertEquals(1.75, tile[128 * SIZE + 128], 0);
+        // A tower of the town by the water, real ground a little higher than the composite's, and a cliff with nothing built stay.
+        for (Object[] stays : new Object[][] {{(Height) (i, j) -> Math.abs(i - 128) < 7 ? 22 : 1.75, 13f, cover}, {(Height) (i, j) -> i < 128 ? 40 : 1.75, 13f, cover},
+                {deck, 13f, (java.util.function.BiFunction<Integer, Integer, Integer>) (i, j) -> WorldCoverSource.WATER}, {deck, 30f, cover}}) {
+            @SuppressWarnings("unchecked") var with = (java.util.function.BiFunction<Integer, Integer, Integer>) stays[2];
+            assertEquals(((Height) stays[0]).at(124, 128), coast((Height) stays[0], with, 15, (float) stays[1], 0, 0, 1, 1)[0][128 * SIZE + 124], 0);
+        }
+    }
+
+    /** The Fehmarnsund: the survey has the bridge taken away, about 0 under it, and the land cover still has it as built-up. A quay is as low, but wide. */
+    @Test void aBridgeTheSurveyTookAwayLeavesNoCauseway() throws Exception {
+        for (int zoom = 15; zoom >= 13; zoom--) {
+            int half = 6;
+            Height low = (i, j) -> (i / 8 + j / 8) % 2 * .5;
+            float[] sound = coast(low, (i, j) -> Math.abs(i - 128) < half ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, zoom, -1, 0, 0, 1, 1)[0];
+            for (float metres : sound) assertEquals(-1, metres, 0, "zoom " + zoom);
+        }
+        float[] quay = coast((i, j) -> (i / 8 + j / 8) % 2 * .5, (i, j) -> Math.abs(i - 128) < 40 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, 15, -1, 0, 0, 1, 1)[0];
+        assertTrue(quay[128 * SIZE + 128] >= 0, "a quay");
+        float[] dyke = coast((i, j) -> Math.abs(i - 128) < 3 ? 3 : (i / 8 + j / 8) % 2 * .5, (i, j) -> Math.abs(i - 128) < 6 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, 15, -1, 0, 0, 1, 1)[0];
+        assertEquals(3, dyke[128 * SIZE + 128], 0, "a dyke");
+        assertTrue(dyke[128 * SIZE + 124] >= 0, "its foot");
+    }
+
+    /** Along the shore at Cadiz the composite swings a few centimetres round 0, and the survey reads the water at 1.5 to 4.5 m: no pixel of it is ground by itself. */
+    @Test void aShoreThatSwingsRoundZeroStaysAsItIs() throws Exception {
+        for (double reading : new double[] {4.5, 1.75, .25, -.25}) {
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> reading + (i % 2) * .125));
+            try (var layer = new MapterhornElevation(base, (latitude, longitude, overview) -> WorldCoverSource.WATER, null, true, 8, 2, Duration.ofSeconds(5))) {
+                float[] today = new float[SIZE * SIZE], tile;
+                for (int at = 0; at < today.length; at++) today[at] = new float[] {.004f, -.004f, .2f, 0, -.1f, .15f, .02f}[at % 7];
+                layer.refine(15, 2 * X, 2 * Y, tile = today.clone());
+                for (int at = 0; at < tile.length; at++) {
+                    if (reading > 0) assertEquals(today[at], tile[at], 0, reading + " at " + at);
+                    else assertTrue(tile[at] <= 0, "the sea a little lower than the composite's stays sea");
+                }
+            }
+        }
+    }
+
+    /** A headland where the survey's tiles end has nothing beyond, not water. */
+    @Test void aHeadlandAtTheEndOfTheSurveyStays() throws Exception {
+        tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> i < 12 ? 25 : .25));
+        try (var layer = new MapterhornElevation(base, (latitude, longitude, overview) -> (longitude + 180) / 360 * (1 << 14) < X + 13. / SOURCE ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, null, true, 8, 2, Duration.ofSeconds(5))) {
+            float[] tile = tileOf(0);
+            layer.refine(15, 2 * X, 2 * Y, tile);
+            for (int j = 0; j < SIZE; j++) for (int i = 0; i < 24; i++) assertEquals(i < 12 ? 25 : 0, tile[j * SIZE + i], 0, i + "," + j);
+        }
+    }
+
+    /** A coast with a bridge, a stack, a dam, a marsh and a pit, turned round: the pixels are worked on the other way about, and each comes out the same. */
+    @Test void theOrderOfThePixelsDoesNotMatter() throws Exception {
+        int all = 2 * SOURCE;
+        Height survey = (i, j) -> Math.hypot(i - 90, j - 400) < 5 ? -14 : Math.hypot(i - 300, j - 60) < 9 ? 40 : Math.abs(i - 256 + (j - 256) / 8) < 7 ? 30 : Math.abs(j - 300) < 14 ? Math.min(12, 16 - Math.abs(j - 300))
+                : i < 120 ? (i / 3 + j / 5) % 7 * .5 - 1.5 : i > 400 ? 8 + (i + j) % 5 : 2;
+        java.util.function.BiFunction<Integer, Integer, Integer> cover = (i, j) -> i < 120 && j % 40 > 8 ? WorldCoverSource.CROPLAND : i > 400 ? WorldCoverSource.GRASSLAND
+                : Math.abs(i - 256 + (j - 256) / 8) < 9 || Math.abs(j - 300) < 12 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        for (int zoom = 15; zoom >= 13; zoom--) for (float today : new float[] {0, -3, -14, .1f, 14}) {
+            int n = zoom == 15 ? 2 : 1, z = zoom;
+            float[][] one = coast(survey, cover, zoom, today, 0, 0, n, n);
+            float[][] other = coast((i, j) -> survey.at(SOURCE - 1 - i, SOURCE - 1 - j), (i, j) -> cover.apply(SOURCE - 1 - i, SOURCE - 1 - j), zoom, today, 0, 0, n, n);
+            for (int k = 0; k < n * n; k++) for (int at = 0; at < SIZE * SIZE; at++)
+                assertEquals(one[k][at], other[n * n - 1 - k][SIZE * SIZE - 1 - at], 0, "zoom " + z + ", today " + today + ", tile " + k + " at " + at % SIZE + "," + at / SIZE);
+        }
+    }
+
+    /**
+     * A tile that says it needs no earlier layer comes out the same over whatever those would have left, water, sea bed, low ground or
+     * hills: as with {@code -Dearthplatform.earth.everyLayer=true}. Also where a bridge's water lies past two of its sides, at a corner.
+     */
+    @Test void aTileThatNeedsNoEarlierLayerIsTheSameOverAnyOfThem() throws Exception {
+        record Case(String what, Height survey, boolean whole) {}
+        int e = SIZE;
+        for (Case c : List.of(
+                new Case("a bank across the north-west corner", (i, j) -> i + j < -3 || i + j > 2 * e + 6 ? .25 : 25, true),
+                new Case("a bank across the north-east corner", (i, j) -> i - j > e + 3 || i - j < -e - 6 ? .25 : 25, true),
+                new Case("only its own pixels", (i, j) -> i >= 0 && i < e && j >= 0 && j < e ? 25 : .25, true),
+                new Case("with a deep pit", (i, j) -> i >= 0 && i < e && j >= 0 && j < e ? Math.hypot(i - 9, j - 9) < 4 ? -30 : 25 : .25, true),
+                new Case("a narrow bank", (i, j) -> Math.abs(i - 128) < 9 ? 25 : .25, false),
+                new Case("a pixel at 5 m", (i, j) -> i == 100 && j == 100 ? 5 : 25, false),
+                new Case("a pixel at -9 m", (i, j) -> i == 100 && j == 100 ? -9 : 25, false),
+                new Case("low ground", (i, j) -> 3, false))) for (int code : new int[] {WorldCoverSource.WATER, WorldCoverSource.BUILT_UP}) {
+            float[] first = null;
+            for (float today : new float[] {0, -4, -20, .1f, 13, 200}) {
+                float[] tile = coast(c.survey, (i, j) -> code, 15, today, 0, 0, 1, 1)[0];
+                if (first == null) first = tile;
+                else if (c.whole) assertArrayEquals(first, tile, c.what + " over " + today);
+            }
+            try (var layer = new MapterhornElevation(base, (latitude, longitude, overview) -> code, null, true, 32, 4, Duration.ofSeconds(5))) {
+                Object plan = layer.plan(15, 2 * X, 2 * Y);
+                assertEquals(c.whole, layer.replaces(() -> plan), c.what);
+            }
+        }
+    }
+
     /** Husum's fields: the composite has false pits there, the survey ground within half a metre of 0 and at 0 itself, and a ditch is water. */
     @Test void aMarshIsTheSurveysAndHasNoPits() throws Exception {
         Height marsh = (i, j) -> (Math.floorMod(Math.floorDiv(i, 3) + Math.floorDiv(j, 5), 9) - 4) * .25;
@@ -475,6 +599,9 @@ public class MapterhornElevationTest {
         for (int code : new int[] {WorldCoverSource.WATER, WorldCoverSource.CROPLAND}) {
             float[] tile = coast((i, j) -> Math.hypot(i - 128, j - 128) < 4 ? -3.25 : 1, (i, j) -> code, 15, -15, 0, 0, 1, 1)[0];
             for (int i : new int[] {20, 110, 140, 240}) assertEquals(code == WorldCoverSource.WATER ? -15 : 1, tile[128 * SIZE + i], 0, code + " at " + i);
+            // Also where the low reading is one below any harbour's bed.
+            float[] deep = coast((i, j) -> Math.hypot(i - 128, j - 128) < 4 ? -12 : 1, (i, j) -> code, 15, -15, 0, 0, 1, 1)[0];
+            for (int i : new int[] {20, 110, 140, 240}) assertEquals(code == WorldCoverSource.WATER ? -15 : 1, deep[128 * SIZE + i], 0, code + " at " + i + " by -12 m");
         }
     }
 
@@ -482,8 +609,12 @@ public class MapterhornElevationTest {
     @Test void theLandCoverIsNotAskedWhereItCannotMatter() throws Exception {
         MapterhornElevation.Cover away = (latitude, longitude, overview) -> { throw new MissingTerrainException("land cover away"); };
         // Survey height with a little noise, today, and whether the land cover is needed.
-        for (double[] c : new double[][] {{1.25, 0, 0}, {-1, 0, 0}, {40, 12, 0}, {2, 12, 0}, {4.5, 1, 0}, {40, 1, 1}, {-3, -5, 0}, {2, 0, 1}, {1, -4, 1}, {-3, 0, 1}, {40, 0, 1}}) {
-            tiles.put("/14/" + X + "/" + Y + ".webp", webp((i, j) -> c[0] + (i % 2) * .125));
+        for (double[] c : new double[][] {{1.25, 0, 0}, {-1, 0, 0}, {40, 12, 0}, {2, 12, 0}, {4.5, 1, 1}, {.25, 1, 0}, {40, 1, 0}, {-3, -5, 0}, {2, 0, 1}, {1, -4, 1}, {-3, 0, 1}, {40, 0, 0},
+                // With a strip of sea, then with one on both sides of a ridge: a plateau of 6 m has no bridge, one of 40 m only where it is narrow.
+                {6, 0, 0, 1}, {40, 0, 0, 1}, {6, 0, 0, 2}, {40, 0, 1, 2}, {40, 15, 1, 2}, {40, 25, 0, 2}, {24, 15, 0, 2}}) {
+            // Sea that is asked of the land cover itself would fail them all, so its strips are a little above 0.
+            Height strips = c.length < 4 ? (i, j) -> c[0] + (i % 2) * .125 : (i, j) -> i < 4 || c[3] == 2 && i >= 24 && i < 28 ? .25 : c[0];
+            tiles.put("/14/" + X + "/" + Y + ".webp", webp(strips));
             try (var layer = new MapterhornElevation(base, away, null, true, 8, 2, Duration.ofSeconds(5))) {
                 Runnable refine = () -> layer.refine(15, 2 * X, 2 * Y, tileOf((float) c[1]));
                 if (c[2] == 1) assertThrows(MissingTerrainException.class, refine::run, Arrays.toString(c));
