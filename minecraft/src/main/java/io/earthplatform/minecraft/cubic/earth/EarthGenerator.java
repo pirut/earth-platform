@@ -619,8 +619,11 @@ public class EarthGenerator extends SurfaceGenerator {
         this.pressure = MemoryPressure.keep(this::shedCaches);
     }
 
-    /** In relief v3 limestone and basalt walls are one rock from top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them. */
-    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT) || super.cliffRock(under); }
+    /**
+     * In relief v3 limestone and basalt walls and the pale and grey ice of glacier fronts, calcite and diorite, are one rock from
+     * top to foot. Older worlds have diorite and basalt under some tops too, and keep the stone below them.
+     */
+    @Override protected boolean cliffRock(BlockState under) { return reliefV3 && (under == DIORITE || under == BASALT || under == CALCITE) || super.cliffRock(under); }
     @Override protected Strata.Layers layers(int x, int z) { return cachedStrata(x, z); }
 
     @Override public String id() { return ID; }
@@ -7095,55 +7098,61 @@ public class EarthGenerator extends SurfaceGenerator {
         // Snow and pale ice lie on packed ice, which would show bright blue down the side of every step.
         if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
             return new Surface(s.biome(), top, top == GRAVEL ? STONE : top, 0, 0, 0, 0, 0, false);
-        boolean lava = s.under() == BASALT && steps >= MountainGround.STEEP, sheer = steps >= MountainGround.SHEER;
+        boolean lava = s.under() == BASALT, sheer = steps >= MountainGround.SHEER;
         if (s.under() != STONE && !lava || s.trees() > 0) return s;
         boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
-        if (steps >= MountainGround.STEEP && (rock || lava || sheer && top == GRAVEL)) {
+        // Where the ground falls at this column: read once, by whichever wall asks first.
+        Fall fall = null;
+        if (steps >= 1 && (rock || lava || sheer && top == GRAVEL)) {
             int kind = maps == null ? EarthMaps.NO_ROCK : rock(x, z);
-            boolean basalt = kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC || lava && (kind == EarthMaps.NO_ROCK || EarthMaps.volcanic(kind));
-            // A cone is told by its shape, and some limestone and gneiss summits, such as the Dachstein, have it: their walls are no lava.
-            if (basalt && top == MOSS) return s;
-            if (basalt || lava) return wall(s, basalt ? MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(x, z, voxel), voxel) : STONE);
+            // A cone is lava whatever the map calls its rock, on faces that break through its ice too.
+            if (lava || kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC || sheer && cone(x, z)) {
+                if (top == MOSS) return s;
+                fall = fall(x, z, voxel);
+                if (sheer || MountainGround.steepBasalt(patches::getValue, x, z, fall.slope(), voxel))
+                    return wall(s, MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
+            }
         }
         if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
         if (lava || !rock && top != GRAVEL) return s;
-        if (paleLimestone(local, x, z, voxel)) {
-            if (sheer) return wall(s, MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(x, z, voxel), voxel));
-            top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
-            return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+        if (coolLimestone(local, x, z, voxel)) {
+            if (fall == null) fall = fall(x, z, voxel);
+            if (MountainGround.mountainside(patches::getValue, x, z, fall.slope(), voxel)) {
+                if (sheer) return wall(s, MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
+                top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
+                return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+            }
         }
         return sheer && rock && top != STONE && top != ANDESITE ? wall(s, STONE) : s;
     }
 
     private static Surface wall(Surface s, BlockState rock) { return new Surface(s.biome(), rock, rock, 0, 0, 0, 0, 0, false); }
 
-    /** Streaks down a wall where water runs, about -1 to 1: drawn out along the way the ground falls, so they stand upright seen from the side. */
-    private double wallStreaks(int x, int z, int voxel) {
+    /** How the survey's ground falls over a few tens of metres round a column: metres to the east and south, and rise per run (0 where the grid has no scale). */
+    private record Fall(double dx, double dz, double slope) {}
+
+    /** The tiles relieved() reads, over a few tens of metres, so that no single step makes a slope. */
+    private Fall fall(int x, int z, int voxel) {
         GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
         double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5), span = Math.max(mpb > 0 ? 24 / mpb : 24, voxel);
-        return MountainGround.streak(patches::getValue, x - 431.7, z + 268.9, dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5),
-                dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span), 7, 150, voxel);
+        double dx = dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5), dz = dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span);
+        return new Fall(dx, dz, mpb > 0 ? Math.hypot(dx, dz) / (2 * span * mpb) : 0);
+    }
+
+    /** Streaks down a wall where water runs, about -1 to 1: drawn out along the way the ground falls, so they stand upright seen from the side. */
+    private double wallStreaks(Fall fall, int x, int z, int voxel) {
+        return MountainGround.wallStreak(patches::getValue, x - 431.7, z + 268.9, fall.dx(), fall.dz(), voxel);
     }
 
     /**
-     * Whether relief v3 draws a column's bare rock or scree as fresh, pale limestone: on mountainsides only. The rock map gives one
-     * class to a whole river basin, so its valley fill and plains count as limestone too, and there the ground stays as it was.
+     * Whether relief v3 draws a column's bare rock or scree as fresh, pale limestone, if it is a {@link MountainGround#mountainside}: the
+     * rock map gives one class to a whole river basin, so its valley fill and plains count as limestone too, and there the ground stays as it was.
      */
-    private boolean paleLimestone(Local local, int x, int z, int voxel) {
+    private boolean coolLimestone(Local local, int x, int z, int voxel) {
         if (local.temperature() >= 9 || maps == null || rock(x, z) != EarthMaps.CARBONATE) return false;
         // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
         double wide = MountainGround.mark(90, voxel);
-        if (local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) >= 6.5) return false;
-        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-        if (!(mpb > 0)) return false;
-        // The tiles relieved() reads, over a few tens of metres, so that no single step makes a slope.
-        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
-        double span = Math.max(24 / mpb, voxel);
-        double dx = dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5), dz = dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span);
-        double share = (Math.hypot(dx, dz) / (2 * span * mpb) - 0.25) / 0.25;
-        if (!(share > 0)) return false;
-        double patch = MountainGround.mark(30, voxel);
-        return share >= 1 || 0.5 + 0.5 * patches.getValue(x / patch + 27.4, z / patch - 66.1) < share;
+        return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5 && !cone(x, z);
     }
 
     /**
@@ -7645,15 +7654,22 @@ public class EarthGenerator extends SurfaceGenerator {
         return !memo.frayValid ? 0 : maps.rock(memo.frayLat, memo.frayLon);
     }
 
-    /** Summits of volcanic cones, by 1024-block cell: x, z and the mean height of the ring round them, or none. */
+    /** Summits of volcanic cones, by 1024-block cell: x, z, the mean height of the ring round them and how uneven that ring is, or none. */
     private final HydroCache<double[]> cones = new HydroCache<>(1 << 16);
     private static final double[] NO_CONE = {};
+    /**
+     * How uneven the ring round a cone may be, as a share of the summit's height over it, where the map shows limestone or gneiss: Elbrus,
+     * Orizaba, Lanín and Karisimbi have places under 0.2, while no lone limestone summit measured, such as Hermon, Athos or the Dachstein, is under 0.219.
+     */
+    private static final double ROUND = 0.21;
 
     /**
      * Whether a column is on the upper slopes of a volcanic cone, such as Fuji, Kilimanjaro, Rainier, Etna, Ararat or
      * Popocatépetl: a lone summit standing well over a kilometre above the land five kilometres round it on every side,
      * with no other high ground in that ring, falling on to its foot ten kilometres out. Peaks in ranges, such as
      * the Matterhorn, Everest and Mont Blanc, have high neighbours and ridges that rise again, and fail the test.
+     * Some lone limestone and gneiss summits, such as the Dachstein, pass it: where the map shows such rock, relief v3
+     * asks for a rounder cone. Any other class may hide a volcano: Etna is mapped as mixed sediment, Taranaki as loose.
      */
     private boolean cone(int x, int z) {
         // Quick stand-in previews stay lightweight and skip the 41-sample volcanic cone elevation scan.
@@ -7666,12 +7682,19 @@ public class EarthGenerator extends SurfaceGenerator {
             double[] c = coneOf((x >> 10) + i, (z >> 10) + j, dem, cones);
             if (c.length == 0) continue;
             double dx = wx - c[0], dz = wz - c[1];
-            if (dx * dx + dz * dz < 5000.0 * 5000.0 && dem.metres(x, z) > c[2]) return true;
+            if (dx * dx + dz * dz < 5000.0 * 5000.0 && dem.metres(x, z) > c[2] && (c[3] < ROUND || !hardRock(x, z))) return true;
         }
         return false;
     }
 
-    /** The volcanic cone a 1024-block cell's search finds: its summit's x and z and the mean height of the ring round it, or none. */
+    /** Whether relief v3 takes the rock map's word that a column is no lava, unless its cone is as round as a volcano's. */
+    private boolean hardRock(int x, int z) {
+        if (!reliefV3 || maps == null) return false;
+        int kind = rock(x, z);
+        return kind == EarthMaps.CARBONATE || kind == EarthMaps.METAMORPHIC;
+    }
+
+    /** The volcanic cone a 1024-block cell's search finds: its summit's x and z, the mean height of the ring round it and that ring's unevenness, or none. */
     private double[] coneOf(int gx, int gz, GlobalElevation dem, HydroCache<double[]> cones) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) gx << 32 | gz & 0xFFFFFFFFL);
         double[] c = cones.get(key);
@@ -7690,7 +7713,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (dem.metres(px + RING_X[k] * 10000, pz + RING_Z[k] * 10000) < m) down++;
             }
             double mean = sum / 8, spread = Math.sqrt(Math.max(0, sq / 8 - mean * mean)), drop = top - mean;
-            c = drop > 1000 && spread < 0.3 * drop && high < top - 600 && down == 8 ? new double[] {px, pz, mean} : NO_CONE;
+            c = drop > 1000 && spread < 0.3 * drop && high < top - 600 && down == 8 ? new double[] {px, pz, mean, spread / drop} : NO_CONE;
             cones.put(key, c);
         }
         return c;
