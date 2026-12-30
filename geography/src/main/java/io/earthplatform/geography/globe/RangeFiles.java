@@ -195,6 +195,16 @@ final class RangeFiles implements AutoCloseable {
         finally { DataWaits.after(); }
     }
 
+    /**
+     * As above, from the edition of the file with the ETag given. An answer with another, as a login page or a file uploaded
+     * again gives, fails this read alone: the terrain waits.
+     */
+    FetchResult fetchResult(URI uri, long offset, int length, String edition) throws IOException, InterruptedException {
+        return fetchResult(uri, offset, length, response -> {
+            if (!edition.equals(response.headers().firstValue("ETag").orElse(""))) throw new MissingTerrainException(what + " server answered " + uri + " with something else, or another edition");
+        });
+    }
+
     private FetchResult transfer(URI uri, long offset, int length, Consumer<HttpResponse<?>> check) throws IOException, InterruptedException {
         if (offset < 0 || length <= 0 || offset > Long.MAX_VALUE - (long) length) {
             throw new IllegalArgumentException("Invalid range " + offset + "+" + length);

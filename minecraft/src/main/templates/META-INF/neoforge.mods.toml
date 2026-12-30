@@ -58,6 +58,8 @@ Canada: High Resolution Digital Elevation Model (HRDEM), Natural Resources Canad
 France: IGN, RGE ALTI (Licence Ouverte / Open Licence 2.0, Etalab).
 Japan: source, Geospatial Information Authority of Japan website (出典：国土地理院ウェブサイト), elevation tiles, processed by Earth Platform (Public Data License 1.0).
 Switzerland and Liechtenstein: swissALTI3D and swissALTIRegio © swisstopo, resampled by Earth Platform. Regional credits in META-INF/CREDITS.md.
+Australia: © Commonwealth of Australia (Geoscience Australia) 2015, DEM of Australia derived from LiDAR 5 metre grid, CC BY 4.0, resampled by Earth Platform.
+Iceland: ÍslandsDEM v1.0, Natural Science Institute of Iceland (Náttúrufræðistofnun), CC BY 4.0, resampled by Earth Platform.
 Helgoland: ATKIS DGM5, ©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert), resampled by Earth Platform.
 Land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium. Zanaga, D. et al. (2022), ESA WorldCover 10 m 2021 v200, doi:10.5281/zenodo.7254221. CC BY 4.0.
 Field boundaries (only in worlds set to real fields): Fields of The World, Global Data 2nd Edition (2024 predictions), Taylor Geospatial and contributors, https://source.coop/ftw/global-data-2e, CC BY 4.0; derived from modified Copernicus Sentinel data. Changed: cut into blocks and given crops.
