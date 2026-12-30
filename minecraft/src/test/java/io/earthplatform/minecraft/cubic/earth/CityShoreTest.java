@@ -201,7 +201,8 @@ class CityShoreTest {
                 var land = plan == null ? null : plan[7+5*16];
                 assertEquals(!pebbles,land != null && land.quayEdge(),"edge " + edge);
                 var water = plan == null ? null : plan[8+5*16];
-                assertEquals(!pebbles,water != null && water.state(SEA-6,1) != null,"edge " + edge);
+                // The mapped sea is dug as it always was; only water the map does not have is left alone.
+                assertEquals(!pebbles || edge == 8,water != null && water.state(SEA-6,1) != null,"edge " + edge);
             }
         }
     }

@@ -210,7 +210,7 @@ final class CityShore {
             // Wet piers and adjacent water use one bed profile, even when an entire
             // voxel is covered by the deck. Posts never excavate their own channel.
             boolean shelf = (f & (OCEAN | SAND)) == OCEAN && influence > 0 && y >= SEA-12 && y <= SEA+6;
-            int sand = shelf ? beachDistance(input,x,z) : 49;
+            int sand = shelf ? beachDistance(rootMap,x,z) : 49;
             int depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
             int bed = shelf ? (int)Math.round(y+Math.min(0,SEA-depth-y)*influence) : y;
             Block sediment = sand <= 48 || (f & SAND) != 0 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
@@ -412,10 +412,9 @@ final class CityShore {
         return 49;
     }
 
-    /** As above, or in worlds with {@link Urban#harbours} to bare ground, which is a beach the city's map does not have. */
+    /** As above, or to bare ground, which is a beach the city's map does not have. */
     private static int beachDistance(Input input,int x,int z) {
         int sand = beachDistance(input.rootMap,x,z);
-        if (!input.harbours) return sand;
         Urban urban = (Urban) input.terrain;
         for (int d=4; d<=48 && d<sand; d+=4) if (bareAt(urban,x,z,d)) return d;
         return sand;
