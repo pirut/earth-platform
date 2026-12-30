@@ -537,15 +537,17 @@ public class MapterhornElevationTest {
 
     /** A coast with a bridge, a stack, a dam, a marsh and a pit, turned round: the pixels are worked on the other way about, and each comes out the same. */
     @Test void theOrderOfThePixelsDoesNotMatter() throws Exception {
-        int all = 2 * SOURCE;
         Height survey = (i, j) -> Math.hypot(i - 90, j - 400) < 5 ? -14 : Math.hypot(i - 300, j - 60) < 9 ? 40 : Math.abs(i - 256 + (j - 256) / 8) < 7 ? 30 : Math.abs(j - 300) < 14 ? Math.min(12, 16 - Math.abs(j - 300))
                 : i < 120 ? (i / 3 + j / 5) % 7 * .5 - 1.5 : i > 400 ? 8 + (i + j) % 5 : 2;
-        java.util.function.BiFunction<Integer, Integer, Integer> cover = (i, j) -> i < 120 && j % 40 > 8 ? WorldCoverSource.CROPLAND : i > 400 ? WorldCoverSource.GRASSLAND
+        java.util.function.BiFunction<Integer, Integer, Integer> land = (i, j) -> i < 120 && j % 40 > 8 ? WorldCoverSource.CROPLAND : i > 400 ? WorldCoverSource.GRASSLAND
                 : Math.abs(i - 256 + (j - 256) / 8) < 9 || Math.abs(j - 300) < 12 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER;
+        // In blocks, as the middle of a coarser pixel lies between two of zoom 15.
+        java.util.function.BiFunction<Integer, Integer, Integer> cover = (i, j) -> land.apply(i & ~3, j & ~3);
         for (int zoom = 15; zoom >= 13; zoom--) for (float today : new float[] {0, -3, -14, .1f, 14}) {
-            int n = zoom == 15 ? 2 : 1, z = zoom;
+            // At zoom 13 one tile is four source tiles of zoom 14, X the east one of them.
+            int n = zoom == 15 ? 2 : 1, z = zoom, u = zoom == 13 ? -1 : SOURCE - 1, v = zoom == 13 ? 2 * SOURCE - 1 : SOURCE - 1;
             float[][] one = coast(survey, cover, zoom, today, 0, 0, n, n);
-            float[][] other = coast((i, j) -> survey.at(SOURCE - 1 - i, SOURCE - 1 - j), (i, j) -> cover.apply(SOURCE - 1 - i, SOURCE - 1 - j), zoom, today, 0, 0, n, n);
+            float[][] other = coast((i, j) -> survey.at(u - i, v - j), (i, j) -> cover.apply(u - i, v - j), zoom, today, 0, 0, n, n);
             for (int k = 0; k < n * n; k++) for (int at = 0; at < SIZE * SIZE; at++)
                 assertEquals(one[k][at], other[n * n - 1 - k][SIZE * SIZE - 1 - at], 0, "zoom " + z + ", today " + today + ", tile " + k + " at " + at % SIZE + "," + at / SIZE);
         }

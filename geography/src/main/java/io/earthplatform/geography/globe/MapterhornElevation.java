@@ -52,9 +52,13 @@ import java.util.function.Supplier;
  * and the composite stays: otherwise the basins would be ground, level with the quays. Readings down to
  * {@link #DEEP} over the composite's open sea are told the same way, as some surveys have patches of it some metres down.
  *
+ * Along many shores the composite swings a few centimetres round 0, so its water up to {@link #NEAR_SEA} above 0 stays too.
+ *
  * <p>Some surveys keep the decks of bridges, which would dam the water below. So the composite's sea also stays under what
- * stands high between water on both sides ({@link Surroundings#deck}), unless the land cover has mostly ground on it: water
- * and built-up land can be a bridge. Piers and breakwaters up to {@link #TALL} stay, and so do skerries with grass or rock on them.
+ * stands high between water on both sides, falls straight to it, and has something built near or runs on level
+ * ({@link Surroundings#deck}). Rocks, dams, piers and most breakwaters are none of these and stay. Where the composite has a sound
+ * as low ground, a bridge that is one beyond doubt goes down to the survey's water. Where a survey has already taken a bridge away,
+ * the sea bed under it stays ({@link Surroundings#crossing}).
  *
  * <p>A listed tile the server lacks (404) leaves the composite. Any other answer that is not a sound tile
  * fails the places that need it until it is asked for again, and nothing else.
@@ -117,7 +121,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     static final float TALL = 10;
     /** Above this no dam is known: what stands so high need not fall straight to the water, and over the composite's land only this is a bridge. */
     private static final float NO_DAM = 15;
-    /** Metres a deck must stand over the composite's land to be taken away there, where the composite has a sound as low ground. */
+    /** Metres a bridge must stand over the composite's land to be taken away there, where the composite has a sound as low ground. */
     private static final float CLEAR = 10;
     /** The highest the composite has a sound as ground: 14 m in the Little Belt. */
     private static final float LOW_LAND = 20;
@@ -227,7 +231,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
                 if (round == null) round = new Surroundings(zoom, x, y, readings.metres, readings.near, values);
                 if (metres <= HIGH_WATER && water(round.cover(at))) continue;
                 if (mayBeBridge(metres, own)) {
-                    float below = round.deck(at, own > NEAR_SEA);
+                    float below = round.deck(at, own);
                     if (!Float.isNaN(below)) {
                         if (own <= NEAR_SEA) continue;
                         metres = below;
@@ -250,7 +254,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
     /** Whether what lies round a pixel, or the land cover there, can change what it takes: at the composite's sea and its bed, and at a bridge over what it has as low ground. */
     private static boolean coverDecides(float metres, float own, byte near) {
         // Along many shores the composite swings a few centimetres round 0. Its water a little above 0 stays like that a little below, unless the survey has it lower.
-        if (own > 0) return metres > HIGH_WATER ? own <= NEAR_SEA || own <= LOW_LAND && metres - own > CLEAR : own <= NEAR_SEA && metres > own;
+        if (own > 0) return metres > HIGH_WATER ? own <= LOW_LAND : own <= NEAR_SEA && metres > own;
         if (metres > NEAR_SEA) return true;
         // Off Barcelona the survey has discs of the sea at -3.25 m. A pond in a polder looks the same, but there the composite is never exactly 0.
         if (metres <= -NEAR_SEA) return own == 0 && metres >= DEEP;
@@ -293,8 +297,8 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             this.near = near;
             this.own = own;
             int near0 = MapterhornElevation.reach(zoom);
-            // Twice as far as for heights near 0: a wide deck's one side from its other.
-            this.span = 2 * near0 + 1;
+            // A good deal further than for heights near 0: a wide deck's one side from its other, and by Cadiz across a pylon's hill on a slant.
+            this.span = 5 * near0 / 2 + 1;
             this.foot = Math.max(2, near0 * 5 / 16);
             this.steep = Math.max(1, near0 / 16);
             this.reach = span + foot;
@@ -330,20 +334,23 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
          * as a deck does. The heights are looked at first, so that the land cover is asked only where it can matter. Only rows
          * and columns, as on no other line do both waters lie outside a tile of high ground: such a tile is known to have no bridge.
          *
-         * @param overLand the composite has ground here, so only a bridge that is one beyond doubt counts
+         * @param today what the composite has: over ground of its own only a bridge that is one beyond doubt counts
          */
-        float deck(int at, boolean overLand) {
+        float deck(int at, float today) {
+            if (!narrow(at)) return Float.NaN;
             if (wide == null) look(at);
+            boolean overLand = today > NEAR_SEA;
+            float tallest = overLand ? Math.max(NO_DAM, today + CLEAR) : TALL;
             int i = at % SIZE + reach, j = at / SIZE + reach, middle = j * width + i, usual = MapterhornElevation.reach(zoom) + 2, most = overLand ? usual : span;
             if (count(tall, width + 1, i - most, j - most, 2 * most + 1) == 0) return Float.NaN;
             for (int step = 1; step <= width; step += width - 1) {
                 int left = low(middle, -step, most), right = low(middle, step, most);
-                if (left + right > most || highest(middle, step, most, most) <= (overLand ? NO_DAM : TALL)) continue;
+                if (left + right > most || highest(middle, step, most, most) <= tallest) continue;
                 left = shore(middle, -step, most, left);
                 right = shore(middle, step, most, right);
                 if (left + right > most) continue;
                 float highest = highest(middle, step, left, right);
-                if (highest <= (overLand ? NO_DAM : left + right <= usual ? TALL : VERY_TALL)) continue;
+                if (highest <= (overLand || left + right <= usual ? tallest : VERY_TALL)) continue;
                 if ((overLand || highest <= NO_DAM) && Math.max(slope(middle, -step, left), slope(middle, step, right)) > steep) continue;
                 int like = 0;
                 for (int k = 1 - left; k < right; k++) like += likeDeck(coverAt(middle + k * step)) ? 1 : -1;
@@ -357,7 +364,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
          * as near as a bridge is wide and only such heights between.
          */
         boolean crossing(int at) {
-            if (cover(at) != WorldCoverSource.BUILT_UP) return false;
+            if (!narrow(at) || cover(at) != WorldCoverSource.BUILT_UP) return false;
             if (wide == null) look(at);
             int most = MapterhornElevation.reach(zoom) + 2, middle = (at / SIZE + reach) * width + at % SIZE + reach;
             for (int step = 1; step <= width; step += width - 1) {
@@ -365,6 +372,20 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
                 if (left + right <= most && highest(middle, step, left, right) <= NEAR_SEA) return true;
             }
             return false;
+        }
+
+        /** Whether, as far as the tile's own heights tell, a pixel lies between two waters as near as a bridge's: if not, nothing round the tile is read for it. */
+        private boolean narrow(int at) {
+            int i = at % SIZE, j = at / SIZE;
+            return apart(at, 1, i, SIZE - 1 - i) || apart(at, SIZE, j, SIZE - 1 - j);
+        }
+
+        /** The same along one line, with so many pixels of the tile before and after this one; past those there may be water. */
+        private boolean apart(int at, int step, int before, int after) {
+            int left = 1, right = 1;
+            while (left <= before && left < span && !low(metres[at - left * step])) left++;
+            while (right <= after && left + right <= span && !low(metres[at + right * step])) right++;
+            return left + right <= span;
         }
 
         /** Whether a height may be the water's by itself. One of a neighbour that does not exist, NaN, is not. */
@@ -429,7 +450,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
          * direction where that is furthest, from the place {@code across} and {@code along} a pixel and within {@link #reach} of the pixel.
          */
         private int level(int i, int j, int across, int along) {
-            int far = span - 1, step = Math.max(1, far / 32), change = Math.max(1, 16 / far), most = 0;
+            int far = 2 * MapterhornElevation.reach(zoom), step = Math.max(1, far / 32), change = Math.max(1, 16 / far), most = 0;
             float middle = top((j + along) * width + i + across);
             for (int direction = 0; direction < 16; direction++) {
                 double right = StrictMath.cos(direction * Math.PI / 16), down = StrictMath.sin(direction * Math.PI / 16);
@@ -463,7 +484,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             for (int at = first; at < metres.length; at++) {
                 int i = at % SIZE, j = at / SIZE;
                 if (i >= reach && i < SIZE - reach && j >= reach && j < SIZE - reach) continue;
-                if (!Float.isNaN(metres[at]) && mayBeBridge(metres[at], own[at]) && coverDecides(metres[at], own[at], near[at])) wantRound(wanted, i, j, reach);
+                if (!Float.isNaN(metres[at]) && mayBeBridge(metres[at], own[at]) && coverDecides(metres[at], own[at], near[at]) && narrow(at)) wantRound(wanted, i, j, reach);
             }
             wide = around(zoom, x, y, metres, reach, wanted);
             int side = width + 1;
