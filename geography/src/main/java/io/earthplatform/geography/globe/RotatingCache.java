@@ -88,11 +88,20 @@ public final class RotatingCache<K, V> {
      * map lock and publishes the result, while concurrent waiters block on its future instead of duplicating work.
      */
     public static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier) {
+        return singleFlight(inflight, key, supplier, () -> {});
+    }
+
+    /**
+     * As {@link #singleFlight(ConcurrentHashMap, Object, Supplier)}; {@code beforeWaiting} runs on a caller that is about
+     * to wait for another's unfinished flight, and may throw instead of letting it wait.
+     */
+    public static <K, V> V singleFlight(ConcurrentHashMap<K, CompletableFuture<V>> inflight, K key, Supplier<V> supplier,
+            Runnable beforeWaiting) {
         CompletableFuture<V> existing = inflight.get(key);
-        if (existing != null) return join(existing);
+        if (existing != null) return join(existing, beforeWaiting);
         CompletableFuture<V> own = new CompletableFuture<>();
         existing = inflight.putIfAbsent(key, own);
-        if (existing != null) return join(existing);
+        if (existing != null) return join(existing, beforeWaiting);
         try {
             V result = supplier.get();
             own.complete(result);
@@ -105,7 +114,8 @@ public final class RotatingCache<K, V> {
         }
     }
 
-    private static <V> V join(CompletableFuture<V> future) {
+    private static <V> V join(CompletableFuture<V> future, Runnable beforeWaiting) {
+        if (!future.isDone()) beforeWaiting.run();
         try {
             return future.join();
         } catch (CompletionException error) {

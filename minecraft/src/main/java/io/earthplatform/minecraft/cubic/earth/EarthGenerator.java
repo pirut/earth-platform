@@ -5966,6 +5966,19 @@ public class EarthGenerator extends SurfaceGenerator {
         return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
     }
 
+    /**
+     * With fields, what another thread is making for a column may wait up to {@link FieldRules#PATIENCE} for each square
+     * it loads, and the server thread must not wait with it: it is told to ask again, unless every square under the column
+     * and the columns beside it that it reads is in memory. Those that are not are set loading.
+     */
+    @Override protected void joining(int chunkX, int chunkZ) {
+        FieldRules rules = fields;
+        if (rules == null || !"Server thread".equals(Thread.currentThread().getName())) return;
+        if (!rules.ready((chunkX << 4) - 1, (chunkZ << 4) - 1, 18)) {
+            throw new MissingTerrainException("Field shapes here are not loaded yet");
+        }
+    }
+
     @Override protected long lackMark() {
         FieldRules rules = fields;
         return rules == null ? 0 : rules.lackMark();

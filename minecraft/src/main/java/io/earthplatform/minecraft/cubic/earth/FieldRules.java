@@ -44,8 +44,9 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  *
  * <p>A square is loaded on its own thread, and ground waits {@value #PATIENCE} ms for it at most; after that the cube or
  * column is tried again later, while the load goes on. A failed load is tried again, less and less often, and near
- * ground waits through it. Only once nothing at all has come from the host for {@value #SILENCE} ms of asking is ground
- * made as green farmland; the first square that comes from the host ends that. Nothing made so is kept as an answer, but cubes saved
+ * ground waits through it. It is made as green farmland only once nothing at all has come from the host for
+ * {@value #SILENCE} ms of asking, or once one square has failed for as long, while others may load; a square that comes
+ * from the host ends the first, and loading that square the second. Nothing made so is kept as an answer, but cubes saved
  * in the meantime stay green. Offline, and where the file stays unreadable, the ground is green at once and stays so. A
  * far column never waits for a host that fails: it is made without the fields and marked to be made again. The server
  * thread never waits.
@@ -82,6 +83,13 @@ final class FieldRules {
     static final long FIRST_PAUSE = 5_000, SHORT_PAUSE = 15_000, LONGEST_PAUSE = 240_000;
     /** How long ground waits for a square on its way, and how long nothing must come from the host for it to be away. */
     static final long PATIENCE = 2_000, SILENCE = 60_000;
+    /**
+     * The longest there may be between two asks of one stretch of failures: well above the longest a cube waits before
+     * it is tried again, which is a minute.
+     */
+    static final long ASKING = 3 * SILENCE;
+    /** The fewest times a square has failed before ground over it is made without it. */
+    private static final int SQUARE_TRIES = 3;
     /** The longest ground made without fields is used again before it is made afresh, in milliseconds. */
     private static final long KEPT_LACKING = 10_000;
     /** How often a square whose file does not read is asked for before it is taken to have none. */
@@ -269,7 +277,15 @@ final class FieldRules {
 
     private record Recent(long key, Lookup lookup) {}
 
-    private record Failure(long until, long pause, String why) {}
+    /**
+     * A square that has not loaded: when it may be asked for again and how long that pause is, when its stretch of
+     * failures began and last went on, how often it failed in it, and whether a good square has already had it asked for
+     * ahead of its pause.
+     */
+    private record Failure(long until, long pause, String why, long first, long last, int tries, boolean released) {
+        /** Whether this square alone has failed long enough for ground to be made without it. */
+        boolean givenUp() { return tries >= SQUARE_TRIES && last - first >= SILENCE; }
+    }
 
     /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
     private record Loading(CompletableFuture<Lookup> lookup, long started) {}
@@ -344,6 +360,8 @@ final class FieldRules {
     private long silentSince = -1, lastSilent, lastAnswer = Long.MIN_VALUE;
     private volatile boolean away;
     private volatile long answers;
+    /** Whether a load has failed since a square last came from the host, and whether the host was away in that time. */
+    private boolean failedSince, wasAway;
     /** Each cube column's plots as its near cubes were decided, by column in the chunk. */
     private final RotatingCache<Long, Plot[]> plots = new RotatingCache<>(MOST_COLUMNS);
     private final ThreadLocal<Recent> recent = new ThreadLocal<>();
@@ -827,10 +845,10 @@ final class FieldRules {
 
     /** Whether ground over a square that cannot be had just now is made without it. */
     private boolean without(long key) {
-        if (!away) return false;
+        Failure failed = failures.get(key);
+        if (!away && (failed == null || !failed.givenUp())) return false;
         if (!"Server thread".equals(Thread.currentThread().getName())) return true;
         // The server thread is told to ask again while the square is asked for, or is due to be.
-        Failure failed = failures.get(key);
         return failed != null && clock.getAsLong() < failed.until && !loading.containsKey(key);
     }
 
@@ -936,23 +954,43 @@ final class FieldRules {
                 }
             } else if (heard) answered(false);
             else silent(began);
-            long pause = failed == null ? FIRST_PAUSE : Math.min(failed.pause * 2, away ? LONGEST_PAUSE : SHORT_PAUSE);
-            if (failures.size() >= MOST_COLUMNS) failures.clear();
-            failures.put(key, new Failure(clock.getAsLong() + pause, pause, missing.getMessage()));
+            failed(key, began, missing.getMessage());
             throw missing;
         }
     }
 
-    /** Something came from the host; where it was a square, the others left alone are asked for at once. */
+    /** Notes a square's failure and how long it is left alone. */
+    private synchronized void failed(long key, long began, String why) {
+        failedSince = true;
+        long now = clock.getAsLong();
+        Failure before = failures.get(key);
+        // Its failures are counted while it is asked: one long after the last starts them anew.
+        boolean anew = before == null || !before.givenUp() && began - before.last > ASKING;
+        long first = anew ? now : before.first;
+        int tries = anew ? 1 : before.tries + 1;
+        boolean givenUp = tries >= SQUARE_TRIES && now - first >= SILENCE;
+        long pause = anew ? FIRST_PAUSE : Math.min(before.pause * 2, away || givenUp ? LONGEST_PAUSE : SHORT_PAUSE);
+        if (failures.size() >= MOST_COLUMNS) failures.clear();
+        failures.put(key, new Failure(now + pause, pause, why, first, now, tries, !anew && before.released));
+    }
+
+    /**
+     * Something came from the host, so it is not away. Where it was a square and loads had failed, the squares left alone
+     * are asked for again: after the host was away, all of them afresh; else each once ahead of its pause, so that one
+     * which fails by itself keeps its count and is asked for less and less often.
+     */
     private synchronized void answered(boolean loaded) {
         lastAnswer = clock.getAsLong();
-        if (silentSince < 0) return;
         silentSince = -1;
         away = false;
-        if (loaded) {
+        if (!loaded || !failedSince) return;
+        failedSince = false;
+        answers++;
+        if (wasAway) {
+            wasAway = false;
             failures.clear();
-            answers++;
-        }
+        } else failures.replaceAll((key, failed) -> failed.released ? failed
+                : new Failure(lastAnswer, failed.pause, failed.why, failed.first, failed.last, failed.tries, true));
     }
 
     /** A load that began then got nothing from the host. */
@@ -961,9 +999,9 @@ final class FieldRules {
         if (began < lastAnswer) return;
         long now = clock.getAsLong();
         // Silence is counted while the host is asked: a failure long after the last one starts it anew.
-        if (silentSince < 0 || !away && began - lastSilent > SILENCE) silentSince = began;
+        if (silentSince < 0 || !away && began - lastSilent > ASKING) silentSince = began;
         lastSilent = now;
-        if (now - silentSince >= SILENCE) away = true;
+        if (now - silentSince >= SILENCE) away = wasAway = true;
     }
 
     /** Loads a square on its own thread, unless it was lately refused. */
