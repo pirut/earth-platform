@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
@@ -328,15 +329,31 @@ public final class BuildingHeightSource implements AutoCloseable {
         return header;
     }
 
-    /** Whether the disk cache has a file for the header, or for the tile that holds a place on the map. */
+    /** Tiles whose file on disk is no good: it could not be read, or a download could not be written to it. */
+    private final Set<Long> unsaved = ConcurrentHashMap.newKeySet();
+
+    /** Whether the disk cache has a file for the header, or for the tile that holds a place on the map, good or not. */
     boolean headerOnDisk() { return cache != null && Files.isRegularFile(cache.resolve("header.bin"), LinkOption.NOFOLLOW_LINKS); }
 
     boolean onDisk(double latitude, double longitude) {
+        long index = tileAt(latitude, longitude);
+        return index == NO_TILE || cachedTile(index);
+    }
+
+    /** Whether the tile that holds a place was really written to the disk cache or read back from it, as far as is known. */
+    boolean stored(double latitude, double longitude) {
+        long index = tileAt(latitude, longitude);
+        return index == NO_TILE || cachedTile(index) && !unsaved.contains(index);
+    }
+
+    /** Past the map's edge, where there is nothing to read. */
+    private static final long NO_TILE = -1;
+
+    /** Only once {@link #layout} is known, as whoever numbers the map's parts must. */
+    private long tileAt(double latitude, double longitude) {
         HeightTiff tiff = header;
-        if (tiff == null) return false;
         long x = column(tiff.west(), tiff.cellWidth(), longitude), y = row(tiff.north(), tiff.cellHeight(), latitude);
-        // Past the map's edge there is nothing to read.
-        return x >= tiff.width() || y < 0 || y >= tiff.height() || cachedTile(y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth());
+        return x >= tiff.width() || y < 0 || y >= tiff.height() ? NO_TILE : y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth();
     }
 
     /** Whether the server can't be reached at all, which {@link HostBackoff} watches: it says at once when it is back. */
@@ -636,8 +653,10 @@ public final class BuildingHeightSource implements AutoCloseable {
             in.get(stored);
             float[] tile = tiff.decode(stored);
             files.diskHits.incrementAndGet();
+            unsaved.remove(index);
             return tile;
         } catch (IOException | RuntimeException corrupt) {
+            unsaved.add(index);
             discard(cached);
             return null;
         }
@@ -696,7 +715,8 @@ public final class BuildingHeightSource implements AutoCloseable {
                     continue;
                 }
                 failedUntil.remove(tile[0]);
-                if (cache != null) store(cache.resolve("tile-" + tile[0] + ".bin"), sealed(TILE_MAGIC, stored));
+                if (cache != null && store(cache.resolve("tile-" + tile[0] + ".bin"), sealed(TILE_MAGIC, stored))) unsaved.remove(tile[0]);
+                else unsaved.add(tile[0]);
                 done.accept(tile[0], metres);
             }
         }
@@ -823,17 +843,20 @@ public final class BuildingHeightSource implements AutoCloseable {
 
     /**
      * Saves a cache file. A damaged file that is held open can survive the usual replace, which keeps
-     * what is there, so that one is written over where it lies if the system allows.
+     * what is there, so that one is written over where it lies if the system allows. Says whether the file now holds
+     * these bytes.
      */
-    private static void store(Path path, byte[] bytes) {
+    private static boolean store(Path path, byte[] bytes) {
         // Save also reports success when it keeps a file already there (one held open on Windows).
         boolean taken = Files.exists(path, LinkOption.NOFOLLOW_LINKS);
-        if (DiskCache.save(path, bytes) && !taken) return;
+        if (DiskCache.save(path, bytes) && !taken) return true;
         try {
-            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && !Arrays.equals(Files.readAllBytes(path), bytes))
-                Files.write(path, bytes);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return false;
+            if (!Arrays.equals(Files.readAllBytes(path), bytes)) Files.write(path, bytes);
+            return true;
         } catch (IOException | RuntimeException held) {
             // Read again from the server next time.
+            return false;
         }
     }
 

@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -56,10 +57,10 @@ public final class BuildingHeightMap implements AutoCloseable {
     /** Sheets that could not be had, and when to ask again. */
     private final Map<Long, Wait> waits = new ConcurrentHashMap<>();
     /**
-     * Sheets known to be in the disk cache, which come back in a moment whenever they are dropped from memory. False
-     * for one whose file turned out bad, which is not relied on again.
+     * Sheets known to be in the disk cache, as they were written to it or read from it, which come back in a moment
+     * whenever they are dropped from memory. One whose file turns out bad leaves until there is a good one.
      */
-    private final Map<Long, Boolean> saved = new ConcurrentHashMap<>();
+    private final Set<Long> saved = ConcurrentHashMap.newKeySet();
     private final AtomicLong order = new AtomicLong();
     private final ThreadPoolExecutor reader = thread("Earth saved building heights"), downloader = thread("Earth building heights");
     private final AtomicBoolean unsaved = new AtomicBoolean();
@@ -241,13 +242,12 @@ public final class BuildingHeightMap implements AutoCloseable {
      * has room for, bringing it in would push out what other work waits for, on and on.
      */
     public boolean ready(long[] keys) {
-        boolean ready = true;
-        for (long key : keys) {
-            if (kept(key) || Boolean.TRUE.equals(saved.get(key)) && !waiting(key)) continue;
-            ready = false;
-            request(new long[] {key});
-        }
-        return ready;
+        long[] missing = new long[keys.length];
+        int gone = 0;
+        for (long key : keys) if (!kept(key) && (!saved.contains(key) || waiting(key))) missing[gone++] = key;
+        // All at once, so that neighbours come in one download.
+        if (gone > 0) request(Arrays.copyOf(missing, gone));
+        return gone == 0;
     }
 
     private boolean waiting(long key) {
@@ -349,23 +349,31 @@ public final class BuildingHeightMap implements AutoCloseable {
         }
     }
 
-    /** Whether the disk cache has a file for a sheet, which is one tile of the map. */
-    private boolean onDisk(long key) {
+    /**
+     * Whether the disk cache has a file for a sheet, which is one tile of the map, and with {@code good} one that was
+     * really written or read. Asks by the sheet's first cell on the map, as the middle of a sheet cut off by the map's
+     * edge can lie outside.
+     */
+    private boolean onDisk(long key, boolean good) {
         if (key == FIRST) return source.headerOnDisk();
         Grid known = grid;
-        int column = Math.clamp((key >> 32) * SIDE + SIDE / 2, known.first, known.last), row = (int) key * SIDE + SIDE / 2;
-        return row < known.row(90) || row > known.row(-90) || source.onDisk(known.middle(row), known.inside(column));
+        int left = (int) (key >> 32) * SIDE, top = (int) key * SIDE;
+        int column = Math.max(left, known.first), row = Math.max(top, known.row(90));
+        // Past a pole or the date line there is nothing to read.
+        if (column > Math.min(left + SIDE - 1, known.last) || row > Math.min(top + SIDE - 1, known.row(-90))) return true;
+        double latitude = known.middle(row), longitude = known.inside(column);
+        return good ? source.stored(latitude, longitude) : source.onDisk(latitude, longitude);
     }
 
     private void finish(Load load, boolean read) {
-        boolean file = !closed && onDisk(load.key);
-        if (read && file) saved.putIfAbsent(load.key, true);
         // One that was downloaded and could not be saved is not downloaded again and again either.
-        if (read && file) waits.remove(load.key);
-        else if (!closed) {
+        if (read && !closed && onDisk(load.key, true)) {
+            saved.add(load.key);
+            waits.remove(load.key);
+        } else if (!closed) {
             Wait before = waits.get(load.key);
             int failures = before == null ? 1 : before.failures + 1;
-            long pause = !source.online() && !file ? Long.MAX_VALUE / 2 : source.unreachable() ? source.retryNanos
+            long pause = !source.online() && !onDisk(load.key, false) ? Long.MAX_VALUE / 2 : source.unreachable() ? source.retryNanos
                     : Math.max(source.pause(), BuildingHeightSource.pauseAfter(failures, source.retryNanos, 2, LONGEST_WAIT));
             if (waits.size() >= MOST_WAITS) waits.clear();
             waits.put(load.key, new Wait(System.nanoTime() + pause, failures));
@@ -384,7 +392,7 @@ public final class BuildingHeightMap implements AutoCloseable {
         try { read = load.key == FIRST ? layout(true) : read(load.key, 1, true); }
         catch (RuntimeException unreadable) { /* Not to be had from disk, then. */ }
         catch (OutOfMemoryError full) { noRoom = true; }
-        if (!read && !noRoom) saved.computeIfPresent(load.key, (key, was) -> false);
+        if (!read && !noRoom) saved.remove(load.key);
         if (read || noRoom || closed) finish(load, read);
         else if (source.online()) {
             load.unsaved = true;

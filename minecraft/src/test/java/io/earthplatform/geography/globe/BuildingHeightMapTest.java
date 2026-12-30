@@ -1,20 +1,26 @@
 package io.earthplatform.geography.globe;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.earthplatform.geography.globe.BuildingHeightMap.Cells;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -274,8 +280,8 @@ class BuildingHeightMapTest {
         }
     }
 
-    /** A map of 52 sheets, which is more than memory keeps. */
-    private static HeightMapFixture country() throws Exception { return new HeightMapFixture(WEST, CELL, 13 * 512, 4 * 512, BuildingHeightMapTest::height); }
+    /** A map of 52 sheets, which is more than memory keeps. The last of each row and column are cut off early. */
+    private static HeightMapFixture country() throws Exception { return new HeightMapFixture(WEST, CELL, 12 * 512 + 100, 3 * 512 + 100, BuildingHeightMapTest::height); }
 
     /** A place in each of its sheets. */
     private static List<double[]> all() {
@@ -307,15 +313,24 @@ class BuildingHeightMapTest {
         try (var files = Files.walk(cache)) { return files.filter(f -> f.endsWith("header.bin")).findFirst().orElseThrow().getParent(); }
     }
 
+    /** Takes away the right to change a folder's files, or skips the test where there is no such thing, and gives the rights it had. */
+    private static Set<PosixFilePermission> readOnly(Path folder) throws Exception {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "no POSIX permissions");
+        var before = Files.getPosixFilePermissions(folder);
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
+        return before;
+    }
+
     @Test void aSheetThatCannotBeSavedIsNotCountedAsSavedNorFetchedOverAndOver() throws Exception {
         // Within the wait after a sheet that could not be saved, and once that is over.
         for (long retry : new long[] {Duration.ofMinutes(1).toNanos(), 0}) try (var server = country(); var map = server.map(cache.resolve("retry" + retry), true, retry)) {
             awaitReady(map, place(5, 5));
             Path folder = saved(cache.resolve("retry" + retry));
-            var before = Files.getPosixFilePermissions(folder);
-            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
+            var before = readOnly(folder);
             try {
-                for (double[] place : all().subList(1, 52)) awaitReady(map, place);
+                assumeFalse(Files.isWritable(folder), "running with rights that ignore permissions");
+                // The cut-off sheets first, so that they are the ones dropped from memory.
+                for (double[] place : all().subList(1, 52).reversed()) awaitReady(map, place);
                 if (retry == 0) map.hold();
                 int asked = server.requests.get(), ready = 0;
                 for (int i = 0; i < 50; i++, Thread.sleep(2)) {
@@ -328,7 +343,43 @@ class BuildingHeightMapTest {
         }
     }
 
-    /** A file that is there but can't be read counts as saved until it is looked at, and never again. */
+    /** The file is there all along, so only the source knows that nothing was written to it. */
+    @Test void aBadFileThatCannotBeReplacedIsNotDownloadedAtEveryTurn() throws Exception {
+        try (var server = country()) {
+            try (var map = server.map(cache, true)) { for (double[] place : all()) awaitReady(map, place); }
+            Path folder = saved(cache), bad = folder.resolve("tile-0.bin");
+            Files.write(bad, new byte[] {1});
+            var before = readOnly(folder);
+            Files.setPosixFilePermissions(bad, PosixFilePermissions.fromString("r--------"));
+            try (var map = server.map(cache, true, Duration.ofMinutes(1).toNanos())) {
+                assumeFalse(Files.isWritable(folder), "running with rights that ignore permissions");
+                int asked = server.requests.get();
+                for (int turn = 0; turn < 4; turn++) for (double[] place : all()) {
+                    if (turn == 0) awaitReady(map, place);
+                    else map.ready(map.needs(List.of(place), 0));
+                    map.cells(List.of(place), 0, 10_000);
+                }
+                assertFalse(map.ready(map.needs(List.of(place(5, 5)), 0)), "neither in memory nor saved");
+                assertEquals(asked + 1, server.requests.get());
+                assertArrayEquals(new byte[] {1}, Files.readAllBytes(bad));
+            } finally { Files.setPosixFilePermissions(folder, before); }
+        }
+    }
+
+    @Test void neighboursThatAreWaitedForComeInOneDownload() throws Exception {
+        try (var server = country(); var map = server.map(cache, true)) {
+            awaitReady(map, place(5, 5));
+            for (int row = 0; row < 3; row++) for (int column = 1; column < 11; column += 2) {
+                long[] pair = map.needs(List.of(place(512 * column + 500, 512 * row + 5), place(512 * column + 520, 512 * row + 5)), 0);
+                assertEquals(2, pair.length);
+                int asked = server.requests.get();
+                for (long end = System.nanoTime() + 20_000_000_000L; !map.ready(pair); Thread.sleep(2)) assertTrue(System.nanoTime() < end, "never ready");
+                assertEquals(1, server.requests.get() - asked, "row " + row + ", column " + column);
+            }
+        }
+    }
+
+    /** A file that is there but can't be read counts as saved until it is looked at, and again once a good one is written. */
     @Test void aSavedSheetThatTurnsOutBadIsFetchedAgain() throws Exception {
         try (var server = country(); var map = server.map(cache, true, 0)) {
             for (double[] place : all()) awaitReady(map, place);
@@ -339,6 +390,10 @@ class BuildingHeightMapTest {
             int asked = server.requests.get();
             assertEquals(height(5, 5), whole(map, List.of(place(5, 5)), 0).decimetres(5, 5));
             assertEquals(asked + 1, server.requests.get());
+            for (double[] place : all()) whole(map, List.of(place), 0);
+            asked = server.requests.get();
+            for (double[] place : all()) assertTrue(map.ready(map.needs(List.of(place), 0)), "saved again, though memory has not room for all");
+            assertEquals(asked, server.requests.get());
         }
     }
 
