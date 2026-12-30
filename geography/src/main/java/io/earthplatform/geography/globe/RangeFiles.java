@@ -30,6 +30,8 @@ import java.util.function.Consumer;
  */
 final class RangeFiles implements AutoCloseable {
     interface Load<T> { T get() throws IOException, InterruptedException; }
+    /** Passed by every transfer, retries included, once it has its slot and right before it asks the server. */
+    interface Gate { void pass() throws InterruptedException; }
 
     /** Response-validation failure on HTTP 206 (missing/malformed Content-Range or unexpected length); tile-specific, not a host transport outage. */
     static final class InvalidRangeResponseException extends IOException {
@@ -88,6 +90,8 @@ final class RangeFiles implements AutoCloseable {
     private final Semaphore transfers;
     private final ExecutorService executor;
     private volatile boolean closed;
+    /** Lets a source keep its transfers back for a while. */
+    volatile Gate gate = () -> {};
     private final boolean strict;
     final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), failures = new AtomicLong();
 
@@ -230,6 +234,7 @@ final class RangeFiles implements AutoCloseable {
             HostBackoff.reachable(uri, what);
             transfers.acquire();
             try {
+                gate.pass();
                 checkEdition();
                 // Asked again: a host can go down while this transfer waited its turn.
                 HostBackoff.reachable(uri, what);
