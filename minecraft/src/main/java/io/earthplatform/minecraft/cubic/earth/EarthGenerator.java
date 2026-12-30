@@ -8852,12 +8852,15 @@ public class EarthGenerator extends SurfaceGenerator {
     /** The forest of a climate: rainforest, bamboo, dry tropical woodland, pine, oak, birch, dark oak, cherry or taiga. */
     private Surface forest(Local local, double patch, int x, int z, int y, int voxel, ModdedBiomes modded) {
         if (forestV2 && EarthForestV2.aboveTreeLine(local)) return clearing(x, z, y, local, false, patch, false, 0, voxel, modded);
+        // The tree line has woods of its own. Old growth and giants are measured near only, so there they would stand
+        // on other ground than the same woods from afar.
+        boolean treeLine = (forestV2 || greenTreeLine) && (local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE);
         // Giant sequoias and coast redwoods among old conifers, on duff, in the real groves.
-        if (sequoias(x, z, y, voxel)) {
+        if (!treeLine && sequoias(x, z, y, voxel)) {
             boolean redwood = canopy == null || local.rain() < 1500 || local.temperature() >= 10.5;
             return new Surface(redwood ? modded.redwoodForest : modded.oldGrowthConifer, patch > -0.2 ? PODZOL : GRASS, DIRT, 70, 7, 0, 90, 100, true, Tree.SEQUOIA);
         }
-        if (oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
+        if (!treeLine && oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
             return new Surface(modded.oldGrowthConifer, patch > 0.3 ? PODZOL : GRASS, DIRT, 80, 8, 0, 110, 120, true);
         if (forestV2) {
             EarthRegionalWoods.Country country = country(x, z, local);
@@ -8875,8 +8878,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Forest near the treeline is the taiga's and the forest type map's kinds whatever the canopy map reads, or reads not:
         // the reading only thins it, so neither snow nor kind changes round a clearing or with the distance.
-        boolean treeLine = local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE;
-        if (!treeLine || !forestV2 && !greenTreeLine) return climateForest(local, patch, x, z, modded);
+        if (!treeLine) return climateForest(local, patch, x, z, modded);
         // The last trees have snow under them where the open ground beside them has, and where it is so cold that all taiga does.
         boolean snowy = coldSnowy(x, z, local);
         if (snowy && !forestV2) return climateForest(local, patch, x, z, modded);

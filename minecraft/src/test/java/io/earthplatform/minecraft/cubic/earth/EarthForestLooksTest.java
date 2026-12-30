@@ -77,6 +77,59 @@ class EarthForestLooksTest {
         }
     }
 
+    /**
+     * From glaciers to warm taiga, the same at every distance. North of 55 degrees the open ground is white throughout, but the
+     * taiga under the 9 degree line is green unless it is bitter: the open ground's rule there would end in a straight line
+     * through closed forest along the parallel.
+     */
+    @Test void snowIsTheSameAtEveryDistanceFromGlacierToTaiga() throws Exception {
+        for (double warmest : new double[] {1.8, 4, 5.8, 6.2, 8.8, 9.2, 11, 14}) for (double[] p : new double[][] {{62, -6}, {46.6, -6}}) {
+            // Gently sloping, so that no mire lies here.
+            java.util.function.DoubleBinaryOperator slope = (dx, dz) -> EarthForestPlacementTest.HEIGHT + dx * 0.02;
+            try (Forest woods = new Forest(p[0], 12.30, p[1], warmest, 900, ClimateSource.DFC, WorldCoverSource.TREE_COVER, slope, EarthShorelineTest.biomes);
+                    Forest grass = new Forest(p[0], 12.30, p[1], warmest, 900, ClimateSource.DFC, WorldCoverSource.GRASSLAND, slope, EarthShorelineTest.biomes)) {
+                boolean white = p[0] > 55 || warmest < 2, whiteWoods = white && warmest < 9;
+                for (int version = 1; version <= 2; version++) {
+                    EarthGenerator earth = woods.generator(version, (cx, cz) -> 12), open = grass.generator(version, (cx, cz) -> 12);
+                    if (version == 1) { earth.enableGreenTreeLine(); open.enableGreenTreeLine(); }
+                    for (int voxel = 1; voxel <= 64; voxel *= 2) {
+                        String at = "v" + version + ", " + p[0] + " degrees, warmest " + warmest + ", voxel " + voxel;
+                        assertEquals(white, snowy(surface(grass, open, voxel)), "open ground, " + at);
+                        assertEquals(whiteWoods, snowy(surface(woods, earth, voxel)), at);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Old growth and giants the canopy map measures are known to 8 blocks a voxel only, so at the tree line they choose nothing. */
+    @Test void measuredOldGrowthKeepsToTheTreeLine() throws Exception {
+        // Conifer country near Juneau, white, and in the Rockies, green.
+        for (double[] p : new double[][] {{58.3, -134.4, -6, 1}, {40.0, -105.7, 0, 0}})
+            try (Forest at = new Forest(p[0], p[1], p[2], 8.5, 1400, ClimateSource.DFC);
+                    var canopy = new io.earthplatform.geography.globe.CanopySource(java.net.URI.create("http://127.0.0.1:9/"), null, true, 16, 2, java.time.Duration.ofSeconds(1))) {
+                for (int metres : new int[] {40, 90}) {
+                    for (int version = 0; version <= 2; version++) {
+                        EarthGenerator old = at.generator(version, (cx, cz) -> metres), earth = at.generator(version, (cx, cz) -> metres);
+                        old.data(canopy, false, false);
+                        earth.data(canopy, false, false);
+                        if (version < 2) {
+                            assertTrue(surface(at, old, 8).biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA), "older worlds keep their old growth");
+                            earth.enableGreenTreeLine();
+                        }
+                        for (int voxel = 1; voxel <= 64; voxel *= 2) {
+                            Surface s = surface(at, earth, voxel);
+                            String seen = "v" + version + ", " + metres + " m, voxel " + voxel + ", " + p[0] + ": " + s;
+                            assertEquals(p[3] > 0, snowy(s), seen);
+                            assertNotSame(io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree.SEQUOIA, s.broadleaf(), seen);
+                            assertEquals(surface(at, earth, 16).biome(), s.biome(), seen);
+                            if (version < 2) assertFalse(s.biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA), seen);
+                        }
+                    }
+                }
+            }
+    }
+
     /** Under -10 °C all taiga is snowy, near the tundra line as well as below it. */
     @Test void bitterTaigaIsSnowyUpToItsLastTrees() throws Exception {
         for (double warmest : new double[] {8.5, 9.5}) try (Forest bitter = new Forest(46.6, 12.30, -12, warmest, 900, ClimateSource.DFC)) {
