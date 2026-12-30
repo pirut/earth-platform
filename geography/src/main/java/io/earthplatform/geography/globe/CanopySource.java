@@ -12,7 +12,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntSupplier;
 import java.util.zip.DataFormatException;
 
 import static io.earthplatform.geography.globe.ClassicTiff.array;
@@ -51,6 +55,9 @@ public final class CanopySource implements AutoCloseable {
     private final int maxBlocksInMemory;
     private final RangeFiles files;
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
+    /** Files refused and not had since. */
+    private final Set<Integer> refused = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger arrivals = new AtomicInteger();
     private final LruMap<Long, byte[]> memory = new LruMap<>(64);
     private final Map<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
     /** Each thread's 8-slot MRU block cache, so seam reads skip the shared synchronized LRU. */
@@ -85,7 +92,13 @@ public final class CanopySource implements AutoCloseable {
      * resolution, each step halving it, up to {@value #MAX_OVERVIEW}); {@link #UNKNOWN} where the
      * map has no reading.
      */
-    public int metres(double latitude, double longitude, int overview) {
+    public int metres(double latitude, double longitude, int overview) { return settled(reading(latitude, longitude, overview)); }
+
+    /**
+     * As {@link #metres(double, double, int)}, but {@link #NOT_LOADED} where the server has only refused the file so far.
+     * That is not an answer about the ground, so nothing made from it may be kept.
+     */
+    public int reading(double latitude, double longitude, int overview) {
         if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
         if (!(Math.abs(latitude) <= 90) || !Double.isFinite(longitude)) throw new IllegalArgumentException("Invalid position " + latitude + ", " + longitude);
         if (Math.abs(latitude) >= MAX_LATITUDE) return UNKNOWN;
@@ -98,7 +111,10 @@ public final class CanopySource implements AutoCloseable {
      * Direct Web Mercator lookup from continuous block coordinates, avoiding latitude/longitude
      * {@code atan(exp)} and {@code log(tan + sec)} trig round-trips.
      */
-    public int metres(MercatorGrid grid, double blockX, double blockZ, int overview) {
+    public int metres(MercatorGrid grid, double blockX, double blockZ, int overview) { return settled(reading(grid, blockX, blockZ, overview)); }
+
+    /** As {@link #reading(double, double, int)}, from continuous block coordinates. */
+    public int reading(MercatorGrid grid, double blockX, double blockZ, int overview) {
         if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
         if (!Double.isFinite(blockX) || !Double.isFinite(blockZ)) throw new IllegalArgumentException("Invalid block position " + blockX + ", " + blockZ);
         if (!grid.inBounds(blockZ)) return UNKNOWN;
@@ -110,6 +126,8 @@ public final class CanopySource implements AutoCloseable {
         double world = 1L << WORLD_BITS;
         return metresAtPixel(ux * world, uy * world, overview);
     }
+
+    private static int settled(int reading) { return reading == NOT_LOADED ? UNKNOWN : reading; }
 
     private int metresAtPixel(double fx, double fy, int overview) {
         double world = 1L << WORLD_BITS;
@@ -132,6 +150,7 @@ public final class CanopySource implements AutoCloseable {
             }
             if (block == null) {
                 block = block(tile, overview, row, col);
+                if (block == REFUSED_BLOCK) return NOT_LOADED;
                 int next = (c + 1) & (Last.SLOTS - 1);
                 cached.keys[next] = key;
                 cached.blocks[next] = block;
@@ -157,12 +176,281 @@ public final class CanopySource implements AutoCloseable {
         RangeFiles.all(loads);
     }
 
+    // Reads that never download, for far terrain ----------------------------------------------------
+
+    /** {@link #loadedMetres} and {@link #reading}: the block with the reading is not here yet. */
+    public static final int NOT_LOADED = -2;
+    /** How long a block that could not be loaded is left alone before it is asked for again. */
+    private static final long RETRY_NANOS = 30_000_000_000L;
+    /** Most blocks remembered as here, waiting to be loaded, and remembered as failed: each a long flight would grow. */
+    static final int PRESENT = 4096, QUEUE = 256, FAILED = 1024, LOADERS = 4;
+    private static final byte[] NOTHING = new byte[0];
+    /** A block of a refused file, told by identity: never remembered. */
+    private static final byte[] REFUSED_BLOCK = new byte[0];
+    /** Blocks seen loaded, so that {@link #ready} answers from memory. A block may have left the disk since: a read finds out. */
+    private final LruMap<Long, Boolean> present = new LruMap<>(64);
+    private final Set<Long> asked = ConcurrentHashMap.newKeySet();
+    /** When a block that could not be loaded may be asked for again. */
+    private final LruMap<Long, Long> notBefore = new LruMap<>(16);
+    long retryNanos = RETRY_NANOS;
+    /** The soonest {@link #askRefused} walks the refused files again. */
+    private static final long ASK_NANOS = 1_000_000_000L;
+    private final AtomicLong nextAsk = new AtomicLong(System.nanoTime());
+    /** For tests: run between finding no header in memory and looking for one on disk. */
+    Runnable lookingOnDisk = () -> {};
+    private volatile ExecutorService background;
+    private boolean closed;
+
+    /**
+     * As {@link #metres(double, double, int)}, but never from the network: {@link #NOT_LOADED} where the reading's block
+     * is in neither memory nor the disk cache, or the server has only refused it so far, and then it is fetched in the
+     * background. May read the disk: for generation workers.
+     */
+    public int loadedMetres(double latitude, double longitude, int overview) {
+        long pixel = pixel(latitude, longitude, overview);
+        return pixel < 0 ? UNKNOWN : loadedAtPixel(pixel, overview);
+    }
+
+    /** As {@link #loadedMetres(double, double, int)}, from continuous block coordinates, as {@link #metres(MercatorGrid, double, double, int)} reads them. */
+    public int loadedMetres(MercatorGrid grid, double blockX, double blockZ, int overview) {
+        long pixel = pixel(grid, blockX, blockZ, overview);
+        return pixel < 0 ? UNKNOWN : loadedAtPixel(pixel, overview);
+    }
+
+    /** The key, for {@link #ready}, of the block a position is read from at an overview; -1 off the map. */
+    public long blockAt(double latitude, double longitude, int overview) {
+        long pixel = pixel(latitude, longitude, overview);
+        return pixel < 0 ? -1 : key(pixel, overview);
+    }
+
+    /** As {@link #blockAt(double, double, int)}, from continuous block coordinates. */
+    public long blockAt(MercatorGrid grid, double blockX, double blockZ, int overview) {
+        long pixel = pixel(grid, blockX, blockZ, overview);
+        return pixel < 0 ? -1 : key(pixel, overview);
+    }
+
+    /**
+     * Whether a block of {@link #blockAt} has been loaded, and if not, asks for it in the background. Reads memory only,
+     * never the disk or the network, so the server tick may call it. Without a disk cache only what is in memory, or surely
+     * holds nothing, counts: a block that has left memory would have to be downloaded again.
+     */
+    public boolean ready(long block) {
+        if (block < 0) return true;
+        if (cacheRoot == null) {
+            if (local((int) (block >>> 32), (int) (block >>> 28) & 15, (int) (block >>> 14) & 0x3FFF, (int) block & 0x3FFF) != null) return true;
+        } else {
+            synchronized (present) {
+                if (present.get(block) != null) return true;
+            }
+            synchronized (memory) {
+                if (memory.containsKey(block)) return true;
+            }
+        }
+        fetchLater(block);
+        return false;
+    }
+
+    /** A position's full resolution pixel, its row in the high half; -1 off the map. */
+    private static long pixel(double latitude, double longitude, int overview) {
+        if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
+        if (!(Math.abs(latitude) < MAX_LATITUDE) || !Double.isFinite(longitude)) return -1;
+        double world = 1L << WORLD_BITS, fx = (wrap(longitude) + 180) / 360 * world;
+        double radians = Math.toRadians(latitude), fy = (1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2 * world;
+        return pixelAt(fx, fy);
+    }
+
+    private static long pixel(MercatorGrid grid, double blockX, double blockZ, int overview) {
+        if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
+        if (!Double.isFinite(blockX) || !grid.inBounds(blockZ)) return -1;
+        double width = grid.worldWidthBlocks(), ux = blockX / width + 0.5, uy = blockZ / width + 0.5;
+        if (uy <= 0.0 || uy >= 1.0) return -1;
+        double world = 1L << WORLD_BITS;
+        return pixelAt((ux - Math.floor(ux)) * world, uy * world);
+    }
+
+    private static long pixelAt(double fx, double fy) {
+        double world = 1L << WORLD_BITS;
+        long gx = (long) Math.min(world - 1, Math.max(0, fx)), gy = (long) Math.min(world - 1, Math.max(0, fy));
+        return gy << 32 | gx;
+    }
+
+    private static long key(long pixel, int overview) {
+        int gx = (int) pixel, gy = (int) (pixel >> 32);
+        int tile = (gy >> TILE_BITS) << TILE_ZOOM | gx >> TILE_BITS;
+        return blockKey(tile, overview, (gy & (1 << TILE_BITS) - 1) >> overview >> BLOCK_BITS, (gx & (1 << TILE_BITS) - 1) >> overview >> BLOCK_BITS);
+    }
+
+    private int loadedAtPixel(long pixel, int overview) {
+        long key = key(pixel, overview);
+        Last cached = recent.get();
+        byte[] block = null;
+        for (int i = 0; i < Last.SLOTS; i++) if (cached.keys[i] == key) { block = cached.blocks[i]; break; }
+        if (block == null) {
+            block = local((int) (key >>> 32), overview, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF);
+            if (block == null) {
+                synchronized (present) { present.remove(key); }
+                fetchLater(key);
+                return NOT_LOADED;
+            }
+            synchronized (present) { present.putAndTrim(key, true, PRESENT); }
+            if (block.length > 0) {
+                int next = (cached.cursor + 1) & (Last.SLOTS - 1);
+                cached.keys[next] = key;
+                cached.blocks[next] = block;
+                cached.cursor = next;
+            }
+        }
+        if (block.length == 0) return UNKNOWN;
+        int px = ((int) pixel & (1 << TILE_BITS) - 1) >> overview, py = ((int) (pixel >> 32) & (1 << TILE_BITS) - 1) >> overview;
+        int metres = block[(py & BLOCK - 1) << BLOCK_BITS | px & BLOCK - 1] & 0xFF;
+        return metres == NO_DATA ? UNKNOWN : metres;
+    }
+
+    /** A block from memory or the disk cache alone; empty where there is surely none, null where it would take the network. */
+    private byte[] local(int tile, int overview, int row, int column) {
+        long key = blockKey(tile, overview, row, column);
+        synchronized (memory) {
+            byte[] hit = memory.get(key);
+            if (hit != null) return hit;
+        }
+        Header header = localHeader(tile);
+        if (header == null || header == Header.REFUSED) return null;
+        if (header.levels.length == 0) return NOTHING;
+        Level level = header.levels[overview];
+        int across = Math.ceilDiv(level.width, BLOCK), index = row * across + column;
+        if (column >= across || index >= level.offsets.length || level.offsets[index] == 0 || level.counts[index] == 0) return NOTHING;
+        if (cacheRoot == null) return null;
+        Path cached = blockFile(tile, overview, index);
+        if (!Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            byte[] decoded = decode(DiskCache.read(cached), header);
+            files.diskHits.incrementAndGet();
+            synchronized (memory) {
+                memory.putAndTrim(key, decoded, maxBlocksInMemory);
+            }
+            return decoded;
+        } catch (IOException unreadable) {
+            return null; // The background load deletes a corrupt file and asks again.
+        }
+    }
+
+    private Header localHeader(int tile) {
+        CompletableFuture<Header> have = headers.get(tile);
+        if (have != null) return have.isDone() && !have.isCompletedExceptionally() ? have.join() : null;
+        if (cacheRoot == null) return null;
+        lookingOnDisk.run();
+        String name = name(tile);
+        if (RangeFiles.settledMissing(cacheRoot.resolve(name + ".none"), allowNetwork)) {
+            return settle(tile, Header.MISSING);
+        }
+        Path cached = cacheRoot.resolve(name + ".header");
+        if (!Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            Header header = parse(DiskCache.read(cached));
+            return settle(tile, header);
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    /**
+     * Puts a header found on disk in the map, over a refusal another reader has put there meanwhile, and answers with
+     * the one that is there; null while another is still reading it. Only what gets into the map counts as an arrival,
+     * so no file is forgotten as refused while the map still says it is.
+     */
+    private Header settle(int tile, Header found) {
+        CompletableFuture<Header> mine = CompletableFuture.completedFuture(found);
+        while (true) {
+            CompletableFuture<Header> there = headers.putIfAbsent(tile, mine);
+            if (there == null) break;
+            if (!there.isDone() || there.isCompletedExceptionally()) return null;
+            if (there.join() != Header.REFUSED) return there.join();
+            if (headers.replace(tile, there, mine)) break;
+        }
+        arrived(tile, found);
+        return found;
+    }
+
+    private void fetchLater(long key) {
+        synchronized (notBefore) {
+            Long wait = notBefore.get(key);
+            if (wait != null) {
+                if (System.nanoTime() - wait < 0) return;
+                notBefore.remove(key);
+            }
+        }
+        if (!asked.add(key)) return;
+        boolean queued = false;
+        try {
+            ExecutorService pool = background();
+            if (pool != null) {
+                pool.execute(() -> load(key));
+                queued = true;
+            }
+        } catch (RejectedExecutionException fullOrClosed) {
+            // Asked for again by whoever still wants it.
+        } finally {
+            if (!queued) asked.remove(key);
+        }
+    }
+
+    private void load(long key) {
+        try {
+            boolean headerOnly = key < 0;
+            int tile = headerOnly ? (int) (-1 - key) : (int) (key >>> 32);
+            if (headerOnly) forgetRefused(tile); // So that this try asks.
+            if (header(tile) == Header.REFUSED) {
+                // Forgotten, so that a later try asks the server again once it may.
+                forgetRefused(tile);
+                throw new MissingTerrainException("Canopy height " + name(tile) + " refused");
+            }
+            if (headerOnly) return;
+            if (block(tile, (int) (key >>> 28) & 15, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF) == REFUSED_BLOCK)
+                throw new MissingTerrainException("Canopy height " + name(tile) + " refused");
+            synchronized (present) { present.putAndTrim(key, true, PRESENT); }
+        } catch (RuntimeException failure) {
+            synchronized (notBefore) { notBefore.putAndTrim(key, System.nanoTime() + retryNanos, FAILED); }
+        } finally {
+            asked.remove(key);
+        }
+    }
+
+    /** Drops a header that says refused. */
+    private void forgetRefused(int tile) {
+        CompletableFuture<Header> have = headers.get(tile);
+        if (have != null && have.isDone() && !have.isCompletedExceptionally() && have.join() == Header.REFUSED) headers.remove(tile, have);
+    }
+
+    private synchronized ExecutorService background() {
+        if (closed) return null;
+        if (background == null) {
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(LOADERS, LOADERS, 60, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(QUEUE), NamedThreads.daemon("earth-canopy-far"));
+            pool.allowCoreThreadTimeOut(true);
+            background = pool;
+        }
+        return background;
+    }
+
+    /** For tests: how many blocks are remembered as here, being loaded, and as failed. */
+    int[] farState() {
+        int here, failed;
+        synchronized (present) { here = present.size(); }
+        synchronized (notBefore) { failed = notBefore.size(); }
+        return new int[]{here, asked.size(), failed};
+    }
+
+    /** For tests: as if the servers' refusals were old. */
+    void forgetRefusals() { files.forgetRefusals(); }
+
     // Files and blocks -----------------------------------------------------------------------------
 
     /** One file's header: per overview, its size and where each block is. */
     private record Level(int width, int height, long[] offsets, long[] counts) {}
     private record Header(Level[] levels, boolean deflate, boolean differenced) {
         static final Header MISSING = new Header(new Level[0], false, false);
+        /** The server refused the file (403), which says nothing of whether it exists. Told from {@link #MISSING} by identity. */
+        static final Header REFUSED = new Header(new Level[0], false, false);
     }
 
     private static long blockKey(int tile, int overview, int row, int column) {
@@ -178,12 +466,16 @@ public final class CanopySource implements AutoCloseable {
     }
 
     private byte[] block(int tile, int overview, int row, int column) {
+        // A refused file's is known from its header alone, without the lock: every read of it comes here.
+        CompletableFuture<Header> known = headers.get(tile);
+        if (known != null && known.isDone() && !known.isCompletedExceptionally() && known.join() == Header.REFUSED) return REFUSED_BLOCK;
         long key = blockKey(tile, overview, row, column);
         synchronized (memory) {
             byte[] hit = memory.get(key);
             if (hit != null) return hit;
         }
         Header header = header(tile);
+        if (header == Header.REFUSED) return REFUSED_BLOCK;
         if (header.levels.length == 0) return new byte[0];
         Level level = header.levels[overview];
         int across = Math.ceilDiv(level.width, BLOCK);
@@ -201,7 +493,12 @@ public final class CanopySource implements AutoCloseable {
         if (have != null && have.isDone() && !have.isCompletedExceptionally()) return have.join();
         CompletableFuture<Header> mine = new CompletableFuture<>(), shared = headers.putIfAbsent(tile, mine);
         if (shared == null) {
-            try { mine.complete(readHeader(tile)); }
+            try {
+                Header read = readHeader(tile);
+                if (read == Header.REFUSED) refused.add(tile);
+                mine.complete(read);
+                arrived(tile, read);
+            }
             catch (Throwable failure) {
                 files.failures.incrementAndGet();
                 mine.completeExceptionally(failure);
@@ -211,6 +508,37 @@ public final class CanopySource implements AutoCloseable {
             shared = mine;
         }
         return files.await(shared, "canopy height header " + name(tile));
+    }
+
+    /**
+     * How many files the server refused have since been answered for, had or found absent. A generator that keeps what it made while a file was
+     * refused makes it anew when this moves.
+     */
+    public int arrivals() { return arrivals.get(); }
+
+    /** {@link #arrivals} read from the counter alone, for whoever keeps the reader longer than this source. */
+    public IntSupplier arrivalCounter() { return arrivals::get; }
+
+    /**
+     * Asks again, in the background, for every file refused and not answered for since, wherever it is: a reader may
+     * have wanted it far from where it stood. No file is tried sooner than the retry delay after its last try, and the
+     * list is walked at most once a second. Does nothing where no file is refused.
+     */
+    public void askRefused() {
+        if (refused.isEmpty()) return;
+        long now = System.nanoTime(), next = nextAsk.get();
+        // One caller walks: another that saw the same time comes too late.
+        if (now - next < 0 || !nextAsk.compareAndSet(next, now + Math.min(retryNanos, ASK_NANOS))) return;
+        for (int tile : refused) fetchLater(headerKey(tile));
+    }
+
+    /** What stands for a file's header alone among the block keys, which are not negative. */
+    private static long headerKey(int tile) { return -1L - tile; }
+
+    /** Told once a file's header can be read by all. */
+    private void arrived(int tile, Header header) {
+        // Absent is an answer too: what was made while the file was refused is made again either way.
+        if (header != Header.REFUSED && refused.remove(tile)) arrivals.incrementAndGet();
     }
 
     private Header readHeader(int tile) throws IOException, InterruptedException {
@@ -230,8 +558,9 @@ public final class CanopySource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Canopy height " + name + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetchOrMark(base.resolve(name), 0, size, missing);
-            if (bytes == null) return Header.MISSING;
+            RangeFiles.FetchResult result = files.fetchOrMarkResult(base.resolve(name), 0, size, missing);
+            if (!result.isOk()) return result.isForbidden() ? Header.REFUSED : Header.MISSING;
+            byte[] bytes = result.bytes();
             try {
                 Header header = parse(bytes);
                 if (cached != null) DiskCache.save(cached, bytes);
@@ -243,9 +572,13 @@ public final class CanopySource implements AutoCloseable {
         }
     }
 
+    private Path blockFile(int tile, int overview, int index) {
+        return cacheRoot.resolve(name(tile).replace(".tif", "") + "/" + overview + "/" + index + ".z");
+    }
+
     private byte[] readBlock(int tile, int overview, int index, Header header, Level level) throws IOException, InterruptedException {
         String name = name(tile);
-        Path cached = cacheRoot == null ? null : cacheRoot.resolve(name.replace(".tif", "") + "/" + overview + "/" + index + ".z");
+        Path cached = cacheRoot == null ? null : blockFile(tile, overview, index);
         byte[] raw;
         if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
             try {
@@ -349,5 +682,11 @@ public final class CanopySource implements AutoCloseable {
 
     public record Stats(long downloads, long diskHits, long failures, int residentBlocks) {}
 
-    @Override public void close() { files.close(); }
+    @Override public void close() {
+        synchronized (this) {
+            closed = true;
+            if (background != null) background.shutdownNow();
+        }
+        files.close();
+    }
 }
