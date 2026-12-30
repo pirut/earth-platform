@@ -8190,6 +8190,9 @@ public class EarthGenerator extends SurfaceGenerator {
         // A water level is held against the ground at that zoom too, wherever the search may look.
         zooms.merge(WATER_ZOOM, LANDING_REACH, Math::max);
         if (near) {
+            // Towers and stray water look for hills at their own zoom. In the far north a level that reads it reaches
+            // little over a kilometre, and the rest came in one by one.
+            zooms.merge(TOWER_ZOOM, NEAR_REACH, Math::max);
             // Volcanic cones are told by these tiles kilometres off, and the rock layers look for dry country by the
             // climate at their heights, as far as the climate below.
             plainZooms.put(FAR_ZOOM, Math.max(LANDING_REACH + CONE_REACH, climate == null ? 0 : dryReach(x, z)));
