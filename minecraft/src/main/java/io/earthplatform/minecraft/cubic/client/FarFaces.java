@@ -29,6 +29,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.material.MapColor;
 
 /**
@@ -67,6 +68,7 @@ final class FarFaces {
     private final ConcurrentHashMap<TextureAtlasSprite, Integer> averages = new ConcurrentHashMap<>();
     @Nullable private volatile FarTextureArray textureArray;
     @Nullable private volatile float[] waterSpriteBounds;
+    @Nullable private volatile float[] waterSpriteMean;
 
     FarFaces() {}
 
@@ -95,12 +97,28 @@ final class FarFaces {
         return bounds;
     }
 
+    /**
+     * What the water sprite averages to: its colour, which far water's vertex colours are already multiplied by, and its
+     * opacity, which is near water's. A plain water face is drawn with the white sprite and vanilla's opacity.
+     */
+    float[] waterSpriteMean() {
+        float[] cached = waterSpriteMean;
+        if (cached != null) return cached;
+        Face water = face(Blocks.WATER.defaultBlockState(), Direction.UP);
+        int argb = water.rgb();
+        float[] mean = water.plain() ? new float[] {1, 1, 1, 180 / 255.0F}
+                : new float[] {(argb >> 16 & 255) / 255.0F, (argb >> 8 & 255) / 255.0F, (argb & 255) / 255.0F, (argb >>> 24) / 255.0F};
+        waterSpriteMean = mean;
+        return mean;
+    }
+
     /** Forgets everything worked out from the block atlas and the colour maps, after a resource reload. */
     void clear() {
         faces.clear();
         tints.clear();
         averages.clear();
         waterSpriteBounds = null;
+        waterSpriteMean = null;
         FarTextureArray array = this.textureArray;
         if (array != null) array.clear();
     }
@@ -147,7 +165,9 @@ final class FarFaces {
             FluidState fluid = state.getFluidState();
             if (!fluid.isEmpty() && state.getRenderShape() != RenderShape.MODEL) {
                 TextureAtlasSprite still = ClientPlatform.INSTANCE.fluidStill(fluid, new BiomeView(null), BlockPos.ZERO);
-                java.util.Arrays.fill(baked, usable(still) ? face(still, -2) : plain(state));
+                Face face = !usable(still) ? plain(state)
+                        : fluid.getType().isSame(Fluids.WATER) ? water(still) : face(still, -2);
+                java.util.Arrays.fill(baked, face);
                 return baked;
             }
             BakedModel model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
@@ -272,29 +292,64 @@ final class FarFaces {
                 average(sprite), tint, false, layer, overlayLayer, overlay != null ? overlayTint : -1, overlayRgb);
     }
 
+    /** The still water face: its colour is the {@link #waterMean}, which the shader is told as the sprite's mean. */
+    private Face water(TextureAtlasSprite still) {
+        Face face = face(still, -2);
+        int argb;
+        try {
+            NativeImage image = ClientPlatform.INSTANCE.originalImage(still.contents());
+            argb = waterMean(image::getPixelRGBA, still.contents().width(), still.contents().height());
+        } catch (RuntimeException unreadable) {
+            return face;
+        }
+        return new Face(face.u0(), face.v0(), face.u1(), face.v1(), argb, face.tint(), false, face.layer(), 0, -1, 0);
+    }
+
     static TextureAtlasSprite sprite(ResourceLocation name) {
         return Minecraft.getInstance().getModelManager().getAtlas(InventoryMenu.BLOCK_ATLAS).getSprite(name);
     }
 
-    /** Mean ARGB of a sprite's first frame: colour over its mostly opaque pixels, alpha over all of them. */
+    /** Mean ARGB of a sprite's first frame (see {@link #mean}). */
     private int average(TextureAtlasSprite sprite) {
         return averages.computeIfAbsent(sprite, unused -> {
             try {
                 NativeImage image = ClientPlatform.INSTANCE.originalImage(sprite.contents());
-                int width = sprite.contents().width(), height = sprite.contents().height();
-                long r = 0, g = 0, b = 0, n = 0, a = 0;
-                for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-                    int abgr = image.getPixelRGBA(x, y);
-                    a += abgr >>> 24;
-                    if ((abgr >>> 24) < 128) continue;
-                    r += abgr & 255; g += abgr >> 8 & 255; b += abgr >> 16 & 255; n++;
-                }
-                int alpha = (int) (a / Math.max(1, (long) width * height)) << 24;
-                return n == 0 ? alpha | 0xFFFFFF : alpha | (int) (r / n) << 16 | (int) (g / n) << 8 | (int) (b / n);
+                return mean(image::getPixelRGBA, sprite.contents().width(), sprite.contents().height());
             } catch (RuntimeException unreadable) {
                 return 0xFF808080;
             }
         });
+    }
+
+    /** Mean ARGB of pixels read as ABGR: colour over the mostly opaque pixels, alpha over all of them. */
+    static int mean(java.util.function.IntBinaryOperator pixel, int width, int height) {
+        return mean(pixel, width, height, false);
+    }
+
+    /**
+     * {@link #mean} for a water sprite. Where most of what shows is more than half clear, as a resource pack's clear
+     * water is, each pixel's colour counts by its opacity instead: left out, such a sprite's colour came out white.
+     * Other sprites keep the plain mean: a soft-edged cutout's colour is that of its opaque pixels.
+     */
+    static int waterMean(java.util.function.IntBinaryOperator pixel, int width, int height) {
+        return mean(pixel, width, height, true);
+    }
+
+    private static int mean(java.util.function.IntBinaryOperator pixel, int width, int height, boolean water) {
+        long r = 0, g = 0, b = 0, n = 0, a = 0, clear = 0, byR = 0, byG = 0, byB = 0;
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int abgr = pixel.applyAsInt(x, y), opacity = abgr >>> 24;
+            a += opacity;
+            byR += (long) (abgr & 255) * opacity; byG += (long) (abgr >> 8 & 255) * opacity; byB += (long) (abgr >> 16 & 255) * opacity;
+            if (opacity < 128) {
+                if (opacity > 0) clear++;
+                continue;
+            }
+            r += abgr & 255; g += abgr >> 8 & 255; b += abgr >> 16 & 255; n++;
+        }
+        int alpha = (int) (a / Math.max(1, (long) width * height)) << 24;
+        if (water && clear > n) { r = byR; g = byG; b = byB; n = a; }
+        return n == 0 ? alpha | 0xFFFFFF : alpha | (int) (r / n) << 16 | (int) (g / n) << 8 | (int) (b / n);
     }
 
     /** A one-biome world for block colour handlers: every position tints as that biome. */
