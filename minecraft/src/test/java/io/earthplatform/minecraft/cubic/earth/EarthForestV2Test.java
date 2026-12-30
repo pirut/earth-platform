@@ -1,20 +1,28 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.CanopyFile;
+import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,8 +31,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.IntBinaryOperator;
 import net.minecraft.core.Holder;
@@ -47,10 +62,12 @@ import net.minecraft.world.level.levelgen.feature.stateproviders.BlockStateProvi
 import net.minecraft.world.level.levelgen.feature.trunkplacers.StraightTrunkPlacer;
 import net.minecraft.world.level.levelgen.placement.CountPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** {@code earth.forest=v2}: clearings the canopy map shows inside mapped forest, and the tree line. */
 class EarthForestV2Test {
@@ -131,6 +148,461 @@ class EarthForestV2Test {
     private static Forest temperate() throws Exception { return new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB); }
     private static Forest boreal() throws Exception { return new Forest(62, 9.3, -4, 14, 600, ClimateSource.DFC); }
 
+    @Test void farVoxelsOfSixteenBlocksAndMoreOpenTheSameClearing() throws Exception {
+        try (Forest at = temperate()) {
+            int[] y = new int[2];
+            EarthGenerator v1 = at.generator(1, at.hole(0)), v2 = at.generator(2, at.hole(0));
+            for (int voxel : new int[] {16, 32, 64, 128}) {
+                v2.ground(at.x, at.z, y);
+                assertEquals(0, v2.surface(at.x, at.z, y[0], y[1], 0, voxel, null).trees(), "clearing at " + voxel);
+                assertTrue(v2.surface(at.x + 100, at.z, y[0], y[1], 0, voxel, null).trees() > 0, "forest at " + voxel);
+                assertTrue(v1.surface(at.x, at.z, y[0], y[1], 0, voxel, null).trees() > 0, "older worlds keep it wooded at " + voxel);
+            }
+        }
+    }
+
+    @Test void aFarColumnMadeBeforeItsCanopyIsHereIsAGuess(@TempDir Path cache) throws Exception {
+        try (Forest at = temperate();
+             var canopy = new CanopySource(CanopySource.AWS_CANOPY, cache, false, 4, 1, Duration.ofSeconds(1))) {
+            EarthGenerator v2 = at.generator(2, null), v1 = at.generator(1, null);
+            v2.data(canopy, false, false);
+            v1.data(canopy, false, false);
+            int cx = Math.floorDiv(at.x, 256), cz = Math.floorDiv(at.z, 256);
+            FarColumn guess = new FarColumn(), older = new FarColumn();
+            v2.farColumn(4, cx, cz, guess);
+            v1.farColumn(4, cx, cz, older);
+            assertTrue(guess.provisional);
+            assertFalse(v2.farDataReady(4, cx, cz));
+            assertFalse(older.provisional, "older worlds read no canopy this far out");
+            assertTrue(v1.farDataReady(4, cx, cz));
+        }
+    }
+
+    /** Columns whose guesses nine sample points round them could not settle: one reads at the meridian, one a block none of them was in. */
+    @Test void aGuessIsReadyWhenTheBlocksItsColumnMissedAreHere(@TempDir Path cache) throws Exception {
+        record Guessed(String projection, int level, int x, int z) {}
+        byte[] file = CanopyFile.bytes();
+        HttpServer server = CanopyFile.serve(file);
+        try (Forest at = temperate()) {
+            for (Guessed g : new Guessed[]{new Guessed(MercatorGrid.PROJECTION_ID, 5, 0, 1), new Guessed(BteDymaxionProjection.PROJECTION_ID, 8, 1254, -1533)}) {
+                URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+                try (var canopy = new CanopySource(base, cache.resolve(g.projection().replace(':', '_')), true, 16, 4, Duration.ofSeconds(10))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, at.biomes, EarthSettings.at(at.latitude, 9.3, g.projection()),
+                            at.world.tiles, at.world.cover, at.climate, null);
+                    earth.enableForestV2();
+                    earth.data(canopy, false, false);
+                    FarColumn column = new FarColumn();
+                    earth.farColumn(g.level(), g.x(), g.z(), column);
+                    assertTrue(column.provisional, g.toString());
+                    int remade = 0;
+                    while (column.provisional && remade < 3) {
+                        for (int i = 0; i < 2000 && !earth.farDataReady(g.level(), g.x(), g.z()); i++) Thread.sleep(5);
+                        assertTrue(earth.farDataReady(g.level(), g.x(), g.z()), g.toString());
+                        column = new FarColumn();
+                        earth.farColumn(g.level(), g.x(), g.z(), column);
+                        remade++;
+                    }
+                    assertFalse(column.provisional, g.toString());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** A refusal is no reading for now: nothing made from one may be kept, by the thread it was told to or by all. */
+    @Test void aRefusedReadingIsNeverKept(@TempDir Path cache) throws Exception {
+        var status = new AtomicInteger();
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes(), status::get);
+        // In the top left corner of a canopy file, where the test's file holds trees.
+        try (Forest at = new Forest(50.70, 8.47, 10, 18, 2200, ClimateSource.CFB)) {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            for (boolean nearFirst : new boolean[] {true, false}) {
+                status.set(403);
+                var first = Executors.newSingleThreadExecutor();
+                var fresh = Executors.newSingleThreadExecutor();
+                try (var canopy = new CanopySource(base, cache.resolve("near-first-" + nearFirst), true, 16, 4, Duration.ofSeconds(10))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, at.biomes, EarthSettings.at(at.latitude, 8.47),
+                            at.world.tiles, at.world.cover, at.climate, null);
+                    earth.enableForestV2();
+                    earth.data(canopy, false, false);
+                    CanopyFile.forgetRefusals(canopy);
+                    Callable<List<Integer>> read = () -> {
+                        int near, far;
+                        if (nearFirst) {
+                            near = earth.canopy(at.x, at.z);
+                            far = earth.farCanopy(at.x, at.z, 16);
+                        } else {
+                            far = earth.farCanopy(at.x, at.z, 16);
+                            near = earth.canopy(at.x, at.z);
+                        }
+                        return List.of(near, far);
+                    };
+                    assertEquals(List.of(-1, -1), first.submit(read).get(), "refused");
+                    status.set(206);
+                    CanopyFile.forgetRefusals(canopy);
+                    for (int i = 0; i < 2000 && earth.farCanopy(at.x, at.z, 16) < 0; i++) Thread.sleep(5);
+                    List<Integer> again = first.submit(read).get();
+                    assertTrue(again.get(0) > 0 && again.get(1) > 0, again.toString());
+                    assertEquals(again, fresh.submit(read).get(), "near first: " + nearFirst);
+                } finally {
+                    first.shutdownNow();
+                    fresh.shutdownNow();
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** A forest asked while its canopy was refused is the clearing it turns out to be, on the thread that asked too. */
+    @Test void aColumnDecidedWithoutItsCanopyIsKeptUntilItComes() throws Exception {
+        try (Forest at = temperate()) {
+            var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            var arrivals = new AtomicInteger();
+            EarthGenerator old = at.generator(2, (cx, cz) -> reading.get());
+            old.setCanopyArrivals(arrivals::get);
+            assertTrue(at.trees(old, 32).trunks() > 0, "forest while nothing says otherwise");
+            assertTrue(old.canopy(at.x, at.z) != 0);
+            for (int cy = 2; cy <= 16; cy++) old.isPureSky(at.x >> 4, cy, at.z >> 4);
+            reading.set(2);
+            arrivals.incrementAndGet();
+            EarthGenerator fresh = at.generator(2, (cx, cz) -> reading.get());
+            assertEquals(0, fresh.canopy(at.x, at.z), "a clearing");
+            assertEquals(0, old.canopy(at.x, at.z), "the near memo");
+            assertEquals(at.trees(fresh, 32), at.trees(old, 32), "columns and tree lists");
+            int cx = at.x >> 4, cz = at.z >> 4;
+            for (int cy = 2; cy <= 16; cy++) assertEquals(fresh.isPureSky(cx, cy, cz), old.isPureSky(cx, cy, cz), "ceilings at " + cy);
+        }
+    }
+
+    /** A refusal that lasts costs nothing: columns and tree lists are made once, and again only once the file is had. */
+    @Test void aRefusedColumnIsMadeOnce() throws Exception {
+        try (Forest at = temperate()) {
+            for (int version : new int[] {2, 1}) {
+                var reads = new AtomicInteger();
+                var arrivals = new AtomicInteger();
+                EarthGenerator earth = at.generator(version, (cx, cz) -> {
+                    reads.incrementAndGet();
+                    return CanopySource.NOT_LOADED;
+                });
+                earth.setCanopyArrivals(arrivals::get);
+                int cx = at.x >> 4, cz = at.z >> 4;
+                Object column = column(earth, cx, cz), list = treeList(earth, cx, cz);
+                int read = reads.get();
+                for (int again = 0; again < 3; again++) {
+                    assertSame(column, column(earth, cx, cz), "v" + version);
+                    assertSame(list, treeList(earth, cx, cz), "v" + version);
+                }
+                assertEquals(read, reads.get(), "nor is the map read again, v" + version);
+                arrivals.incrementAndGet();
+                if (version == 2) {
+                    assertNotSame(column, column(earth, cx, cz));
+                    assertNotSame(list, treeList(earth, cx, cz));
+                } else {
+                    assertSame(column, column(earth, cx, cz), "older worlds keep what they made");
+                    assertSame(list, treeList(earth, cx, cz));
+                }
+            }
+        }
+    }
+
+    /** A far column made while the canopy is refused is a guess, which is never kept, and is made again once the file is had. */
+    @Test void aFarColumnMadeWhileRefusedIsAGuessUntilTheFileIsHad() throws Exception {
+        try (Forest at = temperate()) {
+            var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            var arrivals = new AtomicInteger();
+            EarthGenerator old = at.generator(2, (cx, cz) -> reading.get()), older = at.generator(1, (cx, cz) -> reading.get());
+            old.setCanopyArrivals(arrivals::get);
+            older.setCanopyArrivals(arrivals::get);
+            for (int level : new int[] {0, 1, 2, 3}) {
+                int cx = Math.floorDiv(at.x, 16 << level), cz = Math.floorDiv(at.z, 16 << level);
+                reading.set(CanopySource.NOT_LOADED);
+                FarColumn guess = farColumn(old, level, cx, cz);
+                assertTrue(guess.provisional, "level " + level);
+                assertFalse(farColumn(older, level, cx, cz).provisional, "older worlds keep theirs, level " + level);
+                assertTrue(older.farDataReady(level, cx, cz));
+                assertFalse(old.farDataReady(level, cx, cz), "nothing has come, level " + level);
+                reading.set(2);
+                arrivals.incrementAndGet();
+                assertTrue(old.farDataReady(level, cx, cz), "level " + level);
+                FarColumn made = farColumn(old, level, cx, cz);
+                assertFalse(made.provisional, "level " + level);
+                assertEquals(blocks(farColumn(at.generator(2, (i, j) -> reading.get()), level, cx, cz)), blocks(made), "level " + level);
+            }
+        }
+    }
+
+    private static FarColumn farColumn(EarthGenerator earth, int level, int x, int z) {
+        FarColumn column = new FarColumn();
+        earth.farColumn(level, x, z, column);
+        return column;
+    }
+
+    private static List<BlockState> blocks(FarColumn column) {
+        List<BlockState> all = new ArrayList<>();
+        for (LevelChunkSection section : column.sections)
+            for (int i = 0; i < 4096; i++) all.add(section == null ? null : section.getBlockState(i & 15, i >> 8, i >> 4 & 15));
+        return all;
+    }
+
+    /** A column's middle in a file that is here, its west neighbours in one that is refused. */
+    @Test void aGuessAsksForTheRefusedFileAcrossTheEdge(@TempDir Path cache) throws Exception {
+        // 8.4375 E is the edge between two canopy files; the western one is refused.
+        String west = CanopyFile.name(50.70, 8.43), east = CanopyFile.name(50.70, 8.44);
+        var refuse = new AtomicBoolean(true);
+        var asked = new AtomicInteger();
+        HttpServer server = CanopyFile.serveByPath(CanopyFile.bytes(), path -> {
+            if (!path.endsWith(west)) return 206;
+            asked.incrementAndGet();
+            return refuse.get() ? 403 : 206;
+        });
+        try (Forest at = new Forest(50.70, 8.4376, 10, 18, 2200, ClimateSource.CFB);
+             var canopy = new CanopySource(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), cache, true, 16, 4, Duration.ofSeconds(10))) {
+            assertFalse(west.equals(east));
+            EarthGenerator earth = new EarthGenerator(1234L, at.biomes, EarthSettings.at(at.latitude, 8.4376),
+                    at.world.tiles, at.world.cover, at.climate, null);
+            earth.enableForestV2();
+            earth.data(canopy, false, false);
+            CanopyFile.forgetRefusals(canopy);
+            // The first column whose middle is east of the edge.
+            int x = Math.floorDiv(earth.block(50.70, 8.4375)[0] + 8, 16), z = Math.floorDiv(at.z, 16);
+            assertTrue(farColumn(earth, 0, x, z).provisional);
+            CanopyFile.forgetRefusals(canopy);
+            int before = asked.get();
+            for (int i = 0; i < 200 && asked.get() == before; i++) {
+                assertFalse(earth.farDataReady(0, x, z));
+                Thread.sleep(10);
+            }
+            assertTrue(asked.get() > before, "the refused file is asked for again");
+            refuse.set(false);
+            boolean ready = false;
+            for (int i = 0; i < 1000 && !ready; i++) {
+                CanopyFile.forgetRefusals(canopy);
+                ready = earth.farDataReady(0, x, z);
+                if (!ready) Thread.sleep(10);
+            }
+            assertTrue(ready);
+            assertFalse(farColumn(earth, 0, x, z).provisional);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** A worker thread outlives a world, and many files arrive in one: its list of lacks holds no generator and stays short. */
+    @Test void whatAThreadLackedHoldsNoGeneratorAndStaysShort() throws Exception {
+        try (Forest at = temperate()) {
+            var arrivals = new AtomicInteger();
+            EarthGenerator earth = at.generator(2, (cx, cz) -> CanopySource.NOT_LOADED);
+            earth.setCanopyArrivals(arrivals::get);
+            earth.canopy(at.x, at.z);
+            long mark = earth.lackMark();
+            earth.canopy(at.x + 64, at.z);
+            var before = earth.lackedSince(mark);
+            assertTrue(before.getAsBoolean());
+            for (int i = 0; i < 10; i++) {
+                arrivals.incrementAndGet();
+                earth.canopy(at.x + i, at.z);
+            }
+            assertFalse(before.getAsBoolean());
+            assertFalse(earth.lackedSince(mark).getAsBoolean(), "what lacked before the files came is still not whole");
+            Object lacks = field(earth, "lacks"), memo = field(earth, "columnMemo");
+            var all = (List<?>) field(((ThreadLocal<?>) lacks).get(), "all");
+            assertTrue(all.size() <= 2, "tests kept: " + all.size());
+            List<Object> tests = new ArrayList<>((List<?>) field(((ThreadLocal<?>) memo).get(), "nearLacked"));
+            for (Object lack : all) tests.add(field(lack, "good"));
+            for (Object test : tests)
+                for (var held : test.getClass().getDeclaredFields()) {
+                    held.setAccessible(true);
+                    assertFalse(held.get(test) instanceof EarthGenerator, "a test holds the generator");
+                }
+        }
+    }
+
+    private static Object field(Object of, String name) throws Exception {
+        var field = of.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(of);
+    }
+
+    /** The file comes while one thread is making a column: what it makes is given to it and not used again. */
+    @Test void aFileHadWhileAColumnIsMadeIsNotMissed() throws Exception {
+        try (Forest at = temperate()) {
+            var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            var arrivals = new AtomicInteger();
+            var reads = new AtomicInteger();
+            var asked = new CountDownLatch(1);
+            var here = new CountDownLatch(1);
+            EarthGenerator old = at.generator(2, (cx, cz) -> {
+                int now = reading.get();
+                // Held on a later read, so that ground has been decided without the map by then.
+                if (reads.incrementAndGet() != 8) return now;
+                asked.countDown();
+                try { here.await(60, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                return now;
+            });
+            old.setCanopyArrivals(arrivals::get);
+            var maker = Executors.newSingleThreadExecutor();
+            try {
+                int cx = at.x >> 4, cz = at.z >> 4;
+                Future<Object> made = maker.submit(() -> column(old, cx, cz));
+                assertTrue(asked.await(60, TimeUnit.SECONDS));
+                reading.set(2);
+                arrivals.incrementAndGet();
+                here.countDown();
+                Object given = made.get(120, TimeUnit.SECONDS);
+                assertNotSame(given, maker.submit(() -> column(old, cx, cz)).get(120, TimeUnit.SECONDS), "given, not used again");
+                EarthGenerator fresh = at.generator(2, (i, j) -> reading.get());
+                var want = at.trees(fresh, 32);
+                assertEquals(want, maker.submit(() -> at.trees(old, 32)).get(120, TimeUnit.SECONDS), "the thread that made it");
+                assertEquals(want, at.trees(old, 32), "another");
+            } finally {
+                maker.shutdownNow();
+            }
+        }
+    }
+
+    /** A column as the generator keeps it, made if it has to be. */
+    private static Object column(EarthGenerator earth, int cx, int cz) throws Exception {
+        var column = SurfaceGenerator.class.getDeclaredMethod("column", int.class, int.class);
+        column.setAccessible(true);
+        return column.invoke(earth, cx, cz);
+    }
+
+    /** A chunk column's ordinary trees as the generator keeps them. */
+    private static Object treeList(EarthGenerator earth, int cx, int cz) throws Exception {
+        var vegetation = SurfaceGenerator.class.getDeclaredField("vegetation");
+        vegetation.setAccessible(true);
+        Object plants = vegetation.get(earth);
+        var held = plants.getClass().getDeclaredField("trees");
+        held.setAccessible(true);
+        Object trees = held.get(plants);
+        var chunk = trees.getClass().getDeclaredMethod("chunk", int.class, int.class);
+        chunk.setAccessible(true);
+        return chunk.invoke(trees, cx, cz);
+    }
+
+    /** A far column that lacked its canopy and its fields waits for both; one that lacked its canopy alone for that. */
+    @Test void aGuessWaitsForWhatItsColumnLacked(@TempDir Path cache) throws Exception {
+        var open = new AtomicReference<>(new CountDownLatch(0));
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes(), () -> {
+            open.get().await(60, TimeUnit.SECONDS);
+            return 206;
+        });
+        try (Forest at = new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB,
+                (dx, dz) -> dx < 0 ? WorldCoverSource.TREE_COVER : WorldCoverSource.CROPLAND,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            int both = Math.floorDiv(at.x, 256), wood = Math.floorDiv(at.x - 1500, 256), z = Math.floorDiv(at.z, 256);
+            for (String first : new String[] {"canopy", "fields", "never fields"}) {
+                open.set(new CountDownLatch(1));
+                var fieldsHere = new AtomicBoolean();
+                var later = new AtomicLong();
+                try (var canopy = new CanopySource(base, cache.resolve(first.replace(' ', '-')), true, 16, 4, Duration.ofSeconds(90))) {
+                    EarthGenerator earth = at.generator(2, null);
+                    earth.data(canopy, false, false);
+                    earth.enableFields((south, west, north, east) -> {
+                        if (!fieldsHere.get()) throw new MissingTerrainException("no fields yet");
+                        return (lat, lon) -> FieldShapes.Hit.NONE;
+                    }, true);
+                    earth.rules().clock = () -> System.nanoTime() / 1_000_000 + later.get();
+                    int x = first.equals("never fields") ? wood : both;
+                    FarColumn column = new FarColumn();
+                    earth.farColumn(4, x, z, column);
+                    assertTrue(column.provisional, first);
+                    Runnable fieldsArrive = () -> {
+                        fieldsHere.set(true);
+                        later.addAndGet(3_600_000);
+                    };
+                    if (!first.equals("never fields")) {
+                        assertFalse(earth.farDataReady(4, x, z), "neither is here");
+                        if (first.equals("canopy")) open.get().countDown(); else fieldsArrive.run();
+                        for (int i = 0; i < 200; i++) {
+                            assertFalse(earth.farDataReady(4, x, z), "only the " + first + " is here");
+                            Thread.sleep(5);
+                        }
+                        if (first.equals("canopy")) fieldsArrive.run(); else open.get().countDown();
+                    } else {
+                        assertFalse(earth.farDataReady(4, x, z), "no canopy yet");
+                        open.get().countDown();
+                    }
+                    for (int i = 0; i < 2000 && !earth.farDataReady(4, x, z); i++) Thread.sleep(5);
+                    assertTrue(earth.farDataReady(4, x, z), first);
+                    column = new FarColumn();
+                    earth.farColumn(4, x, z, column);
+                    assertFalse(column.provisional, first);
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void birchesAreAsNarrowAsConifersAndGumsAreNot() {
+        Surface birch = new Surface(null, null, null, 80, 0, 10, 0, 0, false), oak = new Surface(null, null, null, 80, 0, 0, 0, 0, false);
+        assertEquals(EarthForestV2.farCrowns(oak, 16, false).trees(), EarthForestV2.farCrowns(birch, 16, true).trees(), "gums");
+        assertTrue(EarthForestV2.farCrowns(birch, 16, false).trees() < 50, "birch wood");
+        // The needle share crossing from none to a tenth changes nothing but by a tree or so.
+        Surface none = new Surface(null, null, null, 80, 0, 9, 0, 0, false), tenth = new Surface(null, null, null, 80, 1, 8, 0, 0, false);
+        assertEquals(EarthForestV2.farCrowns(none, 16, false).trees(), EarthForestV2.farCrowns(tenth, 16, false).trees());
+    }
+
+    @Test void sparseGroundStaysSparseInCrownsAtEightBlocks() {
+        Surface sparse = new Surface(null, null, null, 6, 0, 0, 0, 0, false), wood = new Surface(null, null, null, 11, 10, 0, 0, 0, false);
+        for (int voxel : new int[]{8, 16, 64}) {
+            assertTrue(EarthForestV2.farCrowns(sparse, voxel, false).trees() <= 10, "cleared where the canopy reads nothing, at " + voxel);
+            assertTrue(EarthForestV2.farCrowns(wood, voxel, false).trees() > 10, "woodland at " + voxel);
+        }
+    }
+
+    /** Forest to the west of the clearing's middle and Normandy's maize to its east, with both rules on. */
+    @Test void farFieldsAndFarCrownsBothHold() throws Exception {
+        try (Forest at = new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB,
+                (dx, dz) -> dx < 0 ? WorldCoverSource.TREE_COVER : WorldCoverSource.CROPLAND,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            long maize = 0;
+            var random = new java.util.Random(7);
+            while (FieldRules.Region.BOCAGE.crop(maize) != FieldRules.Crop.MAIZE || FieldRules.Region.BOCAGE.bound(maize) != FieldRules.Bound.NONE)
+                maize = random.nextLong();
+            long id = maize;
+            EarthGenerator plain = at.generator(2, (cx, cz) -> 20), fields = at.generator(2, (cx, cz) -> 20);
+            fields.enableFields((south, west, north, east) -> (lat, lon) -> new FieldShapes.Hit(id, "30UYV_0_0-35518", 40), true);
+            int[] y = new int[2];
+            for (int level : new int[]{3, 4, 5}) {
+                int x = at.x + 600, z = at.z, wood = at.x - 600;
+                fields.ground(x, z, y);
+                Surface field = fields.farSurface(level, x, z, y[0], y[1], 0);
+                assertEquals(0, field.trees(), "no crowns on a field at level " + level);
+                assertFalse(field.top().is(plain.farSurface(level, x, z, y[0], y[1], 0).top().getBlock()), "the field shows at level " + level);
+                if (level == 3) {
+                    // Decided on the same surface as near by, so the far column takes that plot's colour.
+                    int fx = x, fz = z;
+                    FieldRules.Plot plot = fields.rules().decided(fx, fz, () -> fields.surface(fx, fz, y[0], y[1], 0, 8, null)).plot();
+                    assertTrue(plot.soil() != null && plot.farTop() != null, plot.toString());
+                    assertEquals(plot.farTop(), field.top());
+                }
+                fields.ground(wood, z, y);
+                Surface forest = fields.farSurface(level, wood, z, y[0], y[1], 0);
+                assertEquals(plain.farSurface(level, wood, z, y[0], y[1], 0), forest, "the wood beside the field at level " + level);
+                assertEquals(EarthForestV2.farCrowns(fields.surface(wood, z, y[0], y[1], 0, 1 << level, null), 1 << level, false).trees(),
+                        forest.trees(), "its crowns are converted at level " + level);
+                assertTrue(forest.trees() > 0);
+            }
+        }
+    }
+
+    @Test void farCrownsCoverLessWhereTheWoodIsConifers() {
+        Surface oak = new Surface(null, null, null, 80, 0, 0, 0, 0, false), spruce = new Surface(null, null, null, 80, 10, 0, 0, 0, false);
+        assertEquals(80, EarthForestV2.farCrowns(oak, 16, false).trees());
+        assertTrue(EarthForestV2.farCrowns(spruce, 16, false).trees() < 50);
+        // Standing crowns at 8 blocks cover three quarters of the attempts: as many thousandths as the flat ones do.
+        double flat = 1 - Math.exp(-80 * 9 / 320.0);
+        assertEquals(flat, EarthForestV2.farCrowns(oak, 8, false).trees() * 9 * 0.75 / 1000, 0.01);
+        Surface bare = new Surface(null, null, null, 0, 0, 0, 0, 0, false);
+        assertEquals(0, EarthForestV2.farCrowns(bare, 16, false).trees());
+    }
+
     @Test void aFortyBlockClearingInTallForestHasNoTrunksInItsMiddle() throws Exception {
         try (Forest at = temperate()) {
             var v1 = at.trees(at.generator(1, at.hole(0)), 24);
@@ -148,7 +620,7 @@ class EarthForestV2Test {
             int[] ground = new int[2];
             earth.ground(at.x, at.z, ground);
             for (int voxel : new int[]{2, 4, 8}) assertEquals(0, earth.surface(at.x, at.z, ground[0], ground[1], 0, voxel, null).trees());
-            assertTrue(earth.surface(at.x, at.z, ground[0], ground[1], 0, 16, null).trees() > 0, "coarser levels have no reading yet");
+            for (int voxel : new int[]{16, 32, 64, 128, 256}) assertEquals(0, earth.surface(at.x, at.z, ground[0], ground[1], 0, voxel, null).trees(), "coarse canopy at " + voxel);
         }
     }
 
@@ -707,6 +1179,50 @@ class EarthForestV2Test {
                 {"cover 10 mangrove_swamp", "kept"}, {"place 1 cover 10 swamp", "cleared"}, {"place 3 cover 10 plains", "cleared"}, {"place 4 cover 10 taiga", "cleared"}, {"cover 90 snowy_plains", "cleared"}})
             assertTrue(seen.entrySet().stream().anyMatch(e -> e.getKey().contains(kind[0]) && e.getKey().endsWith(kind[1]) && e.getValue() > 0), String.join(" ", kind) + " in " + seen);
         assertTrue(seen.keySet().stream().noneMatch(k -> k.contains("beach") && k.endsWith("cleared")), "a beach is no clearing");
+    }
+
+    @Test void aShoreV2BeachBesideForestIsNoClearing() throws Exception {
+        // Sea in the west, 60 blocks of beach along a winding coast, and forest behind it that reads bare in places.
+        DoubleBinaryOperator inland = (dx, dz) -> dx + 25 * Math.sin(dz / 60);
+        DoubleBinaryOperator height = (dx, dz) -> inland.applyAsDouble(dx, dz) < 0 ? -4 : 1.5 + Math.min(6, inland.applyAsDouble(dx, dz) * 0.03);
+        IntBinaryOperator cover = (dx, dz) -> {
+            double in = inland.applyAsDouble(dx, dz);
+            return dx < -1500 ? WorldCoverSource.NO_DATA : in < 0 ? WorldCoverSource.WATER : in < 60 ? WorldCoverSource.BARE : WorldCoverSource.TREE_COVER;
+        };
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(KELVIN + 260, KELVIN + 270, 22000, ClimateSource.AF);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 5, 9.3, height, cover);
+             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+            EarthGenerator[] made = new EarthGenerator[3];
+            for (int forest = 1; forest <= 2; forest++) {
+                EarthGenerator earth = made[forest] = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(5, 9.3), world.tiles, world.cover, climate, null);
+                earth.setCanopyReadings((cx, cz) -> Math.floorMod(cx, 3) == 0 && Math.floorMod(cz, 3) == 0 ? 20 : 0);
+                earth.enableHydrologyV2();
+                earth.enableShoreV2();
+                if (forest == 1) earth.enableForestV1();
+                else earth.enableForestV2();
+            }
+            EarthGenerator earth = made[2];
+            int cleared = 0, woods = 0, wooded = 0, palms = 0;
+            for (int dx = -60; dx < 140; dx += 2) for (int dz = -200; dz < 200; dz += 5) {
+                int x = world.homeX + dx, z = world.homeZ + dz, y = earth.surfaceY(x, z), water = earth.waterY(x, z);
+                if (water > y) continue;
+                int slope = Math.abs(earth.surfaceY(x + 1, z) - earth.surfaceY(x - 1, z)) + Math.abs(earth.surfaceY(x, z + 1) - earth.surfaceY(x, z - 1));
+                Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = earth.surface(x, z, y, water, slope, 1, null);
+                String at = dx + ", " + dz + ": " + old + " / " + now;
+                boolean clearing = now.trees() == 0 && !now.equals(old);
+                assertEquals(clearing, earth.canopy(x, z) == 0, at);
+                if (now.top().is(Blocks.SAND)) {
+                    assertEquals(old, now, at);
+                    if (earth.cover(x, z, 1) == WorldCoverSource.TREE_COVER) wooded++;
+                    if (now.trees() > 0) palms++;
+                } else if (clearing) cleared++;
+                else if (now.trees() > 0) woods++;
+            }
+            String seen = cleared + " cleared, " + woods + " wooded, " + palms + " under palms, " + wooded + " of sand mapped as forest";
+            assertTrue(cleared > 100 && woods > 100 && palms > 100 && wooded > 20, seen);
+        } finally {
+            chelsa.stop(0);
+        }
     }
 
     /** Recorded on the commit before v2, with 2 m of canopy everywhere, which v2 would clear. */
