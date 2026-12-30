@@ -469,6 +469,7 @@ class CubicBench {
     private static void applyDetail(EarthGenerator gen, String relief, String shore, String forest) {
         if (EarthGenerator.RELIEF_V1.equals(relief)) gen.enableReliefV1();
         else if (EarthGenerator.RELIEF_V2.equals(relief)) gen.enableReliefV2();
+        else if (EarthGenerator.RELIEF_V3.equals(relief)) gen.enableReliefV3();
         if (EarthGenerator.SHORE_V1.equals(shore)) gen.enableShoreV1();
         if (EarthGenerator.FOREST_V1.equals(forest)) gen.enableForestV1();
         else if (EarthGenerator.FOREST_V2.equals(forest)) gen.enableForestV2();

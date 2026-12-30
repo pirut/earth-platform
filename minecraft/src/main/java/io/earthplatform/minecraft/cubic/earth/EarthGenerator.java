@@ -155,6 +155,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
     public static final String RELIEF_V1 = "v1";
     public static final String RELIEF_V2 = "v2";
+    /** V2's rules and {@link MountainGround}: quiet glaciers, and no orange sheets of soil in summer-dry country. */
+    public static final String RELIEF_V3 = "v3";
     public static final String SHORE_V1 = "v1";
     /** Experimental: v1's rules and {@link EarthShoreV2}. Never a default, and may change until its first public release. */
     public static final String SHORE_V2 = "v2";
@@ -162,7 +164,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Unreleased: v1's rules and {@link EarthForestV2}. Never a default, and may change until its first public release. */
     public static final String FOREST_V2 = "v2";
     boolean reliefV1, reliefV2, shoreV1, forestV1;
-    private boolean shoreV2, forestV2;
+    private boolean shoreV2, reliefV3, forestV2;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
     @SuppressWarnings("unused")
@@ -656,10 +658,13 @@ public class EarthGenerator extends SurfaceGenerator {
     public void enableAlpineFaces() { alpineFaces = true; }
     public boolean alpineFaces() { return alpineFaces; }
 
-    public void enableReliefV1() { reliefV1 = true; reliefV2 = false; }
+    public void enableReliefV1() { reliefV1 = true; reliefV2 = reliefV3 = false; }
     public boolean reliefV1() { return reliefV1; }
-    public void enableReliefV2() { reliefV2 = true; reliefV1 = false; }
+    public void enableReliefV2() { reliefV2 = true; reliefV1 = reliefV3 = false; }
+    /** Whether relief v2's rules apply, as they do in v3 too. */
     public boolean reliefV2() { return reliefV2; }
+    public void enableReliefV3() { enableReliefV2(); reliefV3 = true; }
+    public boolean reliefV3() { return reliefV3; }
     public void enableShoreV1() { shoreV1 = true; shoreV2 = false; }
     /** Whether shore v1's rules apply, as they do in v2 too. */
     public boolean shoreV1() { return shoreV1; }
@@ -2438,9 +2443,9 @@ public class EarthGenerator extends SurfaceGenerator {
         return code;
     }
 
-    /** Preview cover omits rivers and stray-water rejection; v3 must keep those answers separate. */
+    /** Preview cover omits rivers and stray-water rejection; horizon-v3 cities and relief v3 must keep those answers separate. */
     private long coverKey(int x, int z, int voxel) {
-        long mode = this instanceof CityEarthGenerator city && city.horizonCities() && quick() ? 1L << 58 : 0;
+        long mode = quick() && (reliefV3 || this instanceof CityEarthGenerator city && city.horizonCities()) ? 1L << 58 : 0;
         return mode | (long) (x & 0x7FFFFFF) << 31 | (long) (z & 0x7FFFFFF) << 4 | Integer.numberOfTrailingZeros(voxel) & 15;
     }
 
@@ -2543,10 +2548,14 @@ public class EarthGenerator extends SurfaceGenerator {
         /** {@link #waterless}'s answers by cell. */
         final long[] dryKeys = new long[256];
         final int[] dry = new int[256];
+        /** {@link #marginAt}'s answers, by {@link #coverKey}: they hang on nothing but land cover. */
+        final long[] marginKeys = new long[1024];
+        final IceMargin[] margins = new IceMargin[1024];
         /** Allocated only by horizon-v3's drowned-ground lookup. */
         DrownedMemo drowned;
         CoverMemo() {
             Arrays.fill(dryKeys, -1L);
+            Arrays.fill(marginKeys, -1L);
             Arrays.fill(flatKeys, -1L);
             Arrays.fill(stripKeys, -1L);
             Arrays.fill(shoreKeys, -1L);
@@ -2874,7 +2883,7 @@ public class EarthGenerator extends SurfaceGenerator {
         });
     }
 
-    private Long2IntOpenHashMap computeStrayCell(int cx, int cz) {
+    Long2IntOpenHashMap computeStrayCell(int cx, int cz) {
         double minLat, maxLat, minLon, maxLon;
         if (mercator != null) {
             GeoPoint a = mercator.geographic(cx * (double) WATER_CELL, cz * (double) WATER_CELL);
@@ -2900,17 +2909,40 @@ public class EarthGenerator extends SurfaceGenerator {
         long rows = 180L * WorldCoverSource.PIXELS_PER_DEGREE;
         long top = Math.max(0, row(maxLat) - STRAY_MARGIN), left = column(minLon) - STRAY_MARGIN;
         long hLong = Math.min(rows - 1, row(minLat) + STRAY_MARGIN) - top + 1;
-        long wLong = column(maxLon) + STRAY_MARGIN - left + 1;
+        long right = column(maxLon) + STRAY_MARGIN, wLong = right - left + 1;
         if (mercator == null && (hLong <= 0 || wLong <= 0 || hLong * wLong > 200_000)) {
             return new Long2IntOpenHashMap();
         }
         int height = (int) hLong;
-        int width = (int) wLong;
+        Long2IntOpenHashMap stray = new Long2IntOpenHashMap();
+        // A cell the date line crosses has its corners at both ends of the world, and was surveyed from one to
+        // the other all the way round: more memory than most heaps have. Only those two ends are ever asked for.
+        if (mercator != null && maxLon - minLon > 180) {
+            for (long[] end : strayEnds(left, right, column(minLon), column(maxLon))) straySearch(cx, cz, top, height, end[0], end[1], stray);
+        } else {
+            straySearch(cx, cz, top, height, left, right, stray);
+        }
+        return stray;
+    }
+
+    /**
+     * The two ends of a date-line cell's survey from column {@code left} to {@code right}, which holds the cell's
+     * columns up to {@code east} and from {@code west}: each from the outer edge inward. A patch joining one of
+     * those columns to an end's inner cut has over {@value #STRAY_PIXELS} pixels, water either way, so every
+     * patch that can be asked for comes out as the whole survey has it.
+     */
+    static long[][] strayEnds(long left, long right, long east, long west) {
+        long reach = STRAY_MARGIN + STRAY_PIXELS + 2;
+        return new long[][]{{left, east + reach}, {west - reach, right}};
+    }
+
+    /** Adds to {@code stray} the patches of one window of pixels, columns {@code left} to {@code right}. */
+    void straySearch(int cx, int cz, long top, int height, long left, long right, Long2IntOpenHashMap stray) {
+        int width = (int) (right - left + 1);
         double ppd = WorldCoverSource.PIXELS_PER_DEGREE;
         byte[] codes = new byte[width * height];
         for (int j = 0; j < height; j++) for (int i = 0; i < width; i++)
             codes[j * width + i] = (byte) cover.code(90 - (top + j + 0.5) / ppd, (left + i + 0.5) / ppd - 180, 0);
-        Long2IntOpenHashMap stray = new Long2IntOpenHashMap();
         boolean[] seen = new boolean[codes.length];
         int[] patch = new int[STRAY_PIXELS + 1];
         int[] queue = new int[codes.length];
@@ -2977,7 +3009,6 @@ public class EarthGenerator extends SurfaceGenerator {
             if (below > lowest - STRAY_FALL) continue;
             for (int k = 0; k < size; k++) stray.put(pixelKey(top + patch[k] / width, left + patch[k] % width), best);
         }
-        return stray;
     }
 
     /** Whether the surface water record saw water often under at least {@value #TOWN_WET} of a patch's pixels. */
@@ -6087,6 +6118,7 @@ public class EarthGenerator extends SurfaceGenerator {
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
+            if (reliefV3 && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
             return dressed(rock, ground, modded.driedSalt, y, steep, voxel);
         }
         if (t < -8) {
@@ -6732,21 +6764,30 @@ public class EarthGenerator extends SurfaceGenerator {
                 // Drifts of powder snow lie on the gentler slopes.
                 // Judged on the survey's slope over a few blocks, not the block steps, which detail roughens.
                 double face = surveySlope(x, z);
+                double melt = ICE_MELT + (alpineFaces ? 1.5 * Mth.clamp((y - SEA - 600) / 900.0, 0, 1) : 0);
+                double bare = Mth.clamp((local.warmest() - melt) / GLACIER_MELT + 0.25, 0, 1);
                 double drift = alpineFaces && voxel >= 8 ? 0.8 * patches.getValue(wx, wz) : patch;
                 if (exposedFace(alpineFaces, y, face, drift)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
+                    // Where summer melts them v3 draws them as it does the rest; in the cold they stay all ice.
+                    if (y < SEA + 600 && reliefV3 && bare > 0) {
+                        Surface melting = glacier(x, z, y, bare, voxel);
+                        // A cliff holds no snow: what has not melted bare yet is still the blue ice of the cold.
+                        if (melting.top() != SNOW_BLOCK) return melting;
+                    }
                     if (y < SEA + 600) return new Surface(frozenPeaks, BLUE_ICE, PACKED_ICE, 0, 0, 0, 0, 0, false);
                     BlockState exposed = faceRock(x, z, y, voxel, alpineFaces && voxel >= 8 ? 0 : rockKind(x, z), 0.1);
                     return new Surface(stonyPeaks, exposed, STONE, 0, 0, 0, 0, 0, false);
                 }
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
                 // following the map's 10 m pixels.
-                if (patch < 0.1 && snowEdge(x, z, voxel, 6) || patch < -0.3 && snowEdge(x, z, voxel, 16)) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
+                double ragged = reliefV3 ? raggedness(x, z, voxel) : 1;
+                if (ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16))) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
                 // Below the snowline summer melts the winter's snow off a glacier's tongue, baring its ice: pale blue, with
                 // deep blue where it is cleanest and patches of old snow, as Perito Moreno's and Greenland's
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
                 // following the climate's contour.
-                double melt = ICE_MELT + (alpineFaces ? 1.5 * Mth.clamp((y - SEA - 600) / 900.0, 0, 1) : 0);
+                if (reliefV3) return glacier(x, z, y, bare, voxel);
                 if (local.warmest() + 2 * patch > melt) {
                     BlockState ice = patch > 0.55 ? BLUE_ICE : patch > ICE_SNOW ? PACKED_ICE : SNOW_BLOCK;
                     return new Surface(frozenPeaks, ice, PACKED_ICE, 0, 0, 0, 0, 0, false);
@@ -6814,11 +6855,201 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private static final double ICE_MELT = 3, ICE_SNOW = -0.4;
 
+    /** Degrees of summer warmth from a glacier's first bare ice to its last snow. */
+    private static final double GLACIER_MELT = 2.5;
+
+    /** Metres out from ground of another kind over which a glacier's rock margin thins to nothing. */
+    private static final double ICE_EDGE = 72;
+    /** Points spread evenly over a disc of radius 1, for how much of the ground round a column is not ice. */
+    private static final int EDGE_POINTS = 24;
+    private static final double[] EDGE_X = new double[EDGE_POINTS], EDGE_Z = new double[EDGE_POINTS];
+    static {
+        for (int k = 0; k < EDGE_POINTS; k++) {
+            double out = Math.sqrt((k + 0.5) / EDGE_POINTS), turn = k * Math.PI * (3 - Math.sqrt(5));
+            EDGE_X[k] = out * Math.cos(turn);
+            EDGE_Z[k] = out * Math.sin(turn);
+        }
+    }
+
+    /** Points spread evenly over the ring round that disc, by the same spiral, for how narrow the ice is. */
+    private static final int RING_POINTS = 16;
+    private static final double[] FAR_X = new double[RING_POINTS], FAR_Z = new double[RING_POINTS];
+    static {
+        for (int k = 0; k < RING_POINTS; k++) {
+            double out = Math.sqrt(1.2 + 4.1 * (k + 0.5) / RING_POINTS), turn = (EDGE_POINTS + k) * Math.PI * (3 - Math.sqrt(5));
+            FAR_X[k] = out * Math.cos(turn);
+            FAR_Z[k] = out * Math.sin(turn);
+        }
+    }
+
+    /**
+     * What a glacier's column has of its sides.
+     *
+     * @param edge  1 beside the ground the glacier lies in, 0 a margin's width out on the ice
+     * @param share how much of the rock that would lay is left, on voxels wider than the margin and on narrow ice
+     * @param wallX the way to that ground, with {@code wallZ}: longer the more of it there is
+     */
+    record IceMargin(double edge, double share, double wallX, double wallZ) {}
+
+    /** Relief v3's glacier: {@link MountainGround}'s rules with the flow, slope and edges read here. */
+    private Surface glacier(int x, int z, int y, double melt, int voxel) {
+        double mpb = iceMetres(x, z);
+        // Ice flows down its broad slope, whatever small humps the survey shows on it. Far voxels read their own
+        // level's coarser tiles rather than fetching fine ones over their whole square.
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double span = Math.max(96 / mpb, voxel);
+        double dx = dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5), dz = dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span);
+        double fall = Math.hypot(dx, dz);
+        boolean falls = fall > 1e-6 && fall < 1e6;
+        double slope = falls ? fall / (2 * span * mpb) : 0, flowX = falls ? -dx / fall : 1, flowZ = falls ? -dz / fall : 0;
+        BlockState top = MountainGround.cracksAndSnow(patches::getValue, x, z, flowX, flowZ, slope, melt, voxel);
+        if (top == null) {
+            IceMargin margin = iceMargin(x, z, voxel);
+            double wallX = margin.wallX, wallZ = margin.wallZ, wall = Math.hypot(wallX, wallZ), edge = margin.edge;
+            // Beside its walls ice runs along them, though its surface falls away to them: take most of the part toward
+            // the near ground out of the flow. At the snout, where that is all of it, the direction stays.
+            if (wall > 0.25) {
+                double into = Math.min(0.85, wall / 3) * (flowX * wallX + flowZ * wallZ) / (wall * wall);
+                double alongX = flowX - into * wallX, alongZ = flowZ - into * wallZ, length = Math.hypot(alongX, alongZ);
+                if (length > 1e-6) { flowX = alongX / length; flowZ = alongZ / length; }
+            }
+            double lines = MountainGround.lines(patches::getValue, x, z, flowX, flowZ, voxel);
+            top = MountainGround.rocky(lines, melt, edge, margin.share) ? MountainGround.moraine(patches::getValue, x, z, volcanic(x, z), voxel)
+                    : MountainGround.ice(patches::getValue, x, z, lines, flowX, flowZ, melt, edge, voxel);
+        }
+        // Snow falls on frozen peaks and covers whatever block lies there: bare ice and rock need a biome without it.
+        // Above the snow line it is meant to.
+        return new Surface(top != SNOW_BLOCK && melt > 0 ? stonyPeaks : slope > 0.75 ? frozenPeaks : snowySlopes, top, PACKED_ICE, 0, 0, 0, 0, 0, false);
+    }
+
+    /**
+     * What a glacier's column has of its sides, blended between points of a grid about a quarter of the margin apart. One
+     * read more or less is a good step in the rock: read for each column alone, that would be a seam on the ground.
+     *
+     * <p>Grids are powers of two of blocks, and a metre changes its blocks with latitude: the two grids either side of the
+     * wanted size are blended too, or the rock would jump at the parallel where one gives way to the next.
+     */
+    IceMargin iceMargin(int x, int z, int voxel) {
+        double size = Math.max(1, ICE_EDGE / iceMetres(x, z) / 4);
+        int fine = Integer.highestOneBit((int) size);
+        double coarse = Math.log(size / fine) / Math.log(2);
+        // Both no wider than the voxel read its own column, and so would blend one answer with itself.
+        if (coarse <= 0 || 2 * fine <= voxel) return marginOn(fine, x, z, voxel);
+        IceMargin near = marginOn(fine, x, z, voxel), far = marginOn(2 * fine, x, z, voxel);
+        return new IceMargin(Mth.lerp(coarse, near.edge, far.edge), Mth.lerp(coarse, near.share, far.share),
+                Mth.lerp(coarse, near.wallX, far.wallX), Mth.lerp(coarse, near.wallZ, far.wallZ));
+    }
+
+    /** {@link #marginAt} blended between the points of one grid, or read at the column where that is no wider than a voxel. */
+    private IceMargin marginOn(int grid, int x, int z, int voxel) {
+        if (grid <= voxel) return marginAt(x, z, voxel);
+        int west = Math.floorDiv(x, grid) * grid, north = Math.floorDiv(z, grid) * grid;
+        double edge = 0, share = 0, wallX = 0, wallZ = 0;
+        CoverMemo memo = coverMemo.get();
+        for (int k = 0; k < 4; k++) {
+            int px = west + (k & 1) * grid, pz = north + (k >> 1) * grid;
+            double weight = (1 - Math.abs(x - px) / (double) grid) * (1 - Math.abs(z - pz) / (double) grid);
+            if (weight == 0) continue;
+            // A point's answer is its own, whichever grid asks for it.
+            long key = coverKey(px, pz, voxel);
+            int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 64 - 10);
+            IceMargin margin = memo.marginKeys[slot] == key ? memo.margins[slot] : null;
+            if (margin == null) {
+                memo.margins[slot] = margin = marginAt(px, pz, voxel);
+                memo.marginKeys[slot] = key;
+            }
+            edge += weight * margin.edge; share += weight * margin.share;
+            wallX += weight * margin.wallX; wallZ += weight * margin.wallZ;
+        }
+        return new IceMargin(edge, share, wallX, wallZ);
+    }
+
+    /** Metres to a block for relief v3's ice: past the map's edge near the poles, where there are none or next to none, still a length to divide by. */
+    private double iceMetres(int x, int z) {
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        return mpb > 0 ? Math.max(mpb, 1e-3) : 1;
+    }
+
+    /** Reads the map round one place. */
+    private IceMargin marginAt(int x, int z, int voxel) {
+        double mpb = iceMetres(x, z);
+        // How much of the ground round the column is not ice: near none a margin's width out, half right beside a
+        // straight side. Each point keeps to its own lattice, so that neighbouring columns share its reads but not where
+        // its answer turns: at least four of its cells to the reach. The divisors keep every power of two well inside a
+        // step, for a default world has one metre a block at home and a hair more or less on either side.
+        double nominal = ICE_EDGE / mpb, reach = Math.max(4, Math.max(nominal, 1.2 * voxel)), wallX = 0, wallZ = 0;
+        int lattice = Integer.highestOneBit((int) Math.max(1, Math.max(reach / 17, Math.min(voxel, reach / 4)))), hits = 0, ring = 0;
+        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE, north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
+        double sideX = 0, sideZ = 0, out = 0;
+        CoverMemo memo = coverMemo.get();
+        for (int k = 0; k < EDGE_POINTS + RING_POINTS; k++) {
+            boolean near = k < EDGE_POINTS;
+            double toX = near ? EDGE_X[k] : FAR_X[k - EDGE_POINTS], toZ = near ? EDGE_Z[k] : FAR_Z[k - EDGE_POINTS];
+            int px = Math.floorDiv(x + (int) Math.round(toX * reach), lattice) * lattice + lattice / 2,
+                    pz = Math.floorDiv(z + (int) Math.round(toZ * reach), lattice) * lattice + lattice / 2;
+            int code = cover(memo, px, pz, voxel);
+            if (code == WorldCoverSource.SNOW_AND_ICE || code == WorldCoverSource.NO_DATA) continue;
+            if (!near && code != WorldCoverSource.WATER) ring++;
+            if (near && code != WorldCoverSource.WATER) {
+                hits++;
+                west = Math.min(west, px); east = Math.max(east, px); north = Math.min(north, pz); south = Math.max(south, pz);
+                sideX += toX; sideZ += toZ; out += Math.hypot(toX, toZ);
+            }
+            wallX += (near ? 0.5 : 0.25) * toX;
+            wallZ += (near ? 0.5 : 0.25) * toZ;
+        }
+        double edge = Mth.clamp((hits - 1) / (EDGE_POINTS / 2 - 1.0), 0, 1), wide = nominal / reach, narrow = 1;
+        if (edge > 0) {
+            // Hits no farther apart than one pixel of the map may all be that pixel, a stray, and no side.
+            double pixel = PIXEL_METRES * (1 << overview(mpb, voxel)) / mpb;
+            edge *= Mth.clamp((Math.max(east - west, south - north) / pixel - 1) * 2, 0, 1);
+            // Beside a straight side the hits all lie one way. Out in the middle of a small patch or a thin tongue they
+            // lie all round, as many of them: there the ice is as far from its sides as it gets, and stays ice.
+            narrow = Mth.clamp(Math.hypot(sideX, sideZ) / out / 0.65, 0, 1);
+            // Ice with other ground on most of the ring too is no wider than the margins themselves, which would leave
+            // none of it. Beside a wide glacier's side half the ring lies off it. Both thin the rock that lies there and
+            // not the edge, on which it hangs steeply.
+            narrow *= Mth.clamp(1 - 2 * (ring / (double) RING_POINTS - 0.55), 0.25, 1);
+        }
+        return new IceMargin(edge, wide * Math.sqrt(wide) * narrow, wallX, wallZ);
+    }
+
+    /**
+     * Relief v3's soil for a summer-dry (Mediterranean) column whose top is bare earth, whichever rule laid it there.
+     * Land that is red from orbit keeps its colour. Woods keep the floor their own rules give them.
+     */
+    Surface summerDrySoil(Surface s, int code, Local local, int x, int z, int voxel) {
+        if (local.zone() != ClimateZone.MEDITERRANEAN || !ReliefRock.natural(code) || code == WorldCoverSource.TREE_COVER
+                || s.top() != COARSE_DIRT && s.top() != DIRT && !s.top().is(Blocks.PACKED_MUD)) return s;
+        if (maps == null ? oldRegion(x, z, OldRegions::redRock) : reddish(x, z)) return s;
+        // Turf needs earth under it: on lava and stone the bare patches are all grit and rock.
+        BlockState top = MountainGround.soil(patches::getValue, x, z, maps != null && EarthMaps.granitic(rock(x, z)), !parched(local),
+                code != WorldCoverSource.BARE && s.under() == DIRT, (mix(x, 0x534F494CL, z) >>> 11) * 0x1.0p-53, voxel);
+        // Dead bushes and scrub grass stand on earth only.
+        return top == s.top() ? s : new Surface(s.biome(), top, s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(),
+                s.scrub() && (top == DIRT || top == COARSE_DIRT));
+    }
+
+    /**
+     * How much of a snowfield's ragged edge relief v3 draws at a voxel, 0 to 1. Voxels wider than the strip would fray one
+     * many times its width, so theirs stay whole. A metre changes its blocks with latitude, so it fades out over a range
+     * rather than ending at a parallel; at a metre a block every voxel lies well off the slope.
+     */
+    double raggedness(int x, int z, int voxel) {
+        return Mth.clamp((7.5 - iceMetres(x, z) * voxel) / 3, 0, 1);
+    }
+
     /** Whether a snow and ice column lies within some metres of ground the map does not show as snow and ice. */
     private boolean snowEdge(int x, int z, int voxel, int metres) {
         int reach = Math.max(metres, 2 * voxel);
-        for (int k = 0; k < 8; k += 2)
-            if (cover(x + (int) RING_X[k] * reach, z + (int) RING_Z[k] * reach, voxel) != WorldCoverSource.SNOW_AND_ICE) return true;
+        if (reliefV3) {
+            reach = Math.max((int) Math.round(metres / iceMetres(x, z)), voxel);
+        }
+        for (int k = 0; k < 8; k += 2) {
+            int code = cover(x + (int) RING_X[k] * reach, z + (int) RING_Z[k] * reach, voxel);
+            // Where the map ends there is no telling what lies beside the ice, and water is no ground to melt back into.
+            if (code != WorldCoverSource.SNOW_AND_ICE && !(reliefV3 && (code == WorldCoverSource.NO_DATA || code == WorldCoverSource.WATER))) return true;
+        }
         return false;
     }
 
@@ -7446,9 +7677,19 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private boolean redCountry(int x, int z) {
         double red = redness(x, z);
-        if (red < 0.3) return false;
-        return red + 0.11 * patches.getValue(x / 600.0 - 41.3, z / 600.0 + 12.9) + 0.05 * patches.getValue(x / 70.0 + 3.1, z / 70.0 - 27.4)
-                + ((mix(x, 0x524544L, z) & 1023) / 511.5 - 1) * 0.03 > 0.55;
+        return red >= 0.3 && frayed(red, x, z, 1) > 0.55;
+    }
+
+    /** Whether the land has a red cast from orbit, down to where tan ends; relief v3's soil leaves it alone. */
+    private boolean reddish(int x, int z) {
+        double red = redness(x, z);
+        return red > 0.04 && frayed(red, x, z, 0.3) > 0.1;
+    }
+
+    /** A redness with {@link #redCountry}'s noise on it, {@code by} times as strong, so that a line drawn through it frays. */
+    private double frayed(double red, int x, int z, double by) {
+        return red + 0.11 * by * patches.getValue(x / 600.0 - 41.3, z / 600.0 + 12.9) + 0.05 * by * patches.getValue(x / 70.0 + 3.1, z / 70.0 - 27.4)
+                + ((mix(x, 0x524544L, z) & 1023) / 511.5 - 1) * (0.03 * by);
     }
 
     /**
@@ -7747,7 +7988,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
-        if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
+        if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 ? SHORE_V2 : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
