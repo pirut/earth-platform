@@ -67,7 +67,7 @@ class CubicSettingsRiverPinTest {
         assertFalse(CubicSettings.isGlobalRiverJoin(""), "pre-river pin stays non-v2");
         assertThrows(IllegalStateException.class, () -> CubicSettings.isGlobalRiverJoin("unknown-rivers-v99"));
 
-        assertEquals(EarthGenerator.HYDROLOGY_V3, CubicSettings.hydrologyPin());
+        assertEquals(EarthGenerator.HYDROLOGY_V4, CubicSettings.hydrologyPin());
         assertTrue(CubicSettings.isHydrologyV2(EarthGenerator.HYDROLOGY_V2), "v2 pin enables hydrology v2");
         assertFalse(CubicSettings.isHydrologyV2(""), "absent hydrology pin preserves legacy rules");
         assertFalse(CubicSettings.isHydrologyV2("v1"), "explicit v1 hydrology pin preserves legacy rules");
@@ -89,11 +89,17 @@ class CubicSettingsRiverPinTest {
                 props.load(reader);
             }
             assertEquals(RiverMap.V2_ID, props.getProperty("earth.rivers"), "newly pinned worlds must use RiverMap.V2_ID");
-            assertEquals(EarthGenerator.HYDROLOGY_V3, props.getProperty("earth.hydrology"));
+            assertEquals(EarthGenerator.HYDROLOGY_V4, props.getProperty("earth.hydrology"));
 
             EarthGenerator openedNew = assertInstanceOf(EarthGenerator.class, CubicSettings.open(newWorld, 42L, biomes));
             assertTrue(openedNew.hydrologyV2(), "new world reopened via CubicSettings.open must enable hydrologyV2");
             assertTrue(openedNew.levelLakeInteriors());
+            assertTrue(openedNew.levelLakes());
+            Path beforeLevels = tempDir.resolve("v3");
+            writeEarthProperties(beforeLevels, CubicSettings.legacyBaseline(), RiverMap.V2_ID, EarthGenerator.HYDROLOGY_V3);
+            EarthGenerator v3 = assertInstanceOf(EarthGenerator.class, CubicSettings.open(beforeLevels, 42L, biomes));
+            assertTrue(v3.levelLakeInteriors());
+            assertFalse(v3.levelLakes(), "worlds made before v4 keep their lakes");
             assertTrue(openedNew.alpineFaces());
             Path oldWorld = tempDir.resolve("legacy-v2");
             writeEarthProperties(oldWorld, CubicSettings.legacyBaseline(), RiverMap.V2_ID, EarthGenerator.HYDROLOGY_V2);

@@ -32,7 +32,10 @@ public final class CityFixture {
         Message text(int tag, String s) { return field(tag, s.getBytes(UTF_8)); }
     }
 
-    public static byte[] building(int height, int[]... paths) {
+    public static byte[] building(int height, int[]... paths) { return building(height, 0, paths); }
+
+    /** A part that starts {@code base} metres up, as a tower over a hall. */
+    public static byte[] building(int height, int base, int[][] paths) {
         Message points = new Message();
         int x = 0, z = 0;
         for (int[] path : paths) {
@@ -46,9 +49,12 @@ public final class CityFixture {
             }
             points.number(15);
         }
-        Message feature = new Message().field(18, new byte[]{0,0}).number(24).number(3).field(34, points);
-        Message layer = new Message().text(10, "building").field(18, feature).text(26, "render_height")
-                .field(34, new Message().number(40).number(height)).number(40).number(4096).number(120).number(2);
+        Message feature = new Message().field(18, base == 0 ? new byte[]{0,0} : new byte[]{0,0,1,1}).number(24).number(3).field(34, points);
+        Message layer = new Message().text(10, "building").field(18, feature).text(26, "render_height");
+        if (base != 0) layer.text(26, "render_min_height");
+        layer.field(34, new Message().number(40).number(height));
+        if (base != 0) layer.field(34, new Message().number(40).number(base));
+        layer.number(40).number(4096).number(120).number(2);
         return new Message().field(26, layer).toByteArray();
     }
 
@@ -96,10 +102,13 @@ public final class CityFixture {
         return new Message().field(26,layer).toByteArray();
     }
 
-    public static void write(Path world, int x, int y, byte[] bytes) throws IOException {
+    public static void write(Path world, int x, int y, byte[] bytes) throws IOException { write(world, x, y, bytes, "20260101_000000_pt"); }
+
+    /** A tile saved from a given edition of the map. A world explored over months has several. */
+    public static void write(Path world, int x, int y, byte[] bytes, String edition) throws IOException {
         Path dir = Files.createDirectories(world.resolve("cities").resolve(CitySource.ID).resolve(Integer.toString(x)));
         try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
-            out.writeUTF("20260101_000000_pt");
+            out.writeUTF(edition);
             out.writeInt(bytes.length);
             out.write(bytes);
         }
