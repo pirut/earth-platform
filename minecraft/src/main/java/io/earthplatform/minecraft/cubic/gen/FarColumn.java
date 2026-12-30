@@ -21,4 +21,9 @@ public final class FarColumn {
      * or water height; from 0 up to one voxel.
      */
     public final short[] drops = new short[256];
+    /**
+     * Real terrain with something still missing from it that data on its way will bring. Sent like any other column but
+     * never kept, and made again once {@link CubeGenerator#farDataReady} says so.
+     */
+    public boolean provisional;
 }

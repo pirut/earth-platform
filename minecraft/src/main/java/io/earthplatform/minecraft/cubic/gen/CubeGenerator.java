@@ -136,6 +136,16 @@ public interface CubeGenerator {
     default void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) { farColumn(level, columnX, columnZ, out); }
 
     /**
+     * Whether the data that a column came out {@link FarColumn#provisional} without is there now, so that making it again
+     * is worth it. Asked again and again, on the server thread too: it answers from memory, never waits, and may start
+     * loading what is missing.
+     *
+     * @param x the column's X, as in {@link #farColumn}
+     * @param z the column's Z, as in {@link #farColumn}
+     */
+    default boolean farDataReady(int level, int x, int z) { return true; }
+
+    /**
      * What sets this generator's far columns apart beyond its {@link #id}, such as whether they carry trees
      * guessed from the seed: far columns kept on disk are used again only while it is the same. Empty by default.
      */

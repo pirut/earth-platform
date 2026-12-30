@@ -586,6 +586,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             super.farColumn(level, cx, cz, out);
             job.sampling = false;
             overlay(level, cx, cz, out);
+            out.provisional = job.horizon != null && job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -600,6 +601,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             super.farColumnCompact(level, cx, cz, out);
             job.sampling = false;
             overlay(level, cx, cz, out);
+            out.provisional = job.horizon != null && job.horizon.provisional();
         } finally { restoreFarJob(job.previous); }
     }
 
@@ -613,6 +615,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         finally { restoreFarJob(job.previous); }
     }
 
+    /** Only the skyline's heights can be missing from a column that was made. */
+    @Override public boolean farDataReady(int level, int x, int z) {
+        return level <= LAST_CITY_LEVEL || heights.ready(level, x, z);
+    }
+
     private FarJob beginFarJob(int level, int cx, int cz, boolean preview) {
         FarJob job = new FarJob(level, cx, cz, preview, farJob.get());
         farJob.set(job);
@@ -620,7 +627,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             // Helpers can probe terrain during setup too; those are not the output lattice.
             job.depth++;
             if (preview || level > LAST_CITY_LEVEL) job.horizon = new CityHorizon(this, level, cx, cz, heights);
-            if (!preview && job.horizon != null) job.horizon.prepare();
+            if (!preview && job.horizon != null) job.horizon.real();
             return job;
         } catch (RuntimeException | Error failure) {
             restoreFarJob(job.previous);

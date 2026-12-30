@@ -4,6 +4,7 @@ import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.far.Far;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.util.function.IntSupplier;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -67,8 +68,8 @@ public final class CityHorizon {
     private final EarthGenerator generator;
     private CityHeightSource heights;
     private final int cx, cz;
-    /** Whether {@link #heights} is this column's own by now, and whether the column will be kept. */
-    private boolean asked, kept;
+    /** Whether {@link #heights} is this column's own by now, and whether this is a finished column or a quick stand-in. */
+    private boolean asked, real;
     private final int level;
     private final int voxel;
     private final int half;
@@ -87,6 +88,10 @@ public final class CityHorizon {
     private byte[] roofs;
     private byte[] cornerBuilt;
     private byte[] macroBuilt;
+
+    /** The cell {@link #inferredLift} is for, and how many of its neighbours are built up. */
+    private int inferX, inferZ, inferRing;
+    private final IntSupplier inferred = this::inferredLift;
 
     public CityHorizon(EarthGenerator generator, int level, int cx, int cz) {
         this(generator, level, cx, cz, CityHeightSource.INFERRED);
@@ -137,24 +142,20 @@ public final class CityHorizon {
         }
     }
 
-    /**
-     * Gets the heights for a column that will be kept, before any of it is made, or throws {@code MissingTerrainException}
-     * when they are not to be had yet. Quick stand-ins skip this and use what is in memory. A column with nothing
-     * built in it asks for nothing.
-     */
-    void prepare() {
-        kept = true;
-        if (!active || level < 4 || !heights.loads()) return;
-        ensureScratch();
-        // From level 4 a macro cell is one voxel, so what is looked up here is not looked up again by raise.
-        for (int j = -1; j <= Far.SIZE; j++) for (int i = -1; i <= Far.SIZE; i++)
-            if (macroIsBuilt((x0 >> macroShift) + i, (z0 >> macroShift) + j)) { heights(); return; }
+    /** Says that this is for a finished column, not a quick stand-in. */
+    CityHorizon real() {
+        real = true;
+        return this;
     }
 
+    /** Whether the column was raised without heights that are still to come. */
+    boolean provisional() { return asked && heights.provisional(); }
+
+    /** Decided at the first cell that wants to know, before anything in the column is raised, and then kept to. */
     private CityHeightSource heights() {
         if (!asked) {
+            heights = heights.column(level, cx, cz, real);
             asked = true;
-            heights = heights.column(level, cx, cz, kept);
         }
         return heights;
     }
@@ -198,6 +199,23 @@ public final class CityHorizon {
             if (!twoAxes && !nonCollinearDiag && !heights().stands(x, z)) return;
         }
 
+        inferX = x;
+        inferZ = z;
+        inferRing = ring1;
+        int lift = heights().lift(x, z, voxel, inferred);
+        if (lift <= 0) return;
+        sample[0] += lift;
+
+        if (slot >= 0) {
+            if (roofs == null) roofs = new byte[LATTICE * LATTICE];
+            roofs[slot] = chooseRoof(x, z, lift);
+        }
+    }
+
+    /** The horizon-v3 height of the cell being raised, from the built-up land in and round it. */
+    private int inferredLift() {
+        int x = inferX, z = inferZ, ring1 = inferRing, rs = ringStep, slot = latticeSlot(x, z);
+        int mx = x >> macroShift, mz = z >> macroShift;
         double localFrac;
         if (half == 0) {
             localFrac = 1.0;
@@ -239,15 +257,7 @@ public final class CityHorizon {
         } else {
             density = 0.25 * localFrac + 0.45 * nearFrac + 0.30 * broadFrac;
         }
-
-        int lift = heights().lift(x, z, voxel, computeLift(x, z, density, voxel));
-        if (lift <= 0) return;
-        sample[0] += lift;
-
-        if (slot >= 0) {
-            if (roofs == null) roofs = new byte[LATTICE * LATTICE];
-            roofs[slot] = chooseRoof(x, z, lift);
-        }
+        return computeLift(x, z, density, voxel);
     }
 
     /** Returns the remembered roof surface (preserving biome, no trees/scrub), or {@code original}. */

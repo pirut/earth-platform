@@ -1,7 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.GeoPoint;
-import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.BuildingHeightMap;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -9,6 +8,7 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 
 /**
  * The streets-v4 skyline from measured building heights ({@link BuildingHeightMap}: one average for each cell of some
@@ -42,11 +42,19 @@ final class CitySkyline implements CityHeightSource {
     /** Land cover says built up and the map holds nothing: yards, sheds and new small houses, not towers. */
     private static final double SMALL_TOWN = 4, SMALL_TOWN_SPREAD = 3;
     private static final int LOWEST = 3;
-    /** How long a column waits for a sheet that is being read, from when it was first asked for. */
+    /** How long a column waits for a sheet saved on disk, from when it was first asked for. */
     private static final long PATIENCE_MILLIS = 250;
     private static final double METRES_PER_DEGREE = 111_195;
 
+    /** The inferred skyline in a finished column, until the measured one can be had. */
+    private static final CityHeightSource FOR_NOW = new CityHeightSource() {
+        @Override public int lift(int x, int z, int voxel, int inferred) { return inferred; }
+        @Override public boolean provisional() { return true; }
+    };
+
     private static final long SALT_LOT = 0x2545F4914F6CDD1DL, SALT_TOWER_X = 0x9E6C63D0876A9A35L, SALT_TOWER_Z = 0xD1B54A32D192ED03L;
+    /** The map row of lots past the edge of the world. */
+    private static final int NOWHERE = Integer.MIN_VALUE;
     private static final double[] WEIGHT = new double[(2 * AROUND + 1) * (2 * AROUND + 1)];
     /** Logarithms of heights by tenths of a metre. */
     private static final float[] LOG = new float[8192];
@@ -67,26 +75,61 @@ final class CitySkyline implements CityHeightSource {
         this.onTick = onTick;
     }
 
-    @Override public boolean loads() { return true; }
     @Override public String stamp() { return STAMP; }
     /** Only a column's own source has heights at hand. */
     @Override public int lift(int x, int z, int voxel, int inferred) { return inferred; }
 
-    @Override public CityHeightSource column(int level, int cx, int cz, boolean wait) {
+    /**
+     * Whether a world's columns are too wide at a level to read the map for, by its scale alone: past some 20 projected
+     * metres to a block at level 8. A lot there spans many cells, so its height would be a random one of them, and a
+     * column would need more of the map than memory keeps. Those keep the inferred skyline.
+     */
+    static boolean tooCoarse(GlobeProjection grid, int level) {
+        return (Far.SIZE + 2L << level) * grid.metresPerBlock() / METRES_PER_DEGREE > BuildingHeightMap.WIDEST_DEGREES;
+    }
+
+    /**
+     * A column's heights in the map as far as memory has them, or null where the column never uses any: too coarse, off
+     * the map, or so near a pole that it spans too many degrees. Which of those it is never depends on what is loaded.
+     */
+    private BuildingHeightMap.Cells cells(int level, int cx, int cz, long patienceMillis) {
+        if (tooCoarse(grid, level)) return null;
         int width = Far.SIZE << level;
-        // The 18 by 18 cells a column samples, which reach one voxel past it, on nine by nine places.
+        // The 18 by 18 cells a column samples, which reach one voxel past it.
         double west = (double) cx * width - (1 << level), north = (double) cz * width - (1 << level), side = width + (2 << level);
-        List<double[]> places = new ArrayList<>(81);
-        for (int j = 0; j <= 8; j++) for (int i = 0; i <= 8; i++) {
-            GeoPoint p = grid.tryGeographic(west + side * i / 8, north + side * j / 8);
-            if (p != null) places.add(new double[] {p.latitude(), p.longitude()});
+        List<double[]> places;
+        if (grid instanceof MercatorGrid mercator) {
+            // Its axes are the map's, so two corners say it all.
+            double edge = mercator.worldWidthBlocks() / 2, top = mercator.latitude(Math.max(north, -edge)), bottom = mercator.latitude(Math.min(north + side, edge));
+            if (north >= edge || north + side <= -edge || Double.isNaN(top) || Double.isNaN(bottom)) return null;
+            places = List.of(new double[] {top, mercator.longitude(west)}, new double[] {bottom, mercator.longitude(west + side)});
+        } else {
+            places = new ArrayList<>(81);
+            for (int j = 0; j <= 8; j++) for (int i = 0; i <= 8; i++) {
+                GeoPoint p = grid.tryGeographic(west + side * i / 8, north + side * j / 8);
+                if (p != null) places.add(new double[] {p.latitude(), p.longitude()});
+            }
+            if (places.isEmpty()) return null;
         }
-        if (places.isEmpty()) return INFERRED;
-        BuildingHeightMap.Cells cells = map.cells(places, AROUND + 1, wait && !onTick.getAsBoolean() ? PATIENCE_MILLIS : 0);
-        if (cells.whole()) return new Column(cells, level);
+        BuildingHeightMap.Cells cells = map.cells(places, AROUND + 1, patienceMillis);
+        return cells.tooMany() ? null : cells;
+    }
+
+    @Override public CityHeightSource column(int level, int cx, int cz, boolean real) {
+        long patience = real && !onTick.getAsBoolean() ? PATIENCE_MILLIS : 0;
+        BuildingHeightMap.Cells cells = cells(level, cx, cz, patience);
+        if (cells == null) return INFERRED;
+        if (cells.whole()) return new Column(cells, level, cx, cz);
+        // With patience they were asked for already.
+        if (patience == 0) cells.request();
+        return real ? FOR_NOW : INFERRED;
+    }
+
+    @Override public boolean ready(int level, int cx, int cz) {
+        BuildingHeightMap.Cells cells = cells(level, cx, cz, 0);
+        if (cells == null || cells.whole()) return true;
         cells.request();
-        if (wait) throw new MissingTerrainException("Awaiting building heights at " + cx * width + ", " + cz * width);
-        return INFERRED;
+        return false;
     }
 
     /** One map cell, worked out once for a column. */
@@ -108,20 +151,44 @@ final class CitySkyline implements CityHeightSource {
         /** Web Mercator's rows have one latitude each and its columns one longitude. */
         private final MercatorGrid mercator = grid instanceof MercatorGrid m ? m : null;
         private final double metresEast, metresSouth;
-        private double longitude, latitude, atX = Double.NaN, atZ = Double.NaN;
+        private double longitude, latitude;
+        /** In Web Mercator, for each column and row of lots from the first: the map cell its middle lies in, and how far in, in metres. */
+        private final int firstX, firstZ;
+        private int[] columns = {}, rows = {};
+        private double[] easts, souths;
+        private final int[] around = new int[WEIGHT.length];
 
-        Column(BuildingHeightMap.Cells cells, int level) {
+        Column(BuildingHeightMap.Cells cells, int level, int cx, int cz) {
             this.cells = cells;
             memo = new Cell[level >= 7 ? 4096 : level >= 5 ? 1024 : 256];
             metresEast = cells.cellWidth() * METRES_PER_DEGREE;
             metresSouth = cells.cellHeight() * METRES_PER_DEGREE;
+            int width = Far.SIZE << level, voxel = 1 << level;
+            firstX = cx * width - voxel >> LOT_SHIFT;
+            firstZ = cz * width - voxel >> LOT_SHIFT;
+            if (mercator == null) return;
+            columns = new int[((cx + 1) * width + voxel >> LOT_SHIFT) - firstX + 1];
+            rows = new int[((cz + 1) * width + voxel >> LOT_SHIFT) - firstZ + 1];
+            easts = new double[columns.length];
+            souths = new double[rows.length];
+            for (int i = 0; i < columns.length; i++) {
+                double at = mercator.longitude((firstX + i + 0.5) * LOT);
+                easts[i] = cells.east(columns[i] = cells.column(at), at) * METRES_PER_DEGREE;
+            }
+            for (int i = 0; i < rows.length; i++) {
+                double at = mercator.latitude((firstZ + i + 0.5) * LOT);
+                if (Double.isNaN(at)) rows[i] = NOWHERE;
+                else souths[i] = cells.south(rows[i] = cells.row(at), at) * METRES_PER_DEGREE;
+            }
         }
 
         @Override public boolean stands(int x, int z) {
             return at(x + 0.5, z + 0.5) && cells.decimetres(cells.column(longitude), cells.row(latitude)) >= 0;
         }
 
-        @Override public int lift(int x, int z, int voxel, int inferred) {
+        @Override public int lift(int x, int z, int voxel, int inferred) { return lift(x, z, voxel, () -> inferred); }
+
+        @Override public int lift(int x, int z, int voxel, IntSupplier inferred) {
             int lots = Math.max(1, voxel >> LOT_SHIFT);
             double lift;
             if (lots == 1) lift = lot(x >> LOT_SHIFT, z >> LOT_SHIFT, inferred);
@@ -141,24 +208,38 @@ final class CitySkyline implements CityHeightSource {
         }
 
         /** The roofs of one lot, in blocks over the ground. */
-        private double lot(int gx, int gz, int inferred) {
-            if (!at((gx + 0.5) * LOT, (gz + 0.5) * LOT)) return inferred;
-            int column = cells.column(longitude), row = cells.row(latitude);
-            double roll = hash01(gx, gz, SALT_LOT);
+        private double lot(int gx, int gz, IntSupplier inferred) {
+            int column, row, i = gx - firstX, j = gz - firstZ;
+            double east, south;
+            if (i >= 0 && i < columns.length && j >= 0 && j < rows.length) {
+                column = columns[i];
+                row = rows[j];
+                if (row == NOWHERE) return inferred.getAsInt();
+                east = easts[i];
+                south = souths[j];
+            } else {
+                if (!at((gx + 0.5) * LOT, (gz + 0.5) * LOT)) return inferred.getAsInt();
+                column = cells.column(longitude);
+                row = cells.row(latitude);
+                east = cells.east(column, longitude) * METRES_PER_DEGREE;
+                south = cells.south(row, latitude) * METRES_PER_DEGREE;
+            }
             Cell cell = cell(column, row);
-            if (cell == null) return inferred;
-            if (!cell.measured) return SMALL_TOWN + SMALL_TOWN_SPREAD * roll;
-            double east = (cells.east(column, longitude) * METRES_PER_DEGREE - cell.towerEast) * cell.cosine;
-            double south = cells.south(row, latitude) * METRES_PER_DEGREE - cell.towerSouth;
-            if (east * east + south * south < cell.radius * cell.radius) return cell.tower;
-            return cell.others * (1 - SPREAD + 2 * SPREAD * roll);
+            if (cell == null) return inferred.getAsInt();
+            if (cell.measured) {
+                east = (east - cell.towerEast) * cell.cosine;
+                south -= cell.towerSouth;
+                if (east * east + south * south < cell.radius * cell.radius) return cell.tower;
+            }
+            double roll = hash01(gx, gz, SALT_LOT);
+            return cell.measured ? cell.others * (1 - SPREAD + 2 * SPREAD * roll) : SMALL_TOWN + SMALL_TOWN_SPREAD * roll;
         }
 
         /** Finds a place's latitude and longitude, or says that it has none. */
         private boolean at(double x, double z) {
             if (mercator != null) {
-                if (x != atX) longitude = mercator.longitude(atX = x);
-                if (z != atZ) latitude = mercator.latitude(atZ = z);
+                longitude = mercator.longitude(x);
+                latitude = mercator.latitude(z);
                 return !Double.isNaN(latitude);
             }
             GeoPoint p = grid.tryGeographic(x, z);
@@ -168,21 +249,21 @@ final class CitySkyline implements CityHeightSource {
             return true;
         }
 
+        /** A cell, or null if it or a neighbour is not in memory. A column is only made when all are. */
         private Cell cell(int column, int row) {
             int slot = (column * 31 + row) * 0x9E3779B9 >>> 32 - Integer.numberOfTrailingZeros(memo.length);
             Cell known = memo[slot];
             if (known != null && known.column == column && known.row == row) return known;
-            int own = cells.decimetres(column, row);
-            if (own == BuildingHeightMap.UNREAD) return null;
+            cells.around(column, row, AROUND, around);
+            int own = around[around.length / 2];
+            for (int value : around) if (value == BuildingHeightMap.UNREAD) return null;
             Cell cell = new Cell(column, row, own >= 0);
             if (cell.measured) {
                 double sum = 0, weight = 0;
-                for (int j = -AROUND; j <= AROUND; j++) for (int i = -AROUND; i <= AROUND; i++) {
-                    int beside = i == 0 ? column : cells.beside(column, i), value = cells.decimetres(beside, row + j);
-                    if (value < 0) continue;
-                    double w = WEIGHT[(j + AROUND) * (2 * AROUND + 1) + i + AROUND];
-                    sum += w * LOG[Math.min(value, LOG.length - 1)];
-                    weight += w;
+                for (int i = 0; i < around.length; i++) {
+                    if (around[i] < 0) continue;
+                    sum += WEIGHT[i] * LOG[Math.min(around[i], LOG.length - 1)];
+                    weight += WEIGHT[i];
                 }
                 double value = Math.max(2, own / 10.0);
                 double typical = Math.exp(OWN * LOG[Math.min(own, LOG.length - 1)] + (1 - OWN) * sum / weight);
