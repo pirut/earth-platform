@@ -128,10 +128,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
             case STREETS_V4 -> ",cityStyle=streets-v4,cityHeights=city-heights-3dep-v1,roadRules=v1,countries=EPC3,skyline=v1";
         };
     }
-    @Override public void prepareNear(int x, int z) {
+    @Override public void prepareNear(int x, int z, boolean awaited) {
         MinecraftServer current = server;
         if (streetCities() && (current == null || !current.isSameThread())) CityArrival.prefetch(source, x, z);
-        super.prepareNear(x, z);
+        super.prepareNear(x, z, awaited);
     }
     @Override public void attach(ServerLevel level) {
         server = level.getServer();

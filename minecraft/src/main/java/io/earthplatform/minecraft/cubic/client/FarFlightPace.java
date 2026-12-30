@@ -25,6 +25,9 @@ final class FarFlightPace {
     /** Ticks a change must last: half a second to start, two seconds to let go. */
     static final int START_TICKS = 10, STOP_TICKS = 40;
 
+    /** The speed to count a tick at: none while the game is paused, when the player keeps the motion it had but goes nowhere. */
+    static double speed(double blocksPerSecond, boolean paused) { return paused ? 0 : blocksPerSecond; }
+
     private boolean fast, pressed, holding;
     private int lasted;
 

@@ -109,4 +109,30 @@ class CubeStorageTest {
 
         assertEquals(1, new CubeStorage(directory).read(CUBE).getInt("mark"), "after a restart the original contents load");
     }
+
+    @Test void surfaceEditIndexFiltersHeightAndRefreshesAfterWrites(@TempDir Path directory) throws Exception {
+        long deep = CubeKey.pack(-3, -16000, 2), cave = CubeKey.pack(-3, -9, 2);
+        long top = CubeKey.pack(-3, 7, 2), tower = CubeKey.pack(-3, 38, 2);
+        var storage = new CubeStorage(directory);
+        var natural = marked(0);
+        natural.putBoolean(CubeCodec.UNTOUCHED, true);
+        storage.put(deep, marked(1));
+        storage.put(cave, marked(2));
+        storage.put(top, natural);
+        storage.put(tower, marked(3));
+        storage.put(CubeKey.pack(-4, -8, 2), marked(4));
+        assertEquals(2, storage.editedIn(-3, -3, -9, 38, 2, 2).size());
+        assertTrue(storage.editedIn(-3, -3, -8, 37, 2, 2).isEmpty());
+        storage.put(top, marked(5));
+        assertEquals(top, storage.editedIn(-3, -3, -8, 37, 2, 2).getLong(0));
+        storage.put(cave, natural);
+        storage.close();
+        var reopened = new CubeStorage(directory);
+        var visible = reopened.editedIn(-3, -3, -9, 38, 2, 2);
+        assertEquals(2, visible.size());
+        assertTrue(visible.contains(top) && visible.contains(tower));
+        assertTrue(reopened.editedIn(-3, -3, -16000, -16000, 2, 2).contains(deep));
+        reopened.close();
+    }
+
 }
