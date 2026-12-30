@@ -20,6 +20,16 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
 
+Its streets are level across, climb in half blocks and are as wide as their class and the houses beside them allow. Town centres are paved from front to front: cobbles in the old towns of continental Europe, brick carriageways in the Netherlands, Belgium and northern Germany, asphalt with pavements elsewhere. Mapped parks and lawns stay green, and so do the gardens of suburbs. [The rules](ROAD-DESIGN.md#streets-v4) are in the road design notes. In these drawings, cut off a storey above the street, `horizon-v3` is on the left and `streets-v4` on the right.
+
+![The centre of Sydney with the old and the new streets](images/streets-sydney.jpg)
+
+![Rothenburg's old town with the old and the new streets](images/streets-rothenburg.jpg)
+
+![Edam with the old and the new streets](images/streets-edam.jpg)
+
+`CityStreetsBench` in the tests draws these and measures the streets.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

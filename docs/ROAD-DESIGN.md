@@ -51,6 +51,16 @@ Paint and crossing stripes disappear when the voxel step exceeds one, leaving so
 
 Buildings, corrected shoreline, water, generic bridge decks and suspension spans retain `CityPlan` precedence. Untagged roads do not become causeways over open water. A surviving shallow culvert receives plain paving. Bridge decks may retain road paint, without inferred pedestrian crossings. Suspension bridges keep their dedicated renderer.
 
+## streets-v4
+
+The experimental `streets-v4` style keeps the lanes and paint above and changes the rest in `CityStreets`. Its rules may change until its first public release.
+
+- **Height.** A carriageway takes its height from a smoothed ground (a cubic B-spline over points 12 blocks apart), read at the centre line. It is level across, climbs in half blocks with slabs, and meets other streets without a step. Pavements lie half a block higher and run over to the ground at the houses. Within six blocks of a street the ground is cut or filled to meet it. A building's ground floor is level with the street at its longest wall, at most three blocks from the ground under its middle. A straight bridge runs from bank to bank and rises one block in five; one with bends follows the smoothed ground.
+- **Width.** Without a mapped width or lane count, a carriageway in a town is 13 m for primary and secondary roads, 9.6 m for tertiary, 7 m for minor and 4 m for shared streets; one-way streets are narrower. It is never more than the usual gap between the house fronts allows with a pavement on each side.
+- **Paving.** Where at least 40% of the ground is built on, or 28% with fronts at most 20 m apart, paving runs from front to front and courts are paved. Mapped grass, pitches, sand and water beyond the pavement are left alone.
+- **Surface.** Low town centres in continental European countries that lay setts are cobbled from wall to wall. Streets below primary and secondary class in towns of the Netherlands, Belgium and Germany north of 52.9° are brick. Other streets are asphalt. The map tiles only tell paved from unpaved, so this goes by country, density and building height.
+- **From afar.** Far levels 1–3 use the same widths, heights and surfaces, without slabs. Small streets stay to level 3 where a town is paved throughout.
+
 ## References
 
 - [FDOT Design Manual 2026, Chapter 210](https://fdotwww.blob.core.windows.net/sitefinity/docs/default-source/roadway/fdm/2026/2026fdm210arterialscollectors.pdf), Table 210.2.1 and notes: contextual lane widths.
