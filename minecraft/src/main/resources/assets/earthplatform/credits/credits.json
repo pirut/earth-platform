@@ -62,6 +62,10 @@
    "thanks": "Thank you to Geoscience Australia and the state and local agencies behind its 236 lidar surveys for opening them to everyone."
   },
   {
+   "name": "Iceland: ÍslandsDEM",
+   "thanks": "Thank you to the Natural Science Institute of Iceland (Náttúrufræðistofnun) for one seamless model of the whole country, open to everyone."
+  },
+  {
    "name": "Helgoland elevation: Schleswig-Holstein DGM5",
    "thanks": "ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/CC BY 4.0 (Quelle verändert)."
   },
