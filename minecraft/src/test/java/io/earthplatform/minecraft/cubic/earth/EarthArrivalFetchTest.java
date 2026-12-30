@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.GlobeForTests;
 import io.earthplatform.geography.globe.BareEarth;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.TerrariumTileSource;
@@ -132,6 +133,7 @@ class EarthArrivalFetchTest {
         Set<String> asked() { return new TreeSet<>(world.terrariumAsked.keySet()); }
 
         @Override public void close() {
+            GlobeForTests.settle(); // else a tile read ahead is saved while JUnit deletes the folder
             tiles.close();
             cover.close();
             climate.close();

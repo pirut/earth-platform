@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.*;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
@@ -58,6 +60,8 @@ final class FloatCogs implements AutoCloseable {
     private final Map<Integer, CompletableFuture<Header>> headers = new ConcurrentHashMap<>();
     /** Bounded in-memory TTL cache for HTTP 403 replies so transient denials self-heal without poisoning disk. */
     private final ConcurrentHashMap<Integer, Long> forbiddenUntil = new ConcurrentHashMap<>();
+    /** Why a file known to exist was last left alone for a while, for who asks for it meanwhile. */
+    private final ConcurrentHashMap<Integer, HostBackoff.Trouble> troubles = new ConcurrentHashMap<>();
     private volatile long forbiddenTtlNanos = FORBIDDEN_TTL_NANOS;
     private final LruMap<Long, float[]> memory = new LruMap<>(32);
     private long memoryBytes;
@@ -459,6 +463,9 @@ final class FloatCogs implements AutoCloseable {
         this.forbiddenTtlNanos = Math.max(0L, ttlNanos);
     }
 
+    /** Package-private for tests: as when every pause after a refusal is over. */
+    void forgetRefusals() { forbiddenUntil.clear(); }
+
     private boolean isForbiddenCached(int file) {
         Long until = forbiddenUntil.get(file);
         if (until == null) return false;
@@ -531,20 +538,25 @@ final class FloatCogs implements AutoCloseable {
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " " + name + " not cached and network access is disabled");
         Pieces pieces = new Pieces();
+        List<long[]> parts = new ArrayList<>();
         long offset = 0;
         int length = HEADER_BYTES;
         String trouble = "damaged";
+        RangeFiles.FetchResult refused = null;
         // A directory, its arrays and its georeferencing may each lie elsewhere.
         for (int part = 0; part < 16; part++) {
             RangeFiles.FetchResult read = fetchKnown(file, offset, length);
             if (!read.isOk()) {
                 trouble = "refused";
+                refused = read;
                 break;
             }
             pieces.add(offset, read.bytes());
+            parts.add(new long[] {offset, length});
             try {
                 Header header = CogHeader.parse(pieces, skipLevels, true);
                 if (!placed.test(file, header)) throw new IOException("not on its grid");
+                accepted(name, parts);
                 if (cached != null) DiskCache.save(cached, pieces.bytes());
                 return header;
             } catch (HeaderTooShort need) {
@@ -561,23 +573,31 @@ final class FloatCogs implements AutoCloseable {
                 break;
             }
         }
-        pause(file);
-        throw new MissingTerrainException(what + " " + name + " is " + trouble);
+        String message = what + " " + name + " is " + trouble;
+        throw pause(file, refused != null ? files.missing(base.resolve(name), offset, length, refused, message) : files.wrong(base.resolve(name), offset, length, message));
     }
 
     /** Part of a file known to exist, whose failure leaves that file alone for a while. */
     private RangeFiles.FetchResult fetchKnown(int file, long offset, int length) throws IOException, InterruptedException {
         Long until = forbiddenUntil.get(file);
-        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " " + names.apply(file) + " was refused a moment ago");
+        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " " + names.apply(file) + " was refused a moment ago", troubles.get(file));
         try {
             return fetch(file, offset, length);
         } catch (MissingTerrainException failed) {
-            pause(file);
-            throw failed;
+            throw pause(file, failed);
         }
     }
 
-    private void pause(int file) { forbiddenUntil.put(file, System.nanoTime() + Math.min(forbiddenTtlNanos, REFUSED_NANOS)); }
+    private MissingTerrainException pause(int file, MissingTerrainException why) {
+        if (why.trouble() != null) troubles.put(file, why.trouble()); else troubles.remove(file);
+        forbiddenUntil.put(file, System.nanoTime() + Math.min(forbiddenTtlNanos, REFUSED_NANOS));
+        return why;
+    }
+
+    /** Every part a header was read from has come: another may still be missing, as a block is. */
+    private void accepted(String name, List<long[]> parts) {
+        for (long[] part : parts) files.accepted(base.resolve(name), part[0], part[1]);
+    }
 
     private Header readHeader(int file) throws IOException, InterruptedException {
         if (versions != null) return readKnownHeader(file);
@@ -604,20 +624,25 @@ final class FloatCogs implements AutoCloseable {
         RangeFiles.FetchResult startResult = fetch(file, 0, HEADER_BYTES);
         if (startResult.isNotFound()) {
             if (missing != null) DiskCache.save(missing, RangeFiles.CONFIRMED_NOT_FOUND_MARKER);
+            files.without(base.resolve(name), null);
             return Header.MISSING;
         }
         if (startResult.isForbidden()) {
             // Preserve any legacy .none marker for future offline sessions; record 403 strictly in memory.
             rememberForbidden(file);
+            files.without(base.resolve(name), null);
             return Header.FORBIDDEN;
         }
         Pieces pieces = new Pieces();
         pieces.add(0, startResult.bytes());
+        List<long[]> parts = new ArrayList<>();
+        parts.add(new long[] {0, HEADER_BYTES});
         // Directories and their arrays may lie anywhere in the file, even at its end: each part the
         // parse finds it lacks is fetched where it lies, and the parse runs again.
         while (true) {
             try {
                 Header header = CogHeader.parse(pieces, skipLevels);
+                accepted(name, parts);
                 forbiddenUntil.remove(file);
                 if (legacyNone && missing != null) Files.deleteIfExists(missing);
                 if (cached != null) DiskCache.save(cached, pieces.bytes());
@@ -627,24 +652,28 @@ final class FloatCogs implements AutoCloseable {
                 // tiles about it ease off its edge as at any edge of the data, rather than each failing.
                 // Not marked on disk, so a later version that reads it fetches it again.
                 TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + "; leaving it out", unsupported);
+                files.without(base.resolve(name), null);
                 return Header.MISSING;
             } catch (HeaderTooShort need) {
                 int length = (int) Math.max(need.length, HEADER_BYTES);
                 if (need.offset < 0 || need.length > MAX_HEADER_BYTES || pieces.size() + length > MAX_HEADER_BYTES * 4L) {
                     TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + "; leaving it out", need);
+                    files.without(base.resolve(name), null);
                     return Header.MISSING;
                 }
                 RangeFiles.FetchResult moreResult = fetch(file, need.offset, length);
                 if (moreResult.isForbidden()) {
-                    throw new MissingTerrainException(what + " " + name + " temporarily forbidden while reading header (HTTP 403)");
+                    throw files.missing(base.resolve(name), need.offset, length, moreResult, what + " " + name + " temporarily forbidden while reading header (HTTP 403)");
                 }
                 byte[] more = moreResult.isOk() ? moreResult.bytes() : null;
                 // A file that ends before its own header says is as unreadable however often it is asked for.
                 if (more == null || more.length < need.length) {
                     TerrariumTileSource.warnOnce(what + " " + name, "Cannot read " + what + " " + name + ": it ends before its header does; leaving it out", need);
+                    files.without(base.resolve(name), null);
                     return Header.MISSING;
                 }
                 pieces.add(need.offset, more);
+                parts.add(new long[] {need.offset, length});
             }
         }
     }
@@ -673,11 +702,11 @@ final class FloatCogs implements AutoCloseable {
         byte[] raw = result.isOk() ? result.bytes() : null;
         float[] decoded;
         try {
-            if (raw == null || raw.length != count) throw new MissingTerrainException(what + " block of " + name + " is missing");
-            decoded = checked(decode(raw, grid));
-        } catch (IOException | MissingTerrainException useless) {
-            if (versions != null) pause(grid.file);
-            throw useless;
+            String message = what + " block of " + name + " is missing";
+            if (raw == null || raw.length != count) throw files.missing(base.resolve(name), offset, count, result, message);
+            decoded = files.accept(base.resolve(name), offset, count, message, raw, bytes -> checked(decode(bytes, grid)));
+        } catch (MissingTerrainException useless) {
+            throw versions != null ? pause(grid.file, useless) : useless;
         }
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;

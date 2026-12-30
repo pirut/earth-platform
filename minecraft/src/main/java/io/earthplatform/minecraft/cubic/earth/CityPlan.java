@@ -73,6 +73,10 @@ final class CityPlan {
         default boolean warmCoast(int x, int z) { return false; }
         /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
         default boolean pathless(int x, int z, int step) { return false; }
+        /** What a footpath is worn into at a column, or far voxel, where the ground is drawn as steep bare rock; null where it is laid as mapped. */
+        @Nullable default BlockState ledge(int x, int z, int step) { return null; }
+        /** Whether a mapped area of grass at a height is thin mountain turf, which keeps its own ground, rather than a lawn. */
+        default boolean wildTurf(int x, int z, int y) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
         /** Heights, widths and paving of streets-v4; null in older styles. */
@@ -422,6 +426,8 @@ final class CityPlan {
                 plan.cells[cell] = null;
                 continue;
             }
+            // Only a plan that is drawn needs it: footings, landings and trees ask one cell at a time and see no blocks.
+            if (target < 0 && c.road != null && c.road.footpath() && !c.wet) c.ledge = terrain.ledge(c.road.centreX, c.road.centreZ, step);
             c.structureLow = c.low;
             if (c.shore != null) {
                 c.low = Math.min(c.low, c.shore.low());
@@ -558,6 +564,8 @@ final class CityPlan {
             int a = terrain.land(centreX-x, centreZ-z), b = terrain.land(centreX+x, centreZ+z);
             return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
         }
+        /** An unpaved path for feet alone. Tracks and all that is paved keep their own surface on any ground. */
+        boolean footpath() { return rank == 1 && road.dirt() && !road.bridge() && !road.kind().equals("pedestrian"); }
         boolean verge() { return distance > radius; }
         boolean post() { return road.bridge() && verge() && distance >= radius + .4; }
         boolean light() {
@@ -593,6 +601,8 @@ final class CityPlan {
         private Street road, bridge;
         private CityBridges.Slice suspension;
         private CityShore.Column shore;
+        /** The rock a footpath is laid in here, or null where it keeps its own surface. */
+        private BlockState ledge;
         /** What leads to a home's front door here, and how many blocks out from the wall that is. */
         private CityHome.Porch porch;
         private int pace;
@@ -844,7 +854,7 @@ final class CityPlan {
                 // The lower road is no longer the highest surface in its column.
                 // A coarse sample at the centre of its voxel can miss its one-block top.
                 if (road != null && voxel > 1 && Math.floorDiv(roadY,voxel) == Math.floorDiv(y,voxel))
-                    return road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
+                    return ledge != null ? ledge : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
             }
             if (bridge != null) {
                 if (bridge.post() && y == deck+1) return STONE_BRICK_WALL.defaultBlockState();
@@ -869,6 +879,8 @@ final class CityPlan {
                         case 4 -> OCHRE_FROGLIGHT.defaultBlockState();
                         default -> IRON_BARS.defaultBlockState();
                     };
+                // Under a path in rock the ground stays as it is, and what fills a dip is the path's own rock.
+                if (ledge != null && y <= roadY && y >= (shore == null ? low : roadBed)) return y > Math.min(ground, roadY - 1) ? ledge : shoreState(y, voxel);
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
                 if (roadSlab && y == roadY+1 && purpose != CitySampling.FAR) {

@@ -513,9 +513,9 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             } else {
                 boolean known;
                 synchronized (memory) { known = memory.containsKey(refKey); }
-                if (!known) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+                if (!known) ReadAhead.start(() -> {
                     try { tile(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() does without */ }
-                }));
+                });
             }
         }
         int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
@@ -530,19 +530,19 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             if (layer.usesPrefetch()) {
                 ElevationLayer after = over;
                 CompletableFuture<Object> afterPlan = overPlan;
-                Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+                ReadAhead.start(() -> {
                     try {
                         if (after == null || !after.replaces(() -> ahead(afterPlan))) layer.prefetch(zoom, x, y);
                     } catch (RuntimeException missing) { /* refine() reports it */ }
-                }));
+                });
             }
             if (layer.usesPlan()) {
                 CompletableFuture<Object> plan = new CompletableFuture<>();
                 plans.set(i, plan);
-                Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+                ReadAhead.start(() -> {
                     // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
                     try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
-                }));
+                });
                 if (over == null && !EVERY_LAYER && layer.replacesMost()) {
                     over = layer;
                     overPlan = plan;
@@ -557,10 +557,10 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         long refKey = key(REFERENCE_ZOOM, rx, ry);
         boolean known;
         synchronized (cleanMemory) { known = cleanMemory.containsKey(refKey); }
-        if (!known && !cleanInFlight.containsKey(refKey)) Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
+        if (!known && !cleanInFlight.containsKey(refKey)) ReadAhead.start(() -> {
             // Not cleaned(): no layer reads this one, it is only mended ahead of repair().
             try { cleanedReading(REFERENCE_ZOOM, rx, ry); } catch (RuntimeException missing) { /* repair() meets it */ }
-        }));
+        });
     }
 
     /**
@@ -611,7 +611,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             if (ny < 0 || ny >= 1 << nz) return;
             int wrapped = Math.floorMod(nx, 1 << nz);
             if (cacheRoot != null && Files.isRegularFile(cacheRoot.resolve(nz + "/" + wrapped + "/" + ny + ".png"), LinkOption.NOFOLLOW_LINKS)) return;
-            Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> neighbour(nz, wrapped, ny)));
+            ReadAhead.start(() -> neighbour(nz, wrapped, ny));
         });
     }
 
@@ -664,7 +664,14 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         }
         if (!allowNetwork) throw new MissingTerrainException("Elevation tile " + zoom + "/" + x + "/" + y + " not cached and network access is disabled");
         byte[] bytes = download(zoom, x, y);
-        float[] values = TerrariumPng.decode(bytes);
+        URI uri = uri(zoom, x, y);
+        float[] values;
+        try { values = TerrariumPng.decode(bytes); }
+        catch (IOException unsound) {
+            throw HostBackoff.missing(uri, "Elevation tiles", HostBackoff.WRONG_ANSWER, HostBackoff.clock(),
+                    "Elevation tile " + zoom + "/" + x + "/" + y + " failed: " + unsound);
+        }
+        GroundWaits.delivered(uri, 0, HostBackoff.WHOLE);
         if (cached != null) {
             DiskCache.save(cached, bytes, "tile");
         }
@@ -692,10 +699,14 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         finally { DataWaits.after(); }
     }
 
+    private URI uri(int zoom, int x, int y) { return base.resolve(zoom + "/" + x + "/" + y + ".png"); }
+
     private byte[] transfer(int zoom, int x, int y) throws IOException, InterruptedException {
-        URI uri = base.resolve(zoom + "/" + x + "/" + y + ".png");
+        URI uri = uri(zoom, x, y);
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).header("User-Agent", "earth-platform/terrarium-v1").GET().build();
         IOException last = null;
+        int lastStatus = HostBackoff.NO_ANSWER;
+        long started = HostBackoff.clock();
         // Three tries for ordinary failures; a host asking us to slow down is waited out a few more times.
         for (int attempt = 0, slowed = 0; attempt < 3; attempt++) {
             if (attempt > 0) Thread.sleep(250L << attempt);
@@ -730,11 +741,12 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 if (status == 200) {
                     downloads.incrementAndGet();
                     Downloads.count("Elevation tiles", body.length, System.nanoTime() - start);
-                    if (body.length > MAX_TILE_BYTES) throw new MissingTerrainException("Oversized elevation tile " + uri);
+                    if (body.length > MAX_TILE_BYTES) throw HostBackoff.missing(uri, "Elevation tiles", HostBackoff.WRONG_ANSWER, begun, "Oversized elevation tile " + uri);
                     return body;
                 }
-                if (status == 403 || status == 404) throw new MissingTerrainException("Elevation tile not available (" + status + "): " + uri);
+                if (status == 403 || status == 404) throw HostBackoff.missing(uri, "Elevation tiles", status, begun, "Elevation tile not available (" + status + "): " + uri);
                 last = new IOException("HTTP " + status + " for " + uri);
+                lastStatus = status;
                 if (HostBackoff.slowDown(status) && ++slowed < HostBackoff.ATTEMPTS) {
                     HostBackoff.pause(uri, response, slowed, "Elevation tiles", begun);
                     attempt--;
@@ -743,13 +755,14 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 throw interrupted;
             } catch (IOException failure) {
                 last = failure;
+                lastStatus = HostBackoff.NO_ANSWER;
                 if (failure instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
                 HostBackoff.failed(uri, "Elevation tiles", failure, begun);
             } finally {
                 LineLimit.LINE.release(transfers);
             }
         }
-        throw new MissingTerrainException("Elevation tile download failed after retries: " + uri + " (" + last + ")");
+        throw HostBackoff.missing(uri, "Elevation tiles", lastStatus, started, "Elevation tile download failed after retries: " + uri + " (" + last + ")");
     }
 
     /** A body shorter than its announced length was cut on the way: an error to retry, never a tile. */
