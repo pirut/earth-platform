@@ -178,7 +178,10 @@ final class CityStreets {
         }
         int k = (j & 7) * 8 + (i & 7), known = square[k];
         if (known != Integer.MIN_VALUE) return known;
-        int x = i * Field.GRID, z = j * Field.GRID, land = terrain.land(x, z), water = terrain.water(x, z);
+        int x = i * Field.GRID, z = j * Field.GRID, land, water;
+        int[] ground = terrain.ground(x, z);
+        land = ground[0];
+        water = ground[1];
         // Threads that get here together write the same number.
         return square[k] = 2 * Math.max(land, water) + (water > land ? 1 : 0);
     }
@@ -313,14 +316,15 @@ final class CityStreets {
     }
 
     /** For each column of a chunk, the floor of the nearest doorway in its low bits and the columns to it above; null without any. */
-    @Nullable int[][] entrances(int x0, int z0) {
+    @Nullable int[][] entrances(int x0, int z0, int target) {
         int[][] out = null;
         double[] nearest = null;
-        for (int cz = Math.floorDiv(z0 - RAMP - 2, LOT); cz <= Math.floorDiv(z0 + 17 + RAMP, LOT); cz++)
-            for (int cx = Math.floorDiv(x0 - RAMP - 2, LOT); cx <= Math.floorDiv(x0 + 17 + RAMP, LOT); cx++) for (Door door : doors(cx, cz)) {
+        int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX, minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
+        for (int cz = Math.floorDiv(z0 + minZ - RAMP - 2, LOT); cz <= Math.floorDiv(z0 + maxZ + RAMP + 2, LOT); cz++)
+            for (int cx = Math.floorDiv(x0 + minX - RAMP - 2, LOT); cx <= Math.floorDiv(x0 + maxX + RAMP + 2, LOT); cx++) for (Door door : doors(cx, cz)) {
                 int wide = RAMP + 2;
-                int x1 = Math.max(0, (int) Math.floor(door.x) - x0 - wide), x2 = Math.min(15, (int) Math.floor(door.x) - x0 + wide);
-                int z1 = Math.max(0, (int) Math.floor(door.z) - z0 - wide), z2 = Math.min(15, (int) Math.floor(door.z) - z0 + wide);
+                int x1 = Math.max(minX, (int) Math.floor(door.x) - x0 - wide), x2 = Math.min(maxX, (int) Math.floor(door.x) - x0 + wide);
+                int z1 = Math.max(minZ, (int) Math.floor(door.z) - z0 - wide), z2 = Math.min(maxZ, (int) Math.floor(door.z) - z0 + wide);
                 for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
                     double bx = x0 + x + .5 - door.x, bz = z0 + z + .5 - door.z;
                     double t = Math.clamp(bx * door.ax + bz * door.az, -door.half, door.half);
@@ -351,13 +355,19 @@ final class CityStreets {
      */
     private record Deck(Road[] pieces, boolean[] turned, double[] from, double length, double[] banks, double[] under, double width) {
         double at(Road road, double x, double z, double here) {
-            int lift = Math.max(1, road.layer()) * 5, i = 0;
+            int i = 0;
             while (i < pieces.length - 1 && !same(pieces[i], road)) i++;
             double along = Math.hypot(x - road.x(), z - road.z()), piece = Math.hypot(road.endX() - road.x(), road.endZ() - road.z());
             double s = from[i] + (turned[i] ? piece - along : along);
             double run = Math.min(Double.isNaN(banks[0]) ? 100 : s, Double.isNaN(banks[1]) ? 100 : length - s);
             double base = Double.isNaN(banks[0]) || Double.isNaN(banks[1]) ? here
                     : Math.max(here, banks[0] + Math.clamp(s / length, 0, 1) * (banks[1] - banks[0]));
+            // Where the layer changes along the way, the deck climbs to the higher one before it gets there.
+            double lift = 0;
+            for (int j = 0; j < pieces.length; j++) {
+                double start = from[j], end = j + 1 < pieces.length ? from[j + 1] : length;
+                lift = Math.max(lift, 5 * Math.max(1, pieces[j].layer()) - Math.max(0, Math.max(start - s, s - end)) / 5);
+            }
             double height = base + Math.min(lift, run / 5);
             for (int k = 0; k < under.length; k += 3) {
                 double a = under[k], b = under[k + 1], top = under[k + 2];
@@ -386,8 +396,6 @@ final class CityStreets {
         double centreX = (road.x() + road.endX()) / 2, centreZ = (road.z() + road.endZ()) / 2;
         int wide = (int) Math.min(512, Math.hypot(road.endX() - road.x(), road.endZ() - road.z()) + 320);
         int west = (int) Math.floor(centreX - wide / 2.0), north = (int) Math.floor(centreZ - wide / 2.0);
-        List<Road> around = query.at(west, north, wide).roads();
-        List<Road> bridges = around.stream().filter(r -> r.bridge() && r.layer() == road.layer() && r.kind().equals(road.kind())).sorted(CityPlan.ROAD_ORDER).toList();
         List<Road> chain = new ArrayList<>(List.of(road));
         List<Boolean> turned = new ArrayList<>(List.of(false));
         // Forwards, then backwards, as long as the bridge goes on.
@@ -396,10 +404,12 @@ final class CityStreets {
             Road end = chain.get(last);
             boolean atEnd = turned.get(last) == (way == 1);
             double x = atEnd ? end.endX() : end.x(), z = atEnd ? end.endZ() : end.z();
+            if (x < west || x >= west + wide || z < north || z >= north + wide) break;
             Road next = null;
             double straight = -.5;
             // The map cuts a bridge up where its name or lanes change. It goes on where another starts and doesn't turn back.
-            for (Road r : bridges) {
+            for (Road r : at(x, z)) {
+                if (!r.bridge() || !r.kind().equals(road.kind())) continue;
                 boolean starts = Math.hypot(r.x() - x, r.z() - z) < .01;
                 if (!starts && Math.hypot(r.endX() - x, r.endZ() - z) >= .01 || chain.stream().anyMatch(c -> same(c, r))) continue;
                 double rx = starts ? r.endX() - r.x() : r.x() - r.endX(), rz = starts ? r.endZ() - r.z() : r.z() - r.endZ();
@@ -438,9 +448,9 @@ final class CityStreets {
         int rank = CityPlan.rank(road.kind());
         double width = 0;
         boolean met = false;
-        for (Road r : around) {
+        for (double[] end : ends) for (Road r : at(end[0], end[1])) {
             if (r.bridge() || !r.kind().equals(road.kind()) || r.oneWay() != road.oneWay()) continue;
-            for (double[] end : ends) if (Math.hypot(r.x() - end[0], r.z() - end[1]) < .01 || Math.hypot(r.endX() - end[0], r.endZ() - end[1]) < .01) {
+            if (Math.hypot(r.x() - end[0], r.z() - end[1]) < .01 || Math.hypot(r.endX() - end[0], r.endZ() - end[1]) < .01) {
                 met = true;
                 Section section = design(r, rank).section;
                 if (section != null) width = Math.max(width, section.width);
@@ -451,17 +461,18 @@ final class CityStreets {
         CityRoads own = CityRoads.design(road, rank, scale(road), new Section(road.info() == null || road.info().width() > 0 || road.info().lanes() > 0 ? 0 : width,
                 0, 0, 0, 0, null, SMOOTH_STONE, null, null, false, false));
         double[] under = new double[0];
-        for (Road low : around) {
-            if (low.bridge() && low.layer() >= road.layer()) continue;
-            double lx = low.endX() - low.x(), lz = low.endZ() - low.z(), span = Math.hypot(lx, lz);
-            if (span < .01) continue;
-            lx /= span;
-            lz /= span;
-            for (int i = 0; i < n; i++) {
-                Road r = chain.get(i);
-                double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), piece = Math.hypot(dx, dz);
-                dx /= piece;
-                dz /= piece;
+        for (int i = 0; i < n; i++) {
+            Road r = chain.get(i);
+            double dx = r.endX() - r.x(), dz = r.endZ() - r.z(), piece = Math.hypot(dx, dz);
+            int box = (int) Math.min(512, Math.max(Math.abs(dx), Math.abs(dz)) + 2);
+            dx /= piece;
+            dz /= piece;
+            for (Road low : query.at((int) Math.floor(Math.min(r.x(), r.endX())), (int) Math.floor(Math.min(r.z(), r.endZ())), box).roads()) {
+                if (low.bridge() && low.layer() >= road.layer()) continue;
+                double lx = low.endX() - low.x(), lz = low.endZ() - low.z(), span = Math.hypot(lx, lz);
+                if (span < .01) continue;
+                lx /= span;
+                lz /= span;
                 double sin = dx * lz - dz * lx;
                 if (Math.abs(sin) < .2) continue;
                 double s = ((low.x() - r.x()) * lz - (low.z() - r.z()) * lx) / sin, t = ((low.x() - r.x()) * dz - (low.z() - r.z()) * dx) / sin;
@@ -487,6 +498,11 @@ final class CityStreets {
         Deck made = new Deck(chain.toArray(Road[]::new), back, from, length, banks, under, width);
         decks.put(road, made);
         return made;
+    }
+
+    /** The roads at a point, in an order that doesn't depend on the map's. */
+    private List<Road> at(double x, double z) {
+        return query.at((int) Math.floor(x), (int) Math.floor(z), 1).roads().stream().sorted(CityPlan.ROAD_ORDER).toList();
     }
 
     /** The slab that looks like a paving block, or null. */
@@ -540,9 +556,19 @@ final class CityStreets {
         }
     }
 
-    private boolean built(double x, double z) {
-        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
-        return (lots(bx, bz).rows[Math.floorMod(bz, LOT)] >>> Math.floorMod(bx, LOT) & 1) != 0;
+    /** Looks up what is built on, and keeps the square it looked at last. */
+    private final class Built {
+        private int cx = Integer.MIN_VALUE, cz;
+        private long[] rows;
+        boolean at(double x, double z) {
+            int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+            if (rows == null || Math.floorDiv(bx, LOT) != cx || Math.floorDiv(bz, LOT) != cz) {
+                cx = Math.floorDiv(bx, LOT);
+                cz = Math.floorDiv(bz, LOT);
+                rows = lots(bx, bz).rows;
+            }
+            return (rows[Math.floorMod(bz, LOT)] >>> Math.floorMod(bx, LOT) & 1) != 0;
+        }
     }
 
     /**
@@ -717,13 +743,14 @@ final class CityStreets {
         double span = Math.max(48, length);
         int samples = (int) Math.min(24, Math.ceil(span / 4));
         int[][] found = new int[2][samples];
+        Built[] built = {new Built(), new Built()};
         int n = 0;
         for (int i = 0; i < samples; i++) {
             double t = length / 2 + ((i + .5) / samples - .5) * span, px = road.x() + t * dx, pz = road.z() + t * dz;
-            if (built(px, pz)) continue;
+            if (built[0].at(px, pz)) continue;
             for (int side = 0; side < 2; side++) {
                 int sign = side == 0 ? -1 : 1, d = 1;
-                while (d <= REACH && !built(px + sign * d * dz, pz - sign * d * dx)) d++;
+                while (d <= REACH && !built[side].at(px + sign * d * dz, pz - sign * d * dx)) d++;
                 found[side][n] = d;
             }
             n++;
@@ -805,6 +832,8 @@ final class CityStreets {
         Cover share = new Cover(x0, z0, 16 * step);
         boolean centre = share.most >= CENTRE;
         if (least == null && !centre && entrances == null) return null;
+        // What paving replaces in a far column is the ground of its own level.
+        CityPlan.Terrain natural = terrain instanceof CityEarthGenerator city ? city.shoreTerrain(step) : terrain;
         for (int i = from; i < to; i++) {
             if (taken.test(i)) continue;
             int x = x0 + (i & 15) * step + (step >> 1), z = z0 + (i >> 4) * step + (step >> 1);
@@ -812,8 +841,8 @@ final class CityStreets {
             boolean paved = centre && open(map, x, z) && share.at(x + .5, z + .5) >= dense(x, z);
             int[] door = entrances == null ? null : entrances[i];
             if (!bank && !paved && door == null) continue;
-            int land = terrain.land(x, z);
-            if (terrain.water(x, z) > land) continue;
+            int land = natural.land(x, z);
+            if (natural.water(x, z) > land) continue;
             Pad pad = null;
             if (paved) {
                 int halves = (int) Math.round(2 * field.at(x + .5, z + .5));

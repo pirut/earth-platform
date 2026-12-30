@@ -305,6 +305,11 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
 
     @Override public int land(int x, int z) { return surfaceY(x, z); }
     @Override public int water(int x, int z) { return waterY(x, z); }
+    @Override public int[] ground(int x, int z) {
+        int[] out = new int[2];
+        farGround(0, x, z, out);
+        return out;
+    }
     @Override public double latitude(int x, int z) {
         var p = grid().tryBlockCentre(x, z);
         return p == null ? 0 : p.latitude();

@@ -43,6 +43,8 @@ final class CityPlan {
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
         /** Heights, widths and paving of streets-v4; null in older styles. */
         @Nullable default CityStreets streets() { return null; }
+        /** Ground and water of a column on its own, whose neighbours nobody will ask for. Only asked for by {@link #streets()}. */
+        default int[] ground(int x, int z) { return new int[] {land(x, z), water(x, z)}; }
         /** The bundled English name of the country, empty where unknown. Only asked for by {@link #streets()}. */
         default String country(int x, int z) { return ""; }
         /** The top block of natural ground and what is under it. Only asked for by {@link #streets()}. */
@@ -206,7 +208,7 @@ final class CityPlan {
         }
         if (streets != null) {
             for (int i = 0; i < profiles.length; i++) if (!roads.get(i).bridge()) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
-            int[][] entrances = step == 1 ? streets.entrances(x0, z0) : null;
+            int[][] entrances = step == 1 ? streets.entrances(x0, z0, target) : null;
             var pads = streets.ground(x0, z0, step, roads, profiles, field, features.waterfront(), i -> {
                 Cell c = plan.cells[i];
                 return c != null && !c.bare() || shore != null && shore[i] != null && !shore[i].keepsVegetation();
