@@ -162,6 +162,8 @@ public class EarthGenerator extends SurfaceGenerator {
     private boolean hydrologyV2, levelLakeInteriors;
     /** Finds each lake's one level, or null in worlds made before it. */
     @Nullable private LakeLevels lakeLevels;
+    /** Shadowed mountainsides among the land cover's water and among the surface water record's, or null in worlds before {@link #lakeLevels}. */
+    @Nullable private SlopeWater coverSlopes, recordSlopes;
     public static final String ALPINE_FACES = "v1";
     private boolean alpineFaces;
     /** Opt-in world detail pins; absent pins preserve Build 98 behavior. */
@@ -488,6 +490,9 @@ public class EarthGenerator extends SurfaceGenerator {
         standColumns.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
+        SlopeWater mapped = coverSlopes, recorded = recordSlopes;
+        if (mapped != null) mapped.shed();
+        if (recorded != null) recorded.shed();
     }
     /** How tall the trees stand, or null in worlds made before trees followed the canopy height map. */
     @Nullable private CanopySource canopy;
@@ -675,7 +680,10 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Give each lake one level, over v3's rules. A world without land cover knows no lakes and stays as in v3. */
     public void enableHydrologyV4() {
         enableHydrologyV3();
-        if (cover != null) lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
+        if (cover == null) return;
+        lakeLevels = new LakeLevels(new LakeWater(), (x, z) -> plain[WATER_ZOOM].metres(x + 0.5, z + 0.5));
+        coverSlopes = new SlopeWater(new CoverSlopes(), COVER_GENTLE, 0);
+        if (rivers != null) recordSlopes = new SlopeWater(new RecordSlopes(), RECORD_GENTLE, RECORD_WIDE);
     }
 
     /** Whether lakes have one level each. */
@@ -1058,8 +1066,8 @@ public class EarthGenerator extends SurfaceGenerator {
             // A mountainside the land cover maps as water (#254) is land, whatever level the water round it has,
             // unless a stream is traced down it or level water lies beside it, as in any shadow reach. Its foot,
             // about the sea's level, is left to the shore's own rules, so the coast keeps the survey's line.
-            boolean mountainside = hillside || !river && hydrologyV2 && metres > TIDAL && onMountainside(x, z)
-                    && mountainsideLand(dem, memo, x, z, voxel);
+            boolean mountainside = hillside || !river && (shadedSlope(x, z, voxel) || hydrologyV2 && metres > TIDAL && onMountainside(x, z)
+                    && mountainsideLand(dem, memo, x, z, voxel));
             boolean[] lakeFlags = river ? null : new boolean[4];
             int surface = mountainside ? SEA : river ? riverSurface(x, z) : lakeSurface(dem, x, z, voxel, lakeFlags);
             boolean isGlacial = lakeFlags != null && lakeFlags[0];
@@ -1139,7 +1147,8 @@ public class EarthGenerator extends SurfaceGenerator {
             }
             boolean[] under = drownedMemo == null ? new boolean[1] : drownedMemo.under;
             double drowned = drownedMemo == null ? drownedLevel(x, z, under) : drownedLevel(drownedMemo, x, z);
-            if (!Double.isNaN(drowned)) {
+            // A mountainside in shadow is no reservoir, though its slope may read as one the survey is older than.
+            if (!Double.isNaN(drowned) && !besideShade(x, z, voxel)) {
                 int level = Mth.floor(SEA + 0.5 + drowned), lake = drownedLake(memo, x, z, voxel, drowned);
                 if (lake != DRY) level = lake;
                 if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
@@ -1219,7 +1228,7 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private boolean hillsideRiver(GlobalElevation dem, CoverMemo memo, int x, int z, int voxel, double metres, double[] sample) {
         // The hillside is read first: it is a few heights, and the other walks the ground all round the column.
-        return hydrologyV2 && metres > TIDAL && physicalSlope(x, z, sample[0], sample[1]) > SHADOW_FLAT_GRAD
+        return shadedRecord(x, z, voxel) || hydrologyV2 && metres > TIDAL && physicalSlope(x, z, sample[0], sample[1]) > SHADOW_FLAT_GRAD
                 && hillside(dem, x, z, metres, sample[0], sample[1])
                 && shouldStripShadowReach(dem, memo, x, z, voxel, sample[0], sample[1]);
     }
@@ -1329,7 +1338,7 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean river = rivers != null && rawCover(memo, sx, sz, voxel) == RIVER;
         int held = river ? DRY : lakeLevel(memo, sx, sz, voxel);
         if (held != DRY) return held;
-        if (!river && metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel)) return DRY;
+        if (!river && (shadedSlope(sx, sz, voxel) || metres > TIDAL && onMountainside(sx, sz) && mountainsideLand(dem, memo, sx, sz, voxel))) return DRY;
         if (river && hillsideRiver(dem, memo, sx, sz, voxel, metres, sample)) return DRY;
         boolean[] lakeFlags = river ? null : new boolean[4];
         int surface = river ? riverSurface(px, pz) : lakeSurface(dem, px, pz, voxel, lakeFlags);
@@ -3468,6 +3477,94 @@ public class EarthGenerator extends SurfaceGenerator {
         @Override public boolean wet(int x, int z) { return isWorldCoverWater(coverMemo.get(), x, z, 1) || worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA; }
         @Override public boolean joinsSea(int x, int z) { return followsToSea(x, z); }
         @Override public boolean river(int x, int z) { return rivers != null && rawCover(coverMemo.get(), x, z, 1) == RIVER; }
+    }
+
+    /** The share of the land cover's water, and of the surface water record's, that may lie on gentle ground on a mountainside in shadow; and the least of the record's that is wide. */
+    private static final double COVER_GENTLE = 0.1, RECORD_GENTLE = 0.25, RECORD_WIDE = 0.1;
+    /** Share of the time, in percent, from which the record saw water somewhere too often for a shadow, which comes and goes with the season. */
+    private static final int SEEN_OFTEN = 40;
+    /** Directions from north, in degrees, the sun stands in as the mapping satellites pass, at ten to half past ten in the morning; mirrored south of the equator. */
+    private static final int[] MORNING = {115, 140, 165};
+    /** The sun's height at the equinox then, as a share of its height at noon on the equator. */
+    private static final double MORNING_SUN = Math.cos(Math.toRadians(22.5));
+    /** The nearest and farthest ground, in blocks, that may shade a column, and how much farther each reading goes. */
+    private static final double SHADE_NEAR = 30, SHADE_FAR = 3000, SHADE_STEP = 1.35;
+
+    /** What {@link SlopeWater} reads of the land. */
+    private abstract class Slopes implements SlopeWater.Site {
+        @Override public double metres(int x, int z) { return plain[WATER_ZOOM].metres(x + 0.5, z + 0.5); }
+
+        @Override public boolean shaded(int x, int z) {
+            GeoPoint here = grid.tryGeographic(x + 0.5, z + 0.5);
+            if (here == null || Math.abs(here.latitude()) > 85) return false;
+            double cos = Math.cos(Math.toRadians(here.latitude())), sun = Math.tan(Math.asin(cos * MORNING_SUN));
+            double[] at = grid.toBlock(here.latitude(), here.longitude());
+            double[] up = grid.toBlock(here.latitude() + 0.001, here.longitude());
+            double perBlock = grid.groundMetresPerBlock(x + 0.5, z + 0.5), length = Math.hypot(up[0] - at[0], up[1] - at[1]);
+            if (!(length > 0) || !(perBlock > 0)) return false;
+            // North as a step of one block; east lies a quarter turn from it.
+            double nx = (up[0] - at[0]) / length, nz = (up[1] - at[1]) / length;
+            double low = metres(x, z);
+            for (int degrees : MORNING) {
+                double turn = Math.toRadians(here.latitude() < 0 ? 180 - degrees : degrees), north = Math.cos(turn), east = Math.sin(turn);
+                double dx = north * nx - east * nz, dz = north * nz + east * nx;
+                for (double r = SHADE_NEAR; r < SHADE_FAR; r *= SHADE_STEP)
+                    if (metres(Mth.floor(x + dx * r), Mth.floor(z + dz * r)) - low > sun * r * perBlock) return true;
+            }
+            return false;
+        }
+
+        @Override public boolean seenWet(int x, int z) {
+            GeoPoint point = rivers == null ? null : warpedCoverPoint(x, z, 1);
+            return point != null && rivers.occurrence(point.latitude(), point.longitude()) >= SEEN_OFTEN;
+        }
+
+        @Override public boolean stream(int x, int z) {
+            GeoPoint point = rivers == null ? null : warpedCoverPoint(x, z, 1);
+            return point != null && rivers.drained(point.latitude(), point.longitude());
+        }
+    }
+
+    private final class CoverSlopes extends Slopes {
+        private final LakeWater map = new LakeWater();
+        @Override public boolean wet(int x, int z) { return map.wet(x, z); }
+        @Override public boolean sea(int x, int z) { return map.at(x, z) == LakeLevels.Water.SEA; }
+    }
+
+    /** The record's rivers, but for those a stream drained from the elevation follows: such a stretch is a river's, and parts what lies beside it. */
+    private final class RecordSlopes extends Slopes {
+        @Override public boolean wet(int x, int z) { return rawCover(coverMemo.get(), x, z, 1) == RIVER && !stream(x, z); }
+    }
+
+    /**
+     * Whether water the land cover maps, with no level of its own, is a mountainside in shadow ({@link SlopeWater}).
+     * A stream traced through it stays. Near and far alike as far as lakes are ({@link #LAKE_VOXEL}).
+     */
+    private boolean shadedSlope(int x, int z, int voxel) {
+        if (coverSlopes == null || voxel > LAKE_VOXEL || quick()) return false;
+        // Neither water too big to follow nor the sea's is ever a mountainside: this only saves following it, and which
+        // of the two or a glacier was met first (see LakeLevels.Why) makes no difference to the answer.
+        LakeLevels.Why why = lakeAnswer(x, z, voxel).why();
+        if (why == LakeLevels.Why.TOO_BIG || why == LakeLevels.Why.SEA || !coverSlopes.mountainside(x, z, voxel)) return false;
+        if (rivers == null) return true;
+        GeoPoint point = warpedCoverPoint(x, z, voxel);
+        return point == null || rivers.strength(point.latitude(), point.longitude()) < RiverMap.EDGE || !rivers.drained(point.latitude(), point.longitude());
+    }
+
+    /** Whether a river only the surface water record has is a mountainside in shadow, with no stream drained from the elevation there. */
+    private boolean shadedRecord(int x, int z, int voxel) {
+        if (recordSlopes == null || voxel > RIVER_VOXEL || quick()) return false;
+        GeoPoint point = warpedCoverPoint(x, z, voxel);
+        return point != null && !rivers.drained(point.latitude(), point.longitude()) && recordSlopes.mountainside(x, z, voxel);
+    }
+
+    /** Blocks, about a water sample's spacing, within which the water nearest to a column tells whose shore it is. */
+    private static final int SHADE_SHORE = 128;
+
+    /** Whether a column lies on a mountainside in shadow that the maps read as water, or beside one with no other water nearer. */
+    private boolean besideShade(int x, int z, int voxel) {
+        return coverSlopes != null && voxel <= LAKE_VOXEL && !quick() && (coverSlopes.mountainside(x, z, SHADE_SHORE)
+                || recordSlopes != null && voxel <= RIVER_VOXEL && recordSlopes.mountainside(x, z, SHADE_SHORE));
     }
 
     /** Whether the water sample nearest a column or one beside it is snow or ice. */
