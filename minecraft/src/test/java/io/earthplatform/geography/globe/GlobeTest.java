@@ -3,7 +3,6 @@ package io.earthplatform.geography.globe;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.GeoPoint;
 import io.earthplatform.geography.MissingTerrainException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -346,7 +345,7 @@ public final class GlobeTest {
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
         Set<String> missing = ConcurrentHashMap.newKeySet();
         AtomicInteger flaky = new AtomicInteger(2), limited = new AtomicInteger(3);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/tiles/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/tiles/".length());
@@ -501,7 +500,7 @@ public final class GlobeTest {
     private static void outage() throws Exception {
         AtomicInteger hits = new AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean down = new java.util.concurrent.atomic.AtomicBoolean(true);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/tiles/", exchange -> {
             hits.incrementAndGet();
@@ -796,7 +795,7 @@ public final class GlobeTest {
         equal("ESA_WorldCover_10m_2021_v200_N36W120_Map.tif", name, "WorldCover file name");
         equal("ESA_WorldCover_10m_2021_v200_S03E006_Map.tif", WorldCoverSource.name(-3, 6), "southern and eastern file name");
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cover/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/cover/".length());
@@ -930,7 +929,7 @@ public final class GlobeTest {
 
     /** Serves synthetic Copernicus files by name under /cop/, answering range requests and counting reads. */
     private static HttpServer copernicusServer(Map<String, byte[]> files, AtomicInteger reads) throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cop/", exchange -> {
             reads.incrementAndGet();
@@ -1138,7 +1137,7 @@ public final class GlobeTest {
         // The server's blank placeholder for tiles with no imagery is a small PNG.
         byte[] blank = TerrariumTileSource.encode(new float[256 * 256]);
         AtomicInteger requests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/s2/", exchange -> {
             requests.incrementAndGet();
@@ -1307,7 +1306,7 @@ public final class GlobeTest {
         served.put(ClimateSource.Layer.RAIN.file, syntheticClimate(5000, Map.of(row, rain)));
         served.put(ClimateSource.Layer.KOPPEN.file, syntheticClimate(ClimateSource.CFB, Map.of(row, zones)));
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/chelsa/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/chelsa/".length());
@@ -1535,7 +1534,7 @@ public final class GlobeTest {
         byte[] file = remaTiff(x0, y0, full, 1024, half, 512);
 
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String asked = exchange.getRequestURI().getPath();
@@ -1656,7 +1655,7 @@ public final class GlobeTest {
         byte[] file = floatTiff(x0, y0, p, 256, full, n, half, h);
         String path = "/3dep/n44w080/USGS_13_n44w080_20230227.tif";
         Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String asked = exchange.getRequestURI().getPath();
@@ -2064,7 +2063,7 @@ public final class GlobeTest {
         tiles.put("/gsi/dem5a_png/15/" + at[0] + "/" + at[1] + ".png", gsiPng(lidar));
         tiles.put("/gsi/dem_png/14/" + (at[0] >> 1) + "/" + (at[1] >> 1) + ".png", gsiPng(model));
         AtomicInteger asked = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             asked.incrementAndGet();

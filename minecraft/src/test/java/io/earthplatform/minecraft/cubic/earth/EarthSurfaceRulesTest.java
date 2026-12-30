@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.globe.LocalServers;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import javax.imageio.ImageIO;
 import io.earthplatform.geography.globe.CanopySource;
@@ -77,7 +77,7 @@ class EarthSurfaceRulesTest {
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         ImageIO.write(flat, "png", png);
         byte[] bytes = png.toByteArray();
-        tileServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        tileServer = LocalServers.create();
         tileServer.createContext("/tiles/", ex -> {
             ex.sendResponseHeaders(200, bytes.length);
             try (var out = ex.getResponseBody()) { out.write(bytes); }
@@ -466,7 +466,7 @@ class EarthSurfaceRulesTest {
         ImageIO.write(oceanImg, "png", png);
         byte[] oceanBytes = png.toByteArray();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/tiles/", ex -> {
             ex.sendResponseHeaders(200, oceanBytes.length);
             try (var out = ex.getResponseBody()) { out.write(oceanBytes); }
@@ -584,7 +584,7 @@ class EarthSurfaceRulesTest {
     @Test
     void quickPreviewAndCoarseFarLodSkipCanopyFetchesWhileVoxel8StillSuppressesZeroCanopy() throws Exception {
         java.util.concurrent.atomic.AtomicInteger canopyRequests = new java.util.concurrent.atomic.AtomicInteger();
-        HttpServer canopyServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer canopyServer = LocalServers.create();
         canopyServer.createContext("/canopy/", ex -> {
             canopyRequests.incrementAndGet();
             ex.sendResponseHeaders(404, -1);
@@ -668,7 +668,7 @@ class EarthSurfaceRulesTest {
         assertEquals(Ecoregions.TEMPERATE_CONIFER, Ecoregions.get().biome(Ecoregions.get().ecoregion(sierraLat, sierraLon)),
                 "fixture coordinate must lie in TEMPERATE_CONIFER (Sierra Nevada)");
         java.util.concurrent.atomic.AtomicInteger canopyRequests = new java.util.concurrent.atomic.AtomicInteger();
-        HttpServer canopyServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer canopyServer = LocalServers.create();
         canopyServer.createContext("/canopy/", ex -> {
             canopyRequests.incrementAndGet();
             ex.sendResponseHeaders(404, -1);

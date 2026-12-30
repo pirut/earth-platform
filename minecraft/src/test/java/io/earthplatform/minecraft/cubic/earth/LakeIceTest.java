@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.SurfaceWaterSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -175,7 +176,7 @@ class LakeIceTest {
         for (int c = 0; c < warming.length; c++) warming[c] = (short) (2732 + 46 + Math.clamp(c - column, -40, 40));
         Map<Integer, short[]> rows = new HashMap<>();
         for (int r = row - 20; r <= row + 20; r++) rows.put(r, warming);
-        HttpServer chelsa = EarthForestPlacementTest.chelsa(2682, 2778, rows, 8000, ClimateSource.ET), empty = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(2682, 2778, rows, 8000, ClimateSource.ET), empty = LocalServers.create();
         empty.createContext("/", exchange -> { exchange.sendResponseHeaders(404, -1); exchange.close(); });
         empty.start();
         var settings = EarthSettings.at(latitude, longitude);

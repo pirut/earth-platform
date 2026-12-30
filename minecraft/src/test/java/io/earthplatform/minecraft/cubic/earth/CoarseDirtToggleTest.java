@@ -8,13 +8,13 @@ import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.GroundPalette;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import javax.imageio.ImageIO;
@@ -62,7 +62,7 @@ class CoarseDirtToggleTest {
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         ImageIO.write(flat, "png", png);
         byte[] bytes = png.toByteArray();
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.createContext("/tiles/", ex -> {
             ex.sendResponseHeaders(200, bytes.length);
             try (var out = ex.getResponseBody()) { out.write(bytes); }
