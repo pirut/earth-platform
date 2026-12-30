@@ -30,6 +30,8 @@ import java.util.function.Consumer;
  */
 final class RangeFiles implements AutoCloseable {
     interface Load<T> { T get() throws IOException, InterruptedException; }
+    /** Passed by every transfer, retries included, once it has its slot and right before it asks the server. */
+    interface Gate { void pass() throws InterruptedException; }
 
     /** Response-validation failure on HTTP 206 (missing/malformed Content-Range or unexpected length); tile-specific, not a host transport outage. */
     static final class InvalidRangeResponseException extends IOException {
@@ -88,6 +90,8 @@ final class RangeFiles implements AutoCloseable {
     private final Semaphore transfers;
     private final ExecutorService executor;
     private volatile boolean closed;
+    /** Lets a source keep its transfers back for a while. */
+    volatile Gate gate = () -> {};
     private final boolean strict;
     final AtomicLong downloads = new AtomicLong(), diskHits = new AtomicLong(), failures = new AtomicLong();
 
@@ -133,7 +137,7 @@ final class RangeFiles implements AutoCloseable {
     }
 
     /** How long a 403 is believed before the file is asked for again. */
-    private static final long FORBIDDEN_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
+    static final long FORBIDDEN_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
     private static final int MAX_FORBIDDEN_ENTRIES = 4096;
     private final ConcurrentHashMap<URI, Long> forbiddenUntil = new ConcurrentHashMap<>();
 
@@ -159,16 +163,21 @@ final class RangeFiles implements AutoCloseable {
      * then asked again, so one session on a filtered network does not blank those places for good.
      */
     byte[] fetchOrMark(URI uri, long offset, int length, Path missing) throws IOException, InterruptedException {
+        return fetchOrMarkResult(uri, offset, length, missing).bytes();
+    }
+
+    /** As {@link #fetchOrMark}, telling an absent file from a refused one whether or not the marker can be written. */
+    FetchResult fetchOrMarkResult(URI uri, long offset, int length, Path missing) throws IOException, InterruptedException {
         Long until = forbiddenUntil.get(uri);
         if (until != null) {
-            if (System.nanoTime() - until < 0) return null;
+            if (System.nanoTime() - until < 0) return FetchResult.FORBIDDEN;
             forbiddenUntil.remove(uri, until);
         }
         FetchResult result = fetchResult(uri, offset, length);
         if (result.isOk()) {
             // An older build's empty marker may sit here from a refusal: left, it would be believed again offline.
             try { java.nio.file.Files.deleteIfExists(missing); } catch (IOException | RuntimeException ignored) { }
-            return result.bytes();
+            return result;
         }
         if (result.isNotFound()) {
             markMissing(missing);
@@ -180,8 +189,11 @@ final class RangeFiles implements AutoCloseable {
             }
             forbiddenUntil.put(uri, now + FORBIDDEN_TTL_NANOS);
         }
-        return null;
+        return result;
     }
+
+    /** For tests: as when {@link #FORBIDDEN_TTL_NANOS} have gone by. */
+    void forgetRefusals() { forbiddenUntil.clear(); }
 
     /** Typed range read distinguishing 200/206 bytes from 404 (not found) and 403 (forbidden). */
     FetchResult fetchResult(URI uri, long offset, int length) throws IOException, InterruptedException {
@@ -221,6 +233,7 @@ final class RangeFiles implements AutoCloseable {
             LineLimit.LINE.acquire(transfers, uri, what);
             long begun = HostBackoff.clock();
             try {
+                gate.pass();
                 checkEdition();
                 long start = System.nanoTime();
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
@@ -266,7 +279,10 @@ final class RangeFiles implements AutoCloseable {
                     if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, what, "HTTP " + status);
                     else HostBackoff.answered(uri);
                     if (status == 404) return FetchResult.NOT_FOUND;
-                    if (status == 403) return FetchResult.FORBIDDEN;
+                    if (status == 403) {
+                        HostBackoff.refused(uri, what);
+                        return FetchResult.FORBIDDEN;
+                    }
                     last = new IOException("HTTP " + status + " for " + uri);
                     if (HostBackoff.slowDown(status) && ++slowed < HostBackoff.ATTEMPTS) {
                         HostBackoff.pause(uri, response, slowed, what);

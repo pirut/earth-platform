@@ -83,6 +83,7 @@ Mods → Earth Platform → Config, or the files in `config/`. On NeoForge the M
 | `texturedFarLevels` | client | 8 (0 to 8) | How many far levels use block textures; further ones use flat colors. Restart to apply |
 | `showDownloadStatus` | client | on | The small note while Earth data downloads or can't be reached |
 | `preselectEarth` | client | on | Create World starts with the Earth world type |
+| `greenSlopes` | client | on | In Earth worlds, the sides of grass, podzol and mycelium blocks look like their tops, and like snow under snow, near and far, so hills are not crossed by brown lines. Only how blocks are drawn: nothing in the world changes, and other worlds keep their look. The side of a pit you dig in grass is green too. A resource pack with its own grass block models or block states keeps those; one with only textures keeps the effect, with its own top texture. Changing it on the Earth reloads the resources, a few seconds (also on Sodium's Earth page) |
 | `cloudHeight` | client | 2500 | Cloud height in meters; 0 gives vanilla clouds |
 | `layeredClouds` | client | off | Experimental: three cloud banks with their own wind and regional weather instead of the single deck. Not drawn under a shader pack. Changes at once (also on Sodium's Earth page). See [FLIGHT-RENDERING.md](FLIGHT-RENDERING.md) |
 | `cloudQuality` | client | High | With `layeredClouds`: Balanced, High or Cinematic. Higher costs more GPU time. Changes at once |

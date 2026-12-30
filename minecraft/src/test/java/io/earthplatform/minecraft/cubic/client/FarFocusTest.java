@@ -58,7 +58,7 @@ class FarFocusTest {
         queue.prepare(2, 10, () -> 0, started::add);
         assertEquals(List.of(9001, 1234, 9000), started);
         var installed = new ArrayList<Integer>();
-        queue.drainReady(0, 8, 2, () -> 0, job -> true, job -> { installed.add(job); return 1; });
+        queue.drainReady(0, 8, 2, Integer.MAX_VALUE, () -> 0, job -> true, job -> { installed.add(job); return 1; });
         assertEquals(List.of(9001, 9000, 1234), installed);
         assertEquals(1000, queue.size());
     }

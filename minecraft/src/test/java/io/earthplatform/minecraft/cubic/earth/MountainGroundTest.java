@@ -1,0 +1,745 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.stream.IntStream;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** Relief v3's glaciers and summer-dry soil: the rules alone, and a whole generator on a synthetic glacier. */
+class MountainGroundTest {
+    private static final Set<Block> BLUE = Set.of(Blocks.PACKED_ICE, Blocks.BLUE_ICE), ROCK = Set.of(Blocks.ANDESITE, Blocks.GRAVEL, Blocks.TUFF);
+    /** Mean colours of the blocks' top textures (grass as in a dry biome). */
+    private static final Map<Block, int[]> COLOUR = Map.of(Blocks.SNOW_BLOCK, new int[] {249, 254, 254}, Blocks.CALCITE, new int[] {223, 224, 220},
+            Blocks.DIORITE, new int[] {188, 188, 188}, Blocks.PACKED_ICE, new int[] {141, 180, 250}, Blocks.BLUE_ICE, new int[] {116, 168, 253},
+            Blocks.ANDESITE, new int[] {136, 136, 136}, Blocks.GRAVEL, new int[] {131, 127, 126}, Blocks.TUFF, new int[] {108, 109, 102},
+            Blocks.COARSE_DIRT, new int[] {119, 85, 59}, Blocks.GRASS_BLOCK, new int[] {120, 125, 65});
+    private static final int HALF = 400;
+
+    @BeforeAll static void boot() throws Exception { EarthShorelineTest.bootRegistries(); }
+
+    /** A tongue of ice 800 blocks wide that falls to the east between rock walls. */
+    private static EarthShorelineTest.SyntheticWorld world(double latitude, double longitude) throws Exception {
+        var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude,
+                (dx, dz) -> 2600 - 0.12 * dx + 0.8 * Math.max(0, Math.abs(dz) - HALF),
+                (dx, dz) -> Math.abs(dz) < HALF ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE);
+        world.generator.enableAlpineFaces();
+        world.generator.enableReliefV3();
+        return world;
+    }
+
+    private static Surface at(EarthShorelineTest.SyntheticWorld world, int dx, int dz, int y, int voxel) {
+        return world.generator.surface(world.homeX + dx, world.homeZ + dz, y, EarthGenerator.DRY, 0, voxel, null);
+    }
+
+    private static double share(EarthShorelineTest.SyntheticWorld world, int y, int reach, Set<Block> blocks) {
+        int hits = 0, all = 0;
+        for (int dz = -reach; dz < reach; dz += 5) for (int dx = -500; dx < 500; dx += 7, all++)
+            if (blocks.contains(at(world, dx, dz, y, 1).top().getBlock())) hits++;
+        return (double) hits / all;
+    }
+
+    /** The highest ground, in steps of 50, with next to no snow left on the ice. */
+    private static int bare(EarthShorelineTest.SyntheticWorld world) {
+        for (int y = EarthGenerator.SEA + 4500; y > EarthGenerator.SEA; y -= 50) if (share(world, y, 200, Set.of(Blocks.SNOW_BLOCK)) < 0.002) return y;
+        throw new AssertionError("no bare ice at any height");
+    }
+
+    @Test void snowAboveTheLineAndPaleIceWithLittleBlueBelowIt() throws Exception {
+        try (var world = world(46, 8)) {
+            assertEquals(1, share(world, EarthGenerator.SEA + 4500, 300, Set.of(Blocks.SNOW_BLOCK)), "all snow high up");
+            int bare = bare(world);
+            double last = 1;
+            for (int y = bare + 1000; y >= bare; y -= 100) {
+                double snow = share(world, y, 200, Set.of(Blocks.SNOW_BLOCK));
+                assertTrue(snow <= last + 0.02, "less snow lower down");
+                last = snow;
+            }
+            double blue = share(world, bare, 200, BLUE), pale = share(world, bare, 200, Set.of(Blocks.CALCITE, Blocks.DIORITE));
+            assertTrue(blue < 0.02, "blue on gently sloping ice " + blue);
+            assertTrue(pale > 0.75, "pale and grey ice " + pale);
+            // The bare ice's biome has no snowfall, which would lie on it near and cover it far.
+            for (int dx = 0; dx < 200; dx++) {
+                Surface s = at(world, dx, 0, bare, 1);
+                if (!s.top().is(Blocks.SNOW_BLOCK)) assertTrue(s.biome().value().getBaseTemperature() >= 0.15);
+            }
+            world.generator.enableReliefV2();
+            assertTrue(share(world, bare, 200, BLUE) > 0.5, "the pinned old rule is as blue as it was");
+        }
+    }
+
+    @Test void blueIsForCrevassesOnSteepIceNearBy() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 2600 - 0.5 * dx, (dx, dz) -> WorldCoverSource.SNOW_AND_ICE)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            double near = share(world, 700, 200, BLUE);
+            assertTrue(near > 0.01 && near < 0.15, "blue in an icefall " + near);
+            for (int voxel : new int[] {8, 32}) for (int dx = -40; dx < 40; dx++) for (int dz = -40; dz < 40; dz++)
+                assertFalse(BLUE.contains(at(world, dx * voxel, dz * voxel, 700, voxel).top().getBlock()), "a far voxel is no crevasse");
+        }
+    }
+
+    @Test void rockLiesAlongTheSides() throws Exception {
+        try (var world = world(46, 8)) {
+            int y = bare(world), side = 0, middle = 0;
+            for (int dx = -500; dx < 500; dx += 3) for (int k = 0; k < 20; k++) {
+                if (ROCK.contains(at(world, dx, HALF - 25 + k / 2, y, 1).top().getBlock())) side++;
+                if (ROCK.contains(at(world, dx, -40 + 4 * k, y, 1).top().getBlock())) middle++;
+            }
+            assertTrue(side > 3 * middle && side > 334 * 20 / 2, "side " + side + ", middle " + middle);
+        }
+    }
+
+    @Test void marksRunWithTheIceAndAreNotRoundSpots() {
+        MountainGround.Noise noise = noise();
+        for (double angle : new double[] {0, 0.3, 1.1, 2, 2.9, 4.4}) {
+            double flowX = Math.cos(angle), flowZ = Math.sin(angle);
+            int along = 0, across = 0;
+            for (int k = 0; k < 20000; k++) {
+                int x = (int) (k * 7919L % 6000), z = (int) (k * 104729L % 6007);
+                Block here = ice(noise, x, z, flowX, flowZ);
+                if (here != ice(noise, x + (int) Math.round(14 * flowX), z + (int) Math.round(14 * flowZ), flowX, flowZ)) along++;
+                if (here != ice(noise, x - (int) Math.round(14 * flowZ), z + (int) Math.round(14 * flowX), flowX, flowZ)) across++;
+            }
+            assertTrue(across > 1.8 * along, "at " + angle + ": along " + along + ", across " + across);
+        }
+    }
+
+    private static Block ice(MountainGround.Noise noise, int x, int z, double flowX, double flowZ) {
+        var top = MountainGround.cracksAndSnow(noise, x, z, flowX, flowZ, 0.1, 1, 1);
+        if (top != null) return top.getBlock();
+        double lines = MountainGround.lines(noise, x, z, flowX, flowZ, 1);
+        return (MountainGround.rocky(lines, 1, 0, 1) ? MountainGround.moraine(noise, x, z, false, 1) : MountainGround.ice(noise, x, z, lines, flowX, flowZ, 1, 0, 1)).getBlock();
+    }
+
+    private static MountainGround.Noise noise() {
+        var simplex = new net.minecraft.world.level.levelgen.synth.SimplexNoise(net.minecraft.util.RandomSource.create(5));
+        return simplex::getValue;
+    }
+
+    @Test void farGlacierHasTheMeanColourOfTheNearOne() throws Exception {
+        try (var world = world(46, 8)) {
+            int bare = bare(world);
+            for (int y : new int[] {bare, bare + 250}) {
+                double[] near = mean(world, y, 1, 3);
+                for (int voxel : new int[] {4, 16}) {
+                    double[] far = mean(world, y, voxel, voxel);
+                    for (int c = 0; c < 3; c++) assertEquals(near[c], far[c], 6, "voxel " + voxel + " at " + y + ": " + Arrays.toString(near) + " " + Arrays.toString(far));
+                }
+            }
+        }
+    }
+
+    /** Mean colour of the same ice, short of the sides where the land cover frays into the walls. */
+    private static double[] mean(EarthShorelineTest.SyntheticWorld world, int y, int voxel, int step) {
+        double[] sum = new double[3];
+        int all = 0;
+        for (int dz = -320; dz < 320; dz += step) for (int dx = -1024; dx < 1024; dx += step, all++) {
+            Block top = at(world, dx + voxel / 2, dz + voxel / 2, y, voxel).top().getBlock();
+            int[] colour = COLOUR.get(top);
+            assertTrue(colour != null, () -> top + " on a glacier");
+            for (int c = 0; c < 3; c++) sum[c] += colour[c];
+        }
+        for (int c = 0; c < 3; c++) sum[c] /= all;
+        return sum;
+    }
+
+    @Test void sameGroundInAnyOrderOnAnyThreadAndAcrossBorders() throws Exception {
+        int side = 12;
+        int[][] forward;
+        List<Integer> order = new ArrayList<>(IntStream.range(0, side * side).boxed().toList());
+        try (var world = world(46, 8)) {
+            forward = new int[side * side][];
+            for (int k : order) forward[k] = tops(world, k, side);
+            // Across chunk borders, and the borders of the 256-block squares terrain is kept in, tops change as often as within them.
+            int y = bare(world);
+            int[] changes = new int[2], pairs = new int[2];
+            for (int dz = -300; dz < 300; dz += 3) for (int dx = -512; dx < 512; dx++) {
+                int border = (world.homeX + dx & 15) == 0 ? 1 : 0;
+                pairs[border]++;
+                if (at(world, dx, dz, y, 1).top() != at(world, dx - 1, dz, y, 1).top()) changes[border]++;
+            }
+            double inside = (double) changes[0] / pairs[0], over = (double) changes[1] / pairs[1];
+            assertEquals(inside, over, 0.35 * inside, "changes inside and over chunk borders");
+        }
+        Collections.shuffle(order, new Random(3));
+        try (var world = world(46, 8)) {
+            int[][] other = new int[side * side][];
+            order.parallelStream().forEach(k -> other[k] = tops(world, k, side));
+            for (int k = 0; k < side * side; k++) assertArrayEquals(forward[k], other[k], "column " + k);
+        }
+    }
+
+    private static int[] tops(EarthShorelineTest.SyntheticWorld world, int k, int side) {
+        int cx = (world.homeX >> 4) + k % side - side / 2, cz = (world.homeZ >> 4) + k / side - side / 2;
+        int[] tops = new int[257];
+        for (int i = 0; i < 256; i++)
+            tops[i] = Block.getId(world.generator.surface((cx << 4) + (i & 15), (cz << 4) + (i >> 4), 1500 + EarthGenerator.SEA, EarthGenerator.DRY, 0, 1, null).top());
+        FarColumn far = new FarColumn();
+        world.generator.farColumnCompact(2, cx, cz, far);
+        int hash = far.bottom;
+        if (far.packet != null) for (int cell = 0; cell < 256; cell++)
+            for (int run = far.packet.firstRun(cell); run < far.packet.afterLastRun(cell); run++) hash = 31 * hash + Block.getId(far.packet.runState(run));
+        tops[256] = hash;
+        return tops;
+    }
+
+    @Test void summerDrySoilIsMixedGroundAndRedLandKeepsItsColour() throws Exception {
+        var plains = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+        Surface soil = new Surface(plains, Blocks.COARSE_DIRT.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 7, 0, 0, 200, 210, false);
+        Surface grass = new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 7, 0, 0, 200, 210, false);
+        var dry = new EarthGenerator.Local(ClimateZone.MEDITERRANEAN, 14, 22, 700, ClimateSource.CSA);
+        var desert = new EarthGenerator.Local(ClimateZone.HOT_DESERT, 22, 32, 100, ClimateSource.BWH);
+        try (var sierra = world(37.75, -119.53); var utah = world(37.2, -110)) {
+            EarthGenerator earth = sierra.generator;
+            double[][] means = new double[2][3];
+            int coarse = 0, all = 0;
+            for (int voxel : new int[] {1, 16}) {
+                int count = 0;
+                for (int dz = 0; dz < 1024; dz += voxel == 1 ? 5 : 16) for (int dx = 0; dx < 1024; dx += voxel == 1 ? 5 : 16, count++) {
+                    int x = sierra.homeX + dx + voxel / 2, z = sierra.homeZ + dz + voxel / 2;
+                    Surface s = earth.summerDrySoil(soil, WorldCoverSource.GRASSLAND, dry, x, z, voxel);
+                    assertEquals(soil.trees(), s.trees());
+                    assertSame(soil.biome(), s.biome());
+                    if (voxel == 1) { all++; if (s.top().is(Blocks.COARSE_DIRT)) coarse++; }
+                    int[] colour = COLOUR.get(s.top().getBlock());
+                    for (int c = 0; c < 3; c++) means[voxel == 1 ? 0 : 1][c] += colour[c];
+                    assertFalse(earth.summerDrySoil(soil, WorldCoverSource.BARE, dry, x, z, voxel).top().is(Blocks.GRASS_BLOCK), "bare ground gets no turf");
+                    assertSame(soil, earth.summerDrySoil(soil, WorldCoverSource.TREE_COVER, dry, x, z, voxel), "woods keep their floor");
+                    assertSame(soil, earth.summerDrySoil(soil, WorldCoverSource.CROPLAND, dry, x, z, voxel));
+                    assertSame(soil, earth.summerDrySoil(soil, WorldCoverSource.GRASSLAND, desert, x, z, voxel), "deserts keep theirs");
+                    assertSame(grass, earth.summerDrySoil(grass, WorldCoverSource.GRASSLAND, dry, x, z, voxel));
+                    assertSame(soil, utah.generator.summerDrySoil(soil, WorldCoverSource.GRASSLAND, dry, utah.homeX + dx, utah.homeZ + dz, voxel), "red land stays red");
+                }
+                for (int c = 0; c < 3; c++) means[voxel == 1 ? 0 : 1][c] /= count;
+            }
+            assertTrue(coarse > 0 && coarse < 0.45 * all, "coarse dirt on " + coarse + " of " + all);
+            assertArrayEquals(means[0], means[1], 6, "near and far");
+        }
+    }
+
+    @Test void theChoiceIsPinnedAndStampsFarTerrain() throws Exception {
+        try (var world = world(46, 8)) {
+            EarthGenerator earth = world.generator;
+            assertTrue(earth.reliefV3() && earth.reliefV2() && !earth.reliefV1());
+            String v3 = earth.farFingerprint();
+            assertTrue(v3.contains("relief=v3"));
+            earth.enableReliefV2();
+            assertFalse(earth.reliefV3());
+            assertEquals(v3.replace("v3", "v2"), earth.farFingerprint());
+            earth.enableReliefV3();
+            earth.enableReliefV1();
+            assertTrue(earth.reliefV1() && !earth.reliefV2() && !earth.reliefV3());
+            assertNotEquals(v3, earth.farFingerprint());
+        }
+    }
+
+    /** A straight tongue {@code wide} metres across, bare ice, on a world of so many metres a block. */
+    private static EarthShorelineTest.SyntheticWorld tongue(double wide, double metres, int beside) throws Exception {
+        EarthSettings home = EarthSettings.at(46, 8);
+        var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(46, 8, home.metresPerBlock() * metres),
+                (dx, dz) -> 1500 - 0.05 * metres * dx, (dx, dz) -> Math.abs(dz) * metres < wide / 2 ? WorldCoverSource.SNOW_AND_ICE : beside);
+        world.generator.enableAlpineFaces();
+        world.generator.enableReliefV3();
+        return world;
+    }
+
+    /** Share of rock, then mean colour, from wall to wall at a height where all ice is bare. */
+    private static double[] wallToWall(EarthShorelineTest.SyntheticWorld world, double wide, double metres, int voxel) {
+        double[] sum = new double[4];
+        // Fewer blocks where each is many metres: the test's own map server draws all the land they span.
+        int all = 0, along = metres > 1 ? 1000 : 4000, step = metres > 1 ? 11 : 47;
+        for (double dz = -wide / 2 + 1; dz < wide / 2; dz += 4) for (int dx = -along; dx < along; dx += step, all++) {
+            Surface s = at(world, dx, (int) Math.floor(dz / metres), 700, voxel);
+            // Wide pixels of the map put some ground beside the ice inside its lines: only the glacier counts.
+            if (!s.under().is(Blocks.PACKED_ICE)) { all--; continue; }
+            Block top = s.top().getBlock();
+            int[] colour = COLOUR.get(top);
+            if (ROCK.contains(top)) sum[0]++;
+            for (int c = 0; c < 3; c++) sum[c + 1] += colour[c];
+        }
+        for (int c = 0; c < 4; c++) sum[c] /= all;
+        return sum;
+    }
+
+    @Test void farVoxelsKeepTheMarginAsWideAsItIs() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        boolean good = true;
+        for (int wide : new int[] {300, 800}) try (var world = tongue(wide, 1, WorldCoverSource.BARE)) {
+            double[] near = wallToWall(world, wide, 1, 1);
+            for (int voxel = 1; voxel <= 128; voxel *= 2) {
+                double[] far = wallToWall(world, wide, 1, voxel);
+                seen.append(wide).append(" wide, voxel ").append(voxel).append(' ').append(Arrays.toString(Arrays.stream(far).map(v -> Math.round(v * 100) / 100.0).toArray())).append('\n');
+                good &= Math.abs(far[0] - near[0]) < 0.125;
+                for (int c = 1; c < 4; c++) good &= Math.abs(far[c] - near[c]) < 14;
+            }
+        }
+        System.out.println(seen);
+        assertTrue(good, seen::toString);
+    }
+
+    @Test void theMarginIsMeasuredInMetres() throws Exception {
+        double[] shares = new double[2];
+        for (int k = 0; k < 2; k++) try (var world = tongue(600, k == 0 ? 1 : 4, WorldCoverSource.BARE)) { shares[k] = wallToWall(world, 600, k == 0 ? 1 : 4, 1)[0]; }
+        System.out.println("rock on 600 m at 1 and 4 m a block " + Arrays.toString(shares));
+        assertEquals(shares[0], shares[1], 0.1);
+    }
+
+    @Test void rockThinsEvenlyFromAStraightSide() throws Exception {
+        try (var world = tongue(1200, 1, WorldCoverSource.BARE)) {
+            double[] share = new double[12];
+            for (int k = 0; k < share.length; k++) {
+                int hits = 0, all = 0;
+                for (int dx = -4000; dx < 4000; dx += 7) for (int d = 0; d < 8; d += 2, all++)
+                    if (ROCK.contains(at(world, dx, 600 - 16 - 8 * k - d, 700, 1).top().getBlock())) hits++;
+                share[k] = (double) hits / all;
+            }
+            System.out.println("rock by distance from 16 m, every 8 m " + Arrays.toString(share));
+            for (int k = 1; k < share.length; k++) assertTrue(share[k] < share[k - 1] + 0.05, Arrays.toString(share));
+            assertTrue(share[0] > 0.6 && share[11] < 0.12, Arrays.toString(share));
+        }
+    }
+
+    @Test void oneStrayPixelLeavesCleanIceClean() throws Exception {
+        double[] shares = new double[2];
+        for (int k = 0; k < 2; k++) {
+            int stray = k;
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500 - 0.05 * dx,
+                    (dx, dz) -> stray == 1 && Math.floorMod(dx, 400) < 13 && Math.floorMod(dz, 400) < 13 ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
+                world.generator.enableAlpineFaces();
+                world.generator.enableReliefV3();
+                int hits = 0, all = 0;
+                // Round the strays but clear of them and the ragged hole they melt.
+                for (int gx = -4; gx < 4; gx++) for (int gz = -4; gz < 4; gz++) for (int dx = -80; dx < 93; dx += 4) for (int dz = -80; dz < 93; dz += 4) {
+                    if (dx > -30 && dx < 43 && dz > -30 && dz < 43) continue;
+                    all++;
+                    if (ROCK.contains(at(world, gx * 400 + dx, gz * 400 + dz, 700, 1).top().getBlock())) hits++;
+                }
+                shares[k] = (double) hits / all;
+            }
+        }
+        System.out.println("rock without and with stray pixels " + Arrays.toString(shares));
+        assertEquals(shares[0], shares[1], 0.02);
+    }
+
+    @Test void theRaggedEdgeIsTheSameOnBothSidesOfHome() throws Exception {
+        // A default world has just one metre a block at home and a hair more or less north and south of it.
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 3500,
+                (dx, dz) -> Math.floorMod(dz, 400) < 200 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            for (int voxel = 1; voxel <= 16; voxel *= 2) for (int y : new int[] {3500, 700}) {
+                double[] share = new double[2];
+                int[] all = new int[2];
+                for (int row = -10; row < 10; row++) for (int in = 1; in < 14; in += 3) for (int dx = -2000; dx < 2000; dx += 17) {
+                    int side = row < 0 ? 0 : 1;
+                    Surface s = at(world, dx, row * 400 + in, y, voxel);
+                    all[side]++;
+                    if (y == 700 ? ROCK.contains(s.top().getBlock()) : s.under().is(Blocks.PACKED_ICE)) share[side]++;
+                }
+                for (int side = 0; side < 2; side++) share[side] /= all[side];
+                seen.append("voxel ").append(voxel).append(y == 700 ? " rock " : " snow ").append(Arrays.toString(share)).append('\n');
+                worst = Math.max(worst, Math.abs(share[0] - share[1]));
+            }
+        }
+        System.out.println("north and south of home\n" + seen);
+        assertTrue(worst < 0.06, seen::toString);
+    }
+
+    @Test void oneStrayPixelMakesNoMoraineAtAnyVoxelOrScale() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        for (int metres : new int[] {1, 4}) for (int voxel = 1; voxel <= 64; voxel *= 4) {
+            // As large as the pixel the voxel reads, and the pixels far apart.
+            int size = (int) (9.27 * (1 << Math.max(0, (int) Math.floor(Math.log(voxel * metres / 9.27) / Math.log(2)))) / metres), apart = Math.max(400, 12 * voxel);
+            double[] shares = new double[2];
+            for (int k = 0; k < 2; k++) {
+                int stray = k;
+                EarthSettings home = EarthSettings.at(46, 8);
+                try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(46, 8, home.metresPerBlock() * metres), (dx, dz) -> 1500 - 0.05 * dx,
+                        (dx, dz) -> stray == 1 && Math.floorMod(dx, apart) < size && Math.floorMod(dz, apart) < size ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
+                    world.generator.enableAlpineFaces();
+                    world.generator.enableReliefV3();
+                    int hits = 0, all = 0, wide = size + 2 * Math.max(72 / metres, 77 * voxel / 64), step = Math.max(1, wide / 28);
+                    for (int gx = -4; gx < 4; gx++) for (int gz = -4; gz < 4; gz++) for (int dx = 0; dx < wide; dx += step) for (int dz = 0; dz < wide; dz += step) {
+                        int x = gx * apart + dx - (wide - size) / 2, z = gz * apart + dz - (wide - size) / 2;
+                        Surface s = at(world, x, z, 700, voxel);
+                        if (!s.under().is(Blocks.PACKED_ICE)) continue;
+                        all++;
+                        if (ROCK.contains(s.top().getBlock())) hits++;
+                    }
+                    shares[k] = (double) hits / all;
+                }
+            }
+            seen.append(metres).append(" m a block, voxel ").append(voxel).append(' ').append(Arrays.toString(shares)).append('\n');
+            worst = Math.max(worst, Math.abs(shares[1] - shares[0]));
+        }
+        System.out.println("rock round no pixel and one\n" + seen);
+        assertTrue(worst < 0.02, seen::toString);
+    }
+
+    @Test void gentleIceBesideWaterIsNoRock() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -74.5, 0.5, (dx, dz) -> 30, (dx, dz) -> dz < 0 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.WATER)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            assertEquals(WorldCoverSource.WATER, world.generator.cover(world.homeX, world.homeZ + 60, 1));
+            for (int voxel = 1; voxel <= 16; voxel *= 2) for (int dx = -400; dx < 400; dx += 5) for (int dz = -40; dz < -8 - voxel; dz += 3)
+                assertTrue(at(world, dx, dz, EarthGenerator.SEA + 30, voxel).under().is(Blocks.PACKED_ICE), "ice beside water at voxel " + voxel);
+        }
+    }
+
+    @Test void aSteepFrontWarmsAsTheGlacierBesideItDoes() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 78, 16, (dx, dz) -> 300 - 1.6 * dx, (dx, dz) -> WorldCoverSource.SNOW_AND_ICE)) {
+            EarthGenerator earth = world.generator;
+            earth.enableAlpineFaces();
+            earth.enableReliefV3();
+            StringBuilder seen = new StringBuilder();
+            double before = 0, jump = 0, cold = -1, blueBefore = 1, fall = 0;
+            boolean blue = true;
+            // The rest is snow on ground that a hair less steep would be, no face.
+            Set<Integer> face = new java.util.HashSet<>();
+            for (double warmest : new double[] {-1, -0.01, 0.01, 1, 2.3, 2.374, 2.376, 2.45, 2.6, 2.8, 3.05, 3.3, 3.6, 3.9, 4.3, 5}) {
+                var local = new EarthGenerator.Local(ClimateZone.TUNDRA, -6, warmest, 500, ClimateSource.ET);
+                int rock = 0, ice = 0, snow = 0, all = 0;
+                for (int dx = -60; dx < 60; dx += 2) for (int dz = -300; dz < 300; dz += 7, all++) {
+                    Block top = earth.covered(WorldCoverSource.SNOW_AND_ICE, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + 200, local, 1.6, 50, 4, 1).top().getBlock();
+                    if (ROCK.contains(top)) rock++;
+                    if (top == Blocks.BLUE_ICE) ice++;
+                    if (warmest == -1 && top == Blocks.BLUE_ICE) face.add(all);
+                    if (top == Blocks.SNOW_BLOCK && face.contains(all)) snow++;
+                }
+                double share = (double) rock / all;
+                seen.append(warmest).append(" C rock ").append(share).append(" blue ").append((double) ice / all).append(" snow on the face ").append(snow).append('\n');
+                blue &= snow == 0;
+                fall = Math.max(fall, blueBefore - (double) ice / face.size());
+                blueBefore = (double) ice / face.size();
+                if (cold < 0) cold = ice;
+                // All ice while it is too cold to melt, and no step to bare rock at 0 C.
+                if (warmest < 2.375) blue &= rock == 0 && ice == cold && ice > all / 2;
+                jump = Math.max(jump, share - before);
+                before = share;
+            }
+            System.out.println("steep front\n" + seen);
+            assertTrue(blue && jump < 0.15 && fall < 0.3, seen::toString);
+        }
+    }
+
+    @Test void theRaggedEdgeFadesOutWithoutASeamAtAParallel() throws Exception {
+        // The voxel's metres at home, where they pass the middle of the fade: a block's metres shrink toward the poles.
+        StringBuilder seen = new StringBuilder();
+        double seam = 0, step = 0, first = 1;
+        for (int voxel : new int[] {8, 16}) {
+            double before = -1;
+            for (double metres : new double[] {4, 5, 5.9, 6.1, 7, 8}) {
+                EarthSettings home = EarthSettings.at(55, 8);
+                try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(55, 8, home.metresPerBlock() * metres / voxel), (dx, dz) -> 3500,
+                        (dx, dz) -> Math.floorMod(dz, 400) < 200 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+                    world.generator.enableAlpineFaces();
+                    world.generator.enableReliefV3();
+                    // The strip a few voxels in from the edge, wherever the map's pixels lay it.
+                    double share = 0;
+                    int all = 0;
+                    for (int row = -6; row < 6; row++) for (int in = -voxel; in < 3 * voxel; in += voxel / 4) for (int dx = -3000; dx < 3000; dx += 37) {
+                        int x = world.homeX + dx, z = world.homeZ + row * 400 + in;
+                        if (world.generator.cover(x, z, voxel) != WorldCoverSource.SNOW_AND_ICE || world.generator.cover(x, z - 2 * voxel, voxel) == WorldCoverSource.SNOW_AND_ICE) continue;
+                        all++;
+                        if (!at(world, dx, row * 400 + in, 3500, voxel).under().is(Blocks.PACKED_ICE)) share++;
+                    }
+                    share /= all;
+                    seen.append("voxel ").append(voxel).append(" of ").append(metres).append(" m frayed ").append(share).append(" of ").append(all).append('\n');
+                    if (metres == 6.1) seam = Math.max(seam, Math.abs(share - before));
+                    if (before >= 0) step = Math.max(step, Math.abs(share - before)); else first = Math.min(first, share);
+                    before = share;
+                    if (metres == 8) assertEquals(0, share, seen::toString);
+                }
+            }
+        }
+        System.out.println(seen);
+        assertTrue(first > 0.3 && seam < 0.08 && step < 0.3, seen::toString);
+        try (var world = world(46, 8)) {
+            // At a metre a block every voxel is on the flat, whichever side of home.
+            for (int dz : new int[] {-20000, 0, 20000}) for (int voxel = 1; voxel <= 128; voxel *= 2)
+                assertEquals(voxel <= 4 ? 1 : 0, world.generator.raggedness(world.homeX, world.homeZ + dz, voxel));
+        }
+    }
+
+    /** The share of columns under rock that a margin makes at full melt, whatever lines cross it. */
+    private static double rock(EarthShorelineTest.SyntheticWorld world, double dx, double dz) { return rock(world, dx, dz, 1); }
+
+    private static double rock(EarthShorelineTest.SyntheticWorld world, double dx, double dz, int voxel) {
+        var margin = world.generator.iceMargin(world.homeX + (int) Math.floor(dx), world.homeZ + (int) Math.floor(dz), voxel);
+        double low = -20, high = 20;
+        for (int k = 0; k < 40; k++) {
+            double middle = (low + high) / 2;
+            if (MountainGround.rocky(middle, 1, margin.edge(), margin.share())) high = middle; else low = middle;
+        }
+        return 1 / (1 + Math.exp(low / 0.22));
+    }
+
+    @Test void rockDoesNotJumpAtTheParallelWhereTheGridChanges() throws Exception {
+        // On a thread of its own: a thread keeps what it remembers of each world, and the tests' heap is small.
+        var run = new java.util.concurrent.FutureTask<Void>(() -> { acrossTheParallel(); return null; });
+        Thread.ofPlatform().start(run);
+        run.get();
+    }
+
+    private static void acrossTheParallel() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        double worst = 0, steep = 0;
+        // Yosemite's scale, at the parallel where a quarter of 72 m is 32 blocks: grids of 32 and of 16 give way there.
+        double yosemite = EarthSettings.at(EarthSettings.DEFAULT_LATITUDE, EarthSettings.DEFAULT_LONGITUDE).metresPerBlock();
+        int parallel = -7311988;
+        var map = new io.earthplatform.geography.globe.MercatorGrid(yosemite);
+        assertTrue(map.groundMetresPerBlock(0.5, parallel - 0.5) <= 0.5625 && map.groundMetresPerBlock(0.5, parallel + 0.5) >= 0.5625);
+        double latitude = map.latitude(parallel);
+        var settings = new EarthSettings(latitude, 8, yosemite);
+        int homeZ = (int) Math.floor(map.blockZ(new io.earthplatform.geography.GeoPoint(latitude, 8)));
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, settings, (dx, dz) -> 1500,
+                (dx, dz) -> dz + homeZ >= -7312075 && dz + homeZ < -7311898 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            assertEquals(homeZ, world.homeZ);
+            for (int voxel : new int[] {1, 8}) {
+                double before = -1, most = 0;
+                StringBuilder rows = new StringBuilder();
+                for (int z = parallel - 6; z < parallel + 6; z++) {
+                    double row = 0;
+                    for (int dx = 0; dx < 512; dx++) row += rock(world, dx, z - homeZ, voxel) / 512;
+                    if (before >= 0) most = Math.max(most, Math.abs(row - before));
+                    rows.append(' ').append(Math.round(row * 1000) / 1000.0);
+                    before = row;
+                }
+                seen.append("parallel seam voxel ").append(voxel).append(": most ").append(most).append(", rows").append(rows).append('\n');
+                worst = Math.max(worst, most);
+            }
+            // Rows on toward the pole, where a block of the map is a millimetre and then nothing.
+            for (int north = 1 << 23; north <= 1 << 29; north += 1 << 21) for (int voxel : new int[] {1, 16}) {
+                double ragged = world.generator.raggedness(world.homeX, -north, voxel);
+                assertTrue(ragged >= 0 && ragged <= 1);
+            }
+            assertEquals(1, world.generator.raggedness(world.homeX, Integer.MIN_VALUE / 2, 1));
+        }
+        // Between two powers the finer grid alone is too fine for the margin.
+        for (double metres : new double[] {1.5, 3}) {
+            double home = EarthSettings.at(46, 8).metresPerBlock(), most = 0;
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(46, 8, home * metres), (dx, dz) -> 1500,
+                    (dx, dz) -> Math.hypot(dx, dz) * metres < 100 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+                for (int in : new int[] {4, 10, 20, 30}) for (int k = 0; k < 640; k++) {
+                    double r = (100 - in) / metres, a = 2 * Math.PI * k / 640, b = a + 4 / metres / r;
+                    most = Math.max(most, Math.abs(rock(world, r * Math.cos(a), r * Math.sin(a)) - rock(world, r * Math.cos(b), r * Math.sin(b))));
+                }
+            }
+            seen.append("scale seam ").append(metres).append(" m a block, over 4 m round a patch: ").append(most).append('\n');
+            steep = Math.max(steep, most);
+        }
+        System.out.println(seen);
+        assertTrue(worst < 0.05 && steep < 0.12, seen::toString);
+    }
+
+    @Test void narrowIceHasNoSeamsInItsMargin() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        // Along the side of a tongue that tapers from 300 m to 60 m.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500,
+                (dx, dz) -> Math.abs(dz) < 90 - 0.05 * dx ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            for (int in : new int[] {2, 6, 12, 20}) {
+                double most = 0, where = 0;
+                for (int dx = -1200; dx < 1200; dx++) {
+                    double jump = Math.abs(rock(world, dx, 90 - 0.05 * dx - in) - rock(world, dx + 4, 90 - 0.05 * dx - in));
+                    if (jump > most) { most = jump; where = 180 - 0.1 * dx; }
+                }
+                seen.append("taper seam ").append(in).append(" m in: ").append(most).append(" at ").append(where).append(" m wide\n");
+                worst = Math.max(worst, most);
+            }
+        }
+        // Round a patch of 200 m.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500,
+                (dx, dz) -> Math.hypot(dx, dz) < 100 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            for (int in : new int[] {4, 10, 20, 30}) {
+                double most = 0, least = 1, highest = 0, r = 100 - in;
+                double[] sixteenth = new double[16];
+                for (int k = 0; k < 640; k++) {
+                    double a = 2 * Math.PI * k / 640, b = a + 4 / r;
+                    double here = rock(world, r * Math.cos(a), r * Math.sin(a));
+                    most = Math.max(most, Math.abs(here - rock(world, r * Math.cos(b), r * Math.sin(b))));
+                    sixteenth[(k + 20) / 40 % 16] += here / 40;
+                }
+                for (double v : sixteenth) { least = Math.min(least, v); highest = Math.max(highest, v); }
+                seen.append("patch seam ").append(in).append(" m in: ").append(most).append(", by direction ").append(least).append(" to ").append(highest).append('\n');
+                worst = Math.max(worst, most);
+            }
+        }
+        // Across a tongue of 100 m.
+        try (var world = tongue(100, 1, WorldCoverSource.BARE)) {
+            double most = 0;
+            seen.append("across seam");
+            for (int dz = -49; dz < 45; dz++) {
+                double here = 0, there = 0;
+                for (int dx = 0; dx < 64; dx++) { here += rock(world, dx, dz) / 64; there += rock(world, dx, dz + 4) / 64; }
+                if (dz < 0 && dz % 4 == -1) seen.append(' ').append(Math.round(here * 100) / 100.0);
+                most = Math.max(most, Math.abs(here - there));
+            }
+            seen.append(", most ").append(most).append('\n');
+            worst = Math.max(worst, most);
+        }
+        System.out.println(seen);
+        assertTrue(worst < 0.15, seen::toString);
+    }
+
+    @Test void smallIceKeepsItsMiddle() throws Exception {
+        double[] ice = new double[6];
+        for (int k = 0; k < 6; k++) {
+            boolean round = k < 3;
+            double half = new int[] {40, 60, 100, 30, 45, 75}[k];
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500 - 0.05 * dx, (dx, dz) ->
+                    Math.hypot(round ? Math.floorMod(dx, 500) - 250 : 0, Math.floorMod(dz, 500) - 250) < half ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+                world.generator.enableAlpineFaces();
+                world.generator.enableReliefV3();
+                int all = 0;
+                for (int gx = -5; gx < 5; gx++) for (int gz = -5; gz < 5; gz++) for (int dx = 0; dx < 500; dx += round ? 5 : 21) for (int dz = 0; dz < 500; dz += 5) {
+                    if (Math.hypot(round ? dx - 250 : 0, dz - 250) >= half) continue;
+                    all++;
+                    Block top = at(world, gx * 500 + dx, gz * 500 + dz, 700, 1).top().getBlock();
+                    if (Set.of(Blocks.CALCITE, Blocks.DIORITE, Blocks.PACKED_ICE, Blocks.BLUE_ICE, Blocks.SNOW_BLOCK).contains(top)) ice[k]++;
+                }
+                ice[k] /= all;
+            }
+        }
+        System.out.println("ice on round patches of 80, 120 and 200 m and tongues of 60, 90 and 150 m " + Arrays.toString(ice));
+        for (double share : ice) assertTrue(share > 0.45, Arrays.toString(ice));
+    }
+
+    @Test void missingCoverIsNoWallAndPolarIceFrontsStayIce() throws Exception {
+        try (var gap = tongue(400, 1, WorldCoverSource.NO_DATA); var open = tongue(4000, 1, WorldCoverSource.BARE)) {
+            assertEquals(wallToWall(open, 400, 1, 1)[0], wallToWall(gap, 400, 1, 1)[0], 0.03, "the map's end is not a side");
+        }
+        // The Antarctic coast, where the land cover ends: an icefall steeper than 45 degrees down to the sea.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -75, 0,
+                (dx, dz) -> Math.max(20, 300 - 1.6 * dx), (dx, dz) -> dz < 0 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.NO_DATA)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            for (int voxel : new int[] {1, 8, 64}) for (int dx = 0; dx < 160; dx += 5) for (int dz = -100; dz < 0; dz += 5) {
+                Surface s = at(world, dx, dz, EarthGenerator.SEA + 200, voxel);
+                assertFalse(ROCK.contains(s.top().getBlock()), () -> s + " on a polar ice front");
+                assertTrue(s.biome().value().getBaseTemperature() < 0.15, () -> s + " is warm");
+            }
+        }
+    }
+
+    @Test void farMarksSpanSeveralVoxels() throws Exception {
+        MountainGround.Noise noise = noise();
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        try (var world = world(46, 8)) {
+            for (int voxel = 8; voxel <= 128; voxel *= 2) {
+                int soil = 0, cool = 0, ice = 0, whole = 0, all = 0;
+                for (int i = 0; i < 120; i++) for (int j = 0; j < 120; j++, all++) {
+                    int x = i * voxel, z = j * voxel;
+                    for (int k = 0; k < 2; k++) {
+                        double here = grain(x, z), there = grain(x + voxel, z);
+                        if (MountainGround.soil(noise, x, z, true, k == 1, true, here, voxel) != MountainGround.soil(noise, x + voxel, z, true, k == 1, true, there, voxel)) {
+                            if (k == 0) soil++; else cool++;
+                        }
+                    }
+                    double a = MountainGround.lines(noise, x, z, 0.6, 0.8, voxel), b = MountainGround.lines(noise, x + voxel, z, 0.6, 0.8, voxel);
+                    if (MountainGround.ice(noise, x, z, a, 0.6, 0.8, 1, 0, voxel) != MountainGround.ice(noise, x + voxel, z, b, 0.6, 0.8, 1, 0, voxel)) ice++;
+                    int dx = (i - 60) * 4, dz = j * 2 - 120;
+                    if (at(world, dx, dz, 700, voxel).top() != at(world, dx, dz + voxel, 700, voxel).top()) whole++;
+                }
+                double[] shares = {(double) soil / all, (double) cool / all, (double) ice / all, (double) whole / all};
+                seen.append("voxel ").append(voxel).append(" soil, cool soil, ice, glacier ").append(Arrays.toString(shares)).append('\n');
+                for (double share : shares) worst = Math.max(worst, share);
+            }
+        }
+        System.out.println(seen);
+        assertTrue(worst < 0.45, seen::toString);
+    }
+
+    private static double grain(int x, int z) { return new Random(x * 341873128712L + z * 132897987541L).nextDouble(); }
+
+    @Test void streaksPeakAlikeInEveryDirection() {
+        MountainGround.Noise noise = noise();
+        double least = 1, most = 0;
+        for (int k = 0; k <= 8; k++) {
+            double angle = Math.PI / 16 * (1 + k / 8.0);
+            int high = 0, all = 200000;
+            for (int i = 0; i < all; i++)
+                if (MountainGround.lines(noise, (int) (i * 7919L % 200003), (int) (i * 104729L % 200017), Math.cos(angle), Math.sin(angle), 1) > 0.8) high++;
+            least = Math.min(least, (double) high / all);
+            most = Math.max(most, (double) high / all);
+        }
+        double[] values = new double[200000];
+        for (int i = 0; i < values.length; i++) values[i] = MountainGround.lines(noise, (int) (i * 7919L % 200003), (int) (i * 104729L % 200017), 0.8, 0.6, 1);
+        Arrays.sort(values);
+        StringBuilder q = new StringBuilder("lines quantiles");
+        for (double p : new double[] {0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.999}) q.append(' ').append(p).append('=').append(Math.round(values[(int) (p * values.length)] * 1000) / 1000.0);
+        System.out.println(q + "; share over 0.8 from " + least + " to " + most);
+        assertTrue(most < 1.4 * least, least + " to " + most);
+    }
+
+    @Test void glacierDoesNotDependOnAPreviewBeforeIt() throws Exception {
+        int voxel = 8, level = 3;
+        List<int[]> spots = new ArrayList<>();
+        for (int dx = -300; dx < 300; dx += 8) for (int dz = 330; dz < 400; dz += 8) spots.add(new int[] {dx, dz});
+        Block[][] seen = new Block[4][];
+        for (int order = 0; order < 2; order++) try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8,
+                (dx, dz) -> 2600 - 0.5 * dx + 0.8 * Math.max(0, dz - HALF),
+                // Dark rock beside the ice that the map takes for ponds, on a slope: the full cover knows it for land.
+                (dx, dz) -> dz < HALF ? WorldCoverSource.SNOW_AND_ICE : dz < HALF + 50 && Math.floorMod(dx, 60) < 40 ? WorldCoverSource.WATER : WorldCoverSource.BARE)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            for (int turn = 0; turn < 2; turn++) {
+                boolean preview = turn == order;
+                world.generator.previewing(preview ? level : 0);
+                try {
+                    seen[order * 2 + (preview ? 0 : 1)] = spots.stream().map(s -> at(world, s[0], s[1], 700, voxel).top().getBlock()).toArray(Block[]::new);
+                } finally { world.generator.previewing(0); }
+            }
+        }
+        assertFalse(Arrays.equals(seen[0], seen[1]), "the two covers differ here, or this proves nothing");
+        assertArrayEquals(seen[0], seen[2], "previews");
+        assertArrayEquals(seen[1], seen[3], "final answers");
+    }
+
+    @Test void plantsAndTurfNeedEarthUnderThem() throws Exception {
+        var plains = VanillaRegistries.createLookup().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+        var dry = new EarthGenerator.Local(ClimateZone.MEDITERRANEAN, 14, 22, 700, ClimateSource.CSA);
+        Surface earth = new Surface(plains, Blocks.DIRT.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 200, 210, false,
+                io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree.OAK, true);
+        Surface lava = new Surface(plains, Blocks.COARSE_DIRT.defaultBlockState(), Blocks.BASALT.defaultBlockState(), 0, 0, 0, 200, 210, false);
+        try (var world = world(37.75, -119.53)) {
+            world.generator.disableCoarseDirt();
+            int rock = 0;
+            for (int dx = 0; dx < 600; dx += 3) for (int dz = 0; dz < 600; dz += 7) {
+                int x = world.homeX + dx, z = world.homeZ + dz;
+                // As imagery hands it over in a world without coarse dirt, then as the surface leaves the generator.
+                Surface s = world.generator.withoutCoarseDirt(world.generator.summerDrySoil(earth, WorldCoverSource.SHRUBLAND, dry, x, z, 1));
+                assertFalse(s.top().is(Blocks.COARSE_DIRT));
+                if (!s.top().is(Blocks.DIRT)) { assertFalse(s.scrub(), () -> "scrub on " + s.top()); if (!s.top().is(Blocks.GRASS_BLOCK)) rock++; }
+                assertFalse(world.generator.summerDrySoil(lava, WorldCoverSource.SHRUBLAND, dry, x, z, 1).top().is(Blocks.GRASS_BLOCK), "turf on lava");
+            }
+            assertTrue(rock > 0);
+        }
+    }
+}

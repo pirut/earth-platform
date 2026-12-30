@@ -405,6 +405,16 @@ public final class HostBackoff {
         LOGGED.remove(key);
     }
 
+    /** Hosts whose refusal is in the log already: a filtered network refuses every file, and one line says it. */
+    private static final Set<String> REFUSED = ConcurrentHashMap.newKeySet();
+
+    /** Logs the first file a host refuses (403), once in a session. */
+    static void refused(URI uri, String what) {
+        if (REFUSED.add(hostKey(uri)))
+            System.getLogger("earthplatform").log(System.Logger.Level.WARNING, "{0} host {1} refused {2} (HTTP 403); a filtered network does that. Ground that needs it waits, and it is asked again later",
+                    what, uri.getHost(), uri.getPath());
+    }
+
     static boolean slowDown(int status) { return status == 429 || status == 503; }
 
     /** Whether the uri's host is paused now. */
