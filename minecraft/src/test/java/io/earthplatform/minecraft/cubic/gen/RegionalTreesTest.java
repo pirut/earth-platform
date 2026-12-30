@@ -53,7 +53,7 @@ class RegionalTreesTest {
         Bootstrap.bootStrap();
         SurfacePacketFixtures.biomes();
         var blocks = BuiltInRegistries.BLOCK;
-        previousTags = blocks.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previousTags = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var tags = new HashMap<>(previousTags);
         tags.put(BlockTags.DIRT, holders(Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.PODZOL, Blocks.COARSE_DIRT, Blocks.MYCELIUM, Blocks.MUD));
         tags.put(BlockTags.SAND, holders(Blocks.SAND, Blocks.RED_SAND));
@@ -61,7 +61,7 @@ class RegionalTreesTest {
     }
 
     @AfterAll static void restoreTags() {
-        if (previousTags != null) BuiltInRegistries.BLOCK.bindTags(previousTags);
+        if (previousTags != null) io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, previousTags);
     }
 
     private static List<Holder<Block>> holders(Block... blocks) {

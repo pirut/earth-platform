@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
@@ -562,6 +563,36 @@ class FieldRulesTest {
             if (!up.get()) throw new MissingTerrainException("field host is down");
             return (lat, lon) -> new FieldShapes.Hit(id(FieldRules.Crop.RIPE), NORMANDY, 40);
         };
+    }
+
+    @Test void oneTestStandsForAllMadeWithoutFieldsUntilTheHostAnswersOrItsTimeIsUp() throws Exception {
+        List<java.util.function.BooleanSupplier> noted = new java.util.ArrayList<>();
+        var up = new java.util.concurrent.atomic.AtomicBoolean();
+        FieldRules rules = new FieldRules(switched(up, new AtomicInteger()), true, GRID, new FieldRules.Noted() {
+            @Override public long mark() { return noted.size(); }
+            @Override public void lacks(java.util.function.BooleanSupplier good) { noted.add(good); }
+        });
+        long[] now = {1_000_000};
+        rules.clock = () -> now[0];
+        untilAway(now, () -> plot(rules, 1));
+        crops(rules, 100_000, 200, 11, 700, 0, 1);
+        var first = noted.get(noted.size() - 1);
+        assertSame(noted.get(0), first, "one test, not one for each square");
+        now[0] += 3_600_000;
+        assertFalse(first.getAsBoolean(), "its time is up");
+        now[0] -= 3_600_000;
+        assertFalse(first.getAsBoolean(), "and it goes on saying no");
+        crops(rules, 100_000, 200, 11, 700, 0, 1);
+        var second = noted.get(noted.size() - 1);
+        assertTrue(second != first && second.getAsBoolean(), "a new one");
+        up.set(true);
+        crops(rules, 200_000, 200, 11, 700, 0, 1);
+        assertFalse(second.getAsBoolean(), "the host was heard from");
+        for (var held : second.getClass().getDeclaredFields()) {
+            held.setAccessible(true);
+            Object value = held.get(second);
+            assertFalse(value instanceof FieldRules || value instanceof EarthGenerator, "a test holds " + value);
+        }
     }
 
     /** Asks every so often, as ground tried again does, until the host counts as away and the ground is made green. */
@@ -1206,7 +1237,7 @@ class FieldRulesTest {
         assertEquals(FieldRules.Bound.TREES, FieldRules.Region.LOW_COUNTRIES.bound(rowed));
         // Trees root on what the game tags as dirt, which no data pack has tagged here.
         var blocks = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
-        var before = blocks.getTags().collect(java.util.stream.Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        var before = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var tags = new java.util.HashMap<>(before);
         tags.put(net.minecraft.tags.BlockTags.DIRT, java.util.List.of(blocks.wrapAsHolder(Blocks.GRASS_BLOCK), blocks.wrapAsHolder(Blocks.DIRT)));
         blocks.bindTags(tags);
@@ -1228,7 +1259,7 @@ class FieldRulesTest {
             }
             assertTrue(leaves > 200, "a tree region: " + leaves);
         } finally {
-            blocks.bindTags(before);
+            io.earthplatform.minecraft.cubic.TestTags.restore(blocks, before);
         }
     }
 
@@ -1239,12 +1270,12 @@ class FieldRulesTest {
     /** Trees root on what the game tags as dirt, which no data pack has tagged here. */
     private static void withDirtTag(Body body) throws Exception {
         var blocks = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
-        var before = blocks.getTags().collect(java.util.stream.Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        var before = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var tags = new java.util.HashMap<>(before);
         tags.put(net.minecraft.tags.BlockTags.DIRT, java.util.List.of(blocks.wrapAsHolder(Blocks.GRASS_BLOCK), blocks.wrapAsHolder(Blocks.DIRT)));
         blocks.bindTags(tags);
         try { body.run(); }
-        finally { blocks.bindTags(before); }
+        finally { io.earthplatform.minecraft.cubic.TestTags.restore(blocks, before); }
     }
 
     /** A number whose Low Countries field has a row of trees: its strip is everywhere, so trees stand beside every column. */

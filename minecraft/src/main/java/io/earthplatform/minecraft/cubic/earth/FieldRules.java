@@ -5,13 +5,13 @@ import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.FieldShapes;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.RotatingCache;
-import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 import java.util.function.IntBinaryOperator;
@@ -236,6 +236,24 @@ final class FieldRules {
         return new double[] {latitude, zone * 6 - 183 + east / (111_320 * Math.cos(Math.toRadians(latitude)))};
     }
 
+    /** Where what a thread lacks is noted: the generator's one list, for all the data it can lack. */
+    interface Noted {
+        /** A mark that moves whenever the calling thread makes or uses something that lacks data. */
+        long mark();
+
+        /** Notes that what the calling thread is making may be used only while {@code good} says so. */
+        void lacks(BooleanSupplier good);
+    }
+
+    /** Counts only, for rules with no generator. */
+    private static Noted counted() {
+        ThreadLocal<long[]> count = ThreadLocal.withInitial(() -> new long[1]);
+        return new Noted() {
+            @Override public long mark() { return count.get()[0]; }
+            @Override public void lacks(BooleanSupplier good) { count.get()[0]++; }
+        };
+    }
+
     /** The fields over a box, as {@link FieldShapes#area} gives them. */
     interface Areas {
         Lookup area(double south, double west, double north, double east);
@@ -302,10 +320,6 @@ final class FieldRules {
         boolean column;
         /** Whether fields were wanted and could not be had. */
         boolean missed;
-        /** How often this thread has made or used ground that lacks fields which will be had later. */
-        long lacks;
-        /** The squares heard from, as counted when it last did. */
-        long heard;
         /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
         long wanted;
         Plot plot = Plot.NONE;
@@ -345,6 +359,7 @@ final class FieldRules {
 
     private static long packed(int x, int z) { return (long) x << 32 | z & 0xFFFFFFFFL; }
 
+    private final Noted noted;
     private final Areas areas;
     private final boolean online;
     private final GlobeProjection grid;
@@ -359,7 +374,8 @@ final class FieldRules {
      */
     private long silentSince = -1, lastSilent, lastAnswer = Long.MIN_VALUE;
     private volatile boolean away;
-    private volatile long answers;
+    private final AtomicLong answers = new AtomicLong();
+    @Nullable private volatile Unheard unheard;
     /** Whether a load has failed since a square last came from the host, and whether the host was away in that time. */
     private boolean failedSince, wasAway;
     /** Each cube column's plots as its near cubes were decided, by column in the chunk. */
@@ -372,6 +388,11 @@ final class FieldRules {
     long patience = PATIENCE;
 
     FieldRules(Areas areas, boolean online, GlobeProjection grid) {
+        this(areas, online, grid, counted());
+    }
+
+    FieldRules(Areas areas, boolean online, GlobeProjection grid, Noted noted) {
+        this.noted = noted;
         this.areas = areas;
         this.online = online;
         this.grid = grid;
@@ -421,7 +442,7 @@ final class FieldRules {
         now.far = false;
         now.want(x, z);
         try {
-            long mark = now.lacks;
+            long mark = noted.mark();
             Surface made = make.get();
             Plot[] column = chunkPlots(now, x, z);
             if (column == null) {
@@ -432,7 +453,7 @@ final class FieldRules {
                 now.chunk = key;
                 now.chunkPlots = column;
             }
-            column[(z & 15) << 4 | x & 15] = now.lacks == mark ? standing(made, now.plot) : null;
+            column[(z & 15) << 4 | x & 15] = noted.mark() == mark ? standing(made, now.plot) : null;
             return made;
         } finally { now.leave(was); }
     }
@@ -828,8 +849,7 @@ final class FieldRules {
             if (now.column || !without(key)) throw new Missing(missing.getMessage());
             // No field for now, and nothing kept, so that the answer comes when the square does.
             now.missed = true;
-            now.lacks++;
-            now.heard = answers;
+            noted.lacks(unheard());
             return FieldShapes.Hit.NONE;
         }
         if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
@@ -852,23 +872,38 @@ final class FieldRules {
         return failed != null && clock.getAsLong() < failed.until && !loading.containsKey(key);
     }
 
-    /** As {@link SurfaceGenerator#lackMark}. */
-    long lackMark() { return work.get().lacks; }
+    /** The test for ground made without fields now: one for all made until the host is heard from or its time is up. */
+    private Unheard unheard() {
+        Unheard test = unheard;
+        if (test != null && test.getAsBoolean()) return test;
+        synchronized (answers) {
+            test = unheard;
+            if (test == null || !test.getAsBoolean()) unheard = test = new Unheard(answers, clock);
+            return test;
+        }
+    }
 
-    /** As {@link SurfaceGenerator#lackedSince}: used again until the host is heard from, and not for long. */
-    @Nullable BooleanSupplier lackedSince(long mark) {
-        Work then = work.get();
-        if (then.lacks == mark) return null;
-        long heard = then.heard, until = clock.getAsLong() + KEPT_LACKING;
-        return () -> {
-            if (answers != heard || clock.getAsLong() >= until) return false;
-            Work now = work.get();
-            now.lacks++;
-            now.heard = heard;
-            // A far column that reads it lacks fields too.
-            if (now.column) now.missed = true;
-            return true;
-        };
+    /**
+     * Whether ground made without fields may still be used: until the host is heard from, and not for long, and then never
+     * again. It holds only what it reads: a shared thread may outlive the world.
+     */
+    private static final class Unheard implements BooleanSupplier {
+        private final AtomicLong answers;
+        private final LongSupplier clock;
+        private final long heard, until;
+        private volatile boolean over;
+
+        Unheard(AtomicLong answers, LongSupplier clock) {
+            this.answers = answers;
+            this.clock = clock;
+            heard = answers.get();
+            until = clock.getAsLong() + KEPT_LACKING;
+        }
+
+        @Override public boolean getAsBoolean() {
+            if (!over && (answers.get() != heard || clock.getAsLong() >= until)) over = true;
+            return !over;
+        }
     }
 
     /**
@@ -990,7 +1025,7 @@ final class FieldRules {
         away = false;
         if (!loaded || !failedSince) return;
         failedSince = false;
-        answers++;
+        answers.incrementAndGet();
         boolean back = wasAway;
         wasAway = false;
         failures.replaceAll((key, failed) -> {
