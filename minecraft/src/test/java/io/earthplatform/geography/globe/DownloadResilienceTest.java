@@ -45,12 +45,24 @@ class DownloadResilienceTest {
             assertTrue(HostBackoff.isDown(busy), "nothing whole came from it");
             HostBackoff.clear(busy);
 
-            // Another host's answers say nothing about this one.
+            // Only another host was heard: it is asked once more before it counts as down.
+            begun = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.heard(other);
+            for (int i = 0; i < 3; i++) HostBackoff.failed(busy, "Test", late, begun);
+            assertFalse(HostBackoff.isDown(busy), "one rush of tries, all begun before the first failed");
             begun = HostBackoff.clock();
             Thread.sleep(20);
             HostBackoff.heard(other);
             HostBackoff.failed(busy, "Test", late, begun);
-            assertTrue(HostBackoff.isDown(busy), "silent all through the try: down at once, as without a network");
+            assertTrue(HostBackoff.isDown(busy), "silent again");
+            HostBackoff.clear(busy);
+
+            // Without a network it is down at once, as ever.
+            begun = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertTrue(HostBackoff.isDown(busy), "nothing heard from anyone");
             HostBackoff.clear(busy);
 
             // Heard from early in the try and nothing since, from anyone: the network went away.

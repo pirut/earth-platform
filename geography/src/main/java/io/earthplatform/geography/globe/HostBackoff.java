@@ -68,6 +68,8 @@ public final class HostBackoff {
         volatile long downUntil, downFor, downSince;
         /** When a reply of the host's last began, and when one last came whole; {@link #NEVER} before the first. */
         volatile long heard = NEVER, answered = NEVER;
+        /** When a connection first timed out since the host was last heard; guarded by synchronized (this). */
+        long doubted = NEVER;
         boolean checking; // guarded by synchronized (this)
         volatile String what;
     }
@@ -292,15 +294,23 @@ public final class HostBackoff {
      * A try begun at {@code begun} (see {@link #clock}) failed without an answer. One that failed while the host was
      * answering others says that the line is full, not that the host is down: a landing on a slow line opens some
      * hundred connections at once, a few of which may not get through in time, and taking the host for down then
-     * failed all the others with it. Such a try is only tried again. With nothing heard from any host for the later
-     * half of the try, the line itself may be gone, and it counts as ever.
+     * failed all the others with it. Such a try is only tried again. So is a first connection that timed out while only
+     * other hosts were heard, as when a landing asks this one for little: down is a second, begun after it. With nothing
+     * heard from any host for the later half of the try, the line itself may be gone, and it counts as ever.
      */
     static void failed(URI uri, String what, IOException why, long begun) {
-        Health health = HEALTH.get(hostKey(uri));
-        if (health != null) {
+        long now = clock();
+        if (lineHeard > begun + (now - begun) / 2) {
+            Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
+            boolean unopened = why instanceof java.net.http.HttpConnectTimeoutException;
             // A host that begins replies and never ends one is not answering, so only for a connection is a beginning enough.
-            long last = why instanceof java.net.http.HttpConnectTimeoutException ? health.heard : health.answered;
-            if (last > begun && lineHeard > begun + (clock() - begun) / 2) return;
+            if ((unopened ? health.heard : health.answered) > begun) return;
+            if (unopened) {
+                synchronized (health) {
+                    if (health.doubted <= health.heard) health.doubted = now;
+                    if (begun < health.doubted) return;
+                }
+            }
         }
         failed(uri, what, why);
     }
