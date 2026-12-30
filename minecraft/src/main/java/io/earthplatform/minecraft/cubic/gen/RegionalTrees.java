@@ -12,7 +12,9 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CocoaBlock;
+import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.PipeBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -21,7 +23,8 @@ import net.minecraft.world.level.block.state.BlockState;
  * Pre-baked procedural regional tree shapes grown from pure vanilla blocks, giving Earth's climates
  * distinct silhouettes (palms, emergent rainforest canopies, narrow boreal pines, Mediterranean
  * cypresses and umbrella stone pines, savanna baobabs and flat-top acacias, taller spreading oaks
- * and birches, tall open eucalypts and their many-stemmed mallees, and dwarf pines). Each species bakes
+ * and birches, tall open eucalypts, many-stemmed mallees and snow gums, dwarf pines, and the southern beeches and
+ * podocarps of the far south). Each species bakes
  * {@value #VARIANTS} deterministic {@link TreeShape}s that stay
  * within {@link Trees#REACH} and {@link Trees#TALLEST}, with accurate leaf distances so crowns never
  * decay unprompted yet still decay naturally when felled.
@@ -40,13 +43,17 @@ public final class RegionalTrees {
         TALL_BIRCH,
         EUCALYPT,
         MALLEE,
-        DWARF_PINE
+        DWARF_PINE,
+        SNOW_GUM,
+        SOUTHERN_BEECH,
+        LENGA,
+        PODOCARP
     }
 
     static final int VARIANTS = 8;
 
     /** Voxel width in blocks from which {@link Species#DWARF_PINE} is flat dark ground and no longer a tree. */
-    public static final int FLAT_MATS = 4;
+    public static final int FLAT_MATS = 2;
 
     /** Whether a shape is one of {@link Species#DWARF_PINE}'s; none is before they are first grown, so worlds without them never grow them. */
     static boolean mat(TreeShape shape) {
@@ -75,6 +82,7 @@ public final class RegionalTrees {
     private static final BlockState BIRCH_LEAVES = Blocks.BIRCH_LEAVES.defaultBlockState();
     private static final BlockState STRIPPED_BIRCH_LOG = Blocks.STRIPPED_BIRCH_LOG.defaultBlockState();
     private static final BlockState STRIPPED_BIRCH_WOOD = Blocks.STRIPPED_BIRCH_WOOD.defaultBlockState();
+    private static final BlockState BIRCH_FENCE = Blocks.BIRCH_FENCE.defaultBlockState();
     private static final BlockState VINE = Blocks.VINE.defaultBlockState();
     private static final BlockState COCOA = Blocks.COCOA.defaultBlockState().setValue(CocoaBlock.AGE, 2);
     private static final Direction[] HORIZONTAL = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
@@ -141,7 +149,7 @@ public final class RegionalTrees {
         return grow(seed, species, variant, height);
     }
 
-    /** Grows a eucalypt, mallee or dwarf pine exactly {@code height} blocks tall. */
+    /** Grows one of the species with a chosen height exactly {@code height} blocks tall. */
     static TreeShape growTall(long seed, Species species, int height) {
         if (tallest(species) == 0 || height < shortest(species) || height > tallest(species))
             throw new IllegalArgumentException(species + " cannot be " + height + " blocks tall");
@@ -151,8 +159,10 @@ public final class RegionalTrees {
     private static int shortest(Species species) {
         return switch (species) {
             case EUCALYPT -> 14;
-            case MALLEE -> 5;
+            case MALLEE, SNOW_GUM -> 5;
             case DWARF_PINE -> 2;
+            case SOUTHERN_BEECH, LENGA -> 6;
+            case PODOCARP -> 8;
             default -> 0;
         };
     }
@@ -160,8 +170,9 @@ public final class RegionalTrees {
     /** The tallest a species with a chosen height grows; 0 for the species that draw their own. */
     private static int tallest(Species species) {
         return switch (species) {
-            case EUCALYPT -> 30;
+            case EUCALYPT, SOUTHERN_BEECH, LENGA, PODOCARP -> 30;
             case MALLEE -> 8;
+            case SNOW_GUM -> 12;
             case DWARF_PINE -> 2;
             default -> 0;
         };
@@ -182,13 +193,19 @@ public final class RegionalTrees {
             case EUCALYPT -> tree.eucalypt(height);
             case MALLEE -> tree.mallee(height);
             case DWARF_PINE -> tree.dwarfPine();
+            case SNOW_GUM -> tree.snowGum(height);
+            case SOUTHERN_BEECH -> tree.southernBeech(height, DARK_OAK_LOG, DARK_OAK_WOOD, DARK_OAK_LEAVES);
+            case LENGA -> tree.southernBeech(height, OAK_LOG, OAK_WOOD, OAK_LEAVES);
+            case PODOCARP -> tree.podocarp(height);
         }
         tree.blocks.keySet().removeIf(key ->
                 Math.abs(BlockPos.getX(key)) > Trees.REACH
                         || Math.abs(BlockPos.getZ(key)) > Trees.REACH
-                        || BlockPos.getY(key) < 0
+                        || BlockPos.getY(key) < (species == Species.DWARF_PINE ? -1 : 0)
                         || BlockPos.getY(key) >= Trees.TALLEST);
+        if (species == Species.DWARF_PINE) return new TreeShape(tree.blocks, 0f, true);
         leafDistances(tree.blocks);
+        tree.joinFences();
         if (species == Species.RAINFOREST_CANOPY) tree.hangVines();
         return new TreeShape(tree.blocks, species == Species.BROADLEAF_OAK || species == Species.TALL_BIRCH ? 0.02f : 0f);
     }
@@ -652,61 +669,137 @@ public final class RegionalTrees {
     }
 
     /**
-     * Mallee (5-8 blocks), the many-stemmed eucalypt of dry country and, over the snow line, the low snow gum: thin pale
-     * stems fanning from one dark foot under a wide flat crown that hides them from above. Its leaves are the tall
-     * eucalypt's.
+     * Mallee (5-8 blocks), the many-stemmed eucalypt of dry country: thin pale stems fanning from one dark foot under a
+     * wide flat crown that hides them from above. Its leaves are the tall eucalypt's.
      */
     private void mallee(int height) {
-        int tip = height - 2;
         int stems = 3 + random.nextInt(3);
         double start = random.nextDouble() * Math.PI * 2;
         for (int i = 0; i < stems; i++) {
             double a = start + i * Math.PI * 2 / stems + (random.nextDouble() - 0.5) * 0.4;
-            double reach = 2.0 + (height - 5) * 0.3 + random.nextDouble() * 0.8;
-            int ex = (int) Math.round(reach * Math.cos(a)), ez = (int) Math.round(reach * Math.sin(a));
-            // Each stem leaves the foot sideways before it climbs, so the stems stand apart from low down.
-            int kx = (int) Math.round(Math.cos(a)), kz = (int) Math.round(Math.sin(a));
-            thinLimb(0, 1, 0, kx, 2, kz);
-            thinLimb(kx, 2, kz, ex, tip, ez);
-            thinCrown(ex, tip, ez, 1.8 + random.nextDouble() * 0.4);
+            double reach = 2.0 + (height - 5) * 0.3 + random.nextDouble() * 0.6;
+            int x = (int) Math.round(reach * Math.cos(a)), z = (int) Math.round(reach * Math.sin(a));
+            thinStem(x, height - 2, z);
+            thinCrown(x, height - 2, z, 1.8 + random.nextDouble() * 0.4);
         }
-        thinCrown(0, tip, 0, 1.6);
+        thinStem(0, height - 2, 0);
+        thinCrown(0, height - 2, 0, 1.6);
         putWood(0, 0, 0, ACACIA_LOG);
-        putWood(0, 1, 0, STRIPPED_BIRCH_LOG);
-        coverWood(tip);
+        coverWood(height - 2);
     }
 
     /**
-     * Dwarf pine of the belt at the tree line: a low ragged mat of needles, 3 or 4 blocks across and one or two high,
-     * over one log that they cover on every open face. Its leaves are spruce, so far terrain shows it with
-     * {@code Tree.SPRUCE}.
+     * Snow gum (5-12 blocks) of the Australian Alps: three to five thin pale stems leaning out from one foot, each to a
+     * clump of leaves of its own height. The lowest clumps hang halfway down the tree, so from a hill or the air the crown
+     * hides the stems.
      */
-    private void dwarfPine() {
-        int width = 3 + random.nextInt(2), depth = 3 + random.nextInt(2);
-        // The log is never on the mat's edge.
-        int x0 = width == 3 || random.nextBoolean() ? -1 : -2, z0 = depth == 3 || random.nextBoolean() ? -1 : -2;
-        putWood(0, 0, 0, SPRUCE_LOG);
-        putLeaf(0, 1, 0, SPRUCE_LEAVES);
-        // At least one corner is always bitten off, so no mat is a neat box.
-        int bitten = random.nextInt(4);
-        for (int dz = 0; dz < depth; dz++) for (int dx = 0; dx < width; dx++) {
-            int x = x0 + dx, z = z0 + dz;
-            if ((dx == 0 || dx == width - 1) && (dz == 0 || dz == depth - 1)) {
-                int corner = (dx == 0 ? 0 : 1) + (dz == 0 ? 0 : 2);
-                if (corner == bitten || random.nextInt(5) < 3) continue;
-            }
-            // Needles lie on the ground itself, below where putLeaf hangs a crown's.
-            blocks.putIfAbsent(BlockPos.asLong(x, 0, z), SPRUCE_LEAVES);
+    private void snowGum(int height) {
+        int stems = 3 + (height >= 7 ? 1 : 0) + (height >= 10 ? 1 : 0);
+        double start = random.nextDouble() * Math.PI * 2;
+        int low = Math.max(2, Math.round(height * 0.45f)), high = height - 2;
+        for (int i = 0; i < stems; i++) {
+            double a = start + i * Math.PI * 2 / stems + (random.nextDouble() - 0.5) * 0.5;
+            double reach = 1.9 + (height - 5) * 0.17 + random.nextDouble() * 0.7;
+            int x = (int) Math.round(reach * Math.cos(a)), z = (int) Math.round(reach * Math.sin(a));
+            // Clumps take turns between low and high, so the crown is deep and open rather than one flat sheet.
+            int y = low + (i % 2 == 0 ? random.nextInt(2) : (high - low + 1) / 2);
+            y = Math.min(high, y);
+            thinStem(x, y, z);
+            dome(x, y, z, 1.9 + random.nextDouble() * 0.4 + (height - 5) * 0.05);
         }
-        // The upper needles from the middle out, each beside one nearer the log: on a slope the lower ones uphill lie in the
-        // ground, so the upper ones must reach the log over the top of it by themselves.
-        for (int ring = 1; ring <= 4; ring++) for (int z = z0; z < z0 + depth; z++) for (int x = x0; x < x0 + width; x++) {
-            if (Math.abs(x) + Math.abs(z) != ring || !blocks.containsKey(BlockPos.asLong(x, 0, z))) continue;
-            boolean held = x != 0 && blocks.containsKey(BlockPos.asLong(x - Integer.signum(x), 1, z))
-                    || z != 0 && blocks.containsKey(BlockPos.asLong(x, 1, z - Integer.signum(z)));
-            if (held && random.nextInt(5) < (ring == 1 ? 3 : 2)) putLeaf(x, 1, z, SPRUCE_LEAVES);
+        // The tallest stem stands nearly upright in the middle.
+        int x = (int) Math.round(0.8 * Math.cos(start + 2)), z = (int) Math.round(0.8 * Math.sin(start + 2));
+        thinStem(x, high, z);
+        dome(x, high, z, 1.9 + (height - 5) * 0.06);
+        if (height >= 8) disc(x, high - 2, z, 1.6, 0.6);
+        putWood(0, 0, 0, STRIPPED_BIRCH_LOG);
+        coverWood(low);
+    }
+
+    /**
+     * Southern beech (6-30 blocks): one straight trunk, bare for its lower part, and a deep crown of small dark leaves in
+     * loose overlapping sprays that narrows to a rounded top. New Zealand's beeches and the coihue have dark oak's leaves,
+     * Patagonia's lenga has oak's.
+     */
+    private void southernBeech(int height, BlockState log, BlockState wood, BlockState leaves) {
+        int crownBase = Math.max(1, (int) Math.round(height * ((height < 14 ? 0.18 : 0.36) + random.nextDouble() * 0.08))), top = height - 1;
+        for (int y = 0; y <= height - 3; y++) putWood(0, y, 0, log);
+        if (height >= 20) for (Direction d : HORIZONTAL) if (random.nextInt(3) != 0) putWood(d.getStepX(), 0, d.getStepZ(), wood);
+        double widest = 2.7 + height * 0.05;
+        int sprays = Math.max(3, height / 3);
+        double a = random.nextDouble() * Math.PI * 2;
+        for (int i = 0; i < sprays; i++) {
+            double u = i / (double) sprays;
+            int y = crownBase + (int) Math.round(u * (height - 4 - crownBase));
+            // The golden angle keeps each spray clear of the ones just under it.
+            a += 2.4 + (random.nextDouble() - 0.5) * 0.4;
+            double reach = widest * (1 - 0.6 * u * u) * (0.75 + 0.3 * random.nextDouble());
+            int ex = (int) Math.round(reach * Math.cos(a)), ez = (int) Math.round(reach * Math.sin(a)), ey = Math.min(height - 3, y + 1);
+            if (height >= 9) limb(0, y, 0, ex, ey, ez, wood);
+            pad(ex, ey + 0.4, ez, 2 + height * 0.035 + random.nextDouble() * 0.4, 1.5, 0.6, leaves);
+        }
+        // Leaves round the trunk itself from the first spray up, less wide towards the top.
+        for (int y = crownBase + 1; y <= top; y++) {
+            double u = (y - crownBase) / (double) (top - crownBase);
+            round(y, (widest * 0.85) * Math.sqrt(Math.max(0.05, 1 - u * u)), leaves);
+        }
+        crownTop(top, leaves);
+    }
+
+    /**
+     * Podocarp (8-30 blocks), New Zealand's rimu and kahikatea: a straight trunk under a narrow oval crown of drooping needles
+     * with a rounded head, not a spruce's spire. Its leaves are spruce.
+     */
+    private void podocarp(int height) {
+        int crownBase = Math.max(1, (int) Math.round(height * ((height < 14 ? 0.2 : 0.40) + random.nextDouble() * 0.10))), top = height - 1;
+        for (int y = 0; y <= height - 3; y++) putWood(0, y, 0, SPRUCE_LOG);
+        double widest = 2.3 + height * 0.04;
+        for (int y = crownBase; y <= top; y++) {
+            double u = (y - crownBase) / (double) (top - crownBase);
+            // Widest a third of the way up; sprays hang in loose rings.
+            double oval = u < 0.33 ? 0.7 + 0.9 * u : Math.sqrt(Math.max(0.06, 1 - Math.pow((u - 0.33) / 0.67, 2)));
+            round(y, widest * oval * (y % 3 == 0 ? 0.8 : 1), SPRUCE_LEAVES);
+        }
+        crownTop(top, SPRUCE_LEAVES);
+    }
+
+    /** A ragged ring of leaves about the trunk. */
+    private void round(int y, double radius, BlockState leaves) {
+        int r = (int) Math.ceil(radius + 1);
+        for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+            double d = Math.hypot(dx, dz);
+            if (d <= Math.max(1, radius + 0.7 * noise(dx / 1.7, y / 1.9, dz / 1.7))) putLeaf(dx, y, dz, leaves);
         }
     }
+
+    /** Ends a crown with one leaf at exactly {@code top}. */
+    private void crownTop(int top, BlockState leaves) {
+        blocks.keySet().removeIf(key -> BlockPos.getY(key) >= top);
+        putLeaf(0, top, 0, leaves);
+        putLeaf(0, top - 1, 0, leaves);
+    }
+
+    /**
+     * Dwarf pine of the belt at the tree line: a ragged mat of needles up to seven blocks across that creeps over the ground,
+     * one block high with a few tufts of two in its middle, and with gaps towards its edge. Its root lies in the ground under it.
+     * Its leaves are spruce, so far terrain shows it with {@code Tree.SPRUCE}.
+     */
+    private void dwarfPine() {
+        blocks.put(BlockPos.asLong(0, -1, 0), SPRUCE_LOG);
+        double phase = random.nextDouble() * Math.PI * 2, wide = 2.1 + random.nextDouble() * 0.8, narrow = 1.5 + random.nextDouble() * 0.6;
+        double cos = Math.cos(phase), sin = Math.sin(phase);
+        for (int z = -3; z <= 3; z++) for (int x = -3; x <= 3; x++) {
+            double along = (x * cos + z * sin) / wide, across = (z * cos - x * sin) / narrow, d = Math.hypot(along, across);
+            if (d > 1.15 || (x != 0 || z != 0) && random.nextDouble() > 1.12 - 0.6 * d * d) continue;
+            blocks.put(BlockPos.asLong(x, 0, z), needles());
+        }
+        blocks.put(BlockPos.asLong(0, 1, 0), needles());
+        for (Direction d : HORIZONTAL)
+            if (random.nextInt(4) == 0 && blocks.containsKey(BlockPos.asLong(d.getStepX(), 0, d.getStepZ()))) blocks.put(BlockPos.asLong(d.getStepX(), 1, d.getStepZ()), needles());
+    }
+
+    /** Needles that lie on each column's own ground, so on a slope they touch by their edges only: they stay without a log in reach. */
+    private static BlockState needles() { return SPRUCE_LEAVES.setValue(LeavesBlock.PERSISTENT, true).setValue(LeavesBlock.DISTANCE, 1); }
 
     // Geometry & foliage helpers ------------------------------------------------------------------
 
@@ -779,6 +872,44 @@ public final class RegionalTrees {
         }
     }
 
+    /**
+     * A stem as thin as a fence post from the foot to a log at (x, y, z), which the crown hides and its leaves hang on. Each step
+     * is beside the last by a face.
+     */
+    private void thinStem(int x, int y, int z) {
+        int px = 0, pz = 0, steps = Math.max(1, y - 1);
+        for (int at = 1; at < y; at++) {
+            // It leaves the foot sideways at once and then climbs, so the stems stand apart from low down.
+            double t = Math.min(1, (at + 0.6) / steps);
+            int nx = (int) Math.round(x * t), nz = (int) Math.round(z * t);
+            putStem(px, at, pz);
+            while (px != nx || pz != nz) {
+                if (Math.abs(nx - px) >= Math.abs(nz - pz)) px += Integer.compare(nx, px);
+                else pz += Integer.compare(nz, pz);
+                putStem(px, at, pz);
+            }
+        }
+        putWood(x, y, z, STRIPPED_BIRCH_WOOD);
+    }
+
+    private void putStem(int x, int y, int z) {
+        BlockState here = blocks.get(BlockPos.asLong(x, y, z));
+        if (here == null || here.getBlock() instanceof LeavesBlock) blocks.put(BlockPos.asLong(x, y, z), BIRCH_FENCE);
+    }
+
+    /** Joins fences that stand beside each other, as they do when a player sets them. */
+    private void joinFences() {
+        for (var entry : blocks.long2ObjectEntrySet()) {
+            if (!(entry.getValue().getBlock() instanceof FenceBlock)) continue;
+            BlockState state = entry.getValue();
+            for (Direction d : HORIZONTAL) {
+                BlockState beside = blocks.get(BlockPos.offset(entry.getLongKey(), d));
+                if (beside != null && !(beside.getBlock() instanceof LeavesBlock)) state = state.setValue(PipeBlock.PROPERTY_BY_DIRECTION.get(d), true);
+            }
+            entry.setValue(state);
+        }
+    }
+
     private void putGumWood(int x, int y, int z) {
         if (!blocks.containsKey(BlockPos.asLong(x, y, z)) || blocks.get(BlockPos.asLong(x, y, z)).getBlock() instanceof LeavesBlock) putWood(x, y, z, STRIPPED_BIRCH_WOOD);
     }
@@ -792,8 +923,20 @@ public final class RegionalTrees {
                     .mergeInt(BlockPos.asLong(BlockPos.getX(key), 0, BlockPos.getZ(key)), BlockPos.getY(key) + 1, Math::max);
         }
         wood.forEach((column, top) -> {
-            if (leaf.get(column.longValue()) <= top) putLeaf(BlockPos.getX(column), Math.max(floor, top), BlockPos.getZ(column), BIRCH_LEAVES);
+            if (leaf.get(column.longValue()) > top) return;
+            int x = BlockPos.getX(column), z = BlockPos.getZ(column), y = Math.max(floor, top);
+            // Beside the crown's own leaves if they come lower or higher, for one that hangs on nothing would decay.
+            for (int up = y; up < y + 5; up++) if (besideLeaf(x, up, z)) { y = up; break; }
+            putLeaf(x, y, z, BIRCH_LEAVES);
         });
+    }
+
+    private boolean besideLeaf(int x, int y, int z) {
+        for (Direction d : Direction.values()) {
+            BlockState beside = blocks.get(BlockPos.offset(BlockPos.asLong(x, y, z), d));
+            if (beside != null && beside.getBlock() instanceof LeavesBlock) return true;
+        }
+        return false;
     }
 
     /** A loose clump of three layers, the middle one widest, for a eucalypt. */

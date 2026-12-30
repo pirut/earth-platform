@@ -248,7 +248,7 @@ final class Trees {
         int turn = tree.turn;
         if (tree.x + s.maxX(turn) < x0 || tree.x + s.minX(turn) > x1 || tree.z + s.maxZ(turn) < z0 || tree.z + s.minZ(turn) > z1)
             return Integer.MIN_VALUE;
-        return tree.y + s.height() + tree.lift;
+        return tree.y + s.top() + tree.lift;
     }
 
     /** No-op ground lookup when placing into sinks that discard {@link TreeShape#GROUND} blocks (far trees). */
@@ -286,7 +286,8 @@ final class Trees {
         if (!giantsOnly) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++)
             for (Planted tree : chunk(cx, cz)) {
                 if (clear && gen.cleared(tree.x, tree.z) || !mats && RegionalTrees.mat(tree.shape)) continue;
-                tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
+                // A creeping tree needs the ground at every distance.
+                tree.place(x0, y0, z0, x1, y1, z1, tree.shape.creeping() ? ground : groundLookup, tree.aquatic ? wetSink : drySink);
             }
         for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {
             if (!gen.giants((cx << 4) + 8, (cz << 4) + 8)) continue;

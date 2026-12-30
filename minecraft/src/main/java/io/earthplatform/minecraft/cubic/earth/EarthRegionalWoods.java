@@ -52,6 +52,8 @@ final class EarthRegionalWoods {
         MIOMBO;
 
         boolean gum() { return this == WET_GUM || this == SNOW_GUM || this == DRY_GUM || this == MALLEE || this == GUM_SAVANNA; }
+        /** Whether its broadleaf trees are southern beeches. */
+        boolean beech() { return this == NEW_ZEALAND || this == VALDIVIA || this == PATAGONIA; }
         /** Whether the woods are this class's own rather than the climate's. */
         boolean ownWoods() { return this != NONE && this != MIOMBO; }
     }
@@ -60,6 +62,14 @@ final class EarthRegionalWoods {
     static final double GONDWANA_RAIN = 1500;
     /** Height, in metres, a stand must aim for before a eucalypt fits it better than a mallee; the shortest is 14 blocks. */
     static final int GUM_STAND = 11;
+    /** Height, in metres, under which the stands of snow gum country are snow gum; taller ones on warmer slopes are alpine ash. */
+    static final int ASH_STAND = 18;
+    /** Mean of the warmest quarter, in °C, from which alpine ash grows. */
+    static final double ASH_WARMEST = 14;
+    /** Fiordland, whose conifers on the forest type map are podocarps and not plantations. */
+    static final int FIORDLAND = 169;
+    /** Height, in metres, of evergreen rainforest that the land cover maps as trees and the canopy map reads as bare. */
+    static final int RAINFOREST_STAND = 18;
     /** The two ecoregions where Australia's boab grows: the Kimberley and the Victoria Plains. */
     private static final int KIMBERLEY = 186, VICTORIA_PLAINS = 189;
     /** The Great Western Woodlands: tall salmon gum and gimlet, with mallee where they stand low. */
@@ -83,6 +93,12 @@ final class EarthRegionalWoods {
             default -> Country.NONE;
         };
     }
+
+    /**
+     * Whether ground mapped as trees is closed forest whatever the canopy map reads: New Zealand's beech and podocarp rainforest
+     * below its tree line has no natural meadows that the land cover calls trees.
+     */
+    static boolean closed(int ecoregion, ClimateZone zone) { return country(ecoregion, 0) == Country.NEW_ZEALAND && !EarthForestV2.cold(zone); }
 
     /** Whether dwarf mountain pine really grows over an ecoregion's tree line: the Alps, Carpathians, Dinarides, Rila and Pirin. */
     static boolean dwarfPines(int ecoregion) { return ecoregion == 689 || ecoregion == 692 || ecoregion == 660 || ecoregion == 678; }
@@ -163,15 +179,28 @@ final class EarthRegionalWoods {
     /** Voxel width in blocks from which far terrain cannot draw dwarf pine's mats, so the ground shows them. */
     static final int FLAT_MATS = RegionalTrees.FLAT_MATS;
 
-    /** Percent of the dwarf pine belt that its mats cover, seen from above. */
-    static int matShare(double patch) { return patch > 0.5 ? 17 : 52; }
+    /** Percent of the dwarf pine belt that its mats cover, seen from above, where they stand {@code thick}, 0 to 1. */
+    static int matShare(double thick) { return (int) Math.round(100 * (1 - Math.exp(-0.75 * thick))); }
+
+    /** Rise per run from which dwarf pine thins, 33 degrees, and from which none holds, 50: the elevation map smooths faces, so 50 on it is about 55 of ground. */
+    static final double MAT_SLOPE = 0.65, MAT_FACE = 1.2;
+
+    /**
+     * How much of its dwarf pine the lie of the ground lets stand, 0 to 1: none on a face, little on a crest the wind blows bare.
+     *
+     * @param slope rise per run over a couple of dozen blocks
+     * @param crest how far the ground stands over that 24 m away on four sides, per metre of it
+     */
+    static double matGround(double slope, double crest) {
+        return Mth.clamp((MAT_FACE - slope) / (MAT_FACE - MAT_SLOPE), 0, 1) * (1 - 0.9 * Mth.clamp((crest - 0.05) / 0.09, 0, 1));
+    }
 
     /** Tenths of dry woodland's and savanna's trees that are eucalypts; the rest are wattles. */
     private static final int GUMS = 6;
 
-    /** The dwarf pine belt: mats of needles over about half the ground, thinner in patches, with grass between. Over 100 is more attempts than a forest has. */
-    static Surface dwarfPineBelt(double patch, Holder<Biome> biome, BlockState grass, BlockState dirt) {
-        return new Surface(biome, grass, dirt, patch > 0.5 ? 60 : 240, 10, 0, 320, 330, true);
+    /** The dwarf pine belt: creeping mats of needles, over half the ground at their thickest, with grass between and moss here and there. Over 100 is more attempts than a forest has. */
+    static Surface dwarfPineBelt(double thick, Holder<Biome> biome, BlockState top, BlockState dirt) {
+        return new Surface(biome, top, dirt, Math.max(4, (int) Math.round(170 * thick)), 10, 0, 320, 330, true);
     }
 
     /** A dry summer that grows cypress and stone pine, and the share of v1's oaks that were those: 0 where none were. */
@@ -250,7 +279,7 @@ final class EarthRegionalWoods {
 
     /** What a tree of a kind that {@link #mixed} has settled may ask about its column. */
     record Site(Country country, int ecoregion, int ecoBiome, int realm, @Nullable EarthGenerator.Local local,
-                boolean coastal, boolean sandy, boolean lowland, double steep, int openNeighbors, Holder<Biome> biome) {}
+                boolean coastal, boolean sandy, boolean lowland, double steep, int openNeighbors, Holder<Biome> biome, boolean plantation) {}
 
     /**
      * The regional species a tree grows as, or null for vanilla's shape of its kind. Every species has its kind's leaves.
@@ -261,16 +290,23 @@ final class EarthRegionalWoods {
     @Nullable static Species species(Site at, Tree kind, int chance, int target) {
         Species species = picked(at, kind, chance, target);
         // Without a gum of its height the birch tenths would grow vanilla's birch: the lowest gum there is stands in.
-        if (at.country.gum() && kind == Tree.BIRCH) return species;
+        // Nor is any vanilla tree a southern beech or a podocarp, however low the stand.
+        if (at.country.gum() && kind == Tree.BIRCH || at.country.beech() && species != null && RegionalTrees.grows(species, kind)) return species;
         return species == null || !RegionalTrees.grows(species, kind) || EarthForestV2.tooTall(species, target) ? null : species;
     }
 
     @Nullable private static Species picked(Site at, Tree kind, int chance, int target) {
         Country country = at.country;
         if (country.gum() && kind == Tree.BIRCH) {
+            if (country == Country.SNOW_GUM && (target < ASH_STAND || at.local != null && at.local.warmest() < ASH_WARMEST)) return Species.SNOW_GUM;
             // Where no height is known mallee country is mallee, and the others are the taller gum.
             boolean low = target < GUM_STAND && (target >= 0 || country == Country.MALLEE);
             return low ? Species.MALLEE : Species.EUCALYPT;
+        }
+        if (country.beech()) {
+            if (kind == Tree.DARK_OAK) return Species.SOUTHERN_BEECH;
+            if (kind == Tree.OAK) return Species.LENGA;
+            if (kind == Tree.SPRUCE && !at.plantation) return Species.PODOCARP;
         }
         if (at.sandy || ModdedBiomes.isWetland(at.biome)) return v1(at, kind, chance);
         EarthGenerator.Local local = at.local;

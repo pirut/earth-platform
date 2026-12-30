@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.DoubleBinaryOperator;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -98,7 +99,7 @@ class EarthRegionalWoodsTest {
 
     private static EarthRegionalWoods.Site site(int eco, EarthGenerator.Local local, Holder<Biome> biome) {
         return new EarthRegionalWoods.Site(EarthRegionalWoods.country(eco, local.rain()), eco, Ecoregions.get().biome(eco), Ecoregions.get().realm(eco), local,
-                false, false, true, 0.1, 0, biome);
+                false, false, true, 0.1, 0, biome, false);
     }
 
     /** What 100 x 100 even rolls of column and tree grow in an ecoregion's forest; null for vanilla's shapes, by kind. */
@@ -129,11 +130,11 @@ class EarthRegionalWoodsTest {
         for (int eco : new int[]{169, 170, 171, 172, 173, 174, 175, 180, 190, 194}) {
             Surface s = forest(EarthRegionalWoods.country(eco, 1500), COOL, 0);
             assertEquals(List.of(3, 0, Tree.DARK_OAK), List.of(s.spruce(), s.birch(), s.broadleaf()), "ecoregion " + eco);
-            for (int target : new int[]{-1, 6, 20}) for (String kind : grown(eco, COOL, target).keySet())
-                assertFalse(Set.of("EUCALYPT", "MALLEE", "birch", "oak", "SLENDER_BIRCH").contains(kind), eco + " grew " + kind);
+            // Nor any oak, whose vanilla dark one has a flat cap.
+            for (int target : new int[]{-1, 0, 3, 6, 20, 33}) assertEquals(Map.of("SOUTHERN_BEECH", 7000, "PODOCARP", 3000), grown(eco, COOL, target), eco + " at " + target);
         }
-        for (int eco : new int[]{561, 563, 578}) for (String kind : grown(eco, COOL, 15).keySet())
-            assertFalse(Set.of("EUCALYPT", "MALLEE", "birch").contains(kind), eco + " grew " + kind);
+        for (int eco : new int[]{561, 563, 578}) for (int target : new int[]{-1, 3, 15}) for (String kind : grown(eco, COOL, target).keySet())
+            assertTrue(Set.of("SOUTHERN_BEECH", "LENGA", "PODOCARP").contains(kind), eco + " grew " + kind);
     }
 
     @Test void onlyTheKimberleyAndTheVictoriaPlainsHaveBoabs() {
@@ -156,12 +157,14 @@ class EarthRegionalWoodsTest {
         assertEquals(6000, grown(197, MALLEE, 6).get("MALLEE"), "Coolgardie where it is low");
         assertNull(grown(192, MALLEE, 6).get("EUCALYPT"), "nothing 14 blocks tall in a 6 m stand");
         Map<String, Integer> alpine = grown(193, COOL, 6);
-        assertEquals(Map.of("MALLEE", 10000), alpine, "low snow gum");
-        assertEquals(Map.of("EUCALYPT", 10000), grown(193, COOL, 14));
+        assertEquals(Map.of("SNOW_GUM", 10000), alpine);
+        assertEquals(Map.of("SNOW_GUM", 10000), grown(193, COOL, 14));
+        assertEquals(Map.of("EUCALYPT", 10000), grown(193, COOL, 25), "alpine ash on the warmer slopes");
+        assertEquals(Map.of("SNOW_GUM", 10000), grown(193, new EarthGenerator.Local(ClimateZone.SUBARCTIC, 5, 12, 1600, ClimateSource.DFC), 25), "too high for ash");
     }
 
     @Test void onlyMalleeCountryIsMalleeWhereNoHeightIsKnown() {
-        for (int eco : new int[]{177, 193}) assertEquals(Map.of("EUCALYPT", 10000), grown(eco, COOL, -1), "snow gum, ecoregion " + eco);
+        for (int eco : new int[]{177, 193}) assertEquals(Map.of("SNOW_GUM", 10000), grown(eco, COOL, -1), "ecoregion " + eco);
         for (int eco : new int[]{192, 197}) assertEquals(6000, grown(eco, MALLEE, -1).get("EUCALYPT"), "ecoregion " + eco);
         for (int eco : new int[]{198, 199, 201, 203}) assertEquals(6000, grown(eco, MALLEE, -1).get("MALLEE"), "ecoregion " + eco);
     }
@@ -203,7 +206,7 @@ class EarthRegionalWoodsTest {
         for (EarthGenerator.Local local : List.of(sahara, sahel)) {
             boolean seen = false;
             for (int chance = 0; chance < 100; chance++) seen |= EarthRegionalWoods.species(new EarthRegionalWoods.Site(Country.NONE, 0, Ecoregions.NONE, Ecoregions.AFROTROPIC, local,
-                    false, false, true, 0.1, 0, biome(Biomes.SAVANNA)), Tree.ACACIA, chance, 20) == Species.BAOBAB;
+                    false, false, true, 0.1, 0, biome(Biomes.SAVANNA), false), Tree.ACACIA, chance, 20) == Species.BAOBAB;
             assertEquals(local == sahel, seen, local.toString());
         }
     }
@@ -426,6 +429,9 @@ class EarthRegionalWoodsTest {
         assertTrue(EarthRegionalWoods.dwarfPineStrength(WorldCoverSource.GRASSLAND, 2100, belt(9), 0.1) < EarthRegionalWoods.dwarfPineStrength(WorldCoverSource.GRASSLAND, 2100, belt(9), 0.5));
     }
 
+    /** Whether a near surface is the dwarf pine belt. */
+    private static boolean mats(Surface s) { return s.spruce() == 10 && s.trees() > 0 && s.grass() == 320 && s.flowers() == 330; }
+
     private static EarthGenerator.Local belt(double warmest) { return new EarthGenerator.Local(ClimateZone.SUBARCTIC, warmest - 8.5, warmest, 1400, ClimateSource.DFC); }
 
     /** Podzol is conifers' litter: v1 streaks open alpine meadow and New Zealand's grass with it, v2 does not. */
@@ -472,8 +478,8 @@ class EarthRegionalWoodsTest {
             String shares = java.util.Arrays.deepToString(seen);
             System.out.println("Dwarf pine seen from above at voxels 1, 2, 4 and 8: " + shares);
             assertTrue(seen[0][0] > 25, shares);
-            for (int level = 1; level < 4; level++) assertEquals(seen[0][0], seen[level][0], 15, shares);
-            for (int level = 2; level < 4; level++) assertTrue(seen[level][1] <= 1, "no crown stands up: " + shares);
+            for (int level = 1; level < 4; level++) assertEquals(seen[0][0], seen[level][0], 8, shares);
+            for (int level = 1; level < 4; level++) assertTrue(seen[level][1] <= 1, "no crown stands up: " + shares);
         }
     }
 
@@ -482,7 +488,7 @@ class EarthRegionalWoodsTest {
         for (int eco : new int[]{168, 181, 193, 203}) for (int target = 0; target < 34; target++) for (int chance = 0; chance < 100; chance++) {
             Species species = EarthRegionalWoods.species(site(eco, SUBTROPICAL, biome(Biomes.FOREST)), Tree.BIRCH, chance, target);
             // The lowest gum there is stands where the map reads less than it, for vanilla has no gum.
-            assertTrue(species == Species.MALLEE || species == Species.EUCALYPT && target >= 11, species + " in a stand of " + target);
+            assertTrue(species == (eco == 193 ? Species.SNOW_GUM : Species.MALLEE) || species == Species.EUCALYPT && target >= (eco == 193 ? 18 : 11), species + " in a stand of " + target);
         }
     }
 
@@ -495,7 +501,7 @@ class EarthRegionalWoodsTest {
                 for (boolean coastal : new boolean[]{false, true}) for (var key : List.of(Biomes.FOREST, Biomes.SAVANNA, Biomes.SWAMP)) for (Tree kind : Tree.values())
                     for (int chance = 0; chance < 100; chance += 3) for (int target : new int[]{7, 20}) {
                         var at = new EarthRegionalWoods.Site(EarthRegionalWoods.country(eco, rain), eco, Ecoregions.get().biome(eco), Ecoregions.get().realm(eco), local,
-                                coastal, false, true, 0.1, 0, biome(key));
+                                coastal, false, true, 0.1, 0, biome(key), false);
                         Species species = EarthRegionalWoods.species(at, kind, chance, target);
                         if (species != null) seen.computeIfAbsent(kind, t -> new HashSet<>()).add(species);
                     }
@@ -586,10 +592,10 @@ class EarthRegionalWoodsTest {
              Forest rockies = new Forest(40.4, -105.7, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.TREE_COVER, (dx, dz) -> 1700, EarthShorelineTest.biomes)) {
             assertTrue(EarthRegionalWoods.dwarfPines(Ecoregions.get().ecoregion(47.0, 11.5)));
             EarthGenerator earth = alps.generator(2, (cx, cz) -> 2);
-            for (int voxel : new int[]{1, 2}) {
-                Surface s = earth.covered(WorldCoverSource.TREE_COVER, alps.x, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, voxel);
-                assertTrue(s.trees() > 0 && s.spruce() == 10, "voxel " + voxel + ": " + s);
-            }
+            Surface pine = earth.covered(WorldCoverSource.TREE_COVER, alps.x, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1);
+            assertTrue(pine.trees() > 0 && pine.spruce() == 10, pine.toString());
+            // Mats a block high are flat ground from 2-block voxels on, which theDwarfPineBeltIsAsDarkFromAfar compares.
+            assertEquals(0, earth.covered(WorldCoverSource.TREE_COVER, alps.x, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 2).trees());
             var mats = planted(alps, earth, 48);
             assertTrue(alps.surface(earth, alps.x, alps.z).ferns(), "the fixture is the belt: " + alps.surface(earth, alps.x, alps.z));
             assertEquals(Set.of(Blocks.SPRUCE_LEAVES), leaves(mats), mats.toString());
@@ -750,10 +756,10 @@ class EarthRegionalWoodsTest {
                     int belt = 0, rock = 0, dark = 0, wrong = 0;
                     for (int dx = -160; dx < 160; dx += 5) for (int dz = -160; dz < 160; dz += 5) {
                         int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
-                        if (plain.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null).trees() < 60) continue;
+                        if (!mats(plain.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null))) continue;
                         belt++;
                         Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null), far = earth.surface(x, z, y, Integer.MIN_VALUE, slope, voxel, null);
-                        boolean grass = near.top().is(Blocks.GRASS_BLOCK), mat = far.top().is(Blocks.SPRUCE_LEAVES);
+                        boolean grass = near.top().is(Blocks.GRASS_BLOCK) || near.top().is(Blocks.MOSS_BLOCK), mat = far.top().is(Blocks.SPRUCE_LEAVES);
                         if (!grass) rock++;
                         if (mat) dark++;
                         if (mat && !grass) wrong++;
@@ -804,10 +810,10 @@ class EarthRegionalWoodsTest {
             EarthGenerator earth = alps.generator(2, (cx, cz) -> 0);
             ImageryGround imagery = earth.imageryGround(source);
             int pines = 0, mats = 0, plain = 0;
-            for (int dx = -160; dx < 160; dx += 4) for (int dz = -160; dz < 160; dz += 4) {
+            for (int dx = -256; dx < 256; dx += 4) for (int dz = -256; dz < 256; dz += 4) {
                 int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
                 Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, imagery);
-                if (near.trees() < 60 || near.top().is(Blocks.GRASS_BLOCK)) continue;
+                if (!mats(near) || near.top().is(Blocks.GRASS_BLOCK)) continue;
                 pines++;
                 boolean mat = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 4, imagery).top().is(Blocks.SPRUCE_LEAVES);
                 if (mat) mats++;
@@ -831,7 +837,7 @@ class EarthRegionalWoodsTest {
                 double[] seen = needles(alps, earth, 2);
                 System.out.println("Dwarf pine at voxel 4 with the ground at " + Math.floorMod(earth.surfaceY(alps.x, alps.z), 4) + " in it: " + seen[0] + "%, standing voxels " + standing(alps, earth));
                 assertEquals(0, standing(alps, earth), "a pine stands up, ground at " + metres);
-                assertEquals(49, seen[0], 8, "ground at " + metres);
+                assertEquals(needles(alps, earth, 0)[0], seen[0], 8, "as dark as near by, ground at " + metres);
             }
         }
     }
@@ -844,29 +850,30 @@ class EarthRegionalWoodsTest {
                 int[][] count = new int[2][2];
                 for (int dx = -400; dx < 400; dx += 5) for (int dz = -400; dz < 400; dz += 5) {
                     int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
-                    int trees = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null).trees();
-                    if (trees != 60 && trees != 240) continue;
-                    int thick = trees == 240 ? 1 : 0;
+                    Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null);
+                    // A fifth to two fifths of the thickest, and the thickest.
+                    if (!mats(near) || near.trees() != 170 && (near.trees() < 34 || near.trees() > 68)) continue;
+                    int thick = near.trees() == 170 ? 1 : 0;
                     count[thick][0]++;
                     if (earth.surface(x, z, y, Integer.MIN_VALUE, 0, voxel, null).top().is(Blocks.SPRUCE_LEAVES)) count[thick][1]++;
                 }
                 double thin = 100.0 * count[0][1] / count[0][0], thick = 100.0 * count[1][1] / count[1][0];
                 System.out.println("Mats at voxel " + voxel + " where the belt is thin and thick: " + thin + "% of " + count[0][0] + ", " + thick + "% of " + count[1][0]);
-                assertEquals(17, thin, 4, "voxel " + voxel);
-                assertEquals(52, thick, 4, "voxel " + voxel);
+                assertEquals(20, thin, 4, "voxel " + voxel);
+                assertEquals(53, thick, 4, "voxel " + voxel);
             }
             // Asked of a dwarf pine column first, the next column's cover must not take it for one too.
             EarthGenerator.Local belt = belt(9.5);
             Surface pine = null;
             for (int d = 0; d < 400 && pine == null; d++) {
                 Surface s = earth.covered(WorldCoverSource.TREE_COVER, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1);
-                if (s.spruce() == 10 && s.trees() >= 60) pine = s;
+                if (mats(s)) pine = s;
             }
             assertTrue(pine != null);
             int dark = 0;
             for (int d = 0; d < 400; d++) {
                 earth.covered(WorldCoverSource.TREE_COVER, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1);
-                if (earth.covered(WorldCoverSource.SHRUBLAND, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1).trees() >= 60) dark++;
+                if (earth.covered(WorldCoverSource.SHRUBLAND, alps.x + d, alps.z, EarthGenerator.SEA + 1700, belt, 0.1, 50, 0, 1).grass() == 320) dark++;
             }
             assertTrue(dark > 100, "the mapped scrub has its own thickets after a dwarf pine column: " + dark);
         }
@@ -887,6 +894,123 @@ class EarthRegionalWoodsTest {
             System.out.println("Mangrove parkland, trees asked first and columns first: " + first.size() + " / " + second.size());
             assertTrue(second.size() > 200, "" + second.size());
             assertEquals(second, first);
+        }
+    }
+
+    /** Leaves seen from above over the columns round home, in percent. */
+    private static double crowns(Forest at, EarthGenerator earth, int radius) {
+        int seen = 0, all = 0;
+        for (int cx = at.x - radius >> 4; cx <= at.x + radius >> 4; cx++) for (int cz = at.z - radius >> 4; cz <= at.z + radius >> 4; cz++) {
+            boolean[] leaf = new boolean[256];
+            int ground = earth.surfaceY((cx << 4) + 8, (cz << 4) + 8);
+            for (int cy = ground >> 4; cy <= ground + 36 >> 4; cy++) {
+                LevelChunkSection cube = earth.generate(cx, cy, cz);
+                for (int b = 0; b < 4096; b++) if (cube.getBlockState(b & 15, b >> 8, b >> 4 & 15).getBlock() instanceof LeavesBlock) leaf[b & 255] = true;
+            }
+            for (boolean l : leaf) { all++; if (l) seen++; }
+        }
+        return 100.0 * seen / all;
+    }
+
+    /** In Fiordland the canopy map reads bare over much that the land cover maps as trees: it is closed forest there all the same. */
+    @Test void fiordlandsMappedForestIsClosedWhateverTheCanopyMapReads() throws Exception {
+        for (int reading : new int[]{0, 2, 20}) try (Forest woods = new Forest(-45.42, 167.72, 9, 14, 1600, ClimateSource.CFB);
+             Forest meadow = new Forest(-45.42, 167.72, 9, 14, 1600, ClimateSource.CFB, WorldCoverSource.GRASSLAND, (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes);
+             Forest germany = temperate()) {
+            EarthGenerator earth = woods.generator(2, (cx, cz) -> reading);
+            earth.enableForestTypes();
+            double closed = crowns(woods, earth, 64);
+            System.out.println("Fiordland where the canopy map reads " + reading + " m: " + closed + "% under crowns");
+            assertTrue(closed > 80, reading + " m: " + closed);
+            var blocks = planted(woods, earth, 48);
+            assertEquals(Set.of(Blocks.DARK_OAK_LEAVES, Blocks.SPRUCE_LEAVES), leaves(blocks), blocks.toString());
+            assertTrue(crowns(meadow, meadow.generator(2, (cx, cz) -> reading), 64) < 10, "grass stays open");
+            if (reading == 0) assertEquals(0, crowns(germany, germany.generator(2, (cx, cz) -> 0), 48), "elsewhere a clearing stays one");
+            // From afar the woods stand on the same columns.
+            for (int voxel : new int[]{2, 8}) for (int d = -400; d < 400; d += 13) {
+                int x = woods.x + d, z = woods.z + 2 * d, y = earth.surfaceY(x, z);
+                assertEquals(earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null).trees() > 60, earth.surface(x, z, y, Integer.MIN_VALUE, 0, voxel, null).trees() > 60, "voxel " + voxel);
+            }
+        }
+    }
+
+    private static Forest temperate() throws Exception { return new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB); }
+
+    /** Dwarf pine holds on no face and only here and there on a sharp crest; the same column answers alike near and far. */
+    @Test void dwarfPineLeavesFacesAndCrestsBare() throws Exception {
+        assertEquals(1, EarthRegionalWoods.matGround(0.5, 0));
+        assertEquals(0, EarthRegionalWoods.matGround(Math.tan(Math.toRadians(55)), 0));
+        assertEquals(0.1, EarthRegionalWoods.matGround(0.3, 0.4), 1e-9);
+        record Lie(String name, DoubleBinaryOperator height, int least, int most) {}
+        for (Lie lie : List.of(new Lie("slope", (dx, dz) -> 1800 + 0.3 * dx, 12, 100), new Lie("face", (dx, dz) -> 1800 + 1.6 * Math.max(-200, Math.min(200, dx)), 0, 0),
+                new Lie("crest", (dx, dz) -> 1900 - 0.9 * Math.min(200, Math.abs(dx)), 0, 15)))
+            for (int code : new int[]{WorldCoverSource.GRASSLAND, WorldCoverSource.TREE_COVER})
+                try (Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, code, lie.height, EarthShorelineTest.biomes)) {
+                    EarthGenerator earth = alps.generator(2, (cx, cz) -> 2);
+                    int[] share = new int[4];
+                    int all = 0;
+                    int reach = lie.name.equals("crest") ? 4 : 60, home = alps.world.homeX;
+                    for (int dx = -reach; dx <= reach; dx += 2) for (int dz = -300; dz < 300; dz += 5) {
+                        int x = home + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                        all++;
+                        // Asked as level ground, so only the lie of the land over a couple of dozen blocks can refuse them.
+                        Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null);
+                        share[0] += mats(near) ? near.trees() : 0;
+                        for (int k = 1; k < 4; k++) if (earth.surface(x, z, y, Integer.MIN_VALUE, 0, 2 << k, null).top().is(Blocks.SPRUCE_LEAVES)) share[k]++;
+                    }
+                    double thick = 100.0 * share[0] / 170 / all;
+                    System.out.println("Dwarf pine on a " + lie.name + ", cover " + code + ": " + thick + "% of its thickest, mats at voxels 4, 8, 16: " + 100 * share[1] / all + " " + 100 * share[2] / all + " " + 100 * share[3] / all);
+                    assertTrue(thick >= lie.least && thick <= lie.most, lie.name + " " + code + ": " + thick);
+                    // Voxels over 8 blocks do not read the canopy map, which is what opens mapped forest here.
+                    for (int k = 1; k < (code == WorldCoverSource.TREE_COVER ? 3 : 4); k++) assertEquals(thick * 0.55, 100.0 * share[k] / all, 8, lie.name + " at voxel " + (2 << k));
+                }
+    }
+
+    /** In layered rock country far mats lie where the pines near by keep their turf, and never over the beds of a steep side. */
+    @Test void farMatsFollowTheStrata() throws Exception {
+        try (Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.GRASSLAND, (dx, dz) -> 1800, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = alps.generator(2, (cx, cz) -> 0);
+            // A dry basin among ranges of 3,000 m, as in SaltPanStrataTest, laid round the fixture.
+            var field = EarthGenerator.class.getDeclaredField("strata");
+            field.setAccessible(true);
+            field.set(earth, new io.earthplatform.minecraft.cubic.gen.Strata(1, new io.earthplatform.minecraft.cubic.gen.Strata.Globe() {
+                @Override public double metres(double x, double z) { return Math.abs(z - alps.z) > 8000 ? 3000 : -80; }
+                @Override public double metresPerBlock(double z) { return 1; }
+                @Override public boolean arid(double x, double z) { return true; }
+            }, EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.BADLANDS)));
+            int turf = 0, dark = 0, beds = 0, wrong = 0;
+            double share = 0;
+            for (int slope : new int[]{0, 4}) for (int dx = -240; dx < 240; dx += 6) for (int dz = -240; dz < 240; dz += 6) {
+                int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null);
+                boolean mat = earth.surface(x, z, y, Integer.MIN_VALUE, slope, 4, null).top().is(Blocks.SPRUCE_LEAVES);
+                // From afar the strata show their beds on gentler slopes than near by, whatever grows there.
+                if (mats(near)) { if (slope > 0) continue; turf++; share += EarthRegionalWoods.matShare(near.trees() / 170.0) / 100.0; if (mat) dark++; }
+                else if (!near.top().is(Blocks.GRASS_BLOCK)) { beds++; if (mat) wrong++; }
+            }
+            System.out.println("Layered country: " + turf + " belt columns, " + dark + " dark afar where the pines cover " + Math.round(share) + "; " + beds + " of bare beds, " + wrong + " dark");
+            assertTrue(turf > 300 && beds > 300, turf + " " + beds);
+            assertEquals(share, dark, share * 0.12, "as dark as near by");
+            assertEquals(0, wrong);
+        }
+    }
+
+    /** The Patagonian steppe keeps its bare soil at any height, but no conifer's litter lies on its mountains. */
+    @Test void theHighSteppeHasBareSoilButNoPodzol() throws Exception {
+        var cold = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 3, 10, 600, ClimateSource.DFC);
+        try (Forest at = new Forest(-47.15, -71.50, 5, 12, 700, ClimateSource.CFB)) {
+            int podzol = 0, before = 0;
+            EarthGenerator v1 = at.generator(1, (cx, cz) -> 0), v2 = at.generator(2, (cx, cz) -> 0);
+            for (int dx = -300; dx < 300; dx += 7) for (int dz = -300; dz < 300; dz += 7) {
+                int x = at.x + dx, z = at.z + dz, roll = Math.floorMod(dx * 31 + dz * 17, 100);
+                Surface old = v1.covered(WorldCoverSource.GRASSLAND, x, z, EarthGenerator.SEA + 1300, cold, 0.1, roll, 0, 1), now = v2.covered(WorldCoverSource.GRASSLAND, x, z, EarthGenerator.SEA + 1300, cold, 0.1, roll, 0, 1);
+                if (old.top().is(Blocks.PODZOL)) { before++; assertEquals(Blocks.GRASS_BLOCK, now.top().getBlock()); }
+                if (now.top().is(Blocks.PODZOL)) podzol++;
+                if (old.top().is(Blocks.COARSE_DIRT)) assertEquals(Blocks.COARSE_DIRT, now.top().getBlock());
+            }
+            System.out.println("Podzol on the high steppe: " + before + " before, " + podzol + " now");
+            assertTrue(before > 60, "the fixture has it in v1: " + before);
+            assertEquals(0, podzol);
         }
     }
 }
