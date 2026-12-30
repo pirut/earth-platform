@@ -130,19 +130,21 @@ final class FieldArchive implements AutoCloseable {
         if (!online) throw new MissingTerrainException("Field shapes are not in the cache and downloads are off");
         Version[] seen = new Version[1];
         byte[] first = download(0, PmTiles.FIRST_BYTES, response -> {
-            if (response.statusCode() == 200) throw new MissingTerrainException("Field shapes server did not send the byte range: " + archive);
+            if (response.statusCode() == 200) throw files.wrong(archive, 0, PmTiles.FIRST_BYTES, "Field shapes server did not send the byte range: " + archive);
             if (response.statusCode() == 206) seen[0] = version(response, 0);
         });
         try {
             if (seen[0] == null) throw new IOException("no usable reply");
             Edition edition = edition(seen[0], first);
+            files.accepted(archive, 0, PmTiles.FIRST_BYTES);
             replaced.remove(seen[0]);
             // The note names a version only once its header is really there.
             if (folder != null && DiskCache.save(folder.resolve(seen[0].folder()).resolve("head"), first))
                 DiskCache.save(folder.resolve("edition"), (seen[0].etag() + "\n" + seen[0].length() + "\n").getBytes(StandardCharsets.UTF_8));
             return edition;
         } catch (IOException damaged) {
-            throw new FieldShapes.Unreadable("Field shapes file cannot be read: " + damaged.getMessage());
+            MissingTerrainException why = files.wrong(archive, 0, PmTiles.FIRST_BYTES, "Field shapes file cannot be read: " + damaged.getMessage());
+            throw new FieldShapes.Unreadable(why.getMessage(), why.trouble());
         }
     }
 
@@ -224,10 +226,12 @@ final class FieldArchive implements AutoCloseable {
         }
         try {
             T read = parser.parse(stored);
+            files.accepted(archive, offset, length);
             if (file != null) DiskCache.save(file, stored);
             return read;
         } catch (IOException damaged) {
-            throw new FieldShapes.Unreadable("Field shapes file cannot be read: " + damaged.getMessage());
+            MissingTerrainException why = files.wrong(archive, offset, length, "Field shapes file cannot be read: " + damaged.getMessage());
+            throw new FieldShapes.Unreadable(why.getMessage(), why.trouble());
         }
     }
 
@@ -235,9 +239,9 @@ final class FieldArchive implements AutoCloseable {
         try {
             RangeFiles.FetchResult result = files.fetchResult(archive, offset, length, check);
             // A missing or refused file is not an empty countryside.
-            if (!result.isOk()) throw new MissingTerrainException("Field shapes file is " + (result.isNotFound() ? "missing" : "refused") + ": " + archive);
+            if (!result.isOk()) throw files.missing(archive, offset, length, result, "Field shapes file is " + (result.isNotFound() ? "missing" : "refused") + ": " + archive);
             // The first read may reach past the end of a small file; every other length is exact.
-            if (offset > 0 && result.bytes().length != length) throw new MissingTerrainException("Field shapes download came up short: " + archive);
+            if (offset > 0 && result.bytes().length != length) throw files.wrong(archive, offset, length, "Field shapes download came up short: " + archive);
             replies.incrementAndGet();
             return result.bytes();
         } catch (InterruptedException interrupted) {
@@ -257,7 +261,7 @@ final class FieldArchive implements AutoCloseable {
         if (response.statusCode() == 200) {
             long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
             if (edition.version.equals(new Version(response.headers().firstValue("ETag").orElse(""), length))) return;
-            throw new MissingTerrainException("Field shapes server answered with something else: " + archive);
+            throw files.wrong(archive, offset, asked, "Field shapes server answered with something else: " + archive);
         }
         if (response.statusCode() == 206) {
             Version now = version(response, offset);
@@ -286,7 +290,7 @@ final class FieldArchive implements AutoCloseable {
         String etag = response.headers().firstValue("ETag").orElse("");
         // Without a strong tag two files of one length cannot be told apart.
         if (!strong(etag) || range.total() <= 0)
-            throw new MissingTerrainException("Field shapes server did not say which file this is: " + archive);
+            throw files.wrong(archive, offset, range.length(), "Field shapes server did not say which file this is: " + archive);
         return new Version(etag, range.total());
     }
 

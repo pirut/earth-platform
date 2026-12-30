@@ -93,6 +93,56 @@ class CityEarthGeneratorDispatchTest {
         }
     }
 
+    /** A path is never cut off for its slope: across steep bare rock it is laid in rock, a shade off what is drawn there, and brown everywhere else. */
+    @Test void aPathIsLaidInRockOnSteepRockNearAndFarAndNeverCutOff() throws Exception {
+        // The last two are a traverse whose slope wavers and level ground beside a cliff, where a limit by slope cut a path to pieces.
+        record Case(String what, java.util.function.DoubleBinaryOperator land, boolean rock) {}
+        for (Case c : List.of(new Case("level", (x, z) -> 2000, false), new Case("gentle", (x, z) -> 2000 + 0.2 * x, false),
+                new Case("face", (x, z) -> 2000 + 1.3 * x, true), new Case("wall", (x, z) -> 2000 + 3 * x, true),
+                new Case("wavering", (x, z) -> 2000 + (1.1 + 0.02 * Math.sin(z / 9)) * x, true), new Case("beside a cliff", (x, z) -> x < 12 ? 2000 : 2000 - 4 * (x - 12), true)))
+            try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46.38, 12.05, (x, z) -> c.land.applyAsDouble(x, z), (x, z) -> WorldCoverSource.BARE)) {
+                CityEarthGenerator city = city(map, EarthSettings.at(46.38, 12.05), CityEarthGenerator.Style.HORIZON_V3, true);
+                city.enableAlpineFaces();
+                city.enableReliefV3();
+                for (int step : new int[] {1, 2}) {
+                    int laid = 0, all = 0;
+                    var seen = new java.util.TreeMap<String, Integer>();
+                    for (int d = -160; d < 160; d += 2, all++) {
+                        int x = map.homeX + (c.what.equals("beside a cliff") ? 4 : 0), z = map.homeZ + d;
+                        assertFalse(city.pathless(x, z, step), c.what);
+                        var ledge = city.ledge(x, z, step);
+                        if (ledge == null) continue;
+                        laid++;
+                        seen.merge(ledge.getBlock().toString(), 1, Integer::sum);
+                        assertFalse(ledge.is(net.minecraft.world.level.block.Blocks.DIRT_PATH));
+                        // Far drawing votes these away where the wall beside them is another rock.
+                        if (step > 1) assertFalse(java.util.Set.of("stone", "diorite", "andesite", "granite", "tuff", "gravel", "coarse_dirt").contains(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(ledge.getBlock()).getPath()), "kept from afar: " + ledge);
+                        else assertEquals(city.ledge(x, z, 1), ledge);
+                    }
+                    String said = c.what + " at voxel " + step + ": in rock " + laid + " of " + all + " " + seen;
+                    System.out.println("path, " + said);
+                    if (!c.rock) assertEquals(0, laid, said); else if (!c.what.equals("beside a cliff")) assertEquals(all, laid, said);
+                }
+                city.enableReliefV2();
+                assertEquals(null, city.ledge(map.homeX, map.homeZ, 1), "older worlds keep theirs");
+            }
+    }
+
+    /** The path across a face is the one the ground there asks for, whichever thread, order or generator asks. */
+    @Test void askingForAPathChangesNoGround() throws Exception {
+        try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46.38, 12.05, (x, z) -> 2000 + 1.3 * x, (x, z) -> WorldCoverSource.BARE)) {
+            CityEarthGenerator asked = city(map, EarthSettings.at(46.38, 12.05), CityEarthGenerator.Style.HORIZON_V3, true), left = city(map, EarthSettings.at(46.38, 12.05), CityEarthGenerator.Style.HORIZON_V3, true);
+            for (var city : List.of(asked, left)) { city.enableAlpineFaces(); city.enableReliefV3(); }
+            for (int d = 0; d < 300; d++) {
+                int x = map.homeX + d % 17, z = map.homeZ + d, y = asked.land(x, z);
+                var first = asked.ledge(x, z, 1);
+                assertEquals(left.surface(x, z, y, EarthGenerator.DRY, 5, 1, null), asked.surface(x, z, y, EarthGenerator.DRY, 5, 1, null));
+                assertEquals(first, asked.ledge(x, z, 1));
+                assertEquals(first, left.ledge(x, z, 1));
+            }
+        }
+    }
+
     /** South of 60 S the cover map ends and the climate lays the ice. */
     @Test void pathsStopOnUnmappedIceToo() throws Exception {
         try (var map = new EarthShorelineTest.SyntheticWorld(biomes, -75, 100, (x,z) -> 3000, (x,z) -> WorldCoverSource.NO_DATA)) {

@@ -276,6 +276,7 @@ final class FieldRules {
     static final class Missing extends MissingTerrainException {
         private static final long serialVersionUID = 1L;
         Missing(String message) { super(message); }
+        Missing(MissingTerrainException why) { super(why.getMessage(), why.trouble()); }
     }
 
     /**
@@ -300,7 +301,7 @@ final class FieldRules {
      * failures began and last went on, how often it failed in it, and whether a good square has already had it asked for
      * ahead of its pause.
      */
-    private record Failure(long until, long pause, String why, long first, long last, int tries, boolean released) {
+    private record Failure(long until, long pause, MissingTerrainException why, long first, long last, int tries, boolean released) {
         /** Whether this square alone has failed long enough for ground to be made without it. */
         boolean givenUp() { return tries >= SQUARE_TRIES && last - first >= SILENCE; }
     }
@@ -846,7 +847,7 @@ final class FieldRules {
         } catch (MissingTerrainException missing) {
             // Near ground waits and tries again, unless the host is away. What a far column makes for near ground is not
             // to be kept without fields: it goes on without them itself.
-            if (now.column || !without(key)) throw new Missing(missing.getMessage());
+            if (now.column || !without(key)) throw new Missing(missing);
             // No field for now, and nothing kept, so that the answer comes when the square does.
             now.missed = true;
             noted.lacks(unheard());
@@ -919,7 +920,7 @@ final class FieldRules {
             throw new MissingTerrainException("Field shapes here are not loaded yet");
         }
         Failure failed = failures.get(key);
-        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why);
+        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why.getMessage(), failed.why.trouble());
         // While the host is away one square at a time is tried, and the rest of the ground is not held up for it.
         if (hurried && away && !loading.isEmpty() && !loading.containsKey(key)) {
             throw new MissingTerrainException("The field host is not answering");
@@ -963,7 +964,7 @@ final class FieldRules {
 
     private Lookup load(long key, int row, int column) {
         Failure failed = failures.get(key);
-        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why);
+        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why.getMessage(), failed.why.trouble());
         // A hair wide, so that rounding never leaves one of the square's own points outside it.
         double hair = 1e-9;
         long began = clock.getAsLong(), replies = areas.replies();
@@ -989,13 +990,13 @@ final class FieldRules {
                 }
             } else if (heard) answered(false);
             else silent(began);
-            failed(key, began, missing.getMessage());
+            failed(key, began, missing);
             throw missing;
         }
     }
 
     /** Notes a square's failure and how long it is left alone. */
-    private synchronized void failed(long key, long began, String why) {
+    private synchronized void failed(long key, long began, MissingTerrainException why) {
         failedSince = true;
         long now = clock.getAsLong();
         Failure before = failures.get(key);

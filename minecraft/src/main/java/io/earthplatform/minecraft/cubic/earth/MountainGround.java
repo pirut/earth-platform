@@ -19,11 +19,12 @@ final class MountainGround {
     @FunctionalInterface interface Noise { double at(double x, double z); }
 
     private static final BlockState SNOW = Blocks.SNOW_BLOCK.defaultBlockState(), PALE_ICE = Blocks.CALCITE.defaultBlockState(),
-            GREY_ICE = Blocks.DIORITE.defaultBlockState(), OCHRE = Blocks.SANDSTONE.defaultBlockState(),
+            GREY_ICE = Blocks.DIORITE.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(),
             GRAVEL = Blocks.GRAVEL.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             GRASS = Blocks.GRASS_BLOCK.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(),
-            MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState();
+            MOSS = Blocks.MOSS_BLOCK.defaultBlockState(), PODZOL = Blocks.PODZOL.defaultBlockState(),
+            DRIPSTONE = Blocks.DRIPSTONE_BLOCK.defaultBlockState();
 
     /** Directions, over half a turn, in which streaks are drawn; ground between two of them blends both. */
     private static final int DIRECTIONS = 16;
@@ -154,16 +155,23 @@ final class MountainGround {
         return fade == Double.POSITIVE_INFINITY ? Double.NEGATIVE_INFINITY : streak(noise, x, z, fallX, fallZ, STREAK, 150, 1) - fade;
     }
 
-    /** A sheer wall of high limestone: pale grey, with darker streaks down it where water runs and here and there a broad ochre scar where rock has come away. */
+    /**
+     * A sheer wall of high limestone: pale, with darker streaks down it where water runs and broad stretches weathered grey. Its plain
+     * rock is the palest there is, for the game draws the sides of blocks at 60 to 80 % of their colour: a wall of diorite came out mid-grey.
+     */
     static BlockState limestoneWall(Noise noise, int x, int z, double streaks, int voxel) {
-        double fade = fade(SCAR / 3, voxel);
-        if (fade < 1) {
-            double scar = 0.72 * noise.at(x / SCAR - 88.2, z / SCAR + 31.9) - fade;
-            // Two finer layers break up its edge; most of a wall is nowhere near one.
-            if (scar > 0.34 && scar + 0.2 * noise.at(x / 70.0 + 12.4, z / 70.0 - 45.1) + 0.08 * noise.at(x / 24.0 - 6.7, z / 24.0 + 91.3) > 0.62) return OCHRE;
-        }
+        // Two finer layers break up the edge of a stretch, most of which is nowhere near one, and go where a voxel is too coarse for them.
+        // The stretches themselves stay at every distance: without them a wall would turn plain white from afar.
+        double wide = mark(SCAR, voxel), grey = 0.72 * noise.at(x / wide - 88.2, z / wide + 31.9);
+        boolean weathered = grey > -0.03 && grey + 0.2 * frayed(noise, x / 70.0 + 12.4, z / 70.0 - 45.1, 70, voxel)
+                + 0.08 * frayed(noise, x / 24.0 - 6.7, z / 24.0 + 91.3, 24, voxel) > 0.25;
         // Streaks gather below some stretches of the rim and leave others clean: evenly spread they read as a barcode.
-        return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : GREY_ICE;
+        return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : weathered ? GREY_ICE : PALE_ICE;
+    }
+
+    private static double frayed(Noise noise, double x, double z, double wide, int voxel) {
+        double kept = kept(wide, voxel);
+        return kept > 0 ? kept * noise.at(x, z) : 0;
     }
 
     /** A wall of basalt: dark, with a few grey streaks. */
@@ -181,6 +189,76 @@ final class MountainGround {
         // One place at every level up to 16-block voxels; beyond, a patch of 48 blocks is too small to see, and wider ones keep the share.
         double wide = Math.max(STEEP_PATCH, 3.0 * voxel);
         return 0.5 + 0.5 * noise.at(x / wide + 71.6, z / wide - 12.9) < share;
+    }
+
+    /** How much of a mark so many blocks wide a voxel still shows: all of it at five voxels, nothing at two. */
+    private static double kept(double wide, int voxel) { return Mth.clamp((wide / voxel - 2) / 3, 0, 1); }
+
+    /**
+     * Bare lava country: long streams down the slope, black where they are young and grey where they have weathered, on smooth dark
+     * ash. Streams and nothing finer, so that near and far show the same.
+     *
+     * @param fallX  which way the ground falls or rises, with {@code fallZ}
+     * @param slope  rise per run: on level ground nothing says which way a stream ran, and broad fields take their place
+     * @param old    whether most of it has weathered, as on Etna and in Iceland, rather than lying fresh and black as on Hawaii
+     */
+    static BlockState lava(Noise noise, int x, int z, double fallX, double fallZ, double slope, boolean old, int voxel) {
+        // Streams gather on some flanks and leave others to the ash: evenly spread they read as stripes. Each keeps its width and place at
+        // every distance, and where a voxel is too coarse for it, or the ground too level, the flank it lies on takes over. The two
+        // are weighed so that their sum swings as far as either: there is as much of each rock wherever one gives way to the other.
+        double runs = Mth.clamp((slope - 0.03) / 0.05, 0, 1);
+        double ragged = 0.12 * kept(15, voxel) * noise.at(x / 15.0 + 8.1, z / 15.0 - 27.4);
+        double thin = runs * kept(46, voxel), flank = noise.at(x / mark(520, voxel) - 15.2, z / mark(520, voxel) + 44.6);
+        double young = (thin > 0 ? thin * streak(noise, x + 1377.1, z - 641.9, fallX, fallZ, 46, 900, 1) : 0) + Math.sqrt(1.3225 - 1.2 * thin * thin) * flank + ragged;
+        if (young > (old ? 0.75 : 0.12)) return BLACKSTONE;
+        double broad = runs * kept(80, voxel), side = noise.at(x / mark(640, voxel) + 52.8, z / mark(640, voxel) - 9.3);
+        double grey = (broad > 0 ? broad * streak(noise, x - 2291.3, z + 877.6, fallX, fallZ, 80, 1100, 1) : 0) + Math.sqrt(1.44 - 1.08 * broad * broad) * side + ragged;
+        return grey > (old ? 0.3 : 0.8) ? TUFF : BASALT;
+    }
+
+    /** Rise per run from which bare rock is steep enough for a footpath to be laid in rock. */
+    static final double LEDGE = 0.35;
+
+    /**
+     * What a footpath across layered rock is laid in, by the tone of the beds it crosses: a quiet shade off most of them. Beds are a few
+     * blocks thick and a path climbs through many, so one answer goes by those within a dozen blocks up and down.
+     */
+    static BlockState bedded(java.util.function.IntFunction<BlockState> beds, int y) {
+        int grey = 0, dusty = 0, all = 0;
+        for (int k = -12; k <= 12; k += 2, all++) {
+            net.minecraft.world.level.block.Block bed = beds.apply(y + k).getBlock();
+            if (bed == Blocks.STONE || bed == Blocks.TUFF || bed == Blocks.DEEPSLATE) grey++; else if (bed == Blocks.LIGHT_GRAY_TERRACOTTA) dusty++;
+        }
+        // Dripstone is a dusty tan, duller than red and orange beds and lighter than brown ones, but all but the colour of light grey terracotta.
+        return 2 * grey > all ? TUFF : 2 * dusty > all ? ANDESITE : DRIPSTONE;
+    }
+
+    /**
+     * The same path in a far voxel: the dressed twin of its rock, all but the same colour. Far drawing evens the tops of natural ground out from
+     * voxel to voxel, which would break up a line one voxel wide; dressed stone it keeps as it stands. Dripstone it keeps too.
+     */
+    static BlockState dressed(BlockState path) {
+        net.minecraft.world.level.block.Block rock = path.getBlock();
+        if (rock == Blocks.ANDESITE) return Blocks.POLISHED_ANDESITE.defaultBlockState();
+        if (rock == Blocks.TUFF) return Blocks.POLISHED_TUFF.defaultBlockState();
+        if (rock == Blocks.STONE) return Blocks.COBBLESTONE.defaultBlockState();
+        if (rock == Blocks.DEEPSLATE) return Blocks.POLISHED_DEEPSLATE.defaultBlockState();
+        return path;
+    }
+
+    /**
+     * Thin turf high in the mountains, or null where the rock under it lies bare.
+     *
+     * @param thin  0 for a closed meadow to 1 for the last turf below the snow
+     * @param edge  how much of the ground round it is rock, 0 to 1
+     * @param grain a value in [0, 1) fixed for the column
+     */
+    @Nullable static BlockState turf(Noise noise, int x, int z, double thin, double edge, double grain, int voxel) {
+        double wide = mark(30, voxel), clump = mark(7, voxel), jitter = voxel >= 8 ? 0 : (grain - 0.5) * 0.5;
+        double lies = 0.55 * noise.at(x / wide + 19.4, z / wide - 73.8) + 0.45 * noise.at(x / clump - 31.2, z / clump + 8.6) + jitter;
+        if (lies < thin * (0.8 + 0.9 * edge) - 1) return null;
+        // Peat and last year's grass. Coarse dirt would show orange among grey rock.
+        return noise.at(x / clump + 47.9, z / clump + 66.3) + jitter > 1 - thin ? PODZOL : GRASS;
     }
 
     /**

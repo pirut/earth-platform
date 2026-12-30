@@ -1288,6 +1288,10 @@ public final class FarServer {
         make(session, key, zoomed, request, false);
     }
 
+    /** What this world's ground waits for. */
+    private final io.earthplatform.geography.globe.GroundWaits waits = io.earthplatform.geography.globe.GroundWaits.current();
+    private static final long ASKED_AGAIN_NANOS = 30_000_000_000L;
+
     /** {@code remake} for a provisional column made again, its data there now. */
     private void make(@Nullable Session session, long key, boolean zoomed, long request, boolean remake) {
         {
@@ -1311,6 +1315,7 @@ public final class FarServer {
                     unchanged.incrementAndGet();
                     settled.add(key);
                 }
+                if (session != null) waits.done(List.of(session, key));
                 Timings.FAR_MAKE.since(start);
             }
             catch (RuntimeException | IOException | Error failure) {
@@ -1324,6 +1329,13 @@ public final class FarServer {
                 else (isMissingTerrain(failure) ? lost : settled).add(key);
                 failures.incrementAndGet();
                 PerfFailures.record(PerfFailures.Stage.FAR_GENERATION,failure);
+                // With no session its players all have the column, as it was before the edit or with a guess in it: nobody waits for it.
+                if (session != null) {
+                    // Its player asks for it again some seconds after it was dropped.
+                    long failed = System.nanoTime();
+                    waits.needed(List.of(session, key), failure, () -> !closed && !session.gone && wantedAt(key, zoomed, session.bx, session.bz)
+                            && (session.outbox.contains(key) || System.nanoTime() - failed < ASKED_AGAIN_NANOS));
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastFailureLog > 10_000) {
                     lastFailureLog = now;

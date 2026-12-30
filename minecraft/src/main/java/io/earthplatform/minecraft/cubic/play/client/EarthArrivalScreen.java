@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.play.client;
 
+import io.earthplatform.minecraft.cubic.play.EarthMissing;
 import io.earthplatform.minecraft.cubic.play.EarthStatus;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
@@ -36,7 +37,13 @@ public final class EarthArrivalScreen extends Screen {
         if (!status.place().isEmpty()) gui.drawCenteredString(font, Component.literal(status.place()), width / 2, y + 16, 0x9FD7FF);
         Component line, detail;
         int colour = 0xCCCCCC;
-        switch (status.problem()) {
+        EarthMissing.Payload missing = EarthPlayClient.missing();
+        boolean named = missing.any() && status.problem() != EarthStatus.OFFLINE_MODE;
+        if (named) {
+            line = missing.line();
+            detail = missing.hint();
+            colour = 0xFFCC55;
+        } else switch (status.problem()) {
             case EarthStatus.UNREACHABLE -> {
                 line = Component.translatable("earthplatform.arrival.unreachable");
                 detail = Component.translatable("earthplatform.arrival.unreachable.hint");
@@ -55,9 +62,11 @@ public final class EarthArrivalScreen extends Screen {
                         : Component.translatable("earthplatform.arrival.firstVisit");
             }
         }
-        gui.drawCenteredString(font, line, width / 2, y + 40, colour);
-        int lineY = y + 56;
-        if (status.problem() == EarthStatus.OK && (status.downloading() > 0 || status.recent() > 0)) {
+        int lineY = y + 40;
+        // A host's name can make this longer than the screen is wide.
+        for (var text : font.split(line, Math.max(100, width - 16))) { gui.drawCenteredString(font, text, width / 2, lineY, colour); lineY += 11; }
+        lineY += 5;
+        if (!named && status.problem() == EarthStatus.OK && (status.downloading() > 0 || status.recent() > 0)) {
             Component activity = Component.translatable("earthplatform.arrival.activity", status.downloading(), status.recent());
             gui.drawCenteredString(font, activity, width / 2, lineY, 0x79DABB);
             lineY += 16;

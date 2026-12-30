@@ -242,6 +242,19 @@ class FieldRulesTest {
         assertEquals(0, asked.get());
     }
 
+    @Test void aFailureRememberedStillSaysWhichHostItIs() {
+        var trouble = new io.earthplatform.geography.globe.HostBackoff.Trouble("Field shapes", java.net.URI.create("https://fields.test/a"),
+                io.earthplatform.geography.globe.HostBackoff.Why.REFUSED, 403, 1);
+        AtomicInteger asked = new AtomicInteger();
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            asked.incrementAndGet();
+            throw new MissingTerrainException("refused", trouble);
+        }, true, GRID);
+        for (int i = 0; i < 3; i++)
+            assertEquals(trouble, org.junit.jupiter.api.Assertions.assertThrows(MissingTerrainException.class, () -> plot(rules, 1)).trouble());
+        assertEquals(1, asked.get());
+    }
+
     @Test void outsideFieldsInRiceCountryInTheColdAndOnSlopesTheGroundIsAsItWas() {
         FieldRules none = new FieldRules((south, west, north, east) -> (lat, lon) -> FieldShapes.Hit.NONE, true, GRID);
         assertNull(plot(none, 1));

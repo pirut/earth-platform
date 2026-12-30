@@ -51,6 +51,7 @@ public final class FieldShapes implements AutoCloseable {
     public static final class Unreadable extends MissingTerrainException {
         private static final long serialVersionUID = 1L;
         public Unreadable(String message) { super(message); }
+        public Unreadable(String message, HostBackoff.Trouble trouble) { super(message, trouble); }
     }
 
     /** @param cache the Earth data cache folder, or null for memory only; {@code online} false reads only the cache */
