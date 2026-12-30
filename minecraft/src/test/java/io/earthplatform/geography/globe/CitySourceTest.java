@@ -237,7 +237,7 @@ class CitySourceTest {
     }
 
     @Test void aTileBrokenOffOnTheWayIsAskedForAgain(@TempDir Path cache) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var server = LocalServers.create();
         var count = new AtomicInteger();
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         server.createContext("/planet/", request -> {
@@ -309,7 +309,7 @@ class CitySourceTest {
 
     /** The tries for a tile are bounded in time, but the catalogue read before it takes nothing from them. */
     @Test void aCityTileTakesNoLongerThanItsBudget(@TempDir Path cache) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var server = LocalServers.create();
         server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         var count = new AtomicInteger();
@@ -368,7 +368,7 @@ class CitySourceTest {
     }
 
     @Test void aReplyThatBeganSaysTheCityHostIsUp(@TempDir Path cache) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var server = LocalServers.create();
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         var down = new java.util.concurrent.atomic.AtomicBoolean();
         server.createContext("/planet/", request -> {
