@@ -148,7 +148,9 @@ public final class IslandsDemElevation implements ElevationLayer, AutoCloseable 
             boolean pit = height < TIDE;
             if (own <= 0 && height < SHORE && !(pit && height < own)) continue;
             // A sea the composite should not have is replaced whole: easing would only bring part of it back.
-            float result = (float) (own <= 0 && !pit || weight == 1 ? height : own + weight * (height - own));
+            boolean replaced = own <= 0 && !pit || weight == 1;
+            if (!replaced && weight == 0) continue;
+            float result = (float) (replaced ? height : own + weight * (height - own));
             values[at] = result == 0 ? Float.MIN_VALUE : result;
         }
     }

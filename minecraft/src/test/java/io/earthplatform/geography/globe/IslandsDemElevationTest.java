@@ -188,6 +188,22 @@ class IslandsDemElevationTest {
         }
     }
 
+    /** Where the model ends on land it has no weight, and the sea there must stay exactly 0. */
+    @Test void aPitThatEasesOutLeavesTheSeaAsItWas() throws Exception {
+        int zoom = 15, tx = x(zoom), ty = y(zoom);
+        ground = (east, north) -> east - EAST < north - NORTH ? -40 : Double.NaN;
+        try (var layer = layer("a", true)) {
+            float[] values = refined(layer, zoom, tx, ty, 0);
+            int sea = 0, pit = 0;
+            for (float value : values) {
+                assertTrue(value == 0 || value < -0.01, "a height of " + value);
+                if (value == 0) sea++;
+                if (value < -39.9) pit++;
+            }
+            assertTrue(sea > 0 && pit > 0);
+        }
+    }
+
     @Test void aHarbourKeepsItsDepthBesideAQuay() throws Exception {
         int zoom = 15, tx = x(zoom), ty = y(zoom);
         for (double water : new double[] {-1.9, 0.4}) try (var layer = layer("a" + water, true)) {
