@@ -417,18 +417,25 @@ class MountainGroundTest {
             earth.enableAlpineFaces();
             earth.enableReliefV3();
             StringBuilder seen = new StringBuilder();
-            double before = 0, jump = 0, cold = -1;
+            double before = 0, jump = 0, cold = -1, blueBefore = 1, fall = 0;
             boolean blue = true;
-            for (double warmest : new double[] {-1, -0.01, 0.01, 1, 2.3, 2.45, 2.8, 3.3}) {
+            // The rest is snow on ground that a hair less steep would be, no face.
+            Set<Integer> face = new java.util.HashSet<>();
+            for (double warmest : new double[] {-1, -0.01, 0.01, 1, 2.3, 2.374, 2.376, 2.45, 2.6, 2.8, 3.05, 3.3, 3.6, 3.9, 4.3, 5}) {
                 var local = new EarthGenerator.Local(ClimateZone.TUNDRA, -6, warmest, 500, ClimateSource.ET);
-                int rock = 0, ice = 0, all = 0;
+                int rock = 0, ice = 0, snow = 0, all = 0;
                 for (int dx = -60; dx < 60; dx += 2) for (int dz = -300; dz < 300; dz += 7, all++) {
                     Block top = earth.covered(WorldCoverSource.SNOW_AND_ICE, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + 200, local, 1.6, 50, 4, 1).top().getBlock();
                     if (ROCK.contains(top)) rock++;
                     if (top == Blocks.BLUE_ICE) ice++;
+                    if (warmest == -1 && top == Blocks.BLUE_ICE) face.add(all);
+                    if (top == Blocks.SNOW_BLOCK && face.contains(all)) snow++;
                 }
                 double share = (double) rock / all;
-                seen.append(warmest).append(" C rock ").append(share).append(" blue ").append((double) ice / all).append('\n');
+                seen.append(warmest).append(" C rock ").append(share).append(" blue ").append((double) ice / all).append(" snow on the face ").append(snow).append('\n');
+                blue &= snow == 0;
+                fall = Math.max(fall, blueBefore - (double) ice / face.size());
+                blueBefore = (double) ice / face.size();
                 if (cold < 0) cold = ice;
                 // All ice while it is too cold to melt, and no step to bare rock at 0 C.
                 if (warmest < 2.375) blue &= rock == 0 && ice == cold && ice > all / 2;
@@ -436,8 +443,108 @@ class MountainGroundTest {
                 before = share;
             }
             System.out.println("steep front\n" + seen);
-            assertTrue(blue && jump < 0.15, seen::toString);
+            assertTrue(blue && jump < 0.15 && fall < 0.3, seen::toString);
         }
+    }
+
+    @Test void theRaggedEdgeFadesOutWithoutASeamAtAParallel() throws Exception {
+        // The voxel's metres at home, where they pass the middle of the fade: a block's metres shrink toward the poles.
+        StringBuilder seen = new StringBuilder();
+        double seam = 0, step = 0, first = 1;
+        for (int voxel : new int[] {8, 16}) {
+            double before = -1;
+            for (double metres : new double[] {4, 5, 5.9, 6.1, 7, 8}) {
+                EarthSettings home = EarthSettings.at(55, 8);
+                try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(55, 8, home.metresPerBlock() * metres / voxel), (dx, dz) -> 3500,
+                        (dx, dz) -> Math.floorMod(dz, 400) < 200 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+                    world.generator.enableAlpineFaces();
+                    world.generator.enableReliefV3();
+                    // The strip a few voxels in from the edge, wherever the map's pixels lay it.
+                    double share = 0;
+                    int all = 0;
+                    for (int row = -6; row < 6; row++) for (int in = -voxel; in < 3 * voxel; in += voxel / 4) for (int dx = -3000; dx < 3000; dx += 37) {
+                        int x = world.homeX + dx, z = world.homeZ + row * 400 + in;
+                        if (world.generator.cover(x, z, voxel) != WorldCoverSource.SNOW_AND_ICE || world.generator.cover(x, z - 2 * voxel, voxel) == WorldCoverSource.SNOW_AND_ICE) continue;
+                        all++;
+                        if (!at(world, dx, row * 400 + in, 3500, voxel).under().is(Blocks.PACKED_ICE)) share++;
+                    }
+                    share /= all;
+                    seen.append("voxel ").append(voxel).append(" of ").append(metres).append(" m frayed ").append(share).append(" of ").append(all).append('\n');
+                    if (metres == 6.1) seam = Math.max(seam, Math.abs(share - before));
+                    if (before >= 0) step = Math.max(step, Math.abs(share - before)); else first = Math.min(first, share);
+                    before = share;
+                    if (metres == 8) assertEquals(0, share, seen::toString);
+                }
+            }
+        }
+        System.out.println(seen);
+        assertTrue(first > 0.3 && seam < 0.08 && step < 0.3, seen::toString);
+        try (var world = world(46, 8)) {
+            // At a metre a block every voxel is on the flat, whichever side of home.
+            for (int dz : new int[] {-20000, 0, 20000}) for (int voxel = 1; voxel <= 128; voxel *= 2)
+                assertEquals(voxel <= 4 ? 1 : 0, world.generator.raggedness(world.homeX, world.homeZ + dz, voxel));
+        }
+    }
+
+    /** The share of columns under rock that a margin makes at full melt, whatever lines cross it. */
+    private static double rock(EarthShorelineTest.SyntheticWorld world, double dx, double dz) {
+        var margin = world.generator.iceMargin(world.homeX + (int) Math.floor(dx), world.homeZ + (int) Math.floor(dz), 1);
+        double low = -20, high = 20;
+        for (int k = 0; k < 40; k++) {
+            double middle = (low + high) / 2;
+            if (MountainGround.rocky(middle, 1, margin.edge(), margin.share())) high = middle; else low = middle;
+        }
+        return 1 / (1 + Math.exp(low / 0.22));
+    }
+
+    @Test void narrowIceHasNoSeamsInItsMargin() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        // Along the side of a tongue that tapers from 300 m to 60 m.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500,
+                (dx, dz) -> Math.abs(dz) < 90 - 0.05 * dx ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            for (int in : new int[] {2, 6, 12, 20}) {
+                double most = 0, where = 0;
+                for (int dx = -1200; dx < 1200; dx++) {
+                    double jump = Math.abs(rock(world, dx, 90 - 0.05 * dx - in) - rock(world, dx + 4, 90 - 0.05 * dx - in));
+                    if (jump > most) { most = jump; where = 180 - 0.1 * dx; }
+                }
+                seen.append("taper seam ").append(in).append(" m in: ").append(most).append(" at ").append(where).append(" m wide\n");
+                worst = Math.max(worst, most);
+            }
+        }
+        // Round a patch of 200 m.
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500,
+                (dx, dz) -> Math.hypot(dx, dz) < 100 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            for (int in : new int[] {4, 10, 20, 30}) {
+                double most = 0, least = 1, highest = 0, r = 100 - in;
+                double[] sixteenth = new double[16];
+                for (int k = 0; k < 640; k++) {
+                    double a = 2 * Math.PI * k / 640, b = a + 4 / r;
+                    double here = rock(world, r * Math.cos(a), r * Math.sin(a));
+                    most = Math.max(most, Math.abs(here - rock(world, r * Math.cos(b), r * Math.sin(b))));
+                    sixteenth[(k + 20) / 40 % 16] += here / 40;
+                }
+                for (double v : sixteenth) { least = Math.min(least, v); highest = Math.max(highest, v); }
+                seen.append("patch seam ").append(in).append(" m in: ").append(most).append(", by direction ").append(least).append(" to ").append(highest).append('\n');
+                worst = Math.max(worst, most);
+            }
+        }
+        // Across a tongue of 100 m.
+        try (var world = tongue(100, 1, WorldCoverSource.BARE)) {
+            double most = 0;
+            seen.append("across seam");
+            for (int dz = -49; dz < 45; dz++) {
+                double here = 0, there = 0;
+                for (int dx = 0; dx < 64; dx++) { here += rock(world, dx, dz) / 64; there += rock(world, dx, dz + 4) / 64; }
+                if (dz < 0 && dz % 4 == -1) seen.append(' ').append(Math.round(here * 100) / 100.0);
+                most = Math.max(most, Math.abs(here - there));
+            }
+            seen.append(", most ").append(most).append('\n');
+            worst = Math.max(worst, most);
+        }
+        System.out.println(seen);
+        assertTrue(worst < 0.15, seen::toString);
     }
 
     @Test void smallIceKeepsItsMiddle() throws Exception {

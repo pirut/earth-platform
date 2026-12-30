@@ -5,8 +5,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Decodes the blocks of a tiled float GeoTIFF for {@link FloatCogs}: TIFF LZW, then the
- * floating-point predictor where the file uses it.
+ * Decodes the blocks of a tiled float GeoTIFF for {@link FloatCogs}: TIFF LZW or Zstandard, then the
+ * floating-point or horizontal predictor where the file uses one.
  */
 final class CogBlocks {
     private CogBlocks() {}
@@ -16,10 +16,29 @@ final class CogBlocks {
      * (3) row by row if it is used. The bytes given are left as they are.
      */
     static float[] decode(byte[] raw, int block, boolean bigEndian, int predictor, boolean compressed) throws IOException {
+        int size = block * block * 4;
+        if (!compressed && raw.length != size) throw new IOException("Uncompressed block of " + raw.length + " bytes");
+        return floats(compressed ? lzw(raw, size) : predictor == 1 ? raw : raw.clone(), block, bigEndian, predictor);
+    }
+
+    /** As {@link #decode}, of a block compressed with Zstandard. */
+    static float[] zstd(byte[] raw, int block, boolean bigEndian, int predictor) throws IOException {
+        return floats(Zstd.decompress(raw, block * block * 4), block, bigEndian, predictor);
+    }
+
+    /** A block's floats from its bytes uncompressed, which are changed when it uses a predictor. */
+    private static float[] floats(byte[] bytes, int block, boolean bigEndian, int predictor) {
         int rowBytes = block * 4;
-        if (!compressed && raw.length != rowBytes * block) throw new IOException("Uncompressed block of " + raw.length + " bytes");
-        byte[] bytes = compressed ? lzw(raw, rowBytes * block) : predictor == 1 ? raw : raw.clone();
         float[] out = new float[block * block];
+        if (predictor == 2) {
+            // Each float's bits, as an integer, less those of the one before it in its row.
+            var bits = ByteBuffer.wrap(bytes).order(bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+            for (int at = 0, value = 0; at < out.length; at++) {
+                value = at % block == 0 ? bits.get(at) : value + bits.get(at);
+                out[at] = Float.intBitsToFloat(value);
+            }
+            return out;
+        }
         if (predictor == 1) {
             ByteBuffer.wrap(bytes).order(bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(out);
             return out;

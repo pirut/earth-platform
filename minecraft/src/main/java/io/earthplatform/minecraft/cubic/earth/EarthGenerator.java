@@ -9,6 +9,7 @@ import io.earthplatform.geography.globe.CopernicusFill;
 import io.earthplatform.geography.globe.CopernicusSource;
 import io.earthplatform.geography.globe.GaLidarElevation;
 import io.earthplatform.geography.globe.GlobalElevation;
+import io.earthplatform.geography.globe.IslandsDemElevation;
 import io.earthplatform.geography.globe.Dgm5Elevation;
 import io.earthplatform.geography.globe.SwissAlti3dElevation;
 import io.earthplatform.geography.globe.EstonianRivers;
@@ -762,6 +763,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof GsiElevation) ? ". " + GsiElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof SwissAlti3dElevation) ? ". " + SwissAlti3dElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof GaLidarElevation) ? ". " + GaLidarElevation.ATTRIBUTION : "")
+                + (tiles.layers().stream().anyMatch(layer -> layer instanceof IslandsDemElevation) ? ". " + IslandsDemElevation.ATTRIBUTION : "")
                 + (tiles.layers().stream().anyMatch(layer -> layer instanceof Dgm5Elevation) ? ". " + Dgm5Elevation.ATTRIBUTION : "")
                 + (cover == null ? "" : ". Land cover: " + WorldCoverSource.ATTRIBUTION)
                 + (climate == null ? "" : ". Climate: " + ClimateSource.ATTRIBUTION)
@@ -2541,10 +2543,14 @@ public class EarthGenerator extends SurfaceGenerator {
         /** {@link #waterless}'s answers by cell. */
         final long[] dryKeys = new long[256];
         final int[] dry = new int[256];
+        /** {@link #marginAt}'s answers, by {@link #coverKey}: they hang on nothing but land cover. */
+        final long[] marginKeys = new long[1024];
+        final IceMargin[] margins = new IceMargin[1024];
         /** Allocated only by horizon-v3's drowned-ground lookup. */
         DrownedMemo drowned;
         CoverMemo() {
             Arrays.fill(dryKeys, -1L);
+            Arrays.fill(marginKeys, -1L);
             Arrays.fill(flatKeys, -1L);
             Arrays.fill(stripKeys, -1L);
             Arrays.fill(shoreKeys, -1L);
@@ -6670,14 +6676,19 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (exposedFace(alpineFaces, y, face, drift)) {
                     // A glacier's calving front and icefalls low down are blue-white ice; high faces are rock.
                     // Where summer melts them v3 draws them as it does the rest; in the cold they stay all ice.
-                    if (y < SEA + 600 && reliefV3 && bare > 0) return glacier(x, z, y, bare, voxel);
+                    if (y < SEA + 600 && reliefV3 && bare > 0) {
+                        Surface melting = glacier(x, z, y, bare, voxel);
+                        // A cliff holds no snow: what has not melted bare yet is still the blue ice of the cold.
+                        if (melting.top() != SNOW_BLOCK) return melting;
+                    }
                     if (y < SEA + 600) return new Surface(frozenPeaks, BLUE_ICE, PACKED_ICE, 0, 0, 0, 0, 0, false);
                     BlockState exposed = faceRock(x, z, y, voxel, alpineFaces && voxel >= 8 ? 0 : rockKind(x, z), 0.1);
                     return new Surface(stonyPeaks, exposed, STONE, 0, 0, 0, 0, 0, false);
                 }
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
                 // following the map's 10 m pixels.
-                if (patch < 0.1 && snowEdge(x, z, voxel, 6) || patch < -0.3 && snowEdge(x, z, voxel, 16)) return covered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
+                double ragged = reliefV3 ? raggedness(x, z, voxel) : 1;
+                if (ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16))) return covered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
                 // Below the snowline summer melts the winter's snow off a glacier's tongue, baring its ice: pale blue, with
                 // deep blue where it is cleanest and patches of old snow, as Perito Moreno's and Greenland's
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
@@ -6766,10 +6777,29 @@ public class EarthGenerator extends SurfaceGenerator {
         }
     }
 
+    /** Points spread evenly over the ring round that disc, by the same spiral, for how narrow the ice is. */
+    private static final int RING_POINTS = 16;
+    private static final double[] FAR_X = new double[RING_POINTS], FAR_Z = new double[RING_POINTS];
+    static {
+        for (int k = 0; k < RING_POINTS; k++) {
+            double out = Math.sqrt(1.2 + 4.1 * (k + 0.5) / RING_POINTS), turn = (EDGE_POINTS + k) * Math.PI * (3 - Math.sqrt(5));
+            FAR_X[k] = out * Math.cos(turn);
+            FAR_Z[k] = out * Math.sin(turn);
+        }
+    }
+
+    /**
+     * What a glacier's column has of its sides.
+     *
+     * @param edge  1 beside the ground the glacier lies in, 0 a margin's width out on the ice
+     * @param share how much of the rock that would lay is left, on voxels wider than the margin and on narrow ice
+     * @param wallX the way to that ground, with {@code wallZ}: longer the more of it there is
+     */
+    record IceMargin(double edge, double share, double wallX, double wallZ) {}
+
     /** Relief v3's glacier: {@link MountainGround}'s rules with the flow, slope and edges read here. */
     private Surface glacier(int x, int z, int y, double melt, int voxel) {
-        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-        if (!(mpb > 0)) mpb = 1;
+        double mpb = iceMetres(x, z);
         // Ice flows down its broad slope, whatever small humps the survey shows on it. Far voxels read their own
         // level's coarser tiles rather than fetching fine ones over their whole square.
         GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
@@ -6780,43 +6810,8 @@ public class EarthGenerator extends SurfaceGenerator {
         double slope = falls ? fall / (2 * span * mpb) : 0, flowX = falls ? -dx / fall : 1, flowZ = falls ? -dz / fall : 0;
         BlockState top = MountainGround.cracksAndSnow(patches::getValue, x, z, flowX, flowZ, slope, melt, voxel);
         if (top == null) {
-            // How much of the ground round the column is not ice: near none a margin's width out, half right beside a
-            // straight side. Each point keeps to its own lattice, so that neighbouring columns share its reads but not where
-            // its answer turns: at least four of its cells to the reach. The divisors keep every power of two well inside a
-            // step, for a default world has one metre a block at home and a hair more or less on either side.
-            double nominal = ICE_EDGE / mpb, reach = Math.max(4, Math.max(nominal, 1.2 * voxel)), wallX = 0, wallZ = 0;
-            int lattice = Integer.highestOneBit((int) Math.max(1, Math.max(reach / 17, Math.min(voxel, reach / 4)))), hits = 0, ring = 0;
-            int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE, north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
-            double sideX = 0, sideZ = 0, out = 0;
-            CoverMemo memo = coverMemo.get();
-            for (int k = 0; k < EDGE_POINTS + 8; k++) {
-                boolean near = k < EDGE_POINTS;
-                double toX = near ? EDGE_X[k] : 2 * RING_X[k - EDGE_POINTS], toZ = near ? EDGE_Z[k] : 2 * RING_Z[k - EDGE_POINTS];
-                int px = Math.floorDiv(x + (int) Math.round(toX * reach), lattice) * lattice + lattice / 2,
-                        pz = Math.floorDiv(z + (int) Math.round(toZ * reach), lattice) * lattice + lattice / 2;
-                int code = cover(memo, px, pz, voxel);
-                if (code == WorldCoverSource.SNOW_AND_ICE || code == WorldCoverSource.NO_DATA) continue;
-                if (!near && code != WorldCoverSource.WATER) ring++;
-                if (near && code != WorldCoverSource.WATER) {
-                    hits++;
-                    west = Math.min(west, px); east = Math.max(east, px); north = Math.min(north, pz); south = Math.max(south, pz);
-                    sideX += toX; sideZ += toZ; out += Math.hypot(toX, toZ);
-                }
-                wallX += 0.5 * toX;
-                wallZ += 0.5 * toZ;
-            }
-            double edge = Mth.clamp((hits - 1) / (EDGE_POINTS / 2 - 1.0), 0, 1), wall = Math.hypot(wallX, wallZ);
-            if (edge > 0) {
-                // Hits no farther apart than one pixel of the map may all be that pixel, a stray, and no side.
-                double pixel = PIXEL_METRES * (1 << overview(mpb, voxel)) / mpb;
-                edge *= Mth.clamp((Math.max(east - west, south - north) / pixel - 1) * 2, 0, 1);
-                // Beside a straight side the hits all lie one way. Out in the middle of a small patch or a thin tongue they
-                // lie all round, as many of them: there the ice is as far from its sides as it gets, and stays ice.
-                edge *= Mth.clamp(Math.hypot(sideX, sideZ) / out / 0.55, 0, 1);
-                // Ice with other ground on most sides two margins out is no wider than the margins themselves, which would
-                // leave none of it: it has a thinner one. Beside a wide glacier's straight side five of the ring's eight lie off it.
-                edge *= Mth.clamp(1 - 0.3 * (ring - 5), 0.25, 1);
-            }
+            IceMargin margin = iceMargin(x, z, voxel);
+            double wallX = margin.wallX, wallZ = margin.wallZ, wall = Math.hypot(wallX, wallZ), edge = margin.edge;
             // Beside its walls ice runs along them, though its surface falls away to them: take most of the part toward
             // the near ground out of the flow. At the snout, where that is all of it, the direction stays.
             if (wall > 0.25) {
@@ -6825,12 +6820,88 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (length > 1e-6) { flowX = alongX / length; flowZ = alongZ / length; }
             }
             double lines = MountainGround.lines(patches::getValue, x, z, flowX, flowZ, voxel);
-            top = MountainGround.rocky(lines, melt, edge, nominal / reach) ? MountainGround.moraine(patches::getValue, x, z, volcanic(x, z), voxel)
+            top = MountainGround.rocky(lines, melt, edge, margin.share) ? MountainGround.moraine(patches::getValue, x, z, volcanic(x, z), voxel)
                     : MountainGround.ice(patches::getValue, x, z, lines, flowX, flowZ, melt, edge, voxel);
         }
         // Snow falls on frozen peaks and covers whatever block lies there: bare ice and rock need a biome without it.
         // Above the snow line it is meant to.
         return new Surface(top != SNOW_BLOCK && melt > 0 ? stonyPeaks : slope > 0.75 ? frozenPeaks : snowySlopes, top, PACKED_ICE, 0, 0, 0, 0, 0, false);
+    }
+
+    /**
+     * What a glacier's column has of its sides, blended between points of a grid about a quarter of the margin apart. One
+     * read more or less is a good step in the rock: read for each column alone, that would be a seam on the ground.
+     */
+    IceMargin iceMargin(int x, int z, int voxel) {
+        int grid = Integer.highestOneBit((int) Math.max(1, ICE_EDGE / iceMetres(x, z) / 4));
+        if (grid <= voxel) return marginAt(x, z, voxel);
+        int west = Math.floorDiv(x, grid) * grid, north = Math.floorDiv(z, grid) * grid;
+        double edge = 0, share = 0, wallX = 0, wallZ = 0;
+        CoverMemo memo = coverMemo.get();
+        for (int k = 0; k < 4; k++) {
+            int px = west + (k & 1) * grid, pz = north + (k >> 1) * grid;
+            double weight = (1 - Math.abs(x - px) / (double) grid) * (1 - Math.abs(z - pz) / (double) grid);
+            if (weight == 0) continue;
+            long key = coverKey(px, pz, voxel);
+            int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 64 - 10);
+            IceMargin margin = memo.marginKeys[slot] == key ? memo.margins[slot] : null;
+            if (margin == null) {
+                memo.margins[slot] = margin = marginAt(px, pz, voxel);
+                memo.marginKeys[slot] = key;
+            }
+            edge += weight * margin.edge; share += weight * margin.share;
+            wallX += weight * margin.wallX; wallZ += weight * margin.wallZ;
+        }
+        return new IceMargin(edge, share, wallX, wallZ);
+    }
+
+    private double iceMetres(int x, int z) {
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        return mpb > 0 ? mpb : 1;
+    }
+
+    /** Reads the map round one place. */
+    private IceMargin marginAt(int x, int z, int voxel) {
+        double mpb = iceMetres(x, z);
+        // How much of the ground round the column is not ice: near none a margin's width out, half right beside a
+        // straight side. Each point keeps to its own lattice, so that neighbouring columns share its reads but not where
+        // its answer turns: at least four of its cells to the reach. The divisors keep every power of two well inside a
+        // step, for a default world has one metre a block at home and a hair more or less on either side.
+        double nominal = ICE_EDGE / mpb, reach = Math.max(4, Math.max(nominal, 1.2 * voxel)), wallX = 0, wallZ = 0;
+        int lattice = Integer.highestOneBit((int) Math.max(1, Math.max(reach / 17, Math.min(voxel, reach / 4)))), hits = 0, ring = 0;
+        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE, north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
+        double sideX = 0, sideZ = 0, out = 0;
+        CoverMemo memo = coverMemo.get();
+        for (int k = 0; k < EDGE_POINTS + RING_POINTS; k++) {
+            boolean near = k < EDGE_POINTS;
+            double toX = near ? EDGE_X[k] : FAR_X[k - EDGE_POINTS], toZ = near ? EDGE_Z[k] : FAR_Z[k - EDGE_POINTS];
+            int px = Math.floorDiv(x + (int) Math.round(toX * reach), lattice) * lattice + lattice / 2,
+                    pz = Math.floorDiv(z + (int) Math.round(toZ * reach), lattice) * lattice + lattice / 2;
+            int code = cover(memo, px, pz, voxel);
+            if (code == WorldCoverSource.SNOW_AND_ICE || code == WorldCoverSource.NO_DATA) continue;
+            if (!near && code != WorldCoverSource.WATER) ring++;
+            if (near && code != WorldCoverSource.WATER) {
+                hits++;
+                west = Math.min(west, px); east = Math.max(east, px); north = Math.min(north, pz); south = Math.max(south, pz);
+                sideX += toX; sideZ += toZ; out += Math.hypot(toX, toZ);
+            }
+            wallX += (near ? 0.5 : 0.25) * toX;
+            wallZ += (near ? 0.5 : 0.25) * toZ;
+        }
+        double edge = Mth.clamp((hits - 1) / (EDGE_POINTS / 2 - 1.0), 0, 1), wide = nominal / reach, narrow = 1;
+        if (edge > 0) {
+            // Hits no farther apart than one pixel of the map may all be that pixel, a stray, and no side.
+            double pixel = PIXEL_METRES * (1 << overview(mpb, voxel)) / mpb;
+            edge *= Mth.clamp((Math.max(east - west, south - north) / pixel - 1) * 2, 0, 1);
+            // Beside a straight side the hits all lie one way. Out in the middle of a small patch or a thin tongue they
+            // lie all round, as many of them: there the ice is as far from its sides as it gets, and stays ice.
+            narrow = Mth.clamp(Math.hypot(sideX, sideZ) / out / 0.65, 0, 1);
+            // Ice with other ground on most of the ring too is no wider than the margins themselves, which would leave
+            // none of it. Beside a wide glacier's side half the ring lies off it. Both thin the rock that lies there and
+            // not the edge, on which it hangs steeply.
+            narrow *= Mth.clamp(1 - 2 * (ring / (double) RING_POINTS - 0.55), 0.25, 1);
+        }
+        return new IceMargin(edge, wide * Math.sqrt(wide) * narrow, wallX, wallZ);
     }
 
     /**
@@ -6849,15 +6920,21 @@ public class EarthGenerator extends SurfaceGenerator {
                 s.scrub() && (top == DIRT || top == COARSE_DIRT));
     }
 
+    /**
+     * How much of a snowfield's ragged edge relief v3 draws at a voxel, 0 to 1. Voxels wider than the strip would fray one
+     * many times its width, so theirs stay whole. A metre changes its blocks with latitude, so it fades out over a range
+     * rather than ending at a parallel; at a metre a block every voxel lies well off the slope.
+     */
+    double raggedness(int x, int z, int voxel) {
+        double metres = grid.groundMetresPerBlock(x + 0.5, z + 0.5) * voxel;
+        return Double.isNaN(metres) ? 0 : Mth.clamp((7.5 - metres) / 3, 0, 1);
+    }
+
     /** Whether a snow and ice column lies within some metres of ground the map does not show as snow and ice. */
     private boolean snowEdge(int x, int z, int voxel, int metres) {
         int reach = Math.max(metres, 2 * voxel);
         if (reliefV3) {
-            // Voxels wider than the ragged strip would fray one many times its width: theirs stay whole.
-            double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
-            // The limit lies between powers of two, for at home a block is a metre but for a hair.
-            if (!(mpb * voxel < 6)) return false;
-            reach = Math.max((int) Math.round(metres / mpb), voxel);
+            reach = Math.max((int) Math.round(metres / grid.groundMetresPerBlock(x + 0.5, z + 0.5)), voxel);
         }
         for (int k = 0; k < 8; k += 2) {
             int code = cover(x + (int) RING_X[k] * reach, z + (int) RING_Z[k] * reach, voxel);
