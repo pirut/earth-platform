@@ -10,9 +10,10 @@ import net.minecraft.util.Mth;
  * not tell that alone: the lakes above Zermatt lie at a mean of -2 °C and are open from June, as their summers reach 7 °C.
  * So a summer decides, and one after a harder winter must be warmer, for it has thicker ice to melt first.
  *
- * <p>The few lakes right on the line are breaking up: over some tenths of a degree their ice lies in floes with leads
- * between them, sheets with holes on the cold side and lone floes on the warm one. The climate runs so evenly that this
- * takes kilometres, and it hides that a lake's level may step by a metre.
+ * <p>The few lakes and rivers right on the line are breaking up: over some tenths of a degree their ice lies in floes with leads
+ * between them, sheets with holes on the cold side and lone floes on the warm one. That mostly
+ * takes kilometres, and it hides that a lake's level may step by a metre. Rivers follow the same rule: the maps do not
+ * tell a wide river from a lake, and river ice breaks into floes as well.
  */
 final class LakeIce {
     /** Yearly mean over which no water is frozen, as in relief v2. */
@@ -34,13 +35,9 @@ final class LakeIce {
         return Math.max(year - COLD_YEAR, warmest - SUMMER + HARDER_WINTER * Math.min(0, year));
     }
 
-    /**
-     * What lies on a column, given its {@link #margin}.
-     *
-     * @param river whether it is a river, whose current carries floes off: it opens at the line, once
-     */
-    static State state(MountainGround.Noise noise, int x, int z, double margin, boolean river, int voxel) {
-        if (river || Math.abs(margin) >= BREAKUP) return margin < 0 ? State.ICE : State.OPEN;
+    /** What lies on a column, given its {@link #margin}. */
+    static State state(MountainGround.Noise noise, int x, int z, double margin, int voxel) {
+        if (Math.abs(margin) >= BREAKUP) return margin < 0 ? State.ICE : State.OPEN;
         boolean ice = floe(noise, x, z, margin, voxel);
         // The tip of a hill or hollow in the noise can be one lone block: that is no floe and no lead.
         boolean lone = floe(noise, x + voxel, z, margin, voxel) != ice && floe(noise, x - voxel, z, margin, voxel) != ice

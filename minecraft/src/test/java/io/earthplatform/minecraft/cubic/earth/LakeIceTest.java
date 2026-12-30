@@ -70,8 +70,9 @@ class LakeIceTest {
 
     @Test void depthAndDistanceMakeNoRingOfIce() throws Exception {
         lake(-2.15, 7.45, (earth, x, z) -> {
-            // Goillet's climate. The older pins read it at the bed, so its shallows alone froze; they go on doing so.
-            for (int relief = 1; relief <= 2; relief++) {
+            // Goillet's climate. The older pins, or none, read it at the bed, so its shallows alone froze; they go on doing so.
+            for (int relief = 0; relief <= 2; relief++) {
+                if (relief == 1) earth.enableReliefV1();
                 if (relief == 2) earth.enableReliefV2();
                 for (int depth : DEPTHS) for (int k = 0; k < 40; k++)
                     assertEquals(depth < 23, ice(earth, x + k * 61, z, depth, LEVEL, 1 << k % 5), "relief v" + relief + " over " + depth);
@@ -148,6 +149,8 @@ class LakeIceTest {
             int shuffle = seed;
             lake(-2.95, 4.35, (earth, homeX, homeZ) -> {
                 earth.enableReliefV3();
+                // The experimental shore may make a bed anew: the floe stays.
+                if (shuffle == 2) earth.enableShoreV2();
                 List<Integer> order = new ArrayList<>(IntStream.range(0, 6000).boxed().toList());
                 Collections.shuffle(order, new Random(shuffle));
                 Boolean[] got = new Boolean[6000];
@@ -160,8 +163,11 @@ class LakeIceTest {
         assertTrue(answers.get(0).contains(true) && answers.get(0).contains(false));
     }
 
-    /** The surveyed Pirita in Estonia, under a climate that warms eastwards through the line; the country beside it is a lake. */
-    @Test void aRiverOpensOnceWhereALakeBreaksUp() throws Exception {
+    /**
+     * The surveyed Pirita in Estonia, under a climate that warms eastwards through the line. Along it the land cover has
+     * water and grass in turn, so its cover changes between WATER and RIVER; a second world is all WATER.
+     */
+    @Test void aRiverBreaksUpAsALakeDoesWhicheverMapHasIt() throws Exception {
         double latitude = 59.4354, longitude = 24.927;
         int row = (int) Math.floor((84 - latitude) * 120), column = (int) Math.floor((longitude + 180) * 120);
         short[] warming = new short[43200];
@@ -172,62 +178,164 @@ class LakeIceTest {
         HttpServer chelsa = EarthForestPlacementTest.chelsa(2682, 2778, rows, 8000, ClimateSource.ET), empty = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         empty.createContext("/", exchange -> { exchange.sendResponseHeaders(404, -1); exchange.close(); });
         empty.start();
+        var settings = EarthSettings.at(latitude, longitude);
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude, (dx, dz) -> HEIGHT, (dx, dz) -> Math.floorMod(dz, 600) < 300 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND);
+             var all = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude, (dx, dz) -> HEIGHT, (dx, dz) -> WorldCoverSource.WATER);
              var climate = climate(chelsa);
              var water = new SurfaceWaterSource(URI.create("http://127.0.0.1:" + empty.getAddress().getPort() + "/"), null, true, 8, 2, Duration.ofSeconds(10))) {
-            var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(latitude, longitude), world.tiles, world.cover, climate, null, new RiverMap(water, 16), null);
-            earth.enableSurveyedRivers();
-            earth.enableReliefV3();
-            int[] river = new int[2], lake = new int[2];
-            int lastIce = Integer.MIN_VALUE, firstOpen = Integer.MAX_VALUE, floes = 0;
-            for (int dz = -2400; dz < 2400; dz += 3) for (int dx = -2400, was = -1; dx < 2400; dx += 3) {
+            var river = new EarthGenerator(1234L, EarthShorelineTest.biomes, settings, world.tiles, world.cover, climate, null, new RiverMap(water, 16), null);
+            river.enableSurveyedRivers();
+            river.enableReliefV3();
+            var lake = new EarthGenerator(1234L, EarthShorelineTest.biomes, settings, all.tiles, all.cover, climate, null);
+            lake.enableReliefV3();
+            var raw = EarthGenerator.class.getDeclaredMethod("rawCover", double.class, double.class, int.class);
+            raw.setAccessible(true);
+            // Columns by the cover they have and by ice.
+            int[][] seen = new int[2][2];
+            for (int dz = -2400; dz < 2400; dz += 3) for (int dx = -2400; dx < 2400; dx += 3) {
                 int x = world.homeX + dx, z = world.homeZ + dz;
-                boolean mapped = Math.floorMod(dz, 600) >= 10 && Math.floorMod(dz, 600) < 290, land = Math.floorMod(dz, 600) >= 310 && Math.floorMod(dz, 600) < 590;
-                if (land && earth.cover(x, z, 1) == WorldCoverSource.WATER) {
-                    boolean ice = ice(earth, x, z, 3, LEVEL, 1);
-                    river[ice ? 1 : 0]++;
-                    if (ice) lastIce = Math.max(lastIce, dx); else firstOpen = Math.min(firstOpen, dx);
-                } else if (mapped && dz % 5 == 0) {
-                    int ice = ice(earth, x, z, 3, LEVEL, 1) ? 1 : 0;
-                    lake[ice]++;
-                    if (was >= 0 && was != ice) floes++;
-                    was = ice;
-                }
+                boolean mapped = Math.floorMod(dz, 600) < 300;
+                if (mapped && (dz % 5 != 0 || dx % 5 != 0) || river.cover(x, z, 1) != WorldCoverSource.WATER) continue;
+                boolean traced = (int) raw.invoke(river, (double) x, (double) z, 1) != WorldCoverSource.WATER;
+                Surface here = river.surface(x, z, LEVEL - 3, LEVEL, 0, 1, null), there = lake.surface(x, z, LEVEL - 3, LEVEL, 0, 1, null);
+                assertEquals(there, here, "the same water at " + dx + ", " + dz + (traced ? " in a river" : " in the land cover's water"));
+                seen[traced ? 1 : 0][river.iced(here, x, z) ? 1 : 0]++;
             }
-            String seen = "RIVER open and ice " + java.util.Arrays.toString(river) + ", last ice at " + lastIce + ", first open at " + firstOpen + "; lake " + java.util.Arrays.toString(lake) + ", changes " + floes;
-            System.out.println(seen);
-            assertTrue(river[0] > 100 && river[1] > 100 && lake[0] > 100 && lake[1] > 100, seen);
-            assertTrue(lastIce - firstOpen < 10, seen);
-            assertTrue(floes > 500, seen);
+            String counts = java.util.Arrays.deepToString(seen);
+            System.out.println("RIVER cover's and the river map's columns, open and ice: " + counts);
+            for (int[] part : seen) assertTrue(part[0] > 100 && part[1] > 100, counts);
+
+            // A biome is stored four blocks wide: the frozen river's, dark, must not reach open water anywhere in the band.
+            int n = 1200, sheet = 0, open = 0;
+            Surface[] made = new Surface[n * 300];
+            boolean[] ice = new boolean[made.length];
+            IntStream.range(0, made.length).parallel().forEach(k -> {
+                int x = world.homeX + (k % n - n / 2) * 4, z = world.homeZ + (k / n - 150) * 4;
+                made[k] = lake.surface(x, z, LEVEL - 3, LEVEL, 0, 1, null);
+                ice[k] = lake.iced(made[k], x, z);
+            });
+            for (int k = 0; k < made.length; k++) {
+                if (!ice[k]) open++;
+                if (made[k].biome().value().getBaseTemperature() > 0.15) continue;
+                sheet++;
+                assertTrue((k % n == 0 || ice[k - 1]) && (k % n == n - 1 || ice[k + 1]) && (k < n || ice[k - n]) && (k + n >= made.length || ice[k + n]), "a sheet of ice against open water");
+            }
+            assertTrue(sheet > 1000 && open > 1000, "sheet " + sheet + ", open " + open);
         } finally { chelsa.stop(0); empty.stop(0); }
     }
 
+    /** No lily pads or weed between floes, nor in water that is ice for most of the year. The older pins keep theirs. */
+    @Test void plantsGrowInWaterWithAYearlyMeanAboveFreezing() throws Exception {
+        for (double year : new double[] {-1.05, 1.05}) lake(year, 9.05, (earth, x, z) -> {
+            assertEquals(LEVEL, earth.waterY(x, z));
+            for (int relief = 0; relief < 4; relief++) {
+                if (relief == 1) earth.enableReliefV1();
+                if (relief == 2) earth.enableReliefV2();
+                if (relief == 3) earth.enableReliefV3();
+                Surface shallow = earth.surface(x, z, LEVEL - 2, LEVEL, 0, 1, null);
+                assertEquals(relief < 3 || year > 0, earth.underwaterPlants(shallow, x, z), "relief " + relief + " at " + year);
+            }
+        });
+    }
+
+    /**
+     * Where a column reads the climate, warped and frayed, to the last bit as in every world made so far: the formula is
+     * written out here as it was. The grain is a whole number, so adding the parts in another order moves few columns by a
+     * bit, near the map's origin most: the climate would hardly tell, and the sum is held by itself as well.
+     */
+    @Test void theFrayedClimateKeepsEveryBit() throws Exception {
+        short[][] saw = new short[2][43200];
+        for (int c = 0; c < 43200; c++) for (int k = 0; k < 2; k++) saw[k][c] = (short) (2732 + (c * 37 + k * 61) % 97);
+        Map<Integer, short[]> rows = new HashMap<>();
+        for (int r = 0; r < 20880; r++) rows.put(r, saw[r & 1]);
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(2732, 2832, rows, 8000, ClimateSource.ET);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> HEIGHT, (dx, dz) -> WorldCoverSource.GRASSLAND);
+             var climate = climate(chelsa)) {
+            var settings = EarthSettings.at(46, 8);
+            var earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, settings, world.tiles, world.cover, climate, null);
+            var grid = new io.earthplatform.geography.globe.MercatorGrid(settings.metresPerBlock());
+            var local = EarthGenerator.class.getDeclaredMethod("local", int.class, int.class, int.class);
+            var grain = EarthGenerator.class.getDeclaredMethod("grain", int.class, int.class, long.class);
+            var warps = new net.minecraft.world.level.levelgen.synth.SimplexNoise[2];
+            local.setAccessible(true);
+            grain.setAccessible(true);
+            for (int k = 0; k < 2; k++) {
+                var field = EarthGenerator.class.getDeclaredField(k == 0 ? "warpX" : "warpZ");
+                field.setAccessible(true);
+                warps[k] = (net.minecraft.world.level.levelgen.synth.SimplexNoise) field.get(earth);
+            }
+            var warpX = warps[0];
+            var warpZ = warps[1];
+            Random random = new Random(7);
+            int turned = 0, reordered = 0;
+            for (int k = 0; k < 200_000; k++) {
+                int block = random.nextInt(2 << 6 + k % 19) - (1 << 6 + k % 19), rough = random.nextInt(3) - 1;
+                double metres = random.nextDouble() * 892 - 446, perBlock = 0.3 + random.nextDouble() * 3;
+                double old = block + 0.5 + metres * perBlock + rough * 3, other = block + 0.5 + (metres * perBlock + rough * 3);
+                assertEquals(Double.doubleToLongBits(old), Double.doubleToLongBits(EarthGenerator.frayed(block, metres, perBlock, rough)));
+                if (other != old) reordered++;
+            }
+            assertTrue(reordered > 50, "sums that tell the order: " + reordered);
+            for (int k = 0; k < 6000; k++) {
+                // Far out on the map, in strips, so that few of the climate's rows are read.
+                double latitude = new double[] {-68, -41, -12, 3, 27, 52, 71, 80}[k * 8 / 6000];
+                int x = (int) grid.blockX(new io.earthplatform.geography.GeoPoint(latitude, random.nextDouble() * 358 - 179));
+                int z = (int) grid.blockZ(new io.earthplatform.geography.GeoPoint(latitude, 0)) + random.nextInt(500);
+                double perBlock = 1 / grid.groundMetresPerBlock(x, z);
+                double wx = x + 0.5 + (warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                        + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + (int) grain.invoke(earth, x, z, 0x434C58L) * 3;
+                double wz = z + 0.5 + (warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                        + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + (int) grain.invoke(earth, x, z, 0x434C5AL) * 3;
+                var there = climate.at(grid.latitude(wz), grid.longitude(wx), 1000);
+                var got = (EarthGenerator.Local) local.invoke(earth, x, z, EarthGenerator.SEA + 1000);
+                assertEquals(Double.doubleToLongBits(there.warmestQuarter()), Double.doubleToLongBits(got.warmest()), "column " + x + ", " + z);
+                assertEquals(Double.doubleToLongBits(there.meanTemperature()), Double.doubleToLongBits(got.temperature()));
+                if (climate.at(grid.latitude(wz), grid.longitude(Math.nextUp(wx)), 1000).warmestQuarter() != there.warmestQuarter()) turned++;
+            }
+            assertTrue(turned > 1000, "columns whose climate tells one bit of their place: " + turned);
+        } finally { chelsa.stop(0); }
+    }
+
+    /** Through each rule that lays open boreal ground: grassland, scrub, and a clearing above the tree line in a forest v2 world. */
     @Test void openAlpineTurfIsGrassWithSmallTufts() throws Exception {
         var alpine = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 3, 9.5, 1600, ClimateSource.DFC);
+        turf(WorldCoverSource.GRASSLAND, alpine);
+        turf(WorldCoverSource.SHRUBLAND, alpine);
+        turf(WorldCoverSource.TREE_COVER, new EarthGenerator.Local(ClimateZone.TUNDRA, -6, 1.5, 1600, ClimateSource.ET));
+    }
+
+    private static void turf(int code, EarthGenerator.Local alpine) throws Exception {
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 49.23, 20, (dx, dz) -> 1700, (dx, dz) -> WorldCoverSource.GRASSLAND)) {
             EarthGenerator earth = world.generator;
+            if (code == WorldCoverSource.TREE_COVER) earth.enableForestV2();
             int n = 256;
             double[][] share = new double[2][2];
             int[] longest = new int[2];
             for (int v3 = 0; v3 < 2; v3++) {
                 if (v3 == 0) earth.enableReliefV2(); else earth.enableReliefV3();
                 for (int dz = 0; dz < n; dz++) for (int dx = 0, run = 0; dx < n; dx++) {
-                    var top = top(earth, world, alpine, dx, dz, 1);
+                    var top = top(earth, world, code, alpine, dx, dz, 1);
                     if (top.is(Blocks.MOSS_BLOCK)) share[v3][0] += 100.0 / n / n;
                     if (top.is(Blocks.PODZOL)) share[v3][1] += 100.0 / n / n;
                     run = top.is(Blocks.PODZOL) ? run + 1 : 0;
                     longest[v3] = Math.max(longest[v3], run);
                 }
             }
+            String seen = "TURF " + code + " before and now, moss and peat " + java.util.Arrays.deepToString(share) + ", widest peat " + java.util.Arrays.toString(longest);
+            System.out.println(seen);
             // Heath keeps its moss and peat, but no sheets of them.
-            for (double part : share[1]) assertTrue(part > 0.5 && part < 9, "moss " + share[1][0] + "% peat " + share[1][1] + "%");
-            assertTrue(share[1][0] + share[1][1] < 0.6 * (share[0][0] + share[0][1]));
-            assertTrue(longest[1] <= 9 && longest[0] > 12, "widest peat " + longest[1] + " blocks, before " + longest[0]);
-            for (int k = 0; k < 400; k++) assertTrue(top(earth, world, alpine, k % 20 * 64, k / 20 * 64, 4 << k % 5).is(Blocks.GRASS_BLOCK));
+            for (double part : share[1]) assertTrue(part > 0.5 && part < 9, seen);
+            assertTrue(share[1][0] + share[1][1] < 0.6 * (share[0][0] + share[0][1]), seen);
+            assertTrue(longest[1] <= 9 && longest[0] > 12, seen);
+            for (int k = 0; k < 400; k++) {
+                var top = top(earth, world, code, alpine, k % 20 * 64, k / 20 * 64, 4 << k % 5);
+                // Scrub has bare earth of its own.
+                assertTrue(top.is(Blocks.GRASS_BLOCK) || code == WorldCoverSource.SHRUBLAND && top.is(Blocks.COARSE_DIRT), top::toString);
+            }
         }
     }
 
-    private static net.minecraft.world.level.block.state.BlockState top(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, EarthGenerator.Local local, int dx, int dz, int voxel) {
-        return earth.covered(WorldCoverSource.GRASSLAND, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + 1700, local, 0.02, 99, 0, voxel).top();
+    private static net.minecraft.world.level.block.state.BlockState top(EarthGenerator earth, EarthShorelineTest.SyntheticWorld world, int code, EarthGenerator.Local local, int dx, int dz, int voxel) {
+        return earth.covered(code, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + 1700, local, 0.02, 99, 0, voxel).top();
     }
 }

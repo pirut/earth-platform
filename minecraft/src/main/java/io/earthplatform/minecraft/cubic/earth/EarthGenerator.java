@@ -389,6 +389,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
         boolean cleared, nearCleared;
+        /** Whether relief v3 lays a floe on the surface made last. */
+        boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
 
         ColumnMemo() {
@@ -5721,10 +5723,10 @@ public class EarthGenerator extends SurfaceGenerator {
             double wx = x + 0.5, wz = z + 0.5;
             if (frayed) {
                 double perBlock = 1 / grid.groundMetresPerBlock(x, z);
-                wx += (warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
-                        + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C58L) * 3;
-                wz += (warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
-                        + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16) * perBlock + grain(x, z, 0x434C5AL) * 3;
+                wx = frayed(x, warpX.getValue(x / 900.0, z / 900.0) * 350 + warpX.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                        + warpX.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16, perBlock, grain(x, z, 0x434C58L));
+                wz = frayed(z, warpZ.getValue(x / 900.0, z / 900.0) * 350 + warpZ.getValue(x / 190.0 + 9.4, z / 190.0 - 3.8) * 80
+                        + warpZ.getValue(x / 37.0 - 5.2, z / 37.0 + 1.7) * 16, perBlock, grain(x, z, 0x434C5AL));
             }
             double lat, lon;
             boolean ok;
@@ -5744,6 +5746,9 @@ public class EarthGenerator extends SurfaceGenerator {
         double t = temperature(x, z, y);
         return new Local(ClimateZone.of(ClimateSource.NO_DATA, t, t + 10), t, t + 10, 800, ClimateSource.NO_DATA);
     }
+
+    /** Where a column reads the climate, along one axis. Added up from the left, for in another order some columns of the worlds that exist would move by a last bit. */
+    static double frayed(int block, double metres, double perBlock, int grain) { return block + 0.5 + metres * perBlock + grain * 3; }
 
     private double wetness(int x, int z) { return fbm(wetBroad, x / 9000.0, z / 9000.0, 2) * 0.7 + wetLocal.getValue(x / 1400.0, z / 1400.0) * 0.3; }
 
@@ -5968,9 +5973,14 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** A column's surface with the given imagery, or none, having the last word; for {@link ImageryCalibration}. */
     Surface surface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
+        ColumnMemo memo = columnMemo.get();
+        memo.floe = false;
         Surface column = columnSurface(x, z, y, water, slope, voxel, imageryGround);
+        boolean floe = memo.floe;
         if (shoreV2) column = EarthShoreV2.surface(this, x, z, y, water, slope, voxel, column);
-        return withoutCoarseDirt(column);
+        column = withoutCoarseDirt(column);
+        // Last, so that no rule that makes the bed anew can lose the floe.
+        return floe ? floe(column) : column;
     }
 
     /**
@@ -6033,7 +6043,8 @@ public class EarthGenerator extends SurfaceGenerator {
             Surface lake = lake(x, z, y, water, t, frozen, voxel);
             // Keep the ice and glacial-flour biomes, and the lagoon classifier, exactly as before.
             if (shoreV1 && !frozen && lake.biome() != glacialLake && lake.biome() != warmOcean) lake = shoreBed(lake, x, z, water - y, t, slope / 2.4, false);
-            return state == LakeIce.State.FLOE ? floe(lake) : lake;
+            columnMemo.get().floe = state == LakeIce.State.FLOE;
+            return lake;
         }
         if (water != DRY) {
             Surface ocean = oceanSurface(x, z, water - y, t);
@@ -6191,6 +6202,11 @@ public class EarthGenerator extends SurfaceGenerator {
 
     @Override protected boolean underwaterPlants(Surface surface, int x, int z) {
         if (!super.underwaterPlants(surface, x, z)) return false;
+        // Lily pads and weed in the leads between floes, or on a lake that is ice for most of the year, are out of place.
+        if (reliefV3 && cover != null && (surface.biome() == river || surface.biome() == glacialLake)) {
+            int water = waterY(x, z);
+            return water == DRY || water == SEA || local(x, z, water, false).temperature() >= 0;
+        }
         if (surface.biome() != coldOcean && surface.biome() != deepColdOcean) return true;
         // Ice covers only part of a freezing sea. Its open channels should not become kelp/seagrass beds.
         double t = cover == null ? temperature(x, z, SEA) : local(x, z, SEA).temperature();
@@ -6237,7 +6253,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * An open lake's column with a floe on it. It keeps the lake's biome, which is stored four blocks at a time: the
      * frozen river's would colour the water round every floe dark, and its leads would freeze over. The mark for
-     * {@link #iced} is {@code scrub}, which means nothing under water.
+     * {@link #iced} is {@code scrub}, as {@link Surface} says.
      */
     private static Surface floe(Surface open) {
         return new Surface(open.biome(), open.top(), open.under(), 0, 0, 0, 0, 0, false, Tree.OAK, true);
@@ -6249,7 +6265,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * @param local the climate at the water's surface, as {@link #local(int, int, int, boolean)} reads it unfrayed
      */
     LakeIce.State frozenLake(int x, int z, Local local, int voxel) {
-        return LakeIce.state(patches::getValue, x, z, LakeIce.margin(local.temperature(), local.warmest()), rawCover(coverMemo.get(), x, z, voxel) == RIVER, voxel);
+        return LakeIce.state(patches::getValue, x, z, LakeIce.margin(local.temperature(), local.warmest()), voxel);
     }
 
     private final HydroCache<Boolean> glacierFed = new HydroCache<>(1 << 15);
@@ -6290,8 +6306,8 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Whether glaciers or snowfields lie within about eight kilometres of a cell's middle, for cells of 128 or 1024 blocks. */
     private boolean glacierCell(int gx, int gz, int size) {
         long key = glacierKey(gx, gz, size);
-        // A v3 preview reads its own overview even if a final job has already surveyed this cell.
-        boolean preview = this instanceof CityEarthGenerator city && city.horizonCities() && quick();
+        // A v3 preview, of cities or of relief, reads its own overview even if a final job has already surveyed this cell.
+        boolean preview = quick() && (reliefV3 || this instanceof CityEarthGenerator city && city.horizonCities());
         Boolean known = preview ? null : glacierFed.get(key);
         if (known != null) return known;
         int cx = gx * size + size / 2, cz = gz * size + size / 2;
