@@ -298,8 +298,6 @@ class EarthShorelineTest {
         final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> terrariumAsked = new ConcurrentHashMap<>();
         /** Told of each elevation tile asked for (zoom/x/y) before it is served, and may hold it up; false refuses it. */
         volatile java.util.function.Predicate<String> terrariumGate = key -> true;
-        /** Every land cover block asked for, as overview/row/column. */
-        final java.util.Set<String> coverAsked = ConcurrentHashMap.newKeySet();
         final URI terrariumBase, coverBase;
         /** Every elevation tile asked for so far, by zoom, column and row. */
         final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
@@ -340,13 +338,6 @@ class EarthShorelineTest {
             this.coverBase = base.resolve("worldcover/");
             this.cover = new WorldCoverSource(coverBase, null, true, 64, 8, Duration.ofSeconds(10));
             this.generator = new EarthGenerator(1234L, biomeRegistry, settings, tiles, cover, null, null);
-        }
-
-        /** The full-detail land cover block (see {@link #coverAsked}) under a place this far from home. */
-        String coverBlock(int dx, int dz) {
-            GeoPoint at = grid.geographic(homeX + dx, homeZ + dz);
-            return "0/" + (int) ((squareSouth + WorldCoverSource.SQUARE - at.latitude()) * WorldCoverSource.PIXELS_PER_DEGREE / BLOCK_SIZE)
-                    + "/" + (int) ((at.longitude() - squareWest) * WorldCoverSource.PIXELS_PER_DEGREE / BLOCK_SIZE);
         }
 
         void ground(int dx, int dz, int[] out) {
@@ -430,24 +421,17 @@ class EarthShorelineTest {
                 start = Long.parseLong(bounds[0]);
                 end = Long.parseLong(bounds[1]);
             }
-            byte[] slice;
-            if (start == 0) {
-                int len = (int) Math.min(HEADER_OFFSET, end - start + 1);
-                slice = Arrays.copyOf(tiffHeader, len);
-            } else {
-                int id = (int) ((start - HEADER_OFFSET) / BLOCK_BYTES);
-                int[] meta = blockMeta[id];
-                coverAsked.add(meta[0] + "/" + meta[1] + "/" + meta[2]);
-                slice = renderWorldCoverBlock(meta[0], meta[1], meta[2]);
-            }
-            exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + (start + slice.length - 1) + "/" + (HEADER_OFFSET + (long) blockMeta.length * BLOCK_BYTES));
-            exchange.sendResponseHeaders(206, slice.length);
-            // A piece at a time: the server copies whole what it is given, and many megabytes of blocks are asked for at once.
-            for (int at = 0; at < slice.length; at += 16384) exchange.getResponseBody().write(slice, at, Math.min(16384, slice.length - at));
+            int length = start == 0 ? (int) Math.min(HEADER_OFFSET, end - start + 1) : BLOCK_BYTES;
+            exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + (start + length - 1) + "/" + (HEADER_OFFSET + (long) blockMeta.length * BLOCK_BYTES));
+            exchange.sendResponseHeaders(206, length);
+            // Blocks a few rows at a time: a whole one is a megabyte, and many are asked for at once.
+            if (start == 0) exchange.getResponseBody().write(Arrays.copyOf(tiffHeader, length));
+            else writeWorldCoverBlock(blockMeta[(int) ((start - HEADER_OFFSET) / BLOCK_BYTES)], exchange.getResponseBody());
             exchange.close();
         }
 
-        private byte[] renderWorldCoverBlock(int overview, int tileRow, int tileCol) {
+        private void writeWorldCoverBlock(int[] meta, java.io.OutputStream out) throws IOException {
+            int overview = meta[0], tileRow = meta[1], tileCol = meta[2];
             int step = 1 << overview;
             double[] dx = new double[BLOCK_SIZE];
             double[] dz = new double[BLOCK_SIZE];
@@ -459,15 +443,13 @@ class EarthShorelineTest {
                 dx[i] = grid.blockX(new GeoPoint(0, lon)) - homeX;
                 dz[i] = grid.blockZ(new GeoPoint(lat, 0)) - homeZ;
             }
-            byte[] block = new byte[BLOCK_BYTES];
+            byte[] rows = new byte[16 * BLOCK_SIZE];
             for (int py = 0; py < BLOCK_SIZE; py++) {
                 int rdz = (int) Math.round(dz[py]);
-                int rowBase = py << 10;
-                for (int px = 0; px < BLOCK_SIZE; px++) {
-                    block[rowBase | px] = (byte) coverAt.applyAsInt((int) Math.round(dx[px]), rdz);
-                }
+                int rowBase = py % 16 * BLOCK_SIZE;
+                for (int px = 0; px < BLOCK_SIZE; px++) rows[rowBase + px] = (byte) coverAt.applyAsInt((int) Math.round(dx[px]), rdz);
+                if (py % 16 == 15) out.write(rows);
             }
-            return block;
         }
 
         @Override

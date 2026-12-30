@@ -111,7 +111,6 @@ class EarthArrivalFetchTest {
             earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(home.lat, home.lon), tiles, cover, climate, null, null,
                     new BareEarth(tiles, cover, disk.resolve("ground")));
             world.terrariumAsked.clear();
-            world.coverAsked.clear();
         }
 
         /** The landing's spot and the blocks of the 27 cubes about it, which a traveller waits for. */
@@ -171,14 +170,14 @@ class EarthArrivalFetchTest {
                 return landed;
             });
             assertFalse(read.isEmpty());
-            // In the arctic the cubes themselves read a coarser zoom, and there is none between theirs and the towers'.
+            // In the arctic the cubes themselves read zoom 14, and there is none between theirs and the towers'.
             boolean between = !atZoom(read, 15).isEmpty();
             assertEquals(home != Home.ARCTIC, between);
-            assertEquals(Set.of(), atZoom(read, 14), "a landing reads no tile of the zoom left to the far columns");
+            assertEquals(between, atZoom(read, 14).isEmpty(), "a landing reads no tile of the zoom left to the far columns");
             visit(home, world, chelsa, visitor -> {
                 visitor.earth.prepareNear(world.homeX, world.homeZ, true);
                 Set<String> fetched = visitor.asked();
-                assertEquals(Set.of(), atZoom(fetched, 14), "only far columns read zoom 14");
+                assertEquals(between, atZoom(fetched, 14).isEmpty(), "only far columns read zoom 14");
                 Set<String> missing = new TreeSet<>(read);
                 missing.removeAll(fetched);
                 assertEquals(Set.of(), missing, "tiles the landing reads that were not fetched ahead");
@@ -190,14 +189,14 @@ class EarthArrivalFetchTest {
 
                 // The far levels' fetch, behind the landing, still brings theirs, and nothing again.
                 visitor.earth.prepareFar(world.homeX, world.homeZ);
-                assertEquals(between, !atZoom(visitor.asked(), 14).isEmpty(), "the far fetch brings zoom 14");
+                assertFalse(atZoom(visitor.asked(), 14).isEmpty(), "the far fetch brings zoom 14");
                 assertEquals(Map.of(), askedTwice(world));
                 return null;
             });
             // And a far column that reads zoom 14 before the far fetch loads it itself.
             visit(home, world, chelsa, visitor -> {
                 visitor.earth.farColumn(3, world.homeX >> 7, world.homeZ >> 7, new FarColumn());
-                assertEquals(between, !atZoom(visitor.asked(), 14).isEmpty(), "a far column loads its own zoom 14 tile");
+                if (between) assertFalse(atZoom(visitor.asked(), 14).isEmpty(), "a far column loads its own zoom 14 tile");
                 assertEquals(Map.of(), askedTwice(world));
                 return null;
             });
@@ -214,8 +213,11 @@ class EarthArrivalFetchTest {
             for (boolean awaited : new boolean[] {false, true}) {
                 Path kept = Files.createTempDirectory(disk, "preload");
                 visit(home, world, chelsa, kept, true, visitor -> {
-                    if (awaited) visitor.earth.prepareNear(world.homeX, world.homeZ, true);
-                    else visitor.earth.prepareNear(world.homeX, world.homeZ);
+                    // Twice: a piece that found this small heap full the first time is asked for again; the rest is on disk.
+                    for (int time = 0; time < 2; time++) {
+                        if (awaited) visitor.earth.prepareNear(world.homeX, world.homeZ, true);
+                        else visitor.earth.prepareNear(world.homeX, world.homeZ);
+                    }
                     assertEquals(awaited, atZoom(visitor.asked(), 14).isEmpty());
                     return null;
                 });
@@ -230,25 +232,6 @@ class EarthArrivalFetchTest {
                     return null;
                 });
             }
-        } finally {
-            chelsa.stop(0);
-        }
-    }
-
-    /** A town out where only the water survey looks: its full land cover is no matter for a traveller waiting. */
-    @Test void aTownOutsideTheLandingBringsNoFullLandCover() throws Exception {
-        Home home = Home.TOWN;
-        HttpServer chelsa = home.chelsa();
-        try (var world = home.world()) {
-            Set<String> awaited = visit(home, world, chelsa, visitor -> {
-                visitor.earth.prepareNear(world.homeX, world.homeZ, true);
-                return new TreeSet<>(world.coverAsked);
-            });
-            Set<String> all = visit(home, world, chelsa, visitor -> {
-                visitor.earth.prepareNear(world.homeX, world.homeZ);
-                return new TreeSet<>(world.coverAsked);
-            });
-            System.out.println("COVER awaited " + awaited + " all " + all + " home " + world.coverBlock(0, 0) + " town " + world.coverBlock(6000, 0));
         } finally {
             chelsa.stop(0);
         }
