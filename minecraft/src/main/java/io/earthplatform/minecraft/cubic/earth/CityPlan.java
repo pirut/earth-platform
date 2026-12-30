@@ -146,7 +146,7 @@ final class CityPlan {
             profiles = new HashMap<>();
             nodes = new HashMap<>();
             for (Road r : roads) {
-                CityRoads profile = streets == null ? CityRoads.design(r, rank(r.kind()), scale) : streets.design(r, rank(r.kind()), scale);
+                CityRoads profile = streets == null ? CityRoads.design(r, rank(r.kind()), scale) : streets.design(r, rank(r.kind()));
                 profiles.put(r, profile);
                 if (step > 1 || !profile.crossings()) continue;
                 double dx = r.endX()-r.x(), dz = r.endZ()-r.z(), length = Math.hypot(dx,dz);
@@ -206,7 +206,7 @@ final class CityPlan {
             }, target);
             if (pads != null) for (int i = 0; i < 256; i++) if (pads[i] != null) plan.cell(i & 15, i >> 4).pad = pads[i];
             if (field != null) for (Cell c : plan.cells) if (c != null && c.bridge != null)
-                c.deckLevel = field.at(c.bridge.px, c.bridge.pz);
+                c.deckLevel = streets.deck(field, c.bridge.road, c.bridge.px, c.bridge.pz);
         }
         for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++) {
             if (shore != null && shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];

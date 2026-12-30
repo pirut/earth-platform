@@ -284,7 +284,7 @@ class CityStyleFixtureTest {
                 CityFixture.layer("poi", 1, new String[]{"class", "school", "subclass", "school"}, new int[]{80,40})));
     }
 
-    @Test void streetsV4WithEmptyRoomsIsHorizonV3() throws Exception {
+    @Test void streetsV4WithEmptyRoomsDiffersFromHorizonV3OnlyInItsStreets() throws Exception {
         try (var map = land()) {
             for (boolean furnished : new boolean[]{false, true}) {
                 Path town = save.resolve("town-" + furnished);
@@ -293,8 +293,12 @@ class CityStyleFixtureTest {
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4"), v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4") + ",streets=v1", v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
+                // The mapped levels show the streets. Previews and the levels beyond are made without them.
+                for (String part : new String[]{"near", "zoom", "far0", "far1", "far2", "far3", "compact0", "compact1", "compact2", "compact3"})
+                    assertNotEquals(v3.remove(part), v4.remove(part), part);
+                assertEquals(9 + 2 * 5, v3.size());
                 assertEquals(v3, v4, "furnished " + furnished);
                 Set<CityUse> uses = new TreeSet<>();
                 for (CityBuilding b : buildings(streets)) uses.add(b.use);

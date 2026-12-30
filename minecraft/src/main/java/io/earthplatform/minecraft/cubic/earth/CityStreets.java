@@ -57,7 +57,8 @@ final class CityStreets {
     private final CityPlan.Terrain terrain;
     private final Query query;
     private final RotatingCache<Long, Lots> lots = new RotatingCache<>(2048);
-    private final RotatingCache<Road, Section> sections = new RotatingCache<>(8192);
+    private final RotatingCache<Road, CityRoads> designs = new RotatingCache<>(8192);
+    private final RotatingCache<Road, double[]> decks = new RotatingCache<>(1024);
 
     CityStreets(CityPlan.Terrain terrain, Query query) {
         this.terrain = terrain;
@@ -66,7 +67,8 @@ final class CityStreets {
 
     void shed() {
         lots.shed();
-        sections.shed();
+        designs.shed();
+        decks.shed();
     }
 
     // Height --------------------------------------------------------------------------------------
@@ -133,6 +135,20 @@ final class CityStreets {
 
     /** The height of a building's ground floor: the street's, at its front. */
     int doorstep(double x, double z) { return (int) Math.round(new Field(x, z, 1).at(x, z)); }
+
+    /**
+     * The height a bridge has without its rise. A straight one runs from bank to bank whatever lies between; the banks of
+     * one with bends aren't known here, so it follows the smoothed ground.
+     */
+    double deck(Field field, Road road, double x, double z) {
+        double here = field.at(x, z);
+        if (road.before() > 0 || road.after() > 0) return here;
+        double[] ends = decks.get(road);
+        if (ends == null) decks.put(road, ends = new double[] {new Field(road.x(), road.z(), 1).at(road.x(), road.z()),
+                new Field(road.endX(), road.endZ(), 1).at(road.endX(), road.endZ())});
+        double t = Math.hypot(x - road.x(), z - road.z()) / Math.max(.01, Math.hypot(road.endX() - road.x(), road.endZ() - road.z()));
+        return Math.max(here, ends[0] + Math.min(1, t) * (ends[1] - ends[0]));
+    }
 
     /** What the streets that reach a column make of its height. Streets blend where they cross, so none ends in a step. */
     static final class Grade {
@@ -257,12 +273,16 @@ final class CityStreets {
 
     // Cross-sections ------------------------------------------------------------------------------
 
-    CityRoads design(Road road, int rank, double scale) {
+    /** A street's profile, at the scale of its middle so that every chunk it runs through makes the same one. */
+    CityRoads design(Road road, int rank) {
+        CityRoads design = designs.get(road);
+        if (design != null) return design;
         RoadInfo info = road.info();
-        if (info == null || road.dirt() || info.ramp() || info.expressway() || rank > 6) return CityRoads.design(road, rank, scale);
-        Section section = sections.get(road);
-        if (section == null) sections.put(road, section = section(road, info, rank, scale));
-        return CityRoads.design(road, rank, scale, section);
+        double scale = terrain.scale((int) Math.floor((road.x() + road.endX()) / 2), (int) Math.floor((road.z() + road.endZ()) / 2));
+        design = CityRoads.design(road, rank, scale, info == null || road.dirt() || info.ramp() || info.expressway() || rank > 6
+                ? null : section(road, info, rank, scale));
+        designs.put(road, design);
+        return design;
     }
 
     private Section section(Road road, RoadInfo info, int rank, double scale) {
@@ -270,7 +290,7 @@ final class CityStreets {
         int x = (int) Math.floor(mx), z = (int) Math.floor(mz);
         boolean bricks = bricks(info.country(), terrain.latitude(x, z));
         double built = info.urban() ? coverage(mx, mz) : 0;
-        double left = 0, right = 0;
+        double left = REACH + 1, right = REACH + 1;
         boolean faced = false;
         if (built > 0 && Math.hypot(road.endX() - road.x(), road.endZ() - road.z()) >= .01) {
             double[] fronts = fronts(road);
@@ -361,17 +381,17 @@ final class CityStreets {
     }
 
     /**
-     * What becomes of the columns no street covers. {@code taken} says which are, and {@code designs} gives each road its
+     * What becomes of the columns no street covers. {@code taken} says which are, and {@code profiles} gives each road its
      * profile. Banks are left out of distant columns, whose voxels are as high as they are.
      */
-    Pad[] ground(int x0, int z0, int step, List<Road> roads, java.util.function.Function<Road, CityRoads> designs, Field field,
+    Pad[] ground(int x0, int z0, int step, List<Road> roads, java.util.function.Function<Road, CityRoads> profiles, Field field,
                  CityWaterfront map, java.util.function.IntPredicate taken, int target) {
         Pad[] pads = null;
         double half = (step >> 1) + .5;
         int from = Math.max(target, 0), to = target < 0 ? 256 : target + 1;
         double[] least = null, most = null;
         if (step == 1) for (Road road : roads) {
-            CityRoads design = designs.apply(road);
+            CityRoads design = profiles.apply(road);
             if (road.bridge() || design == null || design.radius < 1.2) continue;
             double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), length = Math.hypot(dx, dz), wide = Math.min(REACH, design.extent + BANK);
             if (length < .01) continue;

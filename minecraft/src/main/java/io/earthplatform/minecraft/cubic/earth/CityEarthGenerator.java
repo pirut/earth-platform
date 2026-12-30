@@ -41,7 +41,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     /** A missing saved style is the original city generator, never today's creation default. */
     public enum Style {
         V1(""), WATERFRONT_V2("waterfront-v2"), HORIZON_V3("horizon-v3"),
-        /** Experimental: starts as horizon-v3. Never a default, and may change until its first public release. */
+        /** Experimental: horizon-v3 with the streets of {@link CityStreets}. Never a default, and may change until its first public release. */
         STREETS_V4("streets-v4");
 
         private final String pin;
