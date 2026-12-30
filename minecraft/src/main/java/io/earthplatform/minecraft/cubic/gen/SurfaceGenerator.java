@@ -522,8 +522,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     /**
-     * Where the column is only ground, water and cover, it comes as runs alone ({@link FarColumn#packet}, no
-     * sections), which is far less to make, send and keep; anywhere else as {@link #farColumn} makes it.
+     * The column comes as runs alone ({@link FarColumn#packet}, no sections), which is far less to make, send and
+     * keep, trees and rock layers included; one too broken up to fit a packet comes as {@link #farColumn} makes it.
      */
     @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
         farColumn(level, columnX, columnZ, out, true, false, true, false);

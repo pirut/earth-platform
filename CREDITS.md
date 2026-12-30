@@ -179,6 +179,17 @@ Terms: produced under the Copernicus Programme and provided free of charge, with
 [Digital Elevation Model (DEM) of Australia derived from LiDAR 5 Metre Grid](https://pid.geoscience.gov.au/dataset/ga/89644). © Commonwealth of Australia (Geoscience Australia) 2015.
 License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: blocks of the model are requested from Geoscience Australia's web coverage service (services.ga.gov.au) only where you play, cached on disk, resampled by Earth Platform to the game's own map grid and blended into the elevation above. The [index generator](geography/tools/ga-lidar.py) lists where the model has data. Turn it off with `-Dearthplatform.earth.ga=false`.
 
+## Iceland: ÍslandsDEM (downloaded while you play)
+
+**What it gives Earth Platform:** Iceland's shores, towns and cliffs at 2 m, in heights above the sea.
+
+**Thank you** to the Natural Science Institute of Iceland (Náttúrufræðistofnun) for one seamless model of the whole country, open to everyone.
+
+**Attribution and license:**
+
+Iceland: ÍslandsDEM v1.0, Natural Science Institute of Iceland (Náttúrufræðistofnun), CC BY 4.0, resampled by Earth Platform.
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: blocks of the [published files](https://gis.lmi.is/gisdata/public/IslandsDEM/v1.0/) are read only where you play, cached on disk, resampled by Earth Platform to the game's own map grid and blended into the elevation above. The [index generator](geography/tools/islands-sheets.py) lists the files and their versions. Turn it off with `-Dearthplatform.earth.islands=false`.
+
 ## Helgoland elevation: Schleswig-Holstein DGM5 (bundled)
 
 ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (Quelle verändert). Earth Platform resamples the Helgoland delivery from the [Schleswig-Holstein OpenGBD portal](https://geodaten.schleswig-holstein.de/gaialight-sh/_apps/dladownload/dl-dgm5.html) into its own elevation grid.

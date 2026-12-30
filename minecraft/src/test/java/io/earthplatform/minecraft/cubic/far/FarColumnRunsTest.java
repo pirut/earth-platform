@@ -81,6 +81,7 @@ class FarColumnRunsTest {
                         // Retain the legacy byte guarantee wherever the old generator already emitted runs.
                         if (mode != 3 && level >= 3 && (mode != 2 || level >= 5)) same(bytes(expected.sections), bytes(packet.materialize(ids)));
                         else sameBlocks(expected.sections, packet.materialize(ids));
+                        sameBlocks(expected.sections, packet.materializeForEdits(ids));
                         sameBlocks(expected.sections, packet.materializeForMeshing());
                         assertSame(packet.materializeForMeshing(), packet.materializeForMeshing());
                     }

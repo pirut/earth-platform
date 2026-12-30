@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.cubic.far.Far;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.util.function.BiFunction;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -18,6 +19,8 @@ class FarZoomRayOcclusionTest {
     private static final double ZOOM = 10.0;
     private static final double TAN_HALF_V = Math.tan(Math.toRadians(35.0)) / ZOOM;
     private static final double TAN_HALF_H = TAN_HALF_V * WIDE;
+    private static final double TH_H = 0.15;
+    private static final double TH_V = 0.085;
 
     @FunctionalInterface
     private interface HeightFn {
@@ -55,6 +58,76 @@ class FarZoomRayOcclusionTest {
             cache.put(key, box);
             return box;
         };
+    }
+
+    /** Builds a {@link FarZoom.Held} backed by an analytical heightfield {@code topY(bx, bz)}. */
+    private static FarZoom.Held heightfield(double baseLow, double maxHigh, BiFunction<Integer, Integer, Double> topY) {
+        return (level, cx, cz) -> {
+            int width = Far.width(level);
+            int x0 = cx * width, z0 = cz * width;
+            // Sample corners, center, and midpoints to bound lowY/highY accurately even for small features.
+            double low = Double.POSITIVE_INFINITY, high = Double.NEGATIVE_INFINITY;
+            int step = Math.max(8, width / 8);
+            for (int dz = 0; dz < width; dz += step) {
+                for (int dx = 0; dx < width; dx += step) {
+                    double h = topY.apply(x0 + dx, z0 + dz);
+                    if (Double.isFinite(h)) {
+                        if (h < low) low = h;
+                        if (h > high) high = h;
+                    }
+                }
+            }
+            double finalLow = Double.isFinite(low) ? Math.min(low, baseLow) : baseLow;
+            double finalHigh = Double.isFinite(high) ? Math.max(high, low) : maxHigh;
+            return new FarZoom.Box() {
+                @Override public double lowY() { return finalLow; }
+                @Override public double highY() { return finalHigh; }
+                @Override public double voxel() { return Far.voxel(level); }
+                @Override public double topAt(int bx, int bz) { return topY.apply(bx, bz); }
+            };
+        };
+    }
+
+    @Test void anIsolatedPillarGetsACompleteTransitionEvenAcrossRootBoundaries() {
+        int prevFinest = FarZoom.finest;
+        double prevNear = FarZoom.nearBlocks;
+        try {
+            FarZoom.finest = Far.FINEST_LEVEL;
+            FarZoom.nearBlocks = 0;
+            pillarPlans();
+        } finally {
+            FarZoom.finest = prevFinest;
+            FarZoom.nearBlocks = prevNear;
+        }
+    }
+
+    private static void pillarPlans() {
+        FarZoom.Held world = heightfield(0, 220, (x, z) ->
+                z >= 960 && z < 992 && x >= 0 && x < 32 ? 220.0 : Double.NEGATIVE_INFINITY);
+        FarZoom view = FarZoom.at(10, SPREAD, WIDE, false, 0, 0, 200, 0, 200, 0, 0, null);
+        for (int budget : new int[]{67, 12000}) {
+            LongOpenHashSet split = new LongOpenHashSet();
+            var asked = view.plan(null, 0, 200, 0, 0, 0, 0, 0, 2, world, k -> false,
+                    budget, split, null, FarZoom.Motion.STILL, TH_H, TH_V, null);
+            assertTrue(asked.size() <= budget);
+            assertEquals(4 * split.size(), asked.size());
+            LongOpenHashSet seen = new LongOpenHashSet();
+            for (long k : asked) {
+                assertTrue(seen.add(k));
+                if (Far.level(k) + 1 < Far.MAX_LEVEL)
+                    assertTrue(seen.contains(Far.key(Far.level(k) + 1, Far.x(k) >> 1, Far.z(k) >> 1)));
+            }
+            if (budget < 12000) continue;
+            assertTrue(split.contains(Far.key(1, 0, Far.column(976, 1))));
+            for (long key : split) {
+                int l = Far.level(key), x = Far.x(key), z = Far.z(key);
+                if (l == Far.MAX_LEVEL) continue;
+                for (int offset : new int[]{-1, 1}) {
+                    assertTrue(split.contains(Far.key(l + 1, (x + offset) >> 1, z >> 1)));
+                    assertTrue(split.contains(Far.key(l + 1, x >> 1, (z + offset) >> 1)));
+                }
+            }
+        }
     }
 
     private static void addAncestorChain(LongOpenHashSet set, int startLevel, int cx, int cz) {

@@ -17,6 +17,10 @@ class FarSurfacePacketTest {
         compare(expected, actual, true);
     }
 
+    /**
+     * The same blocks, biomes and drops. A packet's sections may order their palettes as they like: only those
+     * the dense path also fills in {@code (y, z, x)} order are checked byte for byte ({@code checkPalette}).
+     */
     static void compare(FarColumn expected, FarColumn actual, boolean checkPalette) {
         assertEquals(expected.bottom, actual.bottom); assertArrayEquals(expected.drops, actual.drops);
         assertEquals(expected.sections.size(), actual.sections.size());
@@ -69,6 +73,20 @@ class FarSurfacePacketTest {
                     compare(a, b, false);
                 }
             }
+        }
+    }
+
+    @Test void previewHandoffPreservesFinalShorelineBiomesAndRuns() throws Exception {
+        var ids = SurfacePacketFixtures.biomes().asHolderIdMap();
+        var generator = new SurfacePacketFixtures.Country(0);
+        for (int level = 5; level <= 8; level++) for (int x = -6; x <= 6; x++) {
+            int z = 3 * x - 2;
+            var original = generator.surfacePacket(level, x, z);
+            var preview = new FarColumn();
+            generator.farPreview(level, x, z, preview);
+            var promoted = generator.surfacePacket(level, x, z);
+            assertArrayEquals(original.encode(ids), promoted.encode(ids));
+            assertArrayEquals(original.encode(ids), generator.surfacePacket(level, x, z).encode(ids));
         }
     }
 

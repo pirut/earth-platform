@@ -49,11 +49,35 @@ public final class CubicEvents {
         // On the IO pool: downloads wait on the network, which must not hold up world generation workers.
         // The cubes' data first, which the first arrival waits on, then the far levels'.
         Util.ioPool().execute(() -> {
-            generator.prepareNear(home[0], home[1]);
+            prepareStart(generator, home);
             generator.prepareFar(home[0], home[1]);
         });
         // Beside them, the little the horizon's quick stand-ins read, and the stand-ins themselves, ready for the first player.
         if (CubicLevel.of(level) instanceof ServerCubeWorld cubes) standIns(generator, cubes, home[0], home[1]);
+    }
+
+    /**
+     * Fetches the landing's data where arrivals start from. At the world's own home the far data is fetched behind it as
+     * the world loads, so only what the landing needs comes first, and the first player's wait shares the load's own
+     * fetch. A server spawn moved elsewhere has no far fetch behind it, and gets all of the near data.
+     */
+    public static void prepareStart(CubeGenerator generator, int[] start) {
+        generator.prepareNear(start[0], start[1], java.util.Arrays.equals(start, generator.arrival()));
+    }
+
+    /**
+     * Fetches a landing's data, then sets off the horizon's stand-ins if the trip is still {@code on}, and returns
+     * whether it is. Beside each other they shared the connection: over the United States the stand-ins took a third of
+     * it, and the traveller, who waits only for the landing's, stood in the old place seconds longer. So neither may
+     * those of a trip since replaced or called off, whose fetch ends beside the next trip's. Data that could not be had
+     * is no failure here ({@code prepareNear} logs it); one that throws ends the trip, and sets off nothing.
+     */
+    static boolean nearThenStandIns(Runnable near, java.util.function.BooleanSupplier on, Runnable standIns) {
+        near.run();
+        if (!on.getAsBoolean()) return false;
+        try { standIns.run(); }
+        catch (RuntimeException failure) { EarthPlatformMod.LOGGER.warn("Could not set off the far stand-ins", failure); }
+        return true;
     }
 
     /** Fetches the data of the far stand-ins round a place and makes them ahead of a player arriving there, off-thread. */
@@ -92,6 +116,7 @@ public final class CubicEvents {
         if (levelAccessor instanceof ServerLevel level && CubicLevel.of(level) instanceof ServerCubeWorld cubes) {
             cubes.tick();
             arrive(level, cubes);
+            TRIPS.check(); // after the arrivals, which let go of their cubes as they are called off
         }
     }
 
@@ -132,11 +157,15 @@ public final class CubicEvents {
         String why = whyCalledOff(player, start.from);
         if (why == null) return true;
         TRIPS.cancel(id);
-        if (!player.isRemoved()) {
-            source.sendFailure(Component.literal(why));
-            io.earthplatform.minecraft.cubic.play.EarthMap.failed(player);
-        }
+        tellCalledOff(source, player, why);
         return false;
+    }
+
+    /** One line on why a trip was called off, to whoever sent a player still here. */
+    private static void tellCalledOff(CommandSourceStack source, ServerPlayer player, String why) {
+        if (player.isRemoved()) return;
+        source.sendFailure(Component.literal(why));
+        io.earthplatform.minecraft.cubic.play.EarthMap.failed(player);
     }
 
     /** Whether a teleport put the player in {@code level} at {@code at}: false when something (a mod) stopped the move. */
@@ -345,9 +374,13 @@ public final class CubicEvents {
     /**
      * Server thread. A trip sets off whose first step (a random trip's search for land) is the
      * caller's: its token, which supersedes any trip the player was on, and the dimension it leaves
-     * from, both taken now, before that step.
+     * from, both taken now, before that step. From now on it is called off the tick the player
+     * leaves, dies or goes to another dimension, and {@code source} is told why if they are still here.
      */
-    public static TripStart beginTrip(ServerPlayer player) { return new TripStart(TRIPS.begin(player.getUUID()), player.level().dimension()); }
+    public static TripStart beginTrip(CommandSourceStack source, ServerPlayer player) {
+        ResourceKey<Level> from = player.level().dimension();
+        return new TripStart(TRIPS.begin(player.getUUID(), () -> whyCalledOff(player, from), why -> tellCalledOff(source, player, why)), from);
+    }
 
     /**
      * Server thread. Whether a trip begun with {@link #beginTrip} may go on: false when a newer
@@ -553,7 +586,7 @@ public final class CubicEvents {
         // workers have the cubes, so neither holds the server thread.
         net.minecraft.util.RandomSource random = net.minecraft.util.RandomSource.create(level.random.nextLong());
         source.sendSuccess(() -> Component.literal("Finding ground in the cubic world...").withStyle(ChatFormatting.GRAY), false);
-        landWhenFound(source, player, cubes, beginTrip(player), Double.NaN, Double.NaN, () -> scatter(cubes, landing(cubes, null), random), null, null, stand -> {
+        landWhenFound(source, player, cubes, beginTrip(source, player), Double.NaN, Double.NaN, () -> scatter(cubes, landing(cubes, null), random), null, null, stand -> {
             tellPlace(source, cubes, BlockPos.containing(stand));
             String credits = cubes.generator().credits();
             if (!credits.isEmpty()) source.sendSuccess(() -> Component.literal(credits).withStyle(ChatFormatting.GRAY), false);
@@ -647,7 +680,7 @@ public final class CubicEvents {
             return 0;
         }
         // This trip supersedes any the player was on: their older fetches and arrival are dropped from now.
-        TripStart setOff = begun != null ? begun : beginTrip(player);
+        TripStart setOff = begun != null ? begun : beginTrip(source, player);
         int[] target = earth.block(latitude, longitude);
         int[] view = Double.isNaN(viewLatitude) ? null : earth.block(viewLatitude, viewLongitude);
         source.sendSuccess(() -> Component.literal("Fetching terrain around " + earth.place(target[0], target[1]) + "...").withStyle(ChatFormatting.GRAY), false);
@@ -659,13 +692,16 @@ public final class CubicEvents {
             // A famous place lands within sight of its view, which may stand kilometres off the point: fetch about there.
             boolean famous = !Double.isNaN(viewLatitude);
             int[] centre = famous ? withinSight(target, view) : target;
-            // The horizon's stand-ins meanwhile, so they are made by the time the player lands.
-            standIns(earth, cubes, centre[0], centre[1]);
-            earth.prepareNear(centre[0], centre[1]);
+            // A trip replaced or called off meanwhile (a world that closes calls them all off) goes no further: its
+            // stand-ins, search and far data would only share the connection with the next one's. Its spot is dropped.
+            java.util.function.BooleanSupplier on = () -> TRIPS.current(player.getUUID(), setOff.token);
+            if (!nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1], true), on, () -> standIns(earth, cubes, centre[0], centre[1])))
+                return centre;
             long prepared = System.nanoTime();
             String fetched = Downloads.since(before);
             before = Downloads.totals();
             int[] spot = landing(earth, centre, famous ? 2048 : 256, famous);
+            if (!on.getAsBoolean()) return centre;
             // The first real far ground round the spot, made while the cubes there are: sent with the landing (see sendWarmed).
             cubes.far().warmGround(spot[0], spot[1]);
             long landed = System.nanoTime();
@@ -695,7 +731,7 @@ public final class CubicEvents {
             source.sendFailure(Component.literal("The cubic world is missing from this save."));
             return 0;
         }
-        landWhenFound(source, player, cubes, beginTrip(player), Double.NaN, Double.NaN, find, view, fare, landed);
+        landWhenFound(source, player, cubes, beginTrip(source, player), Double.NaN, Double.NaN, find, view, fare, landed);
         return 1;
     }
 

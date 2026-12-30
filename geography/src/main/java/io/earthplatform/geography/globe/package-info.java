@@ -23,6 +23,8 @@
  *       {@link io.earthplatform.geography.globe.RemaSource} and brought to the EGM96 geoid.</li>
  *   <li>{@link io.earthplatform.geography.globe.HrdemElevation} ({@code hrdem-2m-v1}): Canada's lidar
  *       from NRCan's HRDEM 2 m mosaic on Canada Atlas Lambert, read at 8 m and coarser near the player.</li>
+ *   <li>{@link io.earthplatform.geography.globe.IslandsDemElevation} ({@code islandsdem-v1}): Iceland at 2 m from
+ *       ÍslandsDEM on its Lambert grid, whose Zstandard blocks {@code Zstd} reads.</li>
  *   <li>{@link io.earthplatform.geography.globe.MercatorTileLayer}: national sources served on the
  *       composite's own Web Mercator grid, asked only inside their
  *       {@link io.earthplatform.geography.globe.TileCoverage} lists:
