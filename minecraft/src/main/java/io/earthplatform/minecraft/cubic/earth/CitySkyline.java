@@ -7,6 +7,8 @@ import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.far.Far;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
@@ -39,6 +41,8 @@ final class CitySkyline implements CityHeightSource {
     private static final double LEAST = 0.5, SPREAD = 0.45;
     /** Cells looked at on each side for the neighbourhood. */
     private static final int AROUND = 2;
+    /** Map cells read past the places a column covers. */
+    private static final int MARGIN = AROUND + 1;
     /** Land cover says built up and the map holds nothing: yards, sheds and new small houses, not towers. */
     private static final double SMALL_TOWN = 4, SMALL_TOWN_SPREAD = 3;
     private static final int LOWEST = 3;
@@ -67,6 +71,9 @@ final class CitySkyline implements CityHeightSource {
     private final GlobeProjection grid;
     private final BuildingHeightMap map;
     private final BooleanSupplier onTick;
+    /** The sheets that columns asked about by {@link #ready} still wait for. */
+    private final Map<Long, long[]> waiting = new ConcurrentHashMap<>();
+    private static final int MOST_WAITING = 1 << 15;
 
     /** @param onTick whether the calling thread is the server's, which never waits */
     CitySkyline(GlobeProjection grid, BuildingHeightMap map, BooleanSupplier onTick) {
@@ -85,34 +92,47 @@ final class CitySkyline implements CityHeightSource {
      * column would need more of the map than memory keeps. Those keep the inferred skyline.
      */
     static boolean tooCoarse(GlobeProjection grid, int level) {
-        return (Far.SIZE + 2L << level) * grid.metresPerBlock() / METRES_PER_DEGREE > BuildingHeightMap.WIDEST_DEGREES;
+        return (((long) Far.SIZE << level) + 2 * past(level)) * grid.metresPerBlock() / METRES_PER_DEGREE
+                > (grid instanceof MercatorGrid ? BuildingHeightMap.WIDEST_DEGREES : WIDEST_TURNED);
     }
+
+    /**
+     * The same limit where the axes are not the map's, in degrees of latitude: a column may lie askew, and spans up to
+     * six times the longitude at 80 degrees. Some 3.6 metres to a block at level 8, so that a level is measured or not
+     * in every city alike.
+     */
+    private static final double WIDEST_TURNED = 0.15;
+
+    /** Blocks that the lots a column reads can reach past it: one voxel, or half of one and half a lot. */
+    private static int past(int level) { return Math.max(1 << level, LOT); }
 
     /**
      * A column's heights in the map as far as memory has them, or null where the column never uses any: too coarse, off
      * the map, or so near a pole that it spans too many degrees. Which of those it is never depends on what is loaded.
      */
     private BuildingHeightMap.Cells cells(int level, int cx, int cz, long patienceMillis) {
+        List<double[]> places = places(level, cx, cz);
+        if (places == null) return null;
+        BuildingHeightMap.Cells cells = map.cells(places, MARGIN, patienceMillis);
+        return cells.tooMany() ? null : cells;
+    }
+
+    private List<double[]> places(int level, int cx, int cz) {
         if (tooCoarse(grid, level)) return null;
-        int width = Far.SIZE << level;
-        // The 18 by 18 cells a column samples, which reach one voxel past it.
-        double west = (double) cx * width - (1 << level), north = (double) cz * width - (1 << level), side = width + (2 << level);
-        List<double[]> places;
+        int width = Far.SIZE << level, past = past(level);
+        double west = (double) cx * width - past, north = (double) cz * width - past, side = width + 2 * past;
         if (grid instanceof MercatorGrid mercator) {
             // Its axes are the map's, so two corners say it all.
             double edge = mercator.worldWidthBlocks() / 2, top = mercator.latitude(Math.max(north, -edge)), bottom = mercator.latitude(Math.min(north + side, edge));
             if (north >= edge || north + side <= -edge || Double.isNaN(top) || Double.isNaN(bottom)) return null;
-            places = List.of(new double[] {top, mercator.longitude(west)}, new double[] {bottom, mercator.longitude(west + side)});
-        } else {
-            places = new ArrayList<>(81);
-            for (int j = 0; j <= 8; j++) for (int i = 0; i <= 8; i++) {
-                GeoPoint p = grid.tryGeographic(west + side * i / 8, north + side * j / 8);
-                if (p != null) places.add(new double[] {p.latitude(), p.longitude()});
-            }
-            if (places.isEmpty()) return null;
+            return List.of(new double[] {top, mercator.longitude(west)}, new double[] {bottom, mercator.longitude(west + side)});
         }
-        BuildingHeightMap.Cells cells = map.cells(places, AROUND + 1, patienceMillis);
-        return cells.tooMany() ? null : cells;
+        List<double[]> places = new ArrayList<>(81);
+        for (int j = 0; j <= 8; j++) for (int i = 0; i <= 8; i++) {
+            GeoPoint p = grid.tryGeographic(west + side * i / 8, north + side * j / 8);
+            if (p != null) places.add(new double[] {p.latitude(), p.longitude()});
+        }
+        return places.isEmpty() ? null : places;
     }
 
     @Override public CityHeightSource column(int level, int cx, int cz, boolean real) {
@@ -126,10 +146,21 @@ final class CitySkyline implements CityHeightSource {
     }
 
     @Override public boolean ready(int level, int cx, int cz) {
-        BuildingHeightMap.Cells cells = cells(level, cx, cz, 0);
-        if (cells == null || cells.whole()) return true;
-        cells.request();
-        return false;
+        if (tooCoarse(grid, level)) return true;
+        if (!map.laidOut()) return false;
+        // Asked over and over for the same waiting columns, so where each lies on the map is worked out once.
+        long column = Far.key(level, cx, cz);
+        long[] sheets = waiting.get(column);
+        if (sheets == null) {
+            List<double[]> places = places(level, cx, cz);
+            sheets = places == null ? null : map.needs(places, MARGIN);
+            if (sheets == null) return true;
+            if (waiting.size() >= MOST_WAITING) waiting.clear();
+            waiting.put(column, sheets);
+        }
+        if (!map.ready(sheets)) return false;
+        waiting.remove(column);
+        return true;
     }
 
     /** One map cell, worked out once for a column. */

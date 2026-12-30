@@ -631,6 +631,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     private void fillFarColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets,
                                boolean materialize, boolean dense, boolean preview, FarGrid grid) {
         out.packet = null;
+        out.provisional = false;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
         Column cachedL0 = !preview && level == 0 ? column(columnX, columnZ) : null;

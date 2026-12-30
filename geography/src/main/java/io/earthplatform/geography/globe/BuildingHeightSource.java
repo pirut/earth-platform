@@ -328,6 +328,20 @@ public final class BuildingHeightSource implements AutoCloseable {
         return header;
     }
 
+    /** Whether the disk cache has a file for the header, or for the tile that holds a place on the map. */
+    boolean headerOnDisk() { return cache != null && Files.isRegularFile(cache.resolve("header.bin"), LinkOption.NOFOLLOW_LINKS); }
+
+    boolean onDisk(double latitude, double longitude) {
+        HeightTiff tiff = header;
+        if (tiff == null) return false;
+        long x = column(tiff.west(), tiff.cellWidth(), longitude), y = row(tiff.north(), tiff.cellHeight(), latitude);
+        // Past the map's edge there is nothing to read.
+        return x >= tiff.width() || y < 0 || y >= tiff.height() || cachedTile(y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth());
+    }
+
+    /** Whether the server can't be reached at all, which {@link HostBackoff} watches: it says at once when it is back. */
+    boolean unreachable() { return HostBackoff.isDown(file); }
+
     private float[] saved(HeightTiff tiff, long index) {
         float[] tile = remembered(index);
         if (tile == null && (tile = fromDisk(tiff, index)) != null) remember(index, tile);
@@ -519,7 +533,7 @@ public final class BuildingHeightSource implements AutoCloseable {
             throw replaced;
         } catch (IOException | RuntimeException failure) {
             // A host that can't be reached is watched by HostBackoff, which says at once when it is back.
-            if (!HostBackoff.isDown(file)) refused(2, LONGEST_PAUSE);
+            if (!unreachable()) refused(2, LONGEST_PAUSE);
             throw failure;
         }
         if (bytes == null) {
@@ -743,9 +757,9 @@ public final class BuildingHeightSource implements AutoCloseable {
         boolean read = bytes != null;
         if (!read) {
             byte[] both = new byte[length];
-            RangeFiles.all(List.of(
-                    () -> fetchInto(both, 0, offsets.position(first), split),
-                    () -> fetchInto(both, split, counts.position(first), length - split)));
+            // One after the other, so that a server that refuses the first is not asked for the second.
+            fetchInto(both, 0, offsets.position(first), split);
+            fetchInto(both, split, counts.position(first), length - split);
             bytes = both;
         }
         Piece piece = new Piece(new long[entries], new long[entries]);
