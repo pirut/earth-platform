@@ -35,7 +35,7 @@ then stored as known only where the heights bear it out:
    itself. The water is flooded up from the outlets over that surface.
 3. A piece is known only if the water falls by FALL metres (STREAM_FALL for a stream) from
    1.5 km above it to 1.5 km below it along the proposed direction, the piece itself does not
-   climb, and it is not a link between two channels that each fall on their own. Everything
+   climb, the heights before cleaning do not rise there, and it is not a link between two channels that each fall on their own. Everything
    else (flat water, hollows, rising readings, braid links) is stored as unknown.
 """
 import argparse
@@ -161,6 +161,8 @@ SMOOTH = 100  # Times the channel heights are averaged along the net.
 FLAT = 0.2  # Metres: a difference of level below this does not decide a direction.
 COASTAL = 30.0  # Ground metres from the coast within which a loose end is at the sea.
 NECK = 150.0  # Ground metres across which the middle of one area is rejoined, through its water.
+THIN = 15.0  # Ground metres: the cell in which one point stands for a piece of a middle when necks are sought.
+NECK_WAYS = 8  # Ways tried between two pieces, shortest first, for one that stays in the water.
 GAP = 1000.0  # Ground metres of mapped line that is always taken as part of the channel between two areas.
 BRIDGE = 10_000.0  # Ground metres of mapped line that may join one river area to the next.
 TREND = 1500.0  # Ground metres each way along the net over which the fall of the water is read.
@@ -169,7 +171,7 @@ FALL = 1.0  # Metres a measured channel must fall over that reach to have a know
 STREAM_FALL = 2.0  # The same for a mapped stream, whose height is one reading of the surface model.
 FLAT_FALL = 0.5  # Metres: below this a reach is reported as flat.
 # Kilometres of measured line that may be stored as unknown. The build fails above it.
-CEILING = math.inf
+CEILING = 2100.0
 
 
 def ground(y):
@@ -310,6 +312,37 @@ def medial_graph(polygon):
     return nodes, radius, np.vstack((edges, necks(polygon, nodes, edges)))
 
 
+def neck_candidates(nodes, piece, reach, cell):
+    """For each two pieces of a middle that come within reach, the shortest few ways from one to the other.
+
+    One node stands for its piece in each cell, and the neighbours are looked up a few at a time: all pairs of
+    nodes within reach in a large area would not fit in memory.
+    """
+    squares = np.floor(nodes / cell).astype(np.int64)
+    _, keep = np.unique(np.column_stack((piece, squares)), axis=0, return_index=True)
+    keep = np.sort(keep)
+    tree = cKDTree(nodes[keep])
+    best = {}
+    for start in range(0, len(keep), 500):
+        chunk = keep[start:start + 500]
+        found = tree.query_ball_point(nodes[chunk], reach)
+        a = np.repeat(chunk, [len(others) for others in found])
+        b = keep[np.fromiter((i for others in found for i in others), np.int64, len(a))]
+        other = piece[a] < piece[b]
+        a, b = a[other], b[other]
+        lengths = np.linalg.norm(nodes[a] - nodes[b], axis=1)
+        order = np.lexsort((b, a, lengths, piece[b], piece[a]))
+        a, b, lengths = a[order], b[order], lengths[order]
+        both = np.column_stack((piece[a], piece[b]))
+        first = np.flatnonzero(np.concatenate(([True], (both[1:] != both[:-1]).any(axis=1)))) if len(a) else []
+        for i, j in zip(first, [*first[1:], len(a)]):
+            ways = best.setdefault((int(both[i, 0]), int(both[i, 1])), [])
+            ways += [(float(lengths[k]), int(a[k]), int(b[k])) for k in range(i, min(j, i + NECK_WAYS))]
+            ways.sort()
+            del ways[NECK_WAYS:]
+    return [(a, b) for _, a, b in sorted(way for ways in best.values() for way in ways)]
+
+
 def necks(polygon, nodes, edges):
     """Edges that rejoin a middle broken where its area is too narrow to hold a point of it."""
     if not len(edges):
@@ -319,10 +352,7 @@ def necks(polygon, nodes, edges):
     if count == 1:
         return edges[:0]
     metre = ground(polygon.centroid.y)
-    pairs = cKDTree(nodes).query_pairs(NECK / metre, output_type="ndarray")
-    pairs = pairs[piece[pairs[:, 0]] != piece[pairs[:, 1]]]
-    lengths = np.linalg.norm(nodes[pairs[:, 0]] - nodes[pairs[:, 1]], axis=1)
-    pairs = pairs[np.lexsort((pairs[:, 1], pairs[:, 0], lengths))]
+    pairs = neck_candidates(nodes, piece, NECK / metre, THIN / metre)
     water = shapely.buffer(polygon, 2 / metre)
     shapely.prepare(water)
     joined, added = Sets(count), []
@@ -845,6 +875,8 @@ def judge(net, report):
         # A link between two channels: the other way round would fall just as well.
         link = (any(j != i for j in out[a]) and any(j != i for j in into[b])
                 and net.level[walk(net, b, into, 0, i)] - net.level[walk(net, a, out, 1, i)] >= need)
+        # The same reach read again from the surface model as it is, without cleaning.
+        raw = net.raw[high] - net.raw[low]
         if fall <= -FLAT_FALL or net.level[b] - net.level[a] > AGAINST:
             why = "the proposed direction runs uphill"
         elif fall < FLAT_FALL:
@@ -853,6 +885,8 @@ def judge(net, report):
             why = "too little fall to be sure"
         elif link:
             why = "a link between two channels"
+        elif raw <= -FLAT_FALL:
+            why = "the uncleaned heights disagree"
         else:
             why = "known"
         net.unknown[i] = why != "known"
@@ -861,10 +895,7 @@ def judge(net, report):
         if measured_:
             drains["sea" if sea[b] else "a lake or glacier" if lake[b] else "land"] += net.length[i] / 1000
         if why == "known":
-            # The same reach read again from the surface model as it is, without cleaning.
-            raw = net.raw[high] - net.raw[low]
-            check[kind, "rises over 2 m" if raw < -2 else "falls" if raw >= FLAT_FALL else "flat or rises up to 2 m"] \
-                += net.length[i] / 1000
+            check[kind, "fall" if raw >= FLAT_FALL else f"are flat, within {FLAT_FALL} m"] += net.length[i] / 1000
     report("measured line by where its water is led: " +
            ", ".join(f"{value:.0f} km {name}" for name, value in sorted(drains.items())))
     for (kind, why), value in sorted(figures.items()):
