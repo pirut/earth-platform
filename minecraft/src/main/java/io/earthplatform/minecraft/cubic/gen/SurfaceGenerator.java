@@ -353,9 +353,10 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         long key = columnKey(cx, cz);
         Column cached = columns.get(key);
         if (cached != null) return cached;
-        return RotatingCache.singleFlight(columnInflight, key, () -> {
+        Column column = RotatingCache.singleFlight(columnInflight, key, () -> {
             Column again = columns.get(key);
             if (again != null) return again;
+            int marks = WithoutData.count();
             int[] h = new int[18 * 18], w = new int[18 * 18], sample = new int[2];
             int x0 = cx << 4, z0 = cz << 4;
             for (int dz = -1; dz <= 16; dz++) for (int dx = -1; dx <= 16; dx++) {
@@ -379,10 +380,13 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 maxWater = Math.max(maxWater, Math.max(Math.max(w[d], w[17 * 18 + d]), Math.max(w[d * 18], w[d * 18 + 17])));
             }
             Column made = new Column(h, w, surface, layers, min, max, maxWater);
-            columns.putIfAbsent(key, made);
+            if (!WithoutData.markedSince(marks)) columns.putIfAbsent(key, made);
             maxGrounds.putIfAbsent(key, max);
             return made;
         });
+        // Not kept, so made without data: so is what a caller that only waited for it goes on to make.
+        if (!columns.containsKey(key)) WithoutData.mark();
+        return column;
     }
 
     /** The cube column's own lowest ground, from the column its cubes are made from. */

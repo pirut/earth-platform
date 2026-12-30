@@ -251,6 +251,21 @@ class EarthForestV2Test {
         }
     }
 
+    /** A forest asked while its canopy was refused is the clearing it turns out to be, on the thread that asked too. */
+    @Test void aColumnDecidedWithoutItsCanopyIsNotKept() throws Exception {
+        try (Forest at = temperate()) {
+            var reading = new AtomicInteger(CanopySource.NOT_LOADED);
+            EarthGenerator old = at.generator(2, (cx, cz) -> reading.get());
+            assertTrue(at.trees(old, 32).trunks() > 0, "forest while nothing says otherwise");
+            assertTrue(old.canopy(at.x, at.z) != 0);
+            reading.set(2);
+            EarthGenerator fresh = at.generator(2, (cx, cz) -> reading.get());
+            assertEquals(0, fresh.canopy(at.x, at.z), "a clearing");
+            assertEquals(0, old.canopy(at.x, at.z), "the near memo");
+            assertEquals(at.trees(fresh, 32), at.trees(old, 32), "columns and tree lists");
+        }
+    }
+
     /** A far column that lacked its canopy and its fields waits for both; one that lacked its canopy alone for that. */
     @Test void aGuessWaitsForWhatItsColumnLacked(@TempDir Path cache) throws Exception {
         var open = new AtomicReference<>(new CountDownLatch(0));

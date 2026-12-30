@@ -224,8 +224,7 @@ final class Trees {
         }
         if (upperBound <= baseTop || y0 > upperBound) return false;
         if (ceilings.size() > MemoryPressure.scaled(32768)) ceilings.clear();
-        int top = ceilings.computeIfAbsent(key, k -> computeOverhangTop(cx, cz, baseTop));
-        return y0 <= top;
+        return y0 <= keptWithData(ceilings, key, () -> computeOverhangTop(cx, cz, baseTop));
     }
 
     /**
@@ -239,8 +238,18 @@ final class Trees {
         Integer cached = treeCeilings.get(key);
         if (cached != null) return y0 <= cached;
         if (treeCeilings.size() > MemoryPressure.scaled(32768)) treeCeilings.clear();
-        int top = treeCeilings.computeIfAbsent(key, k -> computeTreeTop(cx, cz, colMax));
-        return y0 <= top;
+        return y0 <= keptWithData(treeCeilings, key, () -> computeTreeTop(cx, cz, colMax));
+    }
+
+    /** As {@code computeIfAbsent}, but a value made {@link WithoutData} is only given back, not kept. */
+    private static int keptWithData(ConcurrentHashMap<Long, Integer> cache, long key, java.util.function.IntSupplier make) {
+        int[] made = new int[1];
+        Integer kept = cache.computeIfAbsent(key, k -> {
+            int marks = WithoutData.count();
+            made[0] = make.getAsInt();
+            return WithoutData.markedSince(marks) ? null : made[0];
+        });
+        return kept != null ? kept : made[0];
     }
 
     private int computeOverhangTop(int cx, int cz, int baseTop) {
@@ -352,9 +361,10 @@ final class Trees {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         Planted[] cached = chunks.get(key);
         if (cached != null) return cached;
-        return RotatingCache.singleFlight(chunkInflight, key, () -> {
+        Planted[] planted = RotatingCache.singleFlight(chunkInflight, key, () -> {
             Planted[] again = chunks.get(key);
             if (again != null) return again;
+            int marks = WithoutData.count();
             List<Planted> trees = new ArrayList<>();
             boolean colCached = gen.hasColumnCached(cx, cz);
             for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
@@ -410,9 +420,11 @@ final class Trees {
                 trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, soil));
             }
             Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
-            chunks.putIfAbsent(key, made);
+            if (!WithoutData.markedSince(marks)) chunks.putIfAbsent(key, made);
             return made;
         });
+        if (!chunks.containsKey(key)) WithoutData.mark(); // as for columns
+        return planted;
     }
 
     /**
@@ -496,6 +508,7 @@ final class Trees {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
         Planted[] cached = giants.get(key);
         if (cached != null) return cached;
+        int marks = WithoutData.count();
         List<Planted> trees = new ArrayList<>();
         int x0 = cx << 4, z0 = cz << 4;
         for (int gz = Math.floorDiv(z0, GIANT_CELL); gz <= Math.floorDiv(z0 + 15, GIANT_CELL); gz++)
@@ -524,7 +537,7 @@ final class Trees {
             }
         Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
         if (giants.size() > 32768) giants.clear();
-        giants.putIfAbsent(key, made);
+        if (!WithoutData.markedSince(marks)) giants.putIfAbsent(key, made);
         return made;
     }
 

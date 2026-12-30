@@ -34,6 +34,7 @@ import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.Strata;
 import io.earthplatform.minecraft.cubic.gen.Towers;
+import io.earthplatform.minecraft.cubic.gen.WithoutData;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
 import it.unimi.dsi.fastutil.HashCommon;
@@ -6301,11 +6302,13 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!forestV2) return mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         ColumnMemo memo = columnMemo.get();
         memo.cleared = memo.dwarfPines = false;
+        int marks = WithoutData.count();
         Surface made = mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         if (voxel == 1 && !quick()) {
             memo.nearX = x;
             memo.nearZ = z;
-            memo.nearY = y;
+            // No ground is that low: what was found without data answers this once and is looked for again.
+            memo.nearY = WithoutData.markedSince(marks) ? Integer.MIN_VALUE : y;
             memo.nearWater = water;
             memo.nearSlope = slope;
             memo.nearCleared = memo.cleared;
@@ -8460,7 +8463,10 @@ public class EarthGenerator extends SurfaceGenerator {
                 GeoPoint p = grid.tryGeographic((cx << 4) + 8, (cz << 4) + 8);
                 metres = p == null ? -1 : canopy.reading(p.latitude(), p.longitude(), CANOPY_OVERVIEW);
             }
-            if (metres == CanopySource.NOT_LOADED) return metres;
+            if (metres == CanopySource.NOT_LOADED) {
+                WithoutData.mark();
+                return metres;
+            }
             known = (byte) (metres < 0 ? 0 : Math.min(126, metres) + 1);
             canopyColumns.put(key, known);
         }

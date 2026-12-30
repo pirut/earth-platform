@@ -430,6 +430,9 @@ public final class CanopySource implements AutoCloseable {
     }
 
     private byte[] block(int tile, int overview, int row, int column) {
+        // A refused file's is known from its header alone, without the lock: every read of it comes here.
+        CompletableFuture<Header> known = headers.get(tile);
+        if (known != null && known.isDone() && !known.isCompletedExceptionally() && known.join() == Header.REFUSED) return REFUSED_BLOCK;
         long key = blockKey(tile, overview, row, column);
         synchronized (memory) {
             byte[] hit = memory.get(key);
