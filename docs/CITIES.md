@@ -32,17 +32,19 @@ The map has no shape for some famous things. In a new world with Cities & Roads 
 
 | Landmark | Travel command | What it stands on |
 | --- | --- | --- |
-| Statue of Liberty | `/earth goto 40.6880 -74.0435` | The mapped pedestal and fort. She is 46 m tall, 93 m with them, and faces southeast. |
+| Statue of Liberty | `/earth goto 40.6880 -74.0435` | The ground at her coordinates, with her granite pedestal and the eleven-pointed Fort Wood round it, in place of the map's blocks. She is 46 m tall, 93 m with them, and faces southeast. |
 | Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands. |
-| Sydney Opera House | `/earth goto -33.8590 151.2140` | A podium of its own from sea level up, in place of the flat block the map gives. |
+| Sydney Opera House | `/earth goto -33.8590 151.2140` | Sea level, on a podium of its own with the paved broadwalk and forecourt of Bennelong Point round it, in place of the flat block the map gives. |
 
-The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
+The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest, and so is the edge of its broadwalk. A landmark is left out where the world's ground is coarser than 2.5 m a block at its place, as heights stay real and it would be a pole there. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
 
 These drawings are made offline from the generated blocks and far voxels on the real ground. They are not screenshots:
 
 ![The Statue of Liberty from its front, its right, above and at an angle](images/landmarks/statue-of-liberty-near.png)
 ![Christ the Redeemer from his front, his right, above and at an angle](images/landmarks/christ-the-redeemer-near.png)
 ![The Sydney Opera House from the north, the east, above and at an angle](images/landmarks/sydney-opera-house-near.png)
+
+![Fort Wood and the foot of the pedestal from close by](images/landmarks/statue-of-liberty-fort.png)
 
 The [same folder](images/landmarks) has them close up and at far levels 1 to 6.
 
