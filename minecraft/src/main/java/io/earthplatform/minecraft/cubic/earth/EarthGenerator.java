@@ -2879,7 +2879,7 @@ public class EarthGenerator extends SurfaceGenerator {
         });
     }
 
-    private Long2IntOpenHashMap computeStrayCell(int cx, int cz) {
+    Long2IntOpenHashMap computeStrayCell(int cx, int cz) {
         double minLat, maxLat, minLon, maxLon;
         if (mercator != null) {
             GeoPoint a = mercator.geographic(cx * (double) WATER_CELL, cz * (double) WATER_CELL);
@@ -2905,17 +2905,40 @@ public class EarthGenerator extends SurfaceGenerator {
         long rows = 180L * WorldCoverSource.PIXELS_PER_DEGREE;
         long top = Math.max(0, row(maxLat) - STRAY_MARGIN), left = column(minLon) - STRAY_MARGIN;
         long hLong = Math.min(rows - 1, row(minLat) + STRAY_MARGIN) - top + 1;
-        long wLong = column(maxLon) + STRAY_MARGIN - left + 1;
+        long right = column(maxLon) + STRAY_MARGIN, wLong = right - left + 1;
         if (mercator == null && (hLong <= 0 || wLong <= 0 || hLong * wLong > 200_000)) {
             return new Long2IntOpenHashMap();
         }
         int height = (int) hLong;
-        int width = (int) wLong;
+        Long2IntOpenHashMap stray = new Long2IntOpenHashMap();
+        // A cell the date line crosses has its corners at both ends of the world, and was surveyed from one to
+        // the other all the way round: more memory than most heaps have. Only those two ends are ever asked for.
+        if (mercator != null && maxLon - minLon > 180) {
+            for (long[] end : strayEnds(left, right, column(minLon), column(maxLon))) straySearch(cx, cz, top, height, end[0], end[1], stray);
+        } else {
+            straySearch(cx, cz, top, height, left, right, stray);
+        }
+        return stray;
+    }
+
+    /**
+     * The two ends of a date-line cell's survey from column {@code left} to {@code right}, which holds the cell's
+     * columns up to {@code east} and from {@code west}: each from the outer edge inward. A patch joining one of
+     * those columns to an end's inner cut has over {@value #STRAY_PIXELS} pixels, water either way, so every
+     * patch that can be asked for comes out as the whole survey has it.
+     */
+    static long[][] strayEnds(long left, long right, long east, long west) {
+        long reach = STRAY_MARGIN + STRAY_PIXELS + 2;
+        return new long[][]{{left, east + reach}, {west - reach, right}};
+    }
+
+    /** Adds to {@code stray} the patches of one window of pixels, columns {@code left} to {@code right}. */
+    void straySearch(int cx, int cz, long top, int height, long left, long right, Long2IntOpenHashMap stray) {
+        int width = (int) (right - left + 1);
         double ppd = WorldCoverSource.PIXELS_PER_DEGREE;
         byte[] codes = new byte[width * height];
         for (int j = 0; j < height; j++) for (int i = 0; i < width; i++)
             codes[j * width + i] = (byte) cover.code(90 - (top + j + 0.5) / ppd, (left + i + 0.5) / ppd - 180, 0);
-        Long2IntOpenHashMap stray = new Long2IntOpenHashMap();
         boolean[] seen = new boolean[codes.length];
         int[] patch = new int[STRAY_PIXELS + 1];
         int[] queue = new int[codes.length];
@@ -2982,7 +3005,6 @@ public class EarthGenerator extends SurfaceGenerator {
             if (below > lowest - STRAY_FALL) continue;
             for (int k = 0; k < size; k++) stray.put(pixelKey(top + patch[k] / width, left + patch[k] % width), best);
         }
-        return stray;
     }
 
     /** Whether the surface water record saw water often under at least {@value #TOWN_WET} of a patch's pixels. */
