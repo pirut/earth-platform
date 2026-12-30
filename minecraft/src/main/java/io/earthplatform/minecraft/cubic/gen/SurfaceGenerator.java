@@ -66,7 +66,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * tenths, else {@code broadleaf}. Plants: a roll in thousandths under {@code grass} gives grass
      * (or a fern when {@code ferns}), else under {@code flowers} a flower; on sand they are dead
      * bushes and cacti. {@code scrub} marks bare dirt that was coarse dirt in a world made without it, so
-     * dry-scrub plants still grow there as they would have on coarse dirt.
+     * dry-scrub plants still grow there as they would have on coarse dirt. No plant reads it under water; there Earth's
+     * generator marks with it a column of a lake or river that has a floe on it.
      */
     public record Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch,
                           int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
