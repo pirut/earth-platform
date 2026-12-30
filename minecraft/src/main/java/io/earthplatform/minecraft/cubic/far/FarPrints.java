@@ -143,6 +143,18 @@ final class FarPrints {
         }
     }
 
+    /**
+     * A column was made with a guess in it, which has no print of its own. While an edit waits for its remake, what the
+     * others held before it stays noted, and the remake is sent whatever it looks like.
+     */
+    void guessed(long key) {
+        Stripe s = stripe(key);
+        synchronized (s) {
+            if (s.before.containsKey(key)) s.differ.add(key);
+            else s.made.remove(key);
+        }
+    }
+
     /** An edited column no one holds is not remade; what it looked like before tells nothing about who asks for it next. */
     void dropped(long key) {
         Stripe s = stripe(key);

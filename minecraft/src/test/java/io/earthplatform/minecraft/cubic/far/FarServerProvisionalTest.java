@@ -973,6 +973,60 @@ class FarServerProvisionalTest {
         }
     }
 
+    /**
+     * While gold's remake is slow, another player's request makes a guess, is let go, and made again as the ground is. The
+     * gold is then saved once more, unchanged: its remake looks like all that is in memory, and the first has yet to see it.
+     */
+    @Test void aGuessDoesNotHideWhatOthersHoldFromAnEditBeingRemade(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer first = world.join(), second = world.join();
+            assertFalse(hasGold(only(world.ask(first, KEY))));
+            var go = new CountDownLatch(1);
+            world.land.print.set(go);
+            world.build();
+            world.server.tick(new ArrayList<>(world.players));
+            assertTrue(world.land.printing.await(60, TimeUnit.SECONDS), "the remake has its ground");
+            long end = System.nanoTime() + 60_000_000_000L;
+            world.land.data = Data.GUESSED;
+            world.server.request(second, new long[] {KEY});
+            for (; ((Queue<?>) field(world.server, "made")).isEmpty(); Thread.sleep(1)) assertTrue(System.nanoTime() < end, "no guess");
+            world.server.forget(second, new long[] {KEY});
+            world.land.data = Data.THERE;
+            world.server.request(second, new long[] {KEY});
+            for (; ((Queue<?>) field(world.server, "made")).size() < 2; Thread.sleep(1)) assertTrue(System.nanoTime() < end, "no real column");
+            world.server.tick(new ArrayList<>(world.players));
+            assertTrue(hasGold(only(columns(second))), "precondition: only the real one");
+            assertTrue(columns(first).isEmpty(), "precondition");
+            world.build();
+            go.countDown();
+            world.tick(3);
+            // Twice: the older remake shows it already, and is out of date.
+            var sent = columns(first);
+            assertFalse(sent.isEmpty(), "the first was never sent the gold");
+            for (var column : sent) assertTrue(hasGold(column));
+        }
+    }
+
+    /** The same with no remake under way: it found no data and waits to try again, which the second save makes needless. */
+    @Test void aGuessDoesNotHideWhatOthersHoldFromAnEditThatWaitsForData(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer first = world.join(), second = world.join();
+            assertFalse(hasGold(only(world.ask(first, KEY))));
+            world.land.data = Data.DOWN;
+            world.build();
+            world.tick(3);
+            assertFalse(((Map<?, ?>) field(world.server, "retries")).isEmpty(), "precondition");
+            world.land.data = Data.GUESSED;
+            assertTrue(has(only(world.ask(second, KEY)), Blocks.STONE));
+            world.land.data = Data.THERE;
+            assertTrue(has(only(world.ask(second, KEY)), Blocks.GRASS_BLOCK));
+            assertTrue(columns(first).isEmpty(), "precondition");
+            world.build();
+            world.tick(3);
+            assertTrue(hasGold(only(columns(first))));
+        }
+    }
+
     /** Random crossed requests, forgets, stalls, edits and data coming and going: each time it ends on the ground as it is. */
     @Test void noRunLeavesAPlayerWithAStaleColumn(@TempDir Path directory) throws Exception {
         try (World world = new World(directory)) {

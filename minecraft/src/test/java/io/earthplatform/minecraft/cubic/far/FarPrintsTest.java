@@ -116,6 +116,22 @@ class FarPrintsTest {
         assertTrue(pending.get());
     }
 
+    @Test void aGuessLeavesTheRecordOfAnEditThatWaits() {
+        FarPrints prints = new FarPrints();
+        prints.made(7, 100);
+        prints.edited(7, FORGET);
+        prints.guessed(7);
+        assertTrue(prints.isPending(7));
+        prints.madeSince(7, 101);
+        prints.made(7, 101);
+        prints.edited(7, FORGET);
+        assertFalse(prints.remadeSame(7, 101, () -> true), "one holds 100");
+        // With no edit waiting there is nothing to keep but the print, and that is not the guess's.
+        prints.guessed(7);
+        prints.edited(7, FORGET);
+        assertFalse(prints.remadeSame(7, 101, () -> true));
+    }
+
     @Test void thePrintsNotedAreBounded() {
         FarPrints prints = new FarPrints();
         for (long key = 0; key < 2L * FarPrints.MOST; key++) prints.remadeSame(key, 1, () -> true);

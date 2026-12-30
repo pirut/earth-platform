@@ -1431,7 +1431,7 @@ public final class FarServer {
             // Sent, but kept nowhere and with no print: what is made once the data is there must count as new.
             data.provisional = true;
             data.guessPrint = data.print();
-            prints.dropped(key);
+            prints.guessed(key);
         }
         else if (prints.isPending(key)) prints.madeSince(key, data.print());
         if (remote) data.wire(biomeIds);
