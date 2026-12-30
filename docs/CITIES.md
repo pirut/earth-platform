@@ -26,6 +26,18 @@ Its distant skyline (far levels 4–8 and quick previews) uses measured building
 
 `CitySkylineBench` in the tests draws these pictures and compares the skyline with the mapped buildings of eleven cities.
 
+## Landmarks
+
+The map has no shape for some famous things. In a new world with Cities & Roads on, Earth Platform draws its own, at their real coordinates, in real size and turned the real way, near by and at every distance they are tall enough for:
+
+| Landmark | Travel command | What it stands on |
+| --- | --- | --- |
+| Statue of Liberty | `/earth goto 40.6880 -74.0435` | The mapped pedestal and fort. She is 46 m tall, 93 m with them, and faces southeast. |
+| Christ the Redeemer | `/earth goto -22.9510 -43.2090` | The highest ground within 160 m of his coordinates. In the elevation data Corcovado's top lies about 125 m west of the real one and is lower, so that is where he stands. |
+| Sydney Opera House | `/earth goto -33.8590 151.2140` | A podium of its own from sea level up, in place of the flat block the map gives. |
+
+The models are original work, shaped from published measures. The heights of the Opera House's shells are estimates but for the highest. The choice is saved as `earth.landmarks=v1`; worlds made before it have none, and `-Dearthplatform.earth.landmarks=false` makes a new one without. To add a landmark, write its model and give it a line in `Landmark.ALL`. `LandmarkBench` in the tests draws them.
+
 ## Camera stops
 
 | Area | Travel command | Shot |

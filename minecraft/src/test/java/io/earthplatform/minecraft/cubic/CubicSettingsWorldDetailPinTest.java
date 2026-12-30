@@ -292,6 +292,41 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
+    void onlyNewCityWorldsGetLandmarksAndKeepTheirChoice() throws Exception {
+        String flag = "earthplatform.earth.landmarks", before = System.clearProperty(flag);
+        try {
+            Path wild = tempDir.resolve("wild-landmarks"), city = tempDir.resolve("city-landmarks"), off = tempDir.resolve("no-landmarks");
+            CubicSettings.pinEarth(wild, EarthSettings.defaults(), "", false);
+            assertNull(loadProps(wild).getProperty("earth.landmarks"));
+            CubicSettings.pinEarth(city, EarthSettings.defaults(), "", true);
+            assertEquals("v1", loadProps(city).getProperty("earth.landmarks"));
+            System.setProperty(flag, "false");
+            CubicSettings.pinEarth(off, EarthSettings.defaults(), "", true);
+            assertNull(loadProps(off).getProperty("earth.landmarks"));
+            // The save decides, not today's setting. A city world from before landmarks has no pin and stays as it is.
+            assertTrue(open(city).farFingerprint().contains(",landmarks=v1"));
+            System.setProperty(flag, "v1");
+            byte[] saved = Files.readAllBytes(off.resolve("generator.properties"));
+            assertFalse(open(off).farFingerprint().contains("landmarks"));
+            assertArrayEquals(saved, Files.readAllBytes(off.resolve("generator.properties")));
+            assertEquals(open(city).farFingerprint(), open(off).farFingerprint().replace(",cityStyle=", ",landmarks=v1,cityStyle="));
+            // A pin without cities means nothing.
+            Path stray = tempDir.resolve("stray-landmarks");
+            writeEarthProperties(stray, Map.of("earth.landmarks", "v1"));
+            assertEquals(EarthGenerator.class, open(stray).getClass());
+            System.setProperty(flag, "v2");
+            Path bad = tempDir.resolve("bad-landmarks");
+            assertThrows(IllegalStateException.class, () -> CubicSettings.pinEarth(bad, EarthSettings.defaults(), "", true));
+            assertFalse(Files.exists(bad.resolve("generator.properties")));
+            writeEarthProperties(bad, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", "horizon-v3", "earth.landmarks", "v2"));
+            assertThrows(IllegalStateException.class, () -> open(bad));
+        } finally {
+            if (before == null) System.clearProperty(flag);
+            else System.setProperty(flag, before);
+        }
+    }
+
+    @Test
     void onlyStreetsV4OpensTheBuildingHeightsAndAllItsWorldsShareThem() throws Exception {
         Path cache = tempDir.resolve("cache");
         for (String style : new String[]{"", "waterfront-v2", "horizon-v3", "streets-v4", "streets-v4"}) {

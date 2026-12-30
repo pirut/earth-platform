@@ -31,7 +31,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  * {@code EARTH_LANDMARK_ONLY} picks one by name.
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_LANDMARK_DRAWINGS", matches = ".+")
-class LandmarkDrawings {
+class LandmarkBench {
     private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_DRAWINGS", "."));
     private static final Path CACHE = Path.of(System.getenv().getOrDefault("EARTH_LANDMARK_CACHE", "."));
     private static final int SKY = 0xBFD9F2;
@@ -48,6 +48,58 @@ class LandmarkDrawings {
             Path world = Files.createTempDirectory(CACHE, "landmark-world");
             CubicSettings.pinEarth(world, EarthSettings.at(mark.latitude(), mark.longitude()), "", true);
             sheets(mark, (CityEarthGenerator) CubicSettings.open(world, 1234L, biomes));
+        }
+    }
+
+    /** What landmarks cost a place that has none, and one that has. */
+    @Test void cost() throws Exception {
+        CityStyleFixtureTest.bootstrap();
+        Path town = Files.createTempDirectory(CACHE, "landmark-town");
+        CityStyleFixtureTest.writeTown(town);
+        try (var land = CityStyleFixtureTest.land()) {
+            CityEarthGenerator[] cities = new CityEarthGenerator[2];
+            for (int i = 0; i < 2; i++) {
+                cities[i] = new CityEarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(0, 0), land.tiles, land.cover, null, null, null, null,
+                        town, false, CityEarthGenerator.Style.HORIZON_V3, null, i == 1);
+                cities[i].customTrees(true);
+                cities[i].enableShoreV1();
+            }
+            for (int level = 1; level <= 6; level++) {
+                double[] best = {1e9, 1e9};
+                for (int pass = 0; pass < 40; pass++) for (int i = 0; i < 2; i++) {
+                    long began = System.nanoTime();
+                    for (int k = 0; k < 9; k++) cities[i].farColumnCompact(level, k%3 - 1, k/3, new FarColumn());
+                    best[i] = Math.min(best[i], (System.nanoTime()-began)/9e6);
+                }
+                System.out.printf("level %d, no landmark near: %.3f ms a column without the choice, %.3f with it%n", level, best[0], best[1]);
+            }
+        }
+        Landmarks marks = new Landmarks(new io.earthplatform.geography.globe.MercatorGrid(1), EarthGenerator.SEA);
+        int n = 20_000_000, found = 0;
+        double each = 1e9;
+        for (int pass = 0; pass < 5; pass++) {
+            long began = System.nanoTime();
+            for (int i = 0; i < n; i++) if (marks.near(i*16, i*7, 16)) found++;
+            each = Math.min(each, (System.nanoTime()-began)/(double) n);
+        }
+        System.out.printf("test of a column against %d landmarks: %.1f ns (%d found)%n", Landmark.ALL.size(), each, found);
+        Landmarks.Ground flat = new Landmarks.Ground() {
+            @Override public int land(int x, int z) { return 66; }
+            @Override public int mappedTop(int x, int z, int height) { return Integer.MIN_VALUE; }
+        };
+        for (Landmark mark : Landmark.ALL) {
+            long began = System.nanoTime();
+            LandmarkModel model = mark.whole().get();
+            double made = (System.nanoTime()-began)/1e6;
+            double[] at = new io.earthplatform.geography.globe.MercatorGrid(1).toBlock(mark.latitude(), mark.longitude());
+            int x = (int) at[0] & ~15, z = (int) at[1] & ~15;
+            double best = 1e9;
+            for (int pass = 0; pass < 200; pass++) {
+                began = System.nanoTime();
+                marks.stamp(x, z, 1, flat);
+                best = Math.min(best, (System.nanoTime()-began)/1e6);
+            }
+            System.out.printf("%s: model made once in %.0f ms, %d kB; %.2f ms for a chunk in its middle%n", mark.id(), made, (model.runs()*3 + model.nx*model.nz*4)/1024, best);
         }
     }
 

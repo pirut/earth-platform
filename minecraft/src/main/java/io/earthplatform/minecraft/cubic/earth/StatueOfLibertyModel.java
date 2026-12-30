@@ -107,7 +107,9 @@ final class StatueOfLibertyModel {
             double a = Math.toRadians(i*27.0), sx = Math.sin(a), sy = Math.cos(a);
             b.line(sx*2.2, 33.6 + sy*.6, .9, sx*6.4, 33.6 + sy*4.6, 1.4 + sy*.6, copper, 2);
         }
-        b.line(0, .2, 0, 0, 33.6, 0, copper, 64);
+        b.line(0, .2, 0, 0, 33.6, 0, copper, 16);
+        // One voxel is all of her from here on, and as high as the torch.
+        b.line(0, .2, 0, 0, 45.9, 0, copper, 32, 64);
         b.line(5.0, 31.0, .3, 6.2, 41.8, 1.0, copper, 16);
         b.line(4.4, 27.5, .1, 5.0, 31.0, .3, copper, 16);
         b.line(6.2, 42.1, 1.0, 6.2, 45.8, 1.0, flame, 16);

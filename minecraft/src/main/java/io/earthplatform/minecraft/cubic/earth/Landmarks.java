@@ -233,7 +233,7 @@ final class Landmarks {
             int blocks = (model.rows+1)/2;
             int[] forced = null;
             for (LandmarkModel.Line line : model.lines) {
-                if (step > line.coarsest()) continue;
+                if (!line.in(step)) continue;
                 int parts = (int) Math.ceil(line.length()*4);
                 for (int k = 0; k <= parts; k++) {
                     double t = k/(double) parts, mx = line.x0() + t*(line.x1()-line.x0()), mz = line.z0() + t*(line.z1()-line.z0());

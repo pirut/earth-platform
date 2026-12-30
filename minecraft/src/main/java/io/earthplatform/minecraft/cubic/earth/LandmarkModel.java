@@ -23,10 +23,11 @@ final class LandmarkModel {
     }
 
     /**
-     * A thin part, as an arm or a ray. In voxels up to a given size it is drawn in every one its line goes through, so that
-     * it never breaks up or gets lost between their centres.
+     * A thin part, as an arm or a ray. In voxels from one size to another it is drawn in every one its line goes through, so
+     * that it never breaks up or gets lost between their centres.
      */
-    record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int coarsest) {
+    record Line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int finest, int coarsest) {
+        boolean in(int step) { return step >= finest && step <= coarsest; }
         double length() { return Math.sqrt((x1-x0)*(x1-x0) + (y1-y0)*(y1-y0) + (z1-z0)*(z1-z0)); }
     }
 
@@ -170,7 +171,10 @@ final class LandmarkModel {
         }
 
         Builder line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int coarsest) {
-            lines.add(new Line(x0, y0, z0, x1, y1, z1, matter, coarsest));
+            return line(x0, y0, z0, x1, y1, z1, matter, 1, coarsest);
+        }
+        Builder line(double x0, double y0, double z0, double x1, double y1, double z1, int matter, int finest, int coarsest) {
+            lines.add(new Line(x0, y0, z0, x1, y1, z1, matter, finest, coarsest));
             return this;
         }
 

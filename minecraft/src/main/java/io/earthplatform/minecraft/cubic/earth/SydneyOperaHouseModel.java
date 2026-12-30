@@ -13,7 +13,8 @@ final class SydneyOperaHouseModel {
     private SydneyOperaHouseModel() {}
 
     static final double SPHERE = 75.2;
-    private static final double DECK = 13;
+    /** The highest shell and the top of the podium over the sea. */
+    private static final double HEIGHT = 67, DECK = 13;
 
     /** The edge of the podium. */
     private static final double[] PODIUM = {
@@ -27,7 +28,7 @@ final class SydneyOperaHouseModel {
             {10,27,-38, -1,35,-61, -7,DECK,-46, 15,DECK,-53}, {11,27,-36, 25,54,-2, 2,DECK,-7, 37,DECK,-22},
             {23,26,-8, 32,45,12, 7,DECK,9, 47,DECK,-7}, {30,19,5, 40,35,28, 16,DECK,22, 50,DECK,7},
             // The concert hall.
-            {-31,30,-36, -32,45,-73, -47,DECK,-57, -16,DECK,-58}, {-30,30,-34, -28,67,10, -54,DECK,-8, -5,DECK,-10},
+            {-31,30,-36, -32,45,-73, -47,DECK,-57, -16,DECK,-58}, {-30,30,-34, -28,HEIGHT,10, -54,DECK,-8, -5,DECK,-10},
             {-29,28,2, -28,56,28, -56,DECK,12, -1,DECK,10}, {-29,21,24, -28,43,52, -52,DECK,32, -4,DECK,33}
     };
 
@@ -35,7 +36,7 @@ final class SydneyOperaHouseModel {
     private static final double[][] SPINES = {{-31,-54, -29,30, 17, 29}, {5,-46, 32,10, 13, 25}, {-55,-86, -54,-68, 9, 20}};
 
     static LandmarkModel whole() {
-        Builder b = new Builder(-84, 58, 0, 67, -128, 58, true);
+        Builder b = new Builder(-84, 58, 0, HEIGHT, -128, 58, true);
         int granite = b.matter(Matter.of(Blocks.WHITE_TERRACOTTA, Blocks.WHITE_TERRACOTTA, 2)), window = b.matter(Blocks.BROWN_TERRACOTTA);
         int tile = b.matter(Matter.of(Blocks.SMOOTH_QUARTZ, Blocks.SMOOTH_QUARTZ, 12)), rib = b.matter(Matter.of(Blocks.WHITE_CONCRETE, Blocks.SMOOTH_QUARTZ, 12));
         int glass = b.matter(Matter.of(Blocks.BROWN_STAINED_GLASS, Blocks.GRAY_CONCRETE, 1)), hall = b.matter(Matter.of(Blocks.BLACK_CONCRETE, Blocks.GRAY_CONCRETE, 1));
@@ -53,8 +54,13 @@ final class SydneyOperaHouseModel {
             half(b, back, tip, new double[] {s[6], s[7], s[8]}, tile, rib, glass, hall);
             half(b, back, tip, new double[] {s[9], s[10], s[11]}, tile, rib, glass, hall);
         }
-        b.line(-30, DECK, 0, -30, 60, 0, tile, 64);
-        b.line(18, DECK, -18, 18, 42, -18, tile, 64);
+        // The very tips are thinner than a block of a small world. Far away the highest one is all that counts.
+        for (double[] s : SHELLS) {
+            double back = Math.signum(s[5]-s[2]);
+            b.line(s[3], s[4]-1.5, s[5]-back*.8, s[3], s[4]-.1, s[5]-back*.3, tile, s[4] == HEIGHT ? 8 : 2);
+        }
+        b.line(-28, DECK, 6, -28, HEIGHT-.1, 6, tile, 16, 64);
+        b.line(18, DECK, -18, 18, 42, -18, tile, 16, 64);
         return b.build();
     }
 
