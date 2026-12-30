@@ -460,7 +460,7 @@ class CubicSettingsWorldDetailPinTest {
         assertEquals("v2".equals(forest), earth.forestV2());
         String stamp = "";
         if (!relief.isEmpty()) stamp = "relief=" + relief;
-        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.1" : shore);
+        if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + (shore.equals("v2") ? "v2.2" : shore);
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
