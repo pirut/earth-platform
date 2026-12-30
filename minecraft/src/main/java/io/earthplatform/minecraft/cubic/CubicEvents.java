@@ -49,7 +49,7 @@ public final class CubicEvents {
         // On the IO pool: downloads wait on the network, which must not hold up world generation workers.
         // The cubes' data first, which the first arrival waits on, then the far levels'.
         Util.ioPool().execute(() -> {
-            generator.prepareNear(home[0], home[1]);
+            generator.prepareNear(home[0], home[1], true);
             generator.prepareFar(home[0], home[1]);
         });
         // Beside them, the little the horizon's quick stand-ins read, and the stand-ins themselves, ready for the first player.
@@ -669,7 +669,7 @@ public final class CubicEvents {
             // A famous place lands within sight of its view, which may stand kilometres off the point: fetch about there.
             boolean famous = !Double.isNaN(viewLatitude);
             int[] centre = famous ? withinSight(target, view) : target;
-            nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1]), () -> standIns(earth, cubes, centre[0], centre[1]));
+            nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1], true), () -> standIns(earth, cubes, centre[0], centre[1]));
             long prepared = System.nanoTime();
             String fetched = Downloads.since(before);
             before = Downloads.totals();

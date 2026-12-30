@@ -298,6 +298,8 @@ class EarthShorelineTest {
         final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> terrariumAsked = new ConcurrentHashMap<>();
         /** Told of each elevation tile asked for (zoom/x/y) before it is served, and may hold it up; false refuses it. */
         volatile java.util.function.Predicate<String> terrariumGate = key -> true;
+        /** Every land cover block asked for, as overview/row/column. */
+        final java.util.Set<String> coverAsked = ConcurrentHashMap.newKeySet();
         final URI terrariumBase, coverBase;
         /** Every elevation tile asked for so far, by zoom, column and row. */
         final ConcurrentHashMap<String, byte[]> pngCache = new ConcurrentHashMap<>();
@@ -338,6 +340,13 @@ class EarthShorelineTest {
             this.coverBase = base.resolve("worldcover/");
             this.cover = new WorldCoverSource(coverBase, null, true, 64, 8, Duration.ofSeconds(10));
             this.generator = new EarthGenerator(1234L, biomeRegistry, settings, tiles, cover, null, null);
+        }
+
+        /** The full-detail land cover block (see {@link #coverAsked}) under a place this far from home. */
+        String coverBlock(int dx, int dz) {
+            GeoPoint at = grid.geographic(homeX + dx, homeZ + dz);
+            return "0/" + (int) ((squareSouth + WorldCoverSource.SQUARE - at.latitude()) * WorldCoverSource.PIXELS_PER_DEGREE / BLOCK_SIZE)
+                    + "/" + (int) ((at.longitude() - squareWest) * WorldCoverSource.PIXELS_PER_DEGREE / BLOCK_SIZE);
         }
 
         void ground(int dx, int dz, int[] out) {
@@ -428,6 +437,7 @@ class EarthShorelineTest {
             } else {
                 int id = (int) ((start - HEADER_OFFSET) / BLOCK_BYTES);
                 int[] meta = blockMeta[id];
+                coverAsked.add(meta[0] + "/" + meta[1] + "/" + meta[2]);
                 slice = renderWorldCoverBlock(meta[0], meta[1], meta[2]);
             }
             exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + (start + slice.length - 1) + "/" + (HEADER_OFFSET + (long) blockMeta.length * BLOCK_BYTES));

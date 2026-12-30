@@ -185,7 +185,7 @@ class FirstVisitBench {
         int[] centre = earth.block(latitude, longitude);
         // EARTH_VISIT_SEARCH=256 is a plain latitude and longitude's travel (/cubes goto), whose search stays close by.
         int search = Integer.parseInt(env.getOrDefault("EARTH_VISIT_SEARCH", "2048"));
-        CubicEvents.nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1]), previewPrepare::start);
+        CubicEvents.nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1], true), previewPrepare::start);
         double prepared = seconds(t0);
         String nearData = Downloads.since(before);
         var landing = CubicEvents.class.getDeclaredMethod("landing", io.earthplatform.minecraft.cubic.gen.CubeGenerator.class, int[].class, int.class, boolean.class);

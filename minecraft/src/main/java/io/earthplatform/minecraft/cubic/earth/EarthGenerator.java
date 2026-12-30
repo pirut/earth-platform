@@ -8094,30 +8094,40 @@ public class EarthGenerator extends SurfaceGenerator {
      * generator's own retries. Elevation tiles, climate and land cover all load at once rather
      * than one after another, as each spends most of its time waiting on the network.
      */
-    @Override public void prepare(int x, int z) { prepare(x, z, Double.MAX_VALUE, false); }
+    @Override public void prepare(int x, int z) { prepare(x, z, Double.MAX_VALUE, false, false); }
 
     /**
      * Fetches what {@link #prepare} does and the far levels' climate as far as they reach, for a
      * player arriving: over a new place the far columns waited on it longer than on all their other
      * data together, a row at a time.
      */
-    @Override public void prepareFar(int x, int z) { prepare(x, z, Double.MAX_VALUE, true); }
+    @Override public void prepareFar(int x, int z) { prepare(x, z, Double.MAX_VALUE, true, false); }
 
-    /** How far {@link #prepareNear} fetches: the cubes about a player and the far levels' first squares. */
+    /**
+     * How far {@link #prepareNear} fetches most of its data. Some goes further, as far as something near by reads it:
+     * see the reaches below, and those of the land cover in {@link #fetchArea}.
+     */
     private static final double NEAR_REACH = 3500;
     /** How far from its point a famous place's landing may be searched for, and a little more. */
     private static final double LANDING_REACH = 2300;
     /** How far round a place the water survey reads. */
     private static final double WATER_REACH = 8800;
 
+    /** How far from a column a volcanic cone is looked for, its foot included: see {@link #coneOf}. */
+    private static final double CONE_REACH = 15_536;
+    /** How far from a column the ground is looked at for a mire's levelness: see {@link #levelCell}. */
+    private static final double MIRE_REACH = 2_300;
+
     /** How far round a place the cubes' rock layers look for dry country, and no further than the climate fetched for them. */
     private double dryReach(int x, int z) { return Math.min(24000, NEAR_REACH + Strata.dryReach(grid.groundMetresPerBlock(x, z))); }
 
     /**
-     * Fetches only what the cubes about a point and the search for a landing there read, so a
-     * traveller can arrive before the far levels' data is in; {@link #prepare} fetches the rest.
+     * Fetches what the cubes about a point, the search for a landing there and the far levels' first columns read, or
+     * with {@code awaited} the landing's alone, so that a traveller can arrive before the far levels' data is in:
+     * {@link #prepareFar} then fetches the rest. A place got ready for later ({@code /earth preload}), or with no far
+     * fetch behind it, asks for all of it.
      */
-    @Override public void prepareNear(int x, int z) { prepare(x, z, NEAR_REACH, false); }
+    @Override public void prepareNear(int x, int z, boolean awaited) { prepare(x, z, NEAR_REACH, false, awaited); }
 
     /**
      * {@code -Dearthplatform.earth.prepareLog=true} logs, after each fetch here, when its last pieces came in and how
@@ -8125,11 +8135,11 @@ public class EarthGenerator extends SurfaceGenerator {
      */
     private static final boolean PREPARE_LOG = Boolean.getBoolean("earthplatform.earth.prepareLog");
 
-    record Preparation(int x, int z, double reach, boolean far) {}
+    record Preparation(int x, int z, double reach, boolean far, boolean awaited) {}
     private final ConcurrentHashMap<Preparation, CompletableFuture<Void>> preparations = new ConcurrentHashMap<>();
 
-    private void prepare(int x, int z, double most, boolean far) {
-        prepareOnce(preparations, new Preparation(x, z, most, far), () -> fetchArea(x, z, most, far));
+    private void prepare(int x, int z, double most, boolean far, boolean awaited) {
+        prepareOnce(preparations, new Preparation(x, z, most, far, awaited), () -> fetchArea(x, z, most, far, awaited));
     }
 
     static void prepareOnce(ConcurrentHashMap<Preparation, CompletableFuture<Void>> flights, Preparation request, Runnable fetch) {
@@ -8145,7 +8155,8 @@ public class EarthGenerator extends SurfaceGenerator {
         });
     }
 
-    private void fetchArea(int x, int z, double most, boolean far) {
+    /** @param awaited whether someone waits for a landing here, with the far levels' own fetch to follow: theirs is left to that */
+    private void fetchArea(int x, int z, double most, boolean far, boolean awaited) {
         record Tile(int zoom, int x, int y) {}
         List<Runnable> loads = new ArrayList<>();
         long began = System.nanoTime();
@@ -8168,16 +8179,23 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean near = most <= NEAR_REACH;
         for (int level = 1; level <= 6; level++) {
             // A zoom between the cubes' own and the towers' is read by far columns alone: a traveller does not wait for it.
-            if (near && zoom(level) < zoom(1) && zoom(level) > TOWER_ZOOM) continue;
+            if (awaited && zoom(level) < zoom(1) && zoom(level) > TOWER_ZOOM) continue;
             zooms.merge(zoom(level), Math.min(most, 275.0 * (1 << level)), Math::max);
         }
         // The search for a landing reads the ground this far out at the finest zoom: fetched here together, not one by one.
         zooms.merge(zoom(1), LANDING_REACH, Math::max);
         // Tiles read as they are, without the ground under towns: a traveller waits for no more than is read there.
         Map<Integer, Double> plainZooms = new TreeMap<>();
-        (near ? plainZooms : zooms).merge(WATER_ZOOM, WATER_REACH, Math::max);
-        // The rock layers look for dry country by the climate at these tiles' heights, as far as the climate below.
-        if (near && climate != null) plainZooms.put(FAR_ZOOM, dryReach(x, z));
+        (awaited ? plainZooms : zooms).merge(WATER_ZOOM, WATER_REACH, Math::max);
+        // A water level is held against the ground at that zoom too, wherever the search may look.
+        zooms.merge(WATER_ZOOM, LANDING_REACH, Math::max);
+        if (near) {
+            // Volcanic cones are told by these tiles kilometres off, and the rock layers look for dry country by the
+            // climate at their heights, as far as the climate below.
+            plainZooms.put(FAR_ZOOM, Math.max(LANDING_REACH + CONE_REACH, climate == null ? 0 : dryReach(x, z)));
+            // Mires are told by the ground itself.
+            zooms.merge(FAR_ZOOM, LANDING_REACH + MIRE_REACH, Math::max);
+        }
         // Open sea in the detail tiles reads the bathymetry's coarser zoom, which towers and the shore ask for at once.
         zooms.merge(GlobalElevation.BATHYMETRY_ZOOM, WATER_REACH, Math::max);
         Set<Tile> asked = new HashSet<>();
