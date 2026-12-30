@@ -412,11 +412,15 @@ public class EarthGenerator extends SurfaceGenerator {
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
+        /** What footpaths are laid in, by cell of {@link #LEDGE_CELL} blocks: a rock, or NO_LEDGE for their own surface. */
+        final long[] ledgeKeys = new long[LEDGE_MEMO];
+        final Object[] ledges = new Object[LEDGE_MEMO];
         /** Null, or the tests of what {@link #near} found lacking. */
         @Nullable List<java.util.function.BooleanSupplier> nearLacked;
 
         ColumnMemo() {
             Arrays.fill(strataKeys, Long.MIN_VALUE);
+            Arrays.fill(ledgeKeys, Long.MIN_VALUE);
         }
     }
 
@@ -6775,7 +6779,10 @@ public class EarthGenerator extends SurfaceGenerator {
             Surface ground = imageryGround == null || built || farming != null && farming.standsOnGrass(x, z) ? covered
                     : imageryGround.apply(covered, code, x, z, local.zone(), steep, voxel, (mix(x, 0x494D47L, z) >>> 11) * 0x1.0p-53);
             if (reliefV3 && rock == null && ground != null) ground = summerDrySoil(ground, code, local, x, z, voxel);
-            if (reliefV3 && rock == null && ground != null && !built) ground = faces(ground, local, x, z, steps, voxel);
+            if (reliefV3 && rock == null && ground != null && !built) {
+                ground = alpineTurf(ground, code, local, x, z, y, steep, roll, slope, voxel, modded);
+                ground = faces(ground, code, local, x, z, steps, voxel);
+            }
             Surface dressed = dressed(rock, ground, modded.driedSalt, y, steep, voxel);
             // Laid last, on soil: where a face, the strata or the imagery show rock no pine stands near by either.
             return mat && RegionalTrees.matSoil(dressed.top()) ? flatMat(dressed) : dressed;
@@ -7755,7 +7762,7 @@ public class EarthGenerator extends SurfaceGenerator {
      * and terracotta are made of them, top and side alike, and the tops of every other wall are stone. Andesite, a shade off stone,
      * stays as faint upright streaks.
      */
-    private Surface faces(Surface s, Local local, int x, int z, int steps, int voxel) {
+    private Surface faces(Surface s, int code, Local local, int x, int z, int steps, int voxel) {
         BlockState top = s.top();
         // Snow and pale ice lie on packed ice, which would show bright blue down the side of every step.
         if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
@@ -7765,6 +7772,8 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
         // Where the ground falls at this column: read once, by whichever wall asks first.
         Fall fall = null;
+        // Bare lava country, and the rims from which its ice has melted: cinder under scrub and grass is another matter.
+        boolean streams = lava && (code == WorldCoverSource.BARE || code == WorldCoverSource.SNOW_AND_ICE) && (rock || top == BLACKSTONE || top == COARSE_DIRT);
         boolean asked = false, onCone = false;
         if (steps >= 1 && (rock || lava || sheer && top == GRAVEL)) {
             int kind = maps == null ? EarthMaps.NO_ROCK : rock(x, z);
@@ -7773,10 +7782,15 @@ public class EarthGenerator extends SurfaceGenerator {
             if (!basalt) { asked = true; onCone = cone(x, z); }
             if (basalt || onCone) {
                 if (top == MOSS) return s;
-                fall = fall(x, z, voxel);
+                if (fall == null) fall = fall(x, z, voxel);
                 if (sheer || MountainGround.steepBasalt(patches::getValue, x, z, fall.slope(), voxel))
                     return wall(s, MountainGround.basaltWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
             }
+        }
+        if (streams) {
+            // Lava's rock lay in clumps of four kinds a few blocks across, which far terrain evens out into blots like camouflage.
+            if (fall == null) fall = fall(x, z, voxel);
+            return new Surface(s.biome(), MountainGround.lava(patches::getValue, x, z, fall.dx(), fall.dz(), fall.slope(), weathered(x, z, local.temperature()), voxel), BASALT, 0, 0, 0, 0, 0, false);
         }
         if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
         if (lava || !rock && top != GRAVEL) return s;
@@ -7785,11 +7799,64 @@ public class EarthGenerator extends SurfaceGenerator {
             if (MountainGround.mountainside(patches::getValue, x, z, fall.slope(), voxel)) {
                 if (sheer) return wall(s, MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
                 top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
-                return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
+                return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? top : STONE, 0, 0, 0, 0, 0, false);
             }
         }
         return sheer && rock && top != STONE && top != ANDESITE ? wall(s, STONE) : s;
     }
+
+    /**
+     * Relief v3's turf high in the mountains, where summers are too short for a meadow: thin, brown in places and broken by the
+     * rock and scree round it, the more so the higher it lies and the nearer the edge the map gives it. Low arctic ground keeps its own.
+     */
+    private Surface alpineTurf(Surface s, int code, Local local, int x, int z, int y, double steep, int roll, int slope, int voxel, ModdedBiomes modded) {
+        if (s.top() != GRASS && s.top() != MOSS && s.top() != PODZOL || s.under() != DIRT || code != WorldCoverSource.GRASSLAND
+                && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.MOSS_AND_LICHEN) return s;
+        double thin = thinTurf(local, y);
+        // The dwarf pine belt keeps its mats and the grass between them, near and far.
+        if (thin <= 0 || forestV2 && columnMemo.get().dwarfPines) return s;
+        // How much of the ground a pixel or three of the map away is something else, read on a lattice so that neighbours share it.
+        CoverMemo memo = coverMemo.get();
+        double metres = iceMetres(x, z);
+        int other = 0;
+        for (int k = 0; k < 8; k++) {
+            double reach = Math.max((k & 1) == 0 ? 12 / metres : 30 / metres, voxel);
+            int beside = cover(memo, Math.floorDiv(x + (int) Math.round(RING_X[k] * reach), TURF_CELL) * TURF_CELL + TURF_CELL / 2,
+                    Math.floorDiv(z + (int) Math.round(RING_Z[k] * reach), TURF_CELL) * TURF_CELL + TURF_CELL / 2, voxel);
+            if (beside == WorldCoverSource.BARE || beside == WorldCoverSource.SNOW_AND_ICE) other++;
+        }
+        BlockState top = MountainGround.turf(patches::getValue, x, z, thin, other / 8.0, (mix(x, 0x54555246L, z) >>> 11) * 0x1.0p-53, voxel);
+        if (top == null) {
+            Surface bare = groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
+            return bare == null ? s : bare;
+        }
+        // Firs do not climb this high, and what grows is short.
+        int left = thin > 0.5 ? 0 : s.trees();
+        return new Surface(s.biome(), top, DIRT, left, s.spruce(), s.birch(), top == GRASS ? s.grass() / 2 : 0, top == GRASS ? s.flowers() / 2 : 0, false, s.broadleaf());
+    }
+
+    /** Blocks between the points at which turf looks for rock round it. */
+    private static final int TURF_CELL = 8;
+
+    /** Mean of the warmest quarter, in degrees, below which turf high in the mountains thins out: a little over the tree line's. */
+    private static final double ALPINE_WARMEST = 10;
+
+    /**
+     * How thin turf lies for its height and summers: 0 for a closed meadow to 1 for the last of it. It takes a winter: the high grassland
+     * of the tropics, as cool all year round as an alpine summer, grows on through it and stays closed and green.
+     */
+    private static double thinTurf(Local local, int y) {
+        return Mth.clamp((ALPINE_WARMEST - local.warmest()) / 3.5, 0, 1) * Mth.clamp((y - SEA - 900) / 700.0, 0, 1)
+                * Mth.clamp((local.warmest() - local.temperature() - 3) / 3, 0, 1);
+    }
+
+        /**
+         * Whether a mapped area of grass at a height keeps its own ground instead of a lawn: where relief v3's turf is clearly thin, on which
+         * its outline drew a straight-edged green sheet. Towns tend and water theirs, however high they lie.
+         */
+        boolean wildTurf(int x, int z, int y) {
+            return reliefV3 && cover != null && y > SEA + 900 && thinTurf(local(x, z, y), y) > 0.25 && !inTown(x, z, 1) && !inTown(x, z, 64);
+        }
 
     private static Surface wall(Surface s, BlockState rock) { return new Surface(s.biome(), rock, rock, 0, 0, 0, 0, 0, false); }
 
@@ -7818,6 +7885,88 @@ public class EarthGenerator extends SurfaceGenerator {
         // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
         double wide = MountainGround.mark(90, voxel);
         return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5;
+    }
+
+    /** Blocks a stretch of footpath has one surface over, on a lattice fixed in the world, and across which a stretch in doubt follows its neighbours. */
+    private static final int LEDGE_CELL = 8, LEDGE_BROAD = 32, LEDGE_MEMO = 64;
+    private static final Object NO_LEDGE = new Object();
+
+    /**
+     * What a footpath is laid in where relief v3 draws steep bare rock, or null elsewhere. It is worked out once for a stretch, from the
+     * slope, the mapped cover and the kind of rock at the middle of the lattice cell and not from single blocks: scree, thin turf and
+     * beds change every few blocks, and a path that followed them came to pieces. No voxel size goes in, so near and far agree.
+     *
+     * @param x a point on the path's centre line, with {@code z}, so that its whole width has one answer
+     */
+    @Nullable BlockState ledge(int x, int z, int voxel) {
+        if (!reliefV3 || cover == null || quick()) return null;
+        int cx = Math.floorDiv(x, LEDGE_CELL), cz = Math.floorDiv(z, LEDGE_CELL);
+        ColumnMemo memo = columnMemo.get();
+        long key = (long) cx << 32 | cz & 0xFFFFFFFFL;
+        int slot = (int) HashCommon.mix(key) & LEDGE_MEMO - 1;
+        if (memo.ledgeKeys[slot] != key) {
+            BlockState made = ledgeAt(cx * LEDGE_CELL + LEDGE_CELL / 2, cz * LEDGE_CELL + LEDGE_CELL / 2);
+            memo.ledges[slot] = made == null ? NO_LEDGE : made;
+            memo.ledgeKeys[slot] = key;
+        }
+        if (memo.ledges[slot] == NO_LEDGE) return null;
+        BlockState path = (BlockState) memo.ledges[slot];
+        return voxel > 1 ? MountainGround.dressed(path) : path;
+    }
+
+    @Nullable private BlockState ledgeAt(int x, int z) {
+        CoverMemo covers = coverMemo.get();
+        int code = cover(covers, x, z, 1);
+        if (code == WorldCoverSource.BUILT_UP) return null;
+        double slope = fall(x, z, 1).slope();
+        // Nothing below lays rock on gentler ground.
+        if (slope < 0.8 * MountainGround.LEDGE) return null;
+        int y = SEA + Mth.floor(survey(WATER_ZOOM).metres(x + 0.5, z + 0.5));
+        Strata.Layers beds = cachedStrata(x, z);
+        Surface scree = new Surface(stonyPeaks, GRAVEL, STONE, 0, 0, 0, 0, 0, false);
+        // Plateau tops keep their own ground.
+        if (beds != null && beds.dress(scree, y, 1, 1) == scree) beds = null;
+        Local local = local(x, z, y, false);
+        boolean arid = switch (local.zone()) {
+            case HOT_DESERT, HOT_STEPPE, TROPICAL_DRY, COLD_DESERT, COLD_STEPPE -> true;
+            default -> false;
+        };
+        int bare = bareRound(covers, x, z);
+        if (bare == 2 || bare == 3) bare = bareRound(covers, broad(x), broad(z));
+        // Lava comes before the climate, as in the ground itself: a dry volcano is no canyon.
+        boolean lava = beds == null && bare >= 3 && volcanic(x, z);
+        double limit;
+        if (beds != null || lava) limit = MountainGround.LEDGE;
+        // Dry country's slopes are sand and grit up to its cliffs.
+        else if (arid) limit = bare >= 3 && redRock(x, z) ? MountainGround.LEDGE : 0.95;
+        else if (bare >= 3) limit = MountainGround.LEDGE;
+        else if (code == WorldCoverSource.TREE_COVER) limit = 1.4;
+        else limit = thinTurf(local, y) > 0.5 ? MountainGround.LEDGE : 1;
+        // Where the slope is in doubt, the country round it decides, so that a path goes over once and not at every bump.
+        if (slope < 0.8 * limit || slope < 1.25 * limit && fall(broad(x), broad(z), 1).slope() < limit || inTown(x, z, 1)) return null;
+        if (beds != null) return MountainGround.bedded(beds::at, y);
+        // On black lava stone, for the grey streams in it are tuff.
+        if (lava) return STONE;
+        // Dry cliffs under scrub or grass are drawn as grey rock.
+        if (arid && bare >= 3) return MountainGround.bedded(this::band, y);
+        if (volcanic(x, z)) return STONE;
+        // Gentle limestone scree is mostly grey gravel and andesite; steeper it is pale diorite and calcite.
+        if (coolLimestone(local, x, z, 1)) return fall(broad(x), broad(z), 1).slope() < 0.45 ? TUFF : ANDESITE;
+        double kind = 0.75 * patches.getValue(x / 143.0 - 211.4, z / 143.0 + 17.6) + 0.25 * patches.getValue(x / 37.0 + 5.5, z / 37.0 - 119.1);
+        BlockState rock = maps == null ? STONE : ReliefRock.rock(rock(x, z), false, kind, y);
+        return rock == TUFF ? Blocks.DEEPSLATE.defaultBlockState() : rock == BASALT ? STONE : rock == DIORITE && rock(x, z) != EarthMaps.CARBONATE ? ANDESITE : TUFF;
+    }
+
+    private static int broad(int at) { return Math.floorDiv(at, LEDGE_BROAD) * LEDGE_BROAD + LEDGE_BROAD / 2; }
+
+    /** At how many of five points round a place the map shows bare ground, or snow, which holds on no steep face. */
+    private int bareRound(CoverMemo covers, int x, int z) {
+        int bare = 0;
+        for (int k = 0; k < 5; k++) {
+            int code = cover(covers, x + (k == 1 ? 12 : k == 2 ? -12 : 0), z + (k == 3 ? 12 : k == 4 ? -12 : 0), 1);
+            if (code == WorldCoverSource.BARE || code == WorldCoverSource.SNOW_AND_ICE) bare++;
+        }
+        return bare;
     }
 
     /**
@@ -8370,6 +8519,14 @@ public class EarthGenerator extends SurfaceGenerator {
         return memo.frayValid && list.near(memo.frayLat, memo.frayLon, CONE_RADIUS, i -> plain[FAR_ZOOM].metres(x, z) > coneFoot(list, i));
     }
 
+    private boolean besideVolcano(int x, int z) {
+        Volcanoes list = Volcanoes.get();
+        ColumnMemo memo = frayedMemo(x, z);
+        // Those already found to be too low for a cone are left out; finding out reads heights.
+        float[] feet = coneFeet;
+        return list != null && memo.frayValid && list.near(memo.frayLat, memo.frayLon, CONE_RADIUS, i -> feet == null || feet[i] != Float.POSITIVE_INFINITY);
+    }
+
     private double coneFoot(Volcanoes list, int i) {
         float[] feet = coneFeet;
         if (feet == null) synchronized (cones) {
@@ -8486,7 +8643,9 @@ public class EarthGenerator extends SurfaceGenerator {
      * Iceland, where frost and moss break it down, and on the cones' scoria and ash slopes, as on Fuji.
      */
     private boolean weathered(int x, int z, double t) {
-        return t < 4 || cone(x, z);
+        if (t < 4) return true;
+        // A quick stand-in goes by the list alone, which reads no heights: warm flanks came up fresh and black before they turned grey.
+        return reliefV3 && quick() ? besideVolcano(x, z) : cone(x, z);
     }
 
     private boolean montaneGrassland(int x, int z) {
