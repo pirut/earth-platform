@@ -130,6 +130,7 @@ For example, `-Dearthplatform.earth.shore=false` disables shore detail for new w
 | `earthplatform.far.mostInFlight` | 4096 | The most far columns a client asks for at once when the server keeps up: the number follows a second of what the server has lately sent, between `far.inFlight` and this. Setting `far.inFlight` keeps it fixed at that number | `FarRenderer`, `FarRequestWindow` |
 | `earthplatform.far.visibility` | edge of the far view | Haze distance in meters, as a real-world visibility | `FarRenderer` |
 | `earthplatform.far.fade` | on | `false` makes far levels meet at a seam instead of fading into each other | `FarRenderer` |
+| `earthplatform.far.bandFade` | `false` | `true` fades two far levels into each other over the ring where they meet, under a shader pack with TAA. Off because screen-space shadows and ambient occlusion darken that ring into a band | `FarRenderer` |
 | `earthplatform.far.zoom` | on | `false` keeps the far levels round the player alone, as before, instead of also sharpening the far terrain a zoomed view (spyglass, zoom mod) looks at | `FarRenderer` |
 | `earthplatform.far.cullTree` | on | `false` tests every drawn far column against the view on its own instead of through a tree, for comparing | `FarRenderer`, `FarCullTree` |
 | `earthplatform.far.smooth` | `false` | Draw far ground smooth instead of blocky, trees included. The four finest levels, which show a player's edits, keep their blocks, and so does a column with near cubes drawn within its height | `FarMesher` |

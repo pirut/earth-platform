@@ -177,6 +177,15 @@ public final class FarRenderer {
      * middle columns (see {@link FarShaders#fade}), rather than meeting it at a seam.
      */
     private static final boolean FADE = !"false".equals(System.getProperty("earthplatform.far.fade"));
+    /**
+     * Whether a shader pack also gets that fade over the ring. Off: the two levels there are different surfaces, each
+     * drawn at some of the pixels, and a pack's screen-space shadows and ambient occlusion read the depth between
+     * them as holes, which lays a dark band where the levels meet. {@code true} turns it on again, for comparing.
+     */
+    private static final boolean BAND_FADE = Boolean.getBoolean("earthplatform.far.bandFade");
+    /** The ring is for a pack jittered for its TAA, which blends the dither; without a pack the levels never had it. */
+    static boolean bandFades(boolean pack, boolean jittered) { return bandFades(BAND_FADE, FADE, pack, jittered); }
+    static boolean bandFades(boolean asked, boolean fade, boolean pack, boolean jittered) { return asked && fade && pack && jittered; }
     /** Whether this frame's levels fade into each other over a ring, or meet at a seam (see {@link #drawColumns}). */
     private boolean bandFade;
     /** How long each level's fades last at the camera's speed. */
@@ -2878,7 +2887,8 @@ public final class FarRenderer {
             if (EarthView.ENABLED) curve(gpu, height, position.x, position.z, false);
         }
         // Spatial dither still runs in the shaders every frame; only timed arrivals need a new pick.
-        boolean band = FADE && pack && gpu.jittered();
+        boolean band = bandFades(pack, gpu.jittered());
+        gpu.fadeRing(band);
         FrustumAccess plain = frustum.getClass() == Frustum.class && frustum instanceof FrustumAccess view ? view : null;
         // The fade clock, read once for the frame: a walk is due, and is walked, by the same time.
         int now = FarGpu.now();
