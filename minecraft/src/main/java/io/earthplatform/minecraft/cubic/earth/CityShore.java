@@ -26,7 +26,13 @@ final class CityShore {
     private static final BlockState FROND = JUNGLE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
 
     /** Optional evidence from the existing land-cover source, sampled once per context window. */
-    interface Urban { boolean builtUp(int x,int z); }
+    interface Urban {
+        boolean builtUp(int x,int z);
+        /** Whether harbours have stone quays and one even depth: worlds pinned to shore v2. */
+        default boolean harbours() { return false; }
+        /** {@link Town} for a square of 128 blocks, kept by whoever makes many chunks. */
+        default Town town(int x,int z,CitySource.Features central) { return new Town(x,z,central); }
+    }
 
     private CityShore() {}
 
@@ -50,19 +56,26 @@ final class CityShore {
         private final Development developed;
         private final WaterEvidence waterEvidence;
         private final Palms palms;
+        /** Null in worlds without {@link Urban#harbours}. Which cells are water at the sea's level, and the town round them. */
+        private final boolean[] basin;
+        private final Town town;
+        private final boolean harbours;
 
         private Input(int x0, int z0, int step, CityPlan.Terrain terrain, CityWaterfront map,
                       CityWaterfront rootMap, int[] flags, boolean[] candidate,
-                      Development developed, WaterEvidence waterEvidence) {
+                      Development developed, WaterEvidence waterEvidence, boolean[] basin, Town town, boolean harbours) {
             this.x0=x0; this.z0=z0; this.step=step; this.terrain=terrain;
             this.map=map; this.rootMap=rootMap; this.flags=flags; this.candidate=candidate;
             this.developed=developed; this.waterEvidence=waterEvidence;
+            this.basin=basin; this.town=town; this.harbours=harbours;
             palms = new Palms(terrain,rootMap,developed);
         }
     }
 
     static Input prepare(int x0, int z0, int step, CityPlan.Terrain terrain, CitySource.Features features) {
-        if (!terrain.detailedCities() || step < 1 || step > 8 || features.waterfront().isEmpty()) return null;
+        if (!terrain.detailedCities() || step < 1 || step > 8) return null;
+        boolean harbours = terrain instanceof Urban urban && urban.harbours();
+        if (features.waterfront().isEmpty() && !harbours) return null;
         CityEarthGenerator city = terrain instanceof CityEarthGenerator generator ? generator : null;
         if (city != null) terrain = city.shoreTerrain(step);
         CityWaterfront map = features.waterfront();
@@ -112,17 +125,51 @@ final class CityShore {
             any = true;
             waterCandidate |= (f & OCEAN) != 0 && (f & SAND) == 0;
         }
+        boolean[] basin = harbours ? basins(x0,z0,step,terrain,map,flags) : null;
+        any |= basin != null;
         if (!any) return null;
         int anchorX = x0 & ~127, anchorZ = z0 & ~127;
         CitySource.Features context = terrain.surroundings(anchorX-192,anchorZ-192,512);
         if (context == null) context = features;
+        Town town = null;
+        if (basin != null) {
+            town = ((Urban) terrain).town(anchorX,anchorZ,context);
+            if (town.none()) basin = null;
+            else for (int i = 0; i < 256; i++) candidate[i] |= basin[cell(i)] || beside(basin,i);
+        }
         Development developed = new Development(context);
         WaterEvidence waterEvidence = !waterCandidate ? null : city == null
                 ? new WaterEvidence(terrain,anchorX,anchorZ,context) : city.shoreEvidence(anchorX,anchorZ,context);
         // This broad map includes every possible root and its shore/development tests, even
         // across a fine chunk boundary. A query's narrow 12-block halo cannot do that reliably.
         CityWaterfront rootMap = context.waterfront().isEmpty() ? map : context.waterfront();
-        return new Input(x0,z0,step,terrain,map,rootMap,flags,candidate,developed,waterEvidence);
+        return new Input(x0,z0,step,terrain,map,rootMap,flags,candidate,developed,waterEvidence,basin,town,harbours);
+    }
+
+    /**
+     * Water the terrain has at the sea's level, shallow enough to dig, which the city's map does not have as the ocean: for
+     * the 16 by 16 cells and one more all round, whose water edges this square's quays. Null where there is none.
+     */
+    private static boolean[] basins(int x0,int z0,int step,CityPlan.Terrain terrain,CityWaterfront map,int[] flags) {
+        boolean[] found = null;
+        for (int j = -1; j <= 16; j++) for (int i = -1; i <= 16; i++) {
+            int x = x0 + i*step + (step >> 1), z = z0 + j*step + (step >> 1);
+            int f = (i & 15) == i && (j & 15) == j ? flags[j*16+i] : map.flags(x,z);
+            if ((f & (OCEAN | SAND | POOL)) != 0) continue;
+            int y = terrain.land(x,z);
+            if (y >= SEA || y < SEA-12 || terrain.water(x,z) != SEA) continue;
+            if (found == null) found = new boolean[18*18];
+            found[(j+1)*18+i+1] = true;
+        }
+        return found;
+    }
+
+    private static int cell(int i) { return ((i >> 4)+1)*18+(i & 15)+1; }
+
+    /** Whether one of a cell's four neighbours is a basin. */
+    private static boolean beside(boolean[] basin,int i) {
+        int k = cell(i);
+        return basin[k-1] || basin[k+1] || basin[k-18] || basin[k+18];
     }
 
     static Column[] plan(Input input, int target) {
@@ -141,8 +188,13 @@ final class CityShore {
             if (!candidate[i]) continue;
             int x = x0 + (i & 15)*step + (step >> 1), z = z0 + (i >> 4)*step + (step >> 1);
             int f = flags[i];
+            // In a town's harbour the bed is even right up to the quays, wherever the water's edge was mapped.
+            double dock = input.basin == null || !input.basin[cell(i)] ? 0 : input.town.at(x,z)*mapped(rootMap,x,z);
             boolean wetLake = (f & LAKE) != 0 && (f & (OCEAN | PIER | POOL)) == 0;
-            if (wetLake && (!developed.near(x,z,192,false) || !broadWater(rootMap,x,z))) continue;
+            if (wetLake && dock < 1) {
+                if (developed.near(x,z,192,false) && broadWater(rootMap,x,z)) dock = dock > 0 ? 1 : 0;
+                else if (dock <= 0) continue;
+            }
             double influence = waterEvidence == null ? 0 : waterEvidence.at(x,z);
             if ((f & OCEAN) != 0 && (f & PIER) == 0 && influence <= 0) continue;
             int y = terrain.land(x,z);
@@ -155,7 +207,16 @@ final class CityShore {
             int bed = shelf ? (int)Math.round(y+Math.min(0,SEA-depth-y)*influence) : y;
             Block sediment = sand <= 48 || (f & SAND) != 0 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
             Column c = null;
-            if ((f & PIER) != 0) {
+            if (dock > 0) {
+                sand = beachDistance(rootMap,x,z);
+                depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
+                bed = (int)Math.round(y+Math.min(0,SEA-depth-y)*dock);
+                sediment = sand <= 48 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
+            }
+            if (dock > 0 && (f & PIER) == 0) {
+                if (bed == y && dock < 1 && (seed(x,z) >>> 11)*0x1.0p-53 >= dock) continue;
+                c = new Column(y,bed,SEA,SEA,Kind.WET_BED,false,sediment);
+            } else if ((f & PIER) != 0) {
                 int water = (f & OCEAN) != 0 ? SEA : terrain.water(x,z);
                 boolean sideX = !map.has(x-1,z,PIER) || !map.has(x+1,z,PIER);
                 boolean sideZ = !map.has(x,z-1,PIER) || !map.has(x,z+1,PIER);
@@ -189,9 +250,15 @@ final class CityShore {
                 int coast = distance(map,x,z,OCEAN,6);
                 boolean quay = coast <= 3 && y >= SEA-1 && y <= SEA+6
                         && distance(map,x,z,SAND,4) > 4 && developed.near(x,z,96,false);
+                // Where the water's edge lies elsewhere than on the map, or the map has no sea, the quay follows the water.
+                if (!quay && (f & (LAKE | POOL)) == 0 && input.basin != null && beside(input.basin,i) && y >= SEA && y <= SEA+6 && terrain.water(x,z) <= y
+                        && beachDistance(rootMap,x,z) > 48 && input.town.at(x,z)*mapped(rootMap,x,z) >= .5) {
+                    quay = true;
+                    coast = 1;
+                }
                 if (!quay && terrain.water(x,z) > y) continue;
                 if (quay) {
-                    c = new Column(y,SEA-4,SEA+2,SEA,coast == 1 ? Kind.CAP : Kind.PLAZA,false,STONE);
+                    c = new Column(y,SEA-4,SEA+2,SEA,coast == 1 ? Kind.CAP : Kind.PLAZA,false,input.harbours ? STONE_BRICKS : SANDSTONE);
                 } else if ((f & PARKING) != 0) {
                     c = new Column(y,y-2,y,Integer.MIN_VALUE,Kind.LOT,false,STONE);
                 } else if ((f & PITCH) != 0) {
@@ -253,6 +320,46 @@ final class CityShore {
             a=a*a*(3-2*a); b=b*b*(3-2*b);
             return (strength[0]*(1-a)+strength[1]*a)*(1-b)+(strength[2]*(1-a)+strength[3]*a)*b;
         }
+    }
+
+    /**
+     * How much of a town lies round a place: 0 with one building at most within 192 blocks, 1 with five. Smooth between
+     * the corners of a fixed lattice, whose every corner sees the same buildings from any square it is part of.
+     */
+    static final class Town {
+        private static final int REACH = 192, FEW = 1, MANY = 5;
+        private final int x0,z0;
+        private final double[] strength = new double[4];
+
+        /** @param central the features of the 512 blocks round the 128 at {@code (x0, z0)} */
+        Town(int x0,int z0,CitySource.Features central) {
+            this.x0=x0; this.z0=z0;
+            double[][] lots = new Development(central).lots;
+            for (int i=0;i<4;i++) {
+                int x=x0+(i&1)*128,z=z0+(i>>1)*128,near=0;
+                for (double[] box : lots) if (box[0] < x+REACH && box[2] > x-REACH && box[1] < z+REACH && box[3] > z-REACH) near++;
+                double t=Math.clamp((near-FEW)/(double)(MANY-FEW),0,1);
+                strength[i]=t*t*(3-2*t);
+            }
+        }
+        boolean none() { return strength[0]+strength[1]+strength[2]+strength[3] == 0; }
+        double at(int x,int z) {
+            double a=Math.clamp((x-x0)/128.0,0,1),b=Math.clamp((z-z0)/128.0,0,1);
+            return (strength[0]*(1-a)+strength[1]*a)*(1-b)+(strength[2]*(1-a)+strength[3]*a)*b;
+        }
+    }
+
+    /**
+     * 1 for water within 64 blocks of water on the city's map, falling to 0 at 128. The land cover has water where new
+     * land has been built since, and beside quays its pixels cut across; but also in the shadows among towers.
+     */
+    private static double mapped(CityWaterfront map,int x,int z) {
+        if (!map.mayHaveNear(x,z,128,OCEAN | LAKE)) return 0;
+        if (map.has(x,z,OCEAN | LAKE)) return 1;
+        for (int d=4; d<128; d+=4)
+            if (map.has(x-d,z,OCEAN | LAKE) || map.has(x+d,z,OCEAN | LAKE) || map.has(x,z-d,OCEAN | LAKE) || map.has(x,z+d,OCEAN | LAKE))
+                return Math.min(1,(128-d)/64.0);
+        return 0;
     }
 
     private static boolean broadWater(CityWaterfront map,int x,int z) {
@@ -478,7 +585,8 @@ final class CityShore {
             }
             if (y > surface) return AIR.defaultBlockState();
             if (kind == Kind.CAP || kind == Kind.PLAZA)
-                return (y == surface ? SMOOTH_SANDSTONE : y >= water-2 ? SANDSTONE : STONE).defaultBlockState();
+                return (y < water-2 ? STONE : sediment == SANDSTONE ? y == surface ? SMOOTH_SANDSTONE : SANDSTONE
+                        : y == surface ? POLISHED_ANDESITE : STONE_BRICKS).defaultBlockState();
             if (y < surface) return (kind == Kind.LOT ? STONE : DIRT).defaultBlockState();
             return switch (kind) {
                 case LAWN -> GRASS_BLOCK.defaultBlockState();

@@ -20,7 +20,7 @@ import org.jetbrains.annotations.Nullable;
  * <li>mapped beach and marsh behind it are land and climb from the water by their distance to it
  *     ({@link #lift}),
  * <li>the beach is the mapped sand from the water to the foot of the dunes, or a strip a few metres wide where the map
- *     is too coarse for one ({@link #surface}).
+ *     is too coarse for one, but not along a town's quays ({@link #surface}).
  * </ul>
  * Each answer depends on the world position and the voxel's width alone, on any grid. Quick stand-ins, and voxels wider
  * than {@value #WIDEST_VOXEL} blocks, keep v1's rules.
@@ -430,7 +430,17 @@ final class EarthShoreV2 {
         double cliffs = Mth.clamp((f[TALL] - 12) / 10, 0, 1);
         if (cliffs > 0.5 && edge && width >= 1) return Kind.STONE;
         width *= 1 - cliffs;
-        return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine ? Kind.BEACH : Kind.NONE;
+        return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine && !quayside(x, z, voxel) ? Kind.BEACH : Kind.NONE;
+    }
+
+    /** Whether a town stands by a column: its shore is a quay or an embankment, and has sand only where the map shows some. */
+    private boolean quayside(int x, int z, int voxel) {
+        int built = 0;
+        for (int k = 0; k < 16; k++) {
+            double angle = Math.PI * k / 8, reach = (k & 1) == 0 ? 40 : 96;
+            if (earth.cover(Mth.floor(x + Math.cos(angle) * reach), Mth.floor(z + Math.sin(angle) * reach), voxel) == WorldCoverSource.BUILT_UP && ++built == 3) return true;
+        }
+        return false;
     }
 
     /** The cover that stands in for a column's own: bare ground just behind the beach is the dunes' grass, not rock. */

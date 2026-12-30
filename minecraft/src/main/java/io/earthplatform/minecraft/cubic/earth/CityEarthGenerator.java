@@ -70,6 +70,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, Boolean> warmCoasts = new RotatingCache<>(2048);
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
+    private final RotatingCache<Long, CityShore.Town> towns = new RotatingCache<>(2048);
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
@@ -89,6 +90,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         warmCoasts.clear();
         shoreContext.shed();
         shoreEvidence.shed();
+        towns.shed();
         urbanMarkers.shed();
     });
     private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
@@ -250,6 +252,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return built;
     }
 
+    @Override public boolean harbours() { return shoreV2(); }
+
+    @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
+        long key=((long)x << 32) ^ (z & 0xffffffffL);
+        var cached=towns.get(key);
+        if (cached != null) return cached;
+        var made=new CityShore.Town(x,z,central);
+        var raced=towns.putIfAbsent(key,made);
+        return raced == null ? made : raced;
+    }
+
     CityShore.WaterEvidence shoreEvidence(int x,int z,CitySource.Features central) {
         long key=((long)x << 32) ^ (z & 0xffffffffL);
         var cached=shoreEvidence.get(key);
@@ -296,6 +309,10 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
+        @Override public boolean harbours() { return shoreV2(); }
+        @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
+            return CityEarthGenerator.this.town(x,z,central);
+        }
         @Override public boolean wildTurf(int x,int z,int y) { return CityEarthGenerator.this.wildTurf(x,z,y); }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
             return CityEarthGenerator.this.surroundings(x,z,width);

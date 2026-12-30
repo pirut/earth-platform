@@ -180,6 +180,8 @@ public class EarthGenerator extends SurfaceGenerator {
     boolean reliefV1, reliefV2, shoreV1, forestV1;
     /** Shore v2's coast, or null in every other world. */
     @Nullable private EarthShoreV2 shoreV2;
+    /** Shore v2 only: the way from the sea into a town's docks. */
+    @Nullable private EarthDocks docks;
     private boolean reliefV3, forestV2;
 
     /** Keeps hydrology caches registered with {@link MemoryPressure} once all cache fields are initialized. */
@@ -497,6 +499,7 @@ public class EarthGenerator extends SurfaceGenerator {
         groveColumns.shed();
         standColumns.shed();
         if (shoreV2 != null) shoreV2.shed();
+        if (docks != null) docks.shed();
         LakeLevels lakes = lakeLevels;
         if (lakes != null) lakes.shed();
     }
@@ -708,10 +711,14 @@ public class EarthGenerator extends SurfaceGenerator {
     public boolean reliefV2() { return reliefV2; }
     public void enableReliefV3() { enableReliefV2(); reliefV3 = true; }
     public boolean reliefV3() { return reliefV3; }
-    public void enableShoreV1() { shoreV1 = true; shoreV2 = null; }
+    public void enableShoreV1() { shoreV1 = true; shoreV2 = null; docks = null; }
     /** Whether shore v1's rules apply, as they do in v2 too. */
     public boolean shoreV1() { return shoreV1; }
-    public void enableShoreV2() { shoreV1 = true; shoreV2 = new EarthShoreV2(this); }
+    public void enableShoreV2() {
+        shoreV1 = true;
+        shoreV2 = new EarthShoreV2(this);
+        docks = landCover() == null ? null : new EarthDocks(EarthDocks.of(this));
+    }
     public boolean shoreV2() { return shoreV2 != null; }
 
     /** Shore v2's coast where it applies to a voxel, else null; quick stand-ins keep v1's rules. */
@@ -1129,6 +1136,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 out[1] = SEA;
                 return;
             }
+            if (!shadow) surface = docked(x, z, voxel, surface);
             // Large mountain-shadow optical water masks span both cliffs and moderate talus aprons with no flat surface.
             // Strip unbacked sloping water inside a detected mountain-shadow reach in hydrology v2.
             if (!shadow) shadow = slopeShadow(dem, memo, x, z, x, z, voxel, river, lakeFlags, surface, metres, sample);
@@ -1241,7 +1249,24 @@ public class EarthGenerator extends SurfaceGenerator {
                 || surface <= SEA + TIDAL && townHarbour(x, z) && joinsOpenSea(x, z)
                 || Math.abs(surface - SEA) <= TIDAL && besideSea(x, z)
                 || surface <= SEA + 2 * TIDAL && seaWater(x, z, voxel)
-                || surface > SEA + TIDAL && besideSea(x, z) && seaBeside(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel);
+                || surface > SEA + TIDAL && besideSea(x, z) && seaBeside(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel)
+                || surface != SEA && docked(x, z, voxel, surface) == SEA;
+    }
+
+    /**
+     * The level of a column's water, in shore v2 no farther from the sea's than the way by water into a town's docks
+     * allows ({@link EarthDocks#slack}). A lake with a level of its own is never asked.
+     */
+    private int docked(int x, int z, int voxel, int surface) {
+        if (docks == null || surface == SEA || Math.abs(surface - SEA) > EarthDocks.MOST || shoreV2(voxel) == null) return surface;
+        int slack = docks.slack(x, z);
+        return slack >= EarthDocks.MOST ? surface : Mth.clamp(surface, SEA - slack, SEA + slack);
+    }
+
+    /** Whether one of the water samples, {@value #WATER_CELL} / {@value #WATER_SAMPLES} blocks apart, is the sea. */
+    boolean seaSample(int sx, int sz) {
+        int cx = Math.floorDiv(sx, WATER_SAMPLES), cz = Math.floorDiv(sz, WATER_SAMPLES), k = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
+        return open(cx, cz, k) || (seaOf(cx, cz)[k >> 6] >>> (k & 63) & 1) != 0;
     }
 
     /** Whether a column in hydrology v2 falls inside a detected sloping mountain-shadow reach (excluding glacial/falling reaches). */
@@ -1386,6 +1411,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (isCoastalSea(dem, sx, sz, metres, sample[2], steep, voxel, surface)) {
             return classifySea ? SEA : DRY;
         }
+        surface = docked(sx, sz, voxel, surface);
         if (slopeShadow(dem, memo, sx, sz, px, pz, voxel, river, lakeFlags, surface, metres, sample)) return DRY;
         return surface;
     }
@@ -2127,6 +2153,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 boolean sea = code == WorldCoverSource.NO_DATA || seaWater(px, pz, voxel);
                 int held = sea ? DRY : lakeLevel(coverMemo.get(), px, pz, voxel), water = sea ? SEA : held != DRY ? held : waterSurface(dem, px, pz, voxel);
                 if (held == DRY && water > SEA && water <= SEA + 2 && joinsOpenSea(px, pz)) water = SEA;
+                if (held == DRY) water = docked(px, pz, voxel, water);
                 if (water < y) level = water;
             }
             if (level == DRY) continue;
@@ -5238,7 +5265,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Most blocks a pond or creek beside the sea may stand above or below it and still be the sea's own; and how far, in blocks, it may lie from the sea. */
-    private static final int TIDAL = 6, TIDAL_REACH = 256;
+    static final int TIDAL = 6, TIDAL_REACH = 256;
 
     /** Blocks round a column at which {@link #townHarbour} reads the shore, and how many points it reads. */
     private static final int HARBOUR_RING = 192, HARBOUR_POINTS = 16;
@@ -5266,7 +5293,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Whether the sea lies within {@value #TIDAL_REACH} blocks of a column, by the water samples' survey. */
-    private boolean besideSea(int x, int z) {
+    boolean besideSea(int x, int z) {
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         for (int r = 0; r <= TIDAL_REACH; r += TIDAL_REACH / 2) for (int d = 0; d < 8; d++) {
             int sx = Mth.floor((x + RING_X[d] * r) / spacing), sz = Mth.floor((z + RING_Z[d] * r) / spacing);
@@ -9314,7 +9341,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (reliefV2) appendStamp(stamp, "relief=" + (reliefV3 ? RELIEF_V3 : RELIEF_V2));
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         // The number after v2 goes up with every change to its look until it is released: saved far terrain is made again.
-        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".4" : SHORE_V1));
+        if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 != null ? SHORE_V2 + ".5" : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
         if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
         if (fields != null) appendStamp(stamp, "farmland=" + FieldRules.PIN);
