@@ -79,7 +79,7 @@ class FieldRulesTest {
     }
 
     private static FieldRules.Plot decided(FieldRules rules, int x, int z) {
-        return rules.decided(() -> rules.cropland(x, z, 11, 700, 0, false, 1, false, plains));
+        return rules.decided(x, z, () -> rules.cropland(x, z, 11, 700, 0, false, 1, false, plains)).plot();
     }
 
     @Test void aFieldsNameSaysRoughlyWhereItIs() {
@@ -147,8 +147,8 @@ class FieldRulesTest {
         assertNull(crops(all, 100, 200, -5, 500, 0, 1), "snow");
         assertNull(crops(all, 100, 200, 11, 700, FieldRules.STEEPEST + 1, 1), "slope");
         // What grows nothing has nothing planted either.
-        assertEquals(FieldRules.Plot.NONE, all.decided(() -> all.cropland(100, 200, 25, 2000, 0, false, 1, false, plains) == null
-                ? new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false) : null));
+        assertEquals(FieldRules.Plot.NONE, all.decided(100, 200, () -> all.cropland(100, 200, 25, 2000, 0, false, 1, false, plains) == null
+                ? new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false) : null).plot());
     }
 
     @Test void aFieldHasOneCropFromAnyThreadInAnyOrderAcrossItsSquares() throws Exception {
@@ -172,7 +172,7 @@ class FieldRulesTest {
             for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4,
                     (i < 128 ? Blocks.FARMLAND : Blocks.GRAVEL).defaultBlockState(), false);
             FieldRules.Plot planted = decided(everywhere(NORMANDY, id(crop), 40), 100, 200);
-            everywhere(NORMANDY, id(crop), 40).plant(section, 0, 0, 0, (x, z) -> 4, i -> (i & 15) != 3 ? planted : FieldRules.Plot.NONE);
+            everywhere(NORMANDY, id(crop), 40).plant(section, 0, 0, 0, (x, z) -> 4, (i, y) -> (i & 15) != 3 ? planted : FieldRules.Plot.NONE);
             for (int i = 0; i < 256; i++) {
                 BlockState above = section.getBlockState(i & 15, 5, i >> 4);
                 if (i < 128 && (i & 15) != 3) {
@@ -194,7 +194,7 @@ class FieldRulesTest {
         assertTrue(plot(rules, 2).top().is(Blocks.OAK_LEAVES), "far off the hedge is its leaves");
         LevelChunkSection low = section(), high = section();
         for (int i = 0; i < 256; i++) low.setBlockState(i & 15, 14, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
-        java.util.function.IntFunction<FieldRules.Plot> plots = i -> decided(rules, i & 15, i >> 4);
+        FieldRules.Plots plots = (i, y) -> decided(rules, i & 15, i >> 4);
         rules.plant(low, 0, 0, 0, (x, z) -> 14, plots);
         rules.plant(high, 0, 1, 0, (x, z) -> 14, plots);
         for (int i = 0; i < 256; i++) {
@@ -216,7 +216,7 @@ class FieldRulesTest {
         LevelChunkSection section = section();
         for (int i = 0; i < 256; i++) section.setBlockState(i & 15, 4, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
         section.setBlockState(3, 5, 3, Blocks.OAK_LEAVES.defaultBlockState(), false);
-        rules.plant(section, 0, 0, 0, (x, z) -> 4, i -> wheat);
+        rules.plant(section, 0, 0, 0, (x, z) -> 4, (i, y) -> wheat);
         assertTrue(section.getBlockState(3, 4, 3).is(Blocks.GRASS_BLOCK));
         assertTrue(section.getBlockState(3, 5, 3).is(Blocks.OAK_LEAVES));
         assertTrue(section.getBlockState(4, 4, 3).is(Blocks.FARMLAND));
@@ -232,7 +232,8 @@ class FieldRulesTest {
         assertEquals(meadow.top(), strip.top());
         assertEquals(0, strip.trees() + strip.grass() + strip.flowers());
         var normandy = new io.earthplatform.geography.GeoPoint(49.1, -0.25);
-        FieldRules.Plot plot = edge.decided(() -> edge.pasture(meadow, (int) GRID.blockX(normandy), (int) GRID.blockZ(normandy), 11, 700, 0, false, 1, false));
+        FieldRules.Plot plot = edge.decided((int) GRID.blockX(normandy), (int) GRID.blockZ(normandy),
+                () -> edge.pasture(meadow, (int) GRID.blockX(normandy), (int) GRID.blockZ(normandy), 11, 700, 0, false, 1, false)).plot();
         assertTrue(plot.plant().is(Blocks.OAK_LEAVES));
         // Outside hedge country nothing is read for grassland.
         var iowa = new io.earthplatform.geography.GeoPoint(42.1, -93.8);
@@ -298,14 +299,14 @@ class FieldRulesTest {
             saved.setBlockState(i & 15, 4, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
             saved.setBlockState(i & 15, 5, i >> 4, Blocks.WHEAT.defaultBlockState(), false);
         }
-        fields.savedForFar(saved, 0, 0, 0);
+        fields.savedForFar(saved, 0, 0, 0, () -> { throw new AssertionError("the fields are there"); });
         for (int i = 0; i < 256; i++) {
             assertTrue(saved.getBlockState(i & 15, 4, i >> 4).is(Blocks.HAY_BLOCK));
             assertTrue(saved.getBlockState(i & 15, 5, i >> 4).isAir());
         }
         LevelChunkSection green = section();
         green.setBlockState(0, 4, 0, Blocks.FARMLAND.defaultBlockState(), false);
-        generator().savedForFar(green, 0, 0, 0);
+        generator().savedForFar(green, 0, 0, 0, () -> {});
         assertTrue(green.getBlockState(0, 4, 0).is(Blocks.FARMLAND), "worlds without fields are as they were");
     }
 
@@ -388,6 +389,293 @@ class FieldRulesTest {
             assertTrue(leaves > 200, "a tree region: " + leaves);
         } finally {
             blocks.bindTags(before);
+        }
+    }
+
+    // Far first, near first, the host down and back, two threads ----------------------------------
+
+    private interface Body { void run() throws Exception; }
+
+    /** Trees root on what the game tags as dirt, which no data pack has tagged here. */
+    private static void withDirtTag(Body body) throws Exception {
+        var blocks = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+        var before = blocks.getTags().collect(java.util.stream.Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        var tags = new java.util.HashMap<>(before);
+        tags.put(net.minecraft.tags.BlockTags.DIRT, java.util.List.of(blocks.wrapAsHolder(Blocks.GRASS_BLOCK), blocks.wrapAsHolder(Blocks.DIRT)));
+        blocks.bindTags(tags);
+        try { body.run(); }
+        finally { blocks.bindTags(before); }
+    }
+
+    /** A number whose Low Countries field has a row of trees: its strip is everywhere, so trees stand beside every column. */
+    private static final FieldShapes.Hit ROWED = new FieldShapes.Hit(0, "31UFU_0_0-1", 0.2);
+
+    private static FieldRules.Areas rows(java.util.concurrent.atomic.AtomicBoolean up) {
+        return (south, west, north, east) -> {
+            if (!up.get()) throw new MissingTerrainException("field host is down");
+            return (lat, lon) -> ROWED;
+        };
+    }
+
+    private static io.earthplatform.minecraft.cubic.gen.FarColumn far(EarthShorelineTest.SyntheticWorld world, int level) {
+        var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+        world.generator.farColumn(level, world.homeX >> 4 + level, world.homeZ >> 4 + level, column);
+        return column;
+    }
+
+    private static int assertSameColumn(io.earthplatform.minecraft.cubic.gen.FarColumn expected,
+            io.earthplatform.minecraft.cubic.gen.FarColumn got, String what) {
+        assertEquals(expected.bottom, got.bottom, what);
+        assertArrayEquals(expected.drops, got.drops, what);
+        assertEquals(expected.sections.size(), got.sections.size(), what);
+        int leaves = 0;
+        for (int i = 0; i < expected.sections.size(); i++) {
+            LevelChunkSection a = expected.sections.get(i), b = got.sections.get(i);
+            assertEquals(a == null || a.hasOnlyAir(), b == null || b.hasOnlyAir(), what);
+            if (a == null || a.hasOnlyAir()) continue;
+            leaves += same(a, b, what);
+        }
+        return leaves;
+    }
+
+    /** Fails where two sections differ; returns how many leaves they hold. */
+    private static int same(LevelChunkSection a, LevelChunkSection b, String what) {
+        int leaves = 0;
+        for (int i = 0; i < 4096; i++) {
+            BlockState state = a.getBlockState(i & 15, i >> 8, i >> 4 & 15);
+            assertEquals(state, b.getBlockState(i & 15, i >> 8, i >> 4 & 15), what);
+            if (state.is(Blocks.OAK_LEAVES)) leaves++;
+        }
+        return leaves;
+    }
+
+    /** Fails where the near cubes round a column differ between two worlds; returns how many leaves they hold. */
+    private static int assertSameCubes(EarthShorelineTest.SyntheticWorld expected, EarthShorelineTest.SyntheticWorld got, int cx, int cz) {
+        int ground = expected.generator.surfaceY(cx << 4, cz << 4), leaves = 0;
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) for (int cy = ground >> 4; cy <= (ground >> 4) + 1; cy++) {
+            leaves += same(expected.generator.generate(cx + dx, cy, cz + dz), got.generator.generate(cx + dx, cy, cz + dz),
+                    "cube " + (cx + dx) + " " + cy + " " + (cz + dz));
+        }
+        return leaves;
+    }
+
+    @Test void aFarColumnMadeWithoutTheFieldsLeavesNothingBehind() throws Exception {
+        withDirtTag(() -> {
+            for (int level = 0; level <= 2; level++) {
+                try (var expected = cropland(52.7, 5.6); var world = cropland(52.7, 5.6)) {
+                    var up = new java.util.concurrent.atomic.AtomicBoolean();
+                    long[] now = {1_000_000};
+                    expected.generator.enableFields(rows(new java.util.concurrent.atomic.AtomicBoolean(true)), true);
+                    world.generator.enableFields(rows(up), true);
+                    world.generator.rules().clock = () -> now[0];
+                    assertTrue(far(world, level).provisional, "level " + level);
+                    up.set(true);
+                    now[0] += FieldRules.LONGEST_PAUSE;
+                    assertTrue(assertSameCubes(expected, world, world.homeX >> 4, world.homeZ >> 4) > 200, "a tree region");
+                    var again = far(world, level);
+                    assertFalse(again.provisional);
+                    assertTrue(assertSameColumn(far(expected, level), again, "level " + level) > 0);
+                }
+            }
+        });
+    }
+
+    /** Holds the named thread inside a method of a class, so that another can join what it is making, then fails it. */
+    private static final class Trap {
+        final java.util.concurrent.CountDownLatch caught = new java.util.concurrent.CountDownLatch(1), release = new java.util.concurrent.CountDownLatch(1);
+        final String type, method;
+        volatile Thread thread;
+
+        Trap(String type, String method) {
+            this.type = type;
+            this.method = method;
+        }
+
+        FieldRules.Areas areas() {
+            return (south, west, north, east) -> (lat, lon) -> {
+                if (Thread.currentThread() == thread && inside(Thread.currentThread(), type, method)) {
+                    thread = null;
+                    caught.countDown();
+                    try { release.await(); }
+                    catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                    throw new FieldRules.Missing("field host went down");
+                }
+                return ROWED;
+            };
+        }
+    }
+
+    private static boolean inside(Thread thread, String type, String method) {
+        for (StackTraceElement frame : thread.getStackTrace()) {
+            if (frame.getClassName().endsWith("." + type) && frame.getMethodName().contains(method)) return true;
+        }
+        return false;
+    }
+
+    private static <T> java.util.concurrent.FutureTask<T> start(java.util.concurrent.Callable<T> work) {
+        var task = new java.util.concurrent.FutureTask<>(work);
+        new Thread(task).start();
+        return task;
+    }
+
+    /** Starts the second thread and returns once it waits on what another is making. */
+    private static <T> java.util.concurrent.FutureTask<T> joining(java.util.concurrent.Callable<T> work) throws InterruptedException {
+        var task = new java.util.concurrent.FutureTask<>(work);
+        Thread thread = new Thread(task);
+        thread.start();
+        long end = System.nanoTime() + 60_000_000_000L;
+        while (!inside(thread, "RotatingCache", "join")) {
+            assertTrue(!task.isDone() && System.nanoTime() < end, "it never joined");
+            Thread.sleep(5);
+        }
+        return task;
+    }
+
+    @Test void aLevelNoughtFarColumnGoesOnWhenTheNearColumnItJoinedLacksFields() throws Exception {
+        try (var world = cropland(52.7, 5.6)) {
+            Trap trap = new Trap("SurfaceGenerator", "column");
+            world.generator.enableFields(trap.areas(), true);
+            int cx = world.homeX >> 4, cz = world.homeZ >> 4;
+            var near = new java.util.concurrent.FutureTask<>(() -> world.generator.generate(cx, 40 >> 4, cz));
+            trap.thread = new Thread(near);
+            trap.thread.start();
+            assertTrue(trap.caught.await(60, java.util.concurrent.TimeUnit.SECONDS));
+            var column = joining(() -> far(world, 0));
+            trap.release.countDown();
+            var failed = assertThrows(java.util.concurrent.ExecutionException.class, near::get);
+            assertTrue(failed.getCause() instanceof MissingTerrainException, String.valueOf(failed.getCause()));
+            assertTrue(column.get().provisional);
+        }
+    }
+
+    @Test void aNearCubeThatJoinsAFarColumnsTreeListFailsRatherThanGoWithoutTrees() throws Exception {
+        withDirtTag(() -> {
+            try (var expected = cropland(52.7, 5.6); var world = cropland(52.7, 5.6)) {
+                expected.generator.enableFields(rows(new java.util.concurrent.atomic.AtomicBoolean(true)), true);
+                Trap trap = new Trap("Trees", "chunk");
+                world.generator.enableFields(trap.areas(), true);
+                int level = 1, x = world.homeX >> 4 + level, z = world.homeZ >> 4 + level;
+                // The first chunk whose trees the far column lists: one north-west of it.
+                int cx = (x << level) - 1, cz = (z << level) - 1;
+                int cy = world.generator.surfaceY(cx << 4, cz << 4) >> 4;
+                var column = new java.util.concurrent.FutureTask<>(() -> far(world, level));
+                trap.thread = new Thread(column);
+                trap.thread.start();
+                assertTrue(trap.caught.await(60, java.util.concurrent.TimeUnit.SECONDS));
+                var cube = joining(() -> world.generator.generate(cx, cy, cz));
+                trap.release.countDown();
+                assertTrue(column.get().provisional);
+                var failed = assertThrows(java.util.concurrent.ExecutionException.class, cube::get);
+                assertTrue(failed.getCause() instanceof MissingTerrainException, String.valueOf(failed.getCause()));
+                assertTrue(assertSameCubes(expected, world, cx, cz) > 200);
+                assertSameColumn(far(expected, level), far(world, level), "made again");
+            }
+        });
+    }
+
+    @Test void aSavedFarmSaysWhenItsFieldCannotBeHad() {
+        EarthGenerator fields = generator();
+        fields.enableFields((south, west, north, east) -> { throw new MissingTerrainException("field host is down"); }, true);
+        LevelChunkSection saved = section();
+        saved.setBlockState(3, 4, 5, Blocks.FARMLAND.defaultBlockState(), false);
+        var column = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+        fields.savedForFar(saved, 0, 0, 0, () -> column.provisional = true);
+        assertTrue(column.provisional);
+        assertFalse(saved.getBlockState(3, 4, 5).is(Blocks.FARMLAND), "the patches' colour meanwhile");
+    }
+
+    /** Once a column's data is said to be there, making it reads nothing more: its trees' squares and, at the date line, both sides. */
+    @Test void farDataIsReadyOnlyWhenEverythingTheColumnReadsIs() throws Exception {
+        for (double[] place : new double[][] {{52.7, 5.6}, {49.1, 179.9995}}) {
+            for (int level = 0; level <= FieldRules.LAST_FIELD_LEVEL; level++) {
+                try (var world = cropland(place[0], place[1])) {
+                    AtomicInteger read = new AtomicInteger();
+                    world.generator.enableFields((south, west, north, east) -> {
+                        read.incrementAndGet();
+                        return (lat, lon) -> ROWED;
+                    }, true);
+                    int x = world.homeX >> 4 + level, z = world.homeZ >> 4 + level;
+                    assertFalse(world.generator.farDataReady(level, x, z), "nothing is loaded yet");
+                    for (long end = System.nanoTime() + 60_000_000_000L; !world.generator.farDataReady(level, x, z); Thread.sleep(5)) {
+                        assertTrue(System.nanoTime() < end, "never ready");
+                    }
+                    int asked = read.get();
+                    assertFalse(far(world, level).provisional);
+                    assertEquals(asked, read.get(), "read more at level " + level + ", longitude " + place[1]);
+                }
+            }
+        }
+    }
+
+    @Test void whatAColumnIsMakingIsPutBackAndNeverTaken() {
+        FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.WHEAT), 40);
+        // A far column that lacked fields leaves nothing on the thread, inside another or after it.
+        var outer = rules.beginFar();
+        var inner = rules.beginFar();
+        assertTrue(rules.goesWithout(new FieldRules.Missing("down")));
+        assertTrue(rules.endFar(inner));
+        assertFalse(rules.endFar(outer), "the inner column's lack is its own");
+        assertFalse(rules.goesWithout(new FieldRules.Missing("down")), "no far column is being made");
+        // Another column decided while this one is leaves this one's plot alone.
+        Surface soil = rules.near(100, 200, () -> {
+            Surface mine = plot(rules, 1);
+            rules.near(101, 200, () -> mine);
+            rules.decided(102, 200, () -> rules.cropland(102, 200, 11, 700, 0, false, 1, false, plains));
+            rules.exact(() -> rules.cropland(5000, 5000, 11, 700, 0, false, 1, false, plains));
+            return mine;
+        });
+        assertEquals(Blocks.FARMLAND, soil.top().getBlock());
+        assertTrue(rules.known(100, 200).plant().is(Blocks.WHEAT));
+        assertEquals(FieldRules.Plot.NONE, rules.known(101, 200), "nothing was decided for it");
+    }
+
+    @Test void aWheatFieldHasNoTreesWhetherItsColumnIsKeptOrNot() throws Exception {
+        try (var world = cropland(49.1, -0.25); var green = cropland(49.1, -0.25)) {
+            world.generator.enableGreenFarmland();
+            green.generator.enableGreenFarmland();
+            world.generator.enableFields(wheat(), true);
+            int x0 = world.homeX & ~15, z0 = world.homeZ & ~15, wooded = 0;
+            boolean[] asked = new boolean[16 * 16], was = new boolean[16 * 16];
+            for (int i = 0; i < 256; i++) {
+                asked[i] = world.generator.wooded(x0 + (i & 15), z0 + (i >> 4));
+                was[i] = green.generator.wooded(x0 + (i & 15), z0 + (i >> 4));
+                if (was[i]) wooded++;
+            }
+            world.generator.generate(x0 >> 4, 40 >> 4, z0 >> 4);
+            green.generator.generate(x0 >> 4, 40 >> 4, z0 >> 4);
+            for (int i = 0; i < 256; i++) {
+                assertFalse(asked[i], "no trees on a crop");
+                assertEquals(asked[i], world.generator.wooded(x0 + (i & 15), z0 + (i >> 4)));
+                assertEquals(was[i], green.generator.wooded(x0 + (i & 15), z0 + (i >> 4)));
+            }
+            assertTrue(wooded > 0, "a green world's cropland has its few trees");
+        }
+    }
+
+    /**
+     * An edited flat field loses or keeps its far voxel exactly where an edited flat meadow does: the voxel needs a
+     * quarter of its blocks, whatever they are.
+     */
+    @Test void anEditedFieldKeepsItsFarVoxelWhereBareGrassWould() throws Exception {
+        var downsample = Class.forName("io.earthplatform.minecraft.cubic.far.FarServer")
+                .getDeclaredMethod("downsample", LevelChunkSection.class, int.class, int.class, int.class, int.class);
+        downsample.setAccessible(true);
+        EarthGenerator fields = generator();
+        fields.enableFields(wheat(), true);
+        for (int height = 0; height < 16; height++) {
+            LevelChunkSection grass = section(), field = section();
+            for (int i = 0; i < 256; i++) for (int y = 0; y <= height; y++) {
+                grass.setBlockState(i & 15, y, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+                field.setBlockState(i & 15, y, i >> 4, (y < height ? Blocks.DIRT : Blocks.FARMLAND).defaultBlockState(), false);
+            }
+            if (height < 15) for (int i = 0; i < 256; i++) field.setBlockState(i & 15, height + 1, i >> 4, Blocks.WHEAT.defaultBlockState(), false);
+            fields.savedForFar(field, 0, 0, 0, () -> {});
+            boolean meadow = !((BlockState) downsample.invoke(null, grass, 0, 0, 0, 16)).isAir();
+            BlockState seen = (BlockState) downsample.invoke(null, field, 0, 0, 0, 16);
+            assertEquals(meadow, !seen.isAir(), "ground at " + height);
+            if (meadow && height > 7) assertTrue(seen.is(Blocks.HAY_BLOCK) || seen.is(Blocks.DIRT), height + ": " + seen);
+            // Up close, each block of the field's top is its crop's colour.
+            assertTrue(field.getBlockState(0, height, 0).is(Blocks.HAY_BLOCK), "ground at " + height);
         }
     }
 

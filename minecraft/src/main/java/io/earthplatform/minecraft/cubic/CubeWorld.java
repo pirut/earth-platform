@@ -272,8 +272,7 @@ public abstract class CubeWorld {
         BlockState old = cube.set(lx, ly, lz, state, true);
         if (old == state) return null;
         Block block = state.getBlock();
-        cube.markModified();
-        if (reshapes(old, state)) cube.reshaped = true;
+        markChanged(cube, old, state);
         updateTop(pos, state);
         onStateStored(cube, pos, old, state);
         boolean hadEntity = old.hasBlockEntity();
@@ -293,6 +292,13 @@ public abstract class CubeWorld {
             }
         }
         return old;
+    }
+    /** Farmland drying or drinking is no change: the cube stays as generated, unless play has changed it before. */
+    static void markChanged(Cube cube, BlockState old, BlockState state) {
+        if (reshapes(old, state)) {
+            cube.markModified();
+            cube.reshaped = true;
+        } else cube.markUnsaved();
     }
 
     /** Farmland wetting or drying changes nothing seen from afar, and rain does it everywhere: saved, but no reshape. */

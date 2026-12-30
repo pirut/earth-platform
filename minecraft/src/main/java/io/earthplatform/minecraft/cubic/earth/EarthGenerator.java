@@ -5838,7 +5838,7 @@ public class EarthGenerator extends SurfaceGenerator {
         FieldRules rules = fields;
         if (rules == null) return surface(x, z, ground, water, slope, 1 << level);
         Surface[] made = new Surface[1];
-        FieldRules.Plot plot = rules.decided(() -> made[0] = surface(x, z, ground, water, slope, 1 << level));
+        FieldRules.Plot plot = rules.decided(x, z, () -> made[0] = surface(x, z, ground, water, slope, 1 << level)).plot();
         return rules.far(made[0], plot, level);
     }
 
@@ -5876,7 +5876,13 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Draws the real fields on cropland, in a world pinned so before its first cube (#343). */
     public void enableFields(FieldShapes shapes, boolean online) {
-        enableFields((south, west, north, east) -> shapes.area(south, west, north, east)::at, online);
+        enableFields((south, west, north, east) -> {
+            var area = shapes.area(south, west, north, east);
+            return new FieldRules.Lookup() {
+                @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
+                @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
+            };
+        }, online);
     }
 
     void enableFields(FieldRules.Areas areas, boolean online) { fields = new FieldRules(areas, online, grid); }
@@ -5893,7 +5899,8 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
         FieldRules rules = fields;
         if (rules == null) return super.placementSurface(x, z, ground, water, slope);
-        return rules.reading(() -> super.placementSurface(x, z, ground, water, slope));
+        // Kept in a near column or in the tree lists, which are shared: never made without its fields.
+        return rules.exact(() -> super.placementSurface(x, z, ground, water, slope));
     }
 
     @Override protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
@@ -5902,24 +5909,31 @@ public class EarthGenerator extends SurfaceGenerator {
         return rules.near(x, z, () -> super.nearSurface(x, z, ground, water, slope));
     }
 
-    @Override protected boolean farWithoutNear() {
+    @Override protected Surface uncachedSurface(int x, int z, int ground, int water, int slope) {
         FieldRules rules = fields;
-        return rules != null && rules.missedFar();
+        if (rules == null) return super.uncachedSurface(x, z, ground, water, slope);
+        return rules.asked(() -> super.uncachedSurface(x, z, ground, water, slope));
+    }
+
+    @Override protected boolean farWithout(RuntimeException failure) {
+        FieldRules rules = fields;
+        return rules != null && rules.goesWithout(failure);
     }
 
     @Override protected Surface farCover(Surface near, int x, int z) {
         FieldRules rules = fields;
         if (rules == null || cover == null || !(near.top().is(Blocks.FARMLAND) || near.top().is(Blocks.GRASS_BLOCK))) return near;
         FieldRules.Plot plot = rules.known(x, z);
-        if (plot == null) plot = fieldPlot(rules, x, z);
-        return rules.missedFar() && plot.soil() == null ? rules.sketched(near, x, z) : rules.far(near, plot, 0);
+        if (plot != null) return rules.far(near, plot, 0);
+        FieldRules.Decided again = fieldPlot(rules, x, z);
+        return again.lacked() && again.plot().soil() == null ? rules.sketched(near, x, z) : rules.far(near, again.plot(), 0);
     }
 
     /** A column's plot, worked out again from its surface. */
-    private FieldRules.Plot fieldPlot(FieldRules rules, int x, int z) {
+    private FieldRules.Decided fieldPlot(FieldRules rules, int x, int z) {
         int y = surfaceY(x, z), water = waterY(x, z);
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
-        return rules.decided(() -> surface(x, z, y, water, slope, 1));
+        return rules.decided(x, z, () -> surface(x, z, y, water, slope, 1));
     }
 
     @Override public void farColumn(int level, int columnX, int columnZ, FarColumn out) {
@@ -5928,7 +5942,7 @@ public class EarthGenerator extends SurfaceGenerator {
             super.farColumn(level, columnX, columnZ, out);
             return;
         }
-        int was = rules.beginFar();
+        FieldRules.Scope was = rules.beginFar();
         boolean missed = false;
         try { super.farColumn(level, columnX, columnZ, out); }
         finally { missed = rules.endFar(was); }
@@ -5941,7 +5955,7 @@ public class EarthGenerator extends SurfaceGenerator {
             super.farColumnCompact(level, columnX, columnZ, out);
             return;
         }
-        int was = rules.beginFar();
+        FieldRules.Scope was = rules.beginFar();
         boolean missed = false;
         try { super.farColumnCompact(level, columnX, columnZ, out); }
         finally { missed = rules.endFar(was); }
@@ -5952,21 +5966,20 @@ public class EarthGenerator extends SurfaceGenerator {
         FieldRules rules = fields;
         if (rules == null || level > FieldRules.LAST_FIELD_LEVEL) return true;
         int width = 16 << Math.max(0, level);
-        double south = 90, west = 360, north = -90, east = -360;
-        for (int corner = 0; corner < 4; corner++) {
-            var point = grid.tryGeographic((columnX + (corner & 1)) * (double) width, (columnZ + (corner >> 1)) * (double) width);
-            if (point == null) return true;
-            south = Math.min(south, point.latitude());
-            north = Math.max(north, point.latitude());
-            west = Math.min(west, point.longitude());
-            east = Math.max(east, point.longitude());
+        // What the column reads: itself and the trees rooted round it, a square at a time.
+        int west = columnX * width - TREE_REACH, north = columnZ * width - TREE_REACH, across = width + 2 * TREE_REACH - 1;
+        List<GeoPoint> points = new ArrayList<>();
+        for (int j = 0; j < across + 16; j += 16) {
+            for (int i = 0; i < across + 16; i += 16) {
+                GeoPoint point = grid.tryGeographic(west + Math.min(i, across) + 0.5, north + Math.min(j, across) + 0.5);
+                if (point != null) points.add(point);
+            }
         }
-        // A column across the date line is not asked about.
-        return east - west > 180 || rules.ready(south, west, north, east);
+        return rules.ready(points);
     }
 
     /** Farmland in an edited cube shows its field's crop colour from far off, as the generated ground does. */
-    @Override public LevelChunkSection savedForFar(LevelChunkSection cube, int cubeX, int cubeY, int cubeZ) {
+    @Override public LevelChunkSection savedForFar(LevelChunkSection cube, int cubeX, int cubeY, int cubeZ, Runnable lacking) {
         FieldRules rules = fields;
         if (rules == null || cover == null || !cube.maybeHas(state -> state.is(Blocks.FARMLAND) || state.getBlock() instanceof CropBlock)) return cube;
         for (int i = 0; i < 256; i++) {
@@ -5975,7 +5988,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 BlockState state = cube.getBlockState(i & 15, y, i >> 4);
                 boolean crop = state.getBlock() instanceof CropBlock;
                 if (!crop && !state.is(Blocks.FARMLAND)) continue;
-                if (colour == null) colour = rules.savedColour((cubeX << 4) + (i & 15), (cubeZ << 4) + (i >> 4), plains);
+                if (colour == null) colour = rules.savedColour((cubeX << 4) + (i & 15), (cubeZ << 4) + (i >> 4), plains, lacking);
                 if (colour == null) break;
                 // No plants are drawn from far off: left in, a crop would stand as ground a voxel higher.
                 cube.setBlockState(i & 15, y, i >> 4, crop ? Blocks.AIR.defaultBlockState() : colour, false);
@@ -6005,11 +6018,13 @@ public class EarthGenerator extends SurfaceGenerator {
         int y0 = cy << 4;
         // Most cubes hold no ground: a plant is in this cube only over ground from one block below it.
         if (y0 + 14 < lowestGround(cx, cz) || y0 - 1 > highestSurface(cx, cz)) return;
-        rules.plant(section, cx, cy, cz, this::surfaceY, i -> {
-            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), y = surfaceY(x, z), water = waterY(x, z);
-            if (water != DRY && water > y) return FieldRules.Plot.NONE;
+        rules.plant(section, cx, cy, cz, this::surfaceY, (i, y) -> {
+            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4);
             FieldRules.Plot plot = rules.known(x, z);
-            if (plot == null) plot = fieldPlot(rules, x, z);
+            if (plot != null && plot.plant() == null) return FieldRules.Plot.NONE;
+            int water = waterY(x, z);
+            if (water != DRY && water > y) return FieldRules.Plot.NONE;
+            if (plot == null) plot = fieldPlot(rules, x, z).plot();
             if (plot.plant() == null || !fieldsOpen(x, z)) return FieldRules.Plot.NONE;
             // A plant at the foot of the cube cannot see its ground: none where a building or bare rock may lie there.
             if (y == y0 - 1 && (builtOver(x, y, z) || cachedStrata(x, z) != null)) return FieldRules.Plot.NONE;

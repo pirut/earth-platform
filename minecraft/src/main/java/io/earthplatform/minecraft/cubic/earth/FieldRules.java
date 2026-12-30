@@ -9,7 +9,6 @@ import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntBinaryOperator;
-import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -56,6 +55,8 @@ final class FieldRules {
     private static final double STRIP = 1.5, HEDGE = 0.9;
     /** A voxel this many blocks across or wider draws no strips or hedges. */
     private static final int NO_EDGES = 4;
+    /** How far round a column a field's edge is looked for, in blocks: past the strip, and past where bales may lie. */
+    private static final double EDGE_BLOCKS = 4;
     /** How long a square that failed is left alone, doubling each time it fails again, up to the longest; milliseconds. */
     static final long FIRST_PAUSE = 5_000, LONGEST_PAUSE = 240_000;
 
@@ -166,9 +167,20 @@ final class FieldRules {
     interface Areas { Lookup area(double south, double west, double north, double east); }
 
     /** As {@link FieldShapes.Area#at}. */
-    interface Lookup { FieldShapes.Hit at(double latitude, double longitude); }
+    interface Lookup {
+        FieldShapes.Hit at(double latitude, double longitude);
+
+        /** The same, looking for the field's edge no further than this. */
+        default FieldShapes.Hit at(double latitude, double longitude, double reachMetres) { return at(latitude, longitude); }
+    }
 
     private static final Lookup NOTHING = (latitude, longitude) -> FieldShapes.Hit.NONE;
+
+    /** Fields that could not be had yet; a kind of missing terrain, so that whoever waits for that waits for this. */
+    static final class Missing extends MissingTerrainException {
+        private static final long serialVersionUID = 1L;
+        Missing(String message) { super(message); }
+    }
 
     /**
      * What one column's field puts there, decided with its ground.
@@ -182,23 +194,55 @@ final class FieldRules {
         static final Plot NONE = new Plot(null, null, null, null);
     }
 
+    /** A plot worked out again, and whether it was made without fields it wanted. */
+    record Decided(Plot plot, boolean lacked) {}
+
     private record Recent(long key, Lookup lookup) {}
 
     private record Failure(long until, long pause, String why) {}
+
+    /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
+    record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted) {}
 
     /** What a thread is making, and its last answers. */
     private static final class Work {
         /** Whether the surface being made is one that is drawn; false for probes such as a biome search. */
         boolean reading;
-        /** Whether a far column is being made, which never waits to be asked again. */
+        /** Whether a column that lacks fields is drawn without them, as a far column is; otherwise it throws. */
         boolean far;
-        /** Whether fields were wanted and could not be had since this was last cleared. */
+        /** Whether fields were wanted and could not be had. */
         boolean missed;
-        /** The plot of the last column decided. */
+        /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
+        long wanted;
         Plot plot = Plot.NONE;
         final long[] columns = new long[1 << 10];
         final FieldShapes.Hit[] hits = new FieldShapes.Hit[1 << 10];
+        final boolean[] edged = new boolean[1 << 10];
+        /** The last chunk whose plots were looked up. */
+        long chunk;
+        @Nullable Plot[] chunkPlots;
+
+        Scope enter() { return new Scope(reading, far, missed, plot, wanted); }
+
+        void leave(Scope was) {
+            reading = was.reading;
+            far = was.far;
+            missed = was.missed;
+            plot = was.plot;
+            wanted = was.wanted;
+        }
+
+        void want(int x, int z) {
+            wanted = packed(x, z);
+            plot = Plot.NONE;
+        }
+
+        void decide(int x, int z, Plot made) {
+            if (wanted == packed(x, z)) plot = made;
+        }
     }
+
+    private static long packed(int x, int z) { return (long) x << 32 | z & 0xFFFFFFFFL; }
 
     private final Areas areas;
     private final boolean online;
@@ -231,39 +275,84 @@ final class FieldRules {
         finally { now.reading = was; }
     }
 
+    /**
+     * Makes a surface that is kept or shared, such as the one trees are placed by: it has its fields or it throws,
+     * even while a far column is being made.
+     */
+    <T> T exact(Supplier<T> make) { return as(false, make); }
+
+    /** Makes a surface to answer a question with: fields where they can be had, else the patches. */
+    <T> T asked(Supplier<T> make) { return as(true, make); }
+
+    private <T> T as(boolean far, Supplier<T> make) {
+        Work now = work.get();
+        boolean reading = now.reading, wasFar = now.far, missed = now.missed;
+        now.reading = true;
+        now.far = far;
+        try { return make.get(); }
+        finally {
+            now.reading = reading;
+            now.far = wasFar;
+            now.missed = missed;
+        }
+    }
+
     /** Makes the cover of a near column, which must have its fields, and keeps its plot. */
     Surface near(int x, int z, Supplier<Surface> make) {
         Work now = work.get();
-        boolean far = now.far;
+        Scope was = now.enter();
         now.far = false;
-        now.plot = Plot.NONE;
+        now.want(x, z);
         try {
             Surface made = make.get();
-            long key = column(x >> 4, z >> 4);
-            Plot[] column = plots.get(key);
+            Plot[] column = chunkPlots(now, x, z);
             if (column == null) {
+                long key = chunk(x >> 4, z >> 4);
                 Plot[] fresh = new Plot[256];
                 column = plots.putIfAbsent(key, fresh);
                 if (column == null) column = fresh;
+                now.chunk = key;
+                now.chunkPlots = column;
             }
             column[(z & 15) << 4 | x & 15] = standing(made, now.plot);
             return made;
-        } finally { now.far = far; }
+        } finally { now.leave(was); }
     }
 
-    private static long column(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
+    private static long chunk(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
+
+    /** The plots of a column's chunk, looked up once as a chunk's columns are gone through; or null. */
+    @Nullable private Plot[] chunkPlots(Work now, int x, int z) {
+        long key = chunk(x >> 4, z >> 4);
+        // Looked up afresh at each chunk's first column, so that one dropped and made again is not written past.
+        if (now.chunkPlots == null || now.chunk != key || (x & 15 | z & 15) == 0) {
+            now.chunk = key;
+            now.chunkPlots = plots.get(key);
+        }
+        return now.chunkPlots;
+    }
 
     /** A near column's plot, or null when it is no longer kept. */
     @Nullable Plot known(int x, int z) {
-        Plot[] column = plots.get(column(x >> 4, z >> 4));
+        Plot[] column = chunkPlots(work.get(), x, z);
         return column == null ? null : column[(z & 15) << 4 | x & 15];
     }
 
-    /** Makes a column's surface and gives the plot that was decided with it. */
-    Plot decided(Supplier<Surface> make) {
-        work.get().plot = Plot.NONE;
-        Surface made = reading(make);
-        return standing(made, work.get().plot);
+    /** Makes a column's surface again and gives the plot that was decided with it. */
+    Decided decided(int x, int z, Supplier<Surface> make) {
+        Work now = work.get();
+        Scope was = now.enter();
+        now.reading = true;
+        now.missed = false;
+        now.want(x, z);
+        Decided decided;
+        try {
+            Surface made = make.get();
+            decided = new Decided(standing(made, now.plot), now.missed);
+        } finally { now.leave(was); }
+        // The column that asked lacks what its own surface lacked.
+        if (decided.lacked) now.missed = true;
+        return decided;
     }
 
     /** The plot, unless a later rule changed the ground it was made for. */
@@ -272,27 +361,31 @@ final class FieldRules {
     }
 
     /** Starts a far column; give what this returns to {@link #endFar}. */
-    int beginFar() {
+    Scope beginFar() {
         Work now = work.get();
-        int was = (now.far ? 1 : 0) | (now.missed ? 2 : 0);
+        Scope was = now.enter();
         now.far = true;
         now.missed = false;
         return was;
     }
 
     /** Ends a far column: whether it lacks fields it wanted. */
-    boolean endFar(int was) {
+    boolean endFar(Scope was) {
         Work now = work.get();
         boolean missed = now.missed;
-        now.far = (was & 1) != 0;
-        now.missed |= (was & 2) != 0;
+        now.leave(was);
         return missed;
     }
 
-    /** Whether the far column being made has lacked fields so far. */
-    boolean missedFar() {
+    /**
+     * Whether the far column being made may go on after this failure, which it then lacks. A field square that another
+     * thread was loading for a near column fails with that thread's exception, so the failure is what tells.
+     */
+    boolean goesWithout(RuntimeException failure) {
         Work now = work.get();
-        return now.far && now.missed;
+        if (!now.far || !(failure instanceof Missing)) return false;
+        now.missed = true;
+        return true;
     }
 
     // The one decision ---------------------------------------------------------------------------
@@ -318,7 +411,7 @@ final class FieldRules {
         if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return patches(x, z, plains);
         FieldShapes.Hit hit;
         try {
-            hit = at(x, z);
+            hit = at(x, z, voxel < NO_EDGES);
         } catch (MissingTerrainException missing) {
             now.missed = true;
             if (!now.far) throw missing;
@@ -334,7 +427,7 @@ final class FieldRules {
                 if (bound == Bound.HEDGE && blocks < HEDGE) {
                     // The nearest far level past blocks draws no plants, so there the hedge is its leaves lying as ground.
                     if (voxel == 2) return new Surface(plains, leaves(), dirt(), 0, 0, 0, 0, 0, false);
-                    now.plot = hedge(x, z);
+                    now.decide(x, z, hedge(x, z));
                 }
                 // Mown short, so that the strip shows between two fields of grass.
                 return new Surface(plains, grass(), dirt(), bound == Bound.TREES ? 180 : 0, 0, 0, 0, 0, false);
@@ -343,14 +436,14 @@ final class FieldRules {
         Crop crop = region.crop(hit.id());
         BlockState planted = planted(crop);
         if (planted != null) {
-            now.plot = new Plot(Blocks.FARMLAND, planted, null, farColour(crop));
+            now.decide(x, z, new Plot(Blocks.FARMLAND, planted, null, farColour(crop)));
             return new Surface(plains, Blocks.FARMLAND.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
         }
         if (crop == Crop.STUBBLE) {
             // Bales left in rows.
             if (voxel == 1 && Math.floorMod(x, 9) == 4 && Math.floorMod(z, 6) == 2
                     && hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5) > 3) {
-                now.plot = new Plot(Blocks.GRASS_BLOCK, Blocks.HAY_BLOCK.defaultBlockState(), null, null);
+                now.decide(x, z, new Plot(Blocks.GRASS_BLOCK, Blocks.HAY_BLOCK.defaultBlockState(), null, null));
             }
             return new Surface(plains, grass(), dirt(), 0, 0, 0, 0, 0, false);
         }
@@ -368,7 +461,7 @@ final class FieldRules {
         if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
         FieldShapes.Hit hit;
         try {
-            hit = at(x, z);
+            hit = at(x, z, point, true);
         } catch (MissingTerrainException missing) {
             now.missed = true;
             if (!now.far) throw missing;
@@ -381,7 +474,7 @@ final class FieldRules {
         if (blocks >= STRIP) return made;
         if (region.bound(hit.id()) == Bound.HEDGE && blocks < HEDGE) {
             if (voxel == 2) return new Surface(made.biome(), leaves(), made.under(), 0, 0, 0, 0, 0, false);
-            now.plot = hedge(x, z);
+            now.decide(x, z, hedge(x, z));
         }
         return new Surface(made.biome(), made.top(), made.under(), 0, 0, 0, 0, 0, false);
     }
@@ -442,16 +535,20 @@ final class FieldRules {
 
     /**
      * The colour of the crop of the field at a column, for farmland in a saved cube seen from far off; null outside
-     * every field. Never brown: the patches' colour where the fields cannot be had.
+     * every field. Never brown: where the fields cannot be had it is the patches' colour, and {@code lacking} is told.
      */
-    @Nullable BlockState savedColour(int x, int z, Holder<Biome> plains) {
+    @Nullable BlockState savedColour(int x, int z, Holder<Biome> plains, Runnable lacking) {
         try {
-            FieldShapes.Hit hit = at(x, z);
+            FieldShapes.Hit hit = at(x, z, false);
             return hit.inField() ? farColour(region(hit.name()).crop(hit.id())) : null;
-        } catch (MissingTerrainException missing) {
+        } catch (Missing missing) {
+            lacking.run();
             return patches(x, z, plains).top();
         }
     }
+
+    /** The plot of a column of a cube, as {@code z * 16 + x}, whose ground is at this height. */
+    interface Plots { Plot at(int column, int ground); }
 
     /**
      * Stands the crops, bales and hedges on a cube's ground.
@@ -459,13 +556,13 @@ final class FieldRules {
      * @param ground the ground's height at a column
      * @param plots  the plot of a column, as {@code z * 16 + x} in the cube; asked only where its plant would be in this cube
      */
-    void plant(LevelChunkSection section, int cx, int cy, int cz, IntBinaryOperator ground, IntFunction<Plot> plots) {
+    void plant(LevelChunkSection section, int cx, int cy, int cz, IntBinaryOperator ground, Plots plots) {
         int y0 = cy << 4;
         boolean changed = false;
         for (int i = 0; i < 256; i++) {
             int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), y = ground.applyAsInt(x, z) + 1 - y0;
             if (y < 0 || y > 15) continue;
-            Plot plot = plots.apply(i);
+            Plot plot = plots.at(i, y + y0 - 1);
             if (plot.plant() == null) continue;
             // The ground is in this cube unless the plant is at its foot; there the caller has answered for it.
             if (y > 0 && !section.getBlockState(i & 15, y - 1, i >> 4).is(plot.soil())) continue;
@@ -491,24 +588,37 @@ final class FieldRules {
 
     // The data -----------------------------------------------------------------------------------
 
-    /** The field at a column, or {@link FieldShapes.Hit#NONE}; never NONE for want of data that may still come. */
-    FieldShapes.Hit at(int x, int z) {
+    /**
+     * The field at a column, or {@link FieldShapes.Hit#NONE}; never NONE for want of data that may still come.
+     *
+     * @param edged whether how near the field's edge is matters; it is only looked for a few blocks round
+     */
+    FieldShapes.Hit at(int x, int z, boolean edged) { return at(x, z, null, edged); }
+
+    private FieldShapes.Hit at(int x, int z, @Nullable GeoPoint point, boolean edged) {
         Work now = work.get();
-        long packed = (long) x << 32 | z & 0xFFFFFFFFL;
+        long packed = packed(x, z);
         int slot = (int) (packed * 0x9E3779B97F4A7C15L >>> 54);
         FieldShapes.Hit known = now.hits[slot];
-        if (known != null && now.columns[slot] == packed) return known;
-        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        if (known != null && now.columns[slot] == packed && (now.edged[slot] || !edged)) return known;
+        if (point == null) point = grid.tryGeographic(x + 0.5, z + 0.5);
         if (point == null) return FieldShapes.Hit.NONE;
         double latitude = point.latitude(), longitude = point.longitude();
         int row = (int) Math.floor(latitude / CELL), column = (int) Math.floor(longitude / CELL);
         long key = key(row, column);
         Recent last = recent.get();
-        Lookup lookup = last != null && last.key == key ? last.lookup : cell(key, row, column);
+        Lookup lookup;
+        try {
+            lookup = last != null && last.key == key ? last.lookup : cell(key, row, column);
+        } catch (MissingTerrainException missing) {
+            throw new Missing(missing.getMessage());
+        }
         if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
-        FieldShapes.Hit hit = lookup.at(latitude, longitude);
+        double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;
+        FieldShapes.Hit hit = lookup.at(latitude, longitude, reach);
         now.columns[slot] = packed;
         now.hits[slot] = hit;
+        now.edged[slot] = edged;
         return hit;
     }
 
@@ -562,16 +672,18 @@ final class FieldRules {
         });
     }
 
-    /** Whether the fields over a box are in memory; if not, sets them loading. Never loads on the caller. */
-    boolean ready(double south, double west, double north, double east) {
+    /**
+     * Whether the fields at all of these points are in memory; those that are not are set loading. Never loads on the
+     * caller. Each point asks for its own square, so the date line and the seams of a folded world need no care.
+     */
+    boolean ready(Iterable<GeoPoint> points) {
         boolean ready = true;
-        for (int row = (int) Math.floor(south / CELL); row <= (int) Math.floor(north / CELL); row++) {
-            for (int column = (int) Math.floor(west / CELL); column <= (int) Math.floor(east / CELL); column++) {
-                long key = key(row, column);
-                if (cells.get(key) != null) continue;
-                later(key, row, column);
-                ready = false;
-            }
+        for (GeoPoint point : points) {
+            int row = (int) Math.floor(point.latitude() / CELL), column = (int) Math.floor(point.longitude() / CELL);
+            long key = key(row, column);
+            if (cells.get(key) != null) continue;
+            later(key, row, column);
+            ready = false;
         }
         return ready;
     }

@@ -162,10 +162,14 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     /**
-     * Whether a level 0 far column whose near column could not be made may sample its own ground instead. Such a column
-     * must be marked {@link FarColumn#provisional}.
+     * Whether a far column may go on after this failure, without what it says is missing: a level 0 column samples its
+     * own ground where the near column could not be made, and the trees of a chunk that could not be listed are left
+     * out. A generator that says so must mark the column {@link FarColumn#provisional}.
      */
-    protected boolean farWithoutNear() { return false; }
+    protected boolean farWithout(RuntimeException failure) { return false; }
+
+    /** The cover of a column that no near column holds, asked about outside generation. */
+    protected Surface uncachedSurface(int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
     /** A near column's cover as a level 0 far column, which draws no plants, shows it. */
     protected Surface farCover(Surface near, int x, int z) { return near; }
@@ -174,7 +178,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         try {
             return column(cx, cz);
         } catch (RuntimeException failure) {
-            if (!farWithoutNear()) throw failure;
+            if (!farWithout(failure)) throw failure;
             return null;
         }
     }
@@ -506,7 +510,9 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     public final boolean wooded(int x, int z) {
         int ground = surfaceY(x, z), water = waterY(x, z);
         if (water >= ground) return false;
-        Surface surface = coverAt(x, z, ground, water);
+        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Surface surface = cached != null ? cached.surface[(z & 15) * 16 + (x & 15)]
+                : uncachedSurface(x, z, ground, water, Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1)));
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
     }
 
