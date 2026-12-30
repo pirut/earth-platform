@@ -223,6 +223,7 @@ final class FieldRules {
     /** Fields that could not be had yet; a kind of missing terrain, so that whoever waits for that waits for this. */
     static final class Missing extends MissingTerrainException {
         private static final long serialVersionUID = 1L;
+        Missing(String message) { super(message); }
         Missing(MissingTerrainException why) { super(why.getMessage(), why.trouble()); }
     }
 
