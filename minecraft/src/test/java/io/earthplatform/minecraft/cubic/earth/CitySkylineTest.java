@@ -3,7 +3,6 @@ package io.earthplatform.minecraft.cubic.earth;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.earthplatform.geography.GeoPoint;
-import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.BuildingHeightMap;
 import io.earthplatform.geography.globe.BuildingHeightSource;
@@ -66,11 +65,15 @@ class CitySkylineTest {
         return out;
     }
 
-    /** Tries again while heights are on their way, as the far server does. */
+    /** Makes a column again once its heights are there, as the far server does with a provisional one. */
     private static FarColumn awaited(CityEarthGenerator city, int level, int cx, int cz) throws InterruptedException {
         for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
-            try { return far(city, level, cx, cz); }
-            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+            FarColumn made = far(city, level, cx, cz);
+            if (!made.provisional) return made;
+            while (!city.farDataReady(level, cx, cz)) {
+                assertTrue(System.nanoTime() < end, "the heights never came");
+                Thread.sleep(5);
+            }
         }
     }
 
@@ -85,18 +88,30 @@ class CitySkylineTest {
     }
 
     /** How far each cell of a column is raised, 0 for not at all, row by row. */
-    private static int[] lifts(CityEarthGenerator city, CityHeightSource heights, int level, int cx, int cz) {
-        CityHorizon horizon = new CityHorizon(city, level, cx, cz, heights);
-        horizon.prepare();
+    private static int[] lifts(CityHorizon horizon, int level, int cx, int cz) {
+        int[] out = new int[256];
+        raise(horizon, level, cx, cz, out, 0, 256);
+        return out;
+    }
+
+    private static void raise(CityHorizon horizon, int level, int cx, int cz, int[] out, int from, int to) {
         int v = 1 << level, x0 = cx * 16 * v + v / 2, z0 = cz * 16 * v + v / 2;
-        int[] out = new int[256], sample = new int[2];
-        for (int i = 0; i < 256; i++) {
+        int[] sample = new int[2];
+        for (int i = from; i < to; i++) {
             sample[0] = 0;
             sample[1] = EarthGenerator.DRY;
             horizon.raise(x0 + i % 16 * v, z0 + i / 16 * v, sample);
             out[i] = sample[0];
         }
-        return out;
+    }
+
+    private static int[] measured(CityEarthGenerator city, CityHeightSource heights, int level, int cx, int cz) throws InterruptedException {
+        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
+            CityHorizon horizon = new CityHorizon(city, level, cx, cz, heights).real();
+            int[] made = lifts(horizon, level, cx, cz);
+            if (!horizon.provisional()) return made;
+            assertTrue(System.nanoTime() < end, "the heights never came");
+        }
     }
 
     private int[] lifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException { return lifts(land, map, level, 0); }
@@ -105,28 +120,30 @@ class CitySkylineTest {
     private int[] lifts(SyntheticWorld land, BuildingHeightMap map, int level, int around) throws InterruptedException {
         CityEarthGenerator city = streets(land, map);
         CityHeightSource heights = new CitySkyline(city.grid(), map, () -> false);
-        for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
-            try {
-                int[] all = {};
-                for (int j = -around; j <= around; j++) for (int i = -around; i <= around; i++) {
-                    int[] one = lifts(city, heights, level, column(land.homeX, level) + i, column(land.homeZ, level) + j);
-                    all = Arrays.copyOf(all, all.length + 256);
-                    System.arraycopy(one, 0, all, all.length - 256, 256);
-                }
-                return all;
-            } catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+        int[] all = {};
+        for (int j = -around; j <= around; j++) for (int i = -around; i <= around; i++) {
+            int[] one = measured(city, heights, level, column(land.homeX, level) + i, column(land.homeZ, level) + j);
+            all = Arrays.copyOf(all, all.length + 256);
+            System.arraycopy(one, 0, all, all.length - 256, 256);
         }
+        return all;
     }
 
-    @Test void aColumnIsMadeOnlyFromMeasuredHeightsAndAStandInMeanwhile() throws Exception {
+    @Test void aColumnWithoutItsHeightsIsProvisionalAndNeverFails() throws Exception {
         try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 300 + (x * 31 + y * 17) % 900);
              var map = server.map(folder.resolve("cache"), true)) {
             server.down = true;
             CityEarthGenerator city = streets(land, map), inferred = streets(land, null);
             for (int level = 4; level <= 8; level++) {
-                int cx = column(land.homeX, level), cz = column(land.homeZ, level), l = level;
-                assertThrows(MissingTerrainException.class, () -> far(city, l, cx, cz));
-                assertThrows(MissingTerrainException.class, () -> city.farColumnCompact(l, cx, cz, new FarColumn()));
+                int cx = column(land.homeX, level), cz = column(land.homeZ, level);
+                FarColumn made = far(city, level, cx, cz), compact = new FarColumn(), plain = far(inferred, level, cx, cz);
+                city.farColumnCompact(level, cx, cz, compact);
+                assertTrue(made.provisional && compact.provisional, "never to be stored, at level " + level);
+                assertFalse(plain.provisional);
+                assertEquals(digest(plain), digest(made), "real terrain with the inferred skyline at level " + level);
+                assertEquals(digest(plain), digest(compact));
+                assertFalse(city.farDataReady(level, cx, cz));
+                assertFalse(preview(city, level, cx, cz).provisional, "a stand-in is replaced anyway");
                 assertEquals(digest(preview(inferred, level, cx, cz)), digest(preview(city, level, cx, cz)), "stand-in at level " + level);
             }
             server.up();
@@ -136,7 +153,53 @@ class CitySkylineTest {
                 assertNotEquals(digest(far(inferred, level, cx, cz)), measured);
                 assertNotEquals(digest(preview(inferred, level, cx, cz)), digest(preview(city, level, cx, cz)), "stand-ins follow at level " + level);
                 assertEquals(measured, digest(far(city, level, cx, cz)));
+                assertTrue(city.farDataReady(level, cx, cz));
             }
+            for (int level = 0; level < 4; level++) assertTrue(city.farDataReady(level, 0, 0), "mapped buildings need no heights");
+        }
+    }
+
+    /** What a column is made from is settled at its first building, however much arrives while the rest is made. */
+    @Test void aColumnNeverMixesMeasuredAndInferredHeights() throws Exception {
+        try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 1500); var map = server.map(folder.resolve("cache"), true)) {
+            CityEarthGenerator city = streets(land, map);
+            CityHeightSource heights = new CitySkyline(city.grid(), map, () -> false);
+            int level = 6, cx = column(land.homeX, level), cz = column(land.homeZ, level);
+            int[] plain = lifts(new CityHorizon(city, level, cx, cz), level, cx, cz);
+            for (boolean real : new boolean[] {true, false}) {
+                try (var fresh = server.map(folder.resolve("cache" + real), true)) {
+                    CityHorizon horizon = new CityHorizon(city, level, cx, cz, new CitySkyline(city.grid(), fresh, () -> false));
+                    if (real) horizon.real();
+                    int[] out = new int[256];
+                    raise(horizon, level, cx, cz, out, 0, 100);
+                    measured(city, new CitySkyline(city.grid(), fresh, () -> false), level, cx, cz);
+                    raise(horizon, level, cx, cz, out, 100, 256);
+                    assertArrayEquals(plain, out);
+                    assertEquals(real, horizon.provisional());
+                }
+            }
+            assertFalse(Arrays.equals(plain, measured(city, heights, level, cx, cz)));
+        }
+    }
+
+    /** With many metres to a block a column would need more of the map than memory keeps, so it keeps the old skyline, for good. */
+    @Test void aWorldTooCoarseForTheMapKeepsTheInferredSkyline() throws Exception {
+        MercatorGrid home = new MercatorGrid(1 / Math.cos(Math.toRadians(80))), coarse = new MercatorGrid(54);
+        for (int level = 0; level <= 8; level++) {
+            assertFalse(CitySkyline.tooCoarse(home, level), "one metre to a block at 80 degrees, level " + level);
+            assertFalse(CitySkyline.tooCoarse(new BteDymaxionProjection(), level));
+        }
+        assertFalse(CitySkyline.tooCoarse(coarse, 6));
+        assertTrue(CitySkyline.tooCoarse(coarse, 7));
+        assertTrue(CitySkyline.tooCoarse(coarse, 8));
+        try (var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
+            CitySkyline skyline = new CitySkyline(coarse, map, () -> false);
+            double[] at = coarse.toBlock(LAT, LON);
+            assertFalse(skyline.column(8, column((int) at[0], 8), column((int) at[1], 8), true).provisional());
+            assertTrue(skyline.ready(8, column((int) at[0], 8), column((int) at[1], 8)));
+            assertEquals(0, server.requests.get());
+            // At every other level the measured heights come, however coarse.
+            for (int level = 4; level <= 6; level++) assertTrue(awaited(skyline, level, column((int) at[0], level), column((int) at[1], level)).lift((int) at[0], (int) at[1], 1 << level, -1) > 0);
         }
     }
 
@@ -192,7 +255,8 @@ class CitySkylineTest {
     private int[] previewLifts(SyntheticWorld land, BuildingHeightMap map, int level) throws InterruptedException {
         lifts(land, map, 4);
         CityEarthGenerator city = streets(land, map);
-        return lifts(city, new CitySkyline(city.grid(), map, () -> false), level, column(land.homeX, level), column(land.homeZ, level));
+        int cx = column(land.homeX, level), cz = column(land.homeZ, level);
+        return lifts(new CityHorizon(city, level, cx, cz, new CitySkyline(city.grid(), map, () -> false)), level, cx, cz);
     }
 
     @Test void unevenLotsKeepTheMapsAverage() throws Exception {
@@ -240,7 +304,10 @@ class CitySkylineTest {
         try (var land = builtUp(); var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), false)) {
             CityEarthGenerator city = streets(land, map);
             int cx = column(land.homeX, 6), cz = column(land.homeZ, 6);
-            assertThrows(MissingTerrainException.class, () -> far(city, 6, cx, cz));
+            FarColumn made = far(city, 6, cx, cz);
+            assertTrue(made.provisional);
+            assertEquals(digest(far(streets(land, null), 6, cx, cz)), digest(made));
+            assertFalse(city.farDataReady(6, cx, cz));
             assertEquals(digest(preview(streets(land, null), 6, cx, cz)), digest(preview(city, 6, cx, cz)));
             assertEquals(0, server.requests.get());
         }
@@ -310,17 +377,21 @@ class CitySkylineTest {
             double[] home = grid.toBlock(LAT, LON);
             int cx = column((int) home[0], 5), cz = column((int) home[1], 5);
             CitySkyline skyline = new CitySkyline(grid, map, () -> true);
-            assertThrows(MissingTerrainException.class, () -> skyline.column(5, cx, cz, true));
+            assertTrue(skyline.column(5, cx, cz, true).provisional());
             long began = System.nanoTime();
-            for (int i = 0; i < 20; i++) assertThrows(MissingTerrainException.class, () -> skyline.column(5, cx + 3, cz, true));
+            for (int i = 0; i < 20; i++) {
+                assertTrue(skyline.column(5, cx + 3, cz, true).provisional());
+                assertFalse(skyline.ready(5, cx + 3, cz));
+            }
             assertTrue(System.nanoTime() - began < 1_000_000_000L);
         }
     }
 
     private static CityHeightSource awaited(CitySkyline skyline, int level, int cx, int cz) throws InterruptedException {
         for (long end = System.nanoTime() + 20_000_000_000L; ; Thread.sleep(5)) {
-            try { return skyline.column(level, cx, cz, true); }
-            catch (MissingTerrainException missing) { if (System.nanoTime() > end) throw missing; }
+            CityHeightSource heights = skyline.column(level, cx, cz, true);
+            if (!heights.provisional()) return heights;
+            assertTrue(System.nanoTime() < end, "the heights never came");
         }
     }
 }

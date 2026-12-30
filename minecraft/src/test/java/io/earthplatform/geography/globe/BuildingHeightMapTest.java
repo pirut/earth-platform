@@ -2,6 +2,8 @@ package io.earthplatform.geography.globe;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +11,9 @@ import io.earthplatform.geography.globe.BuildingHeightMap.Cells;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -94,9 +99,140 @@ class BuildingHeightMapTest {
         try (var server = town(); var map = server.map(cache, true)) {
             server.down = true;
             assertFalse(map.cells(List.of(place(5, 5)), 0, 2_000).whole());
-            assertTrue(server.requests.get() > 0);
+            awaitRequests(server, 1);
             server.up();
             assertEquals(height(5, 5), whole(map, List.of(place(5, 5)), 0).decimetres(5, 5));
+        }
+    }
+
+    /** Keeps replies back until told, for a test that looks at what happens meanwhile. */
+    private static CountDownLatch blocked(HeightMapFixture server) {
+        CountDownLatch reply = new CountDownLatch(1);
+        server.before = () -> {
+            try { reply.await(20, TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        };
+        return reply;
+    }
+
+    private static void awaitRequests(HeightMapFixture server, int count) throws InterruptedException {
+        for (long end = System.nanoTime() + 20_000_000_000L; server.requests.get() < count; Thread.sleep(2))
+            assertTrue(System.nanoTime() < end, "never asked");
+    }
+
+    @Test void savedSheetsDoNotWaitForDownloadsOrHolds() throws Exception {
+        try (var server = town()) {
+            try (var map = server.map(cache, true)) { whole(map, List.of(place(600, 600)), 0); }
+            try (var map = server.map(cache, true)) {
+                int before = server.requests.get();
+                CountDownLatch reply = blocked(server);
+                assertFalse(map.cells(List.of(place(100, 100)), 0, 5_000).whole());
+                awaitRequests(server, before + 1);
+                map.hold();
+                assertTrue(map.cells(List.of(place(600, 600)), 0, 5_000).whole(), "saved, with a download running and more held back");
+                assertEquals(before + 1, server.requests.get());
+                map.release();
+                reply.countDown();
+                whole(map, List.of(place(100, 100)), 0);
+            }
+        }
+    }
+
+    /** A first sheet takes the header, two pieces of table and a tile. */
+    @Test void aHoldStopsTheNextTransferAndNoTwoRunTogether() throws Exception {
+        try (var server = town(); var map = server.map(cache, true)) {
+            CountDownLatch reply = blocked(server);
+            map.cells(List.of(place(5, 5)), 0, 0).request();
+            awaitRequests(server, 1);
+            map.hold();
+            reply.countDown();
+            for (int i = 0; i < 40; i++, Thread.sleep(5)) map.cells(List.of(place(5, 5)), 0, 0).request();
+            assertEquals(1, server.requests.get(), "only the one that was on its way");
+            map.release();
+            whole(map, List.of(place(5, 5), place(600, 5)), 0);
+            assertTrue(server.requests.get() >= 4);
+            assertEquals(1, server.together.get());
+        }
+    }
+
+    @Test void aServerThatRefusesIsAskedOnceAndThenLeftAlone() throws Exception {
+        try (var server = town(); var map = server.map(cache, true, Duration.ofMinutes(1).toNanos())) {
+            server.down = true;
+            for (int i = 0; i < 40; i++) assertFalse(map.cells(List.of(place(30 * i, 5)), 0, 200).whole());
+            awaitRequests(server, 1);
+            Thread.sleep(50);
+            for (int i = 0; i < 40; i++) assertFalse(map.cells(List.of(place(30 * i, 5)), 0, 200).whole());
+            assertEquals(1, server.requests.get());
+        }
+        // Knowing how the map lies, every sheet asks for itself.
+        try (var server = town(); var map = server.map(cache.resolve("two"), true, Duration.ofMinutes(1).toNanos())) {
+            whole(map, List.of(place(5, 5)), 0);
+            int before = server.requests.get();
+            server.down = true;
+            for (int round = 0; round < 3; round++) {
+                for (int i = 0; i < 3; i++) assertFalse(map.cells(List.of(place(5 + 512 * (i % 2), 600 + 500 * (i / 2))), 0, 200).whole());
+                awaitRequests(server, before + 1);
+                Thread.sleep(50);
+            }
+            assertEquals(1, server.requests.get() - before);
+        }
+    }
+
+    @Test void thePauseGrows() {
+        long first = TimeUnit.SECONDS.toNanos(30), hour = TimeUnit.HOURS.toNanos(1);
+        List<Long> seconds = List.of(30L, 120L, 480L, 1920L, 3600L, 3600L);
+        for (int i = 0; i < seconds.size(); i++)
+            assertEquals(seconds.get(i), TimeUnit.NANOSECONDS.toSeconds(BuildingHeightSource.pauseAfter(i + 1, first, 4, hour)));
+        assertEquals(hour, BuildingHeightSource.pauseAfter(Integer.MAX_VALUE, first, 4, hour));
+    }
+
+    @Test void offlineAnUnsavedSheetIsLookedForOnce() throws Exception {
+        try (var server = town()) {
+            try (var map = server.map(cache, true)) { whole(map, List.of(place(5, 5)), 0); }
+            try (var map = server.map(cache, false)) {
+                assertFalse(map.cells(List.of(place(600, 600)), 0, 5_000).whole());
+                try (var online = server.map(cache, true)) { whole(online, List.of(place(600, 600)), 0); }
+                assertFalse(map.cells(List.of(place(600, 600)), 0, 200).whole(), "not looked for again");
+                assertTrue(map.cells(List.of(place(5, 5)), 0, 5_000).whole());
+            }
+        }
+    }
+
+    /** At the scale of DLR's map: its cells are 2.8 arc-seconds. */
+    @Test void anAreaIsNeverCutShort() {
+        double cell = 2.8 / 3600;
+        int last = (int) Math.floor(Math.nextDown(360.0) / cell);
+        var grid = new BuildingHeightMap.Grid(-180, 84, cell, cell, 0, last);
+        Random random = new Random(7);
+        for (int i = 0; i < 20_000; i++) {
+            double north = -50 + random.nextDouble() * 130, west = i % 4 == 0 ? 179 + random.nextDouble() * 1.2 : -180 + random.nextDouble() * 360;
+            double side = BuildingHeightMap.WIDEST_DEGREES * (i % 2 == 0 ? 1 : random.nextDouble());
+            long[] keys = BuildingHeightMap.sheets(grid, List.of(new double[] {north, west}, new double[] {north - side, west + side}), 3);
+            assertNotNull(keys, () -> north + ", " + west);
+            for (int j = 0; j <= 4; j++) for (int k = 0; k <= 4; k++) {
+                long key = (long) (grid.column(west + side * k / 4) >> 9) << 32 | grid.row(north - side * j / 4) >> 9;
+                assertTrue(java.util.Arrays.stream(keys).anyMatch(have -> have == key), () -> north + ", " + west);
+            }
+        }
+        assertNull(BuildingHeightMap.sheets(grid, List.of(new double[] {50, 10}, new double[] {48, 12}), 3), "refused, not shortened");
+    }
+
+    @Test void tooLargeAnAreaIsNeverWhole() throws Exception {
+        try (var server = town(); var map = server.map(cache, true)) {
+            whole(map, List.of(place(5, 5)), 0);
+            int before = server.requests.get();
+            Cells cells = map.cells(List.of(new double[] {50, 5}, new double[] {45, 15}), 3, 1_000);
+            assertTrue(cells.tooMany());
+            assertFalse(cells.whole());
+            assertEquals(before, server.requests.get());
+        }
+    }
+
+    /** What is missing is known by its number: the map's last, narrow sheet and rows past a pole have no middle to ask by. */
+    @Test void theMapsLastSheetAndPlacesPastAPoleAreRead() throws Exception {
+        try (var server = new HeightMapFixture(-180, 0.1, 3600, 520, BuildingHeightMapTest::height); var map = server.map(cache, true)) {
+            assertEquals(height(3599, 400), whole(map, List.of(new double[] {NORTH - 40.05, 179.95}), 0).decimetres(3599, 400));
+            for (double latitude : new double[] {89.99, 90, -89.99, -90}) whole(map, List.of(new double[] {latitude, 20}), 3);
         }
     }
 

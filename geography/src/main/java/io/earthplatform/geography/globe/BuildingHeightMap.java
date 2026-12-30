@@ -65,7 +65,7 @@ public final class BuildingHeightMap implements AutoCloseable {
     private volatile boolean closed;
 
     /** How the map's cells lie, and the first and last column any longitude falls in, which lie side by side on the globe. */
-    private record Grid(double west, double north, double cellWidth, double cellHeight, int first, int last) {
+    record Grid(double west, double north, double cellWidth, double cellHeight, int first, int last) {
         Grid(HeightTiff read) {
             this(read.west(), read.north(), read.cellWidth(), read.cellHeight(),
                     read.west() > -180 ? 0 : (int) BuildingHeightSource.column(read.west(), read.cellWidth(), -180),
@@ -236,7 +236,7 @@ public final class BuildingHeightMap implements AutoCloseable {
     }
 
     /** Every sheet between the places and the margin round them, or null where those are more than {@link #MOST_SHEETS}. */
-    private static long[] sheets(Grid grid, List<double[]> places, int margin) {
+    static long[] sheets(Grid grid, List<double[]> places, int margin) {
         if (places.isEmpty()) return NONE;
         int origin = grid.column(places.getFirst()[1]), left = 0, right = 0, top = Integer.MAX_VALUE, bottom = Integer.MIN_VALUE;
         double from = places.getFirst()[1];

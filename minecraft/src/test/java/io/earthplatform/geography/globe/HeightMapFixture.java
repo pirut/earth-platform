@@ -21,6 +21,11 @@ public final class HeightMapFixture implements AutoCloseable {
     public static final double NORTH = HeightFixture.NORTH, TOWN_CELL = 1 / 1200.0, TOWN_WEST = 10;
 
     public final AtomicInteger requests = new AtomicInteger();
+    /** Most requests that were ever being answered at once. */
+    public final AtomicInteger together = new AtomicInteger();
+    private final AtomicInteger open = new AtomicInteger();
+    /** Runs before each answer, so a test can keep one back. */
+    public volatile Runnable before = () -> {};
     /** Answers every request with an error. */
     public volatile boolean down;
     private final HttpServer server;
@@ -51,9 +56,12 @@ public final class HeightMapFixture implements AutoCloseable {
         return new HeightMapFixture(TOWN_WEST, TOWN_CELL, 1200, 1200, decimetres);
     }
 
-    public BuildingHeightMap map(Path cache, boolean network) throws IOException {
-        BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", cache, network, 4, 2, Duration.ofSeconds(5));
-        source.retryNanos = 0;
+    public BuildingHeightMap map(Path cache, boolean network) throws IOException { return map(cache, network, 0); }
+
+    /** @param retryNanos how long a sheet that failed, or the whole server, is left alone at first */
+    public BuildingHeightMap map(Path cache, boolean network, long retryNanos) throws IOException {
+        BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", cache, network, 4, 1, Duration.ofSeconds(20));
+        source.retryNanos = retryNanos;
         return new BuildingHeightMap(source, 48);
     }
 
@@ -65,7 +73,9 @@ public final class HeightMapFixture implements AutoCloseable {
 
     private void serve(HttpExchange exchange) throws IOException {
         requests.incrementAndGet();
+        together.accumulateAndGet(open.incrementAndGet(), Math::max);
         try (exchange) {
+            before.run();
             if (down) {
                 exchange.sendResponseHeaders(404, -1);
                 return;
@@ -77,7 +87,7 @@ public final class HeightMapFixture implements AutoCloseable {
             exchange.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + last + "/" + file.length);
             exchange.sendResponseHeaders(206, last - from + 1);
             exchange.getResponseBody().write(Arrays.copyOfRange(file, from, last + 1));
-        }
+        } finally { open.decrementAndGet(); }
     }
 
     @Override public void close() {
