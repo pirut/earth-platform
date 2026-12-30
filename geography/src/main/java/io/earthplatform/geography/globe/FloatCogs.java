@@ -463,6 +463,9 @@ final class FloatCogs implements AutoCloseable {
         this.forbiddenTtlNanos = Math.max(0L, ttlNanos);
     }
 
+    /** Package-private for tests: as when every pause after a refusal is over. */
+    void forgetRefusals() { forbiddenUntil.clear(); }
+
     private boolean isForbiddenCached(int file) {
         Long until = forbiddenUntil.get(file);
         if (until == null) return false;

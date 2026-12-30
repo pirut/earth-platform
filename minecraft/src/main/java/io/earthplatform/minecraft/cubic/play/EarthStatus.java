@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
@@ -71,7 +73,10 @@ public final class EarthStatus {
     EarthStatus() { this(List.of(URI.create(TerrariumTileSource.AWS_TERRAIN_TILES + "0/0/0.png"), ClimateSource.CHELSA, WorldCoverSource.AWS_WORLDCOVER)); }
 
     /** @param servers asked whether there is a network at all: each of another keeper */
-    EarthStatus(List<URI> servers) { network = new Network(servers); }
+    EarthStatus(List<URI> servers) { this(HostBackoff::lastHeard, () -> reach(servers)); }
+
+    /** @param heard when any data host was last heard; {@code reach} begins a check: whether any of several servers answers */
+    EarthStatus(LongSupplier heard, Supplier<CompletableFuture<Boolean>> reach) { network = new Network(heard, reach); }
 
     /** Called once a second on the server thread while an Earth level runs. */
     void sample(GroundWaits waits, long now) {
@@ -122,12 +127,16 @@ public final class EarthStatus {
         /** For how long before a failed check no host may have been heard either, for there to be no network. */
         private static final long UNHEARD = 30 * SECOND;
 
-        private final List<URI> servers;
+        private final LongSupplier line;
+        private final Supplier<CompletableFuture<Boolean>> reach;
         private CompletableFuture<Boolean> check;
-        private long checked = NEVER, answered = NEVER, backAt = NEVER, lackingSince = NEVER;
+        private long judged = NEVER, checked = NEVER, answered = NEVER, backAt = NEVER, lackingSince = NEVER;
         volatile boolean down;
 
-        Network(List<URI> servers) { this.servers = servers; }
+        Network(LongSupplier line, Supplier<CompletableFuture<Boolean>> reach) {
+            this.line = line;
+            this.reach = reach;
+        }
 
         private static boolean within(long then, long clock, long span) { return then != NEVER && clock - then <= span; }
 
@@ -135,27 +144,32 @@ public final class EarthStatus {
         void check(long clock) {
             if (check != null || offlineMode() || within(checked, clock, CHECK_EVERY)) return;
             checked = clock;
-            check = reach(servers);
+            check = reach.get();
         }
 
         /** What may be said of the hosts that lack: one entry without a host for all of them while there is no network. */
         List<Lacking> judge(GroundWaits waits, boolean failing, long clock) {
             List<Lacking> lacking = waits.lacking();
-            if (check != null && check.isDone()) {
+            // The game stood still since (paused, asleep or hung): a check from before says nothing about now.
+            if (check != null && judged != NEVER && checked <= judged && !within(judged, clock, CHECK_EVERY)) check = null;
+            judged = clock;
+            boolean done = check != null && check.isDone();
+            long lastHeard = line.getAsLong();
+            if (done) {
                 if (check.getNow(false)) answered = clock;
                 else {
-                    long last = Math.max(answered, HostBackoff.lastHeard());
+                    long last = Math.max(answered, lastHeard);
                     if (last == NEVER || last <= checked - UNHEARD) down = true;
                 }
                 check = null;
             }
-            if (down && Math.max(answered, HostBackoff.lastHeard()) > checked) {
+            if (down && Math.max(answered, lastHeard) > checked) {
                 down = false;
                 backAt = clock;
                 lackingSince = NEVER;
             }
             boolean silent = lacking.stream().anyMatch(one -> one.why() == HostBackoff.Why.SILENT);
-            boolean heard = within(HostBackoff.lastHeard(), clock, HEARD_LATELY);
+            boolean heard = within(lastHeard, clock, HEARD_LATELY);
             if (failing || down || silent && !heard) check(clock);
             if (lacking.isEmpty()) return lacking;
             if (down) {
@@ -199,6 +213,9 @@ public final class EarthStatus {
 
     static boolean offlineMode() { return Boolean.getBoolean("earthplatform.earth.offline"); }
 
+    /** Whether nothing answers at all. */
+    boolean noNetwork() { return network.down; }
+
     /** Whether there is no network, or any data host is down, as when only the climate's is. */
     boolean unreachable() { return network.down || HostBackoff.anyDown(); }
 
@@ -208,7 +225,7 @@ public final class EarthStatus {
     }
 
     /** Asks the servers at once, off the server thread: whether any of them answers, whatever it says. */
-    private static CompletableFuture<Boolean> reach(List<URI> servers) {
+    static CompletableFuture<Boolean> reach(List<URI> servers) {
         List<CompletableFuture<Boolean>> all = new ArrayList<>();
         var any = new CompletableFuture<Boolean>();
         for (URI server : servers) all.add(CompletableFuture.supplyAsync(() -> {

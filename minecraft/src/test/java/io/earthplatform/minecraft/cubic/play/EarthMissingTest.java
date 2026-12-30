@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -34,7 +35,11 @@ class EarthMissingTest {
             OFFLINE = "No connection to any of the map servers. Trying again. Check the internet connection. A firewall may also be blocking it.";
 
     /** Simulated time: seconds pass at once. */
-    private final AtomicLong now = new AtomicLong(HostBackoff.clock());
+    private final AtomicLong now = new AtomicLong(3_600_000_000_000L);
+    /** When any data host was last heard, and what each check of the network finds: the test's own, not this process's. */
+    private long heard = Long.MIN_VALUE;
+    private int checks;
+    private CompletableFuture<Boolean> check = CompletableFuture.completedFuture(false);
     private GroundWaits world = GlobeForTests.world(now::get);
     private final EarthMissing.Notices notices = new EarthMissing.Notices();
     private final List<EarthMissing.Notices.Line> log = new ArrayList<>();
@@ -43,6 +48,8 @@ class EarthMissingTest {
         GroundWaits.begin();
         for (URI host : List.of(CLIMATE, COVER, TILES)) GlobeForTests.clear(host);
     }
+
+    private EarthStatus status() { return new EarthStatus(() -> heard, () -> { checks++; return check; }); }
 
     private static Lacking lacking(Why why, int status) { return new Lacking("Climate", CLIMATE.getAuthority(), why, status, 0); }
 
@@ -182,65 +189,90 @@ class EarthMissingTest {
         world.needed(3, failure("Land cover", COVER, Why.SILENT, 0), () -> true);
     }
 
-    /** Plays seconds with a pause for the checks, which run in real time. */
-    private List<String> play(EarthStatus status, int seconds) throws Exception {
+    /** Plays seconds of an arrival; returns each line its screen shows. */
+    private List<String> play(EarthStatus status, int seconds) {
         List<String> screen = new ArrayList<>();
         for (int i = 0; i < seconds; i++) {
             now.addAndGet(1_000_000_000L);
             status.missing(world, false, now.get());
             String line = status.missing().any() ? status.missing().line().getString() : "";
             if (screen.isEmpty() || !screen.getLast().equals(line)) screen.add(line);
-            Thread.sleep(15);
         }
         return screen;
     }
 
     private static List<String> texts(List<Component> lines) { return lines.stream().map(Component::getString).toList(); }
 
-    private static URI nobody() throws Exception {
-        try (var free = new java.net.ServerSocket(0)) { return URI.create("http://127.0.0.1:" + free.getLocalPort() + "/"); }
+    @Test void theCheckAsksWhetherAnyServerAnswers() throws Exception {
+        // The one test here with real sockets: what is made of the answer is tested without.
+        URI nobody;
+        try (var free = new java.net.ServerSocket(0)) { nobody = URI.create("http://127.0.0.1:" + free.getLocalPort() + "/"); }
+        HttpServer refusing = LocalServers.create();
+        refusing.createContext("/", exchange -> { exchange.sendResponseHeaders(403, -1); exchange.close(); });
+        refusing.start();
+        try {
+            assertFalse(EarthStatus.reach(List.of(nobody)).join());
+            assertTrue(EarthStatus.reach(List.of(nobody, URI.create("http://127.0.0.1:" + refusing.getAddress().getPort() + "/"))).join());
+        } finally { refusing.stop(0); }
     }
 
-    @Test void threeSilentHostsAreOneMessageWithoutAName() throws Exception {
-        // One of the servers comes back later: until then it drops what it is asked.
-        var answers = new java.util.concurrent.atomic.AtomicBoolean();
-        HttpServer line = LocalServers.create();
-        line.createContext("/", exchange -> { if (answers.get()) exchange.sendResponseHeaders(200, -1); exchange.close(); });
-        line.start();
-        try {
-        var status = new EarthStatus(List.of(nobody(), nobody(), URI.create("http://127.0.0.1:" + line.getAddress().getPort() + "/")));
-        now.addAndGet(60_000_000_000L);
-        world = GlobeForTests.world(now::get);
+    @Test void threeSilentHostsAreOneMessageWithoutAName() {
+        var status = status();
         silent();
         assertEquals(List.of("", "No connection to any of the map servers. Trying again."), play(status, 40));
+        assertTrue(status.noNetwork());
         assertEquals(List.of("Some land cannot load. " + OFFLINE), texts(status.chat(ONE, now.get())));
         assertEquals(List.of(), texts(status.chat(ONE, now.get())));
         // Back: the hosts that did not answer meanwhile are not blamed one by one at once, and when a file came it is said.
-        answers.set(true);
+        check = CompletableFuture.completedFuture(true);
         assertEquals(List.of("No connection to any of the map servers. Trying again.", ""), play(status, 30));
         assertEquals(List.of(), texts(status.chat(ONE, now.get())));
         delivers();
         play(status, 12);
         assertEquals(List.of("The connection is back. Missing land fills in now."), texts(status.chat(ONE, now.get())));
-        } finally { line.stop(0); }
     }
 
-    @Test void aHostHeardJustBeforeAFailedCheckMeansThereIsANetwork() throws Exception {
-        // The clocks of the test and of the hosts are one here, so that "just before" is that.
-        now.set(HostBackoff.clock());
-        world = GlobeForTests.world(now::get);
-        GlobeForTests.heard(COVER);
+    @Test void aHostHeardJustBeforeAFailedCheckMeansThereIsANetwork() {
+        heard = now.get();
         now.addAndGet(1_000_000_000L);
         silent();
-        var status = new EarthStatus(List.of(nobody()));
+        var status = status();
         status.missing(world, true, now.get());
-        for (int i = 0; i < 40; i++) {
-            Thread.sleep(25);
-            status.missing(world, false, now.get());
-            assertFalse(status.missing().any());
-            assertFalse(status.unreachable());
-        }
+        assertEquals(1, checks);
+        assertEquals(List.of(""), play(status, 14));
+        assertFalse(status.noNetwork());
         assertEquals(List.of("", "No connection to any of the map servers. Trying again."), play(status, 60), "once nothing was heard for a while");
+    }
+
+    @Test void aHostHeardWhileACheckRunsMeansThereIsANetwork() {
+        silent();
+        check = new CompletableFuture<>();
+        var status = status();
+        play(status, 40);
+        heard = now.get();
+        play(status, 40);
+        check.complete(false);
+        play(status, 1);
+        assertFalse(status.noNetwork(), "however long it took");
+    }
+
+    @Test void aCheckFromBeforeAStandstillSaysNothing() {
+        silent();
+        var before = check = new CompletableFuture<>();
+        var status = status();
+        play(status, 5);
+        assertEquals(1, checks);
+        // The game is paused, the machine sleeps or the server hangs; the check fails meanwhile.
+        now.addAndGet(120_000_000_000L);
+        before.complete(false);
+        check = new CompletableFuture<>();
+        play(status, 1);
+        assertFalse(status.noNetwork());
+        assertFalse(status.missing().any());
+        assertEquals(2, checks, "asked again at once");
+        check.complete(false);
+        play(status, 1);
+        assertTrue(status.noNetwork());
     }
 
     private static final String SILENT = "Elevation data is not coming: tiles.test does not answer. Trying again.";
@@ -250,6 +282,7 @@ class EarthMissingTest {
         List<String> told = new ArrayList<>();
         for (int i = 0; i < seconds; i++) {
             now.addAndGet(1_000_000_000L);
+            heard = now.get();
             each.run();
             status.missing(world, false, now.get());
             told.addAll(texts(status.chat(ONE, now.get())));
@@ -257,41 +290,36 @@ class EarthMissingTest {
         return told;
     }
 
-    /** A world of ten minutes ago, so that the line counts as heard in all of it. */
-    private EarthStatus silentTilesTenMinutesAgo() {
-        now.addAndGet(-600_000_000_000L);
-        world = GlobeForTests.world(now::get);
+    private EarthStatus silentTiles() {
         world.needed(1, failure("Elevation tiles", TILES, Why.SILENT, 0), () -> true);
-        GlobeForTests.heard(COVER);
-        return new EarthStatus(List.of());
+        return status();
     }
 
     @Test void aHostThatAnswersOnlyChecksIsNamed() {
-        var status = silentTilesTenMinutesAgo();
-        assertEquals(List.of(), silentFor(status, 29, () -> GlobeForTests.answered(TILES)));
-        var told = silentFor(status, 5, () -> GlobeForTests.answered(TILES));
+        // It is heard every second, but no reader accepts anything of it.
+        var status = silentTiles();
+        assertEquals(List.of(), silentFor(status, 29, () -> {}));
+        var told = silentFor(status, 5, () -> {});
         assertEquals(1, told.size());
         assertTrue(told.getFirst().startsWith("Some land cannot load. " + SILENT), told.getFirst());
     }
 
     @Test void aSlowHostWhoseFilesAreStillAcceptedIsNotNamed() {
-        var status = silentTilesTenMinutesAgo();
+        var status = silentTiles();
         assertEquals(List.of(), silentFor(status, 200, () -> { if (now.get() / 1_000_000_000L % 10 == 0) GlobeForTests.delivers(TILES.resolve("b")); }));
         assertEquals(1, silentFor(status, 40, () -> {}).size(), "once no more come");
     }
 
     @Test void aTimeoutDoesNotHideAnOpenRefusal() {
-        now.addAndGet(-900_000_000_000L);
-        world = GlobeForTests.world(now::get);
         refused();
         now.addAndGet(600_000_000_000L);
         world.needed("other", new MissingTerrainException("missing", new HostBackoff.Trouble("Climate", CLIMATE.resolve("c"), Why.SILENT, 0, now.get())), () -> true);
         GlobeForTests.delivers(CLIMATE.resolve("b"));
-        GlobeForTests.heard(COVER);
+        heard = now.get();
         var told = world.lacking().getFirst();
         assertEquals(Why.REFUSED, told.why());
         assertEquals(600, told.seconds(now.get()));
-        var status = new EarthStatus(List.of());
+        var status = status();
         status.missing(world, false, now.get());
         assertEquals(REFUSED, status.missing().line().getString());
         // Once only silence is left, that is what is said, since the last file.
@@ -301,22 +329,15 @@ class EarthMissingTest {
         assertFalse(status.missing().any());
     }
 
-    @Test void aSilentElevationHostWhileOthersAnswerIsNamedAlone() throws Exception {
-        HttpServer other = LocalServers.create();
-        other.createContext("/", exchange -> { exchange.sendResponseHeaders(403, -1); exchange.close(); });
-        other.start();
-        try {
-            var status = new EarthStatus(List.of(nobody(), URI.create("http://127.0.0.1:" + other.getAddress().getPort() + "/")));
-            now.addAndGet(60_000_000_000L);
-            world = GlobeForTests.world(now::get);
-            world.needed(1, failure("Elevation tiles", TILES, Why.SILENT, 0), () -> true);
-            assertEquals(List.of("", "Elevation data is not coming: tiles.test does not answer. Trying again."), play(status, 120));
-            assertFalse(status.unreachable());
-        } finally { other.stop(0); }
+    @Test void aSilentElevationHostWhileOthersAnswerIsNamedAlone() {
+        check = CompletableFuture.completedFuture(true);
+        var status = silentTiles();
+        assertEquals(List.of("", SILENT), play(status, 120));
+        assertFalse(status.noNetwork());
     }
 
     @Test void theArrivalScreenNamesAHostAfterFifteenSeconds() {
-        var status = new EarthStatus(List.of());
+        var status = status();
         assertFalse(status.missing().any());
         refused();
         now.addAndGet(14_000_000_000L);

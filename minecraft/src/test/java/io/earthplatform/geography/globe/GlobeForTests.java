@@ -12,12 +12,6 @@ public final class GlobeForTests {
     /** Plays a world that starts, by a clock of the test's own. */
     public static GroundWaits world(java.util.function.LongSupplier clock) { return GroundWaits.begin(clock); }
 
-    /** Plays any data host being heard. */
-    public static void heard(URI uri) { HostBackoff.heard(uri); }
-
-    /** Plays a host that sent something whole. */
-    public static void answered(URI uri) { HostBackoff.answered(uri); }
-
     public static void clear(URI uri) { HostBackoff.clear(uri); }
 
     /**

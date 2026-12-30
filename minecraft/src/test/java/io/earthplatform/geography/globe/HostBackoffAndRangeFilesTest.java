@@ -575,7 +575,6 @@ class HostBackoffAndRangeFilesTest {
         GroundWaits waits = GroundWaits.begin();
         try (FloatCogs cogs = new FloatCogs("TestCOG", "test-cog-v1", "test-cog-io", base, id -> id + ".tif", id -> "one", (id, header) -> true,
                 -9999f, -100, 9000, null, true, 4, 2, Duration.ofSeconds(5))) {
-            cogs.setForbiddenTtlNanos(TimeUnit.MILLISECONDS.toNanos(300));
             var grid = cogs.grid(1, 0, 1085, 1915);
             var failed = assertThrows(MissingTerrainException.class, () -> cogs.metres(grid, 1085, 1915));
             var passedOn = assertThrows(MissingTerrainException.class, () -> cogs.metres(grid, 1245, 1915));
@@ -583,7 +582,7 @@ class HostBackoffAndRangeFilesTest {
             assertEquals(first, passedOn.trouble().offset());
             waits.needed("first", failed, () -> true);
             waits.needed("second", passedOn, () -> true);
-            Thread.sleep(350);
+            cogs.forgetRefusals();
             assertEquals(42.5, cogs.metres(grid, 1245, 1915), 1e-4);
             waits.done("second");
             assertEquals(1, waits.lacking().size(), "the first is still refused");
