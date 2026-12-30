@@ -6563,9 +6563,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // Patches tens of metres across: clearings, rock and scree that the 10 m map averages away.
         // Warped, with a finer layer and a grain-by-grain jitter, so the patches are ragged and their edges break up,
         // rather than one smooth noise whose contours read as a maze of hard-edged blobs from above.
-        double wx = x / 31.0 + 0.7 * patches.getValue(x / 70.0 + 41.3, z / 70.0 - 7.7), wz = z / 31.0 + 0.7 * patches.getValue(x / 70.0 - 13.9, z / 70.0 + 28.1);
-        double patch = 0.8 * patches.getValue(wx, wz) + 0.25 * patches.getValue(x / 7.0 + 5.5, z / 7.0 - 2.2)
-                + ((mix(x, 0x50415443L, z) & 1023) / 511.5 - 1) * 0.18;
+        double wx = patchX(x, z), wz = patchZ(x, z), patch = groundPatch(x, z, wx, wz);
         boolean dry = zone == ClimateZone.COLD_DESERT || zone == ClimateZone.COLD_STEPPE;
         // Heather moorland where summers are cool and the rain never stops, as in Scotland, Ireland and Norway's coast.
         boolean moor = (zone == ClimateZone.OCEANIC || zone == ClimateZone.SUBPOLAR_OCEANIC) && local.warmest() < 14 && local.rain() > 800;
@@ -6836,7 +6834,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
                 // following the map's 10 m pixels.
                 double ragged = reliefV3 ? raggedness(x, z, voxel) : 1;
-                if (ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16))) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
+                if (meltedBack(patch, ragged, x, z, voxel)) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
                 // Below the snowline summer melts the winter's snow off a glacier's tongue, baring its ice: pale blue, with
                 // deep blue where it is cleanest and patches of old snow, as Perito Moreno's and Greenland's
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
@@ -7085,25 +7083,67 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * Relief v3's rock seen from the side. Under its top a column is stone all the way down, so on a sheer face a top of diorite
-     * is one pale block on a grey wall, and the tops of a smooth face line up in stripes: there the top is stone too. Andesite, a
-     * shade off stone, stays as faint upright streaks. High limestone is pale, on faces and on scree.
+     * Relief v3's ground seen from the side. Under its top a column is stone all the way down, so on a sheer face a top of any pale
+     * or dark rock is one odd block on a grey wall, and the tops of a smooth face or a level bed line up in stripes: there the top is
+     * stone too. Andesite, a shade off stone, stays as faint upright streaks. High limestone is pale on slopes and scree.
      */
     private Surface faces(Surface s, Local local, int x, int z, int steps, int voxel) {
         BlockState top = s.top();
-        boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF;
-        if (!rock && top != GRAVEL || s.under() != STONE || s.trees() > 0) return s;
-        // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
-        if (local.temperature() < 9 && maps != null && rock(x, z) == EarthMaps.CARBONATE
-                && local.temperature() + 2.5 * patches.getValue(x / 90.0 - 14.8, z / 90.0 + 83.6) < 6.5) {
-            top = rock && steps >= MountainGround.SHEER_LIMESTONE ? STONE : MountainGround.limestone(patches::getValue, x, z, top, voxel);
-            return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
-        }
-        return steps >= MountainGround.SHEER && (top == DIORITE || top == TUFF) ? new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false) : s;
+        // Snow and pale ice lie on packed ice, which would show bright blue down the side of every step.
+        if (s.under() == PACKED_ICE && top != BLUE_ICE && steps >= 1)
+            return new Surface(s.biome(), top, top == GRAVEL ? STONE : top, 0, 0, 0, 0, 0, false);
+        if (s.under() != STONE || s.trees() > 0) return s;
+        boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE;
+        if (steps >= MountainGround.SHEER)
+            return rock && top != STONE && top != ANDESITE ? new Surface(s.biome(), STONE, STONE, 0, 0, 0, 0, 0, false) : s;
+        if (!rock && top != GRAVEL || !paleLimestone(local, x, z, voxel)) return s;
+        top = MountainGround.limestone(patches::getValue, x, z, top, voxel);
+        return new Surface(s.biome(), top, top == CALCITE || top == DIORITE ? DIORITE : STONE, 0, 0, 0, 0, 0, false);
     }
 
-    /** Whether a mapped path has no surface of its own here: relief v3 lays none on snow and ice, where a real one is only footprints and marker poles. */
-    boolean snowedUnder(int x, int z) { return reliefV3 && cover != null && cover(x, z, 1) == WorldCoverSource.SNOW_AND_ICE; }
+    /**
+     * Whether relief v3 draws a column's bare rock or scree as fresh, pale limestone: on mountainsides only. The rock map gives one
+     * class to a whole river basin, so its valley fill and plains count as limestone too, and there the ground stays as it was.
+     */
+    private boolean paleLimestone(Local local, int x, int z, int voxel) {
+        if (local.temperature() >= 9 || maps == null || rock(x, z) != EarthMaps.CARBONATE) return false;
+        // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
+        double wide = MountainGround.mark(90, voxel);
+        if (local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) >= 6.5) return false;
+        double mpb = grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (!(mpb > 0)) return false;
+        // The tiles relieved() reads, over a few tens of metres, so that no single step makes a slope.
+        GlobalElevation dem = survey(voxel > 8 ? Math.min(WATER_ZOOM, zoom(Integer.numberOfTrailingZeros(voxel))) : WATER_ZOOM);
+        double span = Math.max(24 / mpb, voxel);
+        double dx = dem.metres(x + 0.5 + span, z + 0.5) - dem.metres(x + 0.5 - span, z + 0.5), dz = dem.metres(x + 0.5, z + 0.5 + span) - dem.metres(x + 0.5, z + 0.5 - span);
+        double share = (Math.hypot(dx, dz) / (2 * span * mpb) - 0.25) / 0.25;
+        if (!(share > 0)) return false;
+        double patch = MountainGround.mark(30, voxel);
+        return share >= 1 || 0.5 + 0.5 * patches.getValue(x / patch + 27.4, z / patch - 66.1) < share;
+    }
+
+    /**
+     * Whether a mapped path has no surface of its own at a voxel: relief v3 lays none on snow and ice, where a real one is only
+     * footprints and marker poles. It asks for the cover the ground is drawn from, frayed edge and all.
+     */
+    boolean snowedUnder(int x, int z, int voxel) {
+        return reliefV3 && cover != null && groundCover(x, z, voxel) == WorldCoverSource.SNOW_AND_ICE
+                && !meltedBack(groundPatch(x, z, patchX(x, z), patchZ(x, z)), raggedness(x, z, voxel), x, z, voxel);
+    }
+
+    private double patchX(int x, int z) { return x / 31.0 + 0.7 * patches.getValue(x / 70.0 + 41.3, z / 70.0 - 7.7); }
+    private double patchZ(int x, int z) { return z / 31.0 + 0.7 * patches.getValue(x / 70.0 - 13.9, z / 70.0 + 28.1); }
+
+    /** The noise a ground's patches follow, about -1 to 1, at its warped place. */
+    private double groundPatch(int x, int z, double wx, double wz) {
+        return 0.8 * patches.getValue(wx, wz) + 0.25 * patches.getValue(x / 7.0 + 5.5, z / 7.0 - 2.2)
+                + ((mix(x, 0x50415443L, z) & 1023) / 511.5 - 1) * 0.18;
+    }
+
+    /** Whether a snowfield's ragged edge has melted back from a column the map calls snow and ice. */
+    private boolean meltedBack(double patch, double ragged, int x, int z, int voxel) {
+        return ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16));
+    }
 
     /**
      * How much of a snowfield's ragged edge relief v3 draws at a voxel, 0 to 1. Voxels wider than the strip would fray one

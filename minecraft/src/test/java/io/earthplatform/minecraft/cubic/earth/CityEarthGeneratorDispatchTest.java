@@ -50,10 +50,23 @@ class CityEarthGeneratorDispatchTest {
                 (x,z) -> x < 0 ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
             CityEarthGenerator city = city(map, settings, CityEarthGenerator.Style.HORIZON_V3, true);
             city.enableReliefV2();
-            assertFalse(city.pathless(map.homeX + 200, map.homeZ));
+            assertFalse(city.pathless(map.homeX + 200, map.homeZ, 1));
             city.enableReliefV3();
-            assertTrue(city.pathless(map.homeX + 200, map.homeZ));
-            assertFalse(city.pathless(map.homeX - 200, map.homeZ));
+            assertTrue(city.pathless(map.homeX + 200, map.homeZ, 1));
+            assertFalse(city.pathless(map.homeX - 200, map.homeZ, 1));
+            // Along the edge a path stops where the ground is drawn as snow or ice, not where the map's own pixel says so.
+            for (int step : new int[] {1, 2}) {
+                int differ = 0, iced = 0;
+                for (int dx = -40; dx < 40; dx++) for (int dz = 0; dz < 400; dz++) {
+                    int px = map.homeX + dx, pz = map.homeZ + dz;
+                    var under = city.surface(px, pz, 2600 + EarthGenerator.SEA, EarthGenerator.DRY, 0, step, null).under();
+                    boolean drawn = under.is(net.minecraft.world.level.block.Blocks.PACKED_ICE);
+                    assertEquals(drawn, city.pathless(px, pz, step), "at " + dx + "," + dz + " step " + step);
+                    if (drawn) iced++;
+                    if (drawn != (city.cover(px, pz, 1) == WorldCoverSource.SNOW_AND_ICE)) differ++;
+                }
+                assertTrue(differ > 100 && iced > 1000, "the map and the ground part at the edge: " + differ + " of " + iced);
+            }
         }
     }
 

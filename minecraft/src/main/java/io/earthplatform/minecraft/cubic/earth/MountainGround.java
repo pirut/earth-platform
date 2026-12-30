@@ -36,7 +36,7 @@ final class MountainGround {
     static final double FAR_MARK = 5.5;
 
     /** The size of a mark at a voxel: its own, or as many voxels as let neighbours look alike. */
-    private static double mark(double blocks, int voxel) { return Math.max(blocks, (voxel < 8 ? 2.5 : FAR_MARK) * voxel); }
+    static double mark(double blocks, int voxel) { return Math.max(blocks, (voxel < 8 ? 2.5 : FAR_MARK) * voxel); }
 
     /**
      * Noise drawn out along a line: soft streaks {@code width} blocks across and {@code length} long, wider for wide
@@ -117,8 +117,6 @@ final class MountainGround {
 
     /** Summed block steps over two blocks each way, in voxels, from which a column is a face seen from the side: mostly the stone under its top. */
     static final int SHEER = 5;
-    /** The same for limestone, which is pale four blocks deep: only a higher drop shows the stone behind. */
-    static final int SHEER_LIMESTONE = 9;
 
     /**
      * High limestone and dolomite, pale where frost keeps it fresh: near white in broad patches, with a little grey.

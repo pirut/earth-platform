@@ -116,6 +116,65 @@ class MountainGroundTest {
         return world;
     }
 
+    /** The rock map gives one class to a whole river basin, plains and valley floors too. */
+    @Test void levelLimestoneGroundStaysAsItWas() throws Exception {
+        for (double[] place : new double[][] {{33.75, 89.75, 5000}, {37.25, 32.25, 2000}, {72.25, -89.75, 200}}) {
+            assertEquals(EarthMaps.CARBONATE, EarthMaps.get().rock(place[0], place[1]));
+            for (double slope : new double[] {0, 0.15}) try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, place[0], place[1],
+                    (dx, dz) -> place[2] - slope * dx, (dx, dz) -> WorldCoverSource.BARE)) {
+                world.generator.enableAlpineFaces();
+                world.generator.data(null, true, true);
+                int y = EarthGenerator.SEA + (int) place[2];
+                for (int voxel : new int[] {1, 4, 16}) {
+                    var seen = new java.util.ArrayList<java.util.List<Surface>>();
+                    for (boolean v3 : new boolean[] {false, true}) {
+                        if (v3) world.generator.enableReliefV3(); else world.generator.enableReliefV2();
+                        var ground = new java.util.ArrayList<Surface>();
+                        for (int dz = 0; dz < 50; dz++) for (int dx = 0; dx < 50; dx++)
+                            ground.add(world.generator.surface(world.homeX + dx * 3 * voxel, world.homeZ + dz * 3 * voxel, y, EarthGenerator.DRY, 0, voxel, null));
+                        seen.add(ground);
+                    }
+                    assertEquals(seen.get(0), seen.get(1), place[0] + " at slope " + slope + ", voxel " + voxel);
+                }
+            }
+        }
+    }
+
+    /** Dry limestone is capped with calcite in level beds, which on a sheer face are the plainest stripes of all. */
+    @Test void sheerDryLimestoneWearsNoCalciteCaps() throws Exception {
+        for (int mean : new int[] {2751, 2851}) {
+            var chelsa = EarthForestPlacementTest.chelsa(mean, mean + 100, 3000, ClimateSource.ET);
+            try (var world = bareFace(37.75, 43.25);
+                 var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(37.75, 43.25), world.tiles, world.cover, climate, null);
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                int[] calcite = new int[2];
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                    for (int dy = 0; dy < 80; dy++) for (int dz = 0; dz < 40; dz++) {
+                        Surface s = earth.surface(world.homeX + dy, world.homeZ + 5 * dz, EarthGenerator.SEA + 1800 + dy, EarthGenerator.DRY, 12, 1, null);
+                        if (s.top().is(Blocks.CALCITE)) calcite[pass]++;
+                        if (pass == 1 && s.under().is(Blocks.STONE)) assertFalse(s.top().is(Blocks.CALCITE) || s.top().is(Blocks.DIORITE), () -> "capped by " + s.top());
+                    }
+                }
+                assertTrue(calcite[0] > 50, "v2 has the caps, or this proves nothing: " + calcite[0]);
+                assertEquals(0, calcite[1]);
+            } finally { chelsa.stop(0); }
+        }
+    }
+
+    /** Snow, pale ice and crevasses over packed ice showed it bright blue down every step. */
+    @Test void noBlueShowsDownTheStepsOfAGlacier() throws Exception {
+        try (var world = world(46, 8)) {
+            for (int y : new int[] {bare(world), EarthGenerator.SEA + 4500}) for (int steps : new int[] {1, 2, 4, 8}) for (int voxel : new int[] {1, 2, 4})
+                for (int dx = -300; dx < 300; dx += 7) for (int dz = -200; dz < 200; dz += 9) {
+                    Surface s = world.generator.surface(world.homeX + dx, world.homeZ + dz, y, EarthGenerator.DRY, steps, voxel, null);
+                    assertFalse(BLUE.contains(s.top().getBlock()) || BLUE.contains(s.under().getBlock()), () -> "blue under " + s.top());
+                }
+        }
+    }
+
     private static java.util.Map<Block, Integer> tops(EarthShorelineTest.SyntheticWorld world, int y, int slope, int voxel) {
         java.util.Map<Block, Integer> tops = new java.util.HashMap<>();
         for (int dz = 0; dz < 60; dz++) for (int dx = 0; dx < 60; dx++)
@@ -144,11 +203,16 @@ class MountainGroundTest {
             Set<Block> pale = Set.of(Blocks.DIORITE, Blocks.CALCITE);
             int y = EarthGenerator.SEA + 2500;
             for (int voxel : new int[] {1, 4, 8}) {
-                for (int slope : new int[] {3, 7}) {
+                for (int slope : new int[] {1, 3}) {
                     var slab = tops(world, y, slope, voxel);
                     assertTrue(slab.entrySet().stream().filter(e -> pale.contains(e.getKey())).mapToInt(java.util.Map.Entry::getValue).sum() > 2400, "slope " + slope + ", voxel " + voxel + ": " + slab);
                 }
                 var wall = tops(world, y, 12, voxel);
+                for (int slope : new int[] {MountainGround.SHEER, 7, 12}) for (int dx = 0; dx < 300; dx++) {
+                    Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, slope, voxel, null);
+                    // Near, four blocks of a side are the top and what lies under it; far, all but the top is stone: both the same rock.
+                    assertTrue(s.under().is(Blocks.STONE) && !pale.contains(s.top().getBlock()), "side at voxel " + voxel + ", slope " + slope + ": " + s.top() + " over " + s.under());
+                }
                 assertFalse(wall.containsKey(Blocks.CALCITE), "pale caps on a sheer wall at voxel " + voxel + ": " + wall);
                 for (int dx = 0; dx < 200; dx++) {
                     Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, 3, voxel, null);

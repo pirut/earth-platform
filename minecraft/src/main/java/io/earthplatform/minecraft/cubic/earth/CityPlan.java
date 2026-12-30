@@ -39,8 +39,8 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
-        /** Whether a footpath or track leaves no mark at a column, as on a glacier. */
-        default boolean pathless(int x, int z) { return false; }
+        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
+        default boolean pathless(int x, int z, int step) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
@@ -165,7 +165,6 @@ final class CityPlan {
             int z1 = Math.max(minZ, (int)Math.ceil((Math.min(r.z(),r.endZ())-extent-z0-half)/step));
             int z2 = Math.min(maxZ, (int)Math.floor((Math.max(r.z(),r.endZ())+extent-z0-half)/step));
             for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
-                if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1))) continue;
                 double bx = x0 + x*step + half, bz = z0 + z*step + half;
                 double t = Math.clamp(((bx-r.x())*dx + (bz-r.z())*dz)/(length*length), 0, 1);
                 double px = r.x() + t*dx, pz = r.z() + t*dz;
@@ -173,6 +172,7 @@ final class CityPlan {
                 if (dist > extent) continue;
                 double signed = ((bx-r.x())*dz - (bz-r.z())*dx)/length;
                 if (design != null && !design.contains(dist, signed)) continue;
+                if (path && terrain.pathless(x0 + x*step + (step>>1), z0 + z*step + (step>>1), step)) continue;
                 double along = Math.abs(dx) >= Math.abs(dz) ? bx : bz;
                 Street s = new Street(r, rank, dist, radius, signed, (int)Math.floor(along), dx/length, dz/length,
                         (int)Math.floor(px), (int)Math.floor(pz), Math.min(r.before() + t*length, r.after() + (1-t)*length),
