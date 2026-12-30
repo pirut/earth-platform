@@ -87,7 +87,10 @@ final class CogHeader {
     static Header parse(Pieces in) throws IOException { return parse(in, 0); }
 
     /** @param skip the finest levels whose block tables are left unread, their offsets and counts null */
-    static Header parse(Pieces in, int skip) throws IOException {
+    static Header parse(Pieces in, int skip) throws IOException { return parse(in, skip, false); }
+
+    /** @param zstd whether files compressed with Zstandard or using the horizontal predictor read too, rather than being left out */
+    static Header parse(Pieces in, int skip, boolean zstd) throws IOException {
         ByteBuffer start = in.at(0, 16);
         boolean bigEndian = start.get(0) == 'M';
         in.order = bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
@@ -151,7 +154,8 @@ final class CogHeader {
             next = big ? in.u64(link) : in.u32(link);
             // Masks are not overviews.
             if ((subfile & 4) != 0) continue;
-            if (bits != 32 || samples != 1 || format != 3 || (compression != 1 && compression != 5) || (predictor != 1 && predictor != 3)
+            if (bits != 32 || samples != 1 || format != 3 || (compression != 1 && compression != 5 && !(zstd && compression == 50000))
+                    || (predictor != 1 && predictor != 3 && !(zstd && predictor == 2 && compression == 50000))
                     || (firstPredictor != 0 && predictor != firstPredictor) || (firstCompression != 0 && compression != firstCompression))
                 throw new UnsupportedFile("Unsupported COG encoding");
             firstPredictor = predictor;
@@ -164,7 +168,7 @@ final class CogHeader {
             levels.add(new Level(width, height, tileWidth, offsets, counts));
         }
         if (levels.isEmpty() || !(pixelX > 0) || !(pixelY > 0) || !Double.isFinite(x0) || !Double.isFinite(y0)) throw new UnsupportedFile("COG lacks georeferencing");
-        return new Header(levels.toArray(Level[]::new), x0, y0, pixelX, pixelY, bigEndian, firstPredictor, firstCompression == 5);
+        return new Header(levels.toArray(Level[]::new), x0, y0, pixelX, pixelY, bigEndian, firstPredictor, firstCompression != 1, firstCompression == 50000);
     }
 
     private record Entry(Pieces in, int type, long count, long start) {

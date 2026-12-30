@@ -13,7 +13,7 @@ The frame rate to hold (`targetFrameRate` in the client settings file, off by de
 Every other on/off flag in the tables below is also a toggle in the settings files and on the config screen (Mods → Earth Platform → Config), under the
 group named in [PLAYING.md](PLAYING.md#engine-switches), with its default as the setting's default. A toggle at its default changes nothing, and a value given on the command line wins over the file.
 Flags that are not on or off (counts, distances, `auto` modes: `far.threads`, `far.store`, `far.depthPrepass`, `photon.compat`, `earth.transfers`, `earth.home` and the like) stay command-line only.
-The seven elevation layer flags (`earth.copernicus`, `earth.3dep`, `earth.swiss`, `earth.hrdem`, `earth.rema`, `earth.ign`, `earth.gsi`) are command-line options for choosing the data sources of new worlds.
+The nine elevation layer flags (`earth.copernicus`, `earth.3dep`, `earth.swiss`, `earth.hrdem`, `earth.rema`, `earth.ign`, `earth.gsi`, `earth.ga`, `earth.islands`) are command-line options for choosing the data sources of new worlds.
 `EngineToggles` lists the toggles; the settings files are read by `EngineToggles.preload` first thing when the mod starts, before the classes that read these flags once can load, so a changed toggle takes effect the next time the game starts.
 The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`earth.coarseDirt`) are read when a world is made and pinned in it, so they take effect for the next new world at once. `EngineTogglesTest` checks that each on/off flag in the code has a toggle (or a stated reason it has none), with the default shown here.
 
@@ -41,6 +41,8 @@ The five `earth.*` flags for canopy, maps, realms, forests and coarse dirt (`ear
 | `earthplatform.earth.rema` | on | `false` leaves REMA (Antarctica) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.ign` | on | `false` leaves IGN RGE ALTI (France) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.gsi` | on | `false` leaves GSI (Japan) out of new worlds | `CubicSettings.elevation()` |
+| `earthplatform.earth.ga` | on | `false` leaves the Geoscience Australia 5 m lidar (Australia's populated coast) out of new worlds | `CubicSettings.elevation()` |
+| `earthplatform.earth.islands` | on | `false` leaves ÍslandsDEM (Iceland) out of new worlds | `CubicSettings.elevation()` |
 | `earthplatform.earth.canopy` | on | `false` leaves the canopy height map out of new worlds: trees take any of their kind's shapes, and giant sequoias stand only in the Sierra Nevada's listed groves | `CubicSettings` |
 | `earthplatform.earth.maps` | on | `false` leaves the bundled rock, red ground and soil maps out of new worlds: red deserts and lava fields fall back to boxes of latitude and longitude | `CubicSettings` |
 | `earthplatform.earth.realms` | on | `false` makes new worlds place cacti, bamboo and cherries by boxes of latitude and longitude instead of ecoregion realm and climate | `CubicSettings` |
