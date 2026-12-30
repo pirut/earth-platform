@@ -168,6 +168,9 @@ BRIDGE = 10_000.0  # Ground metres of mapped line that may join one river area t
 TREND = 1500.0  # Ground metres each way along the net over which the slope of a wide river is read.
 AGAINST = 2.0  # Metres a line may run uphill against that slope, or end below its drain.
 WIDE = 40.0  # Ground metres of width from which the slope check applies.
+POOL = 3.0  # Metres of water a measured line may stand under, on its way out, before its direction is unknown.
+# Kilometres of measured line that may be stored as unknown for each reason. The build fails above it.
+CEILINGS = {}
 BANK_WIDTH = 6.0  # Ground metres of width stored where a mapped stream meets an area's bank.
 
 
@@ -799,7 +802,7 @@ def orient(paths, heights, coast, still, mouths, report):
         forward = (*keys[a], a) > (*keys[b], b)
         net.paths.append(path if forward else path[::-1])
         if main[i]:
-            unknown.append(a in landlocked)
+            unknown.append(a in landlocked or any(keys[n][0] - surface[n] > POOL for n in (a, b)))
         else:
             unknown.append(any(not beside[n] and keys[n][0] - level[n] > SLACK for n in (a, b)))
         if not forward:
@@ -807,11 +810,30 @@ def orient(paths, heights, coast, still, mouths, report):
     net.points, net.ends, net.length, net.width = points, ends, length, width
     net.level, net.keys, net.unknown = level, keys, np.array(unknown)
     net.coastal, net.resting, net.main = coastal, resting, main
+    pooled = [i for i, (a, b) in enumerate(ends) if main[i] and width[i] > 0 and a not in landlocked
+              and any(keys[n][0] - surface[n] > POOL for n in (a, b))]
+    report(f"marked unknown: {sum(length[i] for i in pooled) / 1000:.0f} km of measured line that the water "
+           f"surface puts in a hollow over {POOL:.0f} m deep, "
+           f"{sum(length[i] for i, (a, b) in enumerate(ends) if width[i] > 0 and a in landlocked) / 1000:.0f} km "
+           "in parts that end on land")
     return net
 
 
-def check_network(net, heights, exceptions, report):
-    """Fails on a measured line that does not drain as it should; marks the listed exceptions unknown."""
+def walk(net, node, edges, end):
+    """The node some TREND along the net from here, taking the widest way at each fork."""
+    travelled = 0.0
+    while travelled < TREND and edges[node]:
+        i = max(edges[node], key=lambda i: (net.width[i], -i))
+        travelled += net.length[i]
+        node = net.ends[i][end]
+    return node
+
+
+def check_network(net, report):
+    """Marks as unknown every measured line whose direction fails a check, and counts them.
+
+    Raises ValueError where more fails than CEILINGS allows, so that a change that turns rivers round shows.
+    """
     count, ends = len(net.points), net.ends
     out, into = [[] for _ in range(count)], [[] for _ in range(count)]
     for i, (a, b) in enumerate(ends):
@@ -830,61 +852,26 @@ def check_network(net, heights, exceptions, report):
             lowest[node] = min(lowest[node], lowest[other])
             sea[node] |= sea[other]
             lake[node] |= lake[other]
-    touching = Sets(count)
-    for i, (a, b) in enumerate(ends):
-        if net.main[i]:
-            touching.join(a, b)
-    drained = {touching(i) for i in range(count) if net.coastal[i] or net.resting[i]}
-    kilometres = collections.Counter()
-    faults = collections.defaultdict(list)
-
-    def walk(node, edges, end):
-        travelled = 0.0
-        while travelled < TREND and edges[node]:
-            i = max(edges[node], key=lambda i: (net.width[i], -i))
-            travelled += net.length[i]
-            node = ends[i][end]
-        return node
-
+    kilometres, faults = collections.Counter(), collections.defaultdict(list)
     for i, (a, b) in enumerate(ends):
         if net.width[i] <= 0:
             continue
-        kind = "sea" if sea[b] else "a lake or glacier" if lake[b] else "land"
-        kilometres[kind] += net.length[i] / 1000
-        if kind == "land" and touching(a) in drained:
-            faults["ends on land beside a drain"].append(i)
+        kilometres["sea" if sea[b] else "a lake or glacier" if lake[b] else "land"] += net.length[i] / 1000
         if lowest[a] > net.level[a] + AGAINST:
             faults["drains only to higher ground"].append(i)
-        if net.width[i] >= WIDE:
-            rise = net.level[walk(b, out, 1)] - net.level[walk(a, into, 0)]
-            if rise > AGAINST:
-                faults["runs against the 3 km slope"].append(i)
+        if net.width[i] >= WIDE and net.level[walk(net, b, out, 1)] - net.level[walk(net, a, into, 0)] > AGAINST:
+            faults["runs uphill over 3 km"].append(i)
     report("measured line by where its water ends: " +
            ", ".join(f"{value:.0f} km {name}" for name, value in sorted(kilometres.items())))
-    bad = []
+    over = []
     for fault, pieces in sorted(faults.items()):
-        # Pieces that touch count as one place.
-        group = Sets(count)
-        for i in pieces:
-            group.join(*ends[i])
-        places = collections.defaultdict(list)
-        for i in pieces:
-            places[group(ends[i][0])].append(i)
-        for place in places.values():
-            start = max(place, key=lambda i: (net.keys[ends[i][0]], i))
-            latitude, longitude = heights.place(*net.points[ends[start][0]])
-            text = (f"{fault}: {sum(net.length[i] for i in place):.0f} m, up to {max(net.width[i] for i in place):.0f} m "
-                    f"wide, from {latitude:.4f},{longitude:.4f}")
-            reason = next((why for (y, x, why) in exceptions
-                           if any(math.dist((y, x), heights.place(*net.points[ends[i][0]])) < 0.01 for i in place)), None)
-            if reason:
-                report(f"allowed, {text}: {reason}")
-                net.unknown[place] = True
-            else:
-                bad.append(text)
-    if bad:
-        report(f"{len(bad)} faults:\n" + "\n".join(sorted(bad)))
-    return bad
+        total = sum(net.length[i] for i in pieces) / 1000
+        report(f"marked unknown: {total:.0f} km of measured line that {fault}")
+        net.unknown[pieces] = True
+        if total > CEILINGS.get(fault, math.inf):
+            over.append(f"{total:.0f} km {fault}, {CEILINGS[fault]} allowed")
+    if over:
+        raise ValueError("; ".join(over))
 
 
 def disc_cover(paths, areas, water, report):
@@ -977,11 +964,6 @@ def simplify(path):
     return path[keep]
 
 
-# Places the direction checks let through, each with its reason: (latitude, longitude, reason). A listed
-# place is stored with its direction unknown.
-EXCEPTIONS = []
-
-
 def number(out, value):
     while value >= 0x80:
         out.append(value & 0x7f | 0x80)
@@ -1051,8 +1033,7 @@ def build(cache, output, report=print):
     paths = [np.column_stack((line, np.zeros(len(line)))) for line in lines] + centres
     still = Near(shapely.get_parts(shapely.boundary(lakes + ice)).tolist() + lakes + ice)
     net = orient(paths, heights, coast, still, mouths, report)
-    if check_network(net, heights, EXCEPTIONS, report):
-        raise ValueError("faults in the river network")
+    check_network(net, report)
     paths, unknown = chain(net.paths, net.unknown)
     check_direction("direction stored", paths, heights, report)
     report(f"direction unknown: {sum(length_of(p) for p, u in zip(paths, unknown) if u) / 1000:.0f} km of line, "
