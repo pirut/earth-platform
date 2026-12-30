@@ -113,7 +113,7 @@ final class CityStreets {
      * doesn't pull it down; where all is water, as under a bridge, it is the water's height.
      */
     final class Field {
-        private static final int GRID = 12;
+        private static final int GRID = 16;
         private final int x0, z0, side;
         private final double[] value;
         private final boolean[] wet;

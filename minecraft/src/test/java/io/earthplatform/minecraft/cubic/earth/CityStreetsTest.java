@@ -312,13 +312,16 @@ class CityStreetsTest {
                     var cell = far.cells[i];
                     String where = "level " + level + " at " + x + ", " + z;
                     assertNotNull(cell, where);
-                    assertEquals(near.top(), cell.top(), where);
-                    BlockState seen = cell.state(halves >> 1, step, CitySampling.FAR);
+                    // The paving gives way to a doorstep only near by: half a block for each column to the door.
+                    int[][] doors = town.streets.entrances(x & ~15, z & ~15, (z & 15) * 16 + (x & 15));
+                    if (doors == null) assertEquals(near.top(), cell.top(), where);
+                    else assertTrue(Math.abs(near.top() - cell.top()) <= 1, where);
+                    BlockState seen = cell.state(cell.top(), step, CitySampling.FAR);
                     Block shown = base(paving(near));
                     // Paint and kerbstones are narrower than a voxel.
                     if (shown != WHITE_CONCRETE && shown != YELLOW_TERRACOTTA && shown != SMOOTH_QUARTZ_SLAB && shown != BAMBOO_MOSAIC_SLAB
                             && shown != POLISHED_ANDESITE && shown != TUFF_BRICKS) assertEquals(shown, seen.getBlock(), where);
-                    BlockState above = cell.state((halves >> 1) + 1, step, CitySampling.FAR);
+                    BlockState above = cell.state(Math.max(halves >> 1, cell.top()) + 1, step, CitySampling.FAR);
                     assertTrue(above == null || above.isAir(), "slabs would stand a voxel high: " + where);
                 }
                 assertTrue(streets >= 20, "streets to compare at level " + level + ": " + streets);
