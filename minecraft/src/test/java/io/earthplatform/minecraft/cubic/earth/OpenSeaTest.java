@@ -109,4 +109,37 @@ class OpenSeaTest {
         assertTrue(joins[0]);
         assertFalse(joins[1]);
     }
+
+    @Test
+    void aWalkCutShortSaysNothingAboutItsNeighbours() throws Exception {
+        // One water comes through a square twice: beside a sheet without end in the west, and, after a way of twenty squares,
+        // as a channel to the sea in the east. From the first the sheet uses up the walk; from the second the sea is near.
+        Drawn drawn = (x, z) -> x >= 3200 ? 2 : x < 0 || z == 5 && x <= 30 || x == 30 && z <= 5 && z >= -1280 || z == -1280 && x >= 30 && x <= 200
+                || x == 200 && z >= -1280 && z <= 100 || z == 100 && x >= 40 ? 1 : 0;
+        boolean[] joins = alwaysTheSame(drawn, List.of(new int[] {10, 5}, new int[] {50, 100}, new int[] {200, 0}, new int[] {-6000, 90}));
+        assertFalse(joins[0]);
+        assertTrue(joins[1]);
+        assertTrue(joins[2]);
+        assertFalse(joins[3]);
+    }
+
+    @Test
+    void onlyTheWaterAskedAboutIsFollowed() {
+        // Beside the open sea a river runs inland, and a tile of the map far up it cannot be read.
+        java.util.concurrent.atomic.AtomicLong read = new java.util.concurrent.atomic.AtomicLong();
+        OpenSea sea = new OpenSea((cx, cz) -> {
+            read.incrementAndGet();
+            if (cx < -100) throw new IllegalStateException("missing");
+            long[] mask = new long[8];
+            for (int k = 0; k < 256; k++) {
+                int x = cx * 16 + k % 16, z = cz * 16 + k / 16, kind = x >= 100 ? 2 : z == 20 && x < 90 ? 1 : 0;
+                if (kind != 0) mask[(kind == 2 ? 4 : 0) + (k >> 6)] |= 1L << (k & 63);
+            }
+            return mask;
+        });
+        assertTrue(sea.joins(110, 60));
+        assertEquals(64, read.get(), "one square of 8 by 8 cells, read once");
+        assertTrue(sea.joins(120, 5));
+        assertEquals(64, read.get());
+    }
 }

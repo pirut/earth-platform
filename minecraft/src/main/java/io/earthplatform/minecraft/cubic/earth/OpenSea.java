@@ -13,9 +13,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>The map is cut into fixed squares, and the water of each into parts that hang together inside it. Water is
  * followed from part to part, over the same samples everywhere, so a channel one sample wide is as good far off as
- * nearby. All the parts of a square are answered at once, each followed from itself, for {@value #PARTS} parts at most:
- * some 69,000 square kilometres of open water. A walk that ends without a sea says nothing about any other square; all
- * that squares share is what the map holds in them.
+ * nearby. Only the part asked about is followed, always from itself, for {@value #PARTS} parts at most: some 69,000
+ * square kilometres of open water. A walk cut short there, or one that finds the sea, answers for no part but its own;
+ * one that sees all its water and no sea answers for all of it, as each of those parts would have found the same.
  */
 final class OpenSea {
     /** The water of a cell of {@value #CELL} by {@value #CELL} samples: a bit for each sample of water, then one for each of open sea. */
@@ -35,16 +35,21 @@ final class OpenSea {
     private static final Square NO_WATER = new Square(new short[4 * SIDE], new boolean[1]);
 
     private final Cells map;
-    private final HydroCache<Square> squares = new HydroCache<>(1 << 11);
+    /** More than one walk goes through, also while memory is short and caches keep a quarter. */
+    private final HydroCache<Square> squares = new HydroCache<>(8 * PARTS);
     private final ConcurrentHashMap<Long, CompletableFuture<Square>> squaresInFlight = new ConcurrentHashMap<>();
-    /** By square, a bit for each sample whose water joins the sea. */
-    private final HydroCache<long[]> answers = new HydroCache<>(1 << 10);
-    private final ConcurrentHashMap<Long, CompletableFuture<long[]>> answersInFlight = new ConcurrentHashMap<>();
+    /** The part of each sample, for the squares asked about last. */
+    private final HydroCache<short[]> numbers = new HydroCache<>(1 << 8);
+    private final ConcurrentHashMap<Long, CompletableFuture<short[]>> numbersInFlight = new ConcurrentHashMap<>();
+    /** By part, whether its water joins the sea. */
+    private final HydroCache<Boolean> answers = new HydroCache<>(1 << 14);
+    private final ConcurrentHashMap<Long, CompletableFuture<Boolean>> answersInFlight = new ConcurrentHashMap<>();
 
     OpenSea(Cells map) { this.map = map; }
 
     void shed() {
         squares.shed();
+        numbers.shed();
         answers.shed();
     }
 
@@ -57,58 +62,53 @@ final class OpenSea {
 
     /** Whether the water at a sample joins the open sea. */
     boolean joins(int sx, int sz) {
-        int qx = Math.floorDiv(sx, SIDE), qz = Math.floorDiv(sz, SIDE), k = Math.floorMod(sz, SIDE) * SIDE + Math.floorMod(sx, SIDE);
-        long key = HashCommon.mix(part(qx, qz, 0));
-        long[] known = answers.get(key);
-        if (known == null) known = EarthGenerator.singleFlight(answersInFlight, key, () -> {
-            long[] again = answers.get(key);
-            if (again != null) return again;
-            long[] found = answer(qx, qz);
-            answers.put(key, found);
-            return found;
+        int qx = Math.floorDiv(sx, SIDE), qz = Math.floorDiv(sz, SIDE);
+        int own = numbers(qx, qz)[Math.floorMod(sz, SIDE) * SIDE + Math.floorMod(sx, SIDE)];
+        if (own == 0) return false;
+        if (square(qx, qz).open[own]) return true;
+        long part = part(qx, qz, own), key = HashCommon.mix(part);
+        Boolean known = answers.get(key);
+        return known != null ? known : EarthGenerator.singleFlight(answersInFlight, key, () -> {
+            Boolean again = answers.get(key);
+            return again != null ? again : follow(part);
         });
-        return (known[k >> 6] >>> (k & 63) & 1) != 0;
     }
 
     private static long part(int qx, int qz, int part) { return (long) qx << 40 | (qz & 0xFFFFFL) << 20 | part; }
 
-    /** The answer for every sample of a square, its parts followed in the order of their numbers. */
-    private long[] answer(int qx, int qz) {
-        short[] parts = parts(qx, qz, new boolean[SIDE * SIDE]);
-        // 1 for a part that joins the sea, -1 for one that does not, 0 for one not followed yet.
-        byte[] joins = new byte[square(qx, qz).open.length];
-        for (int p = 1; p < joins.length; p++) if (joins[p] == 0) follow(qx, qz, p, joins);
-        long[] found = new long[SIDE * SIDE / 64];
-        for (int k = 0; k < parts.length; k++) if (joins[parts[k]] > 0) found[k >> 6] |= 1L << (k & 63);
-        return found;
-    }
-
-    /** Follows one part of a square, nearest first, and answers for it and the square's other parts it comes by. */
-    private void follow(int qx, int qz, int start, byte[] joins) {
+    /** Follows a part, nearest first, and keeps what that tells. */
+    private boolean follow(long start) {
         LongOpenHashSet seen = new LongOpenHashSet();
         LongArrayList order = new LongArrayList();
-        order.add(part(qx, qz, start));
-        seen.add(order.getLong(0));
-        boolean found = square(qx, qz).open[start];
-        for (int head = 0; head < order.size() && !found && order.size() <= PARTS; head++) {
+        order.add(start);
+        seen.add(start);
+        for (int head = 0; head < order.size(); head++) {
             long at = order.getLong(head);
             int x = (int) (at >> 40), z = (int) (at << 24 >> 44), own = (int) (at & 0xFFFFF);
             Square here = square(x, z);
-            for (int d = 0; d < 4 && !found; d++) {
+            for (int d = 0; d < 4; d++) {
                 Square next = null;
                 int nx = x + (d == 0 ? 1 : d == 2 ? -1 : 0), nz = z + (d == 1 ? 1 : d == 3 ? -1 : 0), last = 0;
-                for (int k = 0; k < SIDE && !found; k++) {
+                for (int k = 0; k < SIDE; k++) {
                     if (here.edges[d * SIDE + k] != own) continue;
                     if (next == null) next = square(nx, nz);
                     int other = next.edges[(d + 2 & 3) * SIDE + k];
                     if (other == 0 || other == last) continue;
                     last = other;
-                    found = next.open[other];
-                    if (seen.add(part(nx, nz, other))) order.add(part(nx, nz, other));
+                    if (next.open[other]) return keep(start, true);
+                    if (!seen.add(part(nx, nz, other))) continue;
+                    if (order.size() == PARTS) return keep(start, false);
+                    order.add(part(nx, nz, other));
                 }
             }
         }
-        for (long at : order) if (at >> 20 == part(qx, qz, 0) >> 20) joins[(int) (at & 0xFFFFF)] = (byte) (found ? 1 : -1);
+        for (long part : order) keep(part, false);
+        return false;
+    }
+
+    private boolean keep(long part, boolean joins) {
+        answers.put(HashCommon.mix(part), joins);
+        return joins;
     }
 
     private Square square(int qx, int qz) {
@@ -117,26 +117,41 @@ final class OpenSea {
         return known != null ? known : EarthGenerator.singleFlight(squaresInFlight, key, () -> {
             Square again = squares.get(key);
             if (again != null) return again;
-            Square read = read(qx, qz);
-            squares.put(key, read);
+            boolean[] sea = new boolean[SIDE * SIDE];
+            return keep(key, parts(qx, qz, sea), sea);
+        });
+    }
+
+    /** The part of each sample of a square. Read together with the {@link Square} itself, which the walk from here starts in. */
+    private short[] numbers(int qx, int qz) {
+        long key = HashCommon.mix(part(qx, qz, 0));
+        short[] known = numbers.get(key);
+        return known != null ? known : EarthGenerator.singleFlight(numbersInFlight, key, () -> {
+            short[] again = numbers.get(key);
+            if (again != null) return again;
+            boolean[] sea = new boolean[SIDE * SIDE];
+            short[] read = parts(qx, qz, sea);
+            keep(key, read, sea);
+            numbers.put(key, read);
             return read;
         });
     }
 
-    private Square read(int qx, int qz) {
-        boolean[] sea = new boolean[SIDE * SIDE];
-        short[] parts = parts(qx, qz, sea);
+    private Square keep(long key, short[] parts, boolean[] sea) {
         int count = 0;
         for (short p : parts) count = Math.max(count, p);
-        if (count == 0) return NO_WATER;
-        Square read = new Square(new short[4 * SIDE], new boolean[count + 1]);
-        for (int k = 0; k < sea.length; k++) if (sea[k]) read.open[parts[k]] = true;
-        for (int k = 0; k < SIDE; k++) {
-            read.edges[k] = parts[k * SIDE + SIDE - 1];
-            read.edges[SIDE + k] = parts[(SIDE - 1) * SIDE + k];
-            read.edges[2 * SIDE + k] = parts[k * SIDE];
-            read.edges[3 * SIDE + k] = parts[k];
+        Square read = NO_WATER;
+        if (count > 0) {
+            read = new Square(new short[4 * SIDE], new boolean[count + 1]);
+            for (int k = 0; k < sea.length; k++) if (sea[k]) read.open[parts[k]] = true;
+            for (int k = 0; k < SIDE; k++) {
+                read.edges[k] = parts[k * SIDE + SIDE - 1];
+                read.edges[SIDE + k] = parts[(SIDE - 1) * SIDE + k];
+                read.edges[2 * SIDE + k] = parts[k * SIDE];
+                read.edges[3 * SIDE + k] = parts[k];
+            }
         }
+        squares.put(key, read);
         return read;
     }
 
