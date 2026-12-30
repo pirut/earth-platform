@@ -8,13 +8,13 @@ import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.GroundPalette;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.geography.globe.TerrariumTileSource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import javax.imageio.ImageIO;
@@ -62,7 +62,7 @@ class CoarseDirtToggleTest {
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         ImageIO.write(flat, "png", png);
         byte[] bytes = png.toByteArray();
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.createContext("/tiles/", ex -> {
             ex.sendResponseHeaders(200, bytes.length);
             try (var out = ex.getResponseBody()) { out.write(bytes); }
@@ -171,6 +171,18 @@ class CoarseDirtToggleTest {
             }
         }
         assertTrue(swapped > 0, "the sweep must reach the swap to prove anything");
+    }
+
+    /** Forest v2's dwarf pine belt has 240 attempts in a hundred, which imagery must not cut to 100. */
+    @Test void imageryKeepsWoodsThickerThanAHundred() {
+        ImageryGround imagery = new ImageryGround(null, new MercatorGrid(1), 42L);
+        GroundPalette.Reading lush = GroundPalette.read(new double[]{linear(40), linear(90), linear(30)});
+        var biome = biomes.getHolderOrThrow(Biomes.TAIGA);
+        for (int trees : new int[]{90, 240}) {
+            Surface belt = new Surface(biome, GRASS, DIRT, trees, 10, 0, 320, 330, true);
+            int shown = imagery.apply(belt, WorldCoverSource.TREE_COVER, 53, 97, ClimateZone.SUBARCTIC, 0.1, 0.5, lush).trees();
+            assertEquals(trees == 240 ? 240 : 100, shown);
+        }
     }
 
     @Test void imageryGroundPicksNoCoarseDirtWhenOff() {

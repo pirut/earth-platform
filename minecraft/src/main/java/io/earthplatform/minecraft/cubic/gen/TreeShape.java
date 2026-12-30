@@ -47,6 +47,9 @@ final class TreeShape {
     private final BlockState[][] palette;
     private final byte[] kinds;
     final int minY, maxY;
+    /** Whether the tree creeps: every block lies on its own column's ground, up to {@link #CREEP} blocks off the origin's. */
+    private final boolean creeping;
+    private static final int CREEP = 2;
     private final int[] minX = new int[4], maxX = new int[4], minZ = new int[4], maxZ = new int[4];
     /** The chance of a bee nest, and the packed spots one can take in each quarter turn. */
     private final float bees;
@@ -72,8 +75,12 @@ final class TreeShape {
     private static int turnZ(int turn, int dx, int dz) { return switch (turn) { case 1 -> dx; case 2 -> -dz; case 3 -> -dx; default -> dz; }; }
 
     /** A shape from blocks keyed by packed offset ({@link BlockPos#asLong}), with a chance of a bee nest on its trunk. */
-    TreeShape(Long2ObjectMap<BlockState> blocks, float bees) {
+    TreeShape(Long2ObjectMap<BlockState> blocks, float bees) { this(blocks, bees, false); }
+
+    /** As {@link #TreeShape(Long2ObjectMap, float)}; a {@code creeping} tree lies on the ground of each column it covers. */
+    TreeShape(Long2ObjectMap<BlockState> blocks, float bees, boolean creeping) {
         this.bees = bees;
+        this.creeping = creeping;
         at = new int[blocks.size()];
         look = new short[blocks.size()];
         Object2IntOpenHashMap<BlockState> index = new Object2IntOpenHashMap<>();
@@ -163,6 +170,22 @@ final class TreeShape {
     /** How many blocks the tree stands above its origin. */
     int height() { return maxY; }
 
+    boolean creeping() { return creeping; }
+
+    /** The most blocks any of the tree stands above its origin: a creeping one climbs the slope beside it. */
+    int top() { return creeping ? maxY + CREEP : maxY; }
+
+    /** Whether the tree has leaves, and none but this block's. */
+    boolean hasOnlyLeaves(Block leaves) {
+        boolean any = false;
+        for (BlockState state : palette[0]) {
+            if (!(state.getBlock() instanceof LeavesBlock)) continue;
+            if (state.getBlock() != leaves) return false;
+            any = true;
+        }
+        return any;
+    }
+
     /** Whether the tree can be placed taller than it grew. */
     boolean stretches() { return split > 0; }
 
@@ -181,7 +204,7 @@ final class TreeShape {
                IntBinaryOperator ground, Sink sink) {
         if (ox + maxX[turn] < x0 || ox + minX[turn] > x1 || oz + maxZ[turn] < z0 || oz + minZ[turn] > z1) return;
         if (split == 0) lift = 0;
-        if (oy + maxY + lift < y0 || oy + minY - 8 > y1) return;
+        if (oy + top() + lift < y0 || oy + minY - 8 > y1) return;
         BlockState[] states = palette[turn];
         if (lift > 0) for (int i : bole) {
             int p = at[i], dx = dx(p), dz = dz(p);
@@ -200,6 +223,11 @@ final class TreeShape {
                 y = ground.applyAsInt(x, z) + 1 + dy;
                 // Ground well off the origin's height is a drop or a wall beside the tree, not under it.
                 if (Math.abs(y - (oy + dy)) > 3) continue;
+            } else if (creeping) {
+                kind = kinds[look[i]];
+                int up = ground.applyAsInt(x, z) + 1 - oy;
+                if (Math.abs(up) > CREEP) continue;
+                y = oy + up + dy;
             } else {
                 kind = kinds[look[i]];
                 y = oy + dy + (dy >= split ? lift : 0);
@@ -214,7 +242,13 @@ final class TreeShape {
         }
         if (snow) for (int p : tops) {
             int x = ox + turnX(turn, dx(p), dz(p)), y = oy + dy(p) + (dy(p) > split ? lift : 0), z = oz + turnZ(turn, dx(p), dz(p));
-            if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1) sink.put(x, y, z, SNOW, CROWN);
+            if (x < x0 || x > x1 || z < z0 || z > z1) continue;
+            if (creeping) {
+                int up = ground.applyAsInt(x, z) + 1 - oy;
+                if (Math.abs(up) > CREEP) continue;
+                y += up;
+            }
+            if (y >= y0 && y <= y1) sink.put(x, y, z, SNOW, CROWN);
         }
     }
 }

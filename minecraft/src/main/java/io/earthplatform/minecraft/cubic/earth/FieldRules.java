@@ -1,0 +1,913 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.FieldShapes;
+import io.earthplatform.geography.globe.GlobeProjection;
+import io.earthplatform.geography.globe.RotatingCache;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntBinaryOperator;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+import javax.annotation.Nullable;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+
+/**
+ * Real fields drawn as fields (#343), in worlds pinned to {@link #PIN}. On WorldCover cropland, where Fields of The
+ * World has a field, the field gets one crop, a grass strip at its edges and, where the country has them, a hedge or a
+ * row of trees. In hedge country, fields mapped as grassland get the strip and the hedge too and keep their grass.
+ * Elsewhere the ground is as before.
+ *
+ * <p>Each column is decided once, with its ground: the ground itself, and a {@link Plot} saying what stands on it and
+ * what it looks like from far off. Plants, far columns and saved cubes read that decision; none decides again.
+ *
+ * <p>A field's crop depends on its own name alone: a number made from the name, and the part of the world the 100 km
+ * satellite square the name starts with lies in. So one field has one crop wherever it is asked from, across every
+ * border. Which columns get fields at all also follows the column's own climate and slope.
+ *
+ * <p>Where the field data cannot be had, a near column is not made yet ({@link MissingTerrainException}), as with
+ * canopy heights and city maps: a cube made green instead would be saved green beside cubes with fields. A far column
+ * is made anyway, in patches of crop colours, and marked to be made again. Offline, ground whose fields were never
+ * downloaded stays green.
+ */
+final class FieldRules {
+    /** The value of {@code earth.farmland} for real fields. */
+    static final String PIN = EarthGenerator.FARMLAND_FIELDS;
+    /** Far levels up to this one show each field's own crop colour; coarser ones patches, without reading fields. */
+    static final int LAST_FIELD_LEVEL = 4;
+
+    /** Degrees to a side of the squares fields are asked for in: a few kilometres. */
+    static final double CELL = 0.04;
+    /** Squares, and cube columns' plots, kept. */
+    private static final int MOST_CELLS = 128, MOST_COLUMNS = 4096;
+    /** The most a column's four neighbours may rise or fall, summed, for a crop to stand on it. */
+    static final int STEEPEST = 2;
+    /** How far into a field its grass strip and its hedge reach, in blocks. */
+    private static final double STRIP = 1.5, HEDGE = 0.9;
+    /** A voxel this many blocks across or wider draws no strips or hedges. */
+    private static final int NO_EDGES = 4;
+    /** How far round a column a field's edge is looked for, in blocks: past the strip, and past where bales may lie. */
+    private static final double EDGE_BLOCKS = 4;
+    /** The most ground between samples when asking whether a square of blocks has its fields, and squares round the Earth. */
+    private static final int SAMPLE_METRES = 1000, TURN = (int) Math.round(360 / CELL);
+    /** The blocks between samples of a box at a folded map's edge, and the latitude past which nothing is farmed. */
+    private static final int EDGE_STEP = 16, LAST_CROPLAND = 75;
+    /** How long a square that failed is left alone, doubling each time it fails again, up to the longest; milliseconds. */
+    static final long FIRST_PAUSE = 5_000, LONGEST_PAUSE = 240_000;
+
+    /** What a field is sown with, in the order of each {@link Region}'s shares. Soya counts as potatoes, vegetables as beet. */
+    enum Sown { CEREAL, MAIZE, BEET, POTATOES, RAPESEED, FLAX, GRASS, FALLOW }
+
+    /**
+     * How a field looks: its crop, and for cereals the state of its season. {@code farTop} is the block whose colour
+     * from the top is nearest to what the field's blocks average seen at a slant (its plants, and the ground between them).
+     */
+    enum Crop {
+        /** Ripe wheat. A younger crop would go on growing and leave its far colour behind, so every crop is grown. */
+        RIPE, STUBBLE, PLOUGHED,
+        /** Large ferns, dark and two blocks high. */
+        MAIZE,
+        /** Carrot tops stand in for sugar beet and vegetables. */
+        BEET, POTATOES,
+        /** Sunflowers, for the yellow of rape in flower. */
+        RAPESEED, FLAX, GRASS, FALLOW
+    }
+
+    enum Bound { NONE, HEDGE, TREES }
+
+    /**
+     * A part of the world: how many fields in a hundred grow each {@link Crop}, how many have a hedge or trees, and the
+     * blocks across its fields, for the patches drawn where no fields are read.
+     */
+    enum Region {
+        // Shares in a hundred of each Sown. Normandy, the polders, Lombardy and Iowa are from public crop areas (see
+        // docs/FIELDS.md); the others are estimates.
+        BOCAGE(new int[] {46, 21, 2, 5, 10, 6, 9, 1}, Bound.HEDGE, 60, 256),
+        BRITISH(new int[] {40, 4, 6, 4, 6, 0, 38, 2}, Bound.HEDGE, 60, 288),
+        LOW_COUNTRIES(new int[] {27, 5, 38, 19, 0, 1, 9, 1}, Bound.TREES, 12, 256),
+        PO_VALLEY(new int[] {25, 35, 3, 6, 0, 0, 30, 1}, Bound.TREES, 20, 256),
+        MEDITERRANEAN(new int[] {60, 6, 8, 2, 0, 0, 6, 18}, Bound.NONE, 0, 288),
+        EUROPE(new int[] {52, 12, 8, 4, 8, 0, 13, 3}, Bound.NONE, 0, 384),
+        CORN_BELT(new int[] {1, 52, 1, 41, 0, 0, 4, 1}, Bound.NONE, 0, 512),
+        NORTH_AMERICA(new int[] {40, 25, 3, 22, 0, 0, 6, 4}, Bound.NONE, 0, 512),
+        SOUTH_ASIA(new int[] {70, 8, 12, 0, 0, 0, 5, 5}, Bound.NONE, 0, 256),
+        ELSEWHERE(new int[] {45, 15, 10, 6, 0, 0, 16, 8}, Bound.NONE, 0, 384);
+
+        private final int[] shares;
+        final Bound bound;
+        private final int bounded;
+        final int patch;
+
+        Region(int[] shares, Bound bound, int bounded, int patch) {
+            this.shares = shares;
+            this.bound = bound;
+            this.bounded = bounded;
+            this.patch = patch;
+        }
+
+        static Region at(double latitude, double longitude) {
+            if (latitude >= 45.5 && latitude < 50 && longitude >= -5.5 && longitude < 0.9) return BOCAGE;
+            if (latitude >= 50 && latitude < 59 && longitude >= -10.7 && longitude < 1.6) return BRITISH;
+            if (latitude >= 50.5 && latitude < 53.8 && longitude >= 2.5 && longitude < 7.3) return LOW_COUNTRIES;
+            if (latitude >= 44.3 && latitude < 46 && longitude >= 7 && longitude < 13) return PO_VALLEY;
+            if (latitude >= 30 && latitude < 44.3 && longitude >= -10 && longitude < 40) return MEDITERRANEAN;
+            if (latitude >= 44.3 && latitude < 66 && longitude >= -10 && longitude < 60) return EUROPE;
+            // Not central Kansas, south-west of the maize: that is wheat country.
+            if (latitude >= 37 && latitude < 47 && longitude >= -100 && longitude < -80.5 && !(latitude < 40 && longitude < -96.5)) return CORN_BELT;
+            if (latitude >= 15 && longitude >= -140 && longitude < -52) return NORTH_AMERICA;
+            if (latitude >= 5 && latitude < 37 && longitude >= 60 && longitude < 98) return SOUTH_ASIA;
+            return ELSEWHERE;
+        }
+
+        /** Whether rows of trees may stand near a place: the regions that have them, with room for a square's reach. */
+        static boolean treeRowsNear(double latitude, double longitude) {
+            return latitude >= 49 && latitude < 55.3 && longitude >= 1 && longitude < 8.8
+                    || latitude >= 42.8 && latitude < 47.5 && longitude >= 5.5 && longitude < 14.5;
+        }
+
+        Crop crop(long id) {
+            int roll = (int) Long.remainderUnsigned(id, 100), sum = 0;
+            for (Sown sown : Sown.values()) if (roll < (sum += shares[sown.ordinal()])) return look(sown, id);
+            return Crop.GRASS;
+        }
+
+        /** Cereals in late summer: of ten fields six ripe, three cut and one ploughed again. */
+        private static Crop look(Sown sown, long id) {
+            return switch (sown) {
+                case CEREAL -> {
+                    int state = (int) Long.remainderUnsigned(id >>> 41, 10);
+                    yield state < 6 ? Crop.RIPE : state < 9 ? Crop.STUBBLE : Crop.PLOUGHED;
+                }
+                case MAIZE -> Crop.MAIZE;
+                case BEET -> Crop.BEET;
+                case POTATOES -> Crop.POTATOES;
+                case RAPESEED -> Crop.RAPESEED;
+                case FLAX -> Crop.FLAX;
+                case GRASS -> Crop.GRASS;
+                case FALLOW -> Crop.FALLOW;
+            };
+        }
+
+        Bound bound(long id) { return Long.remainderUnsigned(id >>> 17, 100) < bounded ? bound : Bound.NONE; }
+    }
+
+    /** The letters of UTM's 100 km squares from west to east, in turn by zone. */
+    private static final String[] COLUMNS = {"ABCDEFGH", "JKLMNPQR", "STUVWXYZ"};
+
+    /** The part of the world a field's name places it in. */
+    static Region region(String name) {
+        // A tile of the source names its fields "<square>_..._n": one square, one region.
+        int cut = name.indexOf('_');
+        String key = cut < 0 ? name : name.substring(0, cut);
+        Region known = REGIONS.get(key);
+        if (known != null) return known;
+        if (REGIONS.size() >= 4096) REGIONS.clear();
+        return REGIONS.computeIfAbsent(key, k -> placed(name));
+    }
+
+    private static final ConcurrentHashMap<String, Region> REGIONS = new ConcurrentHashMap<>();
+
+    private static Region placed(String name) {
+        double[] at = square(name);
+        return at == null ? Region.ELSEWHERE : Region.at(at[0], at[1]);
+    }
+
+    /**
+     * The middle, roughly, of the satellite square a name such as {@code 30UYV_0_0-35518} starts with: its UTM zone, its
+     * latitude band and its 100 km square's two letters. Null for a name of another shape.
+     */
+    @Nullable static double[] square(String name) {
+        int digits = 0;
+        while (digits < name.length() && digits < 2 && Character.isDigit(name.charAt(digits))) digits++;
+        if (digits == 0 || name.length() < digits + 3) return null;
+        int zone = Integer.parseInt(name.substring(0, digits));
+        if (zone < 1 || zone > 60) return null;
+        int band = "CDEFGHJKLMNPQRSTUVWX".indexOf(name.charAt(digits));
+        int column = COLUMNS[(zone - 1) % 3].indexOf(name.charAt(digits + 1));
+        int row = "ABCDEFGHJKLMNPQRSTUV".indexOf(name.charAt(digits + 2));
+        if (band < 0 || column < 0 || row < 0) return null;
+        // Rows repeat every 2,000 km, and start five letters on in even zones; the band says which repeat.
+        if (zone % 2 == 0) row = (row + 15) % 20;
+        double middle = -76 + 8 * band, south = middle < 0 ? 10_000_000 : 0, expected = south + middle * 111_132;
+        double northing = row * 100_000.0 + 50_000;
+        northing += Math.round((expected - northing) / 2_000_000) * 2_000_000.0;
+        double latitude = (northing - south) / 111_132;
+        double east = (column + 1) * 100_000.0 + 50_000 - 500_000;
+        return new double[] {latitude, zone * 6 - 183 + east / (111_320 * Math.cos(Math.toRadians(latitude)))};
+    }
+
+    /** The fields over a box, as {@link FieldShapes#area} gives them. */
+    interface Areas { Lookup area(double south, double west, double north, double east); }
+
+    /** As {@link FieldShapes.Area#at}. */
+    interface Lookup {
+        FieldShapes.Hit at(double latitude, double longitude);
+
+        /** The same, looking for the field's edge no further than this. */
+        default FieldShapes.Hit at(double latitude, double longitude, double reachMetres) { return at(latitude, longitude); }
+    }
+
+    private static final Lookup NOTHING = (latitude, longitude) -> FieldShapes.Hit.NONE;
+
+    /** Fields that could not be had yet; a kind of missing terrain, so that whoever waits for that waits for this. */
+    static final class Missing extends MissingTerrainException {
+        private static final long serialVersionUID = 1L;
+        Missing(String message) { super(message); }
+    }
+
+    /**
+     * What one column's field puts there, decided with its ground.
+     *
+     * @param soil   the ground the decision set, which must still be there for the rest to hold; null for nothing
+     * @param plant  what stands on it, or null
+     * @param above  what stands on that, or null
+     * @param farTop what a far column shows instead of the soil, where it draws no plants; or null
+     */
+    record Plot(@Nullable Block soil, @Nullable BlockState plant, @Nullable BlockState above, @Nullable BlockState farTop) {
+        static final Plot NONE = new Plot(null, null, null, null);
+    }
+
+    /** A plot worked out again, and whether it was made without fields it wanted. */
+    record Decided(Plot plot, boolean lacked) {}
+
+    private record Recent(long key, Lookup lookup) {}
+
+    private record Failure(long until, long pause, String why) {}
+
+    /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
+    record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted, long onGrass) {}
+
+    /** What a thread is making, and its last answers. */
+    private static final class Work {
+        /** Whether the surface being made is one that is drawn; false for probes such as a biome search. */
+        boolean reading;
+        /** Whether a column that lacks fields is drawn without them, as a far column is; otherwise it throws. */
+        boolean far;
+        /** Whether fields were wanted and could not be had. */
+        boolean missed;
+        /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
+        long wanted;
+        Plot plot = Plot.NONE;
+        /** The column of the surface being made, where it was decided to have something standing on grass. */
+        long onGrass = NOWHERE;
+        final long[] columns = new long[1 << 10];
+        final FieldShapes.Hit[] hits = new FieldShapes.Hit[1 << 10];
+        final boolean[] edged = new boolean[1 << 10];
+        /** The last chunk whose plots were looked up. */
+        long chunk;
+        @Nullable Plot[] chunkPlots;
+
+        Scope enter() { return new Scope(reading, far, missed, plot, wanted, onGrass); }
+
+        void leave(Scope was) {
+            reading = was.reading;
+            far = was.far;
+            missed = was.missed;
+            plot = was.plot;
+            wanted = was.wanted;
+            onGrass = was.onGrass;
+        }
+
+        void want(int x, int z) {
+            wanted = packed(x, z);
+            plot = Plot.NONE;
+        }
+
+        void decide(int x, int z, Plot made) {
+            if (made.plant() != null && made.soil() == Blocks.GRASS_BLOCK) onGrass = packed(x, z);
+            if (wanted == packed(x, z)) plot = made;
+        }
+    }
+
+    private static final long NOWHERE = Long.MIN_VALUE;
+
+    private static long packed(int x, int z) { return (long) x << 32 | z & 0xFFFFFFFFL; }
+
+    private final Areas areas;
+    private final boolean online;
+    private final GlobeProjection grid;
+    private final RotatingCache<Long, Lookup> cells = new RotatingCache<>(MOST_CELLS);
+    private final ConcurrentHashMap<Long, CompletableFuture<Lookup>> loading = new ConcurrentHashMap<>();
+    private final java.util.Set<Long> asked = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Long, Failure> failures = new ConcurrentHashMap<>();
+    /** Each cube column's plots as its near cubes were decided, by column in the chunk. */
+    private final RotatingCache<Long, Plot[]> plots = new RotatingCache<>(MOST_COLUMNS);
+    private final ThreadLocal<Recent> recent = new ThreadLocal<>();
+    private final ThreadLocal<Work> work = ThreadLocal.withInitial(Work::new);
+    /** Milliseconds, for the pauses after failures. */
+    LongSupplier clock = () -> System.nanoTime() / 1_000_000;
+
+    FieldRules(Areas areas, boolean online, GlobeProjection grid) {
+        this.areas = areas;
+        this.online = online;
+        this.grid = grid;
+    }
+
+    // What the thread is making ------------------------------------------------------------------
+
+    /** Makes a surface only to ask about it, whatever the thread is making: no field is read for it. */
+    <T> T probing(Supplier<T> make) {
+        Work now = work.get();
+        boolean was = now.reading;
+        now.reading = false;
+        try { return make.get(); }
+        finally { now.reading = was; }
+    }
+
+    /** Makes a surface that is drawn, so that fields count for it. */
+    <T> T reading(Supplier<T> make) {
+        Work now = work.get();
+        boolean was = now.reading;
+        now.reading = true;
+        try { return make.get(); }
+        finally { now.reading = was; }
+    }
+
+    /**
+     * Makes a surface that is kept or shared, such as the one trees are placed by: it has its fields or it throws,
+     * even while a far column is being made.
+     */
+    <T> T exact(Supplier<T> make) {
+        Work now = work.get();
+        boolean reading = now.reading, far = now.far, missed = now.missed;
+        now.reading = true;
+        now.far = false;
+        try { return make.get(); }
+        finally {
+            now.reading = reading;
+            now.far = far;
+            now.missed = missed;
+        }
+    }
+
+    /** Makes the cover of a near column, which must have its fields, and keeps its plot. */
+    Surface near(int x, int z, Supplier<Surface> make) {
+        Work now = work.get();
+        Scope was = now.enter();
+        now.far = false;
+        now.want(x, z);
+        try {
+            Surface made = make.get();
+            Plot[] column = chunkPlots(now, x, z);
+            if (column == null) {
+                long key = chunk(x >> 4, z >> 4);
+                Plot[] fresh = new Plot[256];
+                column = plots.putIfAbsent(key, fresh);
+                if (column == null) column = fresh;
+                now.chunk = key;
+                now.chunkPlots = column;
+            }
+            column[(z & 15) << 4 | x & 15] = standing(made, now.plot);
+            return made;
+        } finally { now.leave(was); }
+    }
+
+    private static long chunk(int cx, int cz) { return it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL); }
+
+    /** The plots of a column's chunk, looked up once as a chunk's columns are gone through; or null. */
+    @Nullable private Plot[] chunkPlots(Work now, int x, int z) {
+        long key = chunk(x >> 4, z >> 4);
+        // Looked up afresh at each chunk's first column, so that one dropped and made again is not written past.
+        if (now.chunkPlots == null || now.chunk != key || (x & 15 | z & 15) == 0) {
+            now.chunk = key;
+            now.chunkPlots = plots.get(key);
+        }
+        return now.chunkPlots;
+    }
+
+    /** A near column's plot, or null when it is no longer kept. */
+    @Nullable Plot known(int x, int z) {
+        Plot[] column = chunkPlots(work.get(), x, z);
+        return column == null ? null : column[(z & 15) << 4 | x & 15];
+    }
+
+    /** Makes a column's surface again and gives the plot that was decided with it. */
+    Decided decided(int x, int z, Supplier<Surface> make) {
+        Work now = work.get();
+        Scope was = now.enter();
+        now.reading = true;
+        now.missed = false;
+        now.want(x, z);
+        Decided decided;
+        try {
+            Surface made = make.get();
+            decided = new Decided(standing(made, now.plot), now.missed);
+        } finally { now.leave(was); }
+        // The column that asked lacks what its own surface lacked.
+        if (decided.lacked) now.missed = true;
+        return decided;
+    }
+
+    /** The plot, unless a later rule changed the ground it was made for. */
+    private static Plot standing(Surface made, Plot plot) {
+        return plot.soil() != null && made.top().is(plot.soil()) ? plot : Plot.NONE;
+    }
+
+    /** Starts a far column; give what this returns to {@link #endFar}. */
+    Scope beginFar() {
+        Work now = work.get();
+        Scope was = now.enter();
+        now.far = true;
+        now.missed = false;
+        return was;
+    }
+
+    /** Ends a far column: whether it lacks fields it wanted. */
+    boolean endFar(Scope was) {
+        Work now = work.get();
+        boolean missed = now.missed;
+        now.leave(was);
+        return missed;
+    }
+
+    /**
+     * Whether the far column being made may go on after this failure, which it then lacks. A field square that another
+     * thread was loading for a near column fails with that thread's exception, so the failure is what tells.
+     */
+    boolean goesWithout(RuntimeException failure) {
+        Work now = work.get();
+        if (!now.far || !(failure instanceof Missing)) return false;
+        now.missed = true;
+        return true;
+    }
+
+    // The one decision ---------------------------------------------------------------------------
+
+    /** Crops, strips and hedges only where all of these hold: not in the cold, not in rice country, not on slopes or rock. */
+    private static boolean grows(double temperature, double rain, int slope, boolean rocky) {
+        return !rocky && !(temperature < -3) && !(rain > 1500 && temperature > 18) && slope <= STEEPEST;
+    }
+
+    /**
+     * The ground of a cropland column, or null to leave it as it was: outside every field, on a slope or rock, in the
+     * cold, and in rice country, where the paddies stay green.
+     *
+     * @param temperature the column's mean yearly temperature, °C
+     * @param rain        its yearly rain, mm
+     * @param voxel       the blocks a voxel is across: 1 up close
+     * @param sketch      whether to draw patches and read no fields, as quick stand-ins do
+     */
+    @Nullable Surface cropland(int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch,
+                               Holder<Biome> plains) {
+        Work now = work.get();
+        if (!now.reading || !grows(temperature, rain, slope, rocky)) return null;
+        if (sketch || voxel > 1 << LAST_FIELD_LEVEL) return patches(x, z, plains);
+        FieldShapes.Hit hit;
+        try {
+            hit = at(x, z, voxel < NO_EDGES);
+        } catch (MissingTerrainException missing) {
+            now.missed = true;
+            if (!now.far) throw missing;
+            return patches(x, z, plains);
+        }
+        if (!hit.inField()) return null;
+        Region region = region(hit.name());
+        if (voxel < NO_EDGES) {
+            double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+            if (blocks < STRIP) {
+                // Trees root only in the strip, where the field has a row of them; a hedge stands on bare grass.
+                Bound bound = region.bound(hit.id());
+                if (bound == Bound.HEDGE && blocks < HEDGE) {
+                    // The nearest far level past blocks draws no plants, so there the hedge is its leaves lying as ground.
+                    if (voxel == 2) return new Surface(plains, leaves(), dirt(), 0, 0, 0, 0, 0, false);
+                    now.decide(x, z, hedge(x, z));
+                }
+                // Mown short, so that the strip shows between two fields of grass.
+                return new Surface(plains, grass(), dirt(), bound == Bound.TREES ? 180 : 0, 0, 0, 0, 0, false);
+            }
+        }
+        Crop crop = region.crop(hit.id());
+        BlockState planted = planted(crop);
+        if (planted != null) {
+            Block soil = planted.getBlock() instanceof CropBlock ? Blocks.FARMLAND : Blocks.GRASS_BLOCK;
+            now.decide(x, z, new Plot(soil, planted, upperHalf(planted), farColour(crop)));
+            return new Surface(plains, soil.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
+        }
+        if (crop == Crop.STUBBLE) {
+            // Bales left in rows, on bare earth: a path under a solid block would turn to dirt.
+            if (voxel == 1 && Math.floorMod(x, 9) == 4 && Math.floorMod(z, 6) == 2
+                    && hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5) > 3) {
+                now.decide(x, z, new Plot(Blocks.ROOTED_DIRT, Blocks.HAY_BLOCK.defaultBlockState(), null, farColour(crop)));
+                return new Surface(plains, Blocks.ROOTED_DIRT.defaultBlockState(), dirt(), 0, 0, 0, 0, 0, false);
+            }
+            // Noted, so that a path under a low crown can be turned to grass, as farmland is.
+            now.decide(x, z, new Plot(Blocks.DIRT_PATH, null, null, farColour(crop)));
+            return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
+        }
+        // Rooted dirt grows no grass, and unlike coarse dirt is left as it is in every world.
+        if (crop == Crop.PLOUGHED) return new Surface(plains, farColour(crop), dirt(), 0, 0, 0, 0, 0, false);
+        return new Surface(plains, grass(), dirt(), 0, 0, 0, crop == Crop.GRASS ? 450 : 250, crop == Crop.GRASS ? 0 : 340, false);
+    }
+
+    /**
+     * The ground of a grassland column: in hedge country a mapped field gets its strip and hedge, and everything inside
+     * it, and every other column, stays as it was made. No fields are read outside hedge country.
+     */
+    Surface pasture(Surface made, int x, int z, double temperature, double rain, int slope, boolean rocky, int voxel, boolean sketch) {
+        Work now = work.get();
+        if (!now.reading || sketch || voxel >= NO_EDGES || !grows(temperature, rain, slope, rocky) || !made.top().is(Blocks.GRASS_BLOCK)) return made;
+        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        if (point == null || Region.at(point.latitude(), point.longitude()).bound != Bound.HEDGE) return made;
+        FieldShapes.Hit hit;
+        try {
+            hit = at(x, z, point, true);
+        } catch (MissingTerrainException missing) {
+            now.missed = true;
+            if (!now.far) throw missing;
+            return made;
+        }
+        if (!hit.inField()) return made;
+        Region region = region(hit.name());
+        if (region.bound != Bound.HEDGE) return made;
+        double blocks = hit.edgeMetres() / grid.groundMetresPerBlock(x + 0.5, z + 0.5);
+        if (blocks >= STRIP) return made;
+        if (region.bound(hit.id()) == Bound.HEDGE && blocks < HEDGE) {
+            if (voxel == 2) return new Surface(made.biome(), leaves(), made.under(), 0, 0, 0, 0, 0, false);
+            now.decide(x, z, hedge(x, z));
+        }
+        return new Surface(made.biome(), made.top(), made.under(), 0, 0, 0, 0, 0, false);
+    }
+
+    private static Plot hedge(int x, int z) {
+        return new Plot(Blocks.GRASS_BLOCK, leaves(), Math.floorMod(x * 31 + z * 17, 7) < 2 ? leaves() : null, leaves());
+    }
+
+    /**
+     * Cropland read from no data, the same at every level: patches about the size of the region's fields, their edges
+     * bent, each in the colour of one of its crops.
+     */
+    private Surface patches(int x, int z, Holder<Biome> plains) {
+        GeoPoint point = grid.tryGeographic(x + 0.5, z + 0.5);
+        Region region = point == null ? Region.ELSEWHERE : Region.at(point.latitude(), point.longitude());
+        int size = region.patch;
+        double bend = size * 0.4, wave = size * 1.6;
+        long row = (long) Math.floor((z + bend * noise(x / wave, z / wave, 0x46494532L)) / size);
+        // Each row of patches starts somewhere else, so that the corners do not meet in a grid.
+        long column = (long) Math.floor((x + bend * noise(x / wave, z / wave, 0x46494531L) + Math.floorMod(mixed(row, 7), size)) / size);
+        return new Surface(plains, farColour(region.crop(mixed(column, row))), dirt(), 0, 0, 0, 0, 0, false);
+    }
+
+    private static long mixed(long a, long b) {
+        long hash = (a * 0x9E3779B97F4A7C15L + b) * 0xBF58476D1CE4E5B9L;
+        hash = (hash ^ hash >>> 31) * 0x94D049BB133111EBL;
+        return hash ^ hash >>> 29;
+    }
+
+    /** Smooth noise from -1 to 1, one wave to a unit. */
+    private static double noise(double x, double z, long salt) {
+        long x0 = (long) Math.floor(x), z0 = (long) Math.floor(z);
+        double fx = x - x0, fz = z - z0, sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+        double north = corner(x0, z0, salt) * (1 - sx) + corner(x0 + 1, z0, salt) * sx;
+        double south = corner(x0, z0 + 1, salt) * (1 - sx) + corner(x0 + 1, z0 + 1, salt) * sx;
+        return north * (1 - sz) + south * sz;
+    }
+
+    private static double corner(long x, long z, long salt) { return (mixed(mixed(x, salt), z) >>> 11) * 0x1.0p-52 - 1; }
+
+    // Reading the decision -----------------------------------------------------------------------
+
+    /** What a far column shows for a surface decided with this plot: the colour or hedge in place of bare soil. */
+    Surface far(Surface made, Plot plot, int level) {
+        if (level > LAST_FIELD_LEVEL || plot.farTop() == null || !made.top().is(plot.soil())) return made;
+        return topped(made, plot.farTop());
+    }
+
+    /** A near column as a far column shows it, where its plot is no longer to be had: the patches' colour for farmland. */
+    Surface sketched(Surface made, int x, int z) {
+        return made.top().is(Blocks.FARMLAND) ? topped(made, patches(x, z, made.biome()).top()) : made;
+    }
+
+    private static Surface topped(Surface made, BlockState top) {
+        return new Surface(made.biome(), top, made.under(), made.trees(), made.spruce(), made.birch(), made.grass(), made.flowers(),
+                made.ferns(), made.broadleaf(), made.scrub());
+    }
+
+    /** Before each surface is decided: what an earlier one stood on grass says nothing of it, though it be at the same column. */
+    void newSurface() { work.get().onGrass = NOWHERE; }
+
+    /** Whether the column being made was just decided to have something on grass, which imagery must not turn to soil. */
+    boolean standsOnGrass(int x, int z) { return work.get().onGrass == packed(x, z); }
+
+    /** The patches' colour at a column, for where its field cannot be had. */
+    BlockState patch(int x, int z, Holder<Biome> plains) { return patches(x, z, plains).top(); }
+
+    /**
+     * A plot as it stands on ground at this height. A tall plant over ground at local height 14 would lie in two cubes,
+     * which cannot see each other, and whatever is in one half's place would leave the other alone: a low plant of much
+     * the same colour stands there instead. A fern is all but maize's colour; a dandelion is the nearest to rape's.
+     */
+    static Plot fitted(Plot plot, int ground) {
+        if (plot.above() == null || !(plot.plant().getBlock() instanceof DoublePlantBlock) || Math.floorMod(ground, 16) != 14) return plot;
+        Block low = plot.plant().is(Blocks.LARGE_FERN) ? Blocks.FERN : Blocks.DANDELION;
+        return new Plot(plot.soil(), low.defaultBlockState(), null, plot.farTop());
+    }
+
+    /**
+     * One column of a saved cube as it shows from far off: where the column's plot still stands, at the height it was
+     * made, its ground shows the field's colour and its plant goes, as plants are not drawn from there. Anything else,
+     * such as a player's own flowers or a crop at another height, is left as it is.
+     *
+     * @param column  as {@code z * 16 + x}
+     * @param ground  the generated ground's height in this cube; it may be in the cube below
+     * @param plot    the column's plot, fitted to its ground, or null where its field cannot be had; asked at most once
+     * @param patches what farmland shows where the field cannot be had
+     * @return whether anything changed
+     */
+    static boolean saved(LevelChunkSection cube, int column, int ground, Supplier<Plot> plot, Supplier<BlockState> patches) {
+        // A tall plant never lies in two cubes, so ground further below than one has nothing of its plant here.
+        if (ground < -1 || ground > 15) return false;
+        int x = column & 15, z = column >> 4;
+        BlockState soil = ground < 0 ? null : cube.getBlockState(x, ground, z);
+        boolean tilled = soil != null && soil.is(Blocks.FARMLAND);
+        // Grass at the top of the cube may have its plant in the next, out of sight from here.
+        boolean unseen = ground == 15 && soil.is(Blocks.GRASS_BLOCK);
+        int foot = ground + 1;
+        boolean stem = foot <= 15 && sown(cube.getBlockState(x, foot, z));
+        if (!tilled && !unseen && !stem) return false;
+        Plot decided = plot.get();
+        if (decided == null) {
+            if (tilled) cube.setBlockState(x, ground, z, patches.get(), false);
+            boolean crop = stem && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock;
+            if (crop) cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+            return tilled || crop;
+        }
+        if (decided.plant() == null || !sown(decided.plant()) || soil != null && !tilled && !soil.is(decided.soil())) return false;
+        boolean stood = false;
+        // On the field's farmland, here or in the cube below, any crop goes, whatever was planted there since.
+        if (stem && (tilled || soil == null && decided.soil() == Blocks.FARMLAND) && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock) {
+            cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+            stood = true;
+        }
+        if (decided.above() == null) {
+            // A crop by its kind, whatever its age.
+            if (stem && cube.getBlockState(x, foot, z).is(decided.plant().getBlock())) {
+                cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+                stood = true;
+            }
+        } else if (stem && foot < 15 && cube.getBlockState(x, foot, z) == decided.plant() && cube.getBlockState(x, foot + 1, z) == decided.above()) {
+            // Both halves in their places, or neither: two flowers that only share a kind with them stay.
+            cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+            cube.setBlockState(x, foot + 1, z, Blocks.AIR.defaultBlockState(), false);
+            stood = true;
+        }
+        // Harvested farmland keeps its field's colour; bare grass is left, unless its plant would be in the next cube.
+        boolean recolour = soil != null && (tilled || stood || unseen);
+        if (recolour) cube.setBlockState(x, ground, z, decided.farTop(), false);
+        return stood || recolour;
+    }
+
+    private static boolean sown(BlockState state) { return state.getBlock() instanceof CropBlock || fieldPlant(state); }
+
+    /** Whether a column of a saved cube holds anything a field's look puts there, but for the grass under a plant. */
+    static boolean mayShow(LevelChunkSection cube, int column) {
+        for (int y = 0; y < 16; y++) {
+            BlockState state = cube.getBlockState(column & 15, y, column >> 4);
+            if (mayShow(state)) return true;
+        }
+        return false;
+    }
+
+    static boolean mayShow(BlockState state) { return state.is(Blocks.FARMLAND) || sown(state); }
+
+    /** The plot of a column of a cube, as {@code z * 16 + x}, whose ground is at this height. */
+    interface Plots { Plot at(int column, int ground); }
+
+    /**
+     * Stands the crops, bales and hedges on a cube's ground.
+     *
+     * @param ground the ground's height at a column
+     * @param plots  the plot of a column, as {@code z * 16 + x} in the cube; asked only where its plant would be in this cube
+     */
+    void plant(LevelChunkSection section, int cx, int cy, int cz, IntBinaryOperator ground, Plots plots) {
+        int y0 = cy << 4;
+        boolean changed = false;
+        for (int i = 0; i < 256; i++) {
+            int x = (cx << 4) + (i & 15), z = (cz << 4) + (i >> 4), height = ground.applyAsInt(x, z), y = height + 1 - y0;
+            // A plant and the half above it are always in one cube, so only the cube holding its foot plants it.
+            if (y < 0 || y > 15) continue;
+            Plot plot = fitted(plots.at(i, height), height);
+            if (plot.plant() == null) {
+                if (plot.soil() == Blocks.DIRT_PATH) changed |= underCrown(section, i, y, plot.soil());
+                continue;
+            }
+            boolean tall = plot.plant().getBlock() instanceof DoublePlantBlock;
+            // The ground is in this cube unless the plant is at its foot; there the caller has answered for it.
+            if (y > 0 && !section.getBlockState(i & 15, y - 1, i >> 4).is(plot.soil())) continue;
+            BlockState here = section.getBlockState(i & 15, y, i >> 4);
+            // Half a tall plant would break: none where something is in the way of its top.
+            if (tall && !section.getBlockState(i & 15, y + 1, i >> 4).isAir()) continue;
+            // Short grass and flowers that the ground's own scattering put there give way.
+            if (!here.isAir() && !(here.canBeReplaced() && here.getFluidState().isEmpty())) {
+                if (plot.soil() == Blocks.FARMLAND) changed |= underCrown(section, i, y, plot.soil());
+                continue;
+            }
+            section.setBlockState(i & 15, y, i >> 4, plot.plant(), false);
+            changed = true;
+            // A hedge is two high in places, but only where both halves are in one cube.
+            if (plot.above() != null && y < 15 && section.getBlockState(i & 15, y + 1, i >> 4).isAir()) {
+                section.setBlockState(i & 15, y + 1, i >> 4, plot.above(), false);
+            }
+        }
+        if (changed) section.recalcBlockCounts();
+    }
+
+    /** Farmland or a path under something solid, such as a low crown, turns to dirt at its first neighbour update: grass instead. */
+    private static boolean underCrown(LevelChunkSection section, int column, int y, Block ground) {
+        int x = column & 15, z = column >> 4;
+        if (y <= 0 || !section.getBlockState(x, y - 1, z).is(ground) || !section.getBlockState(x, y, z).isSolid()) return false;
+        section.setBlockState(x, y - 1, z, grass(), false);
+        return true;
+    }
+
+    // The data -----------------------------------------------------------------------------------
+
+    /**
+     * The field at a column, or {@link FieldShapes.Hit#NONE}; never NONE for want of data that may still come.
+     *
+     * @param edged whether how near the field's edge is matters; it is only looked for a few blocks round
+     */
+    FieldShapes.Hit at(int x, int z, boolean edged) { return at(x, z, null, edged); }
+
+    private FieldShapes.Hit at(int x, int z, @Nullable GeoPoint point, boolean edged) {
+        Work now = work.get();
+        long packed = packed(x, z);
+        int slot = (int) (packed * 0x9E3779B97F4A7C15L >>> 54);
+        FieldShapes.Hit known = now.hits[slot];
+        if (known != null && now.columns[slot] == packed && (now.edged[slot] || !edged)) return known;
+        if (point == null) point = grid.tryGeographic(x + 0.5, z + 0.5);
+        if (point == null) return FieldShapes.Hit.NONE;
+        double latitude = point.latitude(), longitude = point.longitude();
+        int row = (int) Math.floor(latitude / CELL), column = (int) Math.floor(longitude / CELL);
+        long key = key(row, column);
+        Recent last = recent.get();
+        Lookup lookup;
+        try {
+            lookup = last != null && last.key == key ? last.lookup : cell(key, row, column);
+        } catch (MissingTerrainException missing) {
+            throw new Missing(missing.getMessage());
+        }
+        if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
+        double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;
+        FieldShapes.Hit hit = lookup.at(latitude, longitude, reach);
+        now.columns[slot] = packed;
+        now.hits[slot] = hit;
+        now.edged[slot] = edged;
+        return hit;
+    }
+
+    private static long key(int row, int column) { return (long) row << 32 | column & 0xFFFFFFFFL; }
+
+    /** A square's fields, loading them. The server thread never waits: it is told to ask again. */
+    private Lookup cell(long key, int row, int column) {
+        Lookup ready = cells.get(key);
+        if (ready != null) return ready;
+        if ("Server thread".equals(Thread.currentThread().getName())) {
+            later(key, row, column);
+            throw new MissingTerrainException("Field shapes here are not loaded yet");
+        }
+        return RotatingCache.singleFlight(loading, key, () -> {
+            Lookup again = cells.get(key);
+            if (again != null) return again;
+            Lookup made = load(key, row, column);
+            cells.putIfAbsent(key, made);
+            return made;
+        });
+    }
+
+    private Lookup load(long key, int row, int column) {
+        Failure failed = failures.get(key);
+        if (failed != null && clock.getAsLong() < failed.until) throw new MissingTerrainException(failed.why);
+        // A hair wide, so that rounding never leaves one of the square's own points outside it.
+        double hair = 1e-9;
+        try {
+            Lookup made = areas.area(Math.max(-90, row * CELL - hair), column * CELL - hair,
+                    Math.min(90, (row + 1) * CELL + hair), (column + 1) * CELL + hair);
+            failures.remove(key);
+            return made;
+        } catch (MissingTerrainException missing) {
+            // Offline nothing will ever come, so the ground stays as it was; online it is asked for again, less and less often.
+            if (!online) return NOTHING;
+            long pause = failed == null ? FIRST_PAUSE : Math.min(failed.pause * 2, LONGEST_PAUSE);
+            if (failures.size() >= MOST_COLUMNS) failures.clear();
+            failures.put(key, new Failure(clock.getAsLong() + pause, pause, missing.getMessage()));
+            throw missing;
+        }
+    }
+
+    /** Loads a square on its own thread, unless it is on its way or was lately refused. */
+    private void later(long key, int row, int column) {
+        Failure failed = failures.get(key);
+        if (failed != null && clock.getAsLong() < failed.until || !asked.add(key)) return;
+        Thread.ofVirtual().name("earth-fields").start(() -> {
+            try { cell(key, row, column); }
+            catch (MissingTerrainException expected) { /* remembered by load */ }
+            finally { asked.remove(key); }
+        });
+    }
+    /**
+     * Whether the fields under a square of blocks are all in memory; those that are not are set loading. Never loads on
+     * the caller. The square is sampled no more than {@value #SAMPLE_METRES} m apart, its corners included, and each
+     * sample asks for every field square within that spacing of it, so none is missed however the grid lies; a few
+     * beyond the square may be asked for too.
+     */
+    boolean ready(double west, double north, double size) {
+        double scale = grid.metresPerBlock(), step = Math.min(size, SAMPLE_METRES / scale);
+        // A box partly off a folded map may have every corner off it and ground inside: looked at much more closely.
+        for (double y : new double[] {north, north + size}) {
+            for (double x : new double[] {west, west + size}) if (grid.tryGeographic(x, y) == null) step = Math.min(step, EDGE_STEP);
+        }
+        double round = step * scale;
+        int steps = (int) Math.ceil(size / step);
+        boolean ready = true;
+        for (int j = 0; j <= steps; j++) for (int i = 0; i <= steps; i++) {
+            GeoPoint point = grid.tryGeographic(west + Math.min(i * step, size), north + Math.min(j * step, size));
+            // No cropland lies so near a pole, so no column there reads a field; and the squares are slivers.
+            if (point == null || Math.abs(point.latitude()) > LAST_CROPLAND) continue;
+            double north0 = round / 111_000, east = north0 / Math.cos(Math.toRadians(Math.min(89, Math.abs(point.latitude()) + north0)));
+            int lastRow = (int) Math.floor((point.latitude() + north0) / CELL);
+            int lastColumn = (int) Math.floor((point.longitude() + east) / CELL);
+            for (int row = (int) Math.floor((point.latitude() - north0) / CELL); row <= lastRow; row++) {
+                for (int at = (int) Math.floor((point.longitude() - east) / CELL); at <= lastColumn; at++) {
+                    // Round the date line.
+                    int column = Math.floorMod(at + TURN / 2, TURN) - TURN / 2;
+                    long key = key(row, column);
+                    if (cells.get(key) != null) continue;
+                    later(key, row, column);
+                    ready = false;
+                }
+            }
+        }
+        return ready;
+    }
+
+    /** Loads the fields over a box, for a player arriving; from a worker thread only. */
+    void prefetch(double south, double west, double north, double east) {
+        for (int row = (int) Math.floor(south / CELL); row <= (int) Math.floor(north / CELL); row++) {
+            for (int column = (int) Math.floor(west / CELL); column <= (int) Math.floor(east / CELL); column++) {
+                cell(key(row, column), row, column);
+            }
+        }
+    }
+
+    // Blocks -------------------------------------------------------------------------------------
+
+    private static BlockState grass() { return Blocks.GRASS_BLOCK.defaultBlockState(); }
+
+    private static BlockState dirt() { return Blocks.DIRT.defaultBlockState(); }
+
+    private static BlockState leaves() { return Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true); }
+
+    /** The plant of a field's every column, or null where its ground is its whole look. */
+    @Nullable private static BlockState planted(Crop crop) {
+        return switch (crop) {
+            case RIPE -> grown(Blocks.WHEAT);
+            case BEET -> grown(Blocks.CARROTS);
+            case POTATOES -> grown(Blocks.POTATOES);
+            case MAIZE -> Blocks.LARGE_FERN.defaultBlockState();
+            case RAPESEED -> Blocks.SUNFLOWER.defaultBlockState();
+            case FLAX -> Blocks.CORNFLOWER.defaultBlockState();
+            case STUBBLE, PLOUGHED, GRASS, FALLOW -> null;
+        };
+    }
+
+    private static BlockState grown(Block crop) { return ((CropBlock) crop).getStateForAge(((CropBlock) crop).getMaxAge()); }
+
+    @Nullable private static BlockState upperHalf(BlockState plant) {
+        return plant.getBlock() instanceof DoublePlantBlock ? plant.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER) : null;
+    }
+
+    /** Whether a block is a plant only a field's look puts on grass. */
+    static boolean fieldPlant(BlockState state) {
+        return state.is(Blocks.LARGE_FERN) || state.is(Blocks.SUNFLOWER) || state.is(Blocks.CORNFLOWER) || state.is(Blocks.FERN)
+                || state.is(Blocks.DANDELION);
+    }
+
+    /**
+     * The block that stands for a look seen from far off, where no plants are drawn; docs/FIELDS.md has the measured
+     * colours. Browns are ploughed and cut fields only, each a single field, never a region's (#342).
+     */
+    private static BlockState farColour(Crop crop) {
+        return (switch (crop) {
+            case RIPE -> Blocks.OAK_PLANKS;
+            case STUBBLE -> Blocks.DIRT_PATH;
+            case PLOUGHED -> Blocks.ROOTED_DIRT;
+            case MAIZE -> Blocks.GREEN_CONCRETE;
+            case BEET, POTATOES -> Blocks.LIME_TERRACOTTA;
+            case RAPESEED -> Blocks.BAMBOO_BLOCK;
+            case FLAX -> Blocks.FLOWERING_AZALEA_LEAVES;
+            case GRASS, FALLOW -> Blocks.GRASS_BLOCK;
+        }).defaultBlockState();
+    }
+
+}

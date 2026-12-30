@@ -46,7 +46,10 @@ class MountainGroundBench {
             new Place("aletsch", 46.45, 8.05), new Place("vatnajokull", 64.0, -16.9), new Place("athabasca", 52.19, -117.25),
             new Place("halfdome", 37.7459, -119.5332), new Place("sierrafoothills", 37.35, -119.75),
             new Place("moab", 38.57, -109.55), new Place("sedona", 34.86, -111.79), new Place("uluru", -25.345, 131.03),
-            new Place("sossusvlei", -24.73, 15.34), new Place("tuscany", 43.06, 11.60));
+            new Place("sossusvlei", -24.73, 15.34), new Place("tuscany", 43.06, 11.60),
+            new Place("kosciuszko", -36.456, 148.263), new Place("tatra", 49.23, 20.00), new Place("civetta", 46.38, 12.05), new Place("trecime", 46.61, 12.30), new Place("goillet", 45.929, 7.664), new Place("gokyo", 27.952, 86.694),
+            new Place("melville", 68.812, -81.488),
+            new Place("taymyra", 74.24, 99.60), new Place("pyasina", 73.844, 87.417));
 
     private final Map<BlockState, int[]> textures = new ConcurrentHashMap<>();
     private ZipFile jar;

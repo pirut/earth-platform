@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /**
- * Opt-in: draws side and top views of the eucalypt, mallee and dwarf pine shapes beside one broadleaf oak, in flat
+ * Opt-in: draws side and top views of the gum, dwarf pine, southern beech and podocarp shapes beside one broadleaf oak, in flat
  * block colours (no textures or lighting), into the folder named by {@code EARTH_TREE_PICTURES}.
  */
 @EnabledIfEnvironmentVariable(named = "EARTH_TREE_PICTURES", matches = ".+")
@@ -34,7 +34,7 @@ class TreeShapePictures {
     @Test void draw() throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        List<View> tall = new ArrayList<>(), low = new ArrayList<>();
+        List<View> tall = new ArrayList<>(), low = new ArrayList<>(), south = new ArrayList<>();
         tall.add(view("oak", RegionalTrees.shapes(Species.BROADLEAF_OAK)[3]));
         // Two seeds at 24 and at 30.
         int[] eucalypts = {14, 18, 21, 24, 24, 27, 30, 30};
@@ -43,12 +43,19 @@ class TreeShapePictures {
         low.add(view("oak", RegionalTrees.shapes(Species.BROADLEAF_OAK)[3]));
         for (int i = 0; i < 3; i++)
             low.add(view("mallee " + (6 + i), RegionalTrees.growTall(11 + i * 7919L, Species.MALLEE, 6 + i)));
+        int[] snowGums = {5, 6, 8, 10, 12};
+        for (int i = 0; i < snowGums.length; i++)
+            low.add(view("snow " + snowGums[i], RegionalTrees.growTall(31 + i * 7919L, Species.SNOW_GUM, snowGums[i])));
+        int[] heights = {8, 16, 23, 30};
+        for (Species species : List.of(Species.SOUTHERN_BEECH, Species.PODOCARP)) for (int i = 0; i < heights.length; i++)
+            south.add(view((species == Species.PODOCARP ? "podo " : "beech ") + heights[i], RegionalTrees.growTall(51 + i * 7919L, species, heights[i])));
         for (int i = 0; i < 4; i++)
             low.add(view("pine " + (i + 1), RegionalTrees.growTall(5 + i * 7919L, Species.DWARF_PINE, 2)));
         File folder = new File(System.getenv("EARTH_TREE_PICTURES"));
         folder.mkdirs();
         ImageIO.write(sheet(tall), "png", new File(folder, "eucalypts.png"));
         ImageIO.write(sheet(low), "png", new File(folder, "mallee-dwarf-pine.png"));
+        ImageIO.write(sheet(south), "png", new File(folder, "beech-podocarp.png"));
     }
 
     private static View view(String name, TreeShape shape) {
@@ -60,7 +67,10 @@ class TreeShapePictures {
 
     private static Color colour(Block block) {
         if (block == Blocks.OAK_LEAVES) return new Color(0x6B8E2F);
+        if (block == Blocks.BIRCH_LEAVES) return new Color(0x6E9049);
         if (block == Blocks.SPRUCE_LEAVES) return new Color(0x45684A);
+        if (block == Blocks.DARK_OAK_LEAVES) return new Color(0x47702A);
+        if (block == Blocks.BIRCH_FENCE) return new Color(0xF0E2B0);
         if (block == Blocks.STRIPPED_BIRCH_LOG || block == Blocks.STRIPPED_BIRCH_WOOD) return new Color(0xD3C08A);
         if (block == Blocks.ACACIA_LOG || block == Blocks.ACACIA_WOOD) return new Color(0x6A645C);
         if (block == Blocks.OAK_LOG || block == Blocks.OAK_WOOD) return new Color(0x6B5232);
@@ -102,8 +112,14 @@ class TreeShapePictures {
                 if (height.getOrDefault(a, -99) < p.getY()) { height.put(a, p.getY()); above.put(a, state); }
             });
             int highest = height.values().stream().mapToInt(Integer::intValue).max().orElse(0);
-            side.forEach((p, state) -> block(g, (box[0] + p.getX() - box[2]) * SCALE, ground - (p.getY() + 1) * SCALE,
-                    colour(state.getBlock()), 1 - 0.035 * Math.max(0, 5 - depth.get(p))));
+            side.forEach((p, state) -> {
+                int x = (box[0] + p.getX() - box[2]) * SCALE, y = ground - (p.getY() + 1) * SCALE;
+                // A fence is a post a quarter as wide as a block.
+                if (state.getBlock() instanceof net.minecraft.world.level.block.FenceBlock) {
+                    g.setColor(colour(state.getBlock()));
+                    g.fillRect(x + SCALE / 2 - 1, y, 2, SCALE);
+                } else block(g, x, y, colour(state.getBlock()), 1 - 0.035 * Math.max(0, 5 - depth.get(p)));
+            });
             above.forEach((p, state) -> block(g, (box[0] + p.getX() - box[2]) * SCALE, top + (p.getZ() - box[3]) * SCALE,
                     colour(state.getBlock()), 1 - 0.02 * Math.min(14, highest - height.get(p))));
             g.setColor(INK);

@@ -185,15 +185,18 @@ public final class FarBuilds {
         Files.writeString(directory.resolve(SCANNED), "Builds in every cube saved before far builds were kept have been read.\n");
     }
 
-    /** Any thread: writes every changed file. */
-    public synchronized void flush() {
+    /** Any thread: writes every changed file; false if one could not be written, which is tried again at the next. */
+    public synchronized boolean flush() {
+        boolean all = true;
         for (Square square : squares.values()) {
             try {
                 if (square.flush()) known.add(square.key);
             } catch (IOException | RuntimeException failure) {
                 EarthPlatformMod.LOGGER.error("Could not write far builds {}", square.file, failure);
+                all = false;
             }
         }
+        return all;
     }
 
     /** Cubes with builds among the squares held in memory, for diagnostics. */

@@ -26,6 +26,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.valueproviders.IntProvider;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HugeMushroomBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.levelgen.placement.PlacementModifier;
@@ -124,13 +125,49 @@ final class Trees {
      * A tree standing at (x, y, z), its origin the block above the ground, turned {@code turn} quarters, snowed on
      * where it is cold, with {@code lift} blocks of trunk added under its crown.
      */
-    private record Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, int lift, boolean aquatic) {
+    private record Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, int lift, boolean aquatic, @Nullable Soil soil) {
         Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, boolean aquatic) {
             this(x, y, z, shape, turn, seed, snow, 0, aquatic);
         }
+        Planted(int x, int y, int z, TreeShape shape, int turn, long seed, boolean snow, int lift, boolean aquatic) {
+            this(x, y, z, shape, turn, seed, snow, lift, aquatic, null);
+        }
+
+        /** Whether a creeping tree lies on a column, by its chunk's {@link Soil}. */
+        boolean creepsOver(int gx, int gz) { return soil == null || Math.abs(gx - x) <= MAT_REACH && Math.abs(gz - z) <= MAT_REACH && soil.dry(gx, gz); }
 
         void place(int x0, int y0, int z0, int x1, int y1, int z1, IntBinaryOperator ground, TreeShape.Sink sink) {
             shape.place(x, y, z, turn, seed, snow, lift, x0, y0, z0, x1, y1, z1, ground, sink);
+        }
+    }
+
+    /** Blocks a creeping tree reaches each way at most. */
+    private static final int MAT_REACH = 3;
+
+    /**
+     * Which columns under a chunk's creeping trees are dry with soil on top: rock, scree and the bed of a pond stay bare. Each
+     * is asked once, when a mat is first drawn there, as wide voxels never do, and the mats and cubes share its answer.
+     * Threads may ask at once: they find the same.
+     */
+    private final class Soil {
+        private static final int SIDE = 16 + 2 * MAT_REACH;
+        private final byte[] known = new byte[SIDE * SIDE];
+        private final int x0, z0;
+
+        Soil(int cx, int cz) {
+            x0 = (cx << 4) - MAT_REACH;
+            z0 = (cz << 4) - MAT_REACH;
+        }
+
+        boolean dry(int x, int z) {
+            int at = (z - z0) * SIDE + x - x0;
+            byte answer = known[at];
+            if (answer == 0) {
+                long gw = gen.groundAndWater(x, z);
+                int h = (int) (gw >> 32), water = (int) gw;
+                known[at] = answer = (byte) (water <= h && RegionalTrees.matSoil(gen.treeCoverAt(x, z, h, water).top()) ? 1 : 2);
+            }
+            return answer == 1;
         }
     }
 
@@ -247,11 +284,12 @@ final class Trees {
         int turn = tree.turn;
         if (tree.x + s.maxX(turn) < x0 || tree.x + s.minX(turn) > x1 || tree.z + s.maxZ(turn) < z0 || tree.z + s.minZ(turn) > z1)
             return Integer.MIN_VALUE;
-        return tree.y + s.height() + tree.lift;
+        return tree.y + s.top() + tree.lift;
     }
 
     /** No-op ground lookup when placing into sinks that discard {@link TreeShape#GROUND} blocks (far trees). */
-    private static final IntBinaryOperator SKIP_GROUND = (gx, gz) -> -100_000_000;
+    private static final int NO_GROUND = -100_000_000;
+    private static final IntBinaryOperator SKIP_GROUND = (gx, gz) -> NO_GROUND;
 
     /**
      * Writes every tree block in the box (x0..x1, y0..y1, z0..z1): ordinary trees first, then
@@ -259,7 +297,12 @@ final class Trees {
      * Skips ground-height probes for {@link TreeShape#GROUND} blocks since far-tree sinks ignore them.
      */
     void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, TreeShape.Sink sink) {
-        place(x0, y0, z0, x1, y1, z1, giantsOnly, false, SKIP_GROUND, (x, y, z, state, kind, aquatic) -> sink.put(x, y, z, state, kind));
+        place(x0, y0, z0, x1, y1, z1, giantsOnly, true, sink);
+    }
+
+    /** As {@link #place(int, int, int, int, int, int, boolean, TreeShape.Sink)}; without {@code mats} no dwarf pine, which wide voxels show as ground. */
+    void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean mats, TreeShape.Sink sink) {
+        place(x0, y0, z0, x1, y1, z1, giantsOnly, false, mats, SKIP_GROUND, (x, y, z, state, kind, aquatic) -> sink.put(x, y, z, state, kind));
     }
 
     /**
@@ -268,23 +311,37 @@ final class Trees {
      * rather than cut to stumps as the ground is cleared.
      */
     void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean clear, Sink sink) {
-        place(x0, y0, z0, x1, y1, z1, giantsOnly, clear, ground, sink);
+        place(x0, y0, z0, x1, y1, z1, giantsOnly, clear, true, ground, sink);
     }
 
-    private void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean clear,
+    private void place(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean clear, boolean mats,
                        IntBinaryOperator groundLookup, Sink sink) {
         int cx0 = Math.floorDiv(x0 - REACH, 16), cx1 = Math.floorDiv(x1 + REACH, 16);
         int cz0 = Math.floorDiv(z0 - REACH, 16), cz1 = Math.floorDiv(z1 + REACH, 16);
         TreeShape.Sink drySink = (x, y, z, state, kind) -> sink.put(x, y, z, state, kind, false);
         TreeShape.Sink wetSink = (x, y, z, state, kind) -> sink.put(x, y, z, state, kind, true);
-        if (!giantsOnly) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++)
-            for (Planted tree : chunk(cx, cz)) {
-                if (clear && gen.cleared(tree.x, tree.z)) continue;
-                tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
+        if (!giantsOnly) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {
+            Planted[] here;
+            try { here = chunk(cx, cz); }
+            catch (RuntimeException failure) {
+                if (!gen.farWithout(failure)) throw failure;
+                continue;
             }
+            for (Planted tree : here) {
+                if (clear && gen.cleared(tree.x, tree.z) || !mats && RegionalTrees.mat(tree.shape)) continue;
+                // A creeping tree needs the ground at every distance.
+                tree.place(x0, y0, z0, x1, y1, z1, tree.shape.creeping() ? (gx, gz) -> tree.creepsOver(gx, gz) ? ground.applyAsInt(gx, gz) : NO_GROUND : groundLookup, tree.aquatic ? wetSink : drySink);
+            }
+        }
         for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {
             if (!gen.giants((cx << 4) + 8, (cz << 4) + 8)) continue;
-            for (Planted tree : giants(cx, cz)) tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
+            Planted[] here;
+            try { here = giants(cx, cz); }
+            catch (RuntimeException failure) {
+                if (!gen.farWithout(failure)) throw failure;
+                continue;
+            }
+            for (Planted tree : here) tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
         }
     }
 
@@ -319,7 +376,8 @@ final class Trees {
                 if (roll >= surface.trees() * full(kind) * 256 / 100) continue;
                 int effective = effectiveTrees(surface.trees(), gen.canopy(x, z));
                 if (effective <= 0 || roll >= effective * full(kind) * 256 / 100) continue;
-                if (ModdedBiomes.isModdedBiome(surface.biome())) {
+                boolean named = gen.onlyNamedTrees(x, z);
+                if (!named && ModdedBiomes.isModdedBiome(surface.biome())) {
                     Planted nativeTree = nativeTree(surface, x, h, z, water, r);
                     if (nativeTree != null) { trees.add(nativeTree); continue; }
                     if (nativeTrees(surface.biome()).trees.length > 0) continue;
@@ -328,11 +386,13 @@ final class Trees {
                 if (!fits(surface, kind, regional, x, h, z, water)) continue;
                 boolean aquatic = deepest(surface, kind, regional) > 0;
                 if (regional != null) {
-                    TreeShape[] grown = RegionalTrees.shapes(regional);
+                    TreeShape[] grown = gen.regionalLeavesByKind() ? RegionalTrees.shapes(regional, kind) : RegionalTrees.shapes(regional);
                     if (grown.length > 0) trees.add(sized(x, h + 1, z, grown, r, snowy(surface), false, aquatic));
                     continue;
                 }
-                ConfiguredFeature<?, ?> feature = pick(surface.biome(), kind).choose(RandomSource.create(r));
+                Pick pick = pick(surface.biome(), kind);
+                if (named) pick = named(pick, kind);
+                ConfiguredFeature<?, ?> feature = pick.choose(RandomSource.create(r));
                 if (feature == null) continue;
                 TreeShape[] grown = shapes(feature);
                 if (grown.length == 0) continue;
@@ -341,6 +401,13 @@ final class Trees {
             if (mostAdded() > 0) for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                 Planted tree = added((cx << 4) + dx, (cz << 4) + dz);
                 if (tree != null) trees.add(tree);
+            }
+            Soil soil = null;
+            for (int i = 0; i < trees.size(); i++) {
+                Planted t = trees.get(i);
+                if (!t.shape.creeping()) continue;
+                if (soil == null) soil = new Soil(cx, cz);
+                trees.set(i, new Planted(t.x, t.y, t.z, t.shape, t.turn, t.seed, t.snow, t.lift, t.aquatic, soil));
             }
             Planted[] made = trees.isEmpty() ? NONE : trees.toArray(Planted[]::new);
             chunks.putIfAbsent(key, made);
@@ -505,7 +572,7 @@ final class Trees {
         long r = gen.mix(x, 0x4D4F4453L, z);
         int roll = (int) (r & 0xFFFF);
         // Chances in 65536ths: attempts per chunk x 256, as for vanilla's trees.
-        if (roll >= mostAdded() * 256) return null;
+        if (roll >= mostAdded() * 256 || gen.onlyNamedTrees(x, z)) return null;
         int h = gen.surfaceY(x, z), water = gen.waterY(x, z);
         Surface surface = gen.treeCoverAt(x, z, h, water);
         Additions here = additions(surface.biome());
@@ -513,7 +580,7 @@ final class Trees {
         int canopy = gen.canopy(x, z);
         int effective = effectiveTrees(surface.trees(), canopy);
         if (canopy == 0 && effective <= 0) return null;
-        float scale = here.scaled ? effective / 100f : (canopy == 0 ? 0.25f : 1), at = 0;
+        float scale = here.scaled ? Math.min(100, effective) / 100f : (canopy == 0 ? 0.25f : 1), at = 0;
         for (Added tree : here.trees) {
             at += tree.perChunk * scale * 256;
             if (roll >= at) continue;
@@ -647,10 +714,11 @@ final class Trees {
         BlockState survives = null;
         RandomSource random = RandomSource.create(0x434F554EL);
         for (PlacementModifier modifier : placed.placement()) {
-            JsonElement json = PlacementModifier.CODEC.encodeStart(JsonOps.INSTANCE, modifier).result().orElse(null);
-            if (json == null || !json.isJsonObject()) continue;
-            JsonObject object = json.getAsJsonObject();
             try {
+                // Inside the try: a mod's encoder can throw, not just return an error (#200).
+                JsonElement json = PlacementModifier.CODEC.encodeStart(JsonOps.INSTANCE, modifier).result().orElse(null);
+                if (json == null || !json.isJsonObject()) continue;
+                JsonObject object = json.getAsJsonObject();
                 switch (object.has("type") ? object.get("type").getAsString() : "") {
                     case "minecraft:count", "minecraft:count_on_every_layer" -> perChunk *= mean(object.get("count"), random);
                     case "minecraft:rarity_filter" -> perChunk /= Math.max(1, object.get("chance").getAsInt());
@@ -662,7 +730,7 @@ final class Trees {
                     }
                     default -> {}
                 }
-            } catch (RuntimeException unreadable) {
+            } catch (RuntimeException | LinkageError unreadable) {
                 // A placement this reading does not understand counts as one attempt.
             }
         }
@@ -711,6 +779,38 @@ final class Trees {
         Own own = own(biome).orElse(null);
         if (own != null && own.family() == family) return own.pick();
         return homes.computeIfAbsent(family, this::home);
+    }
+
+    private record Named(Pick pick, Tree kind) {}
+    private final ConcurrentHashMap<Named, Pick> named = new ConcurrentHashMap<>();
+
+    /** The same trees less those without the kind's own leaves; as they are where a mod left none that has them. */
+    private Pick named(Pick pick, Tree kind) {
+        return named.computeIfAbsent(new Named(pick, kind), k -> {
+            Block leaves = Vegetation.leaves(kind).getBlock();
+            List<ConfiguredFeature<?, ?>> trees = new ArrayList<>();
+            List<Float> chances = new ArrayList<>();
+            for (int i = 0; i < pick.chances.length; i++) if (hasOnlyLeaves(pick.trees[i], leaves)) {
+                trees.add(pick.trees[i]);
+                chances.add(pick.chances[i]);
+            }
+            ConfiguredFeature<?, ?> otherwise = hasOnlyLeaves(pick.otherwise, leaves) ? pick.otherwise : null;
+            if (otherwise == null) {
+                if (trees.isEmpty()) return pick;
+                otherwise = trees.removeLast();
+                chances.removeLast();
+            }
+            float[] odds = new float[chances.size()];
+            for (int i = 0; i < odds.length; i++) odds[i] = chances.get(i);
+            return new Pick(odds, trees.toArray(ConfiguredFeature<?, ?>[]::new), otherwise);
+        });
+    }
+
+    private boolean hasOnlyLeaves(@Nullable ConfiguredFeature<?, ?> feature, Block leaves) {
+        if (feature == null) return false;
+        TreeShape[] grown = shapes(feature);
+        for (TreeShape shape : grown) if (!shape.hasOnlyLeaves(leaves)) return false;
+        return grown.length > 0;
     }
 
     /** A biome's own vanilla trees, from its vegetation features. */

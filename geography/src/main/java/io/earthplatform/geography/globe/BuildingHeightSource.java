@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
@@ -81,6 +82,14 @@ public final class BuildingHeightSource implements AutoCloseable {
     private final Map<Long, Long> failedUntil = new ConcurrentHashMap<>();
     /** How long a failed piece is left alone, so a caller asking column by column does not hammer the host. */
     long retryNanos = TimeUnit.SECONDS.toNanos(30);
+    /**
+     * Longest pause for the whole file after its server answers with an error, and after it says that the file is not
+     * there or not for us. The map is one file, so {@link HostBackoff}, which wants several to fail, never sees that.
+     */
+    private static final long LONGEST_PAUSE = TimeUnit.MINUTES.toNanos(5), LONGEST_REFUSAL = TimeUnit.HOURS.toNanos(1);
+    private final Object pausing = new Object();
+    private int refusals;
+    private long pausedUntil;
     private volatile HeightTiff header;
 
     /**
@@ -133,7 +142,7 @@ public final class BuildingHeightSource implements AutoCloseable {
 
     /** The DLR map, cached under {@code cacheRoot}. */
     public static BuildingHeightSource wsf3d(Path cacheRoot, boolean allowNetwork) throws IOException {
-        return new BuildingHeightSource(DLR_WSF3D, DLR_ETAG, cacheRoot, allowNetwork, 8, 2, Duration.ofSeconds(20));
+        return new BuildingHeightSource(DLR_WSF3D, DLR_ETAG, cacheRoot, allowNetwork, 8, 1, Duration.ofSeconds(20));
     }
 
     /**
@@ -173,11 +182,17 @@ public final class BuildingHeightSource implements AutoCloseable {
      * Every cell a box touches. {@code east} may be less than {@code west} for a box across the
      * antimeridian. Throws if any part of it cannot be read, so a partial answer is never returned.
      */
-    public Heights area(double south, double west, double north, double east) {
+    public Heights area(double south, double west, double north, double east) { return area(south, west, north, east, false); }
+
+    /** {@link #area} from memory and the disk cache alone, or null if any of it is not there. Never waits for a download. */
+    Heights savedArea(double south, double west, double north, double east) { return area(south, west, north, east, true); }
+
+    private Heights area(double south, double west, double north, double east, boolean saved) {
         check(south, west);
         check(north, east);
         if (south > north || east - west >= 360) throw new IllegalArgumentException("Not a small box");
-        HeightTiff tiff = header();
+        HeightTiff tiff = layout(saved);
+        if (tiff == null) return null;
         double mapWest = tiff.west(), cellWidth = tiff.cellWidth(), from = wrap(west), to = wrap(east);
         double span = to < from ? to - from + 360 : to - from;
         long top = row(tiff.north(), tiff.cellHeight(), north), bottom = row(tiff.north(), tiff.cellHeight(), south);
@@ -210,6 +225,12 @@ public final class BuildingHeightSource implements AutoCloseable {
             List<Long> row = new ArrayList<>();
             for (long x : columns) {
                 long index = y * tiff.tilesAcross() + x;
+                if (saved) {
+                    float[] tile = saved(tiff, index);
+                    if (tile == null) return null;
+                    tiles.put(index, tile);
+                    continue;
+                }
                 if (!row.isEmpty() && row.getLast() != index - 1) {
                     List<Long> together = row;
                     loads.add(() -> loadTogether(tiff, together, tiles));
@@ -220,7 +241,7 @@ public final class BuildingHeightSource implements AutoCloseable {
             List<Long> together = row;
             if (!together.isEmpty()) loads.add(() -> loadTogether(tiff, together, tiles));
         }
-        RangeFiles.all(loads);
+        if (!loads.isEmpty()) RangeFiles.all(loads);
 
         float[] metres = new float[width * height];
         Arrays.fill(metres, Float.NaN);
@@ -245,6 +266,14 @@ public final class BuildingHeightSource implements AutoCloseable {
 
     public Stats stats() {
         return new Stats(files.downloads.get(), files.diskHits.get(), files.failures.get());
+    }
+
+    /** How many callers wait for a table piece or tile that another one is reading, for tests. */
+    int joined() {
+        int callers = 0;
+        for (CompletableFuture<?> load : pieceLoads.values()) callers += load.getNumberOfDependents();
+        for (CompletableFuture<?> load : tileLoads.values()) callers += load.getNumberOfDependents();
+        return callers;
     }
 
     @Override public void close() { files.close(); }
@@ -278,16 +307,73 @@ public final class BuildingHeightSource implements AutoCloseable {
     }
 
     /** The one rule for which map column holds a longitude. It may be past the map's last. */
-    private static long column(double mapWest, double cellWidth, double longitude) {
+    static long column(double mapWest, double cellWidth, double longitude) {
         return (long) Math.floor(eastOf(mapWest, longitude) / cellWidth);
     }
 
     /** The one rule for which map row holds a latitude. */
-    private static long row(double mapNorth, double cellHeight, double latitude) {
+    static long row(double mapNorth, double cellHeight, double latitude) {
         return (long) Math.floor((mapNorth - latitude) / cellHeight);
     }
 
     // Reading --------------------------------------------------------------------------------------
+
+    /** How the map lies. With {@code saved} it is null unless memory or the disk cache has it. */
+    HeightTiff layout(boolean saved) {
+        if (!saved) return header();
+        if (header == null) {
+            HeightTiff read = savedHeader();
+            if (read == null) return null;
+            header = read;
+        }
+        return header;
+    }
+
+    /** Tiles whose file on disk is no good: it could not be read, or a download could not be written to it. */
+    private final Set<Long> unsaved = ConcurrentHashMap.newKeySet();
+
+    /** Whether the disk cache has a file for the header, or for the tile that holds a place on the map, good or not. */
+    boolean headerOnDisk() { return cache != null && Files.isRegularFile(cache.resolve("header.bin"), LinkOption.NOFOLLOW_LINKS); }
+
+    boolean onDisk(double latitude, double longitude) {
+        long index = tileAt(latitude, longitude);
+        return index == NO_TILE || cachedTile(index);
+    }
+
+    /** Whether the tile that holds a place was really written to the disk cache or read back from it, as far as is known. */
+    boolean stored(double latitude, double longitude) {
+        long index = tileAt(latitude, longitude);
+        return index == NO_TILE || cachedTile(index) && !unsaved.contains(index);
+    }
+
+    /** Past the map's edge, where there is nothing to read. */
+    private static final long NO_TILE = -1;
+
+    /** Only once {@link #layout} is known, as whoever numbers the map's parts must. */
+    private long tileAt(double latitude, double longitude) {
+        HeightTiff tiff = header;
+        long x = column(tiff.west(), tiff.cellWidth(), longitude), y = row(tiff.north(), tiff.cellHeight(), latitude);
+        return x >= tiff.width() || y < 0 || y >= tiff.height() ? NO_TILE : y / tiff.tileHeight() * tiff.tilesAcross() + x / tiff.tileWidth();
+    }
+
+    /** Whether the server can't be reached at all, which {@link HostBackoff} watches: it says at once when it is back. */
+    boolean unreachable() { return HostBackoff.isDown(file); }
+
+    private float[] saved(HeightTiff tiff, long index) {
+        float[] tile = remembered(index);
+        if (tile == null && (tile = fromDisk(tiff, index)) != null) remember(index, tile);
+        return tile;
+    }
+
+    boolean online() { return allowNetwork; }
+
+    /** Has every transfer pass a gate first, retries and pieces of the block tables included. */
+    void gate(RangeFiles.Gate gate) { files.gate = gate; }
+
+    /** Nanoseconds until the server is asked for anything again after it refused, or 0. */
+    long pause() {
+        synchronized (pausing) { return refusals == 0 ? 0 : Math.max(0, pausedUntil - System.nanoTime()); }
+    }
 
     private HeightTiff header() {
         HeightTiff read = header;
@@ -328,7 +414,12 @@ public final class BuildingHeightSource implements AutoCloseable {
             if (!INTERRUPTED.equals(missing.getMessage())) throw missing;
             // The dead load may not have been taken away yet; it must not be joined again.
             flights.computeIfPresent(key, (same, dead) -> dead.isCompletedExceptionally() ? null : dead);
-            return files.singleFlight(flights, key, load, what);
+            try {
+                return files.singleFlight(flights, key, load, what);
+            } catch (MissingTerrainException again) {
+                if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException(INTERRUPTED);
+                throw again;
+            }
         }
     }
 
@@ -451,33 +542,72 @@ public final class BuildingHeightSource implements AutoCloseable {
 
     private byte[] fetch(long offset, int length) throws IOException, InterruptedException {
         if (!allowNetwork) throw new MissingTerrainException("Building heights not cached and network access is disabled");
-        byte[] bytes = files.fetch(file, offset, length);
-        if (bytes == null) throw new MissingTerrainException("Building height file is not available: " + file);
+        if (pause() > 0) throw waiting();
+        byte[] bytes;
+        try { bytes = files.fetch(file, offset, length); }
+        catch (RangeFiles.EditionChanged replaced) {
+            refused(4, LONGEST_REFUSAL);
+            throw replaced;
+        } catch (IOException | RuntimeException failure) {
+            // A host that can't be reached is watched by HostBackoff, which says at once when it is back.
+            if (!unreachable()) refused(2, LONGEST_PAUSE);
+            throw failure;
+        }
+        if (bytes == null) {
+            refused(4, LONGEST_REFUSAL);
+            throw new MissingTerrainException("Building height file is not available: " + file);
+        }
+        synchronized (pausing) { refusals = 0; }
         return bytes;
     }
 
+    /** Leaves the whole file alone for a while, longer each time in a row. */
+    private void refused(int growth, long longest) {
+        if (Thread.currentThread().isInterrupted()) return;
+        synchronized (pausing) {
+            pausedUntil = System.nanoTime() + pauseAfter(++refusals, retryNanos, growth, longest);
+        }
+    }
+
+    /** The pause after so many refusals in a row: the first one, then {@code growth} times longer each time. */
+    static long pauseAfter(int refusals, long first, int growth, long longest) {
+        long pause = first;
+        for (int i = 1; i < refusals && pause < longest; i++) pause *= growth;
+        return Math.min(pause, longest);
+    }
+
+    /** The header from the disk cache, or null. A damaged file is thrown away. */
+    private HeightTiff savedHeader() {
+        Path cached = cache == null ? null : cache.resolve("header.bin");
+        if (cached == null || !Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            TreeMap<Long, byte[]> blocks = new TreeMap<>();
+            ByteBuffer in = checked(DiskCache.read(cached), HEADER_MAGIC);
+            while (in.hasRemaining()) {
+                long block = in.getLong();
+                int length = in.getInt();
+                if (length < 0 || length > HEADER_BLOCK || length > in.remaining()) throw new IOException("Damaged cache file");
+                byte[] bytes = new byte[length];
+                in.get(bytes);
+                blocks.put(block, bytes);
+            }
+            HeightTiff tiff = HeightTiff.read((offset, length) -> slice(blocks, offset, length, false));
+            files.diskHits.incrementAndGet();
+            return tiff;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new MissingTerrainException(INTERRUPTED);
+        } catch (IOException | RuntimeException corrupt) {
+            discard(cached);
+            return null;
+        }
+    }
+
     private HeightTiff readHeader() throws IOException, InterruptedException {
+        HeightTiff saved = savedHeader();
+        if (saved != null) return saved;
         Path cached = cache == null ? null : cache.resolve("header.bin");
         TreeMap<Long, byte[]> blocks = new TreeMap<>();
-        if (cached != null && Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                ByteBuffer in = checked(DiskCache.read(cached), HEADER_MAGIC);
-                while (in.hasRemaining()) {
-                    long block = in.getLong();
-                    int length = in.getInt();
-                    if (length < 0 || length > HEADER_BLOCK || length > in.remaining()) throw new IOException("Damaged cache file");
-                    byte[] bytes = new byte[length];
-                    in.get(bytes);
-                    blocks.put(block, bytes);
-                }
-                HeightTiff tiff = HeightTiff.read((offset, length) -> slice(blocks, offset, length, false));
-                files.diskHits.incrementAndGet();
-                return tiff;
-            } catch (IOException | RuntimeException corrupt) {
-                blocks.clear();
-                discard(cached);
-            }
-        }
         HeightTiff tiff = HeightTiff.read((offset, length) -> slice(blocks, offset, length, true));
         if (cached != null) {
             int size = 0;
@@ -523,8 +653,10 @@ public final class BuildingHeightSource implements AutoCloseable {
             in.get(stored);
             float[] tile = tiff.decode(stored);
             files.diskHits.incrementAndGet();
+            unsaved.remove(index);
             return tile;
         } catch (IOException | RuntimeException corrupt) {
+            unsaved.add(index);
             discard(cached);
             return null;
         }
@@ -583,7 +715,8 @@ public final class BuildingHeightSource implements AutoCloseable {
                     continue;
                 }
                 failedUntil.remove(tile[0]);
-                if (cache != null) store(cache.resolve("tile-" + tile[0] + ".bin"), sealed(TILE_MAGIC, stored));
+                if (cache != null && store(cache.resolve("tile-" + tile[0] + ".bin"), sealed(TILE_MAGIC, stored))) unsaved.remove(tile[0]);
+                else unsaved.add(tile[0]);
                 done.accept(tile[0], metres);
             }
         }
@@ -644,9 +777,9 @@ public final class BuildingHeightSource implements AutoCloseable {
         boolean read = bytes != null;
         if (!read) {
             byte[] both = new byte[length];
-            RangeFiles.all(List.of(
-                    () -> fetchInto(both, 0, offsets.position(first), split),
-                    () -> fetchInto(both, split, counts.position(first), length - split)));
+            // One after the other, so that a server that refuses the first is not asked for the second.
+            fetchInto(both, 0, offsets.position(first), split);
+            fetchInto(both, split, counts.position(first), length - split);
             bytes = both;
         }
         Piece piece = new Piece(new long[entries], new long[entries]);
@@ -710,17 +843,20 @@ public final class BuildingHeightSource implements AutoCloseable {
 
     /**
      * Saves a cache file. A damaged file that is held open can survive the usual replace, which keeps
-     * what is there, so that one is written over where it lies if the system allows.
+     * what is there, so that one is written over where it lies if the system allows. Says whether the file now holds
+     * these bytes.
      */
-    private static void store(Path path, byte[] bytes) {
+    private static boolean store(Path path, byte[] bytes) {
         // Save also reports success when it keeps a file already there (one held open on Windows).
         boolean taken = Files.exists(path, LinkOption.NOFOLLOW_LINKS);
-        if (DiskCache.save(path, bytes) && !taken) return;
+        if (DiskCache.save(path, bytes) && !taken) return true;
         try {
-            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && !Arrays.equals(Files.readAllBytes(path), bytes))
-                Files.write(path, bytes);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return false;
+            if (!Arrays.equals(Files.readAllBytes(path), bytes)) Files.write(path, bytes);
+            return true;
         } catch (IOException | RuntimeException held) {
             // Read again from the server next time.
+            return false;
         }
     }
 

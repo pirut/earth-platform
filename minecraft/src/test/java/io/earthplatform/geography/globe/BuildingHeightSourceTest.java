@@ -16,7 +16,6 @@ import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -48,6 +47,9 @@ import org.junit.jupiter.api.io.TempDir;
 class BuildingHeightSourceTest {
     private enum Mode { OK, IGNORES_RANGE, WRONG_LENGTH, SHORT_BODY, ERROR, NOT_FOUND, NO_ETAG, WEAK_ETAG, IGNORES_RANGE_NO_ETAG, STALL }
 
+    /** Seconds to wait for something that is sure to happen, however busy the machine. */
+    private static final int PATIENCE = 120;
+
     private final HeightFixture fixture = new HeightFixture();
     private final List<long[]> requests = Collections.synchronizedList(new ArrayList<>());
     private volatile byte[] file;
@@ -60,7 +62,7 @@ class BuildingHeightSourceTest {
     @TempDir Path cache;
 
     @BeforeEach void start() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.createContext("/", this::serve);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
@@ -448,8 +450,9 @@ class BuildingHeightSourceTest {
     @Test void interruptingACallerThatWaitsForATableDoesNotFailThoseWaitingOnIt() throws Exception {
         for (boolean areaForA : new boolean[] {false, true}) {
             for (boolean areaForC : new boolean[] {false, true}) {
-                try (BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", null, true, 4, 2, Duration.ofSeconds(5))) {
-                    CountDownLatch asked = new CountDownLatch(1), reply = new CountDownLatch(1);
+                CountDownLatch asked = new CountDownLatch(1), reply = new CountDownLatch(1);
+                // The table's reply is held until everyone waits, so on a busy machine the request must not time out first.
+                try (BuildingHeightSource source = new BuildingHeightSource(uri, "\"one\"", null, true, 4, 2, Duration.ofSeconds(PATIENCE))) {
                     hold = from -> {
                         if (from != fixture.offsetTable) return;
                         asked.countDown();
@@ -458,17 +461,19 @@ class BuildingHeightSourceTest {
                     };
                     CompletableFuture<Float> a = new CompletableFuture<>(), b = new CompletableFuture<>(), c = new CompletableFuture<>();
                     start(b, () -> read(source, 0, false));
-                    assertTrue(asked.await(5, TimeUnit.SECONDS));
+                    assertTrue(asked.await(PATIENCE, TimeUnit.SECONDS));
                     Thread waitsForTable = start(a, () -> read(source, 16, areaForA));
-                    awaitWaiting(waitsForTable);
-                    awaitWaiting(start(c, () -> read(source, 17, areaForC)));
+                    awaitJoined(source, 1);
+                    start(c, () -> read(source, 17, areaForC));
+                    awaitJoined(source, 2);
                     waitsForTable.interrupt();
-                    assertThrows(ExecutionException.class, () -> a.get(10, TimeUnit.SECONDS));
+                    assertThrows(ExecutionException.class, () -> a.get(PATIENCE, TimeUnit.SECONDS));
                     reply.countDown();
                     String how = "A by area " + areaForA + ", C by area " + areaForC;
-                    assertEquals(0f, b.get(10, TimeUnit.SECONDS), 1e-4, how);
-                    assertEquals(1.7f, c.get(10, TimeUnit.SECONDS), 1e-4, how);
+                    assertEquals(0f, b.get(PATIENCE, TimeUnit.SECONDS), 1e-4, how);
+                    assertEquals(1.7f, c.get(PATIENCE, TimeUnit.SECONDS), 1e-4, how);
                 } finally {
+                    reply.countDown();
                     hold = from -> {};
                 }
             }
@@ -487,9 +492,10 @@ class BuildingHeightSourceTest {
         });
     }
 
-    private static void awaitWaiting(Thread thread) throws InterruptedException {
-        for (int i = 0; i < 500 && thread.getState() != Thread.State.TIMED_WAITING; i++) Thread.sleep(10);
-        Thread.sleep(50);
+    /** Returns once this many callers wait for something another one is reading. An area waits on threads of its own. */
+    private static void awaitJoined(BuildingHeightSource source, int callers) throws InterruptedException {
+        for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(PATIENCE); source.joined() < callers; Thread.sleep(5))
+            assertTrue(System.nanoTime() < end, source.joined() + " of " + callers + " wait");
     }
 
     @Test void aMapExactlyOneTurnWideHasOneLastColumn() throws Exception {
@@ -517,7 +523,8 @@ class BuildingHeightSourceTest {
                     cell(source, 5, 5);
                     done.completeExceptionally(new AssertionError("read"));
                 } catch (MissingTerrainException refused) {
-                    done.complete(null);
+                    if (refused.getMessage().contains("Unreadable height scale")) done.complete(null);
+                    else done.completeExceptionally(refused);
                 } catch (Throwable other) {
                     done.completeExceptionally(other);
                 }
@@ -724,6 +731,21 @@ class BuildingHeightSourceTest {
             source.retryNanos = Duration.ofMinutes(1).toNanos();
             for (int i = 0; i < 20; i++) assertThrows(MissingTerrainException.class, () -> cell(source, 0, 0));
             assertEquals(1, requests.size());
+        }
+    }
+
+    @Test void aServerThatRefusesAPieceOfTheTableIsAskedOnce() throws Exception {
+        try (BuildingHeightSource source = source(true)) { cell(source, 0, 0); }
+        Files.delete(cachedFile("index-0.bin"));
+        Files.delete(cachedFile("tile-0.bin"));
+        requests.clear();
+        mode = Mode.NOT_FOUND;
+        try (BuildingHeightSource source = source(true)) {
+            source.retryNanos = TimeUnit.SECONDS.toNanos(30);
+            assertThrows(MissingTerrainException.class, () -> cell(source, 0, 0));
+            assertEquals(1, requests.size());
+            long pause = TimeUnit.NANOSECONDS.toSeconds(source.pause());
+            assertTrue(pause > 0 && pause <= 30, "the first pause, not the second: " + pause);
         }
     }
 

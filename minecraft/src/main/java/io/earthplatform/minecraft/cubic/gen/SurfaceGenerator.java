@@ -66,7 +66,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      * tenths, else {@code broadleaf}. Plants: a roll in thousandths under {@code grass} gives grass
      * (or a fern when {@code ferns}), else under {@code flowers} a flower; on sand they are dead
      * bushes and cacti. {@code scrub} marks bare dirt that was coarse dirt in a world made without it, so
-     * dry-scrub plants still grow there as they would have on coarse dirt.
+     * dry-scrub plants still grow there as they would have on coarse dirt. No plant reads it under water; there Earth's
+     * generator marks with it a column of a lake or river that has a floe on it.
      */
     public record Surface(Holder<Biome> biome, BlockState top, BlockState under, int trees, int spruce, int birch,
                           int grass, int flowers, boolean ferns, Tree broadleaf, boolean scrub) {
@@ -156,6 +157,36 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         return surface(x, z, ground, water, slope);
     }
 
+    /** The cover of a column being made for near cubes, which keep it: {@link #placementSurface}, unless more is asked of them. */
+    protected Surface nearSurface(int x, int z, int ground, int water, int slope) {
+        return placementSurface(x, z, ground, water, slope);
+    }
+
+    /**
+     * Whether a far column may go on after this failure, without what it says is missing: a level 0 column samples its
+     * own ground where the near column could not be made, and the trees of a chunk that could not be listed are left
+     * out. A generator that says so must mark the column {@link FarColumn#provisional}.
+     */
+    protected boolean farWithout(RuntimeException failure) { return false; }
+
+    /** The cover {@link #wooded} goes by; {@code kept} is the near column's, where one is in memory. */
+    protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
+        if (kept != null) return kept;
+        return surface(x, z, ground, water, Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1)));
+    }
+
+    /** A near column's cover as a level 0 far column, which draws no plants, shows it. */
+    protected Surface farCover(Surface near, int x, int z) { return near; }
+
+    private @Nullable Column nearColumnForFar(int cx, int cz) {
+        try {
+            return column(cx, cz);
+        } catch (RuntimeException failure) {
+            if (!farWithout(failure)) throw failure;
+            return null;
+        }
+    }
+
     /** The same for a far level's voxel centre; levels with big voxels may use coarser, cheaper data. */
     protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
@@ -225,6 +256,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) { return null; }
 
+    /**
+     * Whether a regional species grows only those of its shapes that have its kind's leaves, so that a tree near and its
+     * crown in far terrain are one colour. Worlds made before that rule grow any.
+     */
+    protected boolean regionalLeavesByKind() { return false; }
+
+    /**
+     * Whether only the kinds of tree a column's cover names may grow on it: none that vanilla mixes among a kind, such as
+     * birch among a dark forest's oaks, and none that another mod adds.
+     */
+    protected boolean onlyNamedTrees(int x, int z) { return false; }
+
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 
@@ -248,11 +291,13 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     }
 
     /**
-     * Whether a column's under block is the country rock itself, as sandstone and terracotta are,
-     * so its cliff faces show it rather than plain stone: desert cliffs and monoliths such as Uluru
-     * otherwise stood as grey stone walls under a few blocks of red.
+     * Whether a column's under block is the country rock itself, so its cliff faces show it all the way
+     * down rather than plain stone, near and far. Sandstone and terracotta by default: desert cliffs and
+     * monoliths such as Uluru otherwise stood as grey stone walls under a few blocks of red. A generator
+     * adds its own rocks by overriding this. The answer must be safe to ask from any thread. A column
+     * with {@link #layers} shows those instead.
      */
-    private static boolean bedrock(BlockState under) {
+    protected boolean cliffRock(BlockState under) {
         return ModdedBiomes.isSandstone(under) || under.is(BlockTags.TERRACOTTA);
     }
 
@@ -325,7 +370,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 int i = (dz + 1) * 18 + dx + 1, y = h[i];
                 min = Math.min(min, y); max = Math.max(max, y); maxWater = Math.max(maxWater, w[i]);
                 int slope = Math.abs(h[i + 1] - h[i - 1]) + Math.abs(h[i + 18] - h[i - 18]);
-                surface[dz * 16 + dx] = placementSurface(x0 + dx, z0 + dz, y, w[i], slope);
+                surface[dz * 16 + dx] = nearSurface(x0 + dx, z0 + dz, y, w[i], slope);
                 layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
             }
             // Water falling over a chunk boundary reads the four cardinal 1-block border strips in falls()
@@ -483,7 +528,8 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     public final boolean wooded(int x, int z) {
         int ground = surfaceY(x, z), water = waterY(x, z);
         if (water >= ground) return false;
-        Surface surface = coverAt(x, z, ground, water);
+        Column cached = columns.get(columnKey(x >> 4, z >> 4));
+        Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
     }
 
@@ -631,9 +677,10 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     private void fillFarColumn(int level, int columnX, int columnZ, FarColumn out, boolean packets,
                                boolean materialize, boolean dense, boolean preview, FarGrid grid) {
         out.packet = null;
+        out.provisional = false;
         int v = 1 << level, width = 16 * v, x0 = columnX * width, z0 = columnZ * width, half = v >> 1;
         // Level 0 shares the exact 18x18 ground + 16x16 surface + layers cache with near cubes.
-        Column cachedL0 = !preview && level == 0 ? column(columnX, columnZ) : null;
+        Column cachedL0 = !preview && level == 0 ? nearColumnForFar(columnX, columnZ) : null;
         int[] ground = grid.ground, water = grid.water;
         if (cachedL0 != null) {
             System.arraycopy(cachedL0.water, 0, water, 0, water.length);
@@ -670,7 +717,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             Surface surface;
             Strata.Layers cellRock;
             if (cachedL0 != null) {
-                surface = cachedL0.surface[cell];
+                surface = farCover(cachedL0.surface[cell], wx, wz);
                 cellRock = cachedL0.layers[cell];
             } else {
                 int slope = (Math.abs(ground[g + 1] - ground[g - 1]) + Math.abs(ground[g + 18] - ground[g - 18])) / v;
@@ -683,7 +730,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
             // Cold dry ground under the snow Vegetation lays on it nearer.
             if (water[g] <= h && Trees.snowy(surface) && !top[cell].is(Blocks.ICE) && !top[cell].is(Blocks.PACKED_ICE)
                     && !top[cell].is(Blocks.POWDER_SNOW)) top[cell] = SNOW_BLOCK;
-            boolean cellBedrock = bedrock(surface.under());
+            boolean cellBedrock = cliffRock(surface.under());
             isBedrock[cell] = cellBedrock;
             if (cellBedrock) anyBedrockUnder = true;
             under[cell] = v > 2 && !cellBedrock ? STONE : surface.under();
@@ -1003,7 +1050,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { int k = scratch.mark(i); scratch.logCount[k]++; scratch.logKind[k] = state; }
                 else if (block == Blocks.SNOW) { int k = scratch.mark(i); scratch.snowCount[k]++; }
             };
-            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
+            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, v < RegionalTrees.FLAT_MATS, sink);
             int touchedCount = scratch.slots.size();
             int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
             BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
@@ -1414,7 +1461,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                         else state = below.rock(x0 + lx, y, z0 + lz, floor[idx], checkLargeVein);
                         Strata.Layers rock = col.layers[idx];
                         if (rock != null && rock.shows(depth, col.height, gi)) state = rock.at(y);
-                        else if (rock == null && depth >= 4 && bedrock(surface.under()) && Strata.Layers.face(depth, col.height, gi)) state = surface.under();
+                        else if (rock == null && depth >= 4 && Strata.Layers.face(depth, col.height, gi) && cliffRock(surface.under())) state = surface.under();
                         // Cave mouths open the top blocks only where nothing grows on them.
                         boolean open = y <= ceiling[idx] && (depth > 1 || surface.trees() == 0 && (Underground.rock(surface.top()) || surface.top() == GRAVEL));
                         if (open && state != Underground.BEDROCK && Underground.cave(caveField, lx, ly, lz)) state = Underground.cavity(y, floor[idx], seaLevel(), caveLavaDepth);
