@@ -106,6 +106,8 @@ final class FarViewOrderSim implements AutoCloseable {
     /** {@code every} 0 is a player in the server's own process, whom nothing holds back; {@code linked} has the client half. */
     FarViewOrderSim(Pace pace, Path world, int every, boolean linked) {
         this.pace = pace;
+        // As the server decides it; the packet that says so is sent for an Earth generator only.
+        previews = pace.generator.farPreviews(Far.MAX_LEVEL);
         var biomes = SurfacePacketFixtures.biomes();
         storage = new CubeStorage(world.resolve("cubes"));
         server = new FarServer(pace.paced(), storage, new CubeCodec(biomes), biomes);

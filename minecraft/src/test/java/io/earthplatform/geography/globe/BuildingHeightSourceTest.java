@@ -16,7 +16,6 @@ import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -63,7 +62,7 @@ class BuildingHeightSourceTest {
     @TempDir Path cache;
 
     @BeforeEach void start() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.createContext("/", this::serve);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();

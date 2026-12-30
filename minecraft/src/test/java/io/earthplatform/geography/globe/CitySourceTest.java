@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.earthplatform.geography.MissingTerrainException;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -136,7 +135,7 @@ class CitySourceTest {
     }
 
     @Test void retiredEditionRefreshesOnceAndSlowdownsDoNotPoisonTheHost(@TempDir Path cache) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var server = LocalServers.create();
         URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         var versions = new AtomicInteger();
         var replies = new AtomicInteger();
@@ -178,7 +177,7 @@ class CitySourceTest {
     }
 
     @Test void failedEditionLookupDoesNotSuppressTheNextRetry(@TempDir Path cache) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var server = LocalServers.create();
         URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         var versions = new AtomicInteger();
         server.createContext("/planet/", request -> {
@@ -206,7 +205,7 @@ class CitySourceTest {
     }
 
     @Test void corruptResponseIsRetriedAndOnlyGoodDataIsFrozen(@TempDir Path cache) throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var server = LocalServers.create();
         var count = new AtomicInteger();
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         server.createContext("/planet/", request -> {

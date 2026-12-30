@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.ImagerySource;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthForestV2Test.Forest;
 import io.earthplatform.minecraft.cubic.earth.EarthRegionalWoods.Country;
@@ -793,7 +794,7 @@ class EarthRegionalWoodsTest {
         var jpg = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(colour, "jpg", jpg);
         byte[] tile = jpg.toByteArray();
-        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var server = LocalServers.create();
         server.createContext("/", exchange -> {
             exchange.sendResponseHeaders(200, tile.length);
             try (var out = exchange.getResponseBody()) { out.write(tile); }
