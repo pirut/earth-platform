@@ -52,9 +52,10 @@ final class LineLimit {
                 if (limit < OPEN) { limit++; room.signal(); }
                 return;
             }
-            // Those already under way when it was narrowed are as late, and say nothing new.
+            // With so few under way it is that server's own time. And those already under way when it was last
+            // narrowed are as late, and say nothing new.
             long now = System.nanoTime();
-            if (now - narrowed < SLOW) return;
+            if (running <= LEAST || now - narrowed < SLOW) return;
             narrowed = now;
             limit = Math.max(LEAST, Math.min(limit, running) / 2);
         } finally { lock.unlock(); }

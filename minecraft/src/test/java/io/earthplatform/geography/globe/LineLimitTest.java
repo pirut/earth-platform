@@ -43,8 +43,16 @@ class LineLimitTest {
     @Test
     void someAlwaysRun() throws Exception {
         LineLimit line = new LineLimit();
-        line.enter();
+        for (int i = 0; i <= LineLimit.LEAST; i++) line.enter();
         line.took(LineLimit.SLOW);
         assertEquals(LineLimit.LEAST, line.limit());
+    }
+
+    @Test
+    void aSlowServerAskedForLittleNarrowsNothing() throws Exception {
+        LineLimit line = new LineLimit();
+        line.enter();
+        line.took(4 * LineLimit.SLOW);
+        assertEquals(LineLimit.OPEN, line.limit());
     }
 }
