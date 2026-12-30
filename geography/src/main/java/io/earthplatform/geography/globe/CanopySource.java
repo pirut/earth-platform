@@ -86,7 +86,13 @@ public final class CanopySource implements AutoCloseable {
      * resolution, each step halving it, up to {@value #MAX_OVERVIEW}); {@link #UNKNOWN} where the
      * map has no reading.
      */
-    public int metres(double latitude, double longitude, int overview) {
+    public int metres(double latitude, double longitude, int overview) { return settled(reading(latitude, longitude, overview)); }
+
+    /**
+     * As {@link #metres(double, double, int)}, but {@link #NOT_LOADED} where the server has only refused the file so far.
+     * That is not an answer about the ground, so nothing made from it may be kept.
+     */
+    public int reading(double latitude, double longitude, int overview) {
         if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
         if (!(Math.abs(latitude) <= 90) || !Double.isFinite(longitude)) throw new IllegalArgumentException("Invalid position " + latitude + ", " + longitude);
         if (Math.abs(latitude) >= MAX_LATITUDE) return UNKNOWN;
@@ -99,7 +105,10 @@ public final class CanopySource implements AutoCloseable {
      * Direct Web Mercator lookup from continuous block coordinates, avoiding latitude/longitude
      * {@code atan(exp)} and {@code log(tan + sec)} trig round-trips.
      */
-    public int metres(MercatorGrid grid, double blockX, double blockZ, int overview) {
+    public int metres(MercatorGrid grid, double blockX, double blockZ, int overview) { return settled(reading(grid, blockX, blockZ, overview)); }
+
+    /** As {@link #reading(double, double, int)}, from continuous block coordinates. */
+    public int reading(MercatorGrid grid, double blockX, double blockZ, int overview) {
         if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
         if (!Double.isFinite(blockX) || !Double.isFinite(blockZ)) throw new IllegalArgumentException("Invalid block position " + blockX + ", " + blockZ);
         if (!grid.inBounds(blockZ)) return UNKNOWN;
@@ -111,6 +120,8 @@ public final class CanopySource implements AutoCloseable {
         double world = 1L << WORLD_BITS;
         return metresAtPixel(ux * world, uy * world, overview);
     }
+
+    private static int settled(int reading) { return reading == NOT_LOADED ? UNKNOWN : reading; }
 
     private int metresAtPixel(double fx, double fy, int overview) {
         double world = 1L << WORLD_BITS;
@@ -133,6 +144,7 @@ public final class CanopySource implements AutoCloseable {
             }
             if (block == null) {
                 block = block(tile, overview, row, col);
+                if (block == REFUSED_BLOCK) return NOT_LOADED;
                 int next = (c + 1) & (Last.SLOTS - 1);
                 cached.keys[next] = key;
                 cached.blocks[next] = block;
@@ -160,13 +172,15 @@ public final class CanopySource implements AutoCloseable {
 
     // Reads that never download, for far terrain ----------------------------------------------------
 
-    /** {@link #loadedMetres}: the block with the reading is not here yet. */
+    /** {@link #loadedMetres} and {@link #reading}: the block with the reading is not here yet. */
     public static final int NOT_LOADED = -2;
     /** How long a block that could not be loaded is left alone before it is asked for again. */
     private static final long RETRY_NANOS = 30_000_000_000L;
     /** Most blocks remembered as here, waiting to be loaded, and remembered as failed: each a long flight would grow. */
     static final int PRESENT = 4096, QUEUE = 256, FAILED = 1024, LOADERS = 4;
     private static final byte[] NOTHING = new byte[0];
+    /** A block of a refused file, told by identity: never remembered. */
+    private static final byte[] REFUSED_BLOCK = new byte[0];
     /** Blocks seen loaded, so that {@link #ready} answers from memory. A block may have left the disk since: a read finds out. */
     private final LruMap<Long, Boolean> present = new LruMap<>(64);
     private final Set<Long> asked = ConcurrentHashMap.newKeySet();
@@ -206,15 +220,20 @@ public final class CanopySource implements AutoCloseable {
 
     /**
      * Whether a block of {@link #blockAt} has been loaded, and if not, asks for it in the background. Reads memory only,
-     * never the disk or the network, so the server tick may call it.
+     * never the disk or the network, so the server tick may call it. Without a disk cache only what is in memory, or surely
+     * holds nothing, counts: a block that has left memory would have to be downloaded again.
      */
     public boolean ready(long block) {
         if (block < 0) return true;
-        synchronized (present) {
-            if (present.get(block) != null) return true;
-        }
-        synchronized (memory) {
-            if (memory.containsKey(block)) return true;
+        if (cacheRoot == null) {
+            if (local((int) (block >>> 32), (int) (block >>> 28) & 15, (int) (block >>> 14) & 0x3FFF, (int) block & 0x3FFF) != null) return true;
+        } else {
+            synchronized (present) {
+                if (present.get(block) != null) return true;
+            }
+            synchronized (memory) {
+                if (memory.containsKey(block)) return true;
+            }
         }
         fetchLater(block);
         return false;
@@ -255,8 +274,7 @@ public final class CanopySource implements AutoCloseable {
         Last cached = recent.get();
         byte[] block = null;
         for (int i = 0; i < Last.SLOTS; i++) if (cached.keys[i] == key) { block = cached.blocks[i]; break; }
-        // An empty block read just now may be a refusal's, which near terrain reads as no reading: asked again here.
-        if (block == null || block.length == 0) {
+        if (block == null) {
             block = local((int) (key >>> 32), overview, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF);
             if (block == null) {
                 synchronized (present) { present.remove(key); }
@@ -310,7 +328,10 @@ public final class CanopySource implements AutoCloseable {
         if (have != null) return have.isDone() && !have.isCompletedExceptionally() ? have.join() : null;
         if (cacheRoot == null) return null;
         String name = name(tile);
-        if (RangeFiles.settledMissing(cacheRoot.resolve(name + ".none"), allowNetwork)) return Header.MISSING;
+        if (RangeFiles.settledMissing(cacheRoot.resolve(name + ".none"), allowNetwork)) {
+            headers.putIfAbsent(tile, CompletableFuture.completedFuture(Header.MISSING));
+            return Header.MISSING;
+        }
         Path cached = cacheRoot.resolve(name + ".header");
         if (!Files.isRegularFile(cached, LinkOption.NOFOLLOW_LINKS)) return null;
         try {
@@ -354,7 +375,8 @@ public final class CanopySource implements AutoCloseable {
                 if (have != null && have.isDone() && !have.isCompletedExceptionally() && have.join() == Header.REFUSED) headers.remove(tile, have);
                 throw new MissingTerrainException("Canopy height " + name(tile) + " refused");
             }
-            block(tile, (int) (key >>> 28) & 15, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF);
+            if (block(tile, (int) (key >>> 28) & 15, (int) (key >>> 14) & 0x3FFF, (int) key & 0x3FFF) == REFUSED_BLOCK)
+                throw new MissingTerrainException("Canopy height " + name(tile) + " refused");
             synchronized (present) { present.putAndTrim(key, true, PRESENT); }
         } catch (RuntimeException failure) {
             synchronized (notBefore) { notBefore.putAndTrim(key, System.nanoTime() + retryNanos, FAILED); }
@@ -414,6 +436,7 @@ public final class CanopySource implements AutoCloseable {
             if (hit != null) return hit;
         }
         Header header = header(tile);
+        if (header == Header.REFUSED) return REFUSED_BLOCK;
         if (header.levels.length == 0) return new byte[0];
         Level level = header.levels[overview];
         int across = Math.ceilDiv(level.width, BLOCK);

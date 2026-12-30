@@ -120,6 +120,9 @@ class CanopySourceTest {
         HttpServer server = CanopyFile.serve(CanopyFile.bytes(), status::get);
         try (CanopySource canopy = new CanopySource(base(server), cache, true, 4, 1, Duration.ofSeconds(5))) {
             canopy.retryNanos = 0;
+            // A read that waits, as near terrain's: no reading for now, and said to be no answer.
+            assertEquals(CanopySource.UNKNOWN, canopy.metres(-0.01, 0.01, 1));
+            assertEquals(CanopySource.NOT_LOADED, canopy.reading(-0.01, 0.01, 1));
             assertEquals(CanopySource.NOT_LOADED, canopy.loadedMetres(-0.01, 0.01, 1));
             waitFor(() -> canopy.farState()[2] > 0);
             assertEquals(CanopySource.NOT_LOADED, canopy.loadedMetres(-0.01, 0.01, 1), "refused is not absent");
@@ -127,8 +130,34 @@ class CanopySourceTest {
             status.set(206);
             canopy.forgetRefusals();
             waitFor(() -> canopy.loadedMetres(-0.01, 0.01, 1) == 17);
+            assertEquals(17, canopy.metres(-0.01, 0.01, 1), "the thread that was refused keeps no refusal");
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test void withoutADiskCacheOnlyWhatIsInMemoryCountsAsHere() throws Exception {
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes());
+        try (CanopySource canopy = new CanopySource(base(server), null, true, 1, 2, Duration.ofSeconds(5))) {
+            long trees = canopy.blockAt(-0.01, 0.01, 1), bare = canopy.blockAt(-0.01, 0.5, 1);
+            waitFor(() -> canopy.ready(trees));
+            assertTrue(canopy.ready(bare), "a block that holds nothing needs no memory");
+            long other = canopy.blockAt(-0.01, 2.82, 1);
+            waitFor(() -> canopy.ready(other));
+            assertFalse(canopy.ready(trees), "gone from memory, so not here");
+            waitFor(() -> canopy.ready(trees));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void aFileKnownAbsentIsLookedForOnce(@TempDir Path cache) throws Exception {
+        Path none = cache.resolve(CanopySource.name(64 << 7 | 64) + ".none");
+        Files.write(none, new byte[0]);
+        try (CanopySource canopy = new CanopySource(CanopySource.AWS_CANOPY, cache, false, 4, 1, Duration.ofSeconds(1))) {
+            assertEquals(CanopySource.UNKNOWN, canopy.loadedMetres(-0.01, 0.01, 1));
+            Files.delete(none);
+            assertEquals(CanopySource.UNKNOWN, canopy.loadedMetres(-0.01, 0.01, 1), "remembered, not looked for again");
         }
     }
 

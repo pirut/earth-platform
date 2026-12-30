@@ -14,6 +14,12 @@ public final class CanopyFile {
 
     public interface Status { int get() throws InterruptedException; }
 
+    /** As if the source's refusals were old: asked again at once. */
+    public static void forgetRefusals(CanopySource source) {
+        source.retryNanos = 0;
+        source.forgetRefusals();
+    }
+
     public static HttpServer serve(byte[] file) throws Exception { return serve(file, () -> 206); }
 
     /** A server of one file under every name, answering each request with the status given: 206 sends the range. */

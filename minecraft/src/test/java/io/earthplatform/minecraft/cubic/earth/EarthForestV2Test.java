@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.CanopyFile;
 import io.earthplatform.geography.globe.CanopySource;
@@ -27,8 +28,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.DoubleBinaryOperator;
 import java.util.function.IntBinaryOperator;
 import net.minecraft.core.Holder;
@@ -191,6 +199,106 @@ class EarthForestV2Test {
                         remade++;
                     }
                     assertFalse(column.provisional, g.toString());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** A refusal is no reading for now: nothing made from one may be kept, by the thread it was told to or by all. */
+    @Test void aRefusedReadingIsNeverKept(@TempDir Path cache) throws Exception {
+        var status = new AtomicInteger();
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes(), status::get);
+        // In the top left corner of a canopy file, where the test's file holds trees.
+        try (Forest at = new Forest(50.70, 8.47, 10, 18, 2200, ClimateSource.CFB)) {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            for (boolean nearFirst : new boolean[] {true, false}) {
+                status.set(403);
+                var first = Executors.newSingleThreadExecutor();
+                var fresh = Executors.newSingleThreadExecutor();
+                try (var canopy = new CanopySource(base, cache.resolve("near-first-" + nearFirst), true, 16, 4, Duration.ofSeconds(10))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, at.biomes, EarthSettings.at(at.latitude, 8.47),
+                            at.world.tiles, at.world.cover, at.climate, null);
+                    earth.enableForestV2();
+                    earth.data(canopy, false, false);
+                    Callable<List<Integer>> read = () -> {
+                        int near, far;
+                        if (nearFirst) {
+                            near = earth.canopy(at.x, at.z);
+                            far = earth.farCanopy(at.x, at.z, 16);
+                        } else {
+                            far = earth.farCanopy(at.x, at.z, 16);
+                            near = earth.canopy(at.x, at.z);
+                        }
+                        return List.of(near, far);
+                    };
+                    assertEquals(List.of(-1, -1), first.submit(read).get(), "refused");
+                    status.set(206);
+                    CanopyFile.forgetRefusals(canopy);
+                    for (int i = 0; i < 2000 && earth.farCanopy(at.x, at.z, 16) < 0; i++) Thread.sleep(5);
+                    List<Integer> again = first.submit(read).get();
+                    assertTrue(again.get(0) > 0 && again.get(1) > 0, again.toString());
+                    assertEquals(again, fresh.submit(read).get(), "near first: " + nearFirst);
+                } finally {
+                    first.shutdownNow();
+                    fresh.shutdownNow();
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** A far column that lacked its canopy and its fields waits for both; one that lacked its canopy alone for that. */
+    @Test void aGuessWaitsForWhatItsColumnLacked(@TempDir Path cache) throws Exception {
+        var open = new AtomicReference<>(new CountDownLatch(0));
+        HttpServer server = CanopyFile.serve(CanopyFile.bytes(), () -> {
+            open.get().await(60, TimeUnit.SECONDS);
+            return 206;
+        });
+        try (Forest at = new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB,
+                (dx, dz) -> dx < 0 ? WorldCoverSource.TREE_COVER : WorldCoverSource.CROPLAND,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            int both = Math.floorDiv(at.x, 256), wood = Math.floorDiv(at.x - 1500, 256), z = Math.floorDiv(at.z, 256);
+            for (String first : new String[] {"canopy", "fields", "never fields"}) {
+                open.set(new CountDownLatch(1));
+                var fieldsHere = new AtomicBoolean();
+                var later = new AtomicLong();
+                try (var canopy = new CanopySource(base, cache.resolve(first.replace(' ', '-')), true, 16, 4, Duration.ofSeconds(90))) {
+                    EarthGenerator earth = at.generator(2, null);
+                    earth.data(canopy, false, false);
+                    earth.enableFields((south, west, north, east) -> {
+                        if (!fieldsHere.get()) throw new MissingTerrainException("no fields yet");
+                        return (lat, lon) -> FieldShapes.Hit.NONE;
+                    }, true);
+                    earth.rules().clock = () -> System.nanoTime() / 1_000_000 + later.get();
+                    int x = first.equals("never fields") ? wood : both;
+                    FarColumn column = new FarColumn();
+                    earth.farColumn(4, x, z, column);
+                    assertTrue(column.provisional, first);
+                    Runnable fieldsArrive = () -> {
+                        fieldsHere.set(true);
+                        later.addAndGet(3_600_000);
+                    };
+                    if (!first.equals("never fields")) {
+                        assertFalse(earth.farDataReady(4, x, z), "neither is here");
+                        if (first.equals("canopy")) open.get().countDown(); else fieldsArrive.run();
+                        for (int i = 0; i < 200; i++) {
+                            assertFalse(earth.farDataReady(4, x, z), "only the " + first + " is here");
+                            Thread.sleep(5);
+                        }
+                        if (first.equals("canopy")) fieldsArrive.run(); else open.get().countDown();
+                    } else {
+                        assertFalse(earth.farDataReady(4, x, z), "no canopy yet");
+                        open.get().countDown();
+                    }
+                    for (int i = 0; i < 2000 && !earth.farDataReady(4, x, z); i++) Thread.sleep(5);
+                    assertTrue(earth.farDataReady(4, x, z), first);
+                    column = new FarColumn();
+                    earth.farColumn(4, x, z, column);
+                    assertFalse(column.provisional, first);
                 }
             }
         } finally {

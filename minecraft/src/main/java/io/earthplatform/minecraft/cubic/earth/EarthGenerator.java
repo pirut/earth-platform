@@ -6016,7 +6016,7 @@ public class EarthGenerator extends SurfaceGenerator {
             finally { missed = rules.endFar(was); }
             out.provisional |= missed;
         }
-        out.provisional |= noteCanopy(level, columnX, columnZ, missing);
+        out.provisional |= noteCanopy(level, columnX, columnZ, missing, out.provisional);
     }
 
     @Override public void farColumnCompact(int level, int columnX, int columnZ, FarColumn out) {
@@ -6032,15 +6032,17 @@ public class EarthGenerator extends SurfaceGenerator {
             finally { missed = rules.endFar(was); }
             out.provisional |= missed;
         }
-        out.provisional |= noteCanopy(level, columnX, columnZ, missing);
+        out.provisional |= noteCanopy(level, columnX, columnZ, missing, out.provisional);
     }
 
     @Override public boolean farDataReady(int level, int columnX, int columnZ) {
         FieldRules rules = fields;
         boolean rest = super.farDataReady(level, columnX, columnZ);
+        CanopyGuess guess = canopyGuess(level, columnX, columnZ);
         // The canopy and the fields are each asked even when the rest is not there, so as to load.
-        rest = canopyReady(level, columnX, columnZ) && rest;
-        if (rules == null || level > FieldRules.LAST_FIELD_LEVEL) return rest;
+        rest = canopyReady(guess) && rest;
+        // A column that guessed only its canopy waits for no field square it may never have read.
+        if (rules == null || level > FieldRules.LAST_FIELD_LEVEL || guess != null && !guess.more()) return rest;
         int width = 16 << Math.max(0, level);
         // What the column reads: itself and the trees rooted round it.
         return rules.ready((double) columnX * width - TREE_REACH, (double) columnZ * width - TREE_REACH, width + 2 * TREE_REACH) && rest;
@@ -8307,8 +8309,10 @@ public class EarthGenerator extends SurfaceGenerator {
     private static final int COARSE_VOXEL = 16;
     /** The canopy blocks the far column this thread is making has not found loaded, so it is a guess and is made again. */
     private final ThreadLocal<LongArrayList> canopyGuessed = ThreadLocal.withInitial(LongArrayList::new);
-    /** Those blocks by far column, for {@link #farDataReady}: the oldest go past as many columns as the far server follows. */
-    private final Long2ObjectLinkedOpenHashMap<long[]> canopyMissing = new Long2ObjectLinkedOpenHashMap<>();
+    /** Canopy blocks a far column did not find, and whether it lacked anything else, such as its fields. */
+    private record CanopyGuess(long[] blocks, boolean more) {}
+    /** Those guesses by far column, for {@link #farDataReady}: the oldest go past as many columns as the far server follows. */
+    private final Long2ObjectLinkedOpenHashMap<CanopyGuess> canopyMissing = new Long2ObjectLinkedOpenHashMap<>();
     private static final int MOST_CANOPY_MISSING = 1 << 17;
 
     /**
@@ -8371,14 +8375,14 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Keeps what a far column just made did not find loaded; whether there was any. */
-    private boolean noteCanopy(int level, int columnX, int columnZ, LongArrayList missing) {
+    private boolean noteCanopy(int level, int columnX, int columnZ, LongArrayList missing, boolean more) {
         if (!coarse(1 << level)) return false;
         long key = Far.key(level, columnX, columnZ);
         synchronized (canopyMissing) {
             if (missing.isEmpty()) {
                 canopyMissing.remove(key);
             } else {
-                canopyMissing.putAndMoveToLast(key, missing.toLongArray());
+                canopyMissing.putAndMoveToLast(key, new CanopyGuess(missing.toLongArray(), more));
                 if (canopyMissing.size() > MOST_CANOPY_MISSING) canopyMissing.removeFirst();
             }
         }
@@ -8389,13 +8393,15 @@ public class EarthGenerator extends SurfaceGenerator {
      * Whether the canopy blocks a far column did not find when it was made are loaded now, asking for what is not. The
      * server tick calls this: it reads memory only.
      */
-    private boolean canopyReady(int level, int x, int z) {
-        if (!coarse(1 << level) || canopy == null) return true;
-        long[] blocks;
-        synchronized (canopyMissing) { blocks = canopyMissing.get(Far.key(level, x, z)); }
+    private boolean canopyReady(@Nullable CanopyGuess guess) {
         boolean ready = true;
-        if (blocks != null) for (long block : blocks) ready &= canopy.ready(block);
+        if (guess != null && canopy != null) for (long block : guess.blocks()) ready &= canopy.ready(block);
         return ready;
+    }
+
+    @Nullable private CanopyGuess canopyGuess(int level, int x, int z) {
+        if (!coarse(1 << level)) return null;
+        synchronized (canopyMissing) { return canopyMissing.get(Far.key(level, x, z)); }
     }
 
     /** Asks for the canopy a voxel reads at a point, without waiting and without reading the disk here. */
@@ -8434,7 +8440,11 @@ public class EarthGenerator extends SurfaceGenerator {
     private final HydroCache<Boolean> giantCells = new HydroCache<>(1 << 14);
     private final HydroCache<Byte> groveColumns = new HydroCache<>(1 << 16), standColumns = new HydroCache<>(1 << 16);
 
-    /** The canopy map's height in metres at the middle of a 16-block column, or -1 where it has no reading. */
+    /**
+     * The canopy map's height in metres at the middle of a 16-block column; -1 where it has no reading, and
+     * {@link CanopySource#NOT_LOADED} where the server has only refused it so far, which is not kept, nor is anything
+     * made from it: every thread must answer the same once the map is here.
+     */
     private int canopyColumn(int cx, int cz) {
         if (quick() || canopy == null && canopyReadings == null) return -1;
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
@@ -8445,11 +8455,12 @@ public class EarthGenerator extends SurfaceGenerator {
             if (readings != null) {
                 metres = readings.applyAsInt(cx, cz);
             } else if (mercator != null) {
-                metres = canopy.metres(mercator, (cx << 4) + 8, (cz << 4) + 8, CANOPY_OVERVIEW);
+                metres = canopy.reading(mercator, (cx << 4) + 8, (cz << 4) + 8, CANOPY_OVERVIEW);
             } else {
                 GeoPoint p = grid.tryGeographic((cx << 4) + 8, (cz << 4) + 8);
-                metres = p == null ? -1 : canopy.metres(p.latitude(), p.longitude(), CANOPY_OVERVIEW);
+                metres = p == null ? -1 : canopy.reading(p.latitude(), p.longitude(), CANOPY_OVERVIEW);
             }
+            if (metres == CanopySource.NOT_LOADED) return metres;
             known = (byte) (metres < 0 ? 0 : Math.min(126, metres) + 1);
             canopyColumns.put(key, known);
         }
@@ -8466,7 +8477,13 @@ public class EarthGenerator extends SurfaceGenerator {
         Byte known = standColumns.get(key);
         if (known == null) {
             int tallest = -1;
-            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) tallest = Math.max(tallest, canopyColumn(cx + i, cz + j));
+            boolean all = true;
+            for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+                int metres = canopyColumn(cx + i, cz + j);
+                all &= metres != CanopySource.NOT_LOADED;
+                tallest = Math.max(tallest, metres);
+            }
+            if (!all) return tallest;
             known = (byte) (tallest + 1);
             standColumns.put(key, known);
         }
@@ -8883,6 +8900,7 @@ public class EarthGenerator extends SurfaceGenerator {
         Boolean known = giantCells.get(key);
         if (known == null) {
             known = giantCell(gx, gz);
+            if (known == null) return false;
             giantCells.put(key, known);
         }
         return known;
@@ -8893,7 +8911,8 @@ public class EarthGenerator extends SurfaceGenerator {
         return !quick() && voxel <= 8 && giants(x, z);
     }
 
-    private boolean giantCell(int gx, int gz) {
+    /** Whether a cell holds giants; null where its canopy is not here yet. */
+    @Nullable private Boolean giantCell(int gx, int gz) {
         // Conifer country first, which costs no download: at the cell's corners, middle and the middles of its sides.
         int x0 = gx << GIANT_CELL_BITS, z0 = gz << GIANT_CELL_BITS, half = 1 << GIANT_CELL_BITS - 1;
         boolean conifers = false;
@@ -8901,7 +8920,12 @@ public class EarthGenerator extends SurfaceGenerator {
         if (!conifers) return false;
         int columns = 1 << GIANT_CELL_BITS - 4, cx0 = x0 >> 4, cz0 = z0 >> 4;
         for (int j = -GIANT_MARGIN; j < columns + GIANT_MARGIN; j++) for (int i = -GIANT_MARGIN; i < columns + GIANT_MARGIN; i++)
-            if (canopyColumn(cx0 + i, cz0 + j) >= GIANT_CANOPY) return true;
+        {
+            int metres = canopyColumn(cx0 + i, cz0 + j);
+            if (metres >= GIANT_CANOPY) return true;
+            // Left at once: the cell's other columns are most likely refused too.
+            if (metres == CanopySource.NOT_LOADED) return null;
+        }
         return false;
     }
 
@@ -8942,8 +8966,11 @@ public class EarthGenerator extends SurfaceGenerator {
         Byte known = groveColumns.get(key);
         if (known == null) {
             int count = 0;
-            for (int j = -GROVE_REACH; j <= GROVE_REACH; j++) for (int i = -GROVE_REACH; i <= GROVE_REACH; i++)
-                if (canopyColumn(cx + i, cz + j) >= GIANT_CANOPY) count++;
+            for (int j = -GROVE_REACH; j <= GROVE_REACH; j++) for (int i = -GROVE_REACH; i <= GROVE_REACH; i++) {
+                int metres = canopyColumn(cx + i, cz + j);
+                if (metres == CanopySource.NOT_LOADED) return count;
+                if (metres >= GIANT_CANOPY) count++;
+            }
             known = (byte) count;
             groveColumns.put(key, known);
         }
