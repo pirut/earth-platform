@@ -234,12 +234,19 @@ public final class SwissAlti3dElevation implements ElevationLayer, AutoCloseable
 
     /** Project a shared 16-pixel mesh, then interpolate: under a centimetre of error at zoom 14. */
     static void positions(double world, int x, int y, double[] east, double[] north) {
+        positions(world, x, y, east, north, SwissAlti3dElevation::project);
+    }
+
+    /** A national grid's east and north of a latitude and longitude. */
+    interface Projection { void project(double latitude, double longitude, double[] out); }
+
+    static void positions(double world, int x, int y, double[] east, double[] north, Projection grid) {
         int stride = 16, side = SIZE / stride + 1;
         double[] e = new double[side * side], n = new double[e.length], xy = new double[2];
         for (int j = 0; j < side; j++) {
             double lat = MercatorTileLayer.latitude(world, y * (double) SIZE + j * stride + .5);
             for (int i = 0; i < side; i++) {
-                project(lat, (x * (double) SIZE + i * stride + .5) / world * 360 - 180, xy);
+                grid.project(lat, (x * (double) SIZE + i * stride + .5) / world * 360 - 180, xy);
                 e[j * side + i] = xy[0]; n[j * side + i] = xy[1];
             }
         }
