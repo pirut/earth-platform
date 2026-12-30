@@ -1304,6 +1304,10 @@ class EarthForestV2Test {
                     Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = made[2].surface(x, z, y, water, slope, 1, null);
                     // A crag is bare rock under either, whether it stands in woods or over them.
                     if (old.trees() == 0 && old.top().is(Blocks.STONE) && now.top().is(Blocks.STONE)) continue;
+                    // In forest v2's open mountain ground rock follows the slope over a few blocks, not each column's step, so
+                    // where nothing stood a stone and grass may have changed places.
+                    if (old.trees() == 0 && now.trees() == 0 && (old.top().is(Blocks.STONE) && now.top().is(Blocks.GRASS_BLOCK)
+                            || old.top().is(Blocks.GRASS_BLOCK) && now.top().is(Blocks.STONE))) continue;
                     // Brown ground turned to grass is no clearing where nothing stood before.
                     boolean greened = old.trees() == 0 && (old.top().is(Blocks.PODZOL) || old.top().is(Blocks.COARSE_DIRT)) && now.top().is(Blocks.GRASS_BLOCK) && now.biome() == old.biome();
                     boolean clearing = now.trees() == 0 && !now.equals(old) && !greened;
