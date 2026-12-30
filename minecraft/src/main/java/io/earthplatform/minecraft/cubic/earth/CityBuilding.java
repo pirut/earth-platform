@@ -5,6 +5,10 @@ import io.earthplatform.geography.globe.CitySource;
 import io.earthplatform.geography.globe.CitySource.Building;
 import io.earthplatform.geography.globe.CityUse;
 import io.earthplatform.geography.globe.RotatingCache;
+import io.earthplatform.minecraft.cubic.earth.rooms.Element;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
+import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
+import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,16 +17,20 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import javax.annotation.Nullable;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static net.minecraft.world.level.block.Blocks.*;
 
 /** Architecture follows the footprint's own axes. No local chunk coordinate is used for decoration. */
 final class CityBuilding {
+    private static final Logger LOG = LoggerFactory.getLogger("earthplatform");
     private record Palette(Block wall, Block trim, Block frame, Block glazing, Block roof, Block floor) {}
     private static final Palette[] HOMES = {
         new Palette(BRICKS, SMOOTH_SANDSTONE, DARK_OAK_PLANKS, LIGHT_GRAY_STAINED_GLASS, DEEPSLATE_TILES, OAK_PLANKS),
@@ -116,14 +124,25 @@ final class CityBuilding {
     final CityUse use;
     final long seed;
     private final boolean streets;
-    // Only streets-v4 keeps these two, for its rooms.
+    // Only streets-v4 keeps these, for its rooms.
     private final CityPlan.Terrain terrain;
     private final CityBuilding split;
-    private volatile CityRooms rooms;
+    /** The rooms for as long as {@link RoomPlans} or a cube being made holds them. */
+    private volatile WeakReference<CityRooms> rooms;
+    /** The rooms where nothing limits them, and of a building that has none. */
+    private volatile CityRooms own;
+    /** A home in streets-v4, see {@link CityHome#is}. Its front door faces the street, and its rooms are planned. */
+    final boolean home;
+    private volatile CityHome.Front entrance;
+    /** The columns that looking for the front door had to work out, for as long as they are about. */
+    private volatile WeakReference<CityHome.Columns> columns;
     // Shared, as few of the many buildings are being planned at any moment.
     private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
     private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
     static final int MAX_REQUESTED = 16;
+    /** The first buildings the planner failed on. The same building can be made again after it leaves the cache. */
+    private static final int MOST_LOGGED = 256;
+    private static final Set<Long> LOGGED = ConcurrentHashMap.newKeySet();
 
     /**
      * The building this is a part of, or itself. A surveyed tower is split into a podium and towers, each furnished
@@ -165,25 +184,116 @@ final class CityBuilding {
      */
     @Nullable CityRooms rooms() {
         if (!streets) return null;
-        CityRooms plan = rooms;
+        CityRooms plan = own;
         if (plan != null) return plan;
+        WeakReference<CityRooms> kept = rooms;
+        plan = kept == null ? null : kept.get();
+        if (plan != null) return plan;
+        // Nothing to plan, and nothing worth a worker.
+        if (!home) return own = new CityRooms(this, null);
         Executor workers = terrain.roomWorkers();
         if (workers == null) return planRooms();
-        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) workers.execute(() -> {
-            try { planRooms(); }
-            catch (MissingTerrainException pending) { /* A later request can retry. */ }
-            finally { REQUESTED.remove(this); }
-        });
+        if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
+            try {
+                workers.execute(() -> {
+                    try { keepAwaited(planRooms()); }
+                    catch (MissingTerrainException pending) { /* A later request can retry. */ }
+                    finally { REQUESTED.remove(this); }
+                });
+            } catch (RuntimeException refused) {
+                REQUESTED.remove(this);
+                if (!(refused instanceof RejectedExecutionException)) throw refused;
+            }
+        }
         throw new MissingTerrainException("Awaiting the rooms of building " + id);
+    }
+
+    /** {@link #rooms()} for a cube that is about to be made and holds on to them until it is. */
+    CityRooms takeRooms() {
+        CityRooms plan = rooms();
+        RoomPlans plans = terrain.roomPlans();
+        if (plans != null && home) plans.use(plan);
+        return plan;
+    }
+
+    /** Has rooms wait for the server thread, which comes back for them later. A worker needs none of that. */
+    void awaitRooms(CityRooms plan) {
+        if (terrain != null && terrain.roomWorkers() != null) keepAwaited(plan);
+    }
+
+    private void keepAwaited(CityRooms plan) {
+        RoomPlans plans = terrain.roomPlans();
+        if (plans != null && home) plans.await(plan);
     }
 
     private CityRooms planRooms() {
         return RotatingCache.singleFlight(PLANNING, this, () -> {
-            CityRooms plan = rooms;
-            if (plan == null) rooms = plan = terrain.planRooms(this);
+            WeakReference<CityRooms> kept = rooms;
+            CityRooms plan = own != null ? own : kept == null ? null : kept.get();
+            if (plan == null) {
+                try { plan = terrain.planRooms(this); }
+                catch (MissingTerrainException pending) { throw pending; }
+                catch (RuntimeException bug) {
+                    // Failing the cube would look like a map that never arrives.
+                    logOnce(bug);
+                    plan = new CityRooms(this, null);
+                }
+                RoomPlans plans = terrain.roomPlans();
+                if (plans == null) own = plan;
+                else {
+                    plans.use(plan);
+                    rooms = new WeakReference<>(plan);
+                }
+            }
             return plan;
         });
     }
+
+    /**
+     * The front door of a home and what leads to it. Worked out on first use, as only views at full size show them. Two
+     * threads may both do so; they get the same.
+     */
+    CityHome.Front front() {
+        CityHome.Front found = entrance;
+        if (found != null) return found;
+        try {
+            CityHome.Start start = new CityHome.Start(this);
+            found = start.front();
+            // A near cube wants the rooms right after the door. A zoomed or far view never does.
+            RoomPlans plans = terrain.roomPlans();
+            if (plans != null) plans.begun(this, start);
+        } catch (MissingTerrainException pending) { throw pending; }
+        catch (RuntimeException bug) {
+            logOnce(bug);
+            found = CityHome.Front.NONE;
+        }
+        return entrance = found;
+    }
+
+    void keep(CityHome.Columns found) { columns = new WeakReference<>(found); }
+
+    HomePlan door() { return front().door(); }
+    CityHome.Porch porch() { return front().porch(); }
+
+    /** What {@link #front} has worked out already, if it is still there, or a fresh start. The caller has it to itself. */
+    CityHome.Start takeStart() {
+        RoomPlans plans = terrain.roomPlans();
+        CityHome.Start start = plans == null ? null : plans.take(this);
+        return start != null ? start : new CityHome.Start(this);
+    }
+
+    private void logOnce(RuntimeException bug) {
+        if (LOGGED.size() < MOST_LOGGED && LOGGED.add(id)) LOG.error("Could not plan the home in building {}; it stays a plain building", id, bug);
+    }
+
+    CityPlan.Terrain terrain() { return terrain; }
+
+    Block glazing() { return palette.glazing; }
+    /** People live here: a window starts over a sill, and only a shop downstairs has glass down to the floor. */
+    private boolean sill(int floor) { return home && !(floor < storey && (use == CityUse.RETAIL || use == CityUse.FOOD || use == CityUse.OFFICE)); }
+    /** What closes a gap beside the front door where a window would lose its light to a wall. */
+    Block pane(int height) { return height == 1 && sill(1) ? wall : palette.glazing; }
+    Block floor() { return palette.floor; }
 
     static long mix(long value) {
         value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
@@ -235,6 +345,7 @@ final class CityBuilding {
         if (detailed && feature.parent() != null) {
             CityBuilding parent = new CityBuilding(feature.parent(), seed, terrain);
             split = streets ? parent : null;
+            home = false;
             ground = parent.ground;
             bottom = ground + feature.base();
             height = feature.height() - feature.base();
@@ -292,6 +403,9 @@ final class CityBuilding {
         house = h <= 12 && area <= 420 && feature.base() == 0;
         // Asked once per building, so a footprint never straddles two looks.
         coastal = detailed && terrain.warmCoast(x, z);
+        // The balconies of warm coast blocks run through their upper rooms.
+        home = streets && feature.base() == 0 && !tower && !(coastal && !house)
+                && CityHome.is(use, CityHome.area(outline) * scale * scale, nominal && surveyed == 0 ? (h - 2) / 3 : CityHome.storeys(h), house);
         if (!coastal) {
             look = 0;
             form = 0;
@@ -500,20 +614,31 @@ final class CityBuilding {
     /**
      * A single stack in a footprint. Depth, door and window positions use the nearest facade. {@code x} and {@code z}
      * are the exact block sampled, {@code u} and {@code v} its place along and across the building's own axes, and
-     * {@code wall} the way out through the nearest facade.
+     * {@code wall} the way out through the nearest facade. {@code face} is the outline point that ends the nearest wall, or -1
+     * in a courtyard. {@code door} holds the front door blocks of a home at heights 1 and 2, the upper one in the high half.
+     * {@code closing} marks a bit of wall beside a front door, outside the outline.
      */
     record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
-                 double end, int kit) {
+                 double end, int kit, int face, int door, boolean closing) {
         int bottom() { return building.bottom; }
         /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
-        BlockState shell(int y) { return building.block(this, y, 1).defaultBlockState(); }
+        BlockState shell(int y) {
+            int h = y - building.bottom;
+            if (door != 0 && (h == 1 || h == 2)) {
+                int cell = h == 1 ? (short) door : door >> 16;
+                Element front = HomeCell.element(cell);
+                if (front == Element.DOOR) return CityHome.doorState(building.palette.floor == DARK_OAK_PLANKS ? SPRUCE_DOOR : DARK_OAK_DOOR, cell);
+                if (front != Element.EMPTY) return (front == Element.WALL ? building.wall : front == Element.GLASS ? building.pane(h) : AIR).defaultBlockState();
+            }
+            return building.block(this, y, 1).defaultBlockState();
+        }
         BlockState state(int y, int voxel, CitySampling purpose) {
-            BlockState shell = building.block(this, y, voxel).defaultBlockState();
-            if (purpose != CitySampling.NEAR) return shell;
-            CityRooms rooms = building.rooms();
-            return rooms == null ? shell
-                    : rooms.state(x, y, z, Math.floorDiv(y - building.bottom, building.storey), wall, inset, shell);
+            if (purpose == CitySampling.NEAR) {
+                CityRooms rooms = building.rooms();
+                if (rooms != null) return rooms.state(this, y);
+            }
+            return voxel == 1 ? shell(y) : building.block(this, y, voxel).defaultBlockState();
         }
         @Nullable CompoundTag blockEntity(int y, BlockState placed) {
             CityRooms rooms = building.rooms();
@@ -536,9 +661,27 @@ final class CityBuilding {
     }
 
     Slice sample(double x, double z, int voxel) {
+        // Coarser voxels never showed a door.
+        if (!home || voxel != 1 || x < minX - 1 || x > maxX + 1 || z < minZ - 1 || z > maxZ + 1) return column(x, z, voxel);
+        HomePlan front = door();
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        WeakReference<CityHome.Columns> kept = columns;
+        CityHome.Columns known = kept == null ? null : kept.get();
+        Slice plain = known != null && x - bx == .5 && z - bz == .5 ? known.at(bx, bz) : column(x, z, 1);
+        if (!front.any()) return plain;
+        int cell = front.at(bx, 0, 1, bz) & 0xffff | front.at(bx, 0, 2, bz) << 16;
+        if (plain != null) return new Slice(this, plain.x, plain.z, plain.roof, plain.eave, plain.along, plain.u, plain.v, plain.wall, plain.edge,
+                false, plain.corner, plain.chimney, plain.dormer, plain.inset, plain.end, plain.kit, plain.face, cell, false);
+        // A bit of wall beside the door, where a slanted front left a gap.
+        return cell == 0 ? null : new Slice(this, bx, bz, bottom + 2, top, 0, 0, 0, Direction.NORTH, true, false, true, false, false, 0, 0, 0, -1, cell, true);
+    }
+
+    /** The building at a point without its home's own front door, which is worked out from these. */
+    Slice column(double x, double z, int voxel) {
         if (x < minX || x > maxX || z < minZ || z > maxZ) return null;
         boolean inside = false, door = false, longFace = false;
         double closest = Double.MAX_VALUE, along = 0, end = 0;
+        int face = -1;
         double wallX = 0, wallZ = 0;
         double[] standing = null;
         for (double[] ring : rings) {
@@ -559,6 +702,7 @@ final class CityBuilding {
                     along = t * length;
                     end = Math.min(along, length - along);
                     longFace = length >= 8;
+                    face = ring == rings.getFirst() ? i : -1;
                     door = ring == rings.getFirst() && i == front && length >= 4 && Math.abs(along - length/2) <= (house ? .75 : 1.45);
                 }
             }
@@ -610,7 +754,7 @@ final class CityBuilding {
         if (roof < top) kit = 0;
         return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, eave, (int) Math.floor(along),
                 (int) Math.floor(u), (int) Math.floor(v), towards(wallX, wallZ), edge,
-                door, end < 1, chimney, dormer, distance, end, kit);
+                door, end < 1, chimney, dormer, distance, end, kit, face, 0, false);
     }
 
     private boolean plant(double u, double v) {
@@ -676,13 +820,15 @@ final class CityBuilding {
         if (s.corner) return palette.trim;
         if (tower && style == 3 && col < 2) return col == 0 ? palette.frame : wall;
         if (row == 0 || y == s.eave - 1) return tower && style % 3 == 0 ? wall : palette.trim;
-        if (!house && floor <= 3) return col == 0 ? palette.frame : palette.glazing;
+        boolean sill = sill(floor);
+        if (!house && floor <= 3 && !sill) return col == 0 ? palette.frame : palette.glazing;
         if (tower) {
             if (col == 0) return style == 3 ? wall : palette.frame;
             if (row == 1 && style % 3 == 1) return wall;
             return palette.glazing;
         }
-        if (col == 0 || row == 1 && storey == 4) return wall;
+        // Under low eaves the block at the floor is all the window there is.
+        if (col == 0 || row == 1 && (storey == 4 || sill && y + 2 < s.eave)) return wall;
         if (house && col == bay-1) return style % 2 == 0 ? palette.frame : wall;
         return palette.glazing;
     }
@@ -731,7 +877,7 @@ final class CityBuilding {
         if (s.entry && floor == 3) return palette.trim;
         if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
         if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
-        if (house) return row == 0 || col == 0 || col == bay - 1 ? wall : palette.glazing;
+        if (house) return row == 0 || row == 1 && sill(floor) && y + 1 < s.eave || col == 0 || col == bay - 1 ? wall : palette.glazing;
         if (terrace && !s.edge) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
         boolean lobby = !upper;
         return switch (form) {

@@ -438,6 +438,11 @@ final class CityShore {
             int top = kind == Kind.POOL ? water : surface;
             return palm == null ? top : Math.max(top,palm.top);
         }
+        /** The block people stand on, with this shore laid. */
+        int footing() {
+            if (overWater() || kind == Kind.POOL_EDGE || palm != null && palm.trunkTop != Integer.MIN_VALUE) return CityPlan.NO_FOOTING;
+            return kind == Kind.NONE ? original : surface;
+        }
         boolean overWater() { return kind == Kind.WATER || kind == Kind.WET_BED || kind == Kind.PIER || kind == Kind.POOL; }
         int waterLevel() { return overWater() ? water : Integer.MIN_VALUE; }
         boolean open() { return palm == null && !overWater() && kind != Kind.POOL_EDGE; }

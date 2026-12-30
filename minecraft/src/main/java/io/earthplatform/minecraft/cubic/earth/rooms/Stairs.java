@@ -56,7 +56,7 @@ final class Stairs {
     }
 
     /** The best few places for the stairs, best first. Fewer, or none, if the building has no room for them. */
-    static Stairs[] find(Site site, int entrance, Dice dice, int keep) {
+    static Stairs[] find(Site site, int entrance, Dice dice, int keep, boolean apart) {
         int floors = site.shape.floors(), lanes = floors > 2 ? 2 : 1, length = 0;
         for (int f = 0; f < floors - 1; f++) length = Math.max(length, site.shape.floorHeight(f) + 2);
         int[] starts = new int[keep], sides = new int[keep], turns = new int[keep];
@@ -73,9 +73,9 @@ final class Stairs {
                     if (run[start] < length || lanes == 2 && run[start + across] < length) continue;
                     float score = score(site, start, along, across, lanes, length, entrance) + dice.unit() * 7;
                     if (!(score > scores[keep - 1])) continue;
-                    // Keep one per strip, so the choices differ in more than a block along the same wall.
+                    // If they are to be apart, keep one per strip, so the choices differ in more than a block along the same wall.
                     int slot = keep - 1;
-                    for (int k = 0; k < keep; k++) if (scores[k] > Float.NEGATIVE_INFINITY && sides[k] == s
+                    for (int k = 0; k < keep; k++) if (apart && scores[k] > Float.NEGATIVE_INFINITY && sides[k] == s
                             && line(site, starts[k], s) == line(site, start, s)) slot = k;
                     if (scores[slot] >= score) continue;
                     while (slot > 0 && scores[slot - 1] < score) {
