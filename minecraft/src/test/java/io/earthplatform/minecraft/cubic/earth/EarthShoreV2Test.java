@@ -1,0 +1,989 @@
+package io.earthplatform.minecraft.cubic.earth;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.earthplatform.geography.GeoPoint;
+import io.earthplatform.geography.MissingTerrainException;
+import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.DataWaits;
+import io.earthplatform.geography.globe.GlobalElevation;
+import io.earthplatform.geography.globe.MemoryPressure;
+import io.earthplatform.geography.globe.MemoryPressureTestBridge;
+import io.earthplatform.geography.globe.MercatorGrid;
+import io.earthplatform.geography.globe.WorldCoverSource;
+import io.earthplatform.minecraft.cubic.earth.EarthShorelineTest.SyntheticWorld;
+import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.DoubleBinaryOperator;
+import java.util.function.IntBinaryOperator;
+import net.minecraft.world.level.block.Blocks;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** Shore v2 against drawn maps from a local server: land to the west, sea to the east, and the elevation's sea mask in squares. */
+class EarthShoreV2Test {
+    private static final int SEA = EarthGenerator.SEA, DRY = SurfaceGenerator.DRY;
+    /** Blocks across the drawn beach, the steps of the drawn sea mask, and how far it reaches inland of the coast. */
+    private static final int BEACH = 80, STEP = 64, BITE = 60;
+
+    @BeforeAll
+    static void registries() throws Exception { EarthShorelineTest.bootRegistries(); }
+
+    // The drawn coast, in blocks from home ----------------------------------------------------------
+
+    /** Where the coast crosses a row. */
+    private static double coast(double z) { return 45 * Math.sin(z / 170) + 0.3 * z; }
+
+    private static double stepped(double x, double z) {
+        double cx = (Math.floor(x / STEP) + 0.5) * STEP, cz = (Math.floor(z / STEP) + 0.5) * STEP;
+        return cx > coast(cz) - BITE ? -3 : Math.min(9, 1.5 + (coast(z) - x) * 0.02);
+    }
+
+    private static int sandy(int x, int z) {
+        if (x > 1500) return WorldCoverSource.NO_DATA;
+        double in = coast(z) - x;
+        return in < 0 ? WorldCoverSource.WATER : in < BEACH ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+    }
+
+    private static int marshy(int x, int z) {
+        int code = sandy(x, z);
+        return code == WorldCoverSource.BARE || code == WorldCoverSource.GRASSLAND ? WorldCoverSource.WETLAND : code;
+    }
+
+    private static SyntheticWorld world(DoubleBinaryOperator metres, IntBinaryOperator cover, boolean v2) throws Exception {
+        SyntheticWorld world = new SyntheticWorld(metres, cover);
+        pin(world.generator, v2);
+        return world;
+    }
+
+    private static void pin(EarthGenerator earth, boolean v2) {
+        earth.enableHydrologyV2();
+        if (v2) earth.enableShoreV2(); else earth.enableShoreV1();
+    }
+
+    private static EarthGenerator again(SyntheticWorld world, EarthSettings settings) {
+        EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, settings, world.tiles, world.cover, null, null);
+        pin(earth, true);
+        return earth;
+    }
+
+    /** A square of columns as a level samples them, ground first and then the surface. */
+    private static final class Square {
+        final int n, voxel, x0, z0;
+        final int[] height, water;
+        final SurfaceGenerator.Surface[] surface;
+
+        Square(EarthGenerator earth, int x0, int z0, int size, int level) {
+            this.x0 = x0; this.z0 = z0;
+            voxel = 1 << level; n = size / voxel;
+            height = new int[n * n]; water = new int[n * n]; surface = new SurfaceGenerator.Surface[n * n];
+            int[] out = new int[2];
+            for (int k = 0; k < n * n; k++) {
+                earth.farGround(level, x(k), z(k), out);
+                height[k] = out[0]; water[k] = out[1];
+            }
+            for (int k = 0; k < n * n; k++)
+                surface[k] = level == 0 ? earth.surface(x(k), z(k), height[k], water[k], slope(k)) : earth.farSurface(level, x(k), z(k), height[k], water[k], slope(k));
+        }
+
+        int x(int k) { return x0 + k % n * voxel + (voxel >> 1); }
+        int z(int k) { return z0 + k / n * voxel + (voxel >> 1); }
+        boolean wet(int k) { return water[k] > height[k]; }
+        boolean sand(int k) { return !wet(k) && surface[k].top().is(Blocks.SAND); }
+
+        private int slope(int k) {
+            int i = k % n, j = k / n;
+            return (Math.abs(height[i + 1 < n ? k + 1 : k] - height[i > 0 ? k - 1 : k]) + Math.abs(height[j + 1 < n ? k + n : k] - height[j > 0 ? k - n : k])) / voxel;
+        }
+
+        /** Blocks of the waterline that lie in dead straight runs of 24 or more. */
+        int straight() {
+            int total = 0;
+            for (int axis = 0; axis < 2; axis++) for (int line = 1; line < n; line++) {
+                int run = 0, before = 0;
+                for (int q = 0; q <= n; q++) {
+                    int side = 0;
+                    if (q < n) {
+                        int k = axis == 0 ? line * n + q : q * n + line;
+                        if (wet(k) != wet(axis == 0 ? k - n : k - 1)) side = wet(k) ? 1 : 2;
+                    }
+                    if (side != 0 && side == before) run++;
+                    else {
+                        if (run >= 24) total += run;
+                        run = side == 0 ? 0 : 1;
+                    }
+                    before = side;
+                }
+            }
+            return total;
+        }
+
+        String digest() throws Exception {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            for (int k = 0; k < n * n; k++)
+                sha.update((height[k] + " " + water[k] + " " + surface[k].top() + " " + surface[k].under() + " " + surface[k].biome().unwrapKey().orElseThrow().location() + "\n").getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(sha.digest());
+        }
+    }
+
+    private static Square square(SyntheticWorld world, int dx, int dz, int size, int level) {
+        return new Square(world.generator, Math.floorDiv(world.homeX + dx, 128) * 128, Math.floorDiv(world.homeZ + dz, 128) * 128, size, level);
+    }
+
+    // The tests -------------------------------------------------------------------------------------
+
+    /** The digests were made with the generator as it was before shore v2 had rules. */
+    @Test
+    void v1StaysAsItWas() throws Exception {
+        try (SyntheticWorld sand = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, false);
+             SyntheticWorld marsh = world(EarthShoreV2Test::stepped, EarthShoreV2Test::marshy, false)) {
+            assertEquals(List.of("e26bacee55cd7098b350ac8008eb8d23b4641363547655810085ec980dd5603f", "11fceef8a28c0c745c1e4f0405996f3c9b10a9184433a93df5a111bceac5a0ad", "848e2061c014aa4c496f0315a3ada736095f758865868417878678b3a3701be4"),
+                    List.of(square(sand, -192, -192, 384, 0).digest(), square(sand, -512, -512, 1024, 3).digest(), square(marsh, -192, -192, 384, 0).digest()));
+        }
+    }
+
+    @Test
+    void groundAwayFromWaterIsV1s() throws Exception {
+        DoubleBinaryOperator hills = (x, z) -> 12 + 9 * Math.sin(x / 90) * Math.cos(z / 130);
+        IntBinaryOperator cover = (x, z) -> switch (Math.floorMod(Math.floorDiv(x, 100) + Math.floorDiv(z, 140), 4)) {
+            case 0 -> WorldCoverSource.BARE;
+            case 1 -> WorldCoverSource.WETLAND;
+            case 2 -> WorldCoverSource.TREE_COVER;
+            default -> WorldCoverSource.GRASSLAND;
+        };
+        try (SyntheticWorld v1 = world(hills, cover, false); SyntheticWorld v2 = world(hills, cover, true)) {
+            assertEquals(square(v1, -192, -192, 384, 0).digest(), square(v2, -192, -192, 384, 0).digest());
+            for (int level : new int[] {2, 4, 7}) assertEquals(square(v1, -512, -512, 1024, level).digest(), square(v2, -512, -512, 1024, level).digest());
+        }
+    }
+
+    @Test
+    void squaresOfTheSeaMaskLeaveNoStraightEdge() throws Exception {
+        try (SyntheticWorld v1 = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, false);
+             SyntheticWorld v2 = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            int before = square(v1, -256, -256, 512, 0).straight(), after = square(v2, -256, -256, 512, 0).straight();
+            assertTrue(before > 300, "the drawn mask should bite into v1's coast: " + before);
+            assertEquals(0, after);
+        }
+    }
+
+    @Test
+    void beachIsAsWideAsItIsMapped() throws Exception {
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            Square s = square(world, -256, -256, 512, 0);
+            double total = 0;
+            int rows = 0;
+            for (int j = 0; j < s.n; j++) {
+                // Along a row the slanting coast's beach is as wide as it is drawn.
+                double edge = world.homeX + coast(s.z(j * s.n) - world.homeZ) - s.x0;
+                if (edge < BEACH + 40 || edge > s.n - 20) continue;
+                int sand = 0;
+                for (int i = 0; i < s.n; i++) if (s.sand(j * s.n + i)) sand++;
+                assertTrue(sand > BEACH - 30 && sand < BEACH + 30, "row " + j + " has " + sand + " blocks of sand");
+                total += sand;
+                rows++;
+            }
+            assertTrue(rows > 200, "rows " + rows);
+            assertEquals(BEACH, total / rows, 8);
+        }
+    }
+
+    @Test
+    void beachClimbsFromTheWaterWithoutWalls() throws Exception {
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            Square s = square(world, -256, -256, 512, 0);
+            for (int k = 1; k < s.n * s.n; k++) {
+                if (!s.sand(k)) continue;
+                assertTrue(s.height[k] >= SEA, "a pit in the beach at " + s.x(k) + " " + s.z(k));
+                if (k % s.n > 0 && s.sand(k - 1)) assertTrue(Math.abs(s.height[k] - s.height[k - 1]) <= 2, "a wall in the beach at " + s.x(k) + " " + s.z(k));
+                if (k >= s.n && s.sand(k - s.n)) assertTrue(Math.abs(s.height[k] - s.height[k - s.n]) <= 2, "a wall in the beach at " + s.x(k) + " " + s.z(k));
+            }
+        }
+    }
+
+    /** The real tiles hold exactly 0 where they are sea, and the sea's mark is read from that. */
+    @Test
+    void markedSeaDoesNotCoverTheMappedBeach() throws Exception {
+        DoubleBinaryOperator marked = (x, z) -> Math.max(0, stepped(x, z));
+        try (SyntheticWorld v1 = world(marked, EarthShoreV2Test::sandy, false); SyntheticWorld v2 = world(marked, EarthShoreV2Test::sandy, true)) {
+            Square a = square(v1, -256, -256, 512, 0), b = square(v2, -256, -256, 512, 0);
+            assertTrue(a.straight() > 300, "the drawn mark should bite into v1's coast: " + a.straight());
+            assertEquals(0, b.straight());
+            int beach = 0;
+            for (int k = 0; k < b.n * b.n; k++) {
+                double in = coast(b.z(k) - v2.homeZ) - (b.x(k) - v2.homeX);
+                if (in < 14 || in > BEACH - 14) continue;
+                beach++;
+                assertTrue(b.sand(k) && b.height[k] >= SEA, "no beach " + in + " blocks in: " + b.height[k] + " " + b.surface[k].top());
+            }
+            assertTrue(beach > 10_000, "beach " + beach);
+        }
+    }
+
+    @Test
+    void marshStaysMarsh() throws Exception {
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, EarthShoreV2Test::marshy, true)) {
+            Square s = square(world, -256, -256, 512, 0);
+            int marsh = 0;
+            for (int k = 0; k < s.n * s.n; k++) {
+                double in = coast(s.z(k) - world.homeZ) - (s.x(k) - world.homeX);
+                if (in < 24) continue;
+                marsh++;
+                assertTrue(!s.wet(k) && s.height[k] >= SEA && !s.sand(k), "drowned, or sand, " + in + " blocks in: " + s.height[k] + " " + s.water[k] + " " + s.surface[k].top());
+            }
+            assertTrue(marsh > 50_000, "marsh " + marsh);
+        }
+    }
+
+    @Test
+    void cliffsKeepTheirFaces() throws Exception {
+        DoubleBinaryOperator cliff = (x, z) -> coast(z) - x < 0 ? -8 : Math.min(70, 2 + (coast(z) - x) * 2.2);
+        IntBinaryOperator grass = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > coast(z) ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld v1 = world(cliff, grass, false); SyntheticWorld v2 = world(cliff, grass, true)) {
+            Square a = square(v1, -192, -192, 384, 0), b = square(v2, -192, -192, 384, 0);
+            double before = 0, after = 0;
+            int lost = 0;
+            for (int j = 0; j < a.n; j++) {
+                int was = rise(a, j), is = rise(b, j);
+                before += was;
+                after += is;
+                if (was - is > 5) lost++;
+            }
+            assertTrue(before / a.n > 25, "drawn cliffs should be steep: " + before / a.n);
+            assertEquals(before / a.n, after / a.n, 0.5);
+            assertTrue(lost <= a.n / 50, lost + " rows lost more than 5 blocks");
+        }
+    }
+
+    private static int rise(Square s, int row) {
+        int most = 0;
+        for (int i = 20; i < s.n; i++) most = Math.max(most, s.height[row * s.n + i - 20] - s.height[row * s.n + i]);
+        return most;
+    }
+
+    @Test
+    void isletsStayAndLonePixelsGo() throws Exception {
+        // An islet 60 blocks across, and one land cover pixel of noise, off the coast.
+        IntBinaryOperator cover = (x, z) -> Math.hypot(x - 330, z) < 30 || Math.abs(x - 330) < 4 && Math.abs(z - 110) < 4 ? WorldCoverSource.BARE : sandy(x, z);
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, cover, true)) {
+            int islet = 0, noise = 0;
+            int[] out = new int[2];
+            for (int dz = -50; dz <= 140; dz++) for (int dx = 280; dx <= 380; dx++) {
+                world.ground(dx, dz, out);
+                if (out[1] != DRY && out[1] > out[0]) continue;
+                if (dz < 60) islet++; else noise++;
+            }
+            assertEquals(Math.PI * 30 * 30, islet, 700);
+            assertEquals(0, noise);
+        }
+    }
+
+    @Test
+    void wideTidalFlatIsOneBankOfSand() throws Exception {
+        // A bank 1400 blocks across, whose middle the survey has three metres under the sea.
+        DoubleBinaryOperator metres = (x, z) -> Math.hypot(x, z) < 400 ? -3 : Math.hypot(x, z) < 700 ? 0.4 : -5;
+        IntBinaryOperator cover = (x, z) -> Math.hypot(x, z) < 700 ? WorldCoverSource.BARE : Math.hypot(x, z) < 1600 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA;
+        try (SyntheticWorld world = world(metres, cover, true)) {
+            Square s = square(world, -768, -768, 1536, 2);
+            for (int k = 0; k < s.n * s.n; k++) {
+                double r = Math.hypot(s.x(k) - world.homeX, s.z(k) - world.homeZ);
+                if (r < 670) assertTrue(!s.wet(k) && s.height[k] >= SEA && s.sand(k), "no sand " + r + " blocks from the middle: " + s.height[k] + " " + s.surface[k].top());
+                if (r > 730) assertTrue(s.wet(k), "dry " + r + " blocks from the middle");
+            }
+        }
+    }
+
+    @Test
+    void columnsAreTheSameInAnyOrderAndOnAnyThread() throws Exception {
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            sameInAnyOrder(world, EarthSettings.at(36.2, -75.8), world.homeX, world.homeZ);
+        }
+    }
+
+    @Test
+    void columnsAreTheSameInAnyOrderOnAnotherProjection() throws Exception {
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            EarthSettings settings = EarthSettings.at(36.2, -75.8, BteDymaxionProjection.PROJECTION_ID);
+            int[] home = again(world, settings).block(36.2, -75.8);
+            Square s = sameInAnyOrder(world, settings, home[0], home[1]);
+            assertEquals(0, s.straight());
+        }
+    }
+
+    /** Asks for a square across tile borders in rows, and shuffled on eight threads of a new generator. */
+    private static Square sameInAnyOrder(SyntheticWorld world, EarthSettings settings, int x, int z) throws Exception {
+        int size = 320, x0 = Math.floorDiv(x, 256) * 256 - size / 2, z0 = Math.floorDiv(z, 256) * 256 - size / 2;
+        Square rows = new Square(again(world, settings), x0, z0, size, 0);
+        EarthGenerator other = again(world, settings);
+        int[] height = new int[size * size], water = new int[size * size];
+        List<Integer> order = new ArrayList<>();
+        for (int k = 0; k < size * size; k++) order.add(k);
+        Collections.shuffle(order, new Random(7));
+        List<Future<?>> parts = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+            for (int t = 0; t < 8; t++) {
+                List<Integer> part = order.subList(order.size() * t / 8, order.size() * (t + 1) / 8);
+                parts.add(pool.submit(() -> {
+                    int[] out = new int[2];
+                    for (int k : part) {
+                        other.ground(rows.x(k), rows.z(k), out);
+                        height[k] = out[0]; water[k] = out[1];
+                        assertEquals(rows.surface[k], other.surface(rows.x(k), rows.z(k), out[0], out[1], rows.slope(k)));
+                    }
+                }));
+            }
+            for (Future<?> part : parts) part.get();
+        }
+        assertArrayEquals(rows.height, height);
+        assertArrayEquals(rows.water, water);
+        return rows;
+    }
+
+    @Test
+    void farTerrainKeepsTheWaterlineAndTheBeach() throws Exception {
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            Square near = square(world, -512, -512, 1024, 0);
+            double sand = share(near);
+            for (int level = 1; level <= 6; level++) {
+                Square far = square(world, -512, -512, 1024, level);
+                int differ = 0;
+                for (int k = 0; k < far.n * far.n; k++) {
+                    if (far.wet(k) == near.wet((far.z(k) - near.z0) * near.n + far.x(k) - near.x0)) continue;
+                    differ++;
+                    double off = Math.abs(coast(far.z(k) - world.homeZ) - (far.x(k) - world.homeX));
+                    assertTrue(off < 12 + far.voxel, "voxel " + far.voxel + " is on the wrong side " + off + " blocks from the coast");
+                }
+                int dry = 0, other = 0, off = 0;
+                for (int k = 0; k < far.n * far.n; k++) {
+                    int at = (far.z(k) - near.z0) * near.n + far.x(k) - near.x0;
+                    if (far.wet(k) || near.wet(at)) continue;
+                    dry++;
+                    if (far.sand(k) != near.sand(at)) other++;
+                    if (Math.abs(far.height[k] - near.height[at]) > 2) off++;
+                }
+                assertTrue(other <= dry * (level <= 3 ? 0.03 : 0.06), "voxel " + far.voxel + ": sand differs at " + other + " of " + dry);
+                assertTrue(off <= dry * 0.01, "voxel " + far.voxel + ": height differs at " + off + " of " + dry);
+                if (level <= 3) assertTrue(differ <= far.n * far.n / 1000, "voxel " + far.voxel + ": " + differ);
+                assertEquals(sand, share(far), 0.02, "sand at voxel " + far.voxel);
+            }
+        }
+    }
+
+    private static double share(Square s) {
+        int sand = 0;
+        for (int k = 0; k < s.n * s.n; k++) if (s.sand(k)) sand++;
+        return (double) sand / (s.n * s.n);
+    }
+
+    @Test
+    void widestVoxelsAreV1s() throws Exception {
+        // Once with depths under the drawn mask, and once marked as sea by zeros.
+        for (int top : new int[] {-9, 0}) try (SyntheticWorld v1 = world((x, z) -> Math.max(top, stepped(x, z)), EarthShoreV2Test::sandy, false);
+                                              SyntheticWorld v2 = world((x, z) -> Math.max(top, stepped(x, z)), EarthShoreV2Test::sandy, true)) {
+            for (int level : new int[] {7, 8}) assertEquals(square(v1, -2048, -2048, 4096, level).digest(), square(v2, -2048, -2048, 4096, level).digest(), "level " + level);
+        }
+    }
+
+    @Test
+    void townsFarOffAreTheSameHoweverWarmTheThread() throws Exception {
+        // Houses down to the water, where the waterline moves pixels.
+        IntBinaryOperator town = (x, z) -> { int code = sandy(x, z); return code == WorldCoverSource.BARE && Math.floorMod(x + z, 40) < 20 ? WorldCoverSource.BUILT_UP : code; };
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, town, true)) {
+            EarthSettings settings = EarthSettings.at(36.2, -75.8);
+            EarthGenerator cold = again(world, settings), warm = again(world, settings), mixed = again(world, settings);
+            int built = 0, moved = 0;
+            for (int voxel : new int[] {16, 32, 64}) for (int dz = -768; dz < 768; dz += voxel) for (int dx = -512; dx < 512; dx += voxel) {
+                int x = world.homeX + dx, z = world.homeZ + dz;
+                boolean want = cold.isWorldCoverBuiltUp(x, z, voxel);
+                int code = warm.cover(x, z, voxel);
+                assertEquals(want, warm.isWorldCoverBuiltUp(x, z, voxel), "after its cover, voxel " + voxel + " at " + dx + " " + dz);
+                assertEquals(want, mixed.isWorldCoverBuiltUp(x, z, voxel));
+                mixed.cover(x, z, voxel);
+                assertEquals(want, mixed.isWorldCoverBuiltUp(x, z, voxel));
+                if (want) built++;
+                if (want != (code == WorldCoverSource.BUILT_UP)) moved++;
+            }
+            assertTrue(built > 100 && moved > 0, "built " + built + ", moved " + moved);
+        }
+    }
+
+    @Test
+    void quaysAndLotsBesideTheBeachAreNoSand() throws Exception {
+        // A block of houses down to the water with a bare lot amid it.
+        IntBinaryOperator town = (x, z) -> {
+            int code = sandy(x, z);
+            if (code == WorldCoverSource.WATER || code == WorldCoverSource.NO_DATA || Math.abs(z) > 80) return code;
+            double in = coast(z) - x;
+            return in > 180 ? code : Math.abs(z) < 25 && in > 40 && in < 90 ? WorldCoverSource.BARE : WorldCoverSource.BUILT_UP;
+        };
+        try (SyntheticWorld world = world(EarthShoreV2Test::stepped, town, true)) {
+            Square s = square(world, -256, -128, 512, 0);
+            int houses = 0, lot = 0;
+            for (int k = 0; k < s.n * s.n; k++) {
+                int dz = s.z(k) - world.homeZ;
+                double in = coast(dz) - (s.x(k) - world.homeX);
+                if (s.wet(k) || Math.abs(dz) > 64 || in < 14 || in > 100) continue;
+                boolean bare = Math.abs(dz) < 12 && in > 52 && in < 78;
+                if (bare) lot++; else if (Math.abs(dz) > 38 || in < 28) houses++; else continue;
+                assertTrue(!s.sand(k), (bare ? "sand on the lot " : "sand among houses ") + in + " blocks in, row " + dz);
+            }
+            assertTrue(houses > 3000 && lot > 400, houses + " " + lot);
+        }
+    }
+
+    /** Counts dry columns the tide never comes to: none raised to the sea's level, and none beach sand where v1 has other ground. */
+    private static int low(DoubleBinaryOperator metres, IntBinaryOperator cover, int dx, int dz, int size, int level, DoubleBinaryOperator dry, int depth) throws Exception {
+        try (SyntheticWorld v1 = world(metres, cover, false); SyntheticWorld v2 = world(metres, cover, true)) {
+            Square a = square(v1, dx, dz, size, level), b = square(v2, dx, dz, size, level);
+            int count = 0;
+            for (int k = 0; k < a.n * a.n; k++) {
+                int x = a.x(k) - v1.homeX, z = a.z(k) - v1.homeZ;
+                if (dry.applyAsDouble(x, z) <= 0) continue;
+                String at = "level " + level + " at " + x + " " + z;
+                assertTrue(!b.wet(k), "flooded, " + at);
+                assertEquals(SEA + depth, b.height[k], 1, at);
+                // V1 floods some of a polder's marsh, where the water samples lie near it.
+                if (!a.wet(k)) assertEquals(a.surface[k].top(), b.surface[k].top(), at);
+                count++;
+            }
+            return count;
+        }
+    }
+
+    @Test
+    void shoreOfALandlockedLakeStaysUnderTheSea() throws Exception {
+        for (int depth : new int[] {-8, -3}) landlocked(depth);
+    }
+
+    /** A lake under the sea's level with a bare shore, in a basin with the sea 1500 blocks east of its middle. */
+    private static void landlocked(int depth) throws Exception {
+        DoubleBinaryOperator metres = (x, z) -> Math.hypot(x, z) < 1000 ? depth : x > 1500 ? -5 : 6;
+        IntBinaryOperator cover = (x, z) -> x > 1500 ? x > 2500 ? WorldCoverSource.NO_DATA : WorldCoverSource.WATER
+                : Math.hypot(x, z) < 500 ? WorldCoverSource.WATER : Math.hypot(x, z) < 1000 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        DoubleBinaryOperator shore = (x, z) -> Math.min(Math.hypot(x, z) - 540, 960 - Math.hypot(x, z));
+        assertTrue(low(metres, cover, 512, -256, 512, 0, shore, depth) > 100_000);
+        assertTrue(low(metres, cover, -1024, -1024, 2048, 4, shore, depth) > 5_000);
+    }
+
+    @Test
+    void polderBehindADikeStaysLow() throws Exception {
+        // A slanting coast: 40 blocks of beach, a grass dike 40 across, and a polder four metres under the sea, marsh first and then bare.
+        DoubleBinaryOperator in = (x, z) -> (0.4 * z - x) / Math.hypot(1, 0.4);
+        DoubleBinaryOperator metres = (x, z) -> { double d = in.applyAsDouble(x, z); return d < 0 ? -5 : d < 40 ? 1 : d < 80 ? 8 : -4; };
+        IntBinaryOperator cover = (x, z) -> {
+            double d = in.applyAsDouble(x, z);
+            return d < -900 ? WorldCoverSource.NO_DATA : d < 0 ? WorldCoverSource.WATER : d < 40 ? WorldCoverSource.BARE
+                    : d < 80 ? WorldCoverSource.GRASSLAND : d < 450 ? WorldCoverSource.WETLAND : WorldCoverSource.BARE;
+        };
+        DoubleBinaryOperator polder = (x, z) -> in.applyAsDouble(x, z) - 130;
+        assertTrue(low(metres, cover, -512, -256, 512, 0, polder, -4) > 80_000);
+        assertTrue(low(metres, cover, -1920, -1024, 2048, 3, polder, -4) > 30_000);
+        assertTrue(low(metres, cover, -1920, -1024, 2048, 4, polder, -4) > 8_000);
+    }
+
+    /** Blocks across the drawn dikes, which stand end to end along one coast, and the length of each. */
+    private static final int[] DIKES = {12, 16, 20, 25};
+    private static final int DIKE_LENGTH = 512;
+
+    /**
+     * Asserts that shore v2 raises nothing of a bare polder four metres under the sea, from two blocks behind its dike on.
+     * Sea, 40 blocks of beach and a grass dike lie east of it.
+     *
+     * @param water blocks of water at the dike's inner foot; its bank, which v1 raises to it too, is not counted
+     */
+    private static void staysLow(double lat, double slope, int water, int... levels) throws Exception {
+        DoubleBinaryOperator in = (x, z) -> (slope * z - x) / Math.hypot(1, slope);
+        java.util.function.DoubleToIntFunction dike = z -> DIKES[Math.clamp((int) Math.floor(z / DIKE_LENGTH) + 2, 0, 3)];
+        DoubleBinaryOperator metres = (x, z) -> { double d = in.applyAsDouble(x, z); return d < 0 ? -5 : d < 40 ? 1 : d < 40 + dike.applyAsInt(z) ? 8 : -4; };
+        IntBinaryOperator cover = (x, z) -> {
+            double d = in.applyAsDouble(x, z);
+            int inner = 40 + dike.applyAsInt(z);
+            return d < -900 ? WorldCoverSource.NO_DATA : d < 0 ? WorldCoverSource.WATER : d < 40 ? WorldCoverSource.BARE : d < inner ? WorldCoverSource.GRASSLAND
+                    : d < inner + water ? Math.abs(z) < 3000 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND : WorldCoverSource.BARE;
+        };
+        try (SyntheticWorld world = farNorth(lat, metres, cover)) {
+            EarthGenerator earth = world.generator, v1 = new EarthGenerator(1234L, EarthShorelineTest.biomes, earth.settings(), world.tiles, world.cover, null, null);
+            pin(earth, true);
+            pin(v1, false);
+            int[] out = new int[2];
+            for (int band = 0; band < 4; band++) for (int level : levels) {
+                int voxel = 1 << level, step = Math.max(2, voxel), all = 0, high = 0, middle = (band - 2) * DIKE_LENGTH + DIKE_LENGTH / 2;
+                int half = level == 0 ? 64 : DIKE_LENGTH / 2, east = (int) (slope * middle) - 40 - water;
+                for (int dz = middle - half + voxel / 2; dz < middle + half; dz += step) for (int dx = east - (level == 0 ? 160 : 1024) + voxel / 2; dx < east + half; dx += step) {
+                    if (in.applyAsDouble(dx, dz) < 42 + DIKES[band] + (water > 0 ? water + 10 : 0)) continue;
+                    // At its foot the survey blends the dike's height in.
+                    double survey = earth.shoreElevation(voxel).metres(world.homeX + dx + 0.5, world.homeZ + dz + 0.5);
+                    if (survey > -3) continue;
+                    earth.farGround(level, world.homeX + dx, world.homeZ + dz, out);
+                    all++;
+                    if (out[0] <= SEA + survey + 1.5) continue;
+                    // Not where v1 has it as high: beside water it raises a few columns too.
+                    int now = out[0];
+                    v1.farGround(level, world.homeX + dx, world.homeZ + dz, out);
+                    if (now > out[0]) high++;
+                }
+                String at = DIKES[band] + " blocks of dike at " + lat + " north, slope " + slope + ", water " + water + ", voxel " + voxel;
+                assertTrue(all >= 50, at + ": polder " + all);
+                assertEquals(0, high, at + ": raised, of " + all);
+            }
+        }
+    }
+
+    @Test
+    void narrowDikesKeepTheirPoldersLow() throws Exception {
+        for (double lat : new double[] {31, 36.2, 52.5}) for (double slope : new double[] {0, 0.15, 0.4}) staysLow(lat, slope, 0, 0, 3, 4, 5, 6);
+    }
+
+    @Test
+    void waterBehindADikeIsNoSea() throws Exception {
+        // A canal, and a lake as wide as a bay.
+        for (int water : new int[] {60, 900}) staysLow(52.5, 0.15, water, 0, 3, 4, 5, 6);
+    }
+
+    @Test
+    void groundIsTheSameWhateverWasAskedBefore() throws Exception {
+        // A lake that a channel joins to the sea so far off that v1's search finds it only from the lake's far end.
+        DoubleBinaryOperator metres = (x, z) -> x < 200 ? -4 : x > 9500 ? -5 : -3;
+        IntBinaryOperator cover = (x, z) -> x > 11000 ? WorldCoverSource.NO_DATA : x > 9500 || x > 200 && x < 8600 && Math.abs(z) < 1000 || x >= 8600 && Math.abs(z - 40) < 70 ? WorldCoverSource.WATER
+                : x <= 200 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = world(metres, cover, true)) {
+            EarthSettings settings = EarthSettings.at(36.2, -75.8);
+            EarthGenerator warm = again(world, settings);
+            EarthShoreV2 first = new EarthShoreV2(again(world, settings)), later = new EarthShoreV2(warm);
+            double[] out = new double[1];
+            for (int dx = 8000; dx > 0; dx -= 1024) { warm.joinsOpenSea(world.homeX + dx, world.homeZ - 96); later.lift(world.homeX + dx, world.homeZ - 96, -3, 1, 0, out); }
+            for (int voxel = 64; voxel >= 1; voxel /= 2) for (int dx = -600; dx < 200; dx += 80) for (int dz = -200; dz <= 200; dz += 80) {
+                double lift = first.lift(world.homeX + dx, world.homeZ + dz, -4, voxel, 0, out);
+                assertEquals(lift, later.lift(world.homeX + dx, world.homeZ + dz, -4, voxel, 0, out), "voxel " + voxel + " at " + dx + " " + dz);
+                assertEquals(-4, lift, "raised beside a lake, voxel " + voxel + " at " + dx + " " + dz);
+            }
+        }
+    }
+
+    @Test
+    void theTidesWayIsWorkedOutOnceAndOnlyForLowGround() throws Exception {
+        IntBinaryOperator bare = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > 0 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        try (SyntheticWorld world = world((x, z) -> x > 0 ? -5 : -2, bare, true)) {
+            EarthShoreV2 shore = new EarthShoreV2(world.generator);
+            for (int dx = -2000; dx < 0; dx += 50) for (int voxel : new int[] {1, 16}) shore.lift(world.homeX + dx, world.homeZ, 2, voxel, 0, new double[1]);
+            assertEquals(0, shore.tide.made.get(), "tiles for ground two metres over the sea");
+            List<Future<Double>> asked = new ArrayList<>();
+            java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(8);
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                for (int t = 0; t < 8; t++) asked.add(pool.submit(() -> { start.await(); return shore.lift(world.homeX - 700, world.homeZ, -2, 1, 0, new double[1]); }));
+                for (Future<Double> one : asked) assertEquals(1, one.get());
+            }
+            assertEquals(1, shore.tide.made.get());
+        }
+    }
+
+    /** A drawn coast far from home, where a block is a fraction of a metre. */
+    private static SyntheticWorld farNorth(double lat, DoubleBinaryOperator metres, IntBinaryOperator cover) throws Exception {
+        return new SyntheticWorld(EarthShorelineTest.biomes, lat, 20.2, metres, cover);
+    }
+
+    /** Land cover or metres by the land cover's pixels: rows from the north pole, columns from 180 west. */
+    private interface Drawn { double at(int row, int column); }
+    private static final int PER = WorldCoverSource.PIXELS_PER_DEGREE;
+    private static int row(double lat) { return (int) Math.floor((90 - lat) * PER); }
+    private static int column(double lon) { return (int) Math.floor((lon + 180) * PER); }
+
+    private static DoubleBinaryOperator onPixels(double lat, double lon, Drawn drawn) {
+        MercatorGrid grid = new MercatorGrid(EarthSettings.at(lat, lon).metresPerBlock());
+        int homeX = (int) Math.floor(grid.blockX(new GeoPoint(lat, lon))), homeZ = (int) Math.floor(grid.blockZ(new GeoPoint(lat, lon)));
+        return (x, z) -> {
+            GeoPoint at = grid.geographic(homeX + x + 0.5, homeZ + z + 0.5);
+            return drawn.at(row(at.latitude()), column(at.longitude()));
+        };
+    }
+
+    @Test
+    void tideRunsOnWhereOneChartSeesTheSeaAndTheNextDoesNot() throws Exception {
+        // A sound 3 km wide with sand three metres under the sea along it. It is open to the ocean 160 km south of here,
+        // where the drawn file ends, and shut by a causeway in the north. Four charts meet in the middle of it.
+        double lat = 90 - 110 * 4096.0 / PER, lon = 586 * 4096.0 / PER - 180;
+        int middle = column(lon + 1e-7), causeway = row(lat) - 1200;
+        Drawn metres = (row, column) -> Math.abs(column - middle) > 400 ? 9 : row < causeway && row > causeway - 6 ? 5 : Math.abs(column - middle) < 256 ? -6 : -3;
+        Drawn cover = (row, column) -> Math.abs(column - middle) > 400 ? WorldCoverSource.GRASSLAND : row < causeway && row > causeway - 6 ? WorldCoverSource.BUILT_UP
+                : Math.abs(column - middle) < 256 ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        DoubleBinaryOperator codes = onPixels(lat, lon, cover);
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, lon, onPixels(lat, lon, metres), (x, z) -> (int) codes.applyAsDouble(x, z))) {
+            EarthGenerator earth = world.generator;
+            pin(earth, true);
+            EarthTide tide = new EarthTide(earth, world.cover);
+            int border = row(lat - 1e-7), reached = 0, dry = 0;
+            // Every pixel against the next ones east and south: the tide slackens by a step of SLACK at most.
+            for (int row = border - 400; row < border + 500; row++) for (int column = middle - 300; column < middle + 300; column++) {
+                double here = tideAt(tide, row, column);
+                if (here == 1) reached++; else if (here == 0) dry++;
+                assertEquals(here, tideAt(tide, row, column + 1), 1.01 / EarthTide.SLACK, "row " + (row - border) + " column " + (column - middle) + " and the next east");
+                assertEquals(here, tideAt(tide, row + 1, column), 1.01 / EarthTide.SLACK, "row " + (row - border) + " column " + (column - middle) + " and the next south");
+            }
+            assertTrue(reached > 60_000 && dry > 60_000, "the way should be found from one side of the border alone: " + reached + " reached, " + dry + " not");
+            // The same in blocks, down the sand on both sides and along rows over both borders.
+            int[] out = new int[2];
+            for (int level : new int[] {0, 3, 5}) {
+                int voxel = 1 << level, high = Integer.MIN_VALUE, low = Integer.MAX_VALUE;
+                for (int dx : new int[] {-1750, 1750}) for (int dz = -4000 + voxel / 2, before = 0; dz < 1000; dz += voxel, before = out[0]) {
+                    earth.farGround(level, world.homeX + dx, world.homeZ + dz, out);
+                    if (dz > -4000 + voxel) assertTrue(Math.abs(out[0] - before) <= 1, "a wall of " + (out[0] - before) + " at " + dx + " " + dz + ", voxel " + voxel);
+                    high = Math.max(high, out[0]);
+                    low = Math.min(low, out[0]);
+                }
+                assertTrue(high >= SEA - 1 && low <= SEA - 3, "sand from " + low + " to " + high + ", voxel " + voxel);
+            }
+        }
+    }
+
+    private static double tideAt(EarthTide tide, int row, int column) { return tide.at(90 - (row + 0.5) / PER, (column + 0.5) / PER - 180); }
+
+    private interface Gate { void pass(int row, int column); }
+
+    /** A bay, as pixels from its north-west corner. */
+    private static final double BAY_NORTH = 52.6, BAY_WEST = 19;
+    private static final int BAY_TOP = row(BAY_NORTH) / 32 * 32, BAY_LEFT = column(BAY_WEST) / 32 * 32, BAY = 150 * 32;
+
+    /**
+     * A bay of 150 by 150 squares. Just south of it lies the ocean, behind a dike too thin for the coarse maps; the one way
+     * out, if {@code open}, leaves by the far corner and runs down the east side. A search looks at all the bay before it
+     * finds it. A lake with no way out lies west of it.
+     */
+    private static SyntheticWorld bay(boolean open) throws Exception { return bay(open, (row, column) -> { }); }
+
+    /** The same, with {@code gate} told of each pixel before it is served. */
+    private static SyntheticWorld bay(boolean open, Gate gate) throws Exception {
+        DoubleBinaryOperator codes = onPixels(BAY_NORTH, BAY_WEST, (row, column) -> {
+            gate.pass(row, column);
+            int j = row - BAY_TOP, i = column - BAY_LEFT;
+            if (j > BAY + 64) return WorldCoverSource.NO_DATA;
+            if (j >= BAY + 2 && j < BAY + 5 && i < BAY + 40) return WorldCoverSource.GRASSLAND;
+            boolean bay = i >= 0 && i < BAY && j >= 0, lake = i >= -2000 && i < -100 && j >= 0;
+            boolean out = open && (i >= BAY && i < BAY + 320 && j >= 0 && j < 64 || i >= BAY + 256 && i < BAY + 320 && j >= 0);
+            return bay || lake || out ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        });
+        SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, BAY_NORTH, BAY_WEST, (x, z) -> -3, (x, z) -> (int) codes.applyAsDouble(x, z));
+        pin(world.generator, true);
+        return world;
+    }
+
+    @Test
+    void aLongWayToTheSeaIsFoundFromEverywhere() throws Exception {
+        try (SyntheticWorld world = bay(true)) {
+            for (int[] at : new int[][] {{BAY - 40, 300}, {BAY - 40, BAY - 100}, {2000, 2000}, {100, BAY - 100}, {30, BAY + 200}})
+                assertEquals(1, tideAt(new EarthTide(world.generator, world.cover), BAY_TOP + at[0], BAY_LEFT + at[1]), "asked first, at row " + at[0] + ", column " + at[1]);
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            for (int j = 20; j < BAY; j += 300) for (int i = 20; i < BAY; i += 300) assertEquals(1, tideAt(tide, BAY_TOP + j, BAY_LEFT + i), "row " + j + ", column " + i);
+        }
+    }
+
+    @Test
+    void tideIsTheSameWhicheverSearchEndsFirst() throws Exception {
+        List<int[]> places = new ArrayList<>();
+        for (int j = 40; j < BAY + 300; j += 700) for (int i = -1900; i < BAY + 400; i += 350) places.add(new int[] {j, i});
+        for (boolean open : new boolean[] {true, false}) try (SyntheticWorld world = bay(open)) {
+            double[] alone = new double[places.size()];
+            EarthTide first = new EarthTide(world.generator, world.cover);
+            for (int k = 0; k < alone.length; k++) alone[k] = tideAt(first, BAY_TOP + places.get(k)[0], BAY_LEFT + places.get(k)[1]);
+            int inBay = 0, inLake = 0;
+            for (int k = 0; k < alone.length; k++) {
+                int[] at = places.get(k);
+                // Clear of the ocean, whose tide runs over the thin dike's ends and no farther than its reach.
+                if (at[0] > BAY - 300) continue;
+                if (at[1] >= 0 && at[1] < BAY) { inBay++; assertEquals(open ? 1 : 0, alone[k], "bay, row " + at[0] + ", column " + at[1]); }
+                if (at[1] < -300) { inLake++; assertEquals(0, alone[k], "lake, row " + at[0] + ", column " + at[1]); }
+            }
+            assertTrue(inBay > 50 && inLake > 20, inBay + " and " + inLake);
+            for (int seed = 0; seed < 4; seed++) {
+                EarthTide tide = new EarthTide(world.generator, world.cover);
+                List<Integer> order = new ArrayList<>();
+                for (int k = 0; k < alone.length; k++) order.add(k);
+                Collections.shuffle(order, new Random(seed));
+                List<Future<Void>> asked = new ArrayList<>();
+                try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                    for (int k : order) asked.add(pool.submit(() -> {
+                        int[] at = places.get(k);
+                        assertEquals(alone[k], tideAt(tide, BAY_TOP + at[0], BAY_LEFT + at[1]), "row " + at[0] + ", column " + at[1]);
+                        return null;
+                    }));
+                    for (Future<Void> one : asked) one.get();
+                }
+            }
+        }
+    }
+
+    @Test
+    void aTileKeepsItsChartsWhenMemoryIsShort() throws Exception {
+        // Open water where four charts meet.
+        double lat = 90 - 110 * 4096.0 / PER, lon = 586 * 4096.0 / PER - 180;
+        MemoryPressureTestBridge.reset();
+        try (SyntheticWorld world = new SyntheticWorld(EarthShorelineTest.biomes, lat, lon, (x, z) -> -5, (x, z) -> Math.max(Math.abs(x), Math.abs(z)) < 16_000 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA)) {
+            pin(world.generator, true);
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            MemoryPressureTestBridge.triggerHigh();
+            assertEquals(2, MemoryPressure.scaled(8), "charts kept while memory is short");
+            assertEquals(1, tideAt(tide, row(lat) + 2, column(lon) + 2));
+            assertEquals(1, tide.made.get());
+            assertEquals(4, tide.drawn.get(), "charts drawn for one tile that touches four");
+        } finally {
+            MemoryPressureTestBridge.reset();
+        }
+    }
+
+    @Test
+    void missingWaterFailsOnlyWhoeverSearchesIt() throws Exception {
+        // Two tiles that lie in one chart alone: the search from the bay needs a part of the map that is held up and then fails, the ocean does not.
+        int top = BAY_TOP + 3600, bottom = BAY_TOP + 4600;
+        AtomicBoolean down = new AtomicBoolean();
+        CountDownLatch searched = new CountDownLatch(1), waits = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try (SyntheticWorld world = bay(true, (row, column) -> {
+            if (!down.get() || row < top || row >= bottom || column < BAY_LEFT || column >= BAY_LEFT + BAY) return;
+            searched.countDown();
+            try { waits.await(8, TimeUnit.SECONDS); }
+            catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+            throw new IllegalStateException("host down");
+        })) {
+            int[] bay = {BAY_TOP + 2300, BAY_LEFT + 300}, ocean = {BAY_TOP + 5440, BAY_LEFT + 300};
+            // The ocean's own part of the map comes in first, so that nothing but the search can hold it up.
+            assertEquals(1, tideAt(new EarthTide(world.generator, world.cover), ocean[0], ocean[1]));
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            down.set(true);
+            Future<Double> searches = pool.submit(() -> tideAt(tide, bay[0], bay[1]));
+            assertTrue(searched.await(30, TimeUnit.SECONDS), "the search should come to the missing part");
+            AtomicBoolean waited = new AtomicBoolean();
+            Future<Double> other = pool.submit(() -> {
+                DataWaits.watch(waiting -> { if (waiting) { waited.set(true); waits.countDown(); } });
+                try { return tideAt(tide, ocean[0], ocean[1]); }
+                finally { DataWaits.watch(null); }
+            });
+            assertEquals(1, other.get(60, TimeUnit.SECONDS), "the unmapped ocean");
+            assertTrue(waited.get(), "it should have waited for the other's search");
+            assertInstanceOf(MissingTerrainException.class, assertThrows(ExecutionException.class, () -> searches.get(60, TimeUnit.SECONDS)).getCause());
+            // As long as it is missing, all who ask for the bay are told so, however many wait for each other.
+            List<Future<Double>> asked = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                int column = bay[1] + i * EarthTide.TILE;
+                asked.add(pool.submit(() -> tideAt(tide, bay[0], column)));
+            }
+            for (Future<Double> one : asked)
+                assertInstanceOf(MissingTerrainException.class, assertThrows(ExecutionException.class, () -> one.get(60, TimeUnit.SECONDS)).getCause());
+            down.set(false);
+            for (int tries = 0; ; tries++) {
+                try { assertEquals(1, tideAt(tide, bay[0], bay[1])); break; }
+                catch (MissingTerrainException waiting) {
+                    if (tries > 200) throw waiting;
+                    Thread.sleep(100);
+                }
+            }
+        } finally {
+            waits.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * The landing search asks on virtual threads, and the downloads they wait for run on virtual threads too. With all but
+     * two of their carriers taken, as on a small server, it must still come to an end.
+     */
+    @Test
+    void landingSearchEndsOnTwoCarriers() throws Exception {
+        // An island of low sand; the unmapped ocean begins 16 km off, several files of the map away.
+        DoubleBinaryOperator metres = (x, z) -> Math.hypot(x, z) < 300 ? 5 : Math.hypot(x, z) < 900 ? -2 : -20;
+        IntBinaryOperator cover = (x, z) -> Math.hypot(x, z) < 900 ? WorldCoverSource.BARE : Math.max(Math.abs(x), Math.abs(z)) < 16_000 ? WorldCoverSource.WATER : WorldCoverSource.NO_DATA;
+        int carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism", Runtime.getRuntime().availableProcessors());
+        java.util.concurrent.CountDownLatch over = new java.util.concurrent.CountDownLatch(1), taken = new java.util.concurrent.CountDownLatch(Math.max(0, carriers - 2));
+        for (int i = 0; i < carriers - 2; i++) Thread.ofVirtual().start(() -> {
+            // Parked inside a monitor, so it keeps its carrier.
+            synchronized (new Object()) {
+                taken.countDown();
+                try { over.await(); }
+                catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
+            }
+        });
+        ExecutorService caller = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().factory());
+        try (SyntheticWorld world = world(metres, cover, true)) {
+            assertTrue(taken.await(20, java.util.concurrent.TimeUnit.SECONDS), "carriers were not taken");
+            java.lang.reflect.Method nearSea = io.earthplatform.minecraft.cubic.CubicEvents.class.getDeclaredMethod("nearSea", io.earthplatform.minecraft.cubic.gen.CubeGenerator.class, int[].class);
+            nearSea.setAccessible(true);
+            Future<Object> found = caller.submit(() -> nearSea.invoke(null, world.generator, new int[] {world.homeX, world.homeZ}));
+            assertEquals(true, found.get(90, java.util.concurrent.TimeUnit.SECONDS), "the island has sea all round");
+        } finally {
+            over.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void tideIsKnownToTheEdgeOfTheMap() throws Exception {
+        try (SyntheticWorld world = world((x, z) -> -2, EarthShoreV2Test::sandy, true)) {
+            EarthTide tide = new EarthTide(world.generator, world.cover);
+            for (double lat : new double[] {85.045, -85.045}) assertEquals(1, tide.at(lat, 0), "at " + lat);
+            // Round those places the tide asks for ground past the survey's edge, wherever there is sand.
+            for (double past = 0; past < 0.03; past += 0.001) {
+                assertEquals(past < 0.0062 ? -2 : GlobalElevation.OPEN_OCEAN_METRES, world.generator.tideMetres(85.045 + past, 0), 0.01, past + " past 85.045 north");
+                assertEquals(-2, world.generator.tideMetres(-85.045 - past, 0), 0.01, past + " past 85.045 south");
+            }
+        }
+    }
+
+    @Test
+    void grassBehindABeachEndsBeforeItsTilesDo() throws Exception {
+        IntBinaryOperator bare = (x, z) -> x > 1500 ? WorldCoverSource.NO_DATA : x > coast(z) ? WorldCoverSource.WATER : WorldCoverSource.BARE;
+        try (SyntheticWorld world = farNorth(63.5, (x, z) -> x > coast(z) ? -3 : 7, bare)) {
+            EarthGenerator earth = again(world, EarthSettings.at(0, 20.2));
+            int[] home = earth.block(63.5, 20.2);
+            double metres = earth.metresPerBlock(home[0], home[1]);
+            assertTrue(metres < 0.6, "a block is " + metres);
+            EarthShoreV2 shore = new EarthShoreV2(earth);
+            int[] grass = new int[8], all = new int[8];
+            for (int dz = -256; dz < 256; dz++) for (int dx = -768; dx < 256; dx++) {
+                double in = coast(dz * metres) / metres - dx;
+                if (in < 0) continue;
+                int far = (int) Math.min(7, in / 64);
+                all[far]++;
+                if (shore.behind(WorldCoverSource.BARE, home[0] + dx, home[1] + dz, SEA + 7, 1, 800, 5) == WorldCoverSource.GRASSLAND) grass[far]++;
+            }
+            assertTrue(grass[2] > all[2] / 2, "dunes should be green: " + grass[2] + " of " + all[2]);
+            assertEquals(0, grass[6] + grass[7], "grass past " + EarthShoreV2.LOOK + " blocks");
+            assertTrue(grass[4] < all[4] && grass[5] < all[5] / 20, "it should thin out first: " + java.util.Arrays.toString(grass));
+        }
+    }
+
+    @Test
+    void tilesAgreeAlongTheirEdgesFarNorth() throws Exception {
+        DoubleBinaryOperator hills = (x, z) -> x > coast(z) ? -3 : Math.min(1, (coast(z) - x) / 60) * (14 + 13 * Math.sin(x / 31) * Math.cos(z / 23));
+        IntBinaryOperator cover = (x, z) -> { int code = sandy(x, z); return code == WorldCoverSource.GRASSLAND && Math.floorMod(x + 2 * z, 90) < 40 ? WorldCoverSource.WETLAND : code; };
+        try (SyntheticWorld world = farNorth(77.5, hills, cover)) {
+            EarthGenerator earth = again(world, EarthSettings.at(36.2, 20.2));
+            EarthShoreV2 shore = new EarthShoreV2(earth);
+            int[] home = earth.block(77.5, 20.2);
+            assertTrue(earth.metresPerBlock(home[0], home[1]) < 0.3);
+            int w = EarthShoreV2.TILE + 1, high = 0;
+            for (int voxel : new int[] {1, 8, 32}) {
+                int size = EarthShoreV2.TILE * (voxel == 1 ? 4 : voxel == 8 ? 16 : 32), kx = Math.floorDiv(home[0], size), kz = Math.floorDiv(home[1], size);
+                short[] here = shore.compute(kx, kz, voxel), east = shore.compute(kx + 1, kz, voxel), west = shore.compute(kx - 1, kz, voxel),
+                        south = shore.compute(kx, kz + 1, voxel), north = shore.compute(kx, kz - 1, voxel);
+                for (int p = 0; p < EarthShoreV2.PLANES; p++) for (int i = 0; i < w; i++) {
+                    int from = p * w * w, last = w - 1;
+                    String at = "voxel " + voxel + ", plane " + p + ", point " + i;
+                    if (east.length > 0) assertEquals(east[from + i * w], here[from + i * w + last], at);
+                    if (west.length > 0) assertEquals(here[from + i * w], west[from + i * w + last], at);
+                    if (south.length > 0) assertEquals(south[from + i], here[from + last * w + i], at);
+                    if (north.length > 0) assertEquals(here[from + i], north[from + last * w + i], at);
+                    if (p == EarthShoreV2.TALL && here[from + i * w] > 0) high++;
+                }
+            }
+            assertTrue(high > 100, "ground on the edges " + high);
+        }
+    }
+
+    @Test
+    void wanderingPixelsStayOnTheirSideFarNorth() throws Exception {
+        // A coast four pixels past the edge of a tile of the blurred water, as far as that tile looks: it is all land.
+        double lat = 80.9, per = WorldCoverSource.PIXELS_PER_DEGREE;
+        double edge = (Math.ceil((20.2 + 180) * per / 64) * 64 + 4) / per - 180;
+        int[] at = new int[1];
+        IntBinaryOperator cover = (x, z) -> x >= at[0] ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = farNorth(80, (x, z) -> x >= at[0] ? -4 : 4, cover)) {
+            int[] there = world.generator.block(lat, edge);
+            at[0] = there[0] - world.homeX;
+            pin(world.generator, true);
+            for (int dz = -400; dz < 400; dz++) for (int dx = -25; dx < 25; dx++) {
+                if (Math.abs(dx) < 4) continue;
+                assertEquals(dx > 0, world.generator.cover(world.homeX + at[0] + dx, there[1] + dz, 1) == WorldCoverSource.WATER, dx + " blocks from the coast, row " + dz);
+            }
+            // Farther than the noise takes them here, as nearer the pole: a pixel from over the coast, read well inside either side.
+            EarthShoreV2 shore = new EarthShoreV2(world.generator);
+            for (int side : new int[] {-1, 1}) {
+                double lon = edge + side * 200 / per;
+                int across = side < 0 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND, own = side < 0 ? WorldCoverSource.GRASSLAND : WorldCoverSource.WATER;
+                double[] pixel = shore.contour(world.cover, 0, 0, lat, lon, 0, across);
+                assertTrue(pixel != null && world.cover.code(pixel[0], pixel[1], 0) == own && Math.abs(pixel[1] - lon) < 1 / per, "side " + side);
+                assertEquals(null, shore.contour(world.cover, 0, 0, lat, lon, 0, own));
+            }
+        }
+    }
+
+    /** Water that falls between the samples 64 blocks apart is no sea, and unmapped sea that does is found all the same. */
+    @Test
+    void tilesWithoutAShoreHoldNoSea() throws Exception {
+        for (int kind : new int[] {WorldCoverSource.WATER, WorldCoverSource.NO_DATA}) {
+            int[] at = new int[1];
+            IntBinaryOperator cover = (x, z) -> x > 3000 ? WorldCoverSource.NO_DATA : x > 2000 ? WorldCoverSource.WATER
+                    : x < -1000 || x > 600 ? WorldCoverSource.GRASSLAND : Math.abs(x - at[0]) < 11 ? kind : WorldCoverSource.BARE;
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> x > 2000 ? -5 : Math.abs(x - at[0]) < 11 ? -2 : 1, cover)) {
+                pin(world.generator, true);
+                at[0] = Math.floorDiv(world.homeX, 64) * 64 - world.homeX;
+                EarthGenerator earth = world.generator;
+                double[] sample = new double[3], planes = new double[EarthShoreV2.PLANES];
+                EarthShoreV2 shore = new EarthShoreV2(earth);
+                int sea = 0;
+                for (int dz = -300; dz <= 300; dz += 20) for (int dx = -300; dx <= 300; dx += 4) {
+                    int x = world.homeX + dx, z = world.homeZ + dz;
+                    if (!earth.sea(earth.shoreElevation(1), x + 0.5, z + 0.5, 1, sample, false)) continue;
+                    sea++;
+                    assertTrue(shore.at(x, z, 1, planes), "sea in a tile without a shore at " + dx + " " + dz);
+                    assertTrue(shore.at(x + 200, z, 1, planes) && planes[EarthShoreV2.D] < 215, "its shore is lost at " + dx + " " + dz);
+                }
+                if (kind == WorldCoverSource.WATER) assertEquals(0, sea); else assertTrue(sea > 100, "sea " + sea);
+            }
+        }
+    }
+
+    @Test
+    void missingElevationIsAskedForAgainAndNeverSea() throws Exception {
+        AtomicBoolean down = new AtomicBoolean(true);
+        DoubleBinaryOperator metres = (x, z) -> {
+            if (down.get()) throw new IllegalStateException("host down");
+            return stepped(x, z);
+        };
+        comesBack(metres, EarthShoreV2Test::sandy, down);
+    }
+
+    @Test
+    void missingLandCoverIsAskedForAgainAndNeverSea() throws Exception {
+        AtomicBoolean down = new AtomicBoolean(true);
+        IntBinaryOperator cover = (x, z) -> {
+            if (down.get()) throw new IllegalStateException("host down");
+            return sandy(x, z);
+        };
+        comesBack(EarthShoreV2Test::stepped, cover, down);
+    }
+
+    /** A column on the beach fails while a host is down, and is the beach once it is up. */
+    private static void comesBack(DoubleBinaryOperator metres, IntBinaryOperator cover, AtomicBoolean down) throws Exception {
+        int[] out = new int[2], want = new int[2];
+        try (SyntheticWorld broken = world(metres, cover, true); SyntheticWorld whole = world(EarthShoreV2Test::stepped, EarthShoreV2Test::sandy, true)) {
+            int dx = (int) coast(0) - 30;
+            assertThrows(RuntimeException.class, () -> broken.ground(dx, 0, out));
+            down.set(false);
+            for (int tries = 0; ; tries++) {
+                try { broken.ground(dx, 0, out); break; }
+                catch (RuntimeException waiting) {
+                    if (tries > 200) throw waiting;
+                    Thread.sleep(100);
+                }
+            }
+            whole.ground(dx, 0, want);
+            assertArrayEquals(want, out);
+            assertEquals(DRY, out[1]);
+        }
+    }
+}

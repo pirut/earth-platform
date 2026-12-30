@@ -993,9 +993,14 @@ final class FieldRules {
         answers++;
         boolean back = wasAway;
         wasAway = false;
-        failures.replaceAll((key, failed) -> !back && failed.released ? failed
-                : new Failure(lastAnswer, back && !failed.givenUp() ? FIRST_PAUSE : failed.pause, failed.why, failed.first,
-                        failed.last, failed.tries, !back));
+        failures.replaceAll((key, failed) -> {
+            if (!back && failed.released) return failed;
+            // One given up in the outage is given up again only once it has failed once more since: until then ground
+            // waits for it, however slowly it loads.
+            boolean again = back && failed.givenUp();
+            return new Failure(lastAnswer, back && !failed.givenUp() ? FIRST_PAUSE : failed.pause, failed.why,
+                    again ? lastAnswer - SILENCE : failed.first, again ? lastAnswer - 1 : failed.last, failed.tries, !back);
+        });
     }
 
     /** A load that began then got nothing from the host. */

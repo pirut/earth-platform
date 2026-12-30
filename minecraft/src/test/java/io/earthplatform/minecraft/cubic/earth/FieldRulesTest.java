@@ -775,6 +775,44 @@ class FieldRulesTest {
         assertNull(plot(rules, 1));
     }
 
+    @Test void squaresGivenUpInAnOutageAreWaitedForAfterItHoweverSlowlyTheyLoad() {
+        for (long outage : new long[] {90_000, 300_000}) {
+            var up = new java.util.concurrent.atomic.AtomicBoolean();
+            var slow = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch>();
+            FieldRules.Areas host = switched(up, new AtomicInteger());
+            FieldRules rules = new FieldRules((south, west, north, east) -> {
+                var held = slow.get();
+                if (held != null) {
+                    try { held.await(); }
+                    catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                }
+                return host.area(south, west, north, east);
+            }, true, GRID);
+            long[] now = {1_000_000};
+            rules.clock = () -> now[0];
+            for (long began = now[0]; now[0] - began <= outage; now[0] += 10_000) {
+                for (int square = 0; square < 3; square++) {
+                    try { crops(rules, 100 + square * 100_000, 200, 11, 700, 0, 1); }
+                    catch (MissingTerrainException waiting) {}
+                }
+            }
+            up.set(true);
+            crops(rules, 900_000, 200, 11, 700, 0, 1);
+            var held = new java.util.concurrent.CountDownLatch(1);
+            slow.set(held);
+            rules.patience = 100;
+            for (int square = 0; square < 3; square++) {
+                int x = 100 + square * 100_000;
+                assertThrows(FieldRules.Missing.class, () -> crops(rules, x, 200, 11, 700, 0, 1), outage + " ms of outage");
+            }
+            held.countDown();
+            rules.patience = 60_000;
+            for (int square = 0; square < 3; square++) {
+                assertEquals(Blocks.FARMLAND, crops(rules, 100 + square * 100_000, 200, 11, 700, 0, 1).top().getBlock());
+            }
+        }
+    }
+
     @Test void healthySquaresAfterALongOutageLoadAtOnce() {
         var up = new java.util.concurrent.atomic.AtomicBoolean();
         FieldRules rules = new FieldRules(switched(up, new AtomicInteger()), true, GRID);

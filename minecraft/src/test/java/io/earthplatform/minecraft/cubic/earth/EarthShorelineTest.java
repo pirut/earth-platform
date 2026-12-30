@@ -332,7 +332,8 @@ class EarthShorelineTest {
             this.blockMeta = layout.blockMeta;
 
             this.server = LocalServers.create();
-            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            // Not virtual threads: the server writes inside monitors, and would hold the carriers a test counts on.
+            server.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
             server.createContext("/terrarium/", this::serveTerrarium);
             server.createContext("/worldcover/", this::serveWorldCover);
             server.start();
