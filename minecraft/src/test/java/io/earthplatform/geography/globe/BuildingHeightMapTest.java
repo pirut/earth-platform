@@ -303,18 +303,20 @@ class BuildingHeightMapTest {
     }
 
     /** The folder the source made for this edition of the map. */
-    private Path saved() throws Exception {
+    private static Path saved(Path cache) throws Exception {
         try (var files = Files.walk(cache)) { return files.filter(f -> f.endsWith("header.bin")).findFirst().orElseThrow().getParent(); }
     }
 
     @Test void aSheetThatCannotBeSavedIsNotCountedAsSavedNorFetchedOverAndOver() throws Exception {
-        try (var server = country(); var map = server.map(cache, true, Duration.ofMinutes(1).toNanos())) {
+        // Within the wait after a sheet that could not be saved, and once that is over.
+        for (long retry : new long[] {Duration.ofMinutes(1).toNanos(), 0}) try (var server = country(); var map = server.map(cache.resolve("retry" + retry), true, retry)) {
             awaitReady(map, place(5, 5));
-            Path folder = saved();
+            Path folder = saved(cache.resolve("retry" + retry));
             var before = Files.getPosixFilePermissions(folder);
             Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-x------"));
             try {
                 for (double[] place : all().subList(1, 52)) awaitReady(map, place);
+                if (retry == 0) map.hold();
                 int asked = server.requests.get(), ready = 0;
                 for (int i = 0; i < 50; i++, Thread.sleep(2)) {
                     ready = 0;
@@ -331,7 +333,7 @@ class BuildingHeightMapTest {
         try (var server = country(); var map = server.map(cache, true, 0)) {
             for (double[] place : all()) awaitReady(map, place);
             assertFalse(map.cells(List.of(place(5, 5)), 0, 0).whole(), "dropped from memory");
-            try (var files = Files.list(saved())) {
+            try (var files = Files.list(saved(cache))) {
                 for (Path file : files.filter(f -> f.getFileName().toString().startsWith("tile-")).toList()) Files.write(file, new byte[] {1});
             }
             int asked = server.requests.get();

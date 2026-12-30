@@ -225,14 +225,23 @@ class CitySkylineTest {
         }
     }
 
+    /** Blocks from a longitude to the next column of level 1. */
+    private static double beyond(double metres, double longitude) {
+        double x = new MercatorGrid(metres).toBlock(LAT, longitude)[0];
+        return (Math.floor(x / 32) + 1) * 32 - x;
+    }
+
     /** Small voxels sample lots whose middles lie half a lot outside the column, which is many map cells at a coarse scale. */
     @Test void lotsPastTheEdgeOfASmallColumnAreMeasuredToo() throws Exception {
         try (var server = HeightMapFixture.town((x, y) -> 400); var map = server.map(folder.resolve("cache"), true)) {
-            MercatorGrid grid = new MercatorGrid(500);
-            double[] at = grid.toBlock(LAT, LON);
-            int cx = column((int) at[0], 1), cz = column((int) at[1], 1);
+            // A scale at which a sheet of the map ends between the column and the middle of the lots to its west.
+            double metres = 400, edge = HeightMapFixture.TOWN_WEST + 512 * HeightMapFixture.TOWN_CELL;
+            while (beyond(metres, edge) < 6 || beyond(metres, edge) > 14) metres++;
+            MercatorGrid grid = new MercatorGrid(metres);
+            double[] at = grid.toBlock(LAT, edge);
+            int cx = column((int) at[0], 1) + 1, cz = column((int) at[1], 1);
             CityHeightSource heights = awaited(new CitySkyline(grid, map, () -> false), 1, cx, cz);
-            for (int z : new int[] {-2, 33}) for (int x : new int[] {-2, 33}) assertTrue(heights.lift((cx << 5) + x, (cz << 5) + z, 2, -1) > 0);
+            for (int z : new int[] {-2, 33}) for (int x : new int[] {-2, 33}) assertTrue(heights.lift((cx << 5) + x, (cz << 5) + z, 2, -1) > 20, "not the lowest roof");
         }
     }
 
