@@ -301,8 +301,8 @@ final class ModOres {
      * and in caves it is air (or water, or lava), so an ore feature declines to write there.
      */
     private BlockState at(int x, int y, int z) {
-        int ground = terrain.surfaceY(x, z);
-        int water = terrain.waterY(x, z);
+        long gw = terrain.groundAndWater(x, z);
+        int ground = (int) (gw >> 32), water = (int) gw;
         if (y > ground) return y <= water ? WATER : AIR;
         int depth = ground - y;
         if (depth < 4) {
@@ -372,7 +372,8 @@ final class ModOres {
         @Nullable @Override public BlockEntity getBlockEntity(BlockPos pos) { return null; }
 
         @Override public int getHeight(Heightmap.Types type, int x, int z) {
-            int ground = terrain.surfaceY(x, z), water = terrain.waterY(x, z);
+            long gw = terrain.groundAndWater(x, z);
+            int ground = (int) (gw >> 32), water = (int) gw;
             int top = switch (type) {
                 case OCEAN_FLOOR, OCEAN_FLOOR_WG -> ground;
                 default -> Math.max(ground, water);

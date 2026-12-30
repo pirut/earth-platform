@@ -509,15 +509,17 @@ final class Trees {
         int wet1 = 0;
         for (int i = 0; i < 4; i++) {
             int nx = x + SIDE_X[i], nz = z + SIDE_Z[i];
-            int nw = gen.waterY(nx, nz);
-            if (nw != DRY && nw >= gen.surfaceY(nx, nz)) wet1++;
+            long gw = gen.groundAndWater(nx, nz);
+            int nw = (int) gw;
+            if (nw != DRY && nw >= (int) (gw >> 32)) wet1++;
         }
         if (wet1 >= (wide ? 1 : 2)) return false;
         int wet2 = 0;
         for (int i = 0; i < 4; i++) {
             int nx = x + SIDE_X[i] * 2, nz = z + SIDE_Z[i] * 2;
-            int nw = gen.waterY(nx, nz);
-            if (nw != DRY && nw >= gen.surfaceY(nx, nz)) wet2++;
+            long gw = gen.groundAndWater(nx, nz);
+            int nw = (int) gw;
+            if (nw != DRY && nw >= (int) (gw >> 32)) wet2++;
         }
         return wet2 < 3;
     }
@@ -540,7 +542,8 @@ final class Trees {
                 int x = gx * GIANT_CELL + 4 + (int) Math.floorMod(r, GIANT_CELL - 8);
                 int z = gz * GIANT_CELL + 4 + (int) Math.floorMod(r >>> 12, GIANT_CELL - 8);
                 if (x >> 4 != cx || z >> 4 != cz || Math.floorMod(r >>> 24, 100) >= 35) continue;
-                int h = gen.surfaceY(x, z), water = gen.waterY(x, z);
+                long gw = gen.groundAndWater(x, z);
+                int h = (int) (gw >> 32), water = (int) gw;
                 if (water != DRY) continue;
                 Surface surface = gen.treeCoverAt(x, z, h, water);
                 if (surface.broadleaf() != Tree.SEQUOIA || surface.trees() <= 0 || !surface.top().is(BlockTags.DIRT)) continue;
@@ -609,7 +612,8 @@ final class Trees {
         int roll = (int) (r & 0xFFFF);
         // Chances in 65536ths: attempts per chunk x 256, as for vanilla's trees.
         if (roll >= mostAdded() * 256 || gen.onlyNamedTrees(x, z)) return null;
-        int h = gen.surfaceY(x, z), water = gen.waterY(x, z);
+        long gw = gen.groundAndWater(x, z);
+        int h = (int) (gw >> 32), water = (int) gw;
         Surface surface = gen.treeCoverAt(x, z, h, water);
         Additions here = additions(surface.biome());
         if (here.trees.length == 0) return null;

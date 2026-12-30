@@ -398,16 +398,17 @@ final class Underground {
 
     /** Whether a block is solid ground as generated, before veins, plants and structures. */
     boolean solid(int x, int y, int z) {
-        int ground = terrain.surfaceY(x, z);
+        long gw = terrain.groundAndWater(x, z);
+        int ground = (int) (gw >> 32);
         if (y > ground) return false;
-        int roof = caveRoofAt(x, z, ground);
+        int roof = caveRoofAt(x, z, ground, (int) gw);
         if (ground - y < roof) return true;
         if (!cave(x, y, z)) return true;
         return roof > 0 && y > caveCeiling(x, z, ground, roof);
     }
-    private int caveRoofAt(int x, int z, int ground) {
+    private int caveRoofAt(int x, int z, int ground, int water) {
         int slope = Math.abs(terrain.surfaceY(x + 1, z) - terrain.surfaceY(x - 1, z)) + Math.abs(terrain.surfaceY(x, z + 1) - terrain.surfaceY(x, z - 1));
-        return caveRoof(x, z, ground, terrain.waterY(x, z), slope);
+        return caveRoof(x, z, ground, water, slope);
     }
 
     /** Depth of a block under its column's ground. */
