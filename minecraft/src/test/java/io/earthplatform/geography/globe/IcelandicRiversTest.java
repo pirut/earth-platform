@@ -126,7 +126,7 @@ class IcelandicRiversTest {
 
     @Test void theBundledDataLoadsWhole() {
         assertEquals(111_696, IcelandicRivers.lineCount());
-        assertEquals(1_312_128, IcelandicRivers.vertexCount());
+        assertEquals(1_312_537, IcelandicRivers.vertexCount());
         assertEquals(1_362, IcelandicRivers.waterfallCount());
     }
 
@@ -297,6 +297,26 @@ class IcelandicRiversTest {
             checked++;
         }
         assertTrue(checked > 10_000, "Only " + checked);
+    }
+
+    /** Two vertices here round to one stored place; the build must keep the wider of their widths. */
+    @Test void aMeasuredWidthSurvivesRounding() {
+        MercatorGrid grid = new MercatorGrid(1);
+        double[] at = grid.toBlock(new GeoPoint(65.6025324, -14.3838560));
+        for (int east = -4; east <= 4; east++) {
+            for (int south = -4; south <= 4; south++) {
+                var here = IcelandicRivers.nearest(grid, at[0] + east, at[1] + south, 10).orElseThrow();
+                assertTrue(here.widthMetres().orElse(0) > 30, east + " " + south + " " + here);
+            }
+        }
+    }
+
+    /** Simplifying a line must not move it off a fall that lies in its channel. */
+    @Test void aFallStaysInItsChannel() {
+        MercatorGrid grid = new MercatorGrid(1);
+        double[] at = grid.toBlock(new GeoPoint(64.416303, -19.132247));
+        var river = IcelandicRivers.covering(grid, at[0], at[1]).orElseThrow();
+        assertTrue(river.distanceMetres() < 1, river.toString());
     }
 
     @Test void everyLineStartsAtItsSmallerEnd() {
