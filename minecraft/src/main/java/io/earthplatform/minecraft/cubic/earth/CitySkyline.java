@@ -80,7 +80,7 @@ final class CitySkyline implements CityHeightSource {
     @Override public int lift(int x, int z, int voxel, int inferred) { return inferred; }
 
     /**
-     * Whether a world's columns are too wide at a level to read the map for, by its scale alone: past some 20 projected
+     * Whether a world's columns are too wide at a level to read the map for, by its scale alone: past some 19 projected
      * metres to a block at level 8. A lot there spans many cells, so its height would be a random one of them, and a
      * column would need more of the map than memory keeps. Those keep the inferred skyline.
      */

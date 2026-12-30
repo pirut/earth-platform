@@ -337,7 +337,7 @@ public final class BuildingHeightMap implements AutoCloseable {
     private void look(Load load) {
         boolean read = false;
         try { read = load.key == FIRST ? layout(true) : read(load.key, 1, true); }
-        catch (RuntimeException unreadable) { /* Not to be had from disk, then. */ }
+        catch (RuntimeException | OutOfMemoryError unreadable) { /* Not to be had from disk, then. */ }
         if (read || closed) finish(load, read);
         else if (source.online()) {
             load.unsaved = true;
