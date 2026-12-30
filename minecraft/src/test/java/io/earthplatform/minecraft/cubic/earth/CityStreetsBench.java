@@ -352,6 +352,7 @@ class CityStreetsBench {
                     t = ((low.x() - bridge.x()) * bz - (low.z() - bridge.z()) * bx) / det, length = Math.hypot(lx, lz), whole = Math.hypot(bx, bz);
             if (!(t >= 0 && t <= 1 && s >= 0 && s <= 1) || bridge.before() + s * whole < 1 || bridge.after() + (1 - s) * whole < 1) continue;
             int least = 99;
+            String where = "";
             double radius = Math.max(1, town.city.streets() == null ? 2 : town.city.streets().design(low, CityPlan.rank(low.kind())).radius - .5);
             for (double a = -12; a <= 12; a += .5) for (double d = -radius; d <= radius; d += .5) {
                 double along = Math.clamp(t * length + a, 0, length), x = low.x() + along * lx / length - d * lz / length, z = low.z() + along * lz / length + d * lx / length;
@@ -360,11 +361,13 @@ class CityStreetsBench {
                         ? town.city.land((int) Math.floor(x), (int) Math.floor(z)) : town.city.streets().field((int) x, (int) z, 1).at(x, z)) + 1, air = 0;
                 while (!free(town, cx, y, cz) && y < 400) y++;
                 while (air < 20 && free(town, cx, y + air, cz)) air++;
-                least = Math.min(least, air);
+                if (air >= least) continue;
+                least = air;
+                where = (cx + town.x0) + " " + (y - 1) + " " + (cz + town.z0) + " under " + town.block(cx, y + air, cz);
             }
             if (least == 99) continue;
             clear.add(least);
-            if (least < 3 && "1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) System.out.printf("low %d at %.0f %.0f %s over %s%n", least, low.x() + t * lx, low.z() + t * lz, bridge, low);
+            if (least < 3 && "1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) System.out.printf("low %d at %s: %s over %s%n", least, where, bridge, low);
         }
         java.util.Collections.sort(clear);
         System.out.println("| " + name + " " + TAG + " | streets under bridges: " + clear.size() + ", least blocks of air over them " + clear + " |");
