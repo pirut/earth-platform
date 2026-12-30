@@ -391,6 +391,55 @@ class FieldRulesTest {
         assertTrue(saved(wheat, 4, Blocks.FARMLAND, 5, Blocks.DANDELION).getBlockState(0, 5, 0).is(Blocks.DANDELION));
     }
 
+    /** How often a saved cube of grass at its top asks a host that answers 503 for elevation, over these many columns. */
+    private static int asks(int columns) throws Exception {
+        try (var world = cropland(49.1, -0.25)) {
+            world.generator.enableFields(wheat(), true);
+            world.terrariumGate = key -> false;
+            LevelChunkSection cube = section();
+            for (int i = 0; i < columns; i++) cube.setBlockState(i & 15, 15, i >> 4, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+            var lacked = new AtomicInteger();
+            world.generator.savedForFar(cube, world.homeX >> 4, 2, world.homeZ >> 4, lacked::incrementAndGet);
+            assertEquals(1, lacked.get());
+            return world.terrariumRequests.get();
+        }
+    }
+
+    @Test void aSavedCubeWaitsForMissingElevationOnceNotOnceAColumn() throws Exception {
+        int one = asks(1);
+        assertTrue(one > 0);
+        assertEquals(one, asks(256));
+    }
+
+    @Test void aSavedCubeAsksOnceForACityPlanThatFails() throws Exception {
+        try (var world = cropland(49.1, -0.25)) {
+            var plans = new AtomicInteger();
+            var city = new EarthGenerator(1234L, biomes, EarthSettings.at(49.1, -0.25), world.tiles, world.cover, null, null) {
+                @Override protected boolean fieldsOpen(int x, int z) {
+                    plans.incrementAndGet();
+                    throw new MissingTerrainException("Awaiting city plan");
+                }
+            };
+            city.enableFields(wheat(), true);
+            int ground = city.surfaceY(world.homeX, world.homeZ);
+            LevelChunkSection cube = section();
+            for (int i = 0; i < 256; i++) cube.setBlockState(i & 15, ground & 15, i >> 4, Blocks.FARMLAND.defaultBlockState(), false);
+            var lacked = new AtomicInteger();
+            city.savedForFar(cube, world.homeX >> 4, ground >> 4, world.homeZ >> 4, lacked::incrementAndGet);
+            assertEquals(1, plans.get());
+            assertEquals(1, lacked.get());
+        }
+    }
+
+    @Test void aCropOnAFieldsFarmlandGoesWhateverTheFieldGrows() {
+        for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.MAIZE, FieldRules.Crop.RAPESEED}) {
+            FieldRules.Plot tall = decided(everywhere(NORMANDY, id(crop), 40), 100, 200);
+            assertTrue(saved(tall, 4, Blocks.FARMLAND, 5, Blocks.CARROTS).getBlockState(0, 5, 0).isAir(), crop.name());
+        }
+        FieldRules.Plot wheat = decided(everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40), 100, 200);
+        assertTrue(saved(wheat, -1, Blocks.AIR, 0, Blocks.CARROTS).getBlockState(0, 0, 0).isAir(), "farmland in the cube below");
+    }
+
     @Test void plantsStandFullGrownOnTheirOwnGroundOnly() {
         for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.BEET, FieldRules.Crop.POTATOES}) {
             LevelChunkSection section = section();

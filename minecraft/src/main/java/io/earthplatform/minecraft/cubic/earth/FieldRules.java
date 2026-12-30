@@ -644,10 +644,14 @@ final class FieldRules {
         }
         if (decided.plant() == null || !sown(decided.plant()) || soil != null && !tilled && !soil.is(decided.soil())) return false;
         boolean stood = false;
+        // On the field's farmland, here or in the cube below, any crop goes, whatever was planted there since.
+        if (stem && (tilled || soil == null && decided.soil() == Blocks.FARMLAND) && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock) {
+            cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
+            stood = true;
+        }
         if (decided.above() == null) {
-            // A crop by its kind, whatever its age; on the field's farmland any crop, whatever was planted there since.
-            if (stem && (cube.getBlockState(x, foot, z).is(decided.plant().getBlock())
-                    || tilled && cube.getBlockState(x, foot, z).getBlock() instanceof CropBlock)) {
+            // A crop by its kind, whatever its age.
+            if (stem && cube.getBlockState(x, foot, z).is(decided.plant().getBlock())) {
                 cube.setBlockState(x, foot, z, Blocks.AIR.defaultBlockState(), false);
                 stood = true;
             }

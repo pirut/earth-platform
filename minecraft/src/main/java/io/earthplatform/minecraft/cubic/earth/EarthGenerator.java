@@ -6003,7 +6003,8 @@ public class EarthGenerator extends SurfaceGenerator {
      * Fields in an edited cube show their colour from far off, as the generated ground does ({@link FieldRules#saved}).
      * Every edited cube near a player passes through here, so it asks only what a column could show: never for the
      * cube column's near column, and nothing at all for plain grass below the cube's top. Where data is missing it says
-     * so through {@code lacking} and goes on.
+     * so through {@code lacking} and leaves the rest of the cube as it is: the far column is made again, and every
+     * other column would only wait out the same missing data.
      */
     @Override public LevelChunkSection savedForFar(LevelChunkSection cube, int cubeX, int cubeY, int cubeZ, Runnable lacking) {
         FieldRules rules = fields;
@@ -6021,6 +6022,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 changed |= FieldRules.saved(cube, i, ground - y0, () -> savedPlot(rules, x, z, ground, lacking), () -> rules.patch(x, z, plains));
             } catch (MissingTerrainException missing) {
                 lacking.run();
+                break;
             }
         }
         if (changed) cube.recalcBlockCounts();
