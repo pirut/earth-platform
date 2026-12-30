@@ -161,9 +161,9 @@ class CanopySourceTest {
         }
     }
 
-    @Test void aLongFlightRemembersOnlySoMuch() throws Exception {
+    @Test void aLongFlightRemembersOnlySoMuch(@TempDir Path cache) throws Exception {
         HttpServer server = CanopyFile.serve(CanopyFile.bytes(), () -> 206);
-        try (CanopySource canopy = new CanopySource(base(server), null, true, 4, 4, Duration.ofSeconds(5))) {
+        try (CanopySource canopy = new CanopySource(base(server), cache, true, 4, 4, Duration.ofSeconds(5))) {
             // Every block of one file at its two finest overviews: more than are remembered.
             for (int overview = 0; overview < 2; overview++) {
                 int across = 64 >> overview;

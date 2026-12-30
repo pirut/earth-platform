@@ -222,6 +222,7 @@ class EarthForestV2Test {
                             at.world.tiles, at.world.cover, at.climate, null);
                     earth.enableForestV2();
                     earth.data(canopy, false, false);
+                    CanopyFile.forgetRefusals(canopy);
                     Callable<List<Integer>> read = () -> {
                         int near, far;
                         if (nearFirst) {
