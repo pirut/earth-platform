@@ -8,11 +8,15 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SwissAlti3dElevationTest {
+    /** Before the folder goes: a tile read ahead may still be saved to it. */
+    @AfterEach void settle() { GlobeForTests.settle(); }
+
     @TempDir Path cache;
 
     @Test void projectionMatchesIndependentLv95Coordinates() {

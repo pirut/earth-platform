@@ -65,6 +65,7 @@ public class MapterhornElevationTest {
     }
 
     @AfterEach void stop() {
+        GlobeForTests.settle();
         HostBackoff.clear(base);
         server.stop(0);
         threads.shutdownNow();
