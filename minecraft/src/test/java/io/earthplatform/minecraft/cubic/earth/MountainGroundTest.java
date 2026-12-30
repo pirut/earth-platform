@@ -343,6 +343,126 @@ class MountainGroundTest {
         assertEquals(shares[0], shares[1], 0.02);
     }
 
+    @Test void theRaggedEdgeIsTheSameOnBothSidesOfHome() throws Exception {
+        // A default world has just one metre a block at home and a hair more or less north and south of it.
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 3500,
+                (dx, dz) -> Math.floorMod(dz, 400) < 200 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            for (int voxel = 1; voxel <= 16; voxel *= 2) for (int y : new int[] {3500, 700}) {
+                double[] share = new double[2];
+                int[] all = new int[2];
+                for (int row = -10; row < 10; row++) for (int in = 1; in < 14; in += 3) for (int dx = -2000; dx < 2000; dx += 17) {
+                    int side = row < 0 ? 0 : 1;
+                    Surface s = at(world, dx, row * 400 + in, y, voxel);
+                    all[side]++;
+                    if (y == 700 ? ROCK.contains(s.top().getBlock()) : s.under().is(Blocks.PACKED_ICE)) share[side]++;
+                }
+                for (int side = 0; side < 2; side++) share[side] /= all[side];
+                seen.append("voxel ").append(voxel).append(y == 700 ? " rock " : " snow ").append(Arrays.toString(share)).append('\n');
+                worst = Math.max(worst, Math.abs(share[0] - share[1]));
+            }
+        }
+        System.out.println("north and south of home\n" + seen);
+        assertTrue(worst < 0.06, seen::toString);
+    }
+
+    @Test void oneStrayPixelMakesNoMoraineAtAnyVoxelOrScale() throws Exception {
+        StringBuilder seen = new StringBuilder();
+        double worst = 0;
+        for (int metres : new int[] {1, 4}) for (int voxel = 1; voxel <= 64; voxel *= 4) {
+            // As large as the pixel the voxel reads, and the pixels far apart.
+            int size = (int) (9.27 * (1 << Math.max(0, (int) Math.floor(Math.log(voxel * metres / 9.27) / Math.log(2)))) / metres), apart = Math.max(400, 12 * voxel);
+            double[] shares = new double[2];
+            for (int k = 0; k < 2; k++) {
+                int stray = k;
+                EarthSettings home = EarthSettings.at(46, 8);
+                try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, new EarthSettings(46, 8, home.metresPerBlock() * metres), (dx, dz) -> 1500 - 0.05 * dx,
+                        (dx, dz) -> stray == 1 && Math.floorMod(dx, apart) < size && Math.floorMod(dz, apart) < size ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
+                    world.generator.enableAlpineFaces();
+                    world.generator.enableReliefV3();
+                    int hits = 0, all = 0, wide = size + 2 * Math.max(72 / metres, 77 * voxel / 64), step = Math.max(1, wide / 28);
+                    for (int gx = -4; gx < 4; gx++) for (int gz = -4; gz < 4; gz++) for (int dx = 0; dx < wide; dx += step) for (int dz = 0; dz < wide; dz += step) {
+                        int x = gx * apart + dx - (wide - size) / 2, z = gz * apart + dz - (wide - size) / 2;
+                        Surface s = at(world, x, z, 700, voxel);
+                        if (!s.under().is(Blocks.PACKED_ICE)) continue;
+                        all++;
+                        if (ROCK.contains(s.top().getBlock())) hits++;
+                    }
+                    shares[k] = (double) hits / all;
+                }
+            }
+            seen.append(metres).append(" m a block, voxel ").append(voxel).append(' ').append(Arrays.toString(shares)).append('\n');
+            worst = Math.max(worst, Math.abs(shares[1] - shares[0]));
+        }
+        System.out.println("rock round no pixel and one\n" + seen);
+        assertTrue(worst < 0.02, seen::toString);
+    }
+
+    @Test void gentleIceBesideWaterIsNoRock() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, -74.5, 0.5, (dx, dz) -> 30, (dx, dz) -> dz < 0 ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.WATER)) {
+            world.generator.enableAlpineFaces();
+            world.generator.enableReliefV3();
+            assertEquals(WorldCoverSource.WATER, world.generator.cover(world.homeX, world.homeZ + 60, 1));
+            for (int voxel = 1; voxel <= 16; voxel *= 2) for (int dx = -400; dx < 400; dx += 5) for (int dz = -40; dz < -8 - voxel; dz += 3)
+                assertTrue(at(world, dx, dz, EarthGenerator.SEA + 30, voxel).under().is(Blocks.PACKED_ICE), "ice beside water at voxel " + voxel);
+        }
+    }
+
+    @Test void aSteepFrontWarmsAsTheGlacierBesideItDoes() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 78, 16, (dx, dz) -> 300 - 1.6 * dx, (dx, dz) -> WorldCoverSource.SNOW_AND_ICE)) {
+            EarthGenerator earth = world.generator;
+            earth.enableAlpineFaces();
+            earth.enableReliefV3();
+            StringBuilder seen = new StringBuilder();
+            double before = 0, jump = 0, cold = -1;
+            boolean blue = true;
+            for (double warmest : new double[] {-1, -0.01, 0.01, 1, 2.3, 2.45, 2.8, 3.3}) {
+                var local = new EarthGenerator.Local(ClimateZone.TUNDRA, -6, warmest, 500, ClimateSource.ET);
+                int rock = 0, ice = 0, all = 0;
+                for (int dx = -60; dx < 60; dx += 2) for (int dz = -300; dz < 300; dz += 7, all++) {
+                    Block top = earth.covered(WorldCoverSource.SNOW_AND_ICE, world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + 200, local, 1.6, 50, 4, 1).top().getBlock();
+                    if (ROCK.contains(top)) rock++;
+                    if (top == Blocks.BLUE_ICE) ice++;
+                }
+                double share = (double) rock / all;
+                seen.append(warmest).append(" C rock ").append(share).append(" blue ").append((double) ice / all).append('\n');
+                if (cold < 0) cold = ice;
+                // All ice while it is too cold to melt, and no step to bare rock at 0 C.
+                if (warmest < 2.375) blue &= rock == 0 && ice == cold && ice > all / 2;
+                jump = Math.max(jump, share - before);
+                before = share;
+            }
+            System.out.println("steep front\n" + seen);
+            assertTrue(blue && jump < 0.15, seen::toString);
+        }
+    }
+
+    @Test void smallIceKeepsItsMiddle() throws Exception {
+        double[] ice = new double[6];
+        for (int k = 0; k < 6; k++) {
+            boolean round = k < 3;
+            double half = new int[] {40, 60, 100, 30, 45, 75}[k];
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 1500 - 0.05 * dx, (dx, dz) ->
+                    Math.hypot(round ? Math.floorMod(dx, 500) - 250 : 0, Math.floorMod(dz, 500) - 250) < half ? WorldCoverSource.SNOW_AND_ICE : WorldCoverSource.BARE)) {
+                world.generator.enableAlpineFaces();
+                world.generator.enableReliefV3();
+                int all = 0;
+                for (int gx = -5; gx < 5; gx++) for (int gz = -5; gz < 5; gz++) for (int dx = 0; dx < 500; dx += round ? 5 : 21) for (int dz = 0; dz < 500; dz += 5) {
+                    if (Math.hypot(round ? dx - 250 : 0, dz - 250) >= half) continue;
+                    all++;
+                    Block top = at(world, gx * 500 + dx, gz * 500 + dz, 700, 1).top().getBlock();
+                    if (Set.of(Blocks.CALCITE, Blocks.DIORITE, Blocks.PACKED_ICE, Blocks.BLUE_ICE, Blocks.SNOW_BLOCK).contains(top)) ice[k]++;
+                }
+                ice[k] /= all;
+            }
+        }
+        System.out.println("ice on round patches of 80, 120 and 200 m and tongues of 60, 90 and 150 m " + Arrays.toString(ice));
+        for (double share : ice) assertTrue(share > 0.45, Arrays.toString(ice));
+    }
+
     @Test void missingCoverIsNoWallAndPolarIceFrontsStayIce() throws Exception {
         try (var gap = tongue(400, 1, WorldCoverSource.NO_DATA); var open = tongue(4000, 1, WorldCoverSource.BARE)) {
             assertEquals(wallToWall(open, 400, 1, 1)[0], wallToWall(gap, 400, 1, 1)[0], 0.03, "the map's end is not a side");
