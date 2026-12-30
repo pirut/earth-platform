@@ -307,6 +307,56 @@ class CitySourceTest {
         }
     }
 
+    /** One lookup has one time budget: tries, and the replies before it, all count. */
+    @Test void aCityTileTakesNoLongerThanItsBudget(@TempDir Path cache) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
+        var count = new AtomicInteger();
+        // 0: no reply to the tile. 1: a body that stops. 2: an edition that takes 2 s, and a tile that trickles for ever.
+        var kind = new AtomicInteger();
+        server.createContext("/planet/", request -> {
+            boolean latest = request.getRequestURI().getPath().endsWith("latest");
+            byte[] edition = "/planet/20260102_000000_pt/".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (request) {
+                if (!latest) count.incrementAndGet();
+                if (!latest && kind.get() == 0) Thread.sleep(3000);
+                request.sendResponseHeaders(200, latest ? edition.length : 100_000);
+                var out = request.getResponseBody();
+                if (latest) {
+                    for (byte b : edition) { out.write(b); out.flush(); if (kind.get() == 2) Thread.sleep(2000 / edition.length); }
+                    out.close();
+                    return;
+                }
+                out.write(new byte[100]);
+                out.flush();
+                if (kind.get() == 1) Thread.sleep(3000);
+                for (int i = 0; i < 400; i++) { out.write(0); out.flush(); Thread.sleep(50); }
+            } catch (InterruptedException stopped) { throw new IOException(stopped); }
+        });
+        server.start();
+        // The timeout here is 0.4 s for the real 12, so 4.4 s in all.
+        try {
+            int[] tries = {2, 2, 1};
+            long[] least = {1200, 1200, 4000}, most = {2500, 2500, 5500};
+            for (int k = 0; k < 3; k++) {
+                kind.set(k);
+                count.set(0);
+                HostBackoff.clear(uri);
+                var tiles = new CityTiles(cache, uri, true, false, java.time.Duration.ofMillis(400));
+                long start = System.nanoTime();
+                var failed = assertThrows(MissingTerrainException.class, () -> tiles.at(5,7));
+                long took = (System.nanoTime() - start) / 1_000_000;
+                assertEquals(tries[k], count.get(), "tries of kind " + k);
+                assertTrue(took >= least[k] && took < most[k], "kind " + k + " took " + took + " ms");
+                if (k > 0) assertTrue(failed.getMessage().endsWith("City tile response stalled"), failed.getMessage());
+            }
+        } finally {
+            server.stop(0);
+            HostBackoff.clear(uri);
+        }
+    }
+
     @Test void aReplyThatBeganSaysTheCityHostIsUp(@TempDir Path cache) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");

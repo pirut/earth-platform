@@ -699,7 +699,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         // Three tries for ordinary failures; a host asking us to slow down is waited out a few more times.
         for (int attempt = 0, slowed = 0; attempt < 3; attempt++) {
             if (attempt > 0) Thread.sleep(250L << attempt);
-            LineLimit.LINE.acquire(transfers, uri, "Elevation tiles");
+            LineLimit.LINE.acquire(transfers, uri, "Elevation tiles", slowed > 0);
             long begun = HostBackoff.clock();
             try {
                 long start = System.nanoTime();
@@ -711,7 +711,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 int status = response.statusCode();
                 byte[] body;
                 InputStream rawBody = response.body();
-                BodyDeadline deadline = new BodyDeadline(rawBody, timeout);
+                BodyDeadline deadline = new BodyDeadline(rawBody, timeout, uri);
                 try (rawBody; InputStream stream = deadline.stream()) {
                     // Error replies are small; a body past the cap is refused below, not held.
                     body = stream.readNBytes(MAX_TILE_BYTES + 1);
@@ -726,7 +726,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                     deadline.close();
                 }
                 if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, "Elevation tiles", "HTTP " + status);
-                else HostBackoff.answered(uri);
+                else HostBackoff.answered(uri, status);
                 if (status == 200) {
                     downloads.incrementAndGet();
                     Downloads.count("Elevation tiles", body.length, System.nanoTime() - start);
@@ -736,7 +736,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 if (status == 403 || status == 404) throw new MissingTerrainException("Elevation tile not available (" + status + "): " + uri);
                 last = new IOException("HTTP " + status + " for " + uri);
                 if (HostBackoff.slowDown(status) && ++slowed < HostBackoff.ATTEMPTS) {
-                    HostBackoff.pause(uri, response, slowed, "Elevation tiles");
+                    HostBackoff.pause(uri, response, slowed, "Elevation tiles", begun);
                     attempt--;
                 }
             } catch (InterruptedIOException interrupted) {

@@ -230,7 +230,7 @@ final class RangeFiles implements AutoCloseable {
         for (int attempt = 0, slowed = 0; attempt < TRIES; attempt++) {
             checkEdition();
             if (attempt > 0) Thread.sleep(250L << attempt);
-            LineLimit.LINE.acquire(transfers, uri, what);
+            LineLimit.LINE.acquire(transfers, uri, what, slowed > 0);
             long begun = HostBackoff.clock();
             try {
                 gate.pass();
@@ -240,7 +240,7 @@ final class RangeFiles implements AutoCloseable {
                 HostBackoff.heard(uri);
                 LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                 InputStream rawStream = response.body();
-                BodyDeadline bodyDeadline = new BodyDeadline(rawStream, timeout);
+                BodyDeadline bodyDeadline = new BodyDeadline(rawStream, timeout, uri);
                 try (rawStream; InputStream bodyStream = bodyDeadline.stream()) {
                     int status = response.statusCode();
                     if (status == 206 || status == 200) {
@@ -267,7 +267,7 @@ final class RangeFiles implements AutoCloseable {
                                 bodyStream);
                         // A stream closed by the deadline can read as a clean end: never pass a cut body on as whole.
                         if (bodyDeadline.timedOut()) throw new IOException("Body cut by the deadline");
-                        HostBackoff.answered(uri);
+                        HostBackoff.answered(uri, status);
                         downloads.incrementAndGet();
                         Downloads.count(what, body.length, System.nanoTime() - start);
                         return FetchResult.ok(body);
@@ -277,7 +277,7 @@ final class RangeFiles implements AutoCloseable {
                     // "No such range" from a file that should hold it: a caller tracking the file's version wants to know.
                     if (status == 416) check.accept(response);
                     if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, what, "HTTP " + status);
-                    else HostBackoff.answered(uri);
+                    else HostBackoff.answered(uri, status);
                     if (status == 404) return FetchResult.NOT_FOUND;
                     if (status == 403) {
                         HostBackoff.refused(uri, what);
@@ -285,7 +285,7 @@ final class RangeFiles implements AutoCloseable {
                     }
                     last = new IOException("HTTP " + status + " for " + uri);
                     if (HostBackoff.slowDown(status) && ++slowed < HostBackoff.ATTEMPTS) {
-                        HostBackoff.pause(uri, response, slowed, what);
+                        HostBackoff.pause(uri, response, slowed, what, begun);
                         attempt--;
                     }
                 } catch (IOException bodyFailure) {

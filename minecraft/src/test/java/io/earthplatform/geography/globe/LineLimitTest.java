@@ -103,7 +103,7 @@ class LineLimitTest {
             Semaphore transfers = new Semaphore(1);
             running(LineLimit.OPEN);
             var admitted = CompletableFuture.supplyAsync(() -> {
-                try { line.acquire(transfers, uri, "Test"); return System.nanoTime(); }
+                try { line.acquire(transfers, uri, "Test", false); return System.nanoTime(); }
                 catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
             }, Executors.newVirtualThreadPerTaskExecutor());
             hosts.until(() -> transfers.availablePermits() == 0);
@@ -150,6 +150,70 @@ class LineLimitTest {
         }
     }
 
+    /** Nobody waits on and on for a host that asks for pause after pause: about as long as one transfer's own pauses, for all. */
+    @Test
+    void aHostThatOnlyEverAsksForPausesFailsAllWaitersSoon() throws Exception {
+        AtomicLong asked = new AtomicLong();
+        assertEquals(0, served(64, 30, () -> { asked.incrementAndGet(); return false; }));
+        assertTrue(asked.get() < 5 * 64, "asked " + asked);
+    }
+
+    /** One that lets some through between its pauses serves everyone in the end. */
+    @Test
+    void aHostThatLetsTwentyASecondThroughServesAll() throws Exception {
+        long[] window = {System.nanoTime(), 0};
+        assertEquals(64, served(64, 60, () -> {
+            synchronized (window) {
+                long at = System.nanoTime();
+                if (at - window[0] >= 1_000_000_000L) { window[0] = at; window[1] = 0; }
+                return ++window[1] <= 20;
+            }
+        }));
+    }
+
+    /** After pauses in a row a new transfer still gets its try, and finds the host recovered. */
+    @Test
+    void aHostThatHasStoppedPausingIsFound() throws Exception {
+        try (Hosts hosts = new Hosts(); RangeFiles files = new RangeFiles("Test", "test", "test-line-io", 2, Duration.ofSeconds(5))) {
+            for (int i = 0; i <= HostBackoff.ATTEMPTS; i++) { Thread.sleep(2); hosts.pause(hosts.uri("")); }
+            assertThrows(io.earthplatform.geography.MissingTerrainException.class,
+                    () -> line.acquire(new Semaphore(1), hosts.uri(""), "Test", true), "one that has waited before");
+            assertEquals(4, files.fetch(hosts.uri("file"), 0, 4).length);
+            hosts.pause(hosts.uri(""));
+            line.acquire(new Semaphore(1), hosts.uri(""), "Test", true);
+            line.leave();
+        }
+    }
+
+    /** How many of so many transfers over 8 permits a host serves that says 200 or 429 as told; all are over within the seconds given. */
+    private static int served(int callers, int seconds, java.util.function.BooleanSupplier lets) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", request -> {
+            boolean let = lets.getAsBoolean();
+            request.sendResponseHeaders(let ? 200 : 429, let ? 4 : -1);
+            try (var out = request.getResponseBody()) { if (let) out.write(new byte[4]); }
+        });
+        server.start();
+        long start = System.nanoTime();
+        int served = 0;
+        try (RangeFiles files = new RangeFiles("Test", "test", "test-line-io", 8, Duration.ofSeconds(5)); var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var asked = new java.util.ArrayList<java.util.concurrent.Future<byte[]>>();
+            for (int i = 0; i < callers; i++) { int n = i; asked.add(threads.submit(() -> files.fetch(uri.resolve("/" + n), 0, 4))); }
+            for (var one : asked) {
+                try { one.get(Math.max(1, seconds - (System.nanoTime() - start) / 1_000_000_000L), TimeUnit.SECONDS); served++; }
+                catch (java.util.concurrent.ExecutionException failed) { assertInstanceOf(io.earthplatform.geography.MissingTerrainException.class, failed.getCause()); }
+                catch (java.util.concurrent.TimeoutException late) { threads.shutdownNow(); fail("still waiting after " + seconds + " s"); }
+            }
+        } finally {
+            HostBackoff.clear(uri);
+            server.stop(0);
+        }
+        System.out.println(served + " of " + callers + " served, all over after " + (System.nanoTime() - start) / 1_000_000 + " ms");
+        return served;
+    }
+
     /** A local server that notes when it was first asked, and asks for a second's pause at {@code /pause}. */
     private static final class Hosts implements AutoCloseable {
         final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -181,7 +245,7 @@ class LineLimitTest {
             var reply = HttpClient.newHttpClient().send(HttpRequest.newBuilder(uri("pause")).build(), HttpResponse.BodyHandlers.discarding());
             // The pause is kept in whole milliseconds.
             long until = System.nanoTime() + 995_000_000L;
-            HostBackoff.pause(uri, reply, 1, "Test");
+            HostBackoff.pause(uri, reply, 1, "Test", HostBackoff.clock());
             return until;
         }
 

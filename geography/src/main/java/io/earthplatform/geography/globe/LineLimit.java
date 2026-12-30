@@ -44,11 +44,12 @@ final class LineLimit {
     /**
      * Waits for a source's own turn and for room on the line, and out any pause the host asked for, also one it asked for
      * meanwhile: then both are given back, to be queued for again after it. Throws, holding neither, while the host is
-     * down. Every return is followed by one {@link #release}.
+     * down, or once it has asked for pause after pause while this waited ({@code waited}: also in an earlier try). Every
+     * return is followed by one {@link #release}.
      */
-    void acquire(Semaphore transfers, URI uri, String what) throws InterruptedException {
+    void acquire(Semaphore transfers, URI uri, String what, boolean waited) throws InterruptedException {
         while (true) {
-            HostBackoff.await(uri);
+            waited |= HostBackoff.await(uri, what, waited);
             HostBackoff.reachable(uri, what);
             transfers.acquire();
             try { enter(); }
