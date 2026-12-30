@@ -46,6 +46,10 @@
    "thanks": "Thank you to the European Space Agency and the WorldCover consortium for this open map of the whole planet."
   },
   {
+   "name": "Building heights far away: WSF 3D",
+   "thanks": "Thank you to the German Aerospace Center (DLR) and the World Settlement Footprint team for measuring the height of the world's cities and sharing the map openly."
+  },
+  {
    "name": "Climate: CHELSA",
    "thanks": "Thank you to Dirk Karger and the CHELSA team at WSL for these climatologies, released free for anyone to use."
   },
