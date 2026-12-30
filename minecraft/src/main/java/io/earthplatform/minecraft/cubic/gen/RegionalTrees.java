@@ -52,6 +52,11 @@ public final class RegionalTrees {
 
     static final int VARIANTS = 8;
 
+    /** Whether a dwarf pine's mat creeps over a top: soil, never rock, scree or sand. */
+    public static boolean matSoil(BlockState top) {
+        return top.is(Blocks.GRASS_BLOCK) || top.is(Blocks.MOSS_BLOCK) || top.is(Blocks.DIRT) || top.is(Blocks.COARSE_DIRT) || top.is(Blocks.PODZOL);
+    }
+
     /** Voxel width in blocks from which {@link Species#DWARF_PINE} is flat dark ground and no longer a tree. */
     public static final int FLAT_MATS = 2;
 

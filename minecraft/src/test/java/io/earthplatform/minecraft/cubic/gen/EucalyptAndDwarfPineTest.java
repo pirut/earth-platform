@@ -515,6 +515,48 @@ class EucalyptAndDwarfPineTest {
         }
     }
 
+    /** Mats stop at the bank of a pond and the edge of rock, needles and snow alike, also where a cube's border runs through. */
+    @Test void dwarfPineCreepsOverDrySoilOnly() {
+        var biomes = SurfacePacketFixtures.biomes();
+        var snowy = biomes.getHolderOrThrow(Biomes.SNOWY_TAIGA);
+        var dirt = Blocks.DIRT.defaultBlockState();
+        var turf = new Surface(snowy, Blocks.GRASS_BLOCK.defaultBlockState(), dirt, 170, 10, 0, 0, 0, false);
+        var rock = new Surface(snowy, Blocks.STONE.defaultBlockState(), Blocks.STONE.defaultBlockState(), 0, 0, 0, 0, 0, false);
+        // A pond a block or two deep, full to its bank, and a strip of rock, each across the cube borders at 0 and 16.
+        java.util.function.BiPredicate<Integer, Integer> pond = (x, z) -> x >= -5 && x < 6 && z >= -5 && z < 6, strip = (x, z) -> x >= 14 && x < 18;
+        int[] asked = new int[1];
+        var gen = new SurfaceGenerator(0, biomes, RandomSource.create(0)) {
+            @Override protected boolean customTrees() { return true; }
+            @Override protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface s, Tree k, long roll) { return Species.DWARF_PINE; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = pond.test(x, z) ? 64 - (x & 1) : 65; out[1] = pond.test(x, z) ? 65 : DRY; }
+            @Override protected Surface surface(int x, int z, int ground, int water, int slope) { asked[0]++; return strip.test(x, z) ? rock : pond.test(x, z) ? new Surface(snowy, dirt, dirt, 0, 0, 0, 0, 0, false) : turf; }
+            @Override public String id() { return "test_pond"; }
+            @Override public int seaLevel() { return 63; }
+            @Override protected int shoreLevel() { return 63; }
+            @Override protected boolean emeralds(int maxGround) { return false; }
+        };
+        Map<BlockPos, String> whole = new HashMap<>(), cut = new HashMap<>();
+        new Trees(gen).place(-32, 48, -32, 31, 95, 31, false, (x, y, z, state, k) -> whole.put(new BlockPos(x, y, z), state.toString()));
+        for (int cx = 1; cx >= -2; cx--) for (int cy = 3; cy < 6; cy++) for (int cz = 1; cz >= -2; cz--) {
+            int x0 = cx << 4, y0 = cy << 4, z0 = cz << 4;
+            new Trees(gen).place(x0, y0, z0, x0 + 15, y0 + 15, z0 + 15, false, (x, y, z, state, k) -> cut.put(new BlockPos(x, y, z), state.toString()));
+        }
+        assertEquals(whole, cut);
+        long atBank = whole.keySet().stream().filter(p -> pond.test(p.getX() - 1, p.getZ()) || pond.test(p.getX() + 1, p.getZ()) || strip.test(p.getX() - 1, p.getZ()) || strip.test(p.getX() + 1, p.getZ())).count();
+        assertTrue(atBank > 20, "mats reach the edges: " + atBank);
+        assertTrue(whole.values().stream().anyMatch(s -> s.contains("minecraft:snow")), "snow lies on them");
+        assertEquals(List.of(), whole.keySet().stream().filter(p -> pond.test(p.getX(), p.getZ())).toList(), "in the pond");
+        assertEquals(List.of(), whole.keySet().stream().filter(p -> strip.test(p.getX(), p.getZ())).toList(), "on the rock");
+        // Voxels of two blocks and more draw no mats, so planting them for those asks nothing of the ground under them.
+        var trees = new Trees(gen);
+        trees.place(-32, 48, -32, 31, 95, 31, false, false, (x, y, z, state, k) -> { throw new AssertionError("a mat afar"); });
+        int planting = asked[0];
+        trees.place(-32, 48, -32, 31, 95, 31, false, false, (x, y, z, state, k) -> {});
+        assertEquals(planting, asked[0]);
+        trees.place(-32, 48, -32, 31, 95, 31, false, (x, y, z, state, k) -> {});
+        assertTrue(asked[0] > planting + 100, "the soil is asked for when the mats are drawn: " + (asked[0] - planting));
+    }
+
     /** Far terrain knows a tree by its kind alone, so what a kind may grow has to have that kind's leaves. */
     @Test void aKindOnlyGrowsShapesWithItsOwnLeaves() {
         for (Species species : Species.values()) {

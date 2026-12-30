@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.DoubleBinaryOperator;
 import javax.annotation.Nullable;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.biome.Biome;
@@ -1011,6 +1012,134 @@ class EarthRegionalWoodsTest {
             System.out.println("Podzol on the high steppe: " + before + " before, " + podzol + " now");
             assertTrue(before > 60, "the fixture has it in v1: " + before);
             assertEquals(0, podzol);
+        }
+    }
+
+    /** Leaves on top of far columns round home, in percent. */
+    private static double farCrowns(Forest at, EarthGenerator earth, int level) {
+        int seen = 0, all = 0;
+        for (int cx = at.x - 256 >> 4 + level; cx <= at.x + 255 >> 4 + level; cx++) for (int cz = at.z - 256 >> 4 + level; cz <= at.z + 255 >> 4 + level; cz++) {
+            FarColumn far = new FarColumn();
+            earth.farColumn(level, cx, cz, far);
+            for (int i = 0; i < 256; i++) for (int y = far.sections.size() * 16 - 1; y >= 0; y--) {
+                LevelChunkSection section = far.sections.get(y >> 4);
+                BlockState state = section == null ? null : section.getBlockState(i & 15, y & 15, i >> 4);
+                if (state == null || state.isAir()) continue;
+                all++;
+                if (state.getBlock() instanceof LeavesBlock) seen++;
+                break;
+            }
+        }
+        return 100.0 * seen / all;
+    }
+
+    /** Beech climbs to the tree line, whatever climate zone the mountain has by then, and stands there near and far alike. */
+    @Test void newZealandsForestIsClosedUpToTheTreeLine() throws Exception {
+        record Place(String name, double lat, double lon, double mean, double warmest, int koppen, int height) {}
+        // The climate map gives its temperatures at 200 m.
+        for (Place p : List.of(new Place("Craigieburn", -43.15, 171.71, 5.5, 10.4, ClimateSource.CFC, 1100), new Place("Kepler", -45.42, 167.60, 4.5, 9.3, ClimateSource.ET, 900),
+                new Place("Lewis Pass", -42.38, 172.40, 6, 11, ClimateSource.DFC, 1000), new Place("just under the line", -45.42, 167.60, 1.5, 6.4, ClimateSource.ET, 1100),
+                new Place("over the line", -45.42, 167.60, 0.5, 5.4, ClimateSource.ET, 1300)))
+            for (double rise : new double[]{0, 0.5}) try (Forest at = new Forest(p.lat, p.lon, p.mean + (p.height - 200) * 0.0065, p.warmest + (p.height - 200) * 0.0065, 2500, p.koppen, WorldCoverSource.TREE_COVER,
+                    (dx, dz) -> p.height - rise * Math.max(-40, Math.min(40, dz)), EarthShorelineTest.biomes)) {
+                EarthGenerator earth = at.generator(2, (cx, cz) -> 0);
+                boolean over = p.name.equals("over the line");
+                if (rise == 0) assertEquals(p.warmest, earth.local(at.x, at.z, EarthGenerator.SEA + p.height).warmest(), 0.3, p + " is that cold");
+                int wooded = 0, all = 0;
+                for (int dx = -90; dx < 90; dx += 9) for (int dz = -90; dz < 90; dz += 9) {
+                    int x = at.x + dx, z = at.z + dz, y = earth.surfaceY(x, z);
+                    Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null);
+                    all++;
+                    if (near.trees() > 50 && earth.canopy(x, z) > 0) wooded++;
+                    for (int voxel : new int[]{2, 4, 8}) {
+                        assertEquals(near.trees() > 0, earth.surface(x, z, y, Integer.MIN_VALUE, 0, voxel, null).trees() > 0, p + " voxel " + voxel);
+                        // 0 here would quarter the far crowns.
+                        if (near.trees() > 0) assertEquals(earth.canopy(x, z) > 0, earth.farCanopy(x, z, voxel) > 0, p + " rise " + rise + " voxel " + voxel);
+                    }
+                }
+                double far = rise == 0 ? farCrowns(at, earth, 3) : Double.NaN;
+                System.out.println(p.name + ", rise " + rise + ": " + wooded + " of " + all + " columns closed forest; at voxel 8 " + far + "% under crowns");
+                assertEquals(over ? 0 : all, wooded, p + " rise " + rise);
+                if (rise == 0) assertTrue(over ? far == 0 : far > 60, p + ": " + far);
+            }
+    }
+
+    /** A clearfell in a pine plantation stays open, near and far, while the native woods beside it are closed. */
+    @Test void kaingaroasClearfellsStayOpen() throws Exception {
+        try (Forest at = new Forest(-38.4, 176.6, 11, 17, 1400, ClimateSource.CFB)) {
+            EarthGenerator v1 = at.generator(1, (cx, cz) -> 0), v2 = at.generator(2, (cx, cz) -> 0);
+            v1.enableForestTypes();
+            v2.enableForestTypes();
+            int pines = 0, others = 0;
+            for (int dx = -800; dx <= 800; dx += 40) for (int dz = -800; dz <= 800; dz += 40) {
+                int x = at.x + dx, z = at.z + dz, y = v2.surfaceY(x, z);
+                boolean pine = at.surface(v1, x, z).spruce() >= 9;
+                for (int voxel : new int[]{1, 2, 8}) {
+                    int trees = v2.surface(x, z, y, Integer.MIN_VALUE, 0, voxel, null).trees();
+                    assertTrue(pine ? trees == 0 : trees > 50, (pine ? "plantation" : "native") + " voxel " + voxel + ": " + trees);
+                }
+                assertEquals(!pine, v2.farCanopy(x, z, 8) > 0);
+                if (pine) pines++; else others++;
+            }
+            System.out.println("Kaingaroa read as bare: " + pines + " columns of plantation open, " + others + " of native forest closed");
+            assertTrue(pines > 200 && others > 200, pines + " " + others);
+        }
+    }
+
+    /** Moss lies on turf only, never green in the relief's rock and scree. */
+    @Test void noMossLiesInTheReliefsRock() throws Exception {
+        for (double rise : new double[]{0.2, 0.85, 0.95})
+            try (Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.GRASSLAND,
+                    (dx, dz) -> Math.max(1300, Math.min(2300, 1800 + rise * dx)), EarthShorelineTest.biomes)) {
+                EarthGenerator plain = alps.generator(2, (cx, cz) -> 2), earth = alps.generator(2, (cx, cz) -> 2);
+                earth.enableReliefV2();
+                int before = 0, slope = (int) Math.round(rise * 2);
+                // Columns of moss and of turf, and how many of them have rock on three sides.
+                int[] moss = new int[2], turf = new int[2];
+                for (int dx = -150; dx < 150; dx++) for (int dz = -60; dz < 60; dz++) {
+                    int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                    if (plain.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null).top().is(Blocks.MOSS_BLOCK)) before++;
+                    BlockState here = earth.surface(x, z, y, Integer.MIN_VALUE, slope, 1, null).top();
+                    int[] kind = here.is(Blocks.MOSS_BLOCK) ? moss : here.is(Blocks.GRASS_BLOCK) ? turf : null;
+                    if (kind == null) continue;
+                    kind[0]++;
+                    int rock = 0;
+                    for (Direction d : Direction.Plane.HORIZONTAL) {
+                        int nx = x + d.getStepX(), nz = z + d.getStepZ();
+                        BlockState top = earth.surface(nx, nz, earth.surfaceY(nx, nz), Integer.MIN_VALUE, slope, 1, null).top();
+                        if (!top.is(Blocks.GRASS_BLOCK) && !top.is(Blocks.MOSS_BLOCK) && !top.is(Blocks.PODZOL) && !top.is(Blocks.COARSE_DIRT)) rock++;
+                    }
+                    if (rock >= 3) kind[1]++;
+                }
+                System.out.println("Moss on a slope of " + rise + ": " + moss[0] + " columns of " + before + " without the relief, " + moss[1] + " with rock on three sides; turf " + turf[0] + ", " + turf[1]);
+                assertTrue(before > 300, "the fixture has moss: " + before);
+                if (rise < 0.5) assertTrue(moss[0] > before * 0.8, moss[0] + " of " + before);
+                else assertTrue(moss[0] < before * 0.5, "the fixture has rock: " + moss[0] + " of " + before);
+                assertTrue(moss[1] <= before * 0.02, moss[1] + " in rock");
+            }
+    }
+
+    /** At 8-block voxels, too, the crowns take their closed forest from the height their ground is drawn at, on both sides of the tree line. */
+    @Test void farCrownsAgreeWithTheirGroundAtTheTreeLine() throws Exception {
+        // Bumps that the coarser tiles of far ground smooth away, on a slope that crosses the tree line at home.
+        try (Forest at = new Forest(-45.42, 167.60, 1 + 900 * 0.0065, 6 + 900 * 0.0065, 2500, ClimateSource.ET, WorldCoverSource.TREE_COVER,
+                (dx, dz) -> 1100 + 0.1 * dx + 25 * Math.sin(dx / 7.0) * Math.sin(dz / 6.0), EarthShorelineTest.biomes)) {
+            EarthGenerator earth = at.generator(2, (cx, cz) -> 0);
+            int under = 0, over = 0, apart = 0;
+            int[] ground = new int[2];
+            for (int dx = -300; dx < 300; dx += 8) for (int dz = -300; dz < 300; dz += 8) {
+                int x = at.x + dx, z = at.z + dz;
+                earth.farGround(3, x, z, ground);
+                double warmest = earth.local(x, z, ground[0]).warmest();
+                if (Math.abs(warmest - 6) > 0.25) continue;
+                if (earth.local(x, z, earth.surfaceY(x, z)).warmest() < 6 != warmest < 6) apart++;
+                boolean wooded = earth.surface(x, z, ground[0], Integer.MIN_VALUE, 0, 8, null).trees() > 0;
+                assertEquals(warmest >= 6, wooded, "at " + warmest);
+                assertEquals(wooded, earth.farCanopy(x, z, 8) > 0, "crowns at " + warmest);
+                if (wooded) under++; else over++;
+            }
+            System.out.println("Far columns within a quarter degree of the tree line: " + under + " under it, " + over + " over it, " + apart + " on its other side near by");
+            assertTrue(under > 100 && over > 100 && apart > 50, under + " " + over + " " + apart);
         }
     }
 }
