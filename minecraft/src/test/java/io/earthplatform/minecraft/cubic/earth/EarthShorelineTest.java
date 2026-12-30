@@ -398,7 +398,7 @@ class EarthShorelineTest {
             }
         }
 
-        /** Blocks rendered and sent at once; a test's heap is small. */
+        /** Blocks rendered and sent at once; the whole suite shares one heap. */
         private final java.util.concurrent.Semaphore coverAtOnce = new java.util.concurrent.Semaphore(3);
 
         private void serveWorldCover(HttpExchange exchange) throws IOException {

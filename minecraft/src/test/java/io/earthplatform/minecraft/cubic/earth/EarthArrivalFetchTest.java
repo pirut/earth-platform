@@ -96,7 +96,7 @@ class EarthArrivalFetchTest {
 
     /**
      * A generator of its own on the world's server, with nothing read yet. What it reads stays on its own disk cache and
-     * little of it in memory: the whole suite shares one small heap.
+     * little of it in memory: the whole suite shares one heap.
      */
     private static final class Visitor implements AutoCloseable {
         final EarthShorelineTest.SyntheticWorld world;
@@ -135,6 +135,7 @@ class EarthArrivalFetchTest {
             tiles.close();
             cover.close();
             climate.close();
+            world.pngCache.clear(); // the next visit's tiles are drawn anew, the same
         }
     }
 
@@ -222,7 +223,8 @@ class EarthArrivalFetchTest {
                 assertArrayEquals(new int[] {world.homeX, world.homeZ}, earth.arrival());
                 try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
                     var load = pool.submit(() -> CubicEvents.prepareStart(earth, earth.arrival()));
-                    while (earth.preparations.isEmpty()) Thread.sleep(5);
+                    for (int i = 0; i < 2000 && earth.preparations.isEmpty() && !load.isDone(); i++) Thread.sleep(5);
+                    assertEquals(1, earth.preparations.size(), "the load's fetch is under way");
                     var flight = earth.preparations.values().iterator().next();
                     var player = pool.submit(() -> CubicEvents.prepareStart(earth, earth.arrival()));
                     for (int i = 0; i < 1000 && flight.getNumberOfDependents() == 0; i++) Thread.sleep(5);
@@ -253,11 +255,8 @@ class EarthArrivalFetchTest {
             for (boolean awaited : new boolean[] {false, true}) {
                 Path kept = Files.createTempDirectory(disk, "preload");
                 visit(home, world, chelsa, kept, true, visitor -> {
-                    // Twice: a piece that found this small heap full the first time is asked for again; the rest is on disk.
-                    for (int time = 0; time < 2; time++) {
-                        if (awaited) visitor.earth.prepareNear(world.homeX, world.homeZ, true);
-                        else visitor.earth.prepareNear(world.homeX, world.homeZ);
-                    }
+                    if (awaited) visitor.earth.prepareNear(world.homeX, world.homeZ, true);
+                    else visitor.earth.prepareNear(world.homeX, world.homeZ);
                     assertEquals(awaited, atZoom(visitor.asked(), 14).isEmpty());
                     return null;
                 });
