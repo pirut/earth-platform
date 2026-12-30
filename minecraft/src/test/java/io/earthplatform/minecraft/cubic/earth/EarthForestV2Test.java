@@ -155,8 +155,10 @@ class EarthForestV2Test {
             assertTrue(trees.trunks() > 0);
             assertEquals(before.density(), trees.density());
             for (int dx = -32; dx < 32; dx++) for (int dz = -32; dz < 32; dz++) assertEquals(at.surface(v1, at.x + dx, at.z + dz), at.surface(v2, at.x + dx, at.z + dz));
-            // The same trees stand in the same places; v2 only leaves out broad oaks whose leaves are another kind's.
-            assertEquals(before.trunks(), trees.trunks(), before.trunks() * 0.15, before + " / " + trees);
+            // The same trees stand in the same places; only a broad oak whose leaves are another kind's has another shape.
+            var stands = EarthRegionalWoodsTest.origins(v1, at.x, at.z, 6);
+            assertTrue(stands.size() > 100, "" + stands.size());
+            assertEquals(stands, EarthRegionalWoodsTest.origins(v2, at.x, at.z, 6));
         }
     }
 
@@ -683,7 +685,9 @@ class EarthForestV2Test {
                     Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = made[2].surface(x, z, y, water, slope, 1, null);
                     // A crag is bare rock under either, whether it stands in woods or over them.
                     if (old.trees() == 0 && old.top().is(Blocks.STONE) && now.top().is(Blocks.STONE)) continue;
-                    boolean clearing = now.trees() == 0 && !now.equals(old);
+                    // Brown ground turned to grass is no clearing where nothing stood before.
+                    boolean greened = old.trees() == 0 && (old.top().is(Blocks.PODZOL) || old.top().is(Blocks.COARSE_DIRT)) && now.top().is(Blocks.GRASS_BLOCK) && now.biome() == old.biome();
+                    boolean clearing = now.trees() == 0 && !now.equals(old) && !greened;
                     // Asked of another column first, so the answer is worked out again rather than remembered.
                     if ((dx + dz & 1) == 0) made[2].canopy(x + 1, z);
                     String kind = "place " + p + " cover " + kinds[Math.floorMod(Math.floorDiv(dz, 40), kinds.length)] + " " + now.biome().unwrapKey().orElseThrow().location().getPath();

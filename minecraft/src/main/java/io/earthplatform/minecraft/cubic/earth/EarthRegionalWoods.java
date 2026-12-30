@@ -1,6 +1,7 @@
 package io.earthplatform.minecraft.cubic.earth;
 
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees.Species;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
@@ -61,6 +62,8 @@ final class EarthRegionalWoods {
     static final int GUM_STAND = 11;
     /** The two ecoregions where Australia's boab grows: the Kimberley and the Victoria Plains. */
     private static final int KIMBERLEY = 186, VICTORIA_PLAINS = 189;
+    /** The Great Western Woodlands: tall salmon gum and gimlet, with mallee where they stand low. */
+    private static final int COOLGARDIE = 197;
 
     static Country country(int ecoregion, double rain) {
         return switch (ecoregion) {
@@ -68,7 +71,7 @@ final class EarthRegionalWoods {
             case 176, 178, 202 -> Country.WET_GUM;
             case 179 -> Country.GONDWANA;
             case 177, 193 -> Country.SNOW_GUM;
-            case 182, 185, 192, 200, 204, 205, 206 -> Country.DRY_GUM;
+            case 182, 185, 192, COOLGARDIE, 200, 204, 205, 206 -> Country.DRY_GUM;
             case 198, 199, 201, 203 -> Country.MALLEE;
             case 181, 183, 184, KIMBERLEY, VICTORIA_PLAINS -> Country.GUM_SAVANNA;
             case 169, 170, 171, 172, 173, 174, 175, 180, 190, 194 -> Country.NEW_ZEALAND;
@@ -90,20 +93,21 @@ final class EarthRegionalWoods {
      * @param far   whether the voxel is so wide that forests show as crowns, which only stand on grass
      */
     @Nullable static Surface forest(Country country, EarthGenerator.Local local, double patch, int pick, boolean far, ModdedBiomes modded,
-                                    Holder<Biome> savanna, BlockState grass, BlockState dirt, BlockState podzol, BlockState moss) {
+                                    Holder<Biome> savanna, Holder<Biome> plains, BlockState grass, BlockState dirt, BlockState podzol, BlockState moss) {
         double rain = local.rain();
         return switch (country) {
-            case WET_GUM -> new Surface(modded.woodland, grass, dirt, (int) Math.round(Mth.clampedLerp(60, 75, (rain - 700) / 500)), 0, 0, 200, 215, true, Tree.OAK);
+            case WET_GUM -> new Surface(modded.woodland, grass, dirt, (int) Math.round(Mth.clampedLerp(60, 75, (rain - 700) / 500)), 0, pick < 50 ? 9 : 8, 200, 215, true, Tree.OAK);
             case GONDWANA -> {
                 BlockState top = patch > 0.45 && !far ? moss : patch < -0.45 ? podzol : grass;
                 // Coachwood and booyong in the warm north, myrtle beech in the cool south, whose crowns are small and dark.
-                boolean jungle = pick < (local.temperature() >= 12 ? 50 : 20);
+                // From above, jungle's wide crowns hide the smaller ones between them, so far crowns are nearly all jungle's.
+                boolean warm = local.temperature() >= 12;
+                boolean jungle = pick < (far ? warm ? 95 : 78 : warm ? 50 : 20);
                 yield new Surface(modded.woodland, top, dirt, jungle ? 45 : 80, 0, 0, 260, 265, true, jungle ? Tree.JUNGLE : Tree.DARK_OAK);
             }
-            case SNOW_GUM -> new Surface(modded.woodland, grass, dirt, 50, 0, 0, 280, 310, false, Tree.OAK);
-            case DRY_GUM, MALLEE -> new Surface(savanna, grass, dirt, (int) Math.round(Mth.clampedLerp(29, 44, (rain - 300) / 400)), 0, 0, 260, 270, false,
-                    pick < GUM_SHARE ? Tree.OAK : Tree.ACACIA);
-            case GUM_SAVANNA -> new Surface(savanna, grass, dirt, 28, 0, 0, 400, 410, false, pick < GUM_SHARE ? Tree.OAK : Tree.ACACIA);
+            case SNOW_GUM -> new Surface(modded.woodland, grass, dirt, 50, 0, 10, 280, 310, false, Tree.OAK);
+            case DRY_GUM, MALLEE -> new Surface(gumBiome(country, rain, modded, savanna, plains), grass, dirt, (int) Math.round(Mth.clampedLerp(29, 44, (rain - 300) / 400)), 0, GUMS, 260, 270, false, Tree.ACACIA);
+            case GUM_SAVANNA -> new Surface(gumBiome(country, rain, modded, savanna, plains), grass, dirt, 28, 0, GUMS, 400, 410, false, Tree.ACACIA);
             case NEW_ZEALAND -> new Surface(modded.woodland, grass, dirt, 80, 3, 0, 180, 190, true, Tree.DARK_OAK);
             case VALDIVIA -> new Surface(modded.woodland, grass, dirt, 82, 1, 0, 160, 175, true, Tree.DARK_OAK);
             case PATAGONIA -> new Surface(modded.woodland, grass, dirt, 78, 0, 0, 140, 160, false, pick < 50 ? Tree.DARK_OAK : Tree.OAK);
@@ -111,8 +115,57 @@ final class EarthRegionalWoods {
         };
     }
 
-    /** Percent of dry woodland's and savanna's trees that are eucalypts; the rest are wattles. */
-    private static final int GUM_SHARE = 60;
+    /** Rain in a year, in mm, from which gum country is no longer semi-arid, and it must be able to rain there. */
+    private static final double RAINY = 500;
+
+    /**
+     * The biome of open gum country, or null for any other: vanilla's savanna never sees rain, so the monsoon north and the
+     * wetter woodland are plains, the closest grass colour with rain, unless a biome mod has a savanna of its own.
+     */
+    @Nullable static Holder<Biome> gumBiome(Country country, double rain, ModdedBiomes modded, Holder<Biome> savanna, Holder<Biome> plains) {
+        if (country != Country.GUM_SAVANNA && country != Country.DRY_GUM && country != Country.MALLEE) return null;
+        if (country != Country.GUM_SAVANNA && rain < RAINY) return modded.dryland;
+        return modded.lushSavanna != savanna ? modded.lushSavanna : plains;
+    }
+
+    /** Whether a country is green the year round, where the odd bare or brown column among the grass reads as a rash. */
+    static boolean evergreenGround(Country country) {
+        return switch (country) {
+            case WET_GUM, GONDWANA, SNOW_GUM, NEW_ZEALAND, VALDIVIA, PATAGONIA -> true;
+            default -> false;
+        };
+    }
+
+    /** A pine plantation of the forest type map without the odd birch and oak the climate's woods have. */
+    static Surface plantation(Surface s) {
+        return new Surface(s.biome(), s.top(), s.under(), s.trees(), 10, 0, s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+    }
+
+    /**
+     * How much dwarf pine open ground over the last trees carries, 0 to 1: most just over them, none two or three hundred
+     * metres up, less on gentle grazed meadow and least among scree. The land cover and canopy maps hardly know the mats.
+     *
+     * @param steep rise per block; over 1 it is a rock face
+     */
+    static double dwarfPineStrength(int code, double metres, EarthGenerator.Local local, double steep) {
+        double ground = switch (code) {
+            case WorldCoverSource.SHRUBLAND -> 1;
+            case WorldCoverSource.TREE_COVER, WorldCoverSource.GRASSLAND, WorldCoverSource.MOSS_AND_LICHEN -> steep < 0.2 ? 0.6 : 0.85;
+            case WorldCoverSource.BARE -> 0.55;
+            default -> 0;
+        };
+        if (ground == 0 || steep > 1 || !EarthForestV2.dwarfClimate(metres, local)) return 0;
+        return ground * Mth.clamp((local.warmest() - 6.5) / 1.7, 0, 1) * Mth.clamp(EarthForestV2.DWARF_WARMEST - local.warmest(), 0, 1);
+    }
+
+    /** Voxel width in blocks from which far terrain cannot draw dwarf pine's mats, so the ground shows them. */
+    static final int FLAT_MATS = 4;
+
+    /** Percent of the dwarf pine belt that its mats cover, seen from above. */
+    static int matShare(double patch) { return patch > 0.5 ? 17 : 52; }
+
+    /** Tenths of dry woodland's and savanna's trees that are eucalypts; the rest are wattles. */
+    private static final int GUMS = 6;
 
     /** The dwarf pine belt: mats of needles over about half the ground, thinner in patches, with grass between. Over 100 is more attempts than a forest has. */
     static Surface dwarfPineBelt(double patch, Holder<Biome> biome, BlockState grass, BlockState dirt) {
@@ -138,38 +191,47 @@ final class EarthRegionalWoods {
      * A surface whose tree kinds have the leaves of the species {@link #species} grows from them, in about the shares v1 has.
      * Kinds with more attempts in a chunk get as much less density, so as many trees stand.
      *
-     * @param woods whether the ground is mapped as forest, whose kinds {@link #forest} has already chosen in its countries
+     * @param woods whether the kinds are those {@link #forest} has already chosen in its countries
+     * @param most  the most the land cover's trees may roll, in 65536ths a column; -1 for no bound
      */
-    static Surface mixed(Surface s, Country country, EarthGenerator.Local local, int ecoBiome, boolean woods, int pick) {
+    static Surface mixed(Surface s, Country country, EarthGenerator.Local local, int ecoBiome, boolean woods, int pick, int most) {
         if (s.trees() <= 0 || s.top().is(BlockTags.SAND) || ModdedBiomes.isSand(s.top())) return s;
         if (country.ownWoods()) {
             if (woods) return s;
             // Scattered trees in fields, scrub and parkland: no birch in the south, and no spruce or azalea in Australia.
-            boolean gum = country.gum() || country == Country.GONDWANA;
-            boolean dry = country == Country.DRY_GUM || country == Country.MALLEE || country == Country.GUM_SAVANNA;
-            if (!gum) return s.birch() == 0 ? s : kinds(s, s.broadleaf(), s.spruce(), 0);
+            // A gum has birch leaves, so in gum country the birch tenths are the gums.
+            if (!country.gum() && country != Country.GONDWANA) return s.birch() == 0 ? s : kinds(s, s.broadleaf(), s.spruce(), 0, most);
             if (s.broadleaf() == Tree.MANGROVE) return s;
-            return kinds(s, dry && pick >= GUM_SHARE ? Tree.ACACIA : Tree.OAK, 0, 0);
+            boolean dry = country == Country.DRY_GUM || country == Country.MALLEE || country == Country.GUM_SAVANNA;
+            return kinds(s, dry ? Tree.ACACIA : Tree.OAK, 0, dry ? GUMS : country.gum() ? 10 : 0, most);
         }
         Tree kind = s.broadleaf();
         if (kind != Tree.OAK && kind != Tree.DARK_OAK && kind != Tree.JUNGLE && kind != Tree.ACACIA || ModdedBiomes.isWetland(s.biome())) return s;
         // Flat-topped trees with short, wide crowns are what miombo is known by, on its cool plateaus as in its warm valleys.
-        if (country == Country.MIOMBO) return kinds(s, pick < 70 ? Tree.ACACIA : Tree.OAK, 0, 0);
-        if (local.zone() == ClimateZone.HOT_DESERT) return kinds(s, pick < 70 ? Tree.JUNGLE : Tree.ACACIA, s.spruce(), s.birch());
+        if (country == Country.MIOMBO) return kinds(s, pick < 70 ? Tree.ACACIA : Tree.OAK, 0, 0, most);
+        if (local.zone() == ClimateZone.HOT_DESERT) return kinds(s, pick < 70 ? Tree.JUNGLE : Tree.ACACIA, s.spruce(), s.birch(), most);
         if (kind == Tree.JUNGLE && seasonalJungle(local, ecoBiome)) {
-            return pick < 60 ? s : kinds(s, pick < 80 ? Tree.ACACIA : Tree.OAK, s.spruce(), s.birch());
+            return pick < 60 ? s : kinds(s, pick < 80 ? Tree.ACACIA : Tree.OAK, s.spruce(), s.birch(), most);
         }
         if (kind == Tree.OAK || kind == Tree.DARK_OAK) {
             double pines = pines(local, ecoBiome);
-            if (pines > 0) return kinds(s, kind, s.spruce() + (int) Math.round(pines * (10 - s.spruce() - s.birch())), s.birch());
+            if (pines > 0) return kinds(s, kind, s.spruce() + (int) Math.round(pines * (10 - s.spruce() - s.birch())), s.birch(), most);
         }
         if (kind == Tree.ACACIA || local.zone() == ClimateZone.HOT_STEPPE || ecoBiome == Ecoregions.TROPICAL_GRASSLAND && kind == Tree.OAK)
-            return kinds(s, local.rain() >= MOIST_SAVANNA && pick < 30 ? Tree.OAK : Tree.ACACIA, s.spruce(), s.birch());
+            return kinds(s, local.rain() >= MOIST_SAVANNA && pick < 30 ? Tree.OAK : Tree.ACACIA, s.spruce(), s.birch(), most);
         return s;
     }
 
-    private static Surface kinds(Surface s, Tree broadleaf, int spruce, int birch) {
-        int trees = broadleaf == s.broadleaf() ? s.trees() : Math.min(100, Math.max(1, s.trees() * attempts(s.broadleaf()) / attempts(broadleaf)));
+    /** The tree layer looks at no column that rolls more, whatever its cover: 150% of the most attempts a kind has. */
+    private static final int MOST_ROLLS = 150 * 24 * 256 / 100;
+
+    private static Surface kinds(Surface s, Tree broadleaf, int spruce, int birch, int most) {
+        int trees = s.trees();
+        if (broadleaf != s.broadleaf()) {
+            // May pass 100: three times the density of a kind with a third of the attempts is as many trees.
+            int full = attempts(broadleaf), limit = (most < 0 ? MOST_ROLLS : most) * 100 / 256 / full;
+            trees = Math.max(1, Math.min(limit, Math.round((float) trees * attempts(s.broadleaf()) / full)));
+        }
         return new Surface(s.biome(), s.top(), s.under(), trees, spruce, birch, s.grass(), s.flowers(), s.ferns(), broadleaf, s.scrub());
     }
 
@@ -196,18 +258,19 @@ final class EarthRegionalWoods {
      */
     @Nullable static Species species(Site at, Tree kind, int chance, int target) {
         Species species = picked(at, kind, chance, target);
+        // Without a gum of its height the birch tenths would grow vanilla's birch: the lowest gum there is stands in.
+        if (at.country.gum() && kind == Tree.BIRCH) return species;
         return species == null || !RegionalTrees.grows(species, kind) || EarthForestV2.tooTall(species, target) ? null : species;
     }
 
     @Nullable private static Species picked(Site at, Tree kind, int chance, int target) {
         Country country = at.country;
-        if (at.sandy || ModdedBiomes.isWetland(at.biome)) return v1(at, kind, chance);
-        if (country.gum() && kind == Tree.OAK) {
-            if (country == Country.WET_GUM && chance >= 85) return null;
-            boolean low = target < GUM_STAND;
-            if (country == Country.SNOW_GUM || country == Country.MALLEE) return low ? Species.MALLEE : Species.EUCALYPT;
-            return Species.EUCALYPT;
+        if (country.gum() && kind == Tree.BIRCH) {
+            // Where no height is known mallee country is mallee, and the others are the taller gum.
+            boolean low = target < GUM_STAND && (target >= 0 || country == Country.MALLEE);
+            return low ? Species.MALLEE : Species.EUCALYPT;
         }
+        if (at.sandy || ModdedBiomes.isWetland(at.biome)) return v1(at, kind, chance);
         EarthGenerator.Local local = at.local;
         return switch (kind) {
             case JUNGLE -> {
@@ -221,6 +284,7 @@ final class EarthRegionalWoods {
             case ACACIA -> {
                 boolean boab = at.ecoregion == KIMBERLEY || at.ecoregion == VICTORIA_PLAINS;
                 boolean baobab = country != Country.MIOMBO && (at.realm == Ecoregions.AFROTROPIC || boab || at.realm == Ecoregions.NO_REALM && at.biome.is(Biomes.SAVANNA));
+                baobab &= local == null || local.zone() != ClimateZone.HOT_DESERT;
                 boolean moist = local != null && local.rain() >= MOIST_SAVANNA;
                 if (baobab && chance < (moist && !boab ? 8 : 12)) yield Species.BAOBAB;
                 yield chance < (moist ? 69 : 80) ? Species.FLAT_ACACIA : null;

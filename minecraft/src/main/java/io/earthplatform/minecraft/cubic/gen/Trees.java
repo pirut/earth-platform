@@ -517,7 +517,7 @@ final class Trees {
         int canopy = gen.canopy(x, z);
         int effective = effectiveTrees(surface.trees(), canopy);
         if (canopy == 0 && effective <= 0) return null;
-        float scale = here.scaled ? effective / 100f : (canopy == 0 ? 0.25f : 1), at = 0;
+        float scale = here.scaled ? Math.min(100, effective) / 100f : (canopy == 0 ? 0.25f : 1), at = 0;
         for (Added tree : here.trees) {
             at += tree.perChunk * scale * 256;
             if (roll >= at) continue;
