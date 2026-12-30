@@ -154,7 +154,7 @@ class LineLimitTest {
     @Test
     void aHostThatOnlyEverAsksForPausesFailsAllWaitersSoon() throws Exception {
         AtomicLong asked = new AtomicLong();
-        assertEquals(0, served(64, 30, () -> { asked.incrementAndGet(); return false; }));
+        assertEquals(0, served(64, 30, () -> { asked.incrementAndGet(); return -1; }));
         assertTrue(asked.get() < 5 * 64, "asked " + asked);
     }
 
@@ -166,9 +166,41 @@ class LineLimitTest {
             synchronized (window) {
                 long at = System.nanoTime();
                 if (at - window[0] >= 1_000_000_000L) { window[0] = at; window[1] = 0; }
-                return ++window[1] <= 20;
+                return ++window[1] <= 20 ? 0 : -1;
             }
         }));
+    }
+
+    /** A good reply counts from its beginning: one takes 6 s here, while the host asks everyone else for pause after pause. */
+    @Test
+    void aHostThatServesLongBodiesBetweenItsPausesServesAll() throws Exception {
+        long start = System.nanoTime();
+        long[] served = {-1};
+        assertEquals(64, served(64, 60, () -> {
+            synchronized (served) {
+                long second = (System.nanoTime() - start) / 1_000_000_000L;
+                if (second >= 5) return 0;
+                if (second == served[0]) return -2;
+                served[0] = second;
+                return 6000;
+            }
+        }));
+    }
+
+    /** One pause long after the last is the first of a new row: a short one, and whoever waits it out gets its try. */
+    @Test
+    void pausesOfLongAgoAreForgotten() throws Exception {
+        try (Hosts hosts = new Hosts()) {
+            URI uri = hosts.uri("");
+            var reply = HttpClient.newHttpClient().send(HttpRequest.newBuilder(hosts.uri("plain")).build(), HttpResponse.BodyHandlers.discarding());
+            for (int i = 0; i <= HostBackoff.ATTEMPTS; i++) { Thread.sleep(2); hosts.pause(uri); }
+            Thread.sleep(1100);
+            HostBackoff.pause(uri, reply, 1, "Test", HostBackoff.clock() + TimeUnit.MILLISECONDS.toNanos(2 * HostBackoff.MAX_PAUSE_MS));
+            long start = System.nanoTime();
+            line.acquire(new Semaphore(1), uri, "Test", true);
+            line.leave();
+            assertTrue(System.nanoTime() - start < 2_000_000_000L, "a first pause is 1 s");
+        }
     }
 
     /** After pauses in a row a new transfer still gets its try, and finds the host recovered. */
@@ -185,15 +217,21 @@ class LineLimitTest {
         }
     }
 
-    /** How many of so many transfers over 8 permits a host serves that says 200 or 429 as told; all are over within the seconds given. */
-    private static int served(int callers, int seconds, java.util.function.BooleanSupplier lets) throws Exception {
+    /**
+     * How many of so many transfers over 8 permits a host serves; all are over within the seconds given. It says how many
+     * milliseconds a body takes, or below 0 a 429, at -2 one with a pause of 1 s.
+     */
+    private static int served(int callers, int seconds, java.util.function.IntSupplier says) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.createContext("/", request -> {
-            boolean let = lets.getAsBoolean();
-            request.sendResponseHeaders(let ? 200 : 429, let ? 4 : -1);
-            try (var out = request.getResponseBody()) { if (let) out.write(new byte[4]); }
+            int ms = says.getAsInt();
+            if (ms == -2) request.getResponseHeaders().set("Retry-After", "1");
+            request.sendResponseHeaders(ms >= 0 ? 200 : 429, ms >= 0 ? 4 : -1);
+            try (var out = request.getResponseBody()) {
+                for (int i = 0; ms >= 0 && i < 4; i++) { out.write(0); out.flush(); if (i < 3) Thread.sleep(ms / 3); }
+            } catch (InterruptedException stopped) { throw new java.io.IOException(stopped); }
         });
         server.start();
         long start = System.nanoTime();

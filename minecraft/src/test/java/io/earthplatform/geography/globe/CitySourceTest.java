@@ -307,24 +307,32 @@ class CitySourceTest {
         }
     }
 
-    /** One lookup has one time budget: tries, and the replies before it, all count. */
+    /** The tries for a tile are bounded in time, but the catalogue read before it takes nothing from them. */
     @Test void aCityTileTakesNoLongerThanItsBudget(@TempDir Path cache) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         var count = new AtomicInteger();
-        // 0: no reply to the tile. 1: a body that stops. 2: an edition that takes 2 s, and a tile that trickles for ever.
+        byte[] tile = CityFixture.road("", "minor");
+        // 0: no reply to the tile. 1: a body that stops. 2: a tile that trickles for ever. 3 and 4: as 0, and a tile that takes 3 s,
+        // both after an edition that takes 2 s.
         var kind = new AtomicInteger();
         server.createContext("/planet/", request -> {
             boolean latest = request.getRequestURI().getPath().endsWith("latest");
             byte[] edition = "/planet/20260102_000000_pt/".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             try (request) {
                 if (!latest) count.incrementAndGet();
-                if (!latest && kind.get() == 0) Thread.sleep(3000);
-                request.sendResponseHeaders(200, latest ? edition.length : 100_000);
+                if (!latest && kind.get() % 3 == 0) Thread.sleep(3000);
+                request.sendResponseHeaders(200, latest ? edition.length : kind.get() == 4 ? tile.length : 100_000);
                 var out = request.getResponseBody();
                 if (latest) {
-                    for (byte b : edition) { out.write(b); out.flush(); if (kind.get() == 2) Thread.sleep(2000 / edition.length); }
+                    for (byte b : edition) { out.write(b); out.flush(); if (kind.get() >= 3) Thread.sleep(2000 / edition.length); }
+                    out.close();
+                    return;
+                }
+                if (kind.get() == 4) {
+                    for (int i = 0; i < 30; i++) { out.write(tile, i, 1); out.flush(); Thread.sleep(100); }
+                    out.write(tile, 30, tile.length - 30);
                     out.close();
                     return;
                 }
@@ -335,21 +343,23 @@ class CitySourceTest {
             } catch (InterruptedException stopped) { throw new IOException(stopped); }
         });
         server.start();
-        // The timeout here is 0.4 s for the real 12, so 4.4 s in all.
+        // The timeout here is 0.4 s for the real 12, so 4.4 s for a file.
         try {
-            int[] tries = {2, 2, 1};
-            long[] least = {1200, 1200, 4000}, most = {2500, 2500, 5500};
-            for (int k = 0; k < 3; k++) {
+            int[] tries = {2, 2, 1, 2, 1};
+            long[] least = {1200, 1200, 4000, 3000, 4800}, most = {2500, 2500, 5500, 5000, 7500};
+            for (int k = 0; k < 5; k++) {
                 kind.set(k);
                 count.set(0);
                 HostBackoff.clear(uri);
                 var tiles = new CityTiles(cache, uri, true, false, java.time.Duration.ofMillis(400));
                 long start = System.nanoTime();
-                var failed = assertThrows(MissingTerrainException.class, () -> tiles.at(5,7));
+                MissingTerrainException failed = null;
+                if (k == 4) assertEquals(1, tiles.at(5,7).tile().roads.size());
+                else failed = assertThrows(MissingTerrainException.class, () -> tiles.at(5,7));
                 long took = (System.nanoTime() - start) / 1_000_000;
                 assertEquals(tries[k], count.get(), "tries of kind " + k);
                 assertTrue(took >= least[k] && took < most[k], "kind " + k + " took " + took + " ms");
-                if (k > 0) assertTrue(failed.getMessage().endsWith("City tile response stalled"), failed.getMessage());
+                if (k == 1 || k == 2) assertTrue(failed.getMessage().endsWith("City tile response stalled"), failed.getMessage());
             }
         } finally {
             server.stop(0);

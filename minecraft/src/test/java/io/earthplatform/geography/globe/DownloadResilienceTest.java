@@ -123,6 +123,18 @@ class DownloadResilienceTest {
         }
     }
 
+    @Test
+    void aTotalShorterThanTheIdleTimeIsKept() throws Exception {
+        PipedInputStream silent = new PipedInputStream(new PipedOutputStream());
+        long start = System.nanoTime();
+        try (BodyDeadline deadline = new BodyDeadline(silent, Duration.ofSeconds(2), Duration.ofMillis(50), java.net.URI.create("https://body.example/tile"))) {
+            while (!deadline.timedOut()) {
+                assertTrue(System.nanoTime() - start < 1_000_000_000L, "past its total");
+                Thread.sleep(5);
+            }
+        }
+    }
+
     /** Its one reply came early in the other connection's try, and then it was silent until that ran out. */
     @Test
     void aHostThatAnsweredEarlyInTheTryIsNotDown() throws Exception {

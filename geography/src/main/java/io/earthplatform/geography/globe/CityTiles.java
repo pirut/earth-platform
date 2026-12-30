@@ -31,9 +31,9 @@ final class CityTiles {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private static final Pattern VERSION = Pattern.compile("/planet/([0-9]{8}_[0-9]{6}_pt)/");
     /**
-     * The longest one lookup may spend on the network, all its replies and tries together, waiting for its turn and a pause
-     * asked for not counted: about one reply that trickles as long as it may. And how much of it may be spent for a failed
-     * try to be repeated: a try that hears nothing is repeated once.
+     * In timeouts: the longest one file's tries may take together, about one reply that trickles as long as it may, and how
+     * long they may have failed for another to begin, so that one which hears nothing is repeated once. Waiting for its turn
+     * and pauses asked for are not counted, nor is the catalogue read before a tile.
      */
     private static final double LONGEST = 1 + BodyDeadline.TOTAL_FACTOR, REPEAT = 1.5;
     private final Duration timeout;
@@ -105,18 +105,17 @@ final class CityTiles {
             }
         }
         if (!online) throw new IOException("Unavailable offline");
-        long[] spent = {0};
-        String version = savedEdition != null ? savedEdition : version(null, spent);
+        String version = savedEdition != null ? savedEdition : version(null);
         String tilePath = "/14/" + x + "/" + y + ".pbf";
         byte[] data;
         try {
-            data = fetch(planet.resolve(version + tilePath), MAX_BYTES, spent);
+            data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
         } catch (FileNotFoundException expired) {
             if (savedEdition != null) throw expired;
-            String refreshed = version(version, spent);
+            String refreshed = version(version);
             if (version.equals(refreshed)) throw expired;
             version = refreshed;
-            data = fetch(planet.resolve(version + tilePath), MAX_BYTES, spent);
+            data = fetch(planet.resolve(version + tilePath), MAX_BYTES);
         }
         CityTile tile = CityTile.read(data, uses);
         Files.createDirectories(file.getParent());
@@ -157,10 +156,10 @@ final class CityTiles {
 
     // Only the first failed request for a retired edition refreshes TileJSON. A missing
     // tile in the current edition must not cause every worker to refresh the catalogue.
-    private synchronized String version(String expired, long[] spent) throws IOException, InterruptedException {
+    private synchronized String version(String expired) throws IOException, InterruptedException {
         long now = System.nanoTime();
         if (edition == null || (edition.equals(expired) && (lastRefresh == 0 || now - lastRefresh >= REFRESH_INTERVAL))) {
-            String json = new String(fetch(planet.resolve("latest"), 512 * 1024, spent), StandardCharsets.UTF_8);
+            String json = new String(fetch(planet.resolve("latest"), 512 * 1024), StandardCharsets.UTF_8);
             var match = VERSION.matcher(json);
             if (!match.find()) throw new IOException("Unrecognized OpenFreeMap edition");
             edition = match.group(1);
@@ -175,22 +174,20 @@ final class CityTiles {
         return data;
     }
 
-    /** {@code spent}: the nanoseconds this lookup has spent on the network so far, counted on here. */
-    private byte[] fetch(URI uri, int max, long[] spent) throws IOException, InterruptedException {
+    private byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("User-Agent", "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
         try {
             // Tries for ordinary failures as the other sources'; a host asking us to slow down is waited out a few more times.
+            long failing = 0; // how long failed tries took so far
             for (int attempt = 0, slowed = 0; ; attempt++) {
                 if (attempt > 0) {
                     // Without a network there is nothing to wait for.
                     HostBackoff.reachable(uri, "Cities");
                     Thread.sleep(250L << attempt);
                 }
-                long left = (long) (LONGEST * timeout.toNanos()) - spent[0];
-                if (left < timeout.toNanos()) throw new HttpTimeoutException("City tile takes too long");
                 LineLimit.LINE.acquire(TRANSFERS, uri, "Cities", slowed > 0);
                 long begun = HostBackoff.clock();
                 try {
@@ -200,10 +197,10 @@ final class CityTiles {
                     int code;
                     try {
                         response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                        HostBackoff.heard(uri);
+                        HostBackoff.began(uri, response.statusCode());
                         LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                         code = response.statusCode();
-                        Duration total = Duration.ofNanos(Math.max(1, left - (HostBackoff.clock() - begun)));
+                        Duration total = Duration.ofNanos((long) (LONGEST * timeout.toNanos()) - failing - (HostBackoff.clock() - begun));
                         var raw = response.body();
                         var deadline = new BodyDeadline(raw, timeout, total, uri);
                         try (raw; deadline) {
@@ -218,12 +215,12 @@ final class CityTiles {
                     } catch (IOException transport) {
                         if (transport instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
                         HostBackoff.failed(uri, "Cities", transport, begun);
-                        if (attempt + 1 >= RangeFiles.TRIES
-                                || spent[0] + HostBackoff.clock() - begun > REPEAT * timeout.toNanos()) throw transport;
+                        failing += HostBackoff.clock() - begun;
+                        if (attempt + 1 >= RangeFiles.TRIES || failing > REPEAT * timeout.toNanos()) throw transport;
                         continue;
                     }
                     if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
-                    else HostBackoff.answered(uri, code);
+                    else HostBackoff.answered(uri);
                     if (HostBackoff.slowDown(code)) {
                         HostBackoff.pause(uri, response, ++slowed, "Cities", begun);
                         if (slowed < HostBackoff.ATTEMPTS) { attempt--; continue; }
@@ -241,7 +238,6 @@ final class CityTiles {
                     }
                     return body;
                 } finally {
-                    spent[0] += HostBackoff.clock() - begun;
                     LineLimit.LINE.release(TRANSFERS);
                 }
             }

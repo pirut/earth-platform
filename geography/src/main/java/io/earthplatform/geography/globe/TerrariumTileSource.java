@@ -706,7 +706,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 // Read as a stream under an idle deadline: the request timeout ends at the headers, and a body
                 // that stalled after them would otherwise hold this thread, its transfer slot and every waiter.
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                HostBackoff.heard(uri);
+                HostBackoff.began(uri, response.statusCode());
                 LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                 int status = response.statusCode();
                 byte[] body;
@@ -726,7 +726,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                     deadline.close();
                 }
                 if (status >= 500 && !HostBackoff.slowDown(status)) HostBackoff.failed(uri, "Elevation tiles", "HTTP " + status);
-                else HostBackoff.answered(uri, status);
+                else HostBackoff.answered(uri);
                 if (status == 200) {
                     downloads.incrementAndGet();
                     Downloads.count("Elevation tiles", body.length, System.nanoTime() - start);

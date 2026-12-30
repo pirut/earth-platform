@@ -57,7 +57,7 @@ final class BodyDeadline implements AutoCloseable {
         this.lastProgress = now;
         this.told = now - TELL_NANOS;
         this.endNanos = now + total.toNanos();
-        this.check = TIMER.schedule(this::check, idleNanos, TimeUnit.NANOSECONDS);
+        this.check = TIMER.schedule(this::check, Math.min(idleNanos, total.toNanos()), TimeUnit.NANOSECONDS);
     }
 
     private void check() {

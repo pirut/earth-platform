@@ -225,7 +225,8 @@ public final class HostBackoff {
                             throw new HttpTimeoutException("Recovery probe body timed out after " + timeout.toMillis() + " ms for " + uri);
                         }
                         if (status < 500 || slowDown(status)) {
-                            answered(uri, status);
+                            began(uri, status);
+                            answered(uri);
                             recovered = true;
                         }
                     } finally {
@@ -256,6 +257,17 @@ public final class HostBackoff {
     /** The time {@link #failed(URI, String, Object, long)} takes a try to have begun at. */
     static long clock() { return System.nanoTime() - EPOCH; }
 
+    /**
+     * A reply's headers are in. One that neither asks us to slow down nor is a failure of the host ends its pauses in a
+     * row at once: a long body may take many pauses of others to come whole.
+     */
+    static void began(URI uri, int status) {
+        heard(uri);
+        if (status >= 500 || slowDown(status)) return;
+        Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
+        synchronized (health) { health.pauses = 0; }
+    }
+
     /** A reply's headers are in, or more of its body, whatever they say and whether or not the rest will follow. */
     static void heard(URI uri) { heard(uri, clock()); }
 
@@ -263,14 +275,6 @@ public final class HostBackoff {
     static void heard(URI uri, long now) {
         HEALTH.computeIfAbsent(hostKey(uri), h -> new Health()).heard.accumulateAndGet(now, Math::max);
         LINE_HEARD.accumulateAndGet(now, Math::max);
-    }
-
-    /** The host answered with this status, not a failure of its own: it is up, and if it did not ask us to slow down, no longer pausing. */
-    static void answered(URI uri, int status) {
-        answered(uri);
-        if (slowDown(status)) return;
-        Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
-        synchronized (health) { health.pauses = 0; }
     }
 
     /** The host answered (any non-5xx HTTP status): it is up. */
@@ -466,6 +470,8 @@ public final class HostBackoff {
         Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
         synchronized (health) {
             if (begun > health.pausedAt) {
+                // Not in a row with one of long ago: a host that goes on pausing is asked again within the longest pause.
+                if (begun > health.pausedAt + 2 * TimeUnit.MILLISECONDS.toNanos(MAX_PAUSE_MS)) health.pauses = 0;
                 health.pauses++;
                 health.pausedAt = clock();
             }
