@@ -380,7 +380,7 @@ final class Layout {
             }
             int bed = pick(16, 2, 6, 3, 0, -1);
             if (bed >= 0) type[bed] = Room.BEDROOM;
-            int kitchen = living < 0 ? -1 : pick(14, 2, 6, 1, 3, living);
+            int kitchen = living < 0 ? -1 : pick(14, 3, 9, 1, 3, living);
             if (kitchen >= 0 && (area[living] < 40 || rooms > 4)) type[kitchen] = Room.KITCHEN;
             else if (living >= 0) type[living] = Room.GREAT_ROOM;
             if (living < 0 && core) type[0] = Room.GREAT_ROOM;
@@ -394,7 +394,7 @@ final class Layout {
                 living = pick(30, 3, 10, 4, 1, 0);
                 if (living >= 0) type[living] = Room.LIVING;
             }
-            int kitchen = living < 0 ? -1 : pick(18, 2, 6, 2, 3, living);
+            int kitchen = living < 0 ? -1 : pick(18, 3, 9, 2, 3, living);
             if (kitchen >= 0) type[kitchen] = Room.KITCHEN;
             else if (living >= 0) type[living] = Room.GREAT_ROOM;
             int toilet = -1;
@@ -442,8 +442,8 @@ final class Layout {
             int box = (right[r] - left[r] + 1) * (bottom[r] - top[r] + 1);
             cost += (1 - (float) area[r] / box) * (r == 0 ? 3 : 8);
             int wanted = switch (t) {
-                case LIVING, GREAT_ROOM, STUDIO, BEDROOM, DINING -> 3;
-                case KITCHEN, BATHROOM, STUDY -> 2;
+                case LIVING, GREAT_ROOM, STUDIO, BEDROOM, DINING, KITCHEN -> 3;
+                case BATHROOM, STUDY -> 2;
                 default -> 1;
             };
             if (square[r] < wanted) cost += 5 * (wanted - square[r]);
@@ -536,8 +536,11 @@ final class Layout {
         int lost = -kept;
         for (int i : site.blocks) if (label[i] >= 0 && !stairs(i) && !divides(i, done)) lost++;
         score -= lost * 3 + idle() * IDLE;
-        if (lost > Math.max(lastResort && site.area < 45 ? 5 : 3, site.area * MOST_LOST)) score -= 1000;
+        if (lost > mostLost(site, lastResort)) score -= 1000;
     }
+
+    /** How many blocks of a floor may be left out of reach. */
+    static float mostLost(Site site, boolean lastResort) { return Math.max(lastResort && site.area < 45 ? 5 : 3, site.area * MOST_LOST); }
 
     /** Counts wall blocks that part no two rooms, such as the middle of a thick wall. */
     private int idle() {

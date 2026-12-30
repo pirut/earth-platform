@@ -91,6 +91,9 @@ final class HomeWalk {
         }
     }
 
+    /** Whether the way in from the street leads to a block of a floor. */
+    boolean reaches(int x, int f, int z) { return been.contains(key(x, base[f] + 1, z)); }
+
     boolean passes(double share) {
         for (int f = 0; f < walkable.length; f++) if (walkable[f] == 0 || reached[f] < share * walkable[f]) return false;
         return true;
