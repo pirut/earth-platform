@@ -319,6 +319,8 @@ final class FarShaders {
 
             // How far a face reaches past its edges, per block of distance: just under half a pixel (see FarGpu#grow).
             uniform float earth_Grow;
+            // How far a side face reaches up past its top, per block of distance (see FarGpu#growUp).
+            uniform float earth_GrowUp;
 
             // Corners (along the face's width, along its height) per direction, counter-clockwise from outside.
             const ivec2 CORNERS[24] = ivec2[](
@@ -453,8 +455,12 @@ final class FarShaders {
             #endif
                     // Faces merged to different lengths meet mid-edge, where rounding leaves pinholes
                     // that show the sky through the ground; each face reaches about half a pixel
-                    // past its edges, which closes them.
+                    // past its edges, which closes them. A side reaches up only some 1/70 of a
+                    // pixel (earth_GrowUp): the ground there grows out over the seam, which shows nothing
+                    // on screen seen level with it, so the wall has to cover what vertex snapping opens;
+                    // more than that stood above flat ground where levels meet as a thin darker line.
                     vec2 grow = (ab * 2.0 - 1.0) * (earth_Grow * length(origin + local));
+                    if (face >= 2u && grow.y > 0.0) grow.y = earth_GrowUp * length(origin + local);
                     if (face < 2u) local.xz += grow;
                     else if (face < 4u) local.xy += grow;
                     else local.zy += grow;

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.MissingTerrainException;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,7 +41,7 @@ public class MapterhornElevationTest {
     private URI base;
 
     @BeforeEach void serve() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = LocalServers.create();
         server.setExecutor(threads = Executors.newFixedThreadPool(4));
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath();

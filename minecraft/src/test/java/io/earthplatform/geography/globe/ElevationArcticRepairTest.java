@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -127,7 +126,7 @@ class ElevationArcticRepairTest {
 
     /** As above, answering 403 for the files named in {@code refused}, which may change. */
     static HttpServer cogServer(Map<String, byte[]> files, java.util.Set<String> refused) throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cop/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/cop/".length());
@@ -367,7 +366,7 @@ class ElevationArcticRepairTest {
         byte[] z11WestPng = TerrariumTileSource.encode(z11West);
         byte[] z15Png = TerrariumTileSource.encode(z15Raw);
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/tiles/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/tiles/".length());
@@ -780,7 +779,7 @@ class ElevationArcticRepairTest {
             for (int w = -21; w <= -19; w++)
                 files.put(CopernicusSource.name(s, w) + ".tif", syntheticCog(s, w, 512, 128, ElevationArcticRepairTest::smoothGround));
         AtomicInteger cogRequests = new AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/cop/", exchange -> {
             cogRequests.incrementAndGet();
@@ -904,7 +903,7 @@ class ElevationArcticRepairTest {
         AtomicBoolean failWest = new AtomicBoolean(true);
         AtomicInteger concurrentCleanHits = new AtomicInteger();
         CountDownLatch slowRelease = new CountDownLatch(1);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(8));
         server.createContext("/tiles/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/tiles/".length());
@@ -1565,7 +1564,7 @@ class ElevationArcticRepairTest {
         byte[] westPng = TerrariumTileSource.encode(z11WestWrapped);
         byte[] z15Png = TerrariumTileSource.encode(z15Raw);
 
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.setExecutor(Executors.newFixedThreadPool(4));
         server.createContext("/tiles/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/tiles/".length());

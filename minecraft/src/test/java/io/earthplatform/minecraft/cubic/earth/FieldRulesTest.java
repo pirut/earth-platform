@@ -1116,6 +1116,55 @@ class FieldRulesTest {
     }
 
     /** A world with fields makes every surface a green world makes, except where the data has a field. */
+    /** Where mapped fields run up to a cliff: crops on the level ground, and the cliff's rock as relief v3 draws it without fields, near and far. */
+    @Test void fieldsLeaveACliffsRockAlone() throws Exception {
+        // Level ground, then a face of about 70 degrees.
+        try (var world = new EarthShorelineTest.SyntheticWorld(biomes, 49.1, -0.25, (dx, dz) -> 900 - 2.75 * Math.clamp(dx, 0, 300), (dx, dz) -> 40)) {
+            EarthGenerator[] both = new EarthGenerator[2];
+            for (int i = 0; i < 2; i++) {
+                both[i] = new EarthGenerator(1234L, biomes, EarthSettings.at(49.1, -0.25), world.tiles, world.cover, null, null);
+                both[i].enableAlpineFaces();
+                both[i].data(null, true, true);
+                both[i].enableReliefV3();
+            }
+            both[0].enableFields(wheat(), true);
+            int crops = 0, sheer = 0;
+            for (int dx = -200; dx < 290; dx += 3) for (int dz = 0; dz < 40; dz += 5) {
+                int x = world.homeX + dx, z = world.homeZ + dz;
+                if (dx > -40 && dx < 20) continue;
+                int slope = Math.abs(both[0].surfaceY(x + 1, z) - both[0].surfaceY(x - 1, z)) + Math.abs(both[0].surfaceY(x, z + 1) - both[0].surfaceY(x, z - 1));
+                var with = both[0].nearSurface(x, z, both[0].surfaceY(x, z), both[0].waterY(x, z), slope);
+                var without = both[1].nearSurface(x, z, both[1].surfaceY(x, z), both[1].waterY(x, z), slope);
+                if (dx < 0) { if (with.top().is(Blocks.FARMLAND)) crops++; }
+                else {
+                    if (without.under().is(Blocks.DIRT) && slope <= FieldRules.STEEPEST) continue;
+                    if (!without.under().is(Blocks.DIRT)) sheer++;
+                    assertEquals(without, with, "near, at " + dx + " " + dz);
+                }
+            }
+            assertTrue(crops > 300 && sheer > 300, crops + " crops, " + sheer + " of rock on the face");
+            int rock = 0;
+            for (int level = 0; level <= 3; level++) {
+                var with = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                var without = new io.earthplatform.minecraft.cubic.gen.FarColumn();
+                int cx = world.homeX + 140 >> 4 + level, cz = world.homeZ >> 4 + level;
+                both[0].farColumnCompact(level, cx, cz, with);
+                both[1].farColumnCompact(level, cx, cz, without);
+                for (int cell = 0; cell < 256; cell++) {
+                    int x = (cx * 16 + (cell & 15) << level) - world.homeX;
+                    if (x < 20 || x > 290 - (1 << level)) continue;
+                    int top = without.packet.top(cell, s -> !s.isAir());
+                    assertEquals(top, with.packet.top(cell, s -> !s.isAir()));
+                    if (without.packet.block(cell & 15, top - 1, cell >> 4).is(Blocks.DIRT)) continue;
+                    rock++;
+                    for (int y = top; y > top - 4; y--)
+                        assertEquals(without.packet.block(cell & 15, y, cell >> 4), with.packet.block(cell & 15, y, cell >> 4), "level " + level + " at " + x);
+                }
+            }
+            assertTrue(rock > 300, rock + " far columns of rock");
+        }
+    }
+
     @Test void onlyFieldsOnCroplandChange() {
         EarthGenerator green = generator(), fields = generator(), empty = generator();
         green.enableGreenFarmland();

@@ -581,8 +581,8 @@ class EarthForestV2Test {
 
     /** A Dymaxion face lies at any angle to the compass, so a slope's facing has to be the ground's, not the blocks'. */
     @Test void aDymaxionSlopeFacesTheWayItDoesOnTheGround() throws Exception {
-        // The Japan Alps, Yakutia, Milford Sound and Zermatt.
-        for (double[] place : new double[][]{{36.3, 137.6}, {62.3, 125.4}, {-44.6, 167.9}, {46.0, 7.7}}) {
+        // The Japan Alps, Yakutia, the Australian Alps and Zermatt. New Zealand's mapped forest never clears.
+        for (double[] place : new double[][]{{36.3, 137.6}, {62.3, 125.4}, {-36.9, 147.3}, {46.0, 7.7}}) {
             double latitude = place[0], longitude = place[1];
             int turned = 0;
             for (int bearing = 10; bearing < 360; bearing += 40) {

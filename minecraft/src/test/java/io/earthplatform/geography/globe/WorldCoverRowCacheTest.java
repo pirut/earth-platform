@@ -3,7 +3,6 @@ package io.earthplatform.geography.globe;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -15,7 +14,7 @@ import org.junit.jupiter.api.Test;
 class WorldCoverRowCacheTest {
     @Test void repeatedRowsKeepExactPixelsAcrossOverviewsBoundariesAndThreads() throws Exception {
         byte[] tiff = GlobeTest.syntheticCover();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             String range = exchange.getRequestHeaders().getFirst("Range");
             String[] span = range.substring("bytes=".length()).split("-");
@@ -77,7 +76,7 @@ class WorldCoverRowCacheTest {
         double latitude = 39 - 2148.5 / 12000, dry = -119.72, wet = -119.70;
         assertEquals(WorldCoverSource.WATER, reference(latitude, wet, 0));
         int[] status = {403};
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             if (status[0] != 206) exchange.sendResponseHeaders(status[0], -1);
             else {
@@ -121,7 +120,7 @@ class WorldCoverRowCacheTest {
         double latitude = 39 - 2148.5 / 12000, wet = -119.70;
         int[] status = {403};
         var asked = new java.util.concurrent.atomic.AtomicInteger();
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             asked.incrementAndGet();
             if (status[0] != 206) exchange.sendResponseHeaders(status[0], -1);

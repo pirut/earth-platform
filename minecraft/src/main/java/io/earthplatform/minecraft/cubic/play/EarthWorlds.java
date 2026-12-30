@@ -429,6 +429,11 @@ public final class EarthWorlds {
                 } else {
                     landing = preparing.resultNow();
                     ready = true;
+                    // A landing that had to wait for the network missed the horizon's data too, which the world's load
+                    // fetches once: asked for again behind it. What is already here is only read from the disk.
+                    var generator = cubes.generator();
+                    int[] home = generator.arrival();
+                    if (retryAt > 0 && java.util.Arrays.equals(start(cubes), home)) Util.ioPool().execute(() -> generator.prepareFar(home[0], home[1]));
                 }
             }
         }

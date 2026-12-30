@@ -4,10 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.LocalServers;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -165,7 +165,7 @@ class EarthForestPlacementTest {
         served.put(layer("bio10"), (byte[]) make.invoke(null, warmest, warmestRows));
         served.put(layer("bio12"), (byte[]) make.invoke(null, rain, Map.of()));
         served.put(layer("kg2"), (byte[]) make.invoke(null, koppen, Map.of()));
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer server = LocalServers.create();
         server.createContext("/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring(1);
             String range = exchange.getRequestHeaders().getFirst("Range");
