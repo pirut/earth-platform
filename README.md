@@ -47,6 +47,7 @@ More: [Install guide](docs/INSTALL.md) (shaders, Macs, servers) · [Playing on t
 | [RGE ALTI](https://geoservices.ign.fr/rgealti) | Detailed heights across France | IGN, France | Licence Ouverte / Etalab 2.0 |
 | [GSI elevation tiles](https://maps.gsi.go.jp/development/ichiran.html) | Detailed heights across Japan | Geospatial Information Authority of Japan | Public Data License 1.0 |
 | [ESA WorldCover](https://esa-worldcover.org/) | Where forests, grass, desert, snow, wetlands and water lie | European Space Agency and the WorldCover consortium | CC BY 4.0 |
+| [Fields of The World](https://source.coop/ftw/global-data-2e) (off by default) | The outlines of real farm fields | Taylor Geospatial and contributors | CC BY 4.0 |
 | [WSF 3D](https://download.geoservice.dlr.de/WSF3D/files/global/) | How tall the distant skyline of cities stands, in worlds with the `streets-v4` city style | German Aerospace Center (DLR), Esch et al. | CC BY 4.0 |
 | [CHELSA](https://chelsa-climate.org/) | The real climate, which picks every biome | Karger et al., WSL | CC0 1.0 |
 | [JRC Global Surface Water](https://global-surface-water.appspot.com/) | Rivers and streams carved where water flows | European Commission JRC, Google, Copernicus | Free, without restriction |

@@ -183,7 +183,13 @@ public final class FieldShapes implements AutoCloseable {
          * and northern lines, not those on its eastern and southern ones. The point is taken in its own
          * tile's units, so the answer is the same to the last bit whatever box was asked for.
          */
-        public Hit at(double latitude, double longitude) {
+        public Hit at(double latitude, double longitude) { return at(latitude, longitude, REACH); }
+
+        /**
+         * The same, looking for the field's edge no further than this many metres: beyond it, {@code edgeMetres} is
+         * {@link #REACH}. 0 does not look at all.
+         */
+        public Hit at(double latitude, double longitude, double reachMetres) {
             if (!(latitude >= south && latitude <= north && longitude >= west && longitude <= east))
                 throw new IllegalArgumentException("Point outside the field area");
             if (index.length == 0 || Math.abs(latitude) > LIMIT) return Hit.NONE;
@@ -199,14 +205,14 @@ public final class FieldShapes implements AutoCloseable {
             if (here == null) return Hit.NONE;
             // Two predictions can overlap; the first name wins, whatever order the tiles arrived in.
             for (Piece piece : here) {
-                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, edge(piece.shape, tx, ty, x, y, latitude));
+                if (piece.field.contains(x, y)) return new Hit(piece.shape.id, piece.shape.name, reachMetres > 0 ? edge(piece.shape, tx, ty, x, y, latitude, Math.min(reachMetres, REACH)) : REACH);
             }
             return Hit.NONE;
         }
 
-        private double edge(Shape shape, int tx, int ty, double x, double y, double latitude) {
+        private double edge(Shape shape, int tx, int ty, double x, double y, double latitude, double reach) {
             double unit = metresPerUnit(latitude, world);
-            double far = REACH / unit, best = far * far;
+            double far = reach / unit, best = far * far;
             for (Part part : shape.parts) {
                 double px = x - (double) (part.tx - tx) * FieldTile.EXTENT, py = y - (double) (part.ty - ty) * FieldTile.EXTENT;
                 best = part.field.nearest(px, py, far, best);

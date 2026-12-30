@@ -46,6 +46,14 @@
    "thanks": "Thank you to the European Space Agency and the WorldCover consortium for this open map of the whole planet."
   },
   {
+   "name": "Field boundaries: Fields of The World",
+   "thanks": "Thank you to Taylor Geospatial and the Fields of The World contributors for mapping the world's fields and sharing them openly."
+  },
+  {
+   "name": "Crop shares: Eurostat",
+   "thanks": "Thank you to Eurostat for publishing Europe's crop areas for anyone to reuse."
+  },
+  {
    "name": "Building heights far away: WSF 3D",
    "thanks": "Thank you to the German Aerospace Center (DLR) and the World Settlement Footprint team for measuring the height of the world's cities and sharing the map openly."
   },
