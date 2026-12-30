@@ -168,19 +168,39 @@ final class CityPlan {
         private final List<CityBridges.Span> spans;
         private final boolean shore;
         private final Cell[] cells;
+        /** Works out the banks and courts of one column, or of all if it is negative; null if there are none. */
+        @Nullable private final java.util.function.IntFunction<CityStreets.Pad[]> paving;
 
-        private Ground(int x0, int z0, int step, CitySource.Features features, List<CityBridges.Span> spans, boolean shore, Cell[] cells) {
+        private Ground(int x0, int z0, int step, CitySource.Features features, List<CityBridges.Span> spans, boolean shore, Cell[] cells,
+                       @Nullable java.util.function.IntFunction<CityStreets.Pad[]> paving) {
             this.x0 = x0; this.z0 = z0; this.step = step;
             this.features = features;
             this.spans = spans;
             this.shore = shore;
             this.cells = cells;
+            this.paving = paving;
+        }
+
+        /** The columns to build on, which are the caller's own. */
+        private Cell[] copy(int target) {
+            Cell[] out = new Cell[256];
+            CityStreets.Pad[] pads = paving == null ? null : paving.apply(target);
+            for (int i = 0; i < 256; i++) out[i] = copy(cells[i], pads == null ? null : pads[i]);
+            return out;
+        }
+        private static Cell copy(Cell laid, CityStreets.Pad pad) {
+            if (laid == null && pad == null) return null;
+            Cell cell = laid == null ? new Cell() : new Cell(laid);
+            cell.pad = pad;
+            return cell;
         }
 
         private Cell finished(Terrain terrain, int x, int z) {
-            Cell cell = cells[(z - z0)*16 + x - x0];
+            int i = (z - z0)*16 + x - x0;
+            // Homes ask for a few columns of a chunk, often one nobody will ever build.
+            CityStreets.Pad[] pads = paving == null ? null : paving.apply(i);
+            Cell cell = copy(cells[i], pads == null ? null : pads[i]);
             if (cell == null) return null;
-            cell = new Cell(cell);
             return cell.finish(terrain, x, z, 1) ? cell : null;
         }
         int footing(Terrain terrain, int x, int z) {
@@ -299,17 +319,20 @@ final class CityPlan {
             CityBridges.Slice sample = span.sample(x0+x*step, z0+z*step, step);
             if (sample != null) plan.cell(x,z).suspension = sample;
         }
+        java.util.function.IntFunction<CityStreets.Pad[]> paving = null;
         // An empty square can still be paved, as a court.
         if (streets != null && !(features.buildings().isEmpty() && features.roads().isEmpty() && spans.isEmpty() && shore == null
                 && !streets.centre(x0, z0, step*16))) {
             for (int i = 0; i < profiles.length; i++) if (profiles[i] != null && !roads.get(i).bridge()) bend(plan, field, roads.get(i), profiles[i], x0, z0, step, minX, maxX, minZ, maxZ);
             int[][] entrances = step == 1 ? streets.entrances(x0, z0, target) : null;
-            var pads = streets.ground(x0, z0, step, roads, profiles, field, features.waterfront(), i -> {
+            List<Road> sorted = roads;
+            CityRoads[] designs = profiles;
+            // A field is for one thread at a time.
+            paving = column -> streets.ground(x0, z0, step, sorted, designs, streets.field(x0, z0, step*16), features.waterfront(), i -> {
                 Cell c = plan.cells[i];
                 return c != null && !c.bare() || shore != null && shore[i] != null && !shore[i].keepsVegetation();
-            }, entrances, target);
+            }, entrances, column);
             for (int i = 0; i < 256; i++) {
-                if (pads != null && pads[i] != null) plan.cell(i & 15, i >> 4).pad = pads[i];
                 Cell c = plan.cells[i];
                 if (c == null) continue;
                 if (c.bridge != null) c.deckLevel = streets.bridge(c.bridge.road)
@@ -324,7 +347,7 @@ final class CityPlan {
         }
         if (shore != null) for (int cell = target < 0 ? 0 : target; cell < (target < 0 ? 256 : target+1); cell++)
             if (shore[cell] != null) plan.cell(cell & 15, cell >> 4).shore = shore[cell];
-        return new Ground(x0, z0, step, features, spans, shore != null, plan.cells);
+        return new Ground(x0, z0, step, features, spans, shore != null, plan.cells, paving);
     }
 
     private static CityPlan build(Ground ground, Terrain terrain, Function<CitySource.Building, CityBuilding> resolve, int target, PlacementInput input) {
@@ -343,10 +366,11 @@ final class CityPlan {
                 buildings = homes;
             }
         }
+        Cell[] laid = ground.copy(target);
         if (buildings.isEmpty() && features.roads().isEmpty() && spans.isEmpty() && !ground.shore
-                && (terrain.streets() == null || Arrays.stream(ground.cells).allMatch(Objects::isNull))) return EMPTY;
+                && (terrain.streets() == null || Arrays.stream(laid).allMatch(Objects::isNull))) return EMPTY;
         CityPlan plan = new CityPlan();
-        for (int i = 0; i < 256; i++) if (ground.cells[i] != null) plan.cells[i] = new Cell(ground.cells[i]);
+        System.arraycopy(laid, 0, plan.cells, 0, 256);
         // A corrected water surface can sit six blocks below the old false shore.
         if (ground.shore) plan.clearance = 40;
         double half = (step >> 1) + .5;

@@ -563,6 +563,7 @@ class CityStreetsBench {
     @Test @EnabledIfEnvironmentVariable(named = "EARTH_STREETS_TIME", matches = "1") void time() throws Exception {
         try (World world = new World()) {
             for (Place place : PLACES) {
+                if (!place.name.startsWith(System.getenv().getOrDefault("EARTH_STREETS_PLACE", ""))) continue;
                 double[][] cube = new double[2][9], far = new double[2][9];
                 for (int pass = -2; pass < 9; pass++) for (int k = 0; k < 2; k++) {
                     int style = pass + k & 1;

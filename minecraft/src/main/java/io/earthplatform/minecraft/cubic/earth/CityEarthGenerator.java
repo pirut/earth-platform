@@ -78,6 +78,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, List<CitySource.Building>> massings = new RotatingCache<>(4096);
     /** Streets-v4 only: chunks before their buildings, as a front door has to know the finished ground in chunks not made yet. */
     private final RotatingCache<Long, CityPlan.Ground> grounds = new RotatingCache<>(1024);
+    /** Whether a bridge can reach a chunk. Homes ask it of every block, and most need no streets laid for the answer. */
+    private final RotatingCache<Long, Boolean> bridged = new RotatingCache<>(1024);
     private final RoomPlans roomPlans = new RoomPlans(RoomPlans.LIMIT);
     private final ConcurrentHashMap<Long, CompletableFuture<CityPlan>> loading = new ConcurrentHashMap<>();
     private final MemoryPressure.Hook pressure = MemoryPressure.keep(() -> {
@@ -409,7 +411,17 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     @Override public boolean carriageway(int x, int z) { return ground(x >> 4, z >> 4).carriageway(x, z); }
     @Override public int standingWater(int x, int z) { return Math.max(water(x, z), ground(x >> 4, z >> 4).mappedWater(x, z)); }
     @Override public boolean cleared(int x, int z, int roof) {
-        return CityPlan.Terrain.super.cleared(x, z, roof) || ground(x >> 4, z >> 4).spanned(this, x, z, roof);
+        return CityPlan.Terrain.super.cleared(x, z, roof) || bridged(x >> 4, z >> 4) && ground(x >> 4, z >> 4).spanned(this, x, z, roof);
+    }
+    private boolean bridged(int cx, int cz) {
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        Boolean known = bridged.get(key);
+        if (known == null) {
+            CitySource.Features features = features(cx * 16, cz * 16, 16);
+            known = CityBridges.candidate(features) || features.roads().stream().anyMatch(CitySource.Road::bridge);
+            bridged.putIfAbsent(key, known);
+        }
+        return known;
     }
 
     private CityPlan plan(int cx, int cz) {

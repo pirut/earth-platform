@@ -703,20 +703,23 @@ final class CityStreets {
         Pad[] pads = null;
         double half = (step >> 1) + .5;
         int from = Math.max(target, 0), to = target < 0 ? 256 : target + 1;
+        int minX = target < 0 ? 0 : target & 15, maxX = target < 0 ? 15 : minX, minZ = target < 0 ? 0 : target >> 4, maxZ = target < 0 ? 15 : minZ;
         double[] least = null, most = null;
         if (step == 1) for (int r = 0; r < roads.size(); r++) {
             Road road = roads.get(r);
             CityRoads design = profiles[r];
             if (design == null || road.bridge() || design.radius < 1.2) continue;
-            double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), length = Math.hypot(dx, dz), wide = Math.min(REACH, design.extent + BANK);
+            double wide = Math.min(REACH, design.extent + BANK);
+            int x1 = Math.max(minX, (int) Math.ceil(Math.min(road.x(), road.endX()) - wide - x0 - half));
+            int x2 = Math.min(maxX, (int) Math.floor(Math.max(road.x(), road.endX()) + wide - x0 - half));
+            int z1 = Math.max(minZ, (int) Math.ceil(Math.min(road.z(), road.endZ()) - wide - z0 - half));
+            int z2 = Math.min(maxZ, (int) Math.floor(Math.max(road.z(), road.endZ()) + wide - z0 - half));
+            if (x1 > x2 || z1 > z2) continue;
+            double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), length = Math.hypot(dx, dz);
             if (length < .01) continue;
-            int x1 = Math.max(0, (int) Math.ceil(Math.min(road.x(), road.endX()) - wide - x0 - half));
-            int x2 = Math.min(15, (int) Math.floor(Math.max(road.x(), road.endX()) + wide - x0 - half));
-            int z1 = Math.max(0, (int) Math.ceil(Math.min(road.z(), road.endZ()) - wide - z0 - half));
-            int z2 = Math.min(15, (int) Math.floor(Math.max(road.z(), road.endZ()) + wide - z0 - half));
             for (int z = z1; z <= z2; z++) for (int x = x1; x <= x2; x++) {
                 int i = z * 16 + x;
-                if (i < from || i >= to || taken.test(i)) continue;
+                if (taken.test(i)) continue;
                 double bx = x0 + x + half, bz = z0 + z + half;
                 double t = Math.clamp(((bx - road.x()) * dx + (bz - road.z()) * dz) / (length * length), 0, 1);
                 double px = road.x() + t * dx, pz = road.z() + t * dz, distance = Math.hypot(bx - px, bz - pz);
