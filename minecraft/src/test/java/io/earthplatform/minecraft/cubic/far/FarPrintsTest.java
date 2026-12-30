@@ -70,6 +70,41 @@ class FarPrintsTest {
         assertFalse(prints.remadeSame(7, 101));
     }
 
+    @Test void anOlderMakeThatEndsAfterTheRemakeIsNotNoted() {
+        FarPrints prints = new FarPrints();
+        prints.made(7, 100);
+        prints.edited(7);
+        assertFalse(prints.remadeSame(7, 101), "sent");
+        prints.madeSince(7, 100);
+        prints.edited(7);
+        assertFalse(prints.remadeSame(7, 100), "all hold 101, not the 100 of the late make");
+    }
+
+    @Test void aRemakeSentAfterAnOlderOneSettledItsEditIsNoted() {
+        FarPrints prints = new FarPrints();
+        prints.made(7, 100);
+        prints.edited(7);
+        prints.edited(7);
+        assertTrue(prints.remadeSame(7, 100), "begun before the second edit");
+        assertFalse(prints.remadeSame(7, 101), "the second edit's own: sent");
+        prints.edited(7);
+        assertFalse(prints.remadeSame(7, 100), "all hold 101");
+    }
+
+    @Test void whatSomeoneWasGivenSinceAnEditIsNotForgottenForALaterMake() {
+        FarPrints prints = new FarPrints();
+        prints.made(7, 100);
+        prints.edited(7);
+        prints.madeSince(7, 101);
+        prints.madeSince(7, 100);
+        prints.edited(7);
+        assertFalse(prints.remadeSame(7, 100), "one holds 101");
+        prints.edited(7);
+        prints.madeSince(7, 100);
+        prints.edited(7);
+        assertTrue(prints.remadeSame(7, 100), "all hold 100");
+    }
+
     @Test void whatIsNotKnownToBeHeldIsNotTakenForAMakeNotedLater() {
         FarPrints prints = new FarPrints();
         prints.edited(7);

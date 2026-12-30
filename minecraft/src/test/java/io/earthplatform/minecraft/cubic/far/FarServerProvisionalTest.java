@@ -22,7 +22,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
@@ -64,6 +67,9 @@ class FarServerProvisionalTest {
         volatile boolean ready;
         /** What the ground is where it is guessed. */
         volatile Block guess = Blocks.STONE;
+        /** If set, the next column is held up while its print is taken, until {@link #print} is let go. */
+        final AtomicReference<CountDownLatch> print = new AtomicReference<>();
+        final CountDownLatch printing = new CountDownLatch(1);
         final AtomicInteger made = new AtomicInteger(), asked = new AtomicInteger();
         /** The column X of each column made, in turn. */
         final Queue<Integer> order = new ConcurrentLinkedQueue<>();
@@ -84,7 +90,8 @@ class FarServerProvisionalTest {
             if (now == Data.BROKEN) throw new IllegalStateException("broken");
             out.provisional = now == Data.GUESSED;
             out.bottom = 0;
-            LevelChunkSection section = section();
+            CountDownLatch held = print.getAndSet(null);
+            LevelChunkSection section = held == null ? section() : slowToPrint(printing, held);
             for (int y = 0; y < 8; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++)
                 section.setBlockState(x, y, z, (out.provisional ? block : Blocks.GRASS_BLOCK).defaultBlockState(), false);
             section.recalcBlockCounts();
@@ -95,6 +102,21 @@ class FarServerProvisionalTest {
     private static LevelChunkSection section() {
         return new LevelChunkSection(new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES),
                 new PalettedContainer<>(biomes.asHolderIdMap(), plains, PalettedContainer.Strategy.SECTION_BIOMES));
+    }
+
+    /** A section whose first look by {@link FarPrints} says so and waits. */
+    private static LevelChunkSection slowToPrint(CountDownLatch printing, CountDownLatch held) {
+        LevelChunkSection plain = section();
+        return new LevelChunkSection(plain.getStates(), plain.getBiomes()) {
+            @Override public boolean hasOnlyAir() {
+                if (printing.getCount() > 0 && StackWalker.getInstance().walk(frames -> frames.anyMatch(frame -> frame.getClassName().equals(FarPrints.class.getName())))) {
+                    printing.countDown();
+                    try { assertTrue(held.await(60, TimeUnit.SECONDS)); }
+                    catch (InterruptedException stopped) { throw new IllegalStateException(stopped); }
+                }
+                return super.hasOnlyAir();
+            }
+        };
     }
 
     private static final long KEY = Far.key(3, 0, 0), OTHER = Far.key(3, 1, 0);
@@ -535,7 +557,20 @@ class FarServerProvisionalTest {
 
     /** Lets go of the columns kept in memory as room running short would: their ground has not changed. */
     private static void evict(World world) throws Exception {
-        for (Object stripe : (Object[]) field(world.server.cache, "stripes")) ((Map<?, ?>) field(stripe, "columns")).clear();
+        for (Object stripe : (Object[]) field(world.server.cache, "stripes")) {
+            Field bytes = stripe.getClass().getDeclaredField("bytes");
+            bytes.setAccessible(true);
+            synchronized (stripe) { // as the cache does: the workers put columns in
+                Map<?, ?> columns = (Map<?, ?>) field(stripe, "columns");
+                for (Object column : columns.values()) {
+                    Field charged = column.getClass().getDeclaredField("charged");
+                    charged.setAccessible(true);
+                    charged.setInt(column, 0);
+                }
+                columns.clear();
+                bytes.setLong(stripe, 0);
+            }
+        }
     }
 
     /** A player who holds a guess and whose connection takes nothing for now. */
@@ -834,6 +869,61 @@ class FarServerProvisionalTest {
         catch (Exception broken) { throw new AssertionError(broken); }
     }
 
+    /**
+     * One asks again while the ground has gold, and its make takes long to print. The gold is taken away, that edit's remake
+     * comes out as the player has it, and the request is let go. The old make's print must not stand for what the player
+     * has: gold built again later, the column no longer in memory, would come out "unchanged" and never be sent.
+     */
+    @Test void aMakeFromBeforeAnEditDoesNotSpeakForTheRemakeItEndsAfter(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer player = world.join();
+            assertFalse(hasGold(only(world.ask(player, KEY))));
+            world.build();
+            var go = new CountDownLatch(1);
+            world.land.print.set(go);
+            world.server.request(player, new long[] {KEY});
+            assertTrue(world.land.printing.await(60, TimeUnit.SECONDS), "the older make has its ground");
+            world.save(Blocks.AIR);
+            // The levels that can show the edit, each remade the same: only this one is held by the player.
+            for (long end = System.nanoTime() + 60_000_000_000L; world.server.unchanged() == 0; Thread.sleep(1)) {
+                assertTrue(System.nanoTime() < end, "the edit's remake did not end");
+                world.server.tick(new ArrayList<>(world.players));
+            }
+            world.server.forget(player, new long[] {KEY});
+            go.countDown();
+            world.tick(3);
+            assertTrue(columns(player).isEmpty(), "precondition: it has the ground as it is");
+            evict(world);
+            world.build();
+            world.tick(3);
+            assertTrue(hasGold(only(columns(player))));
+        }
+    }
+
+    /**
+     * An edit that changes nothing is remade slowly, and gold is built meanwhile. That remake comes out unchanged and
+     * settles both edits; the gold's own is sent. Taken away again, the column no longer in memory, the gold must go.
+     */
+    @Test void aRemakeThatEndsAfterTheNextEditDoesNotSpeakForThatEditsOwn(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer player = world.join();
+            assertFalse(hasGold(only(world.ask(player, KEY))));
+            var go = new CountDownLatch(1);
+            world.land.print.set(go);
+            world.save(Blocks.AIR);
+            world.server.tick(new ArrayList<>(world.players));
+            assertTrue(world.land.printing.await(60, TimeUnit.SECONDS), "the first remake has its ground");
+            world.build();
+            go.countDown();
+            world.tick(3);
+            assertTrue(hasGold(only(columns(player))));
+            evict(world);
+            world.save(Blocks.AIR);
+            world.tick(3);
+            assertFalse(hasGold(only(columns(player))));
+        }
+    }
+
     /** Random crossed requests, forgets, stalls, edits and data coming and going: each time it ends on the ground as it is. */
     @Test void noRunLeavesAPlayerWithAStaleColumn(@TempDir Path directory) throws Exception {
         try (World world = new World(directory)) {
@@ -862,9 +952,27 @@ class FarServerProvisionalTest {
                 player.writable(true);
                 world.tick(5);
                 for (var column : columns(player)) view.put(column.key(), hasGold(column));
-                for (var seen : view.entrySet()) assertEquals(gold, seen.getValue(), "run " + run + ", key " + seen.getKey());
+                for (var seen : view.entrySet()) if (seen.getValue() != gold) {
+                    // Printed as well: hosted builds log no more of a failure than its line.
+                    String stale = "run " + run + ", key " + seen.getKey() + " (level " + Far.level(seen.getKey()) + "), gold on the ground " + gold + ", " + state(world, player, seen.getKey());
+                    System.out.println("Stale far column: " + stale);
+                    throw new AssertionError(stale);
+                }
             }
         }
+    }
+
+    /** What a far server knows of a column a player was left with. */
+    private static String state(World world, FakeViewer player, long key) throws Exception {
+        Object session = session(world, player);
+        var kept = world.server.cache.get(key);
+        return "sent " + ((LongOpenHashSet) field(session, "sent")).contains(key)
+                + ", later " + ((Map<?, ?>) field(session, "later")).containsKey(key)
+                + ", outbox " + ((FarOutbox) field(session, "outbox")).contains(key)
+                + ", stale " + ((LongOpenHashSet) field(world.server, "stale")).contains(key)
+                + ", followed " + world.server.guesses.follows(key)
+                + ", cached " + (kept == null ? "no" : Long.toHexString(kept.print()))
+                + ", unchanged " + world.server.unchanged() + ", " + FakeViewer.pools(world.server);
     }
 
     /** The real column made again waits; the client asks once more, with nothing kept in memory, and the data gone. */

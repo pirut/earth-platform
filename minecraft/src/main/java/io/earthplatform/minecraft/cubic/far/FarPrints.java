@@ -57,6 +57,21 @@ final class FarPrints {
         }
     }
 
+    /**
+     * A column was made for someone while an edit of it waits for its remake. One that ends after the remake is not noted:
+     * it may show the ground from before the edit, and a later edit back to that would then come out "unchanged". One that
+     * looks unlike the column before the edit is in someone's hands now, whatever is noted after it.
+     */
+    void madeSince(long key, long print) {
+        Stripe s = stripe(key);
+        synchronized (s) {
+            if (!s.before.containsKey(key)) return;
+            if (print != s.before.get(key)) s.differ.add(key);
+            if (s.made.size() >= STRIPE_MOST && !s.made.containsKey(key)) s.made.clear();
+            s.made.put(key, print);
+        }
+    }
+
     /** A column's saved cubes changed: remember how it looked, to tell whether its remake differs. */
     void edited(long key) {
         Stripe s = stripe(key);
@@ -85,15 +100,16 @@ final class FarPrints {
     /**
      * An edited column was remade and has this print: whether it came out as all who hold it already have it. The print
      * is the remake's own, not the last noted, which may be from an older make of the column that ended after it.
+     * One whose edit was settled by an older remake, begun before the edit and ended since, is sent, and noted all the
+     * same: all hold it from then on.
      */
     boolean remadeSame(long key, long print) {
-        if (pendingEdits.get() == 0) return false;
         Stripe s = stripe(key);
         synchronized (s) {
+            s.made.put(key, print);
             if (!s.before.containsKey(key)) return false;
             long was = s.before.remove(key);
             pendingEdits.decrementAndGet();
-            s.made.put(key, print);
             return !s.differ.remove(key) && print == was;
         }
     }

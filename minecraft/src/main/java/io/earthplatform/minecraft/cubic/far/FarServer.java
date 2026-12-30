@@ -1433,7 +1433,7 @@ public final class FarServer {
             data.guessPrint = data.print();
             prints.dropped(key);
         }
-        else if (prints.isPending(key)) prints.made(key, data.print());
+        else if (prints.isPending(key)) prints.madeSince(key, data.print());
         if (remote) data.wire(biomeIds);
         if (!column.provisional) cache.put(key, data, cacheEpoch);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
@@ -1518,7 +1518,7 @@ public final class FarServer {
         }
         Entry data = Entry.fromWire(wire, packet, sections, remote);
         data.epoch = cacheEpoch;
-        if (prints.isPending(key)) prints.made(key, data.print());
+        if (prints.isPending(key)) prints.madeSince(key, data.print());
         cache.put(key, data, cacheEpoch);
         previewCache.remove(key); // the real column is here: its stand-in is not asked for again
         return data;
