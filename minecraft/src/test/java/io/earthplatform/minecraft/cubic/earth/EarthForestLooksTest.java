@@ -60,7 +60,7 @@ class EarthForestLooksTest {
     @Test void nearTundraWoodsHaveSnowWhereTheOpenGroundHas() throws Exception {
         // Latitude, yearly mean, warmest quarter, and whether that ground is white.
         double[][] places = {{58, -6, 8.5, 1}, {62, -3, 8.5, 1}, {68, -8, 8.5, 1}, {68, -12, 8.5, 1}, {46.6, -4, 1.8, 1},
-                {46.6, -6, 8.5, 0}, {46.6, -12, 8.5, 0}, {46.6, 0, 8.5, 0}, {62, -1, 8.5, 0}};
+                {46.6, -6, 8.5, 0}, {46.6, -9.5, 8.5, 0}, {46.6, 0, 8.5, 0}, {62, -1, 8.5, 0}};
         for (double[] p : places) try (Forest woods = new Forest(p[0], 12.30, p[1], p[2], 900, ClimateSource.DFC);
                 Forest grass = new Forest(p[0], 12.30, p[1], p[2], 900, ClimateSource.DFC, WorldCoverSource.GRASSLAND, (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
             for (int version = 0; version <= 2; version++) for (int metres : version == 2 ? new int[] {2, 12} : new int[] {12}) {
@@ -73,6 +73,17 @@ class EarthForestLooksTest {
                     assertEquals(p[3] > 0, snowy(s), at + ": " + s);
                     if (metres == 12 && !(version == 2 && p[2] < EarthForestV2.TREE_LINE_WARMEST)) assertTrue(s.trees() > 0, at + ": " + s);
                 }
+            }
+        }
+    }
+
+    /** Under -10 °C all taiga is snowy, near the tundra line as well as below it. */
+    @Test void bitterTaigaIsSnowyUpToItsLastTrees() throws Exception {
+        for (double warmest : new double[] {8.5, 9.5}) try (Forest bitter = new Forest(46.6, 12.30, -12, warmest, 900, ClimateSource.DFC)) {
+            for (int version = 1; version <= 2; version++) {
+                EarthGenerator earth = bitter.generator(version, (cx, cz) -> 12);
+                if (version == 1) earth.enableGreenTreeLine();
+                for (int voxel = 1; voxel <= 64; voxel *= 2) assertTrue(snowy(surface(bitter, earth, voxel)), "v" + version + ", warmest " + warmest + ", voxel " + voxel);
             }
         }
     }

@@ -7585,7 +7585,7 @@ public class EarthGenerator extends SurfaceGenerator {
         return opened(grassland(GRASS, x, z, y, above ? local : woodClimate(local), patch, moor, roll, null, true, voxel, modded));
     }
 
-    /** A forest v2 column's climate for the open ground among its woods: up to the tree line, near-tundra grows what the taiga does. */
+    /** A forest v2 column's climate for its woods: up to the tree line, near-tundra grows what the taiga does. */
     private static Local woodClimate(Local local) {
         return local.zone() != ClimateZone.TUNDRA && local.zone() != ClimateZone.ICE ? local
                 : new Local(ClimateZone.SUBARCTIC, local.temperature(), local.warmest(), local.rain(), local.koppen());
@@ -8877,20 +8877,16 @@ public class EarthGenerator extends SurfaceGenerator {
         // the reading only thins it, so neither snow nor kind changes round a clearing or with the distance.
         boolean treeLine = local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE;
         if (!treeLine || !forestV2 && !greenTreeLine) return climateForest(local, patch, x, z, modded);
-        // The last trees have snow under them exactly where the open ground beside them has.
+        // The last trees have snow under them where the open ground beside them has, and where it is so cold that all taiga does.
         boolean snowy = coldSnowy(x, z, local);
-        if (forestV2) return climateForest(taigaClimate(local, snowy), patch, x, z, modded);
-        if (snowy) return climateForest(local, patch, x, z, modded);
+        if (snowy && !forestV2) return climateForest(local, patch, x, z, modded);
+        Local woods = woodClimate(local);
+        if (snowy) woods = new Local(woods.zone(), Math.min(woods.temperature(), SNOWY_TAIGA - 1), woods.warmest(), woods.rain(), woods.koppen());
+        Surface made = climateForest(woods, patch, x, z, modded);
+        if (forestV2) return made;
         // Trees stay as thin at the tree line as v1 has them there, and too stunted for old growth's giants.
-        Surface made = climateForest(taigaClimate(local, false), patch, x, z, modded);
         return new Surface(made.biome() == oldTaiga ? taiga : made.biome(), made.top(), made.under(), Math.min(made.trees(), TREE_LINE_TREES), made.spruce(), made.birch(),
                 made.grass(), made.flowers(), made.ferns(), made.broadleaf(), made.scrub());
-    }
-
-    /** The taiga's climate for a near-tundra column's woods, as cold as the snowy taiga or no colder than the green. */
-    private static Local taigaClimate(Local local, boolean snowy) {
-        double t = snowy ? Math.min(local.temperature(), SNOWY_TAIGA - 1) : Math.max(local.temperature(), SNOWY_TAIGA);
-        return new Local(ClimateZone.SUBARCTIC, t, local.warmest(), local.rain(), local.koppen());
     }
 
     /** Tree cover of the stunted woods at the tree line, in percent. */
