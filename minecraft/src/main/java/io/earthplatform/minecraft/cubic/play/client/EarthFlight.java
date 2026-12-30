@@ -215,6 +215,7 @@ public final class EarthFlight {
     // The key ---------------------------------------------------------------------------------------
 
     public static void clientTick() {
+        GreenSlopes.tick();
         Minecraft minecraft = Minecraft.getInstance();
         while (KEY.consumeClick()) {
             LocalPlayer player = minecraft.player;
