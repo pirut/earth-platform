@@ -409,7 +409,9 @@ class EarthShorelineTest {
 
         private void serveCover(HttpExchange exchange) throws IOException {
             String path = exchange.getRequestURI().getPath();
-            if (!path.endsWith("/" + squareName)) {
+            // A world whose square ends at the date line has the square across it too.
+            boolean across = squareWest == 177 && path.endsWith("/" + squareName.replace("E177", "W180"));
+            if (!across && !path.endsWith("/" + squareName)) {
                 exchange.sendResponseHeaders(404, -1);
                 exchange.close();
                 return;
@@ -426,11 +428,11 @@ class EarthShorelineTest {
             exchange.sendResponseHeaders(206, length);
             // Blocks a few rows at a time: a whole one is a megabyte, and many are asked for at once.
             if (start == 0) exchange.getResponseBody().write(Arrays.copyOf(tiffHeader, length));
-            else writeWorldCoverBlock(blockMeta[(int) ((start - HEADER_OFFSET) / BLOCK_BYTES)], exchange.getResponseBody());
+            else writeWorldCoverBlock(blockMeta[(int) ((start - HEADER_OFFSET) / BLOCK_BYTES)], across ? -180 : squareWest, exchange.getResponseBody());
             exchange.close();
         }
 
-        private void writeWorldCoverBlock(int[] meta, java.io.OutputStream out) throws IOException {
+        private void writeWorldCoverBlock(int[] meta, int west, java.io.OutputStream out) throws IOException {
             int overview = meta[0], tileRow = meta[1], tileCol = meta[2];
             int step = 1 << overview;
             double[] dx = new double[BLOCK_SIZE];
@@ -438,7 +440,7 @@ class EarthShorelineTest {
             for (int i = 0; i < BLOCK_SIZE; i++) {
                 double fx = (tileCol * BLOCK_SIZE + i + 0.5) * step;
                 double fy = (tileRow * BLOCK_SIZE + i + 0.5) * step;
-                double lon = squareWest + fx / WorldCoverSource.PIXELS_PER_DEGREE;
+                double lon = west + fx / WorldCoverSource.PIXELS_PER_DEGREE;
                 double lat = (squareSouth + WorldCoverSource.SQUARE) - fy / WorldCoverSource.PIXELS_PER_DEGREE;
                 dx[i] = grid.blockX(new GeoPoint(0, lon)) - homeX;
                 dz[i] = grid.blockZ(new GeoPoint(lat, 0)) - homeZ;

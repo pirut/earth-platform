@@ -102,6 +102,11 @@ final class TileSeams {
             if (line + band < 0 || line - band >= TILE_SIZE) return;
             if (line - reach < 0) { if (meridian) each.at(zoom, tileX - 1, tileY); else each.at(zoom, tileX, tileY - 1); }
             if (line + reach >= TILE_SIZE) { if (meridian) each.at(zoom, tileX + 1, tileY); else each.at(zoom, tileX, tileY + 1); }
+            // Far north a parallel's band is wider than a tile, and voidSlot reads past the next one.
+            for (int n = Math.floorDiv(line - band, TILE_SIZE); n <= Math.floorDiv(line + band, TILE_SIZE); n++) {
+                if (Math.abs(n) < 2) continue;
+                if (meridian) each.at(zoom, tileX + n, tileY); else each.at(zoom, tileX, tileY + n);
+            }
         });
     }
 
@@ -207,16 +212,27 @@ final class TileSeams {
     private static float[] voidSlot(float[] tile, boolean meridian, int line, int band, double pixel,
                                     int zoom, int tileX, int tileY, Neighbours neighbours) {
         if (line + band < 0 || line - band >= TILE_SIZE) return tile;
-        float[] before = null, after = null;
-        if (line - band < 0) before = meridian ? neighbours.tile(zoom, tileX - 1, tileY) : neighbours.tile(zoom, tileX, tileY - 1);
-        if (line + band >= TILE_SIZE) after = meridian ? neighbours.tile(zoom, tileX + 1, tileY) : neighbours.tile(zoom, tileX, tileY + 1);
+        // The tiles the search crosses, counted from this one: far north a parallel's band is wider than a tile.
+        int first = Math.floorDiv(line - band, TILE_SIZE), last = Math.floorDiv(line + band, TILE_SIZE);
+        float[][] tiles = new float[last - first + 1][];
+        tiles[-first] = tile;
+        for (int step : new int[]{-1, 1}) {
+            for (int n = step; n >= first && n <= last; n += step) {
+                tiles[n - first] = meridian ? neighbours.tile(zoom, tileX + n, tileY) : neighbours.tile(zoom, tileX, tileY + n);
+                // Past a missing neighbour the search has nothing to join up with.
+                if (tiles[n - first] == null && n == step) break;
+            }
+        }
         int width = 2 * band + 1;
         boolean[] off = new boolean[TILE_SIZE * width];
         double[] expected = new double[TILE_SIZE * width];
         boolean[] openSea = new boolean[TILE_SIZE * width];
         float[] profile = new float[width];
         for (int s = 0; s < TILE_SIZE; s++) {
-            for (int k = -band; k <= band; k++) profile[k + band] = at(tile, before, after, meridian, line + k, s);
+            for (int k = -band; k <= band; k++) {
+                int c = line + k, n = Math.floorDiv(c, TILE_SIZE);
+                profile[k + band] = at(tiles[n - first], null, null, meridian, c - n * TILE_SIZE, s);
+            }
             for (int a = 0; a < width; ) {
                 while (a < width && !(profile[a] < VOID_SEA)) a++;
                 int b = a;
@@ -272,7 +288,10 @@ final class TileSeams {
         return out;
     }
 
-    /** A pixel across a seam, {@code c} pixels into this tile's frame (negative or past its edge in a neighbour); NaN when missing. */
+    /**
+     * A pixel across a seam, {@code c} pixels into this tile's frame (negative or past its edge in the next
+     * neighbour, no further); NaN when missing.
+     */
     private static float at(float[] metres, float[] before, float[] after, boolean meridian, int c, int s) {
         float[] tile = metres;
         if (c < 0) { tile = before; c += TILE_SIZE; } else if (c >= TILE_SIZE) { tile = after; c -= TILE_SIZE; }
