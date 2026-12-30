@@ -88,6 +88,8 @@ High Resolution Canopy Height Maps v2 (streamed by `geography/.../globe/CanopySo
 
 Rock map (bundled as `minecraft/src/main/resources/earthplatform/rock.png`, made by `minecraft/scripts/earthmaps.py`: the majority rock class of each HydroATLAS level 12 sub-basin on a 0.05 degree grid, gaps filled from GLiM's half-degree grid): Global Lithological Map (GLiM), Hartmann, J. and Moosdorf, N. (2012), The new global lithological map database GLiM, Geochemistry, Geophysics, Geosystems 13, Q12004, doi:10.1029/2012GC004370 (gridded version doi:10.1594/PANGAEA.788537, CC BY 3.0), as carried per sub-basin by HydroATLAS v1.0, Linke, S. et al. (2019), Scientific Data 6:283, doi:10.1038/s41597-019-0300-6 (CC BY 4.0).
 
+Volcano list (bundled as `minecraft/src/main/resources/earthplatform/volcanoes.tsv`, made by `minecraft/scripts/Volcanoes.java`: the coordinates of some 3,800 volcanoes, without mud volcanoes, submarine ones, small vents and long eroded ones): Wikidata, https://www.wikidata.org/, CC0 1.0.
+
 Red ground map (bundled as `minecraft/src/main/resources/earthplatform/redground.png`, the land's red-to-green ratio on a 0.1 degree grid): NASA Earth Observatory, Blue Marble: Next Generation, served by NASA GIBS (public domain). NASA imagery is not subject to copyright in the United States; NASA does not endorse Earth Platform.
 
 Soil carbon map (bundled as `minecraft/src/main/resources/earthplatform/soilcarbon.png`, organic carbon in the top 5 cm on a 0.2 degree grid): ISRIC SoilGrids 2.0, Poggio, L. et al. (2021), SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty, SOIL 7, 217-240, doi:10.5194/soil-7-217-2021 (CC BY 4.0).
