@@ -125,8 +125,8 @@ class IcelandicRiversTest {
     }
 
     @Test void theBundledDataLoadsWhole() {
-        assertEquals(148_808, IcelandicRivers.lineCount());
-        assertEquals(1_361_977, IcelandicRivers.vertexCount());
+        assertEquals(111_696, IcelandicRivers.lineCount());
+        assertEquals(1_312_128, IcelandicRivers.vertexCount());
         assertEquals(1_362, IcelandicRivers.waterfallCount());
     }
 
@@ -266,14 +266,15 @@ class IcelandicRiversTest {
     @Test void coveringTakesTheNearestSegmentOfALine() {
         MercatorGrid grid = new MercatorGrid(1);
         // Point and the distance to the line that covers it. Each of these once answered with a farther segment.
-        Object[][] cases = {{new GeoPoint(65.61718, -14.38431), 6.4}, {new GeoPoint(63.79817, -20.73269), 0.0},
-                {new GeoPoint(63.80684, -17.48860), null}};
+        // The last lies by one wide line while a wider stretch of another reached it from 1 km away.
+        Object[][] cases = {{new GeoPoint(65.61718, -14.38431), 7.2}, {new GeoPoint(63.79817, -20.73269), 0.0},
+                {new GeoPoint(63.80684, -17.48860), 51.5}};
         for (Object[] c : cases) {
             double[] at = grid.toBlock((GeoPoint) c[0]);
             var covering = IcelandicRivers.covering(grid, at[0], at[1]).orElseThrow();
             var closest = IcelandicRivers.onLine(grid, at[0], at[1], covering.line()).orElseThrow();
             assertEquals(closest, covering, c[0].toString());
-            if (c[1] != null) assertEquals((double) c[1], covering.distanceMetres(), 0.5, covering.toString());
+            assertEquals((double) c[1], covering.distanceMetres(), 0.5, covering.toString());
         }
     }
 

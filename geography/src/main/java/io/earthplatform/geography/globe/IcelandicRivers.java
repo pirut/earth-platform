@@ -113,9 +113,11 @@ public final class IcelandicRivers {
 
     /**
      * The widest mapped channel that covers {@code (x, z)}: within half its measured width, or within
-     * {@value #HALF_WIDTH} m of a line whose width is unknown. Each line is taken at its nearest segment that covers the
-     * position, so a wider stretch further along the same river does not win; a line that only reaches the position
-     * past one of its ends gives way to one that runs beside it. The distance is to the chosen line.
+     * {@value #HALF_WIDTH} m of a line whose width is unknown. Each line is taken at its nearest point, so a wider
+     * stretch further along the same river does not win. A line that covers the position only from farther off than
+     * that (its nearest point is too narrow to reach) is taken at its nearest segment that does, and gives way to any
+     * line that covers it from its nearest point. Then a line that only reaches the position past one of its ends
+     * gives way to one that runs beside it. The distance is to the chosen line.
      */
     public static Optional<Nearest> covering(GlobeProjection grid, double x, double z) {
         double[] at = mercator(grid, x, z, 0);
@@ -315,11 +317,13 @@ public final class IcelandicRivers {
             return best;
         }
 
-        /** A line's nearest covering segment. */
+        /** The segment a line answers {@link #covering} with. */
         private static final class Hit {
             int line, vertex;
             /** Whether the closest point is a vertex, not inside the segment. */
             boolean clamped;
+            /** Whether the line covers the position only from farther off than its nearest point. */
+            boolean farther;
             double squared, width;
         }
 
@@ -334,11 +338,8 @@ public final class IcelandicRivers {
                     int cell = row * COLUMNS + column;
                     for (int i = cellStart[cell]; i < cellStart[cell + 1]; i++) {
                         int v = segments[i];
-                        double t = closest(v, x, z), width = width(v, t);
-                        double squared = distanceSquared(v, t, x, z);
-                        double half = width > 0 ? width / 2 * cosh : nominal;
-                        if (squared > half * half) continue;
-                        boolean clamped = t <= 0 || t >= 1;
+                        double squared = distanceSquared(v, closest(v, x, z), x, z);
+                        if (!covered(v, x, z, nominal, cosh)) continue;
                         Hit hit = lines.computeIfAbsent(lineOf(v), line -> {
                             Hit empty = new Hit();
                             empty.line = line;
@@ -347,9 +348,7 @@ public final class IcelandicRivers {
                         });
                         if (hit.vertex < 0 || squared < hit.squared || squared == hit.squared && v < hit.vertex) {
                             hit.vertex = v;
-                            hit.clamped = clamped;
                             hit.squared = squared;
-                            hit.width = width;
                         }
                     }
                 }
@@ -357,14 +356,35 @@ public final class IcelandicRivers {
             Hit best = null;
             boolean bestPast = false;
             for (Hit hit : lines.values()) {
+                // The nearest segment of the whole line, which need not be listed in the cells searched.
+                int nearest = closestOf(hit.line, x, z);
+                if (covered(nearest, x, z, nominal, cosh)) hit.vertex = nearest;
+                else hit.farther = true;
+                double t = closest(hit.vertex, x, z);
+                hit.clamped = t <= 0 || t >= 1;
+                hit.squared = distanceSquared(hit.vertex, t, x, z);
+                hit.width = width(hit.vertex, t);
                 boolean past = hit.clamped && pastEnd(hit, x, z);
-                if (best == null || (past != bestPast ? !past : hit.width > best.width || hit.width == best.width
-                        && (hit.squared < best.squared || hit.squared == best.squared && hit.vertex < best.vertex))) {
+                if (best == null || better(hit, past, best, bestPast)) {
                     best = hit;
                     bestPast = past;
                 }
             }
             return best == null ? -1 : best.vertex;
+        }
+
+        private static boolean better(Hit hit, boolean past, Hit best, boolean bestPast) {
+            if (hit.farther != best.farther) return !hit.farther;
+            if (past != bestPast) return !past;
+            if (hit.width != best.width) return hit.width > best.width;
+            return hit.squared < best.squared || hit.squared == best.squared && hit.vertex < best.vertex;
+        }
+
+        /** Whether the channel of a segment, as wide as it is at its closest point, holds the position. */
+        private boolean covered(int v, double x, double z, double nominal, double cosh) {
+            double t = closest(v, x, z), width = width(v, t);
+            double half = width > 0 ? width / 2 * cosh : nominal;
+            return distanceSquared(v, t, x, z) <= half * half;
         }
 
         /** Whether the clamped point of a hit is an end of its line. */
