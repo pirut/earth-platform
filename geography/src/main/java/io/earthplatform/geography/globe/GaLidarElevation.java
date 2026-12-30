@@ -61,9 +61,9 @@ public final class GaLidarElevation extends MercatorTileLayer {
     /** No ground lies outside these; a value that does is damage. */
     private static final float LOWEST = -200, HIGHEST = 2300;
     /**
-     * Lidar below this is ground, as in a quarry: it sees water at the height it stood that day, and the tide falls no more than
-     * about 2 m under mean sea level on the populated coast. On the few coasts where it falls further, a flat laid bare lower
-     * than this becomes the bed under the sea mapped there.
+     * Lidar below this is ground, as in a quarry: it sees water at the height it stood that day, and round most of the populated
+     * coast the tide falls no more than about 2 m under mean sea level. In Queensland's big tides, from Broad Sound to Mackay,
+     * it falls further, and flats laid bare lower than this become the bed under the sea mapped there.
      */
     static final float TIDE = -2;
     /** Metres round such ground in which the lidar's readings between it and 0 are the pit's slope, not water. */
@@ -268,7 +268,7 @@ public final class GaLidarElevation extends MercatorTileLayer {
         if (ends == null) return null;
         // Row by row, so tiles above and below each other agree where they meet.
         double[] across = new double[height];
-        for (int j = 0; j < height; j++) across[j] = window.across() * 111_320 * Math.cos(Math.toRadians(NORTH - (window.top + j + 0.5) * window.down()));
+        for (int j = 0; j < height; j++) across[j] = across(window, j);
         return LayerEdge.weights(ends, across, window.down() * 111_000, EASE);
     }
 
@@ -321,26 +321,43 @@ public final class GaLidarElevation extends MercatorTileLayer {
                 // well above the sea there or in a pit below it, filling the composite's voids inland but not its coasts.
                 if (own == 0 && (past || source < VOID_ABOVE_SEA && !pit || !whole(near, fine, longitude, latitude) && !whole(around, wide, longitude, latitude))) continue;
                 double weight = weights == null ? 1 : bilinear(weights, wide, longitude, latitude, 0);
+                if (weight == 0) continue;
                 float out = (float) (own + weight * (source - own));
                 values[at] = out == 0 ? Float.MIN_VALUE : out;
             }
         }
     }
 
-    /** The pixels within {@link #SLOPE} metres of any below {@link #TIDE}, or null where there is none. */
+    /** The pixels whose middles lie within {@link #SLOPE} metres of the middle of any below {@link #TIDE}, or null where there is none. */
     private static boolean[] pits(float[] metres, Window window) {
         boolean[] pits = null;
-        int reach = (int) Math.ceil(SLOPE / (window.down() * 111_000));
-        for (int at = 0; at < metres.length; at++) {
-            if (!(metres[at] < TIDE)) continue;
-            if (pits == null) pits = new boolean[metres.length];
-            int column = at % window.width, row = at / window.width;
-            int from = Math.max(0, column - reach), to = Math.min(window.width - 1, column + reach);
-            // Inside a pit the pixel to the left has marked all but the last column.
-            if (column > 0 && metres[at - 1] < TIDE) from = to;
-            for (int j = Math.max(0, row - reach); j <= Math.min(window.height - 1, row + reach); j++) Arrays.fill(pits, j * window.width + from, j * window.width + to + 1, true);
+        int width = window.width, reach = (int) (SLOPE / (window.down() * 111_000));
+        // How many pixels each row up to the reach away lies within it to either side.
+        int[] halves = new int[reach + 1];
+        for (int row = 0; row < window.height; row++) {
+            boolean measured = false;
+            for (int column = 0; column < width; column++) {
+                if (!(metres[row * width + column] < TIDE)) continue;
+                if (pits == null) pits = new boolean[metres.length];
+                if (!measured) {
+                    double across = across(window, row);
+                    for (int d = 0; d <= reach; d++) halves[d] = (int) (Math.sqrt(SLOPE * SLOPE - Math.pow(d * window.down() * 111_000, 2)) / across);
+                    measured = true;
+                }
+                // Inside a pit the pixel to the left has marked all but the last column.
+                boolean inside = column > 0 && metres[row * width + column - 1] < TIDE;
+                for (int j = Math.max(0, row - reach); j <= Math.min(window.height - 1, row + reach); j++) {
+                    int half = halves[Math.abs(j - row)], to = Math.min(width - 1, column + half);
+                    Arrays.fill(pits, j * width + (inside ? to : Math.max(0, column - half)), j * width + to + 1, true);
+                }
+            }
         }
         return pits;
+    }
+
+    /** Metres between a row's pixels. */
+    private static double across(Window window, int row) {
+        return window.across() * 111_320 * Math.cos(Math.toRadians(NORTH - (window.top + row + 0.5) * window.down()));
     }
 
     /** Whether the sixteen pixels round a place all have data. */
