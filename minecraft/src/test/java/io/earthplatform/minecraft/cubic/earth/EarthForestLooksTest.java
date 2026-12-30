@@ -18,7 +18,9 @@ import java.util.Set;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -52,11 +54,42 @@ class EarthForestLooksTest {
                 assertTrue(s.trees() > 0 && s.trees() < lower.trees(), "stunted woods: " + s.trees() + " under " + lower.trees());
             }
         }
-        // Where it is bitter, all the taiga is snowed on, up to its last trees.
-        try (Forest bitter = new Forest(66, 9.3, -12, 8.5, 400, ClimateSource.DFC)) {
-            EarthGenerator earth = bitter.generator(1, (cx, cz) -> 12);
-            earth.enableGreenTreeLine();
-            assertTrue(snowy(surface(bitter, earth, 1)));
+    }
+
+    /** Trees near the tundra line have snow under them exactly where the grass beside them has, with either forest and without. */
+    @Test void nearTundraWoodsHaveSnowWhereTheOpenGroundHas() throws Exception {
+        // Latitude, yearly mean, warmest quarter, and whether that ground is white.
+        double[][] places = {{58, -6, 8.5, 1}, {62, -3, 8.5, 1}, {68, -8, 8.5, 1}, {68, -12, 8.5, 1}, {46.6, -4, 1.8, 1},
+                {46.6, -6, 8.5, 0}, {46.6, -12, 8.5, 0}, {46.6, 0, 8.5, 0}, {62, -1, 8.5, 0}};
+        for (double[] p : places) try (Forest woods = new Forest(p[0], 12.30, p[1], p[2], 900, ClimateSource.DFC);
+                Forest grass = new Forest(p[0], 12.30, p[1], p[2], 900, ClimateSource.DFC, WorldCoverSource.GRASSLAND, (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            for (int version = 0; version <= 2; version++) for (int metres : version == 2 ? new int[] {2, 12} : new int[] {12}) {
+                EarthGenerator earth = woods.generator(version, (cx, cz) -> metres), open = grass.generator(version, (cx, cz) -> metres);
+                if (version < 2) { earth.enableGreenTreeLine(); open.enableGreenTreeLine(); }
+                for (int voxel = 1; voxel <= 64; voxel *= 2) {
+                    String at = "v" + version + ", " + metres + " m, voxel " + voxel + ", " + java.util.Arrays.toString(p);
+                    Surface s = surface(woods, earth, voxel);
+                    assertEquals(p[3] > 0, snowy(surface(grass, open, voxel)), "open ground, " + at);
+                    assertEquals(p[3] > 0, snowy(s), at + ": " + s);
+                    if (metres == 12 && !(version == 2 && p[2] < EarthForestV2.TREE_LINE_WARMEST)) assertTrue(s.trees() > 0, at + ": " + s);
+                }
+            }
+        }
+    }
+
+    /** Old growth stands with trunks two blocks wide, and none of those are stunted. */
+    @Test void noGiantsStandAtTheTreeLine() throws Exception {
+        try (Forest above = alps(8.6); Forest below = alps(9.6)) {
+            EarthGenerator line = above.generator(1, (cx, cz) -> 12), under = below.generator(1, (cx, cz) -> 12);
+            line.enableGreenTreeLine();
+            int podzol = 0, old = 0;
+            for (int dx = -600; dx < 600; dx += 40) for (int dz = -600; dz < 600; dz += 40) {
+                Surface s = line.surface(above.x + dx, above.z + dz, line.surfaceY(above.x + dx, above.z + dz), Integer.MIN_VALUE, 0, 1, null);
+                assertFalse(s.biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA), s.toString());
+                if (s.top().is(Blocks.PODZOL)) podzol++;
+                if (under.surface(below.x + dx, below.z + dz, under.surfaceY(below.x + dx, below.z + dz), Integer.MIN_VALUE, 0, 1, null).biome().is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)) old++;
+            }
+            assertTrue(podzol > 0 && old > 0, podzol + " columns of duff at the line, " + old + " of old growth under it");
         }
     }
 
@@ -72,7 +105,7 @@ class EarthForestLooksTest {
 
     @Test void noForestHasGardenFlowers() {
         for (Undergrowth floor : List.of(Undergrowth.SOUTHERN_RAINFOREST, Undergrowth.LENGA, Undergrowth.SNOW_GUM, Undergrowth.WET_GUM, Undergrowth.DRY_GUM,
-                Undergrowth.TROPICAL, Undergrowth.DRY_TROPICAL, Undergrowth.OLD_GROWTH, Undergrowth.BOREAL, Undergrowth.BROADLEAF, Undergrowth.MEDITERRANEAN))
+                Undergrowth.TROPICAL, Undergrowth.DRY_TROPICAL, Undergrowth.OLD_GROWTH, Undergrowth.BOREAL, Undergrowth.BROADLEAF, Undergrowth.MEDITERRANEAN, Undergrowth.OPEN_WOODS))
             for (BlockState flower : floor.flowers()) assertFalse(GARDEN.contains(flower.getBlock()), flower + " in " + floor);
         var biomes = EarthShorelineTest.biomes;
         assertSame(Undergrowth.BOREAL, floor(Ecoregions.BOREAL, Biomes.TAIGA));
@@ -81,12 +114,86 @@ class EarthForestLooksTest {
         assertSame(Undergrowth.TROPICAL, floor(Ecoregions.TROPICAL_MOIST, Biomes.JUNGLE));
         assertSame(Undergrowth.DRY_TROPICAL, floor(Ecoregions.TROPICAL_DRY, Biomes.SPARSE_JUNGLE));
         assertSame(Undergrowth.BROADLEAF, floor(Ecoregions.TEMPERATE_BROADLEAF, Biomes.FOREST));
-        assertNull(floor(Ecoregions.TEMPERATE_BROADLEAF, Biomes.PLAINS), "open ground keeps its own flowers");
+        // Pine flatwoods, and pinyon and juniper: trees over grass in a biome that is no forest.
+        assertSame(Undergrowth.OPEN_WOODS, floor(Ecoregions.TEMPERATE_GRASSLAND, Biomes.PLAINS));
+        assertSame(Undergrowth.OPEN_WOODS, floor(Ecoregions.NONE, Biomes.SAVANNA));
+        for (int eco : new int[] {Ecoregions.TEMPERATE_BROADLEAF, Ecoregions.TROPICAL_MOIST, Ecoregions.TROPICAL_DRY})
+            assertNull(floor(eco, Biomes.CHERRY_GROVE), "cherry groves keep their petals");
         assertNull(EarthRegionalWoods.undergrowth(Country.NEW_ZEALAND, Ecoregions.TEMPERATE_BROADLEAF, biomes.getHolderOrThrow(Biomes.SWAMP)));
     }
 
     private static Undergrowth floor(int eco, net.minecraft.resources.ResourceKey<net.minecraft.world.level.biome.Biome> biome) {
         return EarthRegionalWoods.undergrowth(Country.NONE, eco, EarthShorelineTest.biomes.getHolderOrThrow(biome));
+    }
+
+    /** Open ground keeps its own flowers, and one ecoregion's woods follow its rain. */
+    @Test void theFloorFollowsTheColumn() throws Exception {
+        for (int rain : new int[] {1100, 2000}) try (Forest dorrigo = new Forest(-30.34, 152.71, 15, 21, rain, ClimateSource.CFB)) {
+            EarthGenerator earth = dorrigo.generator(2, (cx, cz) -> 25);
+            Surface woods = surface(dorrigo, earth, 1);
+            assertSame(rain < EarthRegionalWoods.GONDWANA_RAIN ? Undergrowth.WET_GUM : Undergrowth.SOUTHERN_RAINFOREST, earth.undergrowth(woods, dorrigo.x, dorrigo.z));
+            assertNull(earth.undergrowth(EarthForestV2.withTrees(woods, EarthRegionalWoods.SCATTERED), dorrigo.x, dorrigo.z));
+            assertNull(dorrigo.generator(1, (cx, cz) -> 25).undergrowth(woods, dorrigo.x, dorrigo.z));
+        }
+    }
+
+    /** A new player is not to land in dense beech forest, mossy as its floor is. */
+    @Test void mossyForestCountsAsWooded() throws Exception {
+        try (Forest at = fiordland((dx, dz) -> 600)) {
+            EarthGenerator earth = at.generator(2, (cx, cz) -> 20);
+            int mossy = 0;
+            for (int dx = -64; dx < 64; dx += 4) for (int dz = -64; dz < 64; dz += 4) {
+                Surface s = earth.surface(at.x + dx, at.z + dz, earth.surfaceY(at.x + dx, at.z + dz), Integer.MIN_VALUE, 0, 1, null);
+                if (!s.top().is(Blocks.MOSS_BLOCK)) continue;
+                mossy++;
+                assertTrue(earth.wooded(at.x + dx, at.z + dz), s.toString());
+            }
+            assertTrue(mossy > 0, "no moss here");
+        }
+    }
+
+    private static Forest fiordland(java.util.function.DoubleBinaryOperator height) throws Exception {
+        return new Forest(-45.42, 167.60, 6, 12, 3000, ClimateSource.CFB, WorldCoverSource.TREE_COVER, height, EarthShorelineTest.biomes);
+    }
+
+    /** Plants two blocks tall, whole and with a half missing, in 128 by 128 columns of cubes made from the bottom up or the top down. */
+    private static int[] pairs(Forest at, EarthGenerator earth, boolean up) {
+        int whole = 0, half = 0, low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
+        int x0 = (at.x >> 4) - 4, z0 = (at.z >> 4) - 4;
+        for (int x = x0 << 4; x < x0 + 8 << 4; x++) for (int z = z0 << 4; z < z0 + 8 << 4; z++) {
+            int y = earth.surfaceY(x, z);
+            low = Math.min(low, y);
+            high = Math.max(high, y);
+        }
+        int bottom = low >> 4, count = (high + 3 >> 4) - bottom + 1;
+        for (int cx = x0; cx < x0 + 8; cx++) for (int cz = z0; cz < z0 + 8; cz++) {
+            var cubes = new net.minecraft.world.level.chunk.LevelChunkSection[count];
+            for (int k = 0; k < count; k++) { int i = up ? k : count - 1 - k; cubes[i] = earth.generate(cx, bottom + i, cz); }
+            for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int y = 0; y < count * 16 - 1; y++) {
+                BlockState lower = cubes[y >> 4].getBlockState(x, y & 15, z), upper = cubes[y + 1 >> 4].getBlockState(x, y + 1 & 15, z);
+                boolean stands = half(lower, DoubleBlockHalf.LOWER), hangs = half(upper, DoubleBlockHalf.UPPER);
+                if (stands && hangs && lower.getBlock() == upper.getBlock()) whole++;
+                else if (stands || hangs) half++;
+            }
+        }
+        return new int[] {whole, half};
+    }
+    private static boolean half(BlockState state, DoubleBlockHalf half) {
+        return state.getBlock() instanceof DoublePlantBlock && state.getValue(DoublePlantBlock.HALF) == half;
+    }
+
+    /** Trees placed after the plants took one half of a large fern and left the other, in its own cube or the next. */
+    @Test void noTreeLeavesHalfAPlant() throws Exception {
+        // A slope, so that the ground meets the top of a cube too.
+        try (Forest at = fiordland((dx, dz) -> 600 + dx * 0.4)) {
+            int[] old = pairs(at, at.generator(1, (cx, cz) -> -1), true);
+            int[] up = pairs(at, at.generator(2, (cx, cz) -> -1), true), down = pairs(at, at.generator(2, (cx, cz) -> -1), false);
+            System.out.println("two-block plants whole and halved: v1 " + old[0] + " " + old[1] + ", v2 " + up[0] + " " + up[1] + " and " + down[0] + " " + down[1]);
+            assertTrue(old[1] > 0, "older worlds stay as they are");
+            assertTrue(up[0] > 300, up[0] + " whole");
+            assertEquals(0, up[1]);
+            assertArrayEquals(up, down);
+        }
     }
 
     /** Blocks in 96 by 96 columns of cubes. */
@@ -108,7 +215,7 @@ class EarthForestLooksTest {
     }
 
     @Test void southernBeechForestHasFernsAndNoFlowers() throws Exception {
-        try (Forest at = new Forest(-45.42, 167.60, 6, 12, 3000, ClimateSource.CFB, WorldCoverSource.TREE_COVER, (dx, dz) -> 600, EarthShorelineTest.biomes)) {
+        try (Forest at = fiordland((dx, dz) -> 600)) {
             Map<Block, Integer> v1 = blocks(at, at.generator(1, (cx, cz) -> 20)), v2 = blocks(at, at.generator(2, (cx, cz) -> 20));
             assertTrue(sum(v1, GARDEN.toArray(Block[]::new)) > 0, "v1 keeps its flowers");
             assertEquals(0, sum(v2, GARDEN.toArray(Block[]::new)) + sum(v2, Blocks.DANDELION, Blocks.LILY_OF_THE_VALLEY, Blocks.PUMPKIN));

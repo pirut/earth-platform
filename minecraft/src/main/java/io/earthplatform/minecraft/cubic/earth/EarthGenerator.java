@@ -7585,7 +7585,7 @@ public class EarthGenerator extends SurfaceGenerator {
         return opened(grassland(GRASS, x, z, y, above ? local : woodClimate(local), patch, moor, roll, null, true, voxel, modded));
     }
 
-    /** A forest v2 column's climate for its woods: up to the tree line, near-tundra grows what the taiga does. */
+    /** A forest v2 column's climate for the open ground among its woods: up to the tree line, near-tundra grows what the taiga does. */
     private static Local woodClimate(Local local) {
         return local.zone() != ClimateZone.TUNDRA && local.zone() != ClimateZone.ICE ? local
                 : new Local(ClimateZone.SUBARCTIC, local.temperature(), local.warmest(), local.rain(), local.koppen());
@@ -8268,9 +8268,12 @@ public class EarthGenerator extends SurfaceGenerator {
     @Override @Nullable protected Undergrowth undergrowth(Surface surface, int x, int z) {
         if (!forestV2 || surface.trees() <= EarthRegionalWoods.SCATTERED) return null;
         int eco = ecoregion(x, z);
-        // Rain parts Gondwana's rainforest from the wet gums round it, and both are ferny: it is not asked here.
-        return EarthRegionalWoods.undergrowth(EarthRegionalWoods.country(eco, 0), eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco), surface.biome());
+        // Only one ecoregion's woods are told apart by their rain, so only there is the climate read.
+        Local local = eco == EarthRegionalWoods.RAIN_PARTED ? local(x, z, surfaceY(x, z)) : null;
+        return EarthRegionalWoods.undergrowth(EarthRegionalWoods.country(eco, local == null ? 0 : local.rain()), eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco), surface.biome());
     }
+
+    @Override protected boolean wholePlants() { return forestV2; }
 
     /** Whether cacti grow wild at a column: only in the Americas, the Nearctic and Neotropic realms. */
     @Override protected boolean cacti(int x, int z) {
@@ -8872,10 +8875,22 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         // Forest near the treeline is the taiga's and the forest type map's kinds whatever the canopy map reads, or reads not:
         // the reading only thins it, so neither snow nor kind changes round a clearing or with the distance.
-        Local woods = forestV2 || greenTreeLine ? woodClimate(local) : local;
-        Surface made = climateForest(woods, patch, x, z, modded);
-        // Trees stay as thin at the tree line as v1 has them there.
-        return !forestV2 && woods != local && made.trees() > TREE_LINE_TREES ? EarthForestV2.withTrees(made, TREE_LINE_TREES) : made;
+        boolean treeLine = local.zone() == ClimateZone.TUNDRA || local.zone() == ClimateZone.ICE;
+        if (!treeLine || !forestV2 && !greenTreeLine) return climateForest(local, patch, x, z, modded);
+        // The last trees have snow under them exactly where the open ground beside them has.
+        boolean snowy = coldSnowy(x, z, local);
+        if (forestV2) return climateForest(taigaClimate(local, snowy), patch, x, z, modded);
+        if (snowy) return climateForest(local, patch, x, z, modded);
+        // Trees stay as thin at the tree line as v1 has them there, and too stunted for old growth's giants.
+        Surface made = climateForest(taigaClimate(local, false), patch, x, z, modded);
+        return new Surface(made.biome() == oldTaiga ? taiga : made.biome(), made.top(), made.under(), Math.min(made.trees(), TREE_LINE_TREES), made.spruce(), made.birch(),
+                made.grass(), made.flowers(), made.ferns(), made.broadleaf(), made.scrub());
+    }
+
+    /** The taiga's climate for a near-tundra column's woods, as cold as the snowy taiga or no colder than the green. */
+    private static Local taigaClimate(Local local, boolean snowy) {
+        double t = snowy ? Math.min(local.temperature(), SNOWY_TAIGA - 1) : Math.max(local.temperature(), SNOWY_TAIGA);
+        return new Local(ClimateZone.SUBARCTIC, t, local.warmest(), local.rain(), local.koppen());
     }
 
     /** Tree cover of the stunted woods at the tree line, in percent. */

@@ -88,6 +88,28 @@ final class Vegetation {
             } else if (h + 1 + TALLEST_PLANT >= y0 && h <= y0 + 15) ground(section, x0 + lx, y0, z0 + lz, gi, height, water, s);
         }
         placeTrees(section, x0, y0, z0, height, water);
+        if (gen.wholePlants()) mendPlants(section, y0, height, water);
+    }
+
+    /** A plant two blocks tall as one a single block tall, or null for those that have none. */
+    @javax.annotation.Nullable private static BlockState low(BlockState plant) {
+        return plant.is(Blocks.LARGE_FERN) ? state(Blocks.FERN) : plant.is(Blocks.TALL_GRASS) ? state(Blocks.SHORT_GRASS) : null;
+    }
+
+    /**
+     * Clears up after trees that took one half of a plant two blocks tall: the upper half goes, the lower half grows low.
+     * {@link #ground} lets no pair cross from one cube into the next, so both halves are always in this one.
+     */
+    private static void mendPlants(LevelChunkSection section, int y0, int[] height, int[] water) {
+        for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
+            int gi = (lz + 1) * 18 + lx + 1, ly = height[gi] + 1 - y0;
+            if (water[gi] != DRY || ly < 0 || ly >= 15) continue;
+            BlockState lower = section.getBlockState(lx, ly, lz), upper = section.getBlockState(lx, ly + 1, lz);
+            boolean low = lower.getBlock() instanceof DoublePlantBlock, high = upper.getBlock() instanceof DoublePlantBlock;
+            if (low == high) continue;
+            BlockState left = low ? low(lower) : null;
+            section.setBlockState(lx, low ? ly : ly + 1, lz, left == null ? Blocks.AIR.defaultBlockState() : left, false);
+        }
     }
 
     /** Writes only trees reaching into the cube at (x0, y0, z0), used for sky cubes above ground and plants. */
@@ -190,7 +212,7 @@ final class Vegetation {
             else if (taiga && Math.floorMod(region, 8) == 2 && patch < 8)
                 plant = state(Blocks.SWEET_BERRY_BUSH).setValue(SweetBerryBushBlock.AGE, 1 + (int) Math.floorMod(r >>> 40, 3));
             else if (floor == null && top == GRASS && !snowy && !jungle && Math.floorMod(region, 90) == 3 && patch < 6) plant = state(Blocks.PUMPKIN);
-            else if (floor != null && roll < s.flowers())
+            else if (floor != null && roll < Math.max(s.grass(), s.flowers()))
                 plant = roll < s.grass() ? floor.green(r) : floor.flower(r, gen.mix(x >> 3, 0x464C4F57L, z >> 3));
             else if (roll < s.grass()) {
                 boolean fern = s.ferns() && roll % 3 == 0, tall = Math.floorMod(r >>> 24, 6) == 0;
@@ -213,6 +235,11 @@ final class Vegetation {
                 plant(section, lx, y + k - y0, lz, piece);
             }
         } else if (plant != null) {
+            // Each cube is made alone, and neither of two could tell what a tree does to the half in the other.
+            if (plant.getBlock() instanceof DoublePlantBlock && Math.floorMod(y, 16) == 15 && gen.wholePlants()) {
+                plant = low(plant);
+                if (plant == null) return;
+            }
             if (plant.getBlock() instanceof DoublePlantBlock) {
                 // Both halves or neither, as far as this cube can tell.
                 if (y + 1 - y0 < 16 && y - y0 >= 0 && !section.getBlockState(lx, y + 1 - y0, lz).isAir()) return;

@@ -39,6 +39,9 @@ public record Undergrowth(int ferns, int tall, int moss, int bloom, BlockState..
     /** Holm oak and pine woods of dry summers. */
     public static final Undergrowth MEDITERRANEAN = of(0, 15, 0, 50, Blocks.ALLIUM, Blocks.OXEYE_DAISY, Blocks.DANDELION);
 
+    /** Trees standing apart over grass, as in longleaf pine flatwoods: grass, with asters and other small wild flowers. */
+    public static final Undergrowth OPEN_WOODS = of(8, 30, 0, 35, Blocks.OXEYE_DAISY, Blocks.AZURE_BLUET, Blocks.ALLIUM);
+
     private static final BlockState FERN = Blocks.FERN.defaultBlockState(), LARGE_FERN = Blocks.LARGE_FERN.defaultBlockState(),
             SHORT_GRASS = Blocks.SHORT_GRASS.defaultBlockState(), TALL_GRASS = Blocks.TALL_GRASS.defaultBlockState(),
             MOSS_CARPET = Blocks.MOSS_CARPET.defaultBlockState();

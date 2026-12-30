@@ -61,6 +61,8 @@ final class EarthRegionalWoods {
 
     /** Rain in a year, in mm, from which the eastern forests are Gondwana rainforest: Dorrigo has 1,917, Barrington 1,227. */
     static final double GONDWANA_RAIN = 1500;
+    /** The one ecoregion whose rain parts Gondwana rainforest, as at Dorrigo, from the wet gums round it. */
+    static final int RAIN_PARTED = 168;
     /** Height, in metres, a stand must aim for before a eucalypt fits it better than a mallee; the shortest is 14 blocks. */
     static final int GUM_STAND = 11;
     /** Height, in metres, under which the stands of snow gum country are snow gum; taller ones on warmer slopes are alpine ash. */
@@ -80,7 +82,7 @@ final class EarthRegionalWoods {
 
     static Country country(int ecoregion, double rain) {
         return switch (ecoregion) {
-            case 168 -> rain >= GONDWANA_RAIN ? Country.GONDWANA : Country.WET_GUM;
+            case RAIN_PARTED -> rain >= GONDWANA_RAIN ? Country.GONDWANA : Country.WET_GUM;
             case 176, 178, 202 -> Country.WET_GUM;
             case 179 -> Country.GONDWANA;
             case 177, 193 -> Country.SNOW_GUM;
@@ -207,7 +209,8 @@ final class EarthRegionalWoods {
      * @param ecoBiome the ecoregion's RESOLVE biome
      */
     @Nullable static Undergrowth undergrowth(Country country, int ecoBiome, Holder<Biome> biome) {
-        if (ModdedBiomes.isWetland(biome)) return null;
+        // Marshes keep their orchids and cherry groves their petals.
+        if (ModdedBiomes.isWetland(biome) || biome.is(Biomes.CHERRY_GROVE)) return null;
         return switch (country) {
             case NEW_ZEALAND, VALDIVIA, GONDWANA -> Undergrowth.SOUTHERN_RAINFOREST;
             case PATAGONIA -> Undergrowth.LENGA;
@@ -222,7 +225,7 @@ final class EarthRegionalWoods {
                 if (ecoBiome == Ecoregions.MEDITERRANEAN) yield Undergrowth.MEDITERRANEAN;
                 if (ModdedBiomes.isTaiga(biome)) yield ecoBiome == Ecoregions.TEMPERATE_CONIFER && ModdedBiomes.isOldGrowth(biome) ? Undergrowth.OLD_GROWTH : Undergrowth.BOREAL;
                 if (ecoBiome == Ecoregions.BOREAL || ecoBiome == Ecoregions.TUNDRA) yield Undergrowth.BOREAL;
-                yield ModdedBiomes.isForest(biome) ? Undergrowth.BROADLEAF : null;
+                yield ModdedBiomes.isForest(biome) ? Undergrowth.BROADLEAF : Undergrowth.OPEN_WOODS;
             }
         };
     }

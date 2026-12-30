@@ -109,6 +109,37 @@ class VegetationTest {
         assertTrue(section.getBlockState(8, 1, 0).is(Blocks.CACTUS));
     }
 
+    /** Dry winters give gum savanna more grass than flowers: every green plant is still the region's own. */
+    @Test void theFloorsPlantsReachAsFarAsTheGrass() {
+        var biomes = SurfacePacketFixtures.biomes();
+        var savanna = new SurfaceGenerator.Surface(biomes.getHolderOrThrow(Biomes.SAVANNA), Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                0, 0, 0, 460, 410, true);
+        var generator = new SurfaceGenerator(0, biomes, RandomSource.create(0)) {
+            @Override protected Undergrowth undergrowth(Surface surface, int x, int z) { return Undergrowth.DRY_GUM; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = 0; out[1] = DRY; }
+            @Override protected Surface surface(int x, int z, int ground, int water, int slope) { return savanna; }
+            @Override public String id() { return "test_floor"; }
+            @Override public int seaLevel() { return 0; }
+            @Override protected int shoreLevel() { return 0; }
+            @Override protected boolean emeralds(int maxGround) { return false; }
+        };
+        int[] height = new int[18 * 18], water = new int[18 * 18];
+        Arrays.fill(water, SurfaceGenerator.DRY);
+        var surface = new SurfaceGenerator.Surface[16 * 16];
+        Arrays.fill(surface, savanna);
+        int grass = 0;
+        for (int cx = 0; cx < 8; cx++) {
+            var section = new LevelChunkSection(biomes);
+            new Vegetation(generator).decorate(section, cx << 4, 0, 0, height, water, surface);
+            for (int i = 0; i < 256; i++) {
+                var plant = section.getBlockState(i & 15, 1, i >> 4);
+                assertFalse(plant.is(Blocks.FERN) || plant.is(Blocks.LARGE_FERN), "a fern among dry gums");
+                if (!plant.isAir()) grass++;
+            }
+        }
+        assertTrue(grass > 0.4 * 8 * 256, grass + " plants");
+    }
+
     /** Decorates a 16x16 field of {@code surface}, returning the plants on the first row's ground and whether any cactus grew. */
     private static int[] plantsOn(SurfaceGenerator.Surface surface) {
         var biomes = SurfacePacketFixtures.biomes();
