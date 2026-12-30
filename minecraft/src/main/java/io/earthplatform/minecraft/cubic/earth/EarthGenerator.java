@@ -451,8 +451,7 @@ public class EarthGenerator extends SurfaceGenerator {
         crests.shed();
         mayDrown.shed();
         openSea.shed();
-        samplesToSea.shed();
-        vastWater.shed();
+        seaFinder.shed();
         cliffTiles.shed();
         seaAround.shed();
         horizonSeaAround.shed();
@@ -1019,7 +1018,7 @@ public class EarthGenerator extends SurfaceGenerator {
                     if (out[1] != DRY || out[0] < held) return;
                 }
                 int shallow = held - inlandLakeDepth(x, z, held, voxel), surveyedBed = Mth.floor(SEA + 0.5 + metres);
-                out[0] = surveyedBed < shallow && metres >= lakeLevels.at(x, z, voxel).lowest() ? surveyedBed : shallow;
+                out[0] = surveyedBed < shallow && metres >= lakeAnswer(x, z, voxel).lowest() ? surveyedBed : shallow;
                 out[1] = held;
                 return;
             }
@@ -1099,7 +1098,7 @@ public class EarthGenerator extends SurfaceGenerator {
         // its shore, a few metres under the water's level in the old valley's slopes, rises to it. Below its dam
         // the valley keeps its drop. Beside a lake with one level that level stands, not the old valley's.
         int beside = lakeLevels == null ? DRY : shore(dem, memo, x, z, voxel), held = lakeLevels == null ? DRY : memo.shoreHeld;
-        if (cover != null && held == DRY) {
+        if (cover != null) {
             DrownedMemo drownedMemo = null;
             if (this instanceof CityEarthGenerator city && city.horizonCities()) {
                 if (memo.drowned == null) memo.drowned = new DrownedMemo();
@@ -1108,7 +1107,7 @@ public class EarthGenerator extends SurfaceGenerator {
             boolean[] under = drownedMemo == null ? new boolean[1] : drownedMemo.under;
             double drowned = drownedMemo == null ? drownedLevel(x, z, under) : drownedLevel(drownedMemo, x, z);
             if (!Double.isNaN(drowned)) {
-                int level = Mth.floor(SEA + 0.5 + drowned), lake = drownedLake(memo, x, z, voxel);
+                int level = Mth.floor(SEA + 0.5 + drowned), lake = drownedLake(memo, x, z, voxel, drowned);
                 if (lake != DRY) level = lake;
                 if (under[0] && y < level) { out[0] = y; out[1] = level; return; }
                 if (y < level && y >= level - DROWNED_SHORE) y = level;
@@ -3367,112 +3366,23 @@ public class EarthGenerator extends SurfaceGenerator {
         return found;
     }
 
-    /** Cells across the squares {@link #followsToSea} answers for, and how many cells of water it follows: some 34,000 square kilometres. */
-    private static final int SEA_SQUARE = 32, SEA_CELLS = 1 << 19;
-    /** By cell, the 64-block samples {@link #followsToSea} knows join the sea, and in the upper half those it knows do not. */
-    private final HydroCache<Integer> samplesToSea = new HydroCache<>(1 << 16);
-    /** Cells of water {@link #followsToSea} gave up on, one in {@value #VAST_STEP} each way: a Caspian is followed once, not from every square. */
-    private final HydroCache<Boolean> vastWater = new HydroCache<>(1 << 14);
-    private static final int VAST_STEP = 16;
+    private final OpenSea seaFinder = new OpenSea(this::coverWater);
 
-    /**
-     * {@link #joinsOpenSea} in worlds whose lakes have one level. There a walk gave up a fixed number of steps out, and
-     * its answer then stood for all the water round its start, so a tidal river had the sea's level or not by who
-     * asked first, and far from its mouth never. Here a walk ends with the water, and what it reads finely is the
-     * square of cells round its start and those beside it, the same for every start in the square. Only water of more
-     * than {@value #SEA_CELLS} cells without a sea among them is given up on.
-     */
-    private boolean followsToSea(int x, int z) {
-        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x, spacing), sz = Math.floorDiv(z, spacing), masks = seaSample(sx, sz);
-        if (masks != 0) return masks == 2 || sampleToSea(sx, sz);
+    /** {@link #joinsOpenSea} in worlds whose lakes have one level, where the answer depends on the place alone ({@link OpenSea}). */
+    boolean followsToSea(int x, int z) {
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x, spacing), sz = Math.floorDiv(z, spacing);
+        if (seaFinder.water(sx, sz)) return seaFinder.joins(sx, sz);
         // Narrow shoreline strip or tidal flat whose 64-block sample centre fell on dry land.
         int code = cover(x, z, 1);
         if (code == WorldCoverSource.NO_DATA) return true;
         boolean wet = code == WorldCoverSource.WATER;
         int overview = wet ? coverOverview(x, z, 1) : WATER_OVERVIEW;
         for (int d = 0; d < 4; d++) {
-            int nx = sx + (int) RING_X[2 * d], nz = sz + (int) RING_Z[2 * d], beside = seaSample(nx, nz);
-            if (beside == 0 || wet && !waterBetween(x + 0.5, z + 0.5, (nx + 0.5) * spacing, (nz + 0.5) * spacing, overview)) continue;
-            if (beside == 2 || sampleToSea(nx, nz)) return true;
+            int nx = sx + (int) RING_X[2 * d], nz = sz + (int) RING_Z[2 * d];
+            if (!seaFinder.water(nx, nz) || wet && !waterBetween(x + 0.5, z + 0.5, (nx + 0.5) * spacing, (nz + 0.5) * spacing, overview)) continue;
+            if (seaFinder.joins(nx, nz)) return true;
         }
         return false;
-    }
-
-    /** 2 for a 64-block sample of open sea, 1 for one of other water, 0 for land. */
-    private int seaSample(int sx, int sz) {
-        int masks = seaCellMasks(Math.floorDiv(sx, 4), Math.floorDiv(sz, 4)), bit = Math.floorMod(sz, 4) * 4 + Math.floorMod(sx, 4);
-        return (masks >>> 16 + bit & 1) != 0 ? 2 : masks >>> bit & 1;
-    }
-
-    private boolean sampleToSea(int sx, int sz) {
-        int cx = Math.floorDiv(sx, 4), cz = Math.floorDiv(sz, 4);
-        long cell = (long) cx << 32 | cz & 0xFFFFFFFFL, key = it.unimi.dsi.fastutil.HashCommon.mix(cell);
-        int bit = 1 << Math.floorMod(sz, 4) * 4 + Math.floorMod(sx, 4);
-        Integer known = samplesToSea.get(key);
-        if (known != null && ((known | known >>> 16) & bit) != 0) return (known & bit) != 0;
-        return singleFlight(openSeaInFlight, it.unimi.dsi.fastutil.HashCommon.mix((long) sx << 32 | sz & 0xFFFFFFFFL), () -> {
-            Integer again = samplesToSea.get(key);
-            return again != null && ((again | again >>> 16) & bit) != 0 ? (again & bit) != 0 : walkToSea(cx, cz, bit);
-        });
-    }
-
-    private boolean walkToSea(int startX, int startZ, int startBit) {
-        int west = Math.floorDiv(startX, SEA_SQUARE) * SEA_SQUARE, north = Math.floorDiv(startZ, SEA_SQUARE) * SEA_SQUARE;
-        var cells = new it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue();
-        var entries = new it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue();
-        var seen = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-        // Cells that tell water too vast to follow.
-        var vast = new it.unimi.dsi.fastutil.longs.LongArrayList();
-        cells.enqueue((long) startX << 32 | startZ & 0xFFFFFFFFL);
-        entries.enqueue(startBit);
-        boolean found = false, given = false;
-        while (!cells.isEmpty() && !found && !given) {
-            long cell = cells.dequeueLong();
-            int entry = entries.dequeueInt(), cx = (int) (cell >> 32), cz = (int) cell, water, open = 0;
-            boolean fine = cx >= west - SEA_SQUARE && cx < west + 2 * SEA_SQUARE && cz >= north - SEA_SQUARE && cz < north + 2 * SEA_SQUARE;
-            int before = seen.get(cell);
-            if ((before & entry) == entry) continue;
-            if (fine) {
-                int masks = seaCellMasks(cx, cz);
-                water = masks & 0xFFFF;
-                open = masks >>> 16;
-            } else {
-                int code = cover((double) cx * SEA_CELL + SEA_CELL / 2.0, (double) cz * SEA_CELL + SEA_CELL / 2.0, SEA_CELL);
-                if (code == WorldCoverSource.NO_DATA) { found = true; break; }
-                water = code == WorldCoverSource.WATER ? 0xFFFF : 0;
-            }
-            int fresh = (fine ? flood4x4(entry, water) : water) & ~before;
-            if (fresh == 0) continue;
-            if (!fine && Math.floorMod(cx, VAST_STEP) == 0 && Math.floorMod(cz, VAST_STEP) == 0) {
-                if (vastWater.get(it.unimi.dsi.fastutil.HashCommon.mix(cell)) != null) { given = true; break; }
-                // Only those near the start: from the far ones another start may still find a sea.
-                if (seen.size() < SEA_CELLS / 8) vast.add(cell);
-            }
-            seen.put(cell, before | fresh);
-            if ((fresh & open) != 0) { found = true; break; }
-            if (seen.size() > SEA_CELLS) { given = true; break; }
-            for (int d = 0; d < 4; d++) {
-                int next = switch (d) {
-                    case 0 -> (fresh & 0x8888) >>> 3;
-                    case 1 -> (fresh & 0xF000) >>> 12;
-                    case 2 -> (fresh & 0x1111) << 3;
-                    default -> (fresh & 0x000F) << 12;
-                };
-                if (next == 0) continue;
-                cells.enqueue((long) (cx + (int) RING_X[2 * d]) << 32 | cz + (int) RING_Z[2 * d] & 0xFFFFFFFFL);
-                entries.enqueue(next);
-            }
-        }
-        // All the water reached in the square has this answer, for any start on it reaches the rest.
-        for (int cz = north; cz < north + SEA_SQUARE; cz++) for (int cx = west; cx < west + SEA_SQUARE; cx++) {
-            long cell = (long) cx << 32 | cz & 0xFFFFFFFFL, key = it.unimi.dsi.fastutil.HashCommon.mix(cell);
-            int reached = seen.get(cell);
-            if (reached == 0) continue;
-            Integer known = samplesToSea.get(key);
-            samplesToSea.putOrReplace(key, (known == null ? 0 : known) | (found ? reached : reached << 16));
-        }
-        if (given) for (long cell : vast) vastWater.putOrReplace(it.unimi.dsi.fastutil.HashCommon.mix(cell), Boolean.TRUE);
-        return found;
     }
 
     // Lakes and inland water levels -------------------------------------------------------------
@@ -3497,6 +3407,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private final class LakeWater implements LakeLevels.WaterMap {
         @Override public LakeLevels.Water at(int x, int z) { return mappedWater(x, z); }
         @Override public boolean wet(int x, int z) { return isWorldCoverWater(coverMemo.get(), x, z, 1) || worldCoverAt(x, z, 1) == WorldCoverSource.NO_DATA; }
+        @Override public boolean joinsSea(int x, int z) { return followsToSea(x, z); }
         @Override public boolean river(int x, int z) { return rivers != null && rawCover(coverMemo.get(), x, z, 1) == RIVER; }
     }
 
@@ -3536,15 +3447,14 @@ public class EarthGenerator extends SurfaceGenerator {
 
     private int findLakeLevel(int x, int z, int voxel) {
         if (rivers != null && rawCover(x, z, voxel) == RIVER) return DRY;
-        LakeLevels.Answer answer;
-        try { answer = lakeLevels.at(x, z, voxel); }
+        LakeLevels.Answer answer = lakeAnswer(x, z, voxel);
+        return answer.level() ? Mth.floor(SEA + 0.5 + answer.surface()) : DRY;
+    }
+
+    /** The finder's answer; a thread interrupted while it waits for one leaves its terrain for later, as with any missing data. */
+    private LakeLevels.Answer lakeAnswer(int x, int z, int voxel) {
+        try { return lakeLevels.at(x, z, voxel); }
         catch (LakeLevels.Interrupted interrupted) { throw new MissingTerrainException("Interrupted while waiting for Earth data"); }
-        if (!answer.level()) return DRY;
-        int surface = Mth.floor(SEA + 0.5 + answer.surface());
-        // A lake the survey puts under the sea's level lies at the sea's, or as high as its banks hold it.
-        if (surface < SEA) surface = Math.max(surface, Math.min(SEA, Mth.floor(SEA + 0.5 + answer.bank())));
-        // Water about the sea's level that joins it is the sea.
-        return surface <= SEA + 2 && joinsOpenSea(x, z) ? DRY : surface;
     }
 
     /**
@@ -4633,20 +4543,26 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * The highest lake with one level among the water samples {@link #drownedLevel} reads its level from, or
-     * {@link #DRY}: the land such a lake drowned lies under the lake's own level, not under its samples'.
+     * The level of the lake whose water drowned the land at a column to {@code level}, or {@link #DRY} where that water
+     * has no one level: the land lies under the lake's own level, not under its samples'. Other water beside it, a pond
+     * on the rim say, has no part in it.
      */
-    private int drownedLake(CoverMemo memo, int x, int z, int voxel) {
+    private int drownedLake(CoverMemo memo, int x, int z, int voxel, double level) {
         if (lakeLevels == null || voxel > LAKE_VOXEL || quick()) return DRY;
-        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing), best = DRY;
-        for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++) for (int step = d == 0 ? 0 : 1; step <= ENCLOSED; step++) {
-            int px = (sx + (c & 1) + (int) RING_X[2 * d] * step) * spacing + spacing / 2, pz = (sz + (c >> 1) + (int) RING_Z[2 * d] * step) * spacing + spacing / 2;
+        int spacing = WATER_CELL / WATER_SAMPLES, sx = Math.floorDiv(x - spacing / 2, spacing), sz = Math.floorDiv(z - spacing / 2, spacing);
+        for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++) for (int step = 0; step <= ENCLOSED; step++) {
+            int px = sx + (c & 1) + (int) RING_X[2 * d] * step, pz = sz + (c >> 1) + (int) RING_Z[2 * d] * step;
+            int cx = Math.floorDiv(px, WATER_SAMPLES), cz = Math.floorDiv(pz, WATER_SAMPLES), k = Math.floorMod(pz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(px, WATER_SAMPLES);
             // The walk ends at the first water, as it does there.
-            if (cover(memo, px, pz, 1) != WorldCoverSource.WATER) continue;
-            best = Math.max(best, lakeLevel(memo, px, pz, 1));
+            if (survey(cx, cz).kind[k] == DRY_LAND) continue;
+            Reaches reaches = reachLevels(cx, cz);
+            if ((reaches.drowned[k >> 6] >>> (k & 63) & 1) != 0 && reaches.samples[k] == level) {
+                int lake = lakeLevel(memo, px * spacing + spacing / 2, pz * spacing + spacing / 2, 1);
+                if (lake != DRY) return lake;
+            }
             break;
         }
-        return best;
+        return DRY;
     }
 
     /** Exact support results, including dry answers, private to this generator and thread's CoverMemo. */
@@ -7879,13 +7795,14 @@ public class EarthGenerator extends SurfaceGenerator {
     /** Far columns kept on disk show the trees and detail pins they were made with, so turning them off or on makes them again. */
     @Override public String farFingerprint() {
         boolean vanillaTrees = !customTrees();
-        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1) return vanillaTrees ? "vanillaTrees" : "";
+        if (!reliefV1 && !reliefV2 && !shoreV1 && !forestV1 && lakeLevels == null) return vanillaTrees ? "vanillaTrees" : "";
         StringBuilder stamp = new StringBuilder();
         if (vanillaTrees) stamp.append("vanillaTrees");
         if (reliefV2) appendStamp(stamp, "relief=" + RELIEF_V2);
         else if (reliefV1) appendStamp(stamp, "relief=" + RELIEF_V1);
         if (shoreV1) appendStamp(stamp, "shore=" + (shoreV2 ? SHORE_V2 : SHORE_V1));
         if (forestV1) appendStamp(stamp, "forest=" + (forestV2 ? FOREST_V2 : FOREST_V1));
+        if (lakeLevels != null) appendStamp(stamp, "hydrology=" + HYDROLOGY_V4);
         return stamp.toString();
     }
 

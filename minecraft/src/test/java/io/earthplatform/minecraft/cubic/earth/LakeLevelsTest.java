@@ -914,4 +914,61 @@ class LakeLevelsTest {
         Wet pond = (x, z) -> x >= 10 && x < 74 && z >= 0 && z < 64;
         assertEquals(105, Country.of(either(lake, pond), ground).levels().at(40, 30).surface(), 1e-6);
     }
+
+    /** Level at every wet column of some water for voxels of several sizes, which must not be the lake's beside it. */
+    private static void keepsOffTheLake(LakeLevels levels, List<int[]> columns, double lake, double own) {
+        for (int[] at : columns) for (int size = 1; size <= 32; size *= 2) {
+            Answer answer = levels.at(at[0], at[1], size);
+            if (answer.level()) assertEquals(own, answer.surface(), 1.5, "size " + size + " at " + at[0] + ", " + at[1] + ", lake at " + lake);
+        }
+    }
+
+    @Test
+    void aStreamBelowABankKeepsOffTheLakesLevel() {
+        for (int below : new int[] {6, 10, 15}) for (int bank = 12; bank <= 17; bank++) for (int wide : new int[] {4, 7, 11}) for (int bend : new int[] {0, 3}) {
+            int from = bank;
+            Wet lake = (x, z) -> x >= -200 && x < 0 && Math.abs(z) < 150;
+            Wet stream = (x, z) -> { double edge = from + bend * (1 + Math.sin(z / 15)); return x >= edge && x < edge + wide && Math.abs(z) < 140; };
+            LakeLevels levels = Country.of(either(lake, stream), (x, z) -> x < from - 6 ? 100 : 100 - below).levels();
+            keepsOffTheLake(levels, columns(stream, 0, -140, 60, 140, 3), 100, 100 - below);
+            assertEquals(100, levels.at(-20, 0).surface(), 1e-6);
+        }
+    }
+
+    @Test
+    void aTailraceUnderADamKeepsOffTheReservoirsLevel() {
+        // Water let out 13 m below a dam 10 blocks wide, in a cut of its own.
+        for (int wide : new int[] {8, 14, 24}) {
+            Wet reservoir = (x, z) -> x >= -300 && x < 0 && Math.abs(z) < 150, race = (x, z) -> x >= 10 && x < 90 && Math.abs(z) < wide / 2;
+            LakeLevels levels = Country.of(either(reservoir, race), (x, z) -> x < 5 ? 100 : 87).levels();
+            keepsOffTheLake(levels, columns(race, 0, -20, 90, 20, 1), 100, 87);
+            // The same with a spillway of water over the dam between them.
+            Wet spill = (x, z) -> x >= 0 && x < 10 && Math.abs(z) < 2;
+            keepsOffTheLake(Country.of(either(reservoir, either(race, spill)), (x, z) -> x < 5 ? 100 : 87).levels(), columns(race, 30, -20, 90, 20, 1), 100, 87);
+        }
+    }
+
+    @Test
+    void aScrapsNeighbourIsCountedAcrossTiles() {
+        // Three cells by four of water beside a scrap, six of them on either side of a tile's border at x = 128.
+        Wet pond = (x, z) -> x >= 112 && x < 144 && z >= 0 && z < 24, scrap = (x, z) -> x >= 112 && x < 128 && z >= 34 && z < 50;
+        LakeLevels levels = Country.of(either(pond, scrap), (x, z) -> z < 29 ? 100 : 103).levels();
+        assertEquals(100, only(levels, columns(pond, 112, 0, 144, 24, 3)).surface(), 1e-6);
+        assertEquals(100, only(levels, columns(scrap, 112, 34, 128, 50, 3)).surface(), 1e-6);
+    }
+
+    @Test
+    void aLakeJoinsTheSeaAsOneAndIsAskedOnce() {
+        Wet lake = circle(0, 0, 300);
+        AtomicLong asked = new AtomicLong();
+        for (boolean joins : new boolean[] {true, false}) {
+            asked.set(0);
+            LakeLevels levels = new LakeLevels(new LakeLevels.WaterMap() {
+                @Override public Water at(int x, int z) { return lake.at(x, z) ? Water.LAKE : Water.NONE; }
+                @Override public boolean joinsSea(int x, int z) { asked.incrementAndGet(); return joins; }
+            }, (x, z) -> 1.6);
+            assertEquals(joins ? 0 : 1.6, only(levels, columns(lake, -300, -300, 300, 300, 7)).surface(), 1e-5);
+            assertEquals(1, asked.get());
+        }
+    }
 }

@@ -43,13 +43,17 @@ import java.util.function.Supplier;
  * readings more than {@value #STRAY} metres off the middle of the water's own; but never above the
  * bank ({@link Answer#bank}): the height that all but a twentieth of its shore stands at or above.
  * The rest of the shore, an outlet or a gap in the survey, does not drain the lake; the caller
- * raises its ground to the surface. Where most of the readings under the water agree to half a
+ * raises its ground to the surface. A lake under {@value #TIDE} metres that joins the open sea at its widest point
+ * lies at the sea's level, all of it. Where most of the readings under the water agree to half a
  * metre, the survey measured the surface itself, and the lowest quarter of those that agree is the
  * level whatever the others and the shore read.
  *
- * <p>A scrap of a few cells right beside greater water is a tip of it that the map or the cells cut off, and too
- * small for its own few readings to tell a level by: it has that water's answer, and beside a river none. Only
- * one whose ground lies more than {@value #DROP} metres off that water's is a pond of its own.
+ * <p>A scrap of a few cells beside greater water may be a tip of it that the cells cut off. It has that water's level
+ * where the two touch, unless the middle of its own ground lies more than {@value #NEAR} metres under that
+ * level or all of it more than {@value #DROP} over the ground of the water beside it; and where the two do not touch,
+ * if the middle of its ground lies no more than {@value #CUT_FALL} metres under or {@value #SCRAP_OVER} over the level.
+ * Any other keeps its own, for a stream under a dam is no part of the lake behind it. Beside a river from another
+ * map it has none.
  *
  * <p>Without a level the caller keeps its own rule: for the sea and what joins it, glacier water,
  * rivers, drowned valleys, slopes mapped as water, and water reaching farther than {@value #SPAN}
@@ -66,6 +70,9 @@ final class LakeLevels {
     /** The mapped water at a block, by the very rule the world's columns are made by. */
     @FunctionalInterface interface WaterMap {
         Water at(int x, int z);
+
+        /** Whether water at a block runs on to the open sea. Asked once for each lake that lies about the sea's level. */
+        default boolean joinsSea(int x, int z) { return false; }
 
         /** Whether there is water of any kind at a block, where that is quicker told than which. */
         default boolean wet(int x, int z) { return at(x, z) != Water.NONE; }
@@ -144,6 +151,12 @@ final class LakeLevels {
     static final int CELL = 8;
     /** Blocks between the points looked at from one cell's middle to the next: under half of any pixel. */
     private static final int LOOK = 2;
+    /** Under this level, in metres, a lake joined to the open sea is the sea's. */
+    private static final double TIDE = 2.5;
+    /** Blocks from one of water to the next that count as touching. */
+    private static final int ROUGH_EDGE = 5;
+    /** How far over a level, in metres, the ground of water beside it that does not touch it may lie for it to be the same. */
+    private static final double SCRAP_OVER = 5;
     /** Most cells of a scrap, and how many cells off the greater water or river beside it may lie. */
     private static final int SCRAP_CELLS = 8, SCRAP_REACH = 2;
     /** Cells across a tile. */
@@ -188,8 +201,11 @@ final class LakeLevels {
     private static final Tile DRY = new Tile(new short[SIDE * SIDE], new byte[SIDE * SIDE]);
     private static final int SEA = -1, ICE = -2;
 
-    /** The answers over one part: one for all its cells, {@code cells} for each cell of its tile, or that of the cell {@code beside} it. */
-    private record Found(Answer all, Answer[] cells, int[] beside) {
+    /** Greater water a scrap lies beside: the cell of it nearest, the middle of the scrap's ground, how far the lowest of it lies over that cell's, and whether the two touch. */
+    private record Beside(int cx, int cz, float middle, float over, boolean touches) {}
+
+    /** The answers over one part: one for all its cells or {@code cells} for each cell of its tile, and, for a scrap, what lies beside it. */
+    private record Found(Answer all, Answer[] cells, Beside beside) {
         Found(Answer all, Answer[] cells) { this(all, cells, null); }
 
         Answer at(int cell) { return cells == null ? all : cells[cell]; }
@@ -281,22 +297,73 @@ final class LakeLevels {
     }
 
     /**
-     * The answer for a voxel of water, {@code size} blocks across with this column in its middle: the column's own, or,
-     * where the column's cell is not water, as along a shore, that of the nearest water cell whose middle lies in the
-     * voxel or within two and a half cells, of two as near the first in reading order.
+     * The answer for a voxel of water, {@code size} blocks across with this column in its middle: the column's own; or
+     * that of the water the column touches round a bend ({@link #reach}), unless its ground lies more than
+     * {@value #NEAR} metres under that; or that of the nearest water cell whose middle lies in the voxel, of two as near
+     * the first in reading order, if the column's ground lies at its level. A voxel no wider than a cell looks no
+     * farther than the cell it is in, and there the ground may not stand over the level either.
      */
     Answer at(int x, int z, int size) {
         Answer own = at(x, z);
         if (own.why() != Why.NOT_WATER) return own;
-        int half = Math.max(size, 5 * CELL) / 2, bestX = 0, bestZ = 0, best = Integer.MAX_VALUE;
-        for (int cz = Math.floorDiv(z - half, CELL); middle(cz) < z + half; cz++) for (int cx = Math.floorDiv(x - half, CELL); middle(cx) < x + half; cx++) {
-            int dx = middle(cx) - x, dz = middle(cz) - z;
-            if (dx < -half || dz < -half || dx * dx + dz * dz >= best || partAt(cx, cz) == 0) continue;
-            best = dx * dx + dz * dz;
-            bestX = cx;
-            bestZ = cz;
+        int cx = Math.floorDiv(x, CELL), cz = Math.floorDiv(z, CELL), half = size / 2;
+        if (map.wet(x, z) && waterRound(cx, cz)) {
+            long cell = reach(LongArrayList.of(tileKey(x, z)), cx - 2, cz - 2, cx + 2, cz + 2, (nx, nz) -> partAt(nx, nz) != 0);
+            if (cell != NOWHERE) {
+                Answer touched = answer(tileX(cell), tileZ(cell), partAt(tileX(cell), tileZ(cell)));
+                if (!touched.level() || ground.metres(x, z) >= touched.metres - NEAR) return touched;
+            }
         }
-        return best == Integer.MAX_VALUE ? own : answer(bestX, bestZ, partAt(bestX, bestZ));
+        if (size > CELL) {
+            int best = Integer.MAX_VALUE;
+            for (int j = Math.floorDiv(z - half, CELL); middle(j) < z + half; j++) for (int i = Math.floorDiv(x - half, CELL); middle(i) < x + half; i++) {
+                int dx = middle(i) - x, dz = middle(j) - z;
+                if (dx < -half || dz < -half || dx * dx + dz * dz >= best || partAt(i, j) == 0) continue;
+                best = dx * dx + dz * dz;
+                cx = i;
+                cz = j;
+            }
+            if (best == Integer.MAX_VALUE) return own;
+        } else if (partAt(cx, cz) == 0) return own;
+        Answer found = answer(cx, cz, partAt(cx, cz));
+        if (!found.level()) return size > CELL ? found : own;
+        double metres = ground.metres(x, z);
+        return size > CELL ? metres >= found.metres - CUT_FALL ? found : own : fits(metres, found.metres) ? found : own;
+    }
+
+    /** Whether ground lies near enough a level for its water to be the same, though no water shows it: less may lack than stand over it. */
+    private static boolean fits(double ground, double level) { return ground >= level - CUT_FALL && ground <= level + SCRAP_OVER; }
+
+    private boolean waterRound(int cx, int cz) {
+        for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) if (partAt(cx + i, cz + j) != 0) return true;
+        return false;
+    }
+
+    @FunctionalInterface private interface Cells { boolean test(int cx, int cz); }
+
+    private static final long NOWHERE = Long.MIN_VALUE;
+
+    /**
+     * The first cell looked for whose middle water leads to from some blocks, going no farther than a square of cells,
+     * or {@link #NOWHERE}. Fewer than {@value #ROUGH_EDGE} dry blocks do not part
+     * water: the map's edges are roughened by as much, which leaves flecks of water off a shore.
+     */
+    private long reach(LongArrayList from, int west, int north, int east, int south, Cells wanted) {
+        int side = (east - west + 1) * CELL, x0 = west * CELL, z0 = north * CELL;
+        java.util.BitSet seen = new java.util.BitSet(side * (south - north + 1) * CELL);
+        for (long at : from) seen.set((tileZ(at) - z0) * side + tileX(at) - x0);
+        for (int head = 0; head < from.size(); head++) {
+            int x = tileX(from.getLong(head)), z = tileZ(from.getLong(head));
+            for (int j = -ROUGH_EDGE; j <= ROUGH_EDGE; j++) for (int i = -ROUGH_EDGE; i <= ROUGH_EDGE; i++) {
+                int nx = x + i, nz = z + j, cx = Math.floorDiv(nx, CELL), cz = Math.floorDiv(nz, CELL), k = (nz - z0) * side + nx - x0;
+                if (cx < west || cx > east || cz < north || cz > south || seen.get(k)) continue;
+                seen.set(k);
+                if (!map.wet(nx, nz)) continue;
+                if (nx == middle(cx) && nz == middle(cz) && wanted.test(cx, cz)) return tileKey(cx, cz);
+                from.add(tileKey(nx, nz));
+            }
+        }
+        return NOWHERE;
     }
 
     private static int middle(int cell) { return cell * CELL + CELL / 2; }
@@ -320,8 +387,13 @@ final class LakeLevels {
         long key = partKey(Math.floorDiv(cx, SIDE), Math.floorDiv(cz, SIDE), part);
         Found found = known.get(key);
         if (found == null) found = find(key);
-        // The water beside a scrap is never a scrap itself, so this goes one step and no further.
-        if (found.beside != null) return answer(found.beside[0], found.beside[1], partAt(found.beside[0], found.beside[1]));
+        Beside by = found.beside;
+        if (by != null) {
+            // The water beside a scrap is never a scrap itself, so this goes one step and no further.
+            Answer beside = answer(by.cx, by.cz, partAt(by.cx, by.cz));
+            boolean tip = by.touches && !(by.middle < beside.metres - NEAR || by.over > DROP);
+            if (!beside.level() || tip || fits(by.middle, beside.metres)) return beside;
+        }
         return found.at(Math.floorMod(cz, SIDE) * SIDE + Math.floorMod(cx, SIDE));
     }
 
@@ -669,8 +741,9 @@ final class LakeLevels {
             Long2ObjectOpenHashMap<Found> found = once(bodiesInFlight, body.name, () -> {
                 Found again = known.get(start);
                 Found scrap = again == null ? scrap(body) : null;
-                Long2ObjectOpenHashMap<Found> answers = again == null && scrap == null ? new Judge(body).judge() : new Long2ObjectOpenHashMap<>();
-                if (scrap != null) for (long part : body.parts) answers.put(part, scrap);
+                Long2ObjectOpenHashMap<Found> answers = again == null && scrap != SCRAP ? new Judge(body).judge() : new Long2ObjectOpenHashMap<>();
+                if (scrap == SCRAP) for (long part : body.parts) answers.put(part, scrap);
+                else if (scrap != null) answers.replaceAll((part, own) -> new Found(own.all, own.cells, scrap.beside));
                 if (again != null) answers.put(start, again);
                 else for (long part : body.parts) known.put(part, answers.get(part));
                 return answers;
@@ -709,27 +782,48 @@ final class LakeLevels {
             }
         }
         if (best != Integer.MAX_VALUE) {
-            // One lying far over or under it, as above a weir, is a pond of its own.
-            double beside = ground.metres(middle(bestX), middle(bestZ)), off = Double.POSITIVE_INFINITY;
+            FloatArrayList under = new FloatArrayList();
             for (long cell : cells) {
-                double here = Math.abs(ground.metres(middle(tileX(cell)), middle(tileZ(cell))) - beside);
-                off = Double.isNaN(here) ? 0 : Math.min(off, here);
+                float read = (float) ground.metres(middle(tileX(cell)), middle(tileZ(cell)));
+                if (!Float.isNaN(read)) under.add(read);
             }
-            return off > DROP ? null : new Found(null, null, new int[] {bestX, bestZ});
+            float middle = under.isEmpty() ? Float.NaN : quantile(under, 0.5), lowest = under.isEmpty() ? Float.NaN : quantile(under, 0);
+            float over = (float) (lowest - ground.metres(middle(bestX), middle(bestZ)));
+            return new Found(null, null, new Beside(bestX, bestZ, middle, over, touches(body, cells)));
         }
         for (long cell : round) for (int j = CELL / 4; j < CELL; j += CELL / 2) for (int i = CELL / 4; i < CELL; i += CELL / 2)
             if (map.river(tileX(cell) * CELL + i, tileZ(cell) * CELL + j)) return SCRAP;
         return null;
     }
 
-    /** Whether a cell is water other than a body's, the sea or ice or a part that is no scrap by itself. */
+    /** Whether water leads from a scrap to the middle of a cell of greater water, no farther off than {@link #SCRAP_REACH} cells. */
+    private boolean touches(Body body, LongArrayList cells) {
+        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE, north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
+        LongArrayList from = new LongArrayList();
+        for (long cell : cells) {
+            west = Math.min(west, tileX(cell) - SCRAP_REACH);
+            east = Math.max(east, tileX(cell) + SCRAP_REACH);
+            north = Math.min(north, tileZ(cell) - SCRAP_REACH);
+            south = Math.max(south, tileZ(cell) + SCRAP_REACH);
+            from.add(tileKey(middle(tileX(cell)), middle(tileZ(cell))));
+        }
+        return reach(from, west, north, east, south, (cx, cz) -> greater(body, cx, cz)) != NOWHERE;
+    }
+
+    /** Whether a cell is water other than a body's, the sea or ice or a body that is no scrap. */
     private boolean greater(Body body, int cx, int cz) {
         int tx = Math.floorDiv(cx, SIDE), tz = Math.floorDiv(cz, SIDE), part = body.cell(cx, cz);
         if (part < 0) return true;
         if (part == 0 || body.parts.contains(partKey(tx, tz, part))) return false;
-        int cells = 0;
-        for (short other : body.tile(tx, tz).part) if (other == part) cells++;
-        return cells > SCRAP_CELLS;
+        LongArrayList joined = LongArrayList.of(tileKey(cx, cz));
+        for (int head = 0; head < joined.size(); head++) for (int d = 0; d < 4; d++) {
+            int ox = tileX(joined.getLong(head)), oz = tileZ(joined.getLong(head));
+            long next = tileKey(ox + DX[d], oz + DZ[d]);
+            if (!body.joins(ox, oz, d) || joined.contains(next)) continue;
+            joined.add(next);
+            if (joined.size() > SCRAP_CELLS) return true;
+        }
+        return false;
     }
 
     /**
@@ -895,6 +989,7 @@ final class LakeLevels {
                 if ((work -= cells.length) < 0) for (int k : cells) settled[k] = new Pool(SLOPES, Float.NaN, turn, 0);
                 else settle(cells, turn++, waiting);
             }
+            seaLevels();
             Long2ObjectOpenHashMap<Found> found = new Long2ObjectOpenHashMap<>();
             int k = 0;
             for (long part : parts) {
@@ -914,6 +1009,20 @@ final class LakeLevels {
                 found.put(part, new Found(first, each));
             }
             return found;
+        }
+
+        /** Gives each pool about the sea's level that joins the sea its level, asked once, at the pool's widest cell, the lowest of those as wide. */
+        private void seaLevels() {
+            java.util.Map<Pool, Integer> widest = new java.util.IdentityHashMap<>();
+            for (int k = 0; k < n; k++) if (settled[k].answer.level() && settled[k].answer.metres < TIDE)
+                widest.merge(settled[k], k, (a, b) -> depth[b] > depth[a] ? b : a);
+            java.util.Map<Pool, Pool> joined = new java.util.IdentityHashMap<>();
+            widest.forEach((pool, k) -> {
+                if (!map.joinsSea(middle(xs[k]), middle(zs[k]))) return;
+                Answer own = pool.answer;
+                joined.put(pool, new Pool(new Answer(Why.LEVEL, 0, Math.max(0, own.bank), own.lowest), pool.middle, pool.turn, pool.wide));
+            });
+            if (!joined.isEmpty()) for (int k = 0; k < n; k++) settled[k] = joined.getOrDefault(settled[k], settled[k]);
         }
 
         private int cellOf(int k) { return Math.floorMod(zs[k], SIDE) * SIDE + Math.floorMod(xs[k], SIDE); }

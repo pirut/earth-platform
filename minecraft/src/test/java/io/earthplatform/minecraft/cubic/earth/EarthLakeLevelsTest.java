@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -177,12 +178,65 @@ class EarthLakeLevelsTest {
     }
 
     @Test
-    void aLakeSurveyedUnderTheSeaRisesAsOne() throws Exception {
-        // Its ground reads 1 to 3 m under the sea's level, in country 5 m above it.
-        try (SyntheticWorld world = new SyntheticWorld((x, z) -> Math.hypot(x, z) < RADIUS - 40 ? -2 + Math.clamp(x / RADIUS, -1, 1) : 5, LAKE)) {
+    void aLakeUnderTheSeasLevelKeepsItsOwn() throws Exception {
+        // A polder's lake, a pit in high country, Badwater in Death Valley, and Lake Assal's shape, far below its banks: 30 m, up a slope of one in six that the water laps onto.
+        for (int[] of : new int[][] {{-5, -3}, {-2, 5}, {-86, -80}, {-155, -125}}) {
+            int level = of[0], bank = of[1];
+            try (SyntheticWorld world = new SyntheticWorld((x, z) -> Math.clamp(level + (Math.hypot(x, z) - RADIUS + 24) / 6, level, bank), LAKE)) {
+                int[] columns = columns(world, generator(world, 4), inOrder(), 4);
+                assertEquals(Set.of(SEA + level), levels(columns), "banks at " + bank);
+                assertEquals(0, under(columns));
+            }
+        }
+    }
+
+    @Test
+    void aPondBehindABarOfTheSeaHasOneLevel() throws Exception {
+        // The sea lies 20 blocks south of a pond whose water the survey reads at 1.6 m.
+        IntBinaryOperator water = (x, z) -> z >= 120 ? WorldCoverSource.NO_DATA : Math.abs(x) < 150 && z >= -150 && z < 100 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> z >= 120 ? -10 : z >= 100 ? 3 : 1.6, water)) {
             int[] columns = columns(world, generator(world, 4), inOrder(), 4);
-            assertEquals(Set.of(SEA), levels(columns));
-            assertEquals(0, under(columns));
+            Set<Integer> levels = new HashSet<>();
+            int side = 2 * HALF;
+            for (int k = 0; k < side * side; k++) if (k / side - HALF < 108 && columns[2 * k + 1] != DRY) levels.add(columns[2 * k + 1]);
+            assertEquals(1, levels.size(), "levels " + levels);
+        }
+    }
+
+    @Test
+    void anInterruptedThreadLeavesItsTerrainForLater() throws Exception {
+        // A lake with a hole in its bed, whose depth is asked for beside the level.
+        try (SyntheticWorld world = new SyntheticWorld((x, z) -> Math.hypot(x, z) < 60 ? 85 : 100, LAKE)) {
+            EarthGenerator generator = generator(world, 4);
+            var field = EarthGenerator.class.getDeclaredField("lakeLevels");
+            field.setAccessible(true);
+            LakeLevels real = (LakeLevels) field.get(generator);
+            int[] out = new int[2];
+            // The lake's level at this column is in the thread's memo now, so the next question is for its lowest bed.
+            generator.ground(world.homeX, world.homeZ, out);
+            CountDownLatch reading = new CountDownLatch(1), go = new CountDownLatch(1);
+            LakeLevels slow = new LakeLevels((x, z) -> Math.hypot(x - world.homeX, z - world.homeZ) < RADIUS ? LakeLevels.Water.LAKE : LakeLevels.Water.NONE, (x, z) -> {
+                reading.countDown();
+                try { go.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                return 100;
+            });
+            field.set(generator, slow);
+            Thread other = Thread.ofVirtual().start(() -> slow.at(world.homeX, world.homeZ));
+            reading.await();
+            Thread.currentThread().interrupt();
+            assertThrows(MissingTerrainException.class, () -> generator.ground(world.homeX, world.homeZ, out));
+            Thread.interrupted();
+            go.countDown();
+            other.join();
+            field.set(generator, real);
+        }
+    }
+
+    @Test
+    void farTerrainOfLevelLakesIsKeptApart() throws Exception {
+        try (SyntheticWorld world = new SyntheticWorld(CLIMBS, LAKE)) {
+            assertEquals("", generator(world, 3).farFingerprint());
+            assertEquals("hydrology=v4", generator(world, 4).farFingerprint());
         }
     }
 
@@ -236,6 +290,63 @@ class EarthLakeLevelsTest {
             }
             old.ground(world.homeX - 140_000, world.homeZ, out);
             assertEquals(SEA + 1, out[1], "v3 is left as it is");
+        }
+    }
+
+    @Test
+    void drownedLandTakesItsOwnReservoirsLevelRightUpToIt() throws Exception {
+        // A reservoir at 100 m west of home, low land east of it that its water drowned, and beyond that a pond at 125 m
+        // on the rim. A gap 30 blocks wide in the bank leads from the reservoir down to that land.
+        IntBinaryOperator water = (x, z) -> x >= -400 && x < 0 && Math.abs(z) < 300 || x >= 250 && x < 400 && Math.abs(z) < 100 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND;
+        DoubleBinaryOperator ground = (x, z) -> x >= 225 ? 125 : x < 6 ? 100 : Math.abs(z) < 15 ? 90 : x < 30 ? 101 : 96;
+        try (SyntheticWorld world = new SyntheticWorld(ground, water)) {
+            EarthGenerator generator = generator(world, 4);
+            drown(generator, world, water, ground);
+            int[] out = new int[2];
+            generator.ground(world.homeX - 150, world.homeZ, out);
+            assertEquals(SEA + 100, out[1]);
+            generator.ground(world.homeX + 320, world.homeZ, out);
+            assertEquals(SEA + 125, out[1]);
+            for (int z = -50; z <= 50; z += 25) for (int x = 0; x < 150; x++) {
+                if (z != 0 && x < 40) continue;
+                generator.ground(world.homeX + x, world.homeZ + z, out);
+                // Right at the shore the survey's ground still climbs.
+                if (out[1] == DRY) assertTrue(x < 12 && out[0] >= SEA + 100 && out[0] <= SEA + 101 && ground.applyAsDouble(x, z) > 99, "dry at " + x + ", " + z + ": " + out[0]);
+                else assertEquals(SEA + 100, out[1], "at " + x + ", " + z);
+            }
+        }
+    }
+
+    /** Has the generator take both waters for drowned, and the land between them for land under the reservoir. */
+    @SuppressWarnings("unchecked")
+    private static void drown(EarthGenerator generator, SyntheticWorld world, IntBinaryOperator water, DoubleBinaryOperator ground) throws Exception {
+        var field = EarthGenerator.class.getDeclaredField("surveys");
+        field.setAccessible(true);
+        var surveys = (EarthGenerator.HydroCache<Object>) field.get(generator);
+        var survey = Class.forName(EarthGenerator.class.getName() + "$Survey").getDeclaredConstructor(float[].class, byte[].class, double.class, long[].class);
+        survey.setAccessible(true);
+        int homeX = Math.floorDiv(world.homeX, 1024), homeZ = Math.floorDiv(world.homeZ, 1024);
+        for (int cz = homeZ - 2; cz <= homeZ + 2; cz++) for (int cx = homeX - 2; cx <= homeX + 2; cx++) {
+            float[] samples = new float[256], land = new float[256], heights = new float[256];
+            byte[] kinds = new byte[256];
+            long[] drowned = new long[4], mapped = new long[8];
+            for (int k = 0; k < 256; k++) {
+                int x = cx * 1024 + k % 16 * 64 + 32 - world.homeX, z = cz * 1024 + k / 16 * 64 + 32 - world.homeZ;
+                boolean wet = water.applyAsInt(x, z) == WorldCoverSource.WATER;
+                heights[k] = (float) ground.applyAsDouble(x, z);
+                samples[k] = wet ? x < 0 ? 100 : 125 : Float.NaN;
+                land[k] = !wet && x >= 0 && x < 225 && Math.abs(z) < 290 ? 100 : Float.NaN;
+                kinds[k] = (byte) (wet ? 1 : 0);
+                if (!wet) continue;
+                drowned[k >> 6] |= 1L << (k & 63);
+                mapped[k >> 6] |= 1L << (k & 63);
+            }
+            long key = it.unimi.dsi.fastutil.HashCommon.mix((long) cx << 32 | cz & 0xFFFFFFFFL);
+            generator.reaches.put(key, new EarthGenerator.Reaches(new double[0], new boolean[0], samples, drowned, new long[4], new long[4], new long[4], land));
+            generator.waterCells.put(key, new EarthGenerator.WaterCell(100, 1, 0, new long[4]));
+            surveys.put(key, survey.newInstance(heights, kinds, 0.0, new long[4]));
+            generator.mayDrown.put(key, true);
+            generator.coverWater.put(key, mapped);
         }
     }
 }
