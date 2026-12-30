@@ -167,13 +167,13 @@ class FirstVisitBench {
         Tick tick = new Tick();
         long t0 = System.nanoTime();
         Map<String, long[]> before = Downloads.totals();
-        // The stand-ins' data is asked for as the travel starts, beside the landing's.
+        // The stand-ins' data is asked for once the landing's is in.
         boolean previews = earth.farPreviews(Far.MAX_LEVEL) && !"false".equals(env.get("EARTH_VISIT_STAND_INS"));
         double[] previewData = {-1};
         String[] previewDataText = {""};
         AtomicReference<Throwable> broke = new AtomicReference<>();
         Thread.UncaughtExceptionHandler record = (thread, failure) -> broke.compareAndSet(null, failure);
-        Thread previewPrepare = Thread.ofPlatform().daemon().name("visit stand-in data").uncaughtExceptionHandler(record).start(() -> {
+        Thread previewPrepare = Thread.ofPlatform().daemon().name("visit stand-in data").uncaughtExceptionHandler(record).unstarted(() -> {
             if (!previews) return;
             // As the game's travel: the backdrop's alone while the traveller waits; the finer levels' when the client asks.
             int[] at0 = earth.block(latitude, longitude);
@@ -185,7 +185,7 @@ class FirstVisitBench {
         int[] centre = earth.block(latitude, longitude);
         // EARTH_VISIT_SEARCH=256 is a plain latitude and longitude's travel (/cubes goto), whose search stays close by.
         int search = Integer.parseInt(env.getOrDefault("EARTH_VISIT_SEARCH", "2048"));
-        earth.prepareNear(centre[0], centre[1]);
+        CubicEvents.nearThenStandIns(() -> earth.prepareNear(centre[0], centre[1], true), () -> true, previewPrepare::start);
         double prepared = seconds(t0);
         String nearData = Downloads.since(before);
         var landing = CubicEvents.class.getDeclaredMethod("landing", io.earthplatform.minecraft.cubic.gen.CubeGenerator.class, int[].class, int.class, boolean.class);

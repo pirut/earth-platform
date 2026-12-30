@@ -42,6 +42,17 @@ class FarFlightPaceTest {
         assertFalse(pace.holding());
     }
 
+    @Test void aPausedGameIsNotInFlight() {
+        var pace = new FarFlightPace();
+        run(pace, FarFlightPace.START_TICKS, FarFlightPace.speed(33, false), SLOW_FRAME);
+        assertTrue(pace.holding());
+        // Paused in flight, the player keeps the motion it had: that is no reason to go on holding the queue back.
+        run(pace, FarFlightPace.STOP_TICKS, FarFlightPace.speed(33, true), SLOW_FRAME);
+        assertFalse(pace.holding());
+        run(pace, 200, FarFlightPace.speed(33, true), SLOW_FRAME);
+        assertFalse(pace.holding());
+    }
+
     @Test void valuesAroundTheThresholdsDoNotFlap() {
         var pace = new FarFlightPace();
         run(pace, FarFlightPace.START_TICKS, 33, SLOW_FRAME);
