@@ -273,12 +273,14 @@ public final class CitySource {
         final int tx, ty, west, north, east, south;
         final Lot lot;
         final CityUses uses;
+        final String edition;
 
-        Copy(int tx, int ty, Lot lot, CityUses uses) {
+        Copy(int tx, int ty, Lot lot, CityUses uses, String edition) {
             this.tx = tx;
             this.ty = ty;
             this.lot = lot;
             this.uses = uses;
+            this.edition = edition;
             int[] b = reach(lot.raw);
             west = b[0]; north = b[1]; east = b[2]; south = b[3];
         }
@@ -324,7 +326,9 @@ public final class CitySource {
             for (var b : tile.buildings) {
                 Lot lot = lot(tx, ty, b);
                 if (lot != null) {
-                    insert(lot.bounds, lot, null);
+                    // A copy that lies wholly on a neighbour's ground can be a mere piece of the building, and any query that meets it
+                    // reads that neighbour too.
+                    if (!uses || onOwnGround(lot)) insert(lot.bounds, lot, null);
                     if (rich) centre(lot.bounds.getCenterX(), lot.bounds.getCenterY());
                 }
             }
@@ -448,7 +452,7 @@ public final class CitySource {
         Building join(Lot lot) {
             if (!uses) return joinAsAsked(lot);
             // The whole footprint is known only now, so this is where its use is decided, whether or not joining changed it.
-            Copy own = new Copy(tx, ty, lot, evidence);
+            Copy own = new Copy(tx, ty, lot, evidence, edition);
             List<Copy> copies = own.whole() && lot.edges == 0 ? List.of(own) : copies(own);
             Copy owner = copies.stream().filter(Copy::whole).min(Copy.ORDER).orElse(null);
             // Uses are read from where the owner reaches, or a point beside the building could count from one side only.
@@ -493,18 +497,31 @@ public final class CitySource {
                     var candidates = neighbour.tile().buildings;
                     for (int i = 0; i < candidates.size(); i++) {
                         var other = candidates.get(i);
-                        if (seen.get(i) || other.height() != first.lot.raw.height() || other.base() != first.lot.raw.base()
-                                || !Objects.equals(other.colour(), first.lot.raw.colour()) || !touches(other.rings().getFirst(), dx, dz)
-                                || !sameGround(copy.lot.raw, other, dx, dz)) continue;
+                        if (seen.get(i) || !touches(other.rings().getFirst(), dx, dz)
+                                || !sameBuilding(copy, other, neighbour, dx, dz)) continue;
                         Lot part = lot(u, v, other);
                         if (part == null) continue;
                         seen.set(i);
-                        Copy made = new Copy(u, v, part, neighbour.tile().uses);
+                        Copy made = new Copy(u, v, part, neighbour.tile().uses, neighbour.edition());
                         if (!found.contains(made)) found.add(made);
                     }
                 }
             }
             return found;
+        }
+
+        /**
+         * Whether a footprint of the tile next door is the same building as a copy. In one edition of the map its height, base and
+         * colour are the same in every tile. Between two editions they can have changed, so there the ground decides. Parts that
+         * stand on each other share it too: then each goes with the one most like it.
+         */
+        private boolean sameBuilding(Copy copy, CityTile.Building other, CityTiles.Snapshot neighbour, int dx, int dz) {
+            int change = change(copy.lot.raw, other);
+            if (change > 0 && copy.edition.equals(neighbour.edition()) || !sameGround(copy.lot.raw, other, dx, dz)) return false;
+            if (change == 0) return true;
+            for (var b : neighbour.tile().buildings) if (change(copy.lot.raw, b) < change && sameGround(copy.lot.raw, b, dx, dz)) return false;
+            for (var b : tiles.at(copy.tx, copy.ty).tile().buildings) if (change(b, other) < change && sameGround(b, other, dx, dz)) return false;
+            return true;
         }
 
         /** Reads a building that no tile holds whole from its parts, always in the same order so the result is the same to the last bit. */
@@ -577,6 +594,14 @@ public final class CitySource {
         }
     }
 
+    /** Whether a footprint covers any of the ground its own tile answers for, and not just of the overlap. */
+    private static boolean onOwnGround(Lot lot) {
+        if (lot.edges == 0) return true;
+        Area ground = area(shifted(lot.raw, 0, 0));
+        ground.intersect(new Area(new Rectangle2D.Double(0, 0, EXTENT, EXTENT)));
+        return !ground.isEmpty();
+    }
+
     private static boolean clipped(int[] line, int i) {
         return line[i] <= -BUFFER || line[i] >= EXTENT + BUFFER ||
                 line[i+1] <= -BUFFER || line[i+1] >= EXTENT + BUFFER;
@@ -589,6 +614,12 @@ public final class CitySource {
             z |= dz > 0 ? ring[i+1] <= BUFFER : ring[i+1] >= EXTENT - BUFFER;
         }
         return x && z;
+    }
+
+    /** How far two mapped buildings differ: not at all, in height or colour, or in whether they stand on the ground. */
+    private static int change(CityTile.Building a, CityTile.Building b) {
+        if ((a.base() == 0) != (b.base() == 0)) return 2;
+        return a.height() == b.height() && a.base() == b.base() && Objects.equals(a.colour(), b.colour()) ? 0 : 1;
     }
 
     /** Anything thinner in a tile's grid, some 60 cm a unit, can be nothing but rounding. */

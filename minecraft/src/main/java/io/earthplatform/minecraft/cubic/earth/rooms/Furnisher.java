@@ -220,7 +220,7 @@ final class Furnisher {
             spots[slot] = list[k] * 4 + f;
         }
         for (int k = 0; k < TRIES && values[k] > Float.NEGATIVE_INFINITY; k++)
-            if (occupy(spots[k] >> 2, spots[k] & 3, width, depth, tall, (flags & FRONT) != 0)) return true;
+            if (occupy(spots[k] >> 2, spots[k] & 3, width, depth, tall, (flags & DEEP) != 0 ? 2 : (flags & FRONT) != 0 ? 1 : 0)) return true;
         return false;
     }
 
@@ -265,8 +265,8 @@ final class Furnisher {
         return false;
     }
 
-    /** Takes the blocks for a piece if the room can still be walked. Half of a small room stays free, so past that a piece is left out. */
-    private boolean occupy(int cell, int f, int width, int depth, boolean tall, boolean front) {
+    /** Takes the blocks for a piece if the room can still be walked. Half of a small room stays free, so past that a piece is left out. {@code front} rows before it stay free. */
+    private boolean occupy(int cell, int f, int width, int depth, boolean tall, int front) {
         int ahead = site.step[f], right = site.step[f + 1 & 3], more = width * depth;
         // A small living room is also the way through the house.
         boolean narrow = count < 20 && layout.type[here].lounge();
@@ -280,7 +280,7 @@ final class Furnisher {
         if (!rail && placed < pieces.length) pieces[placed++] = cell << 8 | f << 6 | width << 3 | depth;
         for (int w = 0; w < width; w++) {
             if (tall) for (int d = 0; d < depth; d++) high[cell + right * w + ahead * d] = true;
-            if (front) keep[cell + right * w + ahead * depth] = true;
+            for (int d = 0; d < front; d++) keep[cell + right * w + ahead * (depth + d)] = true;
         }
         at = cell;
         facing = Side.of(f);
@@ -311,7 +311,7 @@ final class Furnisher {
 
     /** Puts a one-block piece in a given block. */
     private boolean set(Furniture kind, int cell, Side side) {
-        if (!free(cell) || kind.tall() && byWindow(cell) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), false)) return false;
+        if (!free(cell) || kind.tall() && byWindow(cell) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), 0)) return false;
         write(kind, cell, side);
         return true;
     }
@@ -344,8 +344,11 @@ final class Furnisher {
             }
             case LIVING -> living(area);
             case GREAT_ROOM -> {
-                if (area < 30 && here == layout.dining && table()) layout.dining = -1;
-                kitchen(5);
+                // In a small one the sink and the stove go first, or the table takes the last wall for them.
+                boolean tight = area < 20;
+                if (tight) kitchen(2);
+                if (here == layout.dining && table()) layout.dining = -1;
+                if (!tight) kitchen(5);
                 living(area - 8);
             }
             case STUDIO -> {
@@ -462,7 +465,6 @@ final class Furnisher {
             if (hot != wet) stove = unitAt(Furniture.STOVE, start + right * hot, side);
             if (length >= 4 && cold != wet) fridge = !byWindow(start + right * cold) && unitAt(Furniture.FRIDGE, start + right * cold, side);
             for (int n = 0; n < length; n++) unitAt(Furniture.COUNTER, start + right * n, side);
-            for (int n = 0; n < length; n++) if (solid[start + right * n]) keep[start + right * n + ahead * 2] = true;
         }
         if (!sink && !must(Furniture.SINK, FRONT | DEEP | VIEW)) must(Furniture.SINK, FRONT | VIEW);
         if (!stove && !must(Furniture.STOVE, FRONT | DEEP)) must(Furniture.STOVE, FRONT);
@@ -476,7 +478,7 @@ final class Furnisher {
     }
 
     private boolean unitAt(Furniture kind, int cell, Side side) {
-        if (!free(cell) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), true)) return false;
+        if (!free(cell) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), 2)) return false;
         write(kind, cell, side);
         return true;
     }
@@ -538,7 +540,7 @@ final class Furnisher {
                 way = f;
             }
         }
-        if (spot < 0 || !occupy(spot, way, kind.width, kind.depth, false, false)) return false;
+        if (spot < 0 || !occupy(spot, way, kind.width, kind.depth, false, 0)) return false;
         Side side = Side.of(way);
         int ahead = site.step[way], right = site.step[way + 1 & 3], chairs = 0, most = layout.type[here].lounge() ? 4 : 6;
         for (int d = 0; d < kind.depth; d++) {

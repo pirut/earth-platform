@@ -616,13 +616,12 @@ final class CityBuilding {
      * are the exact block sampled, {@code u} and {@code v} its place along and across the building's own axes, and
      * {@code wall} the way out through the nearest facade. {@code face} is the outline point that ends the nearest wall, or -1
      * in a courtyard. {@code door} holds the front door blocks of a home at heights 1 and 2, the upper one in the high half.
+     * {@code closing} marks a bit of wall beside a front door, outside the outline.
      */
     record Slice(CityBuilding building, int x, int z, int roof, int eave, int along, int u, int v, Direction wall,
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
-                 double end, int kit, int face, int door) {
+                 double end, int kit, int face, int door, boolean closing) {
         int bottom() { return building.bottom; }
-        /** A bit of wall beside a front door, outside the outline. It ends far below the eaves, as no column of a building does. */
-        boolean closing() { return eave >= roof + 2; }
         /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
         BlockState shell(int y) {
             int h = y - building.bottom;
@@ -672,9 +671,9 @@ final class CityBuilding {
         if (!front.any()) return plain;
         int cell = front.at(bx, 0, 1, bz) & 0xffff | front.at(bx, 0, 2, bz) << 16;
         if (plain != null) return new Slice(this, plain.x, plain.z, plain.roof, plain.eave, plain.along, plain.u, plain.v, plain.wall, plain.edge,
-                false, plain.corner, plain.chimney, plain.dormer, plain.inset, plain.end, plain.kit, plain.face, cell);
+                false, plain.corner, plain.chimney, plain.dormer, plain.inset, plain.end, plain.kit, plain.face, cell, false);
         // A bit of wall beside the door, where a slanted front left a gap.
-        return cell == 0 ? null : new Slice(this, bx, bz, bottom + 2, top, 0, 0, 0, Direction.NORTH, true, false, true, false, false, 0, 0, 0, -1, cell);
+        return cell == 0 ? null : new Slice(this, bx, bz, bottom + 2, top, 0, 0, 0, Direction.NORTH, true, false, true, false, false, 0, 0, 0, -1, cell, true);
     }
 
     /** The building at a point without its home's own front door, which is worked out from these. */
@@ -755,7 +754,7 @@ final class CityBuilding {
         if (roof < top) kit = 0;
         return new Slice(this, (int) Math.floor(x), (int) Math.floor(z), roof, eave, (int) Math.floor(along),
                 (int) Math.floor(u), (int) Math.floor(v), towards(wallX, wallZ), edge,
-                door, end < 1, chimney, dormer, distance, end, kit, face, 0);
+                door, end < 1, chimney, dormer, distance, end, kit, face, 0, false);
     }
 
     private boolean plant(double u, double v) {

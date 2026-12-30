@@ -296,7 +296,7 @@ class CityStyleFixtureTest {
                 var v3 = digests(city(map, town, CityEarthGenerator.Style.HORIZON_V3));
                 CityEarthGenerator streets = city(map, town, CityEarthGenerator.Style.STREETS_V4);
                 var v4 = digests(streets);
-                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4") + ",homes=v1", v4.remove("stamp"));
+                assertEquals(v3.remove("stamp").replace("cityStyle=horizon-v3", "cityStyle=streets-v4").replace(",skyline=", ",homes=v1,skyline="), v4.remove("stamp"));
                 assertEquals(2 + 3 * 9, v3.size());
                 assertEquals(1, buildings(streets).stream().filter(b -> b.home).count(), "the low lot");
                 for (String part : WITH_DOORS) assertNotEquals(v3.get(part), v4.get(part), part);

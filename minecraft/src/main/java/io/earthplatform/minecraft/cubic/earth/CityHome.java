@@ -129,7 +129,8 @@ final class CityHome {
                 boolean on = count > YARD || ax == x0 || az == z0 || ax == x0 + wide - 1 || az == z0 + deep - 1;
                 for (int s = 0; s < 4 && !on; s++) {
                     int next = at + SIDES[s].dx + SIDES[s].dz * wide, there = at(ax + SIDES[s].dx, az + SIDES[s].dz);
-                    if (there == CityPlan.NO_FOOTING || there > height + 1 || there < height - 1) continue;
+                    if (there == CityPlan.NO_FOOTING || there > height + 1 || there < height - 1
+                            || !clear(ax + SIDES[s].dx, az + SIDES[s].dz, there)) continue;
                     if (open[next]) on = true;
                     boolean known = false;
                     for (int i = 0; i < count && !known; i++) known = reached[i] == next;
@@ -161,7 +162,8 @@ final class CityHome {
                     case UP -> here >= level - 1 && here <= level + 1;
                 };
                 int next = at(cx + side.dx, cz + side.dz);
-                if (joins && clear(cx, cz, here) && next != CityPlan.NO_FOOTING && next <= here + 1 && next >= here - 1 && leadsOn(cx, cz))
+                if (joins && clear(cx, cz, here) && next != CityPlan.NO_FOOTING && next <= here + 1 && next >= here - 1
+                        && clear(cx + side.dx, cz + side.dz, next) && leadsOn(cx, cz))
                     return new Porch(home, x, z, out, way, k == 0 ? new int[]{home.bottom + here} : java.util.Arrays.copyOf(tops, k));
                 // No steps far out on a street that cars use.
                 boolean lane = home.terrain().carriageway(cx, cz);
@@ -268,12 +270,11 @@ final class CityHome {
                 // A part that starts higher up wins the blocks it covers, and would cut beds and doors in two.
                 int x = (int) Math.floor((other.west + other.east) / 2), z = (int) Math.floor((other.north + other.south) / 2);
                 int bottom = Math.max(home.terrain().land(x, z), home.terrain().water(x, z)) + other.building.base();
-                boolean overhead = clear(home.bottom, bottom);
-                if (bottom <= home.top) other.stand(x0, z0, wide, deep, overhead ? over : taken);
-                if (overhead) {
-                    ground.over(other, bottom);
-                    continue;
-                }
+                // Below the head of a door it can close a gap beside one, but no door can lead out under it.
+                if (bottom <= home.top) other.stand(x0, z0, wide, deep, bottom > home.bottom + 2 ? over : taken);
+                // Lower steps can lead under what a level way in can't.
+                ground.over(other, bottom);
+                continue;
             }
             ground.shut(other);
         }

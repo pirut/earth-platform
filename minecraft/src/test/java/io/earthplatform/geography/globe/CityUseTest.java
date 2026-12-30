@@ -156,6 +156,54 @@ class CityUseTest {
         assertEquals(2, source(strip, true).query(-39, 55, 50).buildings().size());
     }
 
+    /** The buildings met anywhere along the edge, asked from one side to the other and back, each way in a fresh source. */
+    private static Set<Long> along(Path world, boolean uses) {
+        Set<Long> ids = new HashSet<>();
+        for (int way : new int[]{1, -1}) {
+            CitySource source = source(world, uses);
+            for (int k = -75; k <= 45; k += 5) source.query(k * way, 55, 20).buildings().forEach(b -> ids.add(b.id()));
+        }
+        return ids;
+    }
+
+    @Test void piecesOnTheNeighboursGroundAreNoBuildings() throws Exception {
+        // The U ends before the edge, so the tile next door has only bits of its arms, in the overlap.
+        int[] whole = {3990,100, 4090,100, 4090,112, 4010,112, 4010,130, 4090,130, 4090,160, 3990,160};
+        byte[] arms = CityFixture.join(CityFixture.building(9, box(-64, 100, -6, 112)), CityFixture.building(9, box(-64, 130, -6, 160)));
+        Path world = world(CityFixture.building(9, whole), arms);
+        assertEquals(1, along(world, true).size());
+        assertEquals(1, source(world, true).query(-25, 55, 20).buildings().size());
+        // A house that ends at the edge to the unit is on one side only, and one just over it on both.
+        assertEquals(1, along(world(CityFixture.building(9, box(4060, 100, 4096, 130)), CityFixture.building(9, box(-36, 100, 0, 130))), true).size());
+        assertEquals(1, along(world(CityFixture.building(9, box(4060, 100, 4097, 130)), CityFixture.building(9, box(-36, 100, 1, 130))), true).size());
+    }
+
+    @Test void aBuildingThatChangedBetweenTwoMapEditionsHasOneOwner() throws Exception {
+        int[] west = box(4030, 100, 4110, 120), east = box(-66, 100, 14, 120);
+        for (byte[][] pair : new byte[][][]{
+                {CityFixture.building(9, west), CityFixture.building(10, east)},
+                {CityFixture.building(10, west), CityFixture.building(9, east)},
+                {CityFixture.building(12, 3, new int[][]{west}), CityFixture.building(12, 4, new int[][]{east})},
+                {CityFixture.building(12, 0, new int[][]{west}), CityFixture.building(12, 3, new int[][]{east})}}) {
+            Path world = world(pair[0], pair[1]);
+            assertEquals(2, along(world, true).size(), "two things in one edition");
+            for (int newer : new int[]{8191, 8192}) {
+                Path mixed = world(pair[0], pair[1]);
+                CityFixture.write(mixed, newer, 8192, pair[newer - 8191], "20260401_000000_pt");
+                assertEquals(1, along(mixed, true).size(), "newer " + newer);
+            }
+        }
+        // A tower over a hall of the same outline. Both can have changed, or just one, but they stay two, also asked so far from the edge that one tile is read alone.
+        west = box(4050, 100, 4150, 120);
+        east = box(-46, 100, 54, 120);
+        for (int[] later : new int[][]{{10, 30}, {11, 31}, {10, 31}, {11, 30}}) {
+            Path world = world(CityFixture.join(CityFixture.building(10, west), CityFixture.building(30, 10, new int[][]{west})), new byte[0]);
+            CityFixture.write(world, 8192, 8192, CityFixture.join(CityFixture.building(later[0], east), CityFixture.building(later[1], 10, new int[][]{east})), "20260401_000000_pt");
+            assertEquals(2, along(world, true).size(), later[0] + " and " + later[1]);
+            for (int x : new int[]{-30, 22}) assertEquals(2, source(world, true).query(x, 60, 6).buildings().size(), later[0] + " and " + later[1] + " from " + x);
+        }
+    }
+
     @Test void theBuildingsAloneAreTheSameAsWithTheRest() throws Exception {
         byte[] west = CityFixture.join(CityFixture.building(9, box(4030, 100, 4110, 120)), CityFixture.road("", "residential", 3900, 90, 4160, 90));
         Path world = world(west, CityFixture.join(CityFixture.building(9, box(-64, 100, 14, 120)), CityFixture.building(8, box(40, 100, 60, 130))));

@@ -685,14 +685,56 @@ class CityHomeTest {
         }
     }
 
+    @Test void lowerStepsLeadUnderWhatALevelWayInCannot() {
+        Town town = new Town() {
+            @Override public int land(int x, int z) { return x >= 0 && x < 12 && z >= 0 && z < 11 ? 64 : 61; }
+        };
+        town.add(1, 7, box(0, 0, 12, 11));
+        // It starts three blocks over the floor, from the second step on.
+        town.buildings.add(new Building(2, List.of(box(-6, -6, 24, 4.9)), 20, 6, ""));
+        town.road(-40, -14, 60, -14, "residential");
+        Blocks blocks = new Blocks(town);
+        CityHome.Porch porch = blocks.of(home(town)).porch();
+        assertTrue(porch.way() == CityHome.Way.DOWN && porch.z(0) == -1 && porch.length() > 1, porch.way() + " " + porch.length() + " at " + porch.z(0));
+        for (int k = 0; k < porch.length(); k++) {
+            assertSame(porch.block(k), blocks.at(porch.x(k), porch.y(k), porch.z(k)));
+            for (int h = 1; h <= 3; h++) assertTrue(blocks.at(porch.x(k), porch.y(k) + h, porch.z(k)).isAir());
+            if (k > 0) assertFalse(blocks.at(porch.x(k), 67, porch.z(k)).isAir(), "nothing hangs over step " + k);
+        }
+    }
+
+    @Test void theWayOnFromADoorIsHighEnoughToo() {
+        // Open ground before the house, one or two blocks deep, and buildings on stilts round it: too low to walk under, or high enough.
+        for (int deep = 1; deep <= 2; deep++) for (int base : new int[]{3, 9}) {
+            Town town = new Town();
+            town.add(1, 7, box(0, 0, 9, 11));
+            town.buildings.add(new Building(2, List.of(box(-20, -10, 49, 9.9 - deep)), 20, base, ""));
+            town.buildings.add(new Building(3, List.of(box(-20, -deep - .1, 19.9, deep + .1)), 20, base, ""));
+            town.buildings.add(new Building(4, List.of(box(9.1, -deep - .1, 19.9, deep + .1)), 20, base, ""));
+            town.road(-40, -14, 60, -14, "residential");
+            Front front = Front.of(new CityBuilding(home(town), 1234, town));
+            assertNotNull(front);
+            assertEquals(base == 9, front.z + front.out.getStepZ() == -1, "a door to a yard " + deep + " deep, under " + base);
+        }
+        // Open to both sides, but straight on people would hit their heads.
+        Town town = new Town();
+        town.add(1, 7, box(0, 0, 9, 11));
+        town.buildings.add(new Building(2, List.of(box(-20, -10, 49, 8.9)), 20, 3, ""));
+        town.road(-40, -14, 60, -14, "residential");
+        Front front = Front.of(new CityBuilding(home(town), 1234, town));
+        assertTrue(front == null || front.z + front.out.getStepZ() != -1);
+    }
+
     private static Building home(Town town) { return town.buildings.getFirst(); }
 
     /** Whole towns hardly ever bring the two together, so the steps are put there by hand. */
     @Test void stepsWinOverTheWallBesideTheDoorNextDoor() throws Exception {
-        int crossed = 0;
-        for (int angle = 4; angle < 90; angle += 3) {
+        int[] crossed = new int[4];
+        // An ordinary house, one of three blocks, steps far below the wall, and a level way in that gives in to a road.
+        for (int run = 0; run < 4; run++) for (int angle = 4; angle < 90; angle += 3) {
+            int step = run == 2 ? 60 : run == 3 ? 64 : 65;
             Town town = new Town();
-            town.add(1, 7, turned(box(0, 0, 11, 9), angle));
+            town.add(1, run == 1 ? 3 : 7, turned(box(0, 0, 11, 9), angle));
             double[] street = turned(new double[]{-40, -9, 60, -9}, angle);
             town.road(street[0], street[1], street[2], street[3], "residential");
             CityBuilding home = new Blocks(town).of(home(town));
@@ -703,22 +745,27 @@ class CityHomeTest {
                 two.buildings.addAll(town.buildings);
                 two.roads.addAll(town.roads);
                 two.add(2, 7, box(x - 14, z - 14, 12, 12));
+                if (run == 3) two.road(x + .5, z + .5, x + .5, z - 30, "residential");
                 Blocks blocks = new Blocks(two), before = new Blocks(two);
                 // The second house can send the first one's door elsewhere.
                 wall = before.of(two.buildings.get(0)).sample(x + .5, z + .5, 1);
                 if (wall == null || !wall.closing()) continue;
                 CityBuilding next = blocks.of(two.buildings.get(1));
-                CityHome.Porch porch = new CityHome.Porch(next, x, z, Direction.NORTH, CityHome.Way.DOWN, new int[]{65});
+                CityHome.Porch porch = new CityHome.Porch(next, x, z, Direction.NORTH, run == 3 ? CityHome.Way.LEVEL : CityHome.Way.DOWN, new int[]{step});
                 var entrance = CityBuilding.class.getDeclaredField("entrance");
                 entrance.setAccessible(true);
                 entrance.set(next, new CityHome.Front(next.door(), porch));
                 assertSame(wall.shell(65), before.at(x, 65, z), "the wall stands without the steps");
-                assertSame(porch.block(0), blocks.at(x, 65, z), "a step lost to the wall next door");
-                assertTrue(blocks.at(x, 66, z).isAir());
-                crossed++;
+                crossed[run]++;
+                if (run == 3) {
+                    for (int y = 64; y <= 67; y++) assertSame(before.at(x, y, z), blocks.at(x, y, z), "a hole beside the door for steps that did not stay");
+                    continue;
+                }
+                assertSame(porch.block(0), blocks.at(x, step, z), "a step lost to the wall next door, run " + run);
+                for (int h = 1; h <= 3; h++) assertTrue(blocks.at(x, step + h, z).isAir());
             }
         }
-        assertTrue(crossed > 3, "only " + crossed);
+        assertTrue(java.util.Arrays.stream(crossed).allMatch(n -> n > 3), "only " + java.util.Arrays.toString(crossed));
     }
 
     @Test void aRaisedDeckNeverCutsThroughFurnishedRooms() throws Exception {

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Block;
@@ -587,8 +588,12 @@ final class CityPlan {
                 // Without its steps a home has no way in, so a bit of wall beside the door next door makes way for them.
                 CityHome.Porch way = porch;
                 int tread = way.y(pace);
-                parts.removeIf(p -> p.closing() && p.building() != way.home() && !CityHome.clear(tread, p.bottom()));
-                for (var p : parts) if (p.bottom() == p.building().ground || !CityHome.clear(tread, p.bottom())) porch = null;
+                Predicate<CityBuilding.Slice> gives = p -> p.closing() && p.building() != way.home();
+                // But only if they stay: a level way in gives in to a road, and any to a bridge or to a building in the way.
+                boolean stays = bridge == null && suspension == null && (way.built() || road == null);
+                for (var p : parts) stays &= gives.test(p) || p.bottom() != p.building().ground && CityHome.clear(tread, p.bottom());
+                if (stays) parts.removeIf(gives);
+                else porch = null;
                 if (parts.isEmpty()) parts = null;
             }
             if (parts != null) {

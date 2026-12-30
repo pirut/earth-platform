@@ -351,7 +351,7 @@ class HomePlannerTest {
 
     @Test
     void kitchensHaveRoomInFrontOfTheCounter() {
-        int units = 0, kitchens = 0, narrow = 0;
+        int units = 0, kitchens = 0, narrow = 0, taken = 0;
         Map<Room, Integer> tight = new EnumMap<>(Room.class);
         Set<Furniture> worktop = EnumSet.of(Furniture.SINK, Furniture.STOVE, Furniture.COUNTER);
         for (HomeFixture home : planned()) {
@@ -367,11 +367,12 @@ class HomePlannerTest {
                 for (int n = 1; n <= 2; n++) if (!HomeCell.passable(plan.at(x + out.dx * n, 0, 1, z + out.dz * n)) || plan.room(x + out.dx * n, 0, z + out.dz * n) == null) {
                     assertEquals(2, n, home.name() + " has no floor before its worktop");
                     narrow++;
+                    if (HomeCell.element(plan.at(x + out.dx * n, 0, 1, z + out.dz * n)) == Element.FURNITURE) taken++;
                     tight.merge(plan.room(x, 0, z), 1, Integer::sum);
                 }
             }
         }
-        System.out.println("Kitchens: " + kitchens + ", worktop blocks " + units + ", with a single block of floor in front " + narrow + " " + tight);
+        System.out.println("Kitchens: " + kitchens + ", worktop blocks " + units + ", with a single block of floor in front " + narrow + " " + tight + ", taken by furniture " + taken);
         assertTrue(kitchens > 250 && units > 2000);
         assertTrue(tight.getOrDefault(Room.KITCHEN, 0) <= .02 * units && narrow <= .04 * units, narrow + " of " + units + " " + tight);
     }
