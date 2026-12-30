@@ -1385,6 +1385,23 @@ public final class GlobeTest {
                 near(10.05, climate.coarse(84 - (6015 + 0.5) / 120, lon + 1.0 / 120, 1000).meanTemperature(), 1e-6, "the last row of the thirty-two reads the same row");
                 climate.prefetchCoarse(33.0, -121.8, 34.5, -121.5);
             }
+            // Two addresses with the same files, the first refusing: the values are the second's, and one cache serves both.
+            AtomicInteger refusals = new AtomicInteger();
+            HttpServer refusing = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            refusing.createContext("/", exchange -> { refusals.incrementAndGet(); exchange.sendResponseHeaders(403, -1); exchange.close(); });
+            refusing.start();
+            Path shared = Files.createTempDirectory("climate-two-addresses");
+            URI first = URI.create("http://127.0.0.1:" + refusing.getAddress().getPort() + "/");
+            try (var one = new ClimateSource(base, cache, true, 64, 2, Duration.ofSeconds(5));
+                 var two = new ClimateSource(List.of(first, base), shared, true, 64, 2, Duration.ofSeconds(5))) {
+                equal(one.at(lat, lon + quarter, 1000), two.at(lat, lon + quarter, 1000), "the same climate from the second address");
+                equal(1, refusals.get(), "the first address is asked once, then the one that works");
+                two.prefetch(33.9, -121.8, 34.1, -121.5);
+                equal(1, refusals.get(), "and for the rest of the session");
+            } finally { refusing.stop(0); }
+            try (var cached = new ClimateSource(List.of(first), shared, false, 64, 1, Duration.ofSeconds(5))) {
+                near(17.55, cached.at(lat, lon + quarter, 1000).meanTemperature(), 1e-6, "what the second address sent is cached for the first");
+            }
             try (var offline = new ClimateSource(base, cache, false, 64, 1, Duration.ofSeconds(5))) {
                 int before = hits.values().stream().mapToInt(AtomicInteger::get).sum();
                 check(offline.ifLoaded(lat, lon + quarter, 1000) == null, "ifLoaded returns null before memory load without touching disk");

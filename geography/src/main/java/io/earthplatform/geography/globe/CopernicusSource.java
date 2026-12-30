@@ -312,7 +312,7 @@ public final class CopernicusSource implements AutoCloseable {
                 return Header.MISSING;
             }
             if (result.isForbidden()) {
-                if (size > HEADER_BYTES) throw new MissingTerrainException("Copernicus elevation " + name + " temporarily forbidden while reading header (HTTP 403)");
+                if (size > HEADER_BYTES) throw files.missing(target, result, "Copernicus elevation " + name + " temporarily forbidden while reading header (HTTP 403)");
                 // Keep newly observed 403s strictly in memory and preserve any legacy .none marker for future offline sessions.
                 rememberForbidden(square);
                 return Header.FORBIDDEN;
@@ -351,8 +351,7 @@ public final class CopernicusSource implements AutoCloseable {
         if (offset == 0 || count == 0) return new Block(width, height, new float[width * height]);
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized Copernicus block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Copernicus block of " + name + " not cached and network access is disabled");
-        byte[] raw = files.fetch(uri(name), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Copernicus block of " + name + " is missing");
+        byte[] raw = files.fetchNeeded(uri(name), offset, (int) count, "Copernicus block of " + name + " is missing");
         Block decoded = new Block(width, height, decode(raw, header, level, width, height));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;

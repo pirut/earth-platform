@@ -74,6 +74,13 @@ public final class HostBackoff {
         /** Pauses asked for in a row with no other reply between, and when the last was; guarded by synchronized (this). */
         int pauses;
         long pausedAt = NEVER;
+        /** When the pauses in a row began, and when the first try did that no answer has followed; guarded by synchronized (this). */
+        long slowSince = NEVER, silentSince = NEVER;
+        /** What ground waits on from this host, or null; when it was last found missing, and when another file came since; guarded by synchronized (this). */
+        Trouble needed;
+        long neededAt = NEVER, elsewhere = NEVER;
+        /** When a file last came from the host; {@link #NEVER} before the first. */
+        volatile long delivered = NEVER;
         volatile String what;
     }
 
@@ -139,9 +146,10 @@ public final class HostBackoff {
         String path = pathKey(uri);
         rememberProbeCandidate(health, path, uri);
         URI probeUri = null;
-        long outageSince = 0L;
+        long outageSince = 0L, silentSince;
         synchronized (health) {
             if (health.downFor == 0) return;
+            silentSince = health.silentSince;
             if (System.currentTimeMillis() >= health.downUntil && !health.checking) {
                 health.checking = true;
                 outageSince = health.downSince;
@@ -151,7 +159,7 @@ public final class HostBackoff {
         if (probeUri != null) {
             check(probeUri, health, outageSince);
         }
-        throw new MissingTerrainException(what + " server " + uri.getHost() + " can't be reached; trying it again shortly");
+        throw missing(uri, what, NO_ANSWER, silentSince, what + " server " + uri.getHost() + " can't be reached; trying it again shortly");
     }
 
     /**
@@ -227,6 +235,7 @@ public final class HostBackoff {
                         if (status < 500 || slowDown(status)) {
                             began(uri, status);
                             answered(uri);
+                            if (status == 200 || status == 206) delivered(uri);
                             recovered = true;
                         }
                     } finally {
@@ -255,7 +264,7 @@ public final class HostBackoff {
     }
 
     /** The time {@link #failed(URI, String, Object, long)} takes a try to have begun at. */
-    static long clock() { return System.nanoTime() - EPOCH; }
+    public static long clock() { return System.nanoTime() - EPOCH; }
 
     /**
      * A reply's headers are in. One that neither asks us to slow down nor is a failure of the host ends its pauses in a
@@ -297,6 +306,7 @@ public final class HostBackoff {
         long downSeconds = -1L;
         String what = null;
         synchronized (health) {
+            health.silentSince = NEVER;
             if (health.downFor != 0) {
                 downSeconds = (System.currentTimeMillis() - health.downSince) / 1000;
                 what = health.what;
@@ -332,6 +342,7 @@ public final class HostBackoff {
                 }
             }
         } else if (health.answered.get() > begun && LINE_HEARD.get() > begun + (now - begun) / 2) return;
+        synchronized (health) { if (health.silentSince == NEVER) health.silentSince = begun; }
         failed(uri, what, why);
     }
 
@@ -367,6 +378,7 @@ public final class HostBackoff {
             if (health.downFor != 0) return;
             health.triedProbePaths.clear();
             health.downSince = now;
+            if (health.silentSince == NEVER) health.silentSince = clock();
             health.downFor = FIRST_DOWN_MS;
             health.downUntil = now + FIRST_DOWN_MS;
         }
@@ -430,6 +442,128 @@ public final class HostBackoff {
                     what, uri.getHost(), uri.getPath());
     }
 
+    // What ground waits on --------------------------------------------------------------------------
+
+    /** Why a host did not send a file: it refuses it (403), has it no more (404), asks to slow down, answers with another status, sends something else, or nothing. */
+    public enum Why { REFUSED, GONE, SLOW, ERROR, WRONG, SILENT }
+
+    /** In place of an HTTP status: no answer at all, or one that is not the file asked for. */
+    static final int NO_ANSWER = 0, WRONG_ANSWER = -1;
+
+    /** A file a host did not send: whose data, the file, why, the HTTP status if there was one, and since when (see {@link #clock}). */
+    public record Trouble(String what, URI uri, Why why, int status, long since) {}
+
+    /** A host that ground has waited on: whose data it has, why it does not come and for how long. */
+    public record Lacking(String what, String host, Why why, int status, long seconds) {}
+
+    /** How long ground must have waited on a host before anybody is told. */
+    public static final int TELL_SECONDS = 15;
+    /** A need not found again in this long is over: ground is asked for again within a minute, and the player may have left. */
+    static final long NEED_LAPSES = TimeUnit.SECONDS.toNanos(150);
+    /** The same once another file came from the host after it: somewhat longer than the longest wait before asking again. */
+    static final long NEED_LAPSES_SERVED = TimeUnit.SECONDS.toNanos(70);
+
+    /** The exception for a file its host did not send, with an HTTP status, {@link #NO_ANSWER} or {@link #WRONG_ANSWER}, failing since then. */
+    static MissingTerrainException missing(URI uri, String what, int status, long since, String message) {
+        Why why = switch (status) {
+            case 403 -> Why.REFUSED;
+            case 404, 410 -> Why.GONE;
+            case 429, 503 -> Why.SLOW;
+            case NO_ANSWER -> Why.SILENT;
+            case WRONG_ANSWER, 200, 206 -> Why.WRONG;
+            default -> Why.ERROR;
+        };
+        return new MissingTerrainException(message, new Trouble(what, uri, why, status, since == NEVER ? clock() : since));
+    }
+
+    /**
+     * Ground could not be made for this reason and waits. Only this makes a host one to tell players of: a source that is
+     * done without when it fails (building heights, a finer elevation) never gets here, whatever its host answers.
+     */
+    public static void needed(Throwable failure) { needed(failure, clock()); }
+
+    static void needed(Throwable failure, long now) {
+        Trouble trouble = null;
+        int depth = 0;
+        for (Throwable cause = failure; cause != null && depth++ < 16; cause = cause.getCause())
+            if (cause instanceof MissingTerrainException missing) { trouble = missing.trouble(); break; }
+        if (trouble == null) return;
+        Health health = HEALTH.computeIfAbsent(hostKey(trouble.uri), h -> new Health());
+        synchronized (health) {
+            // A long try can fail after another file came: the wait began no earlier than that.
+            long since = over(health, now) ? Math.min(Math.max(trouble.since, health.delivered), now) : health.needed.since;
+            health.needed = new Trouble(trouble.what, trouble.uri, trouble.why, trouble.status, since);
+            health.neededAt = now;
+            health.elsewhere = NEVER;
+        }
+    }
+
+    /** Whether nothing waits on the host any more; called holding its lock. */
+    private static boolean over(Health health, long now) {
+        return health.needed == null || now - health.neededAt > NEED_LAPSES
+                || health.elsewhere != NEVER && now - health.elsewhere > NEED_LAPSES_SERVED;
+    }
+
+    /** A file came whole. It ends the wait for that file, and for any other when the host was silent or slow rather than refusing. */
+    static void delivered(URI uri) { delivered(uri, clock()); }
+
+    static void delivered(URI uri, long now) {
+        Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
+        synchronized (health) {
+            health.delivered = Math.max(health.delivered, now);
+            if (health.needed == null) return;
+            if (health.needed.why == Why.SILENT || health.needed.why == Why.SLOW || pathKey(health.needed.uri).equals(pathKey(uri))) health.needed = null;
+            else if (health.elsewhere == NEVER) health.elsewhere = now;
+        }
+    }
+
+    /** The hosts ground has waited on for {@link #TELL_SECONDS} or longer, longest first. Reads memory only. */
+    public static List<Lacking> lacking() { return lacking(TELL_SECONDS, clock()); }
+
+    static List<Lacking> lacking(int seconds, long now) {
+        List<Lacking> found = new ArrayList<>();
+        for (Map.Entry<String, Health> entry : HEALTH.entrySet()) {
+            Health health = entry.getValue();
+            synchronized (health) {
+                if (over(health, now)) continue;
+                long waited = TimeUnit.NANOSECONDS.toSeconds(now - health.needed.since);
+                if (waited >= seconds) found.add(new Lacking(health.needed.what, entry.getKey(), health.needed.why, health.needed.status, waited));
+            }
+        }
+        found.sort(java.util.Comparator.comparingLong(Lacking::seconds).reversed().thenComparing(Lacking::host));
+        return found;
+    }
+
+    /** Whether a file came from the host, or from one that replaced it, at or after {@code since} (see {@link #clock}). */
+    public static boolean deliveredSince(String host, long since) {
+        Health health = HEALTH.get(host);
+        return health != null && health.delivered != NEVER && health.delivered >= since;
+    }
+
+    /**
+     * The same files come from another host: ground waits on this one no longer, and if down it counts as down no longer.
+     * Nothing asks for it any more, so it would never be found to be back.
+     */
+    static void replaced(URI uri) {
+        Health health = HEALTH.get(hostKey(uri));
+        if (health == null) return;
+        synchronized (health) {
+            if (health.needed != null) {
+                health.needed = null;
+                health.delivered = clock();
+            }
+            if (health.downFor == 0) return;
+            health.downFor = 0;
+            health.downUntil = 0L;
+            health.silentSince = NEVER;
+            health.failedTransport.set(0);
+            health.streakTransportStart.set(0);
+            health.failed5xx.set(0);
+            health.streak5xxStart.set(0);
+            health.failingPaths.clear();
+        }
+    }
+
     static boolean slowDown(int status) { return status == 429 || status == 503; }
 
     /** Whether the uri's host is paused now. */
@@ -450,10 +584,16 @@ public final class HostBackoff {
         boolean slept = false;
         for (long wait; (wait = until.get() - System.currentTimeMillis()) > 0; slept = true) {
             if ((waited || slept) && refusing(uri))
-                throw new MissingTerrainException(what + " server " + uri.getHost() + " keeps asking us to slow down; trying it again shortly");
+                throw missing(uri, what, 429, slowSince(uri), what + " server " + uri.getHost() + " keeps asking us to slow down; trying it again shortly");
             Thread.sleep(Math.min(wait, MAX_PAUSE_MS));
         }
         return slept;
+    }
+
+    private static long slowSince(URI uri) {
+        Health health = HEALTH.get(hostKey(uri));
+        if (health == null) return NEVER;
+        synchronized (health) { return health.slowSince; }
     }
 
     private static boolean refusing(URI uri) {
@@ -472,7 +612,7 @@ public final class HostBackoff {
             if (begun > health.pausedAt) {
                 // Not in a row with one of long ago: a host that goes on pausing is asked again within the longest pause.
                 if (begun > health.pausedAt + 2 * TimeUnit.MILLISECONDS.toNanos(MAX_PAUSE_MS)) health.pauses = 0;
-                health.pauses++;
+                if (health.pauses++ == 0) health.slowSince = begun;
                 health.pausedAt = clock();
             }
             attempt = Math.max(attempt, health.pauses);

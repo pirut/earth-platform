@@ -250,20 +250,21 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException(what + " tile " + piece.file() + " not cached and network access is disabled");
         Long until = refusedUntil.get(piece.file());
         if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " failed to send " + piece.uri() + " a moment ago");
-        byte[] bytes;
+        RangeFiles.FetchResult sent;
         try {
-            bytes = alwaysAnswers() ? files.fetch(piece.uri(), 0, MAX_BYTES) : files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
+            sent = alwaysAnswers() ? files.fetchResult(piece.uri(), 0, MAX_BYTES) : files.fetchOrMarkResult(piece.uri(), 0, MAX_BYTES, none);
         } catch (MissingTerrainException failed) {
             // Such a service answers every tile at one path, so HostBackoff never counts enough of them to call it down.
             if (alwaysAnswers()) pause(piece);
             throw failed;
         }
-        if (bytes == null && alwaysAnswers()) throw refused(piece, "a refusal");
+        byte[] bytes = sent.bytes();
+        if (bytes == null && alwaysAnswers()) throw refused(piece, sent.isForbidden() ? 403 : 404, "a refusal");
         float[] decoded;
         try {
             decoded = bytes == null ? null : decode(piece, bytes);
         } catch (IOException malformed) {
-            if (alwaysAnswers()) throw refused(piece, "something other than a tile: " + malformed.getMessage());
+            if (alwaysAnswers()) throw refused(piece, HostBackoff.WRONG_ANSWER, "something other than a tile: " + malformed.getMessage());
             // The server answered with something other than a tile: not a missing tile to try again
             // later, but a source that is not working, which leaves the tile to the composite.
             return BROKEN;
@@ -283,9 +284,9 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     }
 
     /** The tile is asked for again, but not before {@link #refusedNanos}, so a server answering wrongly is not flooded. */
-    private MissingTerrainException refused(Piece piece, String answer) {
+    private MissingTerrainException refused(Piece piece, int status, String answer) {
         pause(piece);
-        return new MissingTerrainException(what + " answered " + piece.uri() + " with " + answer);
+        return HostBackoff.missing(piece.uri(), what, status, HostBackoff.clock(), what + " answered " + piece.uri() + " with " + answer);
     }
 
     private void pause(Piece piece) {

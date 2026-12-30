@@ -262,8 +262,7 @@ public final class CanopySource implements AutoCloseable {
         if (offset == 0 || count == 0) return new byte[0];
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized canopy height block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Canopy height block of " + name + " not cached and network access is disabled");
-        raw = files.fetch(base.resolve(name), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Canopy height block of " + name + " is missing");
+        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, "Canopy height block of " + name + " is missing");
         byte[] decoded = decode(raw, header);
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;

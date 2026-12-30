@@ -1324,6 +1324,7 @@ public final class FarServer {
                 else (failure instanceof MissingTerrainException ? lost : settled).add(key);
                 failures.incrementAndGet();
                 PerfFailures.record(PerfFailures.Stage.FAR_GENERATION,failure);
+                if (session != null) io.earthplatform.geography.globe.HostBackoff.needed(failure);
                 long now = System.currentTimeMillis();
                 if (now - lastFailureLog > 10_000) {
                     lastFailureLog = now;

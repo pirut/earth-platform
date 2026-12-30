@@ -636,7 +636,7 @@ final class FloatCogs implements AutoCloseable {
                 }
                 RangeFiles.FetchResult moreResult = fetch(file, need.offset, length);
                 if (moreResult.isForbidden()) {
-                    throw new MissingTerrainException(what + " " + name + " temporarily forbidden while reading header (HTTP 403)");
+                    throw files.missing(base.resolve(name), moreResult, what + " " + name + " temporarily forbidden while reading header (HTTP 403)");
                 }
                 byte[] more = moreResult.isOk() ? moreResult.bytes() : null;
                 // A file that ends before its own header says is as unreadable however often it is asked for.
@@ -673,7 +673,7 @@ final class FloatCogs implements AutoCloseable {
         byte[] raw = result.isOk() ? result.bytes() : null;
         float[] decoded;
         try {
-            if (raw == null || raw.length != count) throw new MissingTerrainException(what + " block of " + name + " is missing");
+            if (raw == null || raw.length != count) throw files.missing(base.resolve(name), result, what + " block of " + name + " is missing");
             decoded = checked(decode(raw, grid));
         } catch (IOException | MissingTerrainException useless) {
             if (versions != null) pause(grid.file);

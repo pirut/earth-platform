@@ -894,20 +894,20 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             RangeFiles.markMissing(none);
             return NONE;
         }
-        if (!answer.isOk()) throw refused(key, uri, "a refusal");
+        if (!answer.isOk()) throw refused(key, uri, 403, "a refusal");
         float[] decoded;
         try { decoded = decode(answer.bytes()); }
-        catch (IOException unsound) { throw refused(key, uri, "no sound tile: " + unsound.getMessage()); }
+        catch (IOException unsound) { throw refused(key, uri, HostBackoff.WRONG_ANSWER, "no sound tile: " + unsound.getMessage()); }
         refusedUntil.remove(key);
         if (cached != null) DiskCache.save(cached, answer.bytes());
         return decoded;
     }
 
     /** The tile is asked for again, but not before {@link #REFUSED_NANOS}, so a server in trouble is not flooded. */
-    private MissingTerrainException refused(String key, URI uri, String answer) {
+    private MissingTerrainException refused(String key, URI uri, int status, String answer) {
         if (refusedUntil.size() >= 4096) refusedUntil.clear();
         refusedUntil.put(key, System.nanoTime() + REFUSED_NANOS);
-        return new MissingTerrainException(WHAT + " answered " + uri + " with " + answer);
+        return HostBackoff.missing(uri, WHAT, status, HostBackoff.clock(), WHAT + " answered " + uri + " with " + answer);
     }
 
     /** For tests: as when {@link #REFUSED_NANOS} have gone by. */

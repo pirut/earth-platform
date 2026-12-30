@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.*;
 import java.util.zip.DataFormatException;
 
@@ -38,6 +37,8 @@ import static io.earthplatform.geography.globe.ClassicTiff.scalar;
 public final class ClimateSource implements AutoCloseable {
     public static final String DATASET_ID = "chelsa-v2.1-1981-2010";
     public static final URI CHELSA = URI.create("https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/");
+    /** Every address with these files. The first that sends them is used for the session; another one is one more entry here. */
+    public static final List<URI> ADDRESSES = List.of(CHELSA);
     public static final String ATTRIBUTION = "CHELSA V2.1 climatologies 1981-2010, Karger et al. 2017, Scientific Data 4:170122 (CC0 1.0)";
     /** Köppen-Geiger classes as CHELSA numbers them; 0 where there is no data. */
     public static final int AF = 1, AM = 2, AS = 3, AW = 4, BWK = 5, BWH = 6, BSK = 7, BSH = 8, CFA = 9, CFB = 10, CFC = 11,
@@ -77,7 +78,7 @@ public final class ClimateSource implements AutoCloseable {
     /** Climate at one place and height: a Köppen-Geiger class, temperatures in degrees C, precipitation in mm a year. */
     public record Climate(int koppen, double meanTemperature, double warmestQuarter, double precipitation) {}
 
-    private final URI base;
+    private final Mirrors addresses;
     private final Path cacheRoot;
     private final boolean allowNetwork;
     private final int maxRowsInMemory;
@@ -94,14 +95,13 @@ public final class ClimateSource implements AutoCloseable {
     private final ThreadLocal<Recent> recent = ThreadLocal.withInitial(Recent::new);
 
     /**
-     * @param base            URI prefix the files are named under
+     * @param bases           URI prefixes the same files are named under, the first one asked first (see {@link Mirrors})
      * @param cacheRoot       optional disk cache directory, or null for memory only
      * @param allowNetwork    false reads only the disk cache
      * @param maxRowsInMemory decoded rows kept (each about 86 KiB)
      */
-    public ClimateSource(URI base, Path cacheRoot, boolean allowNetwork, int maxRowsInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
-        this.base = Objects.requireNonNull(base);
-        if (!base.toString().endsWith("/")) throw new IllegalArgumentException("CHELSA base URI must end with /");
+    public ClimateSource(List<URI> bases, Path cacheRoot, boolean allowNetwork, int maxRowsInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+        for (URI base : bases) if (!base.toString().endsWith("/")) throw new IllegalArgumentException("CHELSA base URI must end with /");
         if (maxRowsInMemory < 8 || maxConcurrentTransfers < 1 || timeout.isNegative() || timeout.isZero()) throw new IllegalArgumentException("Invalid climate source budget");
         if (cacheRoot != null) Files.createDirectories(cacheRoot);
         this.cacheRoot = cacheRoot;
@@ -109,6 +109,12 @@ public final class ClimateSource implements AutoCloseable {
         this.maxRowsInMemory = maxRowsInMemory;
         this.maxPiecesInMemory = ROW_CHUNKS ? maxRowsInMemory * CHUNKS_PER_ROW_KEPT : maxRowsInMemory;
         this.files = new RangeFiles("Climate", DATASET_ID, "earth-climate-io", maxConcurrentTransfers, timeout);
+        this.addresses = new Mirrors(files, "Climate", bases);
+    }
+
+    /** As above, with one address. */
+    public ClimateSource(URI base, Path cacheRoot, boolean allowNetwork, int maxRowsInMemory, int maxConcurrentTransfers, Duration timeout) throws IOException {
+        this(List.of(base), cacheRoot, allowNetwork, maxRowsInMemory, maxConcurrentTransfers, timeout);
     }
 
     /** The climate at a latitude and longitude, {@code metres} above sea level, or null where the data has a gap. */
@@ -339,13 +345,12 @@ public final class ClimateSource implements AutoCloseable {
             }
             if (i - first == 1) { row(layer, missing.get(first)); continue; }
             byte[] run;
-            try { run = files.fetch(base.resolve(layer.file), start, (int) (end - start)); }
+            try { run = addresses.fetchNeeded(layer.file, start, (int) (end - start), "Climate rows of " + layer.stem() + " are missing"); }
             catch (IOException failure) { throw new MissingTerrainException("Climate rows of " + layer.stem() + " failed: " + failure); }
             catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new MissingTerrainException("Interrupted reading climate rows of " + layer.stem());
             }
-            if (run == null || run.length != end - start) throw new MissingTerrainException("Climate rows of " + layer.stem() + " are missing");
             for (int k = first; k < i; k++) {
                 int row = missing.get(k), from = (int) (header.offsets[row] - start);
                 byte[] raw = Arrays.copyOfRange(run, from, from + (int) header.counts[row]);
@@ -534,8 +539,7 @@ public final class ClimateSource implements AutoCloseable {
         long offset = header.offsets[row], count = header.counts[row];
         if (count <= 0 || count > MAX_ROW_BYTES) throw new MissingTerrainException("Unreadable climate row " + row + " of " + layer.stem());
         if (!allowNetwork) throw new MissingTerrainException("Climate row " + row + " of " + layer.stem() + " not cached and network access is disabled");
-        byte[] raw = files.fetch(base.resolve(layer.file), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Climate row " + row + " of " + layer.stem() + " is missing");
+        byte[] raw = addresses.fetchNeeded(layer.file, offset, (int) count, "Climate row " + row + " of " + layer.stem() + " is missing");
         short[] decoded = decode(raw, header);
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
@@ -556,8 +560,7 @@ public final class ClimateSource implements AutoCloseable {
             if (!allowNetwork) throw new MissingTerrainException("Climate elevation row " + row + " not cached and network access is disabled");
             // The grid is stored from its south edge up.
             long offset = ((long) (HEIGHT - 1 - row) * WIDTH + from) * 4;
-            raw = files.fetch(base.resolve(DEM_FILE), offset, size * 4);
-            if (raw == null || raw.length != size * 4) throw new MissingTerrainException("Climate elevation row " + row + " is missing");
+            raw = addresses.fetchNeeded(DEM_FILE, offset, size * 4, "Climate elevation row " + row + " is missing");
             if (cached != null) DiskCache.save(cached, raw);
         }
         ByteBuffer in = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
@@ -627,8 +630,7 @@ public final class ClimateSource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Climate " + layer.stem() + " not cached and network access is disabled");
         int size = HEADER_BYTES;
         while (true) {
-            byte[] bytes = files.fetch(base.resolve(layer.file), 0, size);
-            if (bytes == null) throw new MissingTerrainException("Climate file " + layer.file + " is missing");
+            byte[] bytes = addresses.fetchStart(layer.file, size, "Climate file " + layer.file + " is missing");
             try {
                 Header header = parse(bytes);
                 if (cached != null) DiskCache.save(cached, bytes);

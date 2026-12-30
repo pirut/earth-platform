@@ -753,6 +753,8 @@ public final class CubicEvents {
             if (!stillOn(source, player, setOff)) return; // told in one line when a death or another dimension called it off
             if (failure != null) {
                 TRIPS.end(id, trip);
+                // A trip to a player's own spawn, tried again until they are there; anyone else is told here.
+                if (!Cubic.isCubic(player.level().dimension())) io.earthplatform.geography.globe.HostBackoff.needed(failure);
                 // The data's own words, without the exception's class names: most often a data server can't be reached.
                 Throwable cause = failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null ? failure.getCause() : failure;
                 source.sendFailure(Component.literal(cause instanceof io.earthplatform.geography.MissingTerrainException

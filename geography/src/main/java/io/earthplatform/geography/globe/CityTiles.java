@@ -80,7 +80,10 @@ final class CityTiles {
                 Thread.currentThread().interrupt();
                 throw new MissingTerrainException("Interrupted reading city tile " + wrapped + "/" + y);
             } catch (IOException failed) {
-                throw new MissingTerrainException("City tile " + wrapped + "/" + y + ": " + failed.getMessage());
+                String message = "City tile " + wrapped + "/" + y + ": " + failed.getMessage();
+                if (failed instanceof NotSent not) throw HostBackoff.missing(not.uri, "Cities", not.status, not.since, message);
+                if (failed instanceof FileNotFoundException) throw HostBackoff.missing(planet, "Cities", 404, HostBackoff.clock(), message);
+                throw new MissingTerrainException(message);
             }
         });
     }
@@ -174,11 +177,27 @@ final class CityTiles {
         return data;
     }
 
+    /** The server did not send a file: the status it answered with, or none, and since when. */
+    private static final class NotSent extends IOException {
+        private static final long serialVersionUID = 1L;
+        final transient URI uri;
+        final int status;
+        final long since;
+
+        NotSent(URI uri, int status, long since, String message, IOException cause) {
+            super(message, cause);
+            this.uri = uri;
+            this.status = status;
+            this.since = since;
+        }
+    }
+
     private byte[] fetch(URI uri, int max) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("User-Agent", "EarthPlatform-Cities/1 (+https://github.com/pirut/earth-platform)")
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
+        long started = HostBackoff.clock();
         try {
             // Tries for ordinary failures as the other sources'; a host asking us to slow down is waited out a few more times.
             long failing = 0; // how long failed tries took so far
@@ -216,7 +235,8 @@ final class CityTiles {
                         if (transport instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
                         HostBackoff.failed(uri, "Cities", transport, begun);
                         failing += HostBackoff.clock() - begun;
-                        if (attempt + 1 >= RangeFiles.TRIES || failing > REPEAT * timeout.toNanos()) throw transport;
+                        if (attempt + 1 >= RangeFiles.TRIES || failing > REPEAT * timeout.toNanos())
+                            throw new NotSent(uri, HostBackoff.NO_ANSWER, started, transport.getMessage(), transport);
                         continue;
                     }
                     if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
@@ -226,10 +246,11 @@ final class CityTiles {
                         if (slowed < HostBackoff.ATTEMPTS) { attempt--; continue; }
                     }
                     if (code == 404 || code == 410) throw new FileNotFoundException("HTTP " + code);
-                    if (code != 200 && code != 204) throw new IOException("HTTP " + code);
+                    if (code != 200 && code != 204) throw new NotSent(uri, code, started, "HTTP " + code, null);
                     if (body.length > max) throw new IOException("City data exceeds size limit");
                     if (response.headers().firstValueAsLong("Content-Length").orElse(body.length) != body.length)
                         throw new IOException("Incomplete city tile response");
+                    HostBackoff.delivered(uri);
                     Downloads.count("Cities", body.length, System.nanoTime() - start);
                     if (body.length >= 2 && body[0] == (byte) 0x1f && body[1] == (byte) 0x8b) {
                         try (var gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {

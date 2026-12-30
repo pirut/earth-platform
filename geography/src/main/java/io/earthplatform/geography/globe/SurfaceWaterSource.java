@@ -319,8 +319,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
         if (offset == 0 || count == 0) return EMPTY;
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized surface water block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Surface water block of " + name + " not cached and network access is disabled");
-        byte[] raw = files.fetch(base.resolve(name), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Surface water block of " + name + " is missing");
+        byte[] raw = files.fetchNeeded(base.resolve(name), offset, (int) count, "Surface water block of " + name + " is missing");
         byte[] decoded = decode(raw, header.compression);
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;

@@ -1179,6 +1179,7 @@ public final class ServerCubeWorld extends CubeWorld {
         FailureRetries.RetryState state = failureRetries.recordFailure(key, currentTick, failure);
         if (failure != null) {
             PerfFailures.record(PerfFailures.Stage.NEAR_GENERATION, FailureRetries.rootCause(failure));
+            io.earthplatform.geography.globe.HostBackoff.needed(failure);
         }
         if (failureRetries.shouldLog(currentTick, failure)) {
             int delaySeconds = Math.max(1, (state.nextRetryTick() - currentTick) / 20);

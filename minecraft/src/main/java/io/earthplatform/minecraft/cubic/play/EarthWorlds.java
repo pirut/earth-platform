@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.play;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import io.earthplatform.geography.globe.HostBackoff;
 import io.earthplatform.minecraft.EarthPlatformMod;
 import io.earthplatform.minecraft.bug.BugReporting;
 import io.earthplatform.minecraft.cubic.Cubic;
@@ -76,6 +77,8 @@ public final class EarthWorlds {
     public static void payloads(Payloads registrar) {
         registrar.toClient(EarthStatus.Payload.TYPE, EarthStatus.Payload.CODEC,
                         payload -> { if (Loader.INSTANCE.isClient()) io.earthplatform.minecraft.cubic.play.client.EarthPlayClient.status(payload); })
+                .optionalToClient(EarthMissing.Payload.TYPE, EarthMissing.Payload.CODEC,
+                        payload -> { if (Loader.INSTANCE.isClient()) io.earthplatform.minecraft.cubic.play.client.EarthPlayClient.missing(payload); })
                 .toClient(EarthMap.Payload.TYPE, EarthMap.Payload.CODEC,
                         payload -> { if (Loader.INSTANCE.isClient()) io.earthplatform.minecraft.cubic.play.client.EarthFlight.received(payload); })
                 .toClient(EarthMap.Players.TYPE, EarthMap.Players.CODEC,
@@ -278,7 +281,10 @@ public final class EarthWorlds {
                     if (Cubic.isCubic(player.level().dimension())) told.add(player);
                 }
                 byte problem = status.unreachable() ? EarthStatus.UNREACHABLE : EarthStatus.OK;
-                for (ServerPlayer player : told) status.send(player, status.playing(problem, cubes.far().waiting(player.getUUID()) > 0), now);
+                for (ServerPlayer player : told) {
+                    status.send(player, status.playing(problem, cubes.far().waiting(player.getUUID()) > 0), now);
+                    status.chat(player);
+                }
             }
             if (waiting.isEmpty()) return;
             for (UUID id : List.copyOf(waiting)) {
@@ -294,6 +300,7 @@ public final class EarthWorlds {
                     if (player != null) release(player);
                     continue;
                 }
+                status.sendMissing(player, now);
                 Optional<EarthSpawns.Spot> own = EarthSpawns.of(server).personal(player);
                 // A spawn of their own that cannot be landed on in time, tried every 30 s, would hold them for ever:
                 // past the arrival's whole bound it is given up, and they land at the server's spawn instead.
@@ -330,7 +337,7 @@ public final class EarthWorlds {
                 } else {
                     hold(player);
                     byte problem = EarthStatus.offlineMode() && retryAt > 0 ? EarthStatus.OFFLINE_MODE
-                            : status.unreachable() ? EarthStatus.UNREACHABLE : EarthStatus.OK;
+                            : status.unreachable() || status.missing().any() ? EarthStatus.UNREACHABLE : EarthStatus.OK;
                     status.send(player, status.payload(EarthStatus.PREPARING, problem, (int) ((now - firstWait) / 1000), place()), now);
                 }
             }
@@ -375,7 +382,10 @@ public final class EarthWorlds {
                 if (!task.isDone()) return null;
                 approach.forget(id);
                 if (task.state() != Future.State.SUCCESS) {
-                    if (!task.isCancelled()) EarthPlatformMod.LOGGER.debug("Waiting on arrival column", task.exceptionNow());
+                    if (!task.isCancelled()) {
+                        EarthPlatformMod.LOGGER.debug("Waiting on arrival column", task.exceptionNow());
+                        HostBackoff.needed(task.exceptionNow());
+                    }
                     scatterRetry.put(id, now + 1000);
                     return null;
                 }
@@ -422,7 +432,10 @@ public final class EarthWorlds {
                 }, overlap);
             } else if (preparing.isDone()) {
                 if (preparing.state() != Future.State.SUCCESS) {
-                    if (!preparing.isCancelled()) EarthPlatformMod.LOGGER.warn("Earth home not ready: {}", preparing.exceptionNow().toString());
+                    if (!preparing.isCancelled()) {
+                        EarthPlatformMod.LOGGER.warn("Earth home not ready: {}", preparing.exceptionNow().toString());
+                        HostBackoff.needed(preparing.exceptionNow());
+                    }
                     preparing = null;
                     retryAt = now + 5_000;
                     status.suspect(now);

@@ -136,6 +136,19 @@ final class RangeFiles implements AutoCloseable {
         return result.isOk() ? result.bytes() : null;
     }
 
+    /** The bytes of a file ground cannot do without: exactly {@code length} of them, or a {@link MissingTerrainException} that says which host did not send them and why. */
+    byte[] fetchNeeded(URI uri, long offset, int length, String message) throws IOException, InterruptedException {
+        FetchResult result = fetchResult(uri, offset, length);
+        if (!result.isOk() || result.bytes().length != length) throw missing(uri, result, message);
+        return result.bytes();
+    }
+
+    /** The exception for a reply that is not the file asked for, naming its host. */
+    MissingTerrainException missing(URI uri, FetchResult result, String message) {
+        int status = result.isForbidden() ? 403 : result.isNotFound() ? 404 : HostBackoff.WRONG_ANSWER;
+        return HostBackoff.missing(uri, what, status, HostBackoff.clock(), message);
+    }
+
     /** How long a 403 is believed before the file is asked for again. */
     static final long FORBIDDEN_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
     private static final int MAX_FORBIDDEN_ENTRIES = 4096;
@@ -226,6 +239,8 @@ final class RangeFiles implements AutoCloseable {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout).header("User-Agent", "earth-platform/" + agent)
                 .header("Range", "bytes=" + offset + "-" + rangeEnd).GET().build();
         IOException last = null;
+        int lastStatus = HostBackoff.NO_ANSWER;
+        long started = HostBackoff.clock();
         // TRIES tries for ordinary failures; a host asking us to slow down is waited out a few more times.
         for (int attempt = 0, slowed = 0; attempt < TRIES; attempt++) {
             checkEdition();
@@ -268,6 +283,7 @@ final class RangeFiles implements AutoCloseable {
                         // A stream closed by the deadline can read as a clean end: never pass a cut body on as whole.
                         if (bodyDeadline.timedOut()) throw new IOException("Body cut by the deadline");
                         HostBackoff.answered(uri);
+                        HostBackoff.delivered(uri);
                         downloads.incrementAndGet();
                         Downloads.count(what, body.length, System.nanoTime() - start);
                         return FetchResult.ok(body);
@@ -284,6 +300,7 @@ final class RangeFiles implements AutoCloseable {
                         return FetchResult.FORBIDDEN;
                     }
                     last = new IOException("HTTP " + status + " for " + uri);
+                    lastStatus = status;
                     if (HostBackoff.slowDown(status) && ++slowed < HostBackoff.ATTEMPTS) {
                         HostBackoff.pause(uri, response, slowed, what, begun);
                         attempt--;
@@ -300,20 +317,23 @@ final class RangeFiles implements AutoCloseable {
                 throw interrupted;
             } catch (InvalidRangeResponseException invalid) {
                 last = invalid;
+                lastStatus = HostBackoff.WRONG_ANSWER;
                 // Tile-specific response validation failure: never count as a host-wide transport failure.
             } catch (UncheckedIOException refused) {
+                lastStatus = HostBackoff.WRONG_ANSWER;
                 last = refused.getCause(); // The check refused this reply: tried again, and no fault of the host.
             } catch (IOException failure) {
                 // Our own close broke it off: no retry, and nothing to hold against the host.
                 if (strict && closed) throw new MissingTerrainException(what + " reader was closed");
                 last = failure;
+                lastStatus = HostBackoff.NO_ANSWER;
                 if (failure instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
                 HostBackoff.failed(uri, what, failure, begun);
             } finally {
                 LineLimit.LINE.release(transfers);
             }
         }
-        throw new MissingTerrainException(what + " download failed after retries: " + uri + " (" + last + ")");
+        throw HostBackoff.missing(uri, what, lastStatus, started, what + " download failed after retries: " + uri + " (" + last + ")");
     }
 
     /** Disk caches are checked by callers first; only new transfers are suppressed for this session. */

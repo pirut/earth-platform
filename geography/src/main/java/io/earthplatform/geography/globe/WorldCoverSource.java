@@ -129,7 +129,8 @@ public final class WorldCoverSource implements AutoCloseable {
             byte[] read = block(square, overview, (int) (py >> 10), (int) (px >> 10));
             if (read == REFUSED_BLOCK) {
                 // Not remembered: the file may be there when the server is asked again.
-                if (certain) throw new MissingTerrainException("Land cover " + name(south, west) + " was refused");
+                if (certain) throw HostBackoff.missing(base.resolve(name(south, west)), "Land cover", 403, HostBackoff.clock(),
+                        "Land cover " + name(south, west) + " was refused");
                 return NO_DATA;
             }
             cached.blocks[slot] = read;
@@ -376,8 +377,7 @@ public final class WorldCoverSource implements AutoCloseable {
         if (offset == 0 || count == 0) return new byte[level.tileWidth * level.tileHeight];
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized land cover block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Land cover block of " + name + " not cached and network access is disabled");
-        raw = files.fetch(base.resolve(name), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Land cover block of " + name + " is missing");
+        raw = files.fetchNeeded(base.resolve(name), offset, (int) count, "Land cover block of " + name + " is missing");
         byte[] decoded = decode(raw, header, level);
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
