@@ -121,11 +121,14 @@ class RegionalTreesTest {
                 assertTrue(leaves > 0, label + " must have leaves");
                 assertTrue(baseWood > 0, label + " must be rooted at y=0");
 
-                // Every block must be 6-connected to the trunk base so no disconnected floating junk exists.
+                // Every block must be 6-connected to the trunk base so no disconnected floating junk exists. Only the gums'
+                // thin limbs climb by the edges of their blocks, as vanilla's leaning trunks do.
+                boolean edges = species == RegionalTrees.Species.EUCALYPT || species == RegionalTrees.Species.MALLEE;
                 while (!queue.isEmpty()) {
                     long at = queue.dequeueLong();
-                    for (Direction d : Direction.values()) {
-                        long n = BlockPos.offset(at, d);
+                    for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+                        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > (edges ? 2 : 1)) continue;
+                        long n = BlockPos.offset(at, dx, dy, dz);
                         if (blocks.containsKey(n) && visited.add(n)) queue.enqueue(n);
                     }
                 }

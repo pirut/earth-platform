@@ -226,6 +226,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     @Nullable protected RegionalTrees.Species regionalTree(int x, int z, int y, Surface surface, Tree kind, long roll) { return null; }
 
+    /**
+     * Whether a regional species grows only those of its shapes that have its kind's leaves, so that a tree near and its
+     * crown in far terrain are one colour. Worlds made before that rule grow any.
+     */
+    protected boolean regionalLeavesByKind() { return false; }
+
+    /**
+     * Whether only the kinds of tree a column's cover names may grow on it: none that vanilla mixes among a kind, such as
+     * birch among a dark forest's oaks, and none that another mod adds.
+     */
+    protected boolean onlyNamedTrees(int x, int z) { return false; }
+
     /** Whether cacti may grow naturally at a column. */
     protected boolean cacti(int x, int z) { return true; }
 
@@ -1004,7 +1016,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
                 else if (block instanceof RotatedPillarBlock && block != Blocks.MUDDY_MANGROVE_ROOTS) { int k = scratch.mark(i); scratch.logCount[k]++; scratch.logKind[k] = state; }
                 else if (block == Blocks.SNOW) { int k = scratch.mark(i); scratch.snowCount[k]++; }
             };
-            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, sink);
+            vegetation.trees(x0, baseY, z0, x0 + width - 1, baseY + height * v - 1, z0 + width - 1, giantsOnly, v < RegionalTrees.FLAT_MATS, sink);
             int touchedCount = scratch.slots.size();
             int[] leafCount = scratch.leafCount, logCount = scratch.logCount, snowCount = scratch.snowCount;
             BlockState[] leafKind = scratch.leafKind, logKind = scratch.logKind;
