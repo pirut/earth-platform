@@ -6,6 +6,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -169,31 +170,42 @@ final class CityTiles {
                 .header("Accept-Encoding", "gzip").build();
         DataWaits.before();
         try {
-            for (int attempt = 1; ; attempt++) {
-                HostBackoff.await(uri);
-                TRANSFERS.acquire();
-                try {
+            // Tries for ordinary failures as the other sources'; a host asking us to slow down is waited out a few more times.
+            for (int attempt = 0, slowed = 0; ; attempt++) {
+                if (attempt > 0) {
+                    // Without a network there is nothing to wait for.
                     HostBackoff.reachable(uri, "Cities");
+                    Thread.sleep(250L << attempt);
+                }
+                LineLimit.LINE.acquire(TRANSFERS, uri, "Cities");
+                long begun = HostBackoff.clock();
+                try {
                     long start = System.nanoTime();
                     HttpResponse<InputStream> response;
                     byte[] body;
                     int code;
                     try {
                         response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                        HostBackoff.heard(uri);
+                        LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                         code = response.statusCode();
                         try (var raw = response.body(); var deadline = new BodyDeadline(raw, TIMEOUT)) {
                             body = deadline.stream().readNBytes(code == 200 ? max + 1 : 4096);
-                            if (deadline.timedOut()) throw new IOException("City tile response stalled");
+                            if (deadline.timedOut()) throw new HttpTimeoutException("City tile response stalled");
                         }
+                    } catch (InterruptedIOException interrupted) {
+                        throw interrupted;
                     } catch (IOException transport) {
-                        HostBackoff.failed(uri, "Cities", transport);
-                        throw transport;
+                        if (transport instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
+                        HostBackoff.failed(uri, "Cities", transport, begun);
+                        if (attempt + 1 >= RangeFiles.TRIES) throw transport;
+                        continue;
                     }
                     if (code >= 500 && !HostBackoff.slowDown(code)) HostBackoff.failed(uri, "Cities", "HTTP " + code);
                     else HostBackoff.answered(uri);
                     if (HostBackoff.slowDown(code)) {
-                        HostBackoff.pause(uri, response, attempt, "Cities");
-                        if (attempt < HostBackoff.ATTEMPTS) continue;
+                        HostBackoff.pause(uri, response, ++slowed, "Cities");
+                        if (slowed < HostBackoff.ATTEMPTS) { attempt--; continue; }
                     }
                     if (code == 404 || code == 410) throw new FileNotFoundException("HTTP " + code);
                     if (code != 200 && code != 204) throw new IOException("HTTP " + code);
@@ -208,7 +220,7 @@ final class CityTiles {
                     }
                     return body;
                 } finally {
-                    TRANSFERS.release();
+                    LineLimit.LINE.release(TRANSFERS);
                 }
             }
         } finally {

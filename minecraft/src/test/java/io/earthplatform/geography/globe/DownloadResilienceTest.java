@@ -58,6 +58,34 @@ class DownloadResilienceTest {
             assertTrue(HostBackoff.isDown(busy), "silent again");
             HostBackoff.clear(busy);
 
+            // The end of a body late in the try is as good as a beginning, for the host and for the line.
+            begun = HostBackoff.clock();
+            HostBackoff.heard(busy);
+            Thread.sleep(200);
+            HostBackoff.answered(busy);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertFalse(HostBackoff.isDown(busy), "a whole reply came just now");
+
+            // A thread that tells late of what it heard early takes nothing back, here nor for the line.
+            long early = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.heard(other);
+            HostBackoff.failed(busy, "Test", late, early);
+            begun = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.heard(busy);
+            HostBackoff.heard(busy, early);
+            HostBackoff.heard(other);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertFalse(HostBackoff.isDown(busy), "heard after the try began");
+            begun = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.heard(busy);
+            HostBackoff.heard(other, early);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertFalse(HostBackoff.isDown(busy), "the line was heard after the try began");
+            HostBackoff.clear(busy);
+
             // Without a network it is down at once, as ever.
             begun = HostBackoff.clock();
             Thread.sleep(20);

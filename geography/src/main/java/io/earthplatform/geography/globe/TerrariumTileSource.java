@@ -699,23 +699,15 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         // Three tries for ordinary failures; a host asking us to slow down is waited out a few more times.
         for (int attempt = 0, slowed = 0; attempt < 3; attempt++) {
             if (attempt > 0) Thread.sleep(250L << attempt);
-            HostBackoff.await(uri);
-            HostBackoff.reachable(uri, "Elevation tiles");
-            transfers.acquire();
-            long begun = 0;
-            boolean onLine = false;
+            LineLimit.LINE.acquire(transfers, uri, "Elevation tiles");
+            long begun = HostBackoff.clock();
             try {
-                LineLimit.LINE.enter();
-                onLine = true;
-                begun = HostBackoff.clock();
-                // Asked again: a host can go down while this transfer waited its turn.
-                HostBackoff.reachable(uri, "Elevation tiles");
                 long start = System.nanoTime();
                 // Read as a stream under an idle deadline: the request timeout ends at the headers, and a body
                 // that stalled after them would otherwise hold this thread, its transfer slot and every waiter.
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 HostBackoff.heard(uri);
-                LineLimit.LINE.took(HostBackoff.clock() - begun);
+                LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                 int status = response.statusCode();
                 byte[] body;
                 InputStream rawBody = response.body();
@@ -751,11 +743,10 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 throw interrupted;
             } catch (IOException failure) {
                 last = failure;
-                if (failure instanceof HttpTimeoutException) LineLimit.LINE.took(HostBackoff.clock() - begun);
+                if (failure instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
                 HostBackoff.failed(uri, "Elevation tiles", failure, begun);
             } finally {
-                if (onLine) LineLimit.LINE.leave();
-                transfers.release();
+                LineLimit.LINE.release(transfers);
             }
         }
         throw new MissingTerrainException("Elevation tile download failed after retries: " + uri + " (" + last + ")");

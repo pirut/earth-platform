@@ -67,7 +67,7 @@ public final class HostBackoff {
         volatile ProbeCandidate lastHealthy;
         volatile long downUntil, downFor, downSince;
         /** When a reply of the host's last began, and when one last came whole; {@link #NEVER} before the first. */
-        volatile long heard = NEVER, answered = NEVER;
+        final AtomicLong heard = new AtomicLong(NEVER), answered = new AtomicLong(NEVER);
         /** When a connection first timed out since the host was last heard; guarded by synchronized (this). */
         long doubted = NEVER;
         boolean checking; // guarded by synchronized (this)
@@ -75,8 +75,8 @@ public final class HostBackoff {
     }
 
     private static final long NEVER = Long.MIN_VALUE, EPOCH = System.nanoTime();
-    /** When a reply of any host last began: whether the line itself still carries anything. */
-    private static volatile long lineHeard = NEVER;
+    /** When a reply of any host last began or ended: whether the line itself still carries anything. */
+    private static final AtomicLong LINE_HEARD = new AtomicLong(NEVER);
 
     private static final Map<String, Health> HEALTH = new ConcurrentHashMap<>();
     static final Duration DEFAULT_CHECK_TIMEOUT = Duration.ofSeconds(20);
@@ -254,10 +254,12 @@ public final class HostBackoff {
     static long clock() { return System.nanoTime() - EPOCH; }
 
     /** A reply's headers are in, whatever they say and whether or not its body will follow. */
-    static void heard(URI uri) {
-        long now = clock();
-        HEALTH.computeIfAbsent(hostKey(uri), h -> new Health()).heard = now;
-        lineHeard = now;
+    static void heard(URI uri) { heard(uri, clock()); }
+
+    /** Several threads tell of what they heard, some late: the times only ever move forward. */
+    static void heard(URI uri, long now) {
+        HEALTH.computeIfAbsent(hostKey(uri), h -> new Health()).heard.accumulateAndGet(now, Math::max);
+        LINE_HEARD.accumulateAndGet(now, Math::max);
     }
 
     /** The host answered (any non-5xx HTTP status): it is up. */
@@ -267,7 +269,10 @@ public final class HostBackoff {
         health.lastHealthy = new ProbeCandidate(path, uri);
         rememberProbeCandidate(health, path, uri);
         health.recentBadPaths.remove(path);
-        health.answered = clock();
+        long now = clock();
+        health.answered.accumulateAndGet(now, Math::max);
+        // The end of a body says as much as its beginning did.
+        heard(uri, now);
         health.failedTransport.set(0);
         health.streakTransportStart.set(0);
         health.failed5xx.set(0);
@@ -300,14 +305,14 @@ public final class HostBackoff {
      */
     static void failed(URI uri, String what, IOException why, long begun) {
         long now = clock();
-        if (lineHeard > begun + (now - begun) / 2) {
+        if (LINE_HEARD.get() > begun + (now - begun) / 2) {
             Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
             boolean unopened = why instanceof java.net.http.HttpConnectTimeoutException;
             // A host that begins replies and never ends one is not answering, so only for a connection is a beginning enough.
-            if ((unopened ? health.heard : health.answered) > begun) return;
+            if ((unopened ? health.heard : health.answered).get() > begun) return;
             if (unopened) {
                 synchronized (health) {
-                    if (health.doubted <= health.heard) health.doubted = now;
+                    if (health.doubted <= health.heard.get()) health.doubted = now;
                     if (begun < health.doubted) return;
                 }
             }
@@ -401,6 +406,12 @@ public final class HostBackoff {
     }
 
     static boolean slowDown(int status) { return status == 429 || status == 503; }
+
+    /** Whether the uri's host is paused now. */
+    static boolean paused(URI uri) {
+        AtomicLong until = UNTIL.get(hostKey(uri));
+        return until != null && until.get() > System.currentTimeMillis();
+    }
 
     /** Waits until the uri's host is no longer paused. */
     static void await(URI uri) throws InterruptedException {

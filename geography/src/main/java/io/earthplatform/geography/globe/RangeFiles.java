@@ -218,22 +218,14 @@ final class RangeFiles implements AutoCloseable {
         for (int attempt = 0, slowed = 0; attempt < TRIES; attempt++) {
             checkEdition();
             if (attempt > 0) Thread.sleep(250L << attempt);
-            HostBackoff.await(uri);
-            HostBackoff.reachable(uri, what);
-            transfers.acquire();
-            long begun = 0;
-            boolean onLine = false;
+            LineLimit.LINE.acquire(transfers, uri, what);
+            long begun = HostBackoff.clock();
             try {
-                LineLimit.LINE.enter();
-                onLine = true;
-                begun = HostBackoff.clock();
                 checkEdition();
-                // Asked again: a host can go down while this transfer waited its turn.
-                HostBackoff.reachable(uri, what);
                 long start = System.nanoTime();
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 HostBackoff.heard(uri);
-                LineLimit.LINE.took(HostBackoff.clock() - begun);
+                LineLimit.LINE.began(uri, HostBackoff.clock() - begun);
                 InputStream rawStream = response.body();
                 BodyDeadline bodyDeadline = new BodyDeadline(rawStream, timeout);
                 try (rawStream; InputStream bodyStream = bodyDeadline.stream()) {
@@ -299,11 +291,10 @@ final class RangeFiles implements AutoCloseable {
                 // Our own close broke it off: no retry, and nothing to hold against the host.
                 if (strict && closed) throw new MissingTerrainException(what + " reader was closed");
                 last = failure;
-                if (failure instanceof HttpTimeoutException) LineLimit.LINE.took(HostBackoff.clock() - begun);
+                if (failure instanceof HttpTimeoutException) LineLimit.LINE.timedOut(uri);
                 HostBackoff.failed(uri, what, failure, begun);
             } finally {
-                if (onLine) LineLimit.LINE.leave();
-                transfers.release();
+                LineLimit.LINE.release(transfers);
             }
         }
         throw new MissingTerrainException(what + " download failed after retries: " + uri + " (" + last + ")");
