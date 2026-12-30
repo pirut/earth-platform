@@ -157,41 +157,52 @@ public final class FarWorkers {
         }
     }
 
-    public void execute(Runnable job) {
+    public void execute(Runnable job) { execute(job, () -> {}); }
+
+    /**
+     * As {@link #execute(Runnable)}, with {@code done} run after, whether or not the job got to run. Not after a job
+     * {@code shutdownNow} takes off the queue: nothing is counted after close.
+     */
+    public void execute(Runnable job, Runnable done) {
         threads.execute(() -> {
-            // Before taking a place, so a late server tick is not kept waiting by far terrain.
-            TickShare.giveWay();
+            try { run(job); }
+            finally { done.run(); }
+        });
+    }
+
+    private void run(Runnable job) {
+        // Before taking a place, so a late server tick is not kept waiting by far terrain.
+        TickShare.giveWay();
+        lock.lock();
+        try {
+            startWaiting++;
+            try {
+                // Timed while memory is short, so columns start again once it frees up.
+                while (running >= allowedLocked()) {
+                    if (MemoryPressure.high() || MemoryPressure.tight()) startReady.awaitNanos(MEMORY_POLL_NANOS);
+                    else startReady.await();
+                }
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                wakeLocked();
+                return;
+            } finally {
+                startWaiting--;
+            }
+            running++;
+        } finally {
+            lock.unlock();
+        }
+        try { MemoryPressure.runHeavy(job); }
+        finally {
             lock.lock();
             try {
-                startWaiting++;
-                try {
-                    // Timed while memory is short, so columns start again once it frees up.
-                    while (running >= allowedLocked()) {
-                        if (MemoryPressure.high() || MemoryPressure.tight()) startReady.awaitNanos(MEMORY_POLL_NANOS);
-                        else startReady.await();
-                    }
-                } catch (InterruptedException stopped) {
-                    Thread.currentThread().interrupt();
-                    wakeLocked();
-                    return;
-                } finally {
-                    startWaiting--;
-                }
-                running++;
+                running--;
+                wakeLocked();
             } finally {
                 lock.unlock();
             }
-            try { MemoryPressure.runHeavy(job); }
-            finally {
-                lock.lock();
-                try {
-                    running--;
-                    wakeLocked();
-                } finally {
-                    lock.unlock();
-                }
-            }
-        });
+        }
     }
 
     public void shutdownNow() { threads.shutdownNow(); }

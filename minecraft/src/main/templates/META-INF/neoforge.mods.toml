@@ -180,6 +180,16 @@ config="${mod_id}.create.mixins.json"
     ordering="NONE"
     side="BOTH"
 
+# Chunks3 is this same cubic engine as a mod of its own. With both installed, the two copies patch the same lines and
+# the game stops while loading (pirut/mc-mods#164). Take this out when Earth Platform depends on Chunks3 instead.
+[[dependencies.${mod_id}]]
+    modId="chunks3"
+    type="incompatible"
+    reason="Earth Platform already includes this cubic engine, so both cannot run together. Remove Chunks3 to play Earth Platform, or remove Earth Platform to use Chunks3."
+    versionRange="*"
+    ordering="NONE"
+    side="BOTH"
+
 [modproperties.${mod_id}]
 bugcourier_tracker="github:pirut/earth-platform"
 bugcourier_labels="bug,bug-courier"
