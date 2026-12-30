@@ -153,13 +153,16 @@ class EarthForestPlacementTest {
     }
 
     /** A CHELSA the same everywhere: temperatures in tenths of a kelvin, rain in tenths of a millimetre. */
-    static HttpServer chelsa(int mean, int warmest, int rain, int koppen) throws Exception {
+    static HttpServer chelsa(int mean, int warmest, int rain, int koppen) throws Exception { return chelsa(mean, warmest, Map.of(), rain, koppen); }
+
+    /** The same, but some rows of the warmest quarter as given. */
+    static HttpServer chelsa(int mean, int warmest, Map<Integer, short[]> warmestRows, int rain, int koppen) throws Exception {
         var make = Class.forName("io.earthplatform.geography.globe.GlobeTest")
                 .getDeclaredMethod("syntheticClimate", int.class, Map.class);
         make.setAccessible(true);
         Map<String, byte[]> served = new HashMap<>();
         served.put(layer("bio1"), (byte[]) make.invoke(null, mean, Map.of()));
-        served.put(layer("bio10"), (byte[]) make.invoke(null, warmest, Map.of()));
+        served.put(layer("bio10"), (byte[]) make.invoke(null, warmest, warmestRows));
         served.put(layer("bio12"), (byte[]) make.invoke(null, rain, Map.of()));
         served.put(layer("kg2"), (byte[]) make.invoke(null, koppen, Map.of()));
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
