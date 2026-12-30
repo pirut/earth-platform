@@ -16,7 +16,8 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  * A far column as exact vertical runs: for each of its 256 voxel columns, the few spans of one block
  * from the bottom up. The base and its revisioned sparse block overlay are immutable. The server sends
  * and keeps a column this way where its generator can make one (see {@link CubeGenerator#farColumnCompact});
- * columns with trees, strata or builds standing in them stay dense sections.
+ * trees and rock layers are runs too. Columns with builds standing in them, and the few too broken up for
+ * {@link #MAX_RUNS} runs or {@link #MAX_BYTES}, stay dense sections.
  */
 public final class FarSurfacePacket {
     private static final int MAGIC = 0x45505231, VERSION = 2;

@@ -17,6 +17,10 @@ class FarSurfacePacketTest {
         compare(expected, actual, true);
     }
 
+    /**
+     * The same blocks, biomes and drops. A packet's sections may order their palettes as they like: only those
+     * the dense path also fills in {@code (y, z, x)} order are checked byte for byte ({@code checkPalette}).
+     */
     static void compare(FarColumn expected, FarColumn actual, boolean checkPalette) {
         assertEquals(expected.bottom, actual.bottom); assertArrayEquals(expected.drops, actual.drops);
         assertEquals(expected.sections.size(), actual.sections.size());
