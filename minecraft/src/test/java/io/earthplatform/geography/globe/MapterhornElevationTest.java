@@ -473,6 +473,11 @@ public class MapterhornElevationTest {
                 new Case("low deck with nothing built near", (i, j) -> Math.abs(i - 128) < 5 ? 8 : .25, sea, true),
                 // As over the river in Sevilla: a smooth hump, which the land cover has as mostly water.
                 new Case("river bridge", (i, j) -> Math.clamp(14 - 1.25 * (Math.abs(i - 128) - 3), .25, 12), (i, j) -> Math.abs(i - 128) < 3 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, false),
+                // As at Cadaques: the land cover's shore is some pixels off, so a rock with a slope is water in it, with a house near by.
+                new Case("cliff", (i, j) -> Math.clamp(14 - 1.25 * (Math.abs(i - 128) - 3), .25, 12), (i, j) -> Math.abs(i - 128) < 3 && Math.abs(j - 128) == 4 ? WorldCoverSource.BUILT_UP : WorldCoverSource.WATER, true),
+                new Case("dam with no land cover round it", (i, j) -> Math.clamp(14 - 1.25 * (Math.abs(i - 128) - 3), .25, 12), (i, j) -> Math.abs(i - 128) < 3 ? WorldCoverSource.BUILT_UP : WorldCoverSource.NO_DATA, true),
+                // As at Cadiz: one row of a sea wall is flat like a low deck.
+                new Case("sea wall", (i, j) -> j == 128 ? Math.abs(i - 128) < 5 ? 8 : .25 : Math.max(.25, 8.9 - 1.1 * Math.abs(i - 128)), builtUp, true),
                 new Case("deck", (i, j) -> Math.abs(i - 128) < 8 ? 12 : .25, builtUp, false),
                 new Case("deck on water cover", (i, j) -> Math.abs(i - 128) < 8 ? 12 : .25, sea, false))) {
             for (float today : new float[] {0, -4, .05f}) {

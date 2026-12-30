@@ -344,7 +344,7 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
          *
          * <p>A dam and a breakwater have all that too, but slope into the water where a deck falls straight to it. A rock and
          * an islet do too where the land cover is too coarse for them, but there is nothing built near, nor do they run on level
-         * as a deck does. A bridge up to {@link #LOW_BRIDGE} must have all of these, and a flat top. The heights are looked at first, so that the land cover is asked only where it can matter. Only rows
+         * as a deck does. A bridge up to {@link #LOW_BRIDGE} must have all of these, a flat top, and a line beside it that is one too. The heights are looked at first, so that the land cover is asked only where it can matter. Only rows
          * and columns, as on no other line do both waters lie outside a tile of high ground: such a tile is known to have no bridge.
          *
          * @param today what the composite has: over ground of its own only a bridge that is one beyond doubt counts
@@ -355,36 +355,56 @@ public final class MapterhornElevation implements ElevationLayer, AutoCloseable 
             if (overLand && zoom < 13 || !narrow(at)) return Float.NaN;
             if (wide == null) look(at);
             float tallest = overLand ? Math.max(NO_DAM, today + CLEAR) : TALL;
-            int i = at % SIZE + reach, j = at / SIZE + reach, middle = j * width + i, usual = MapterhornElevation.reach(zoom) + 2, most = overLand ? usual : span;
+            int i = at % SIZE + reach, j = at / SIZE + reach, most = overLand ? MapterhornElevation.reach(zoom) + 2 : span;
             if (count(tall, width + 1, i - most, j - most, 2 * most + 1) == 0) return Float.NaN;
             for (int step = 1; step <= width; step += width - 1) {
-                int left = low(middle, -step, most), right = low(middle, step, most);
-                if (left + right > most || highest(middle, step, most, most) <= tallest) continue;
-                left = shore(middle, -step, most, left);
-                right = shore(middle, step, most, right);
-                if (left + right > most) continue;
-                float highest = highest(middle, step, left, right);
-                if (highest <= (overLand || left + right <= usual ? tallest : VERY_TALL)) continue;
-                int like = 0, wet = 0, built = 0;
-                for (int k = 1 - left; k < right; k++) {
-                    int code = coverAt(middle + k * step);
-                    like += likeDeck(code) ? 1 : -1;
-                    wet += water(code) ? 1 : -1;
-                    if (code == WorldCoverSource.BUILT_UP) built++;
-                }
-                // The survey of Spain has the low bridges of Sevilla as smooth humps. What the land cover has as mostly water is no dam.
-                boolean noDam = !overLand && (wet > 0 || highest > NO_DAM);
-                if (like < 0 || !noDam && !falls(middle, step, left, right)) continue;
-                int far = MapterhornElevation.reach(zoom), off = right - left;
-                boolean bridge;
-                if (overLand) {
-                    int level = level(i, j, step, off);
-                    bridge = level >= far / 2 && built > 0 || level >= far && built(i, j);
-                } else if (highest <= LOW_BRIDGE) bridge = falls(middle, step, left, right) && flat(middle, step, left, right, highest) && built(i, j) && level(i, j, step, off) >= far;
-                else bridge = builtOrLevel(i, j, step, off);
-                if (bridge) return Math.min(wide[middle - left * step], wide[middle + right * step]);
+                float below = deck(i, j, step, overLand, tallest, most, false);
+                if (!Float.isNaN(below)) return below;
             }
             return Float.NaN;
+        }
+
+        /**
+         * The same along one line.
+         *
+         * @param beside whether it is asked for the line next to it, and so need not have another itself
+         */
+        private float deck(int i, int j, int step, boolean overLand, float tallest, int most, boolean beside) {
+            int middle = j * width + i, far = MapterhornElevation.reach(zoom);
+            int left = low(middle, -step, most), right = low(middle, step, most);
+            if (left + right > most || highest(middle, step, most, most) <= tallest) return Float.NaN;
+            left = shore(middle, -step, most, left);
+            right = shore(middle, step, most, right);
+            if (left + right > most) return Float.NaN;
+            float highest = highest(middle, step, left, right);
+            if (highest <= (overLand || left + right <= far + 2 ? tallest : VERY_TALL)) return Float.NaN;
+            boolean low = highest <= LOW_BRIDGE, falls = !overLand && highest > NO_DAM || falls(middle, step, left, right);
+            if (low && !(falls && flat(middle, step, left, right, highest))) return Float.NaN;
+            int like = 0, wet = 0, built = 0;
+            for (int k = 1 - left; k < right; k++) {
+                int code = coverAt(middle + k * step);
+                like += likeDeck(code) ? 1 : -1;
+                wet += code == WorldCoverSource.WATER ? 1 : -1;
+                if (code == WorldCoverSource.BUILT_UP) built++;
+            }
+            // The survey of Spain has the low bridges of Sevilla as smooth humps. What the land cover has as built-up in mostly water is no dam;
+            // with water alone it may be a cliff, as the land cover's shore is often some pixels off.
+            int off = right - left;
+            boolean river = !overLand && wet > 0 && built > 0;
+            if (like < 0 || !falls && !river) return Float.NaN;
+            boolean bridge;
+            if (overLand) {
+                int level = level(i, j, step, off);
+                bridge = level >= far / 2 && built > 0 || level >= far && built(i, j);
+            } else if (low) {
+                bridge = level(i, j, step, off) >= far && built(i, j);
+                // A line alone would be a slit in a sea wall.
+                if (bridge && !beside) {
+                    int right1 = step == 1 ? 0 : 1, down1 = 1 - right1;
+                    bridge = !Float.isNaN(deck(i + right1, j + down1, step, false, tallest, most, true)) || !Float.isNaN(deck(i - right1, j - down1, step, false, tallest, most, true));
+                }
+            } else bridge = builtOrLevel(i, j, step, off);
+            return bridge ? Math.min(wide[middle - left * step], wide[middle + right * step]) : Float.NaN;
         }
 
         /**
