@@ -153,11 +153,19 @@ public final class CitySource {
      * over {@code [x - 12, x + width + 12) × [z - 12, z + width + 12)} without extra tile downloads.
      */
     public Features query(int x, int z, int width, boolean detailed) {
-        if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
         Map<Long, Building> buildings = new LinkedHashMap<>();
         Map<Road, Road> roads = new LinkedHashMap<>();
-        Set<Long> seen = new HashSet<>();
         List<CityWaterfront.TileSlice> waterfrontTiles = detailed ? new ArrayList<>(4) : null;
+        CityWaterfront waterfront = read(x, z, width, buildings, roads, waterfrontTiles)
+                ? CityWaterfront.of(x, z, width, projection, waterfrontTiles)
+                : CityWaterfront.EMPTY;
+        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()), waterfront);
+    }
+
+    /** Reads what is asked for, roads and waterfront only if there is a place for them. True if there is any waterfront. */
+    private boolean read(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads, List<CityWaterfront.TileSlice> waterfrontTiles) {
+        if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
+        Set<Long> seen = new HashSet<>();
         boolean anyWaterfront = false;
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
         // rectangle between their geographic positions (which may be continents apart).
@@ -184,16 +192,20 @@ public final class CitySource {
                 return result;
             });
             index.collect(x, z, width, buildings, roads);
-            if (detailed) {
+            if (waterfrontTiles != null) {
                 CityWaterfront.TileData data = index.waterfront();
                 waterfrontTiles.add(new CityWaterfront.TileSlice(tx, ty, data));
                 if (!data.isEmpty()) anyWaterfront = true;
             }
         }
-        CityWaterfront waterfront = detailed && anyWaterfront
-                ? CityWaterfront.of(x, z, width, projection, waterfrontTiles)
-                : CityWaterfront.EMPTY;
-        return new Features(List.copyOf(buildings.values()), List.copyOf(roads.values()), waterfront);
+        return anyWaterfront;
+    }
+
+    /** Only the buildings of {@link #query(int, int, int)}, for less work. */
+    public List<Building> buildings(int x, int z, int width) {
+        Map<Long, Building> buildings = new LinkedHashMap<>();
+        read(x, z, width, buildings, null, null);
+        return List.copyOf(buildings.values());
     }
 
     private static long key(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
@@ -421,7 +433,7 @@ public final class CitySource {
                     }
                     buildings.putIfAbsent(b.id, b);
                 }
-                for (Road r : bin.roads) {
+                if (roads != null) for (Road r : bin.roads) {
                     if (Math.max(r.x, r.endX) < x-18 || Math.min(r.x, r.endX) > x+width+18 ||
                             Math.max(r.z, r.endZ) < z-18 || Math.min(r.z, r.endZ) > z+width+18) continue;
                     if (!r.bridge) roads.merge(r.key(), r, (a,b) -> a.info == b.info ? a : a.withInfo(Road.richer(a.info, b.info)));
@@ -475,8 +487,8 @@ public final class CitySource {
                     int dx = edge == WEST ? -1 : edge == EAST ? 1 : 0, dz = edge == NORTH ? -1 : edge == SOUTH ? 1 : 0;
                     int u = copy.tx + dx, v = copy.ty + dz;
                     if (v < 0 || v >= SIDE || Math.abs(u - first.tx) > 2 || Math.abs(v - first.ty) > 2) continue;
+                    // Also a tile saved from another edition of the map: were it left out, the building would have two owners.
                     CityTiles.Snapshot neighbour = tiles.at(u, v);
-                    if (!edition.equals(neighbour.edition())) continue;
                     BitSet seen = matched.computeIfAbsent(key(u, v), n -> new BitSet());
                     var candidates = neighbour.tile().buildings;
                     for (int i = 0; i < candidates.size(); i++) {
@@ -579,6 +591,9 @@ public final class CitySource {
         return x && z;
     }
 
+    /** Anything thinner in a tile's grid, some 60 cm a unit, can be nothing but rounding. */
+    private static final int SLIVER = 3;
+
     /** West, north, east and south. */
     private static int[] reach(CityTile.Building b) {
         int[] r = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
@@ -591,7 +606,8 @@ public final class CitySource {
 
     /**
      * Whether two footprints from neighbouring tiles are the same building: where both tiles have the map, each has to cover
-     * at least half of what the other does. A house next door shares a wall, or a sliver where the cut was rounded.
+     * at least half of what the other does. Or one is an arm that the cut parted from the rest, which lies on the other's ground
+     * almost wholly. A house next door shares a wall, or a sliver where the cut was rounded.
      */
     private static boolean sameGround(CityTile.Building a, CityTile.Building b, int dx, int dz) {
         int[] p = reach(a), q = reach(b);
@@ -603,9 +619,15 @@ public final class CitySource {
         Area first = area(shifted(a, 0, 0)), second = area(shifted(b, ox, oz));
         first.intersect(both);
         second.intersect(both);
-        double larger = Math.max(size(first), size(second));
+        double larger = Math.max(size(first), size(second)), smaller = Math.min(size(first), size(second));
+        Rectangle2D arm = (size(first) < size(second) ? first : second).getBounds2D();
         first.intersect(second);
-        return larger > 0 && size(first) * 2 >= larger;
+        double shared = size(first);
+        if (larger > 0 && shared * 2 >= larger) return true;
+        // Both have to cross the edge, so that each finds the other.
+        boolean cut = dx > 0 ? q[0] < 0 : dx < 0 ? q[2] > EXTENT : dz > 0 ? q[1] < 0 : q[3] > EXTENT;
+        // Sizes count double, so this is an average width.
+        return cut && shared >= .9 * smaller && smaller > 2 * SLIVER * Math.hypot(arm.getWidth(), arm.getHeight());
     }
 
     private static List<double[]> shifted(CityTile.Building b, int dx, int dz) {

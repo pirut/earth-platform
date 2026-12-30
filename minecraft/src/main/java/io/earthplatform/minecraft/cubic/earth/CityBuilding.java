@@ -134,6 +134,8 @@ final class CityBuilding {
     /** A home in streets-v4, see {@link CityHome#is}. Its front door faces the street, and its rooms are planned. */
     final boolean home;
     private volatile CityHome.Front entrance;
+    /** The columns that looking for the front door had to work out, for as long as they are about. */
+    private volatile WeakReference<CityHome.Columns> columns;
     // Shared, as few of the many buildings are being planned at any moment.
     private static final ConcurrentHashMap<CityBuilding, CompletableFuture<CityRooms>> PLANNING = new ConcurrentHashMap<>();
     private static final Set<CityBuilding> REQUESTED = ConcurrentHashMap.newKeySet();
@@ -194,7 +196,7 @@ final class CityBuilding {
         if (REQUESTED.size() < MAX_REQUESTED && REQUESTED.add(this)) {
             try {
                 workers.execute(() -> {
-                    try { keep(planRooms(), true); }
+                    try { keepAwaited(planRooms()); }
                     catch (MissingTerrainException pending) { /* A later request can retry. */ }
                     finally { REQUESTED.remove(this); }
                 });
@@ -209,14 +211,19 @@ final class CityBuilding {
     /** {@link #rooms()} for a cube that is about to be made and holds on to them until it is. */
     CityRooms takeRooms() {
         CityRooms plan = rooms();
-        keep(plan, terrain.roomWorkers() != null);
+        RoomPlans plans = terrain.roomPlans();
+        if (plans != null && home) plans.use(plan);
         return plan;
     }
 
-    private void keep(CityRooms plan, boolean awaited) {
+    /** Has rooms wait for the server thread, which comes back for them later. A worker needs none of that. */
+    void awaitRooms(CityRooms plan) {
+        if (terrain != null && terrain.roomWorkers() != null) keepAwaited(plan);
+    }
+
+    private void keepAwaited(CityRooms plan) {
         RoomPlans plans = terrain.roomPlans();
-        if (plans == null || !home) return;
-        if (awaited) plans.await(plan); else plans.use(plan);
+        if (plans != null && home) plans.await(plan);
     }
 
     private CityRooms planRooms() {
@@ -263,6 +270,8 @@ final class CityBuilding {
         return entrance = found;
     }
 
+    void keep(CityHome.Columns found) { columns = new WeakReference<>(found); }
+
     HomePlan door() { return front().door(); }
     CityHome.Porch porch() { return front().porch(); }
 
@@ -280,6 +289,10 @@ final class CityBuilding {
     CityPlan.Terrain terrain() { return terrain; }
 
     Block glazing() { return palette.glazing; }
+    /** People live here: a window starts over a sill, and only a shop downstairs has glass down to the floor. */
+    private boolean sill(int floor) { return home && !(floor < storey && (use == CityUse.RETAIL || use == CityUse.FOOD || use == CityUse.OFFICE)); }
+    /** What closes a gap beside the front door where a window would lose its light to a wall. */
+    Block pane(int height) { return height == 1 && sill(1) ? wall : palette.glazing; }
     Block floor() { return palette.floor; }
 
     static long mix(long value) {
@@ -608,6 +621,8 @@ final class CityBuilding {
                  boolean edge, boolean entry, boolean corner, boolean chimney, boolean dormer, double inset,
                  double end, int kit, int face, int door) {
         int bottom() { return building.bottom; }
+        /** A bit of wall beside a front door, outside the outline. It ends far below the eaves, as no column of a building does. */
+        boolean closing() { return eave >= roof + 2; }
         /** What stands here without rooms, for planning them: walls, windows, doorway, floors and air. */
         BlockState shell(int y) {
             int h = y - building.bottom;
@@ -615,7 +630,7 @@ final class CityBuilding {
                 int cell = h == 1 ? (short) door : door >> 16;
                 Element front = HomeCell.element(cell);
                 if (front == Element.DOOR) return CityHome.doorState(building.palette.floor == DARK_OAK_PLANKS ? SPRUCE_DOOR : DARK_OAK_DOOR, cell);
-                if (front != Element.EMPTY) return (front == Element.WALL ? building.wall : front == Element.GLASS ? building.palette.glazing : AIR).defaultBlockState();
+                if (front != Element.EMPTY) return (front == Element.WALL ? building.wall : front == Element.GLASS ? building.pane(h) : AIR).defaultBlockState();
             }
             return building.block(this, y, 1).defaultBlockState();
         }
@@ -647,12 +662,14 @@ final class CityBuilding {
     }
 
     Slice sample(double x, double z, int voxel) {
-        Slice plain = column(x, z, voxel);
         // Coarser voxels never showed a door.
-        if (!home || voxel != 1 || x < minX - 1 || x > maxX + 1 || z < minZ - 1 || z > maxZ + 1) return plain;
+        if (!home || voxel != 1 || x < minX - 1 || x > maxX + 1 || z < minZ - 1 || z > maxZ + 1) return column(x, z, voxel);
         HomePlan front = door();
-        if (!front.any()) return plain;
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        WeakReference<CityHome.Columns> kept = columns;
+        CityHome.Columns known = kept == null ? null : kept.get();
+        Slice plain = known != null && x - bx == .5 && z - bz == .5 ? known.at(bx, bz) : column(x, z, 1);
+        if (!front.any()) return plain;
         int cell = front.at(bx, 0, 1, bz) & 0xffff | front.at(bx, 0, 2, bz) << 16;
         if (plain != null) return new Slice(this, plain.x, plain.z, plain.roof, plain.eave, plain.along, plain.u, plain.v, plain.wall, plain.edge,
                 false, plain.corner, plain.chimney, plain.dormer, plain.inset, plain.end, plain.kit, plain.face, cell);
@@ -804,13 +821,15 @@ final class CityBuilding {
         if (s.corner) return palette.trim;
         if (tower && style == 3 && col < 2) return col == 0 ? palette.frame : wall;
         if (row == 0 || y == s.eave - 1) return tower && style % 3 == 0 ? wall : palette.trim;
-        if (!house && floor <= 3) return col == 0 ? palette.frame : palette.glazing;
+        boolean sill = sill(floor);
+        if (!house && floor <= 3 && !sill) return col == 0 ? palette.frame : palette.glazing;
         if (tower) {
             if (col == 0) return style == 3 ? wall : palette.frame;
             if (row == 1 && style % 3 == 1) return wall;
             return palette.glazing;
         }
-        if (col == 0 || row == 1 && storey == 4) return wall;
+        // Under low eaves the block at the floor is all the window there is.
+        if (col == 0 || row == 1 && (storey == 4 || sill && y + 2 < s.eave)) return wall;
         if (house && col == bay-1) return style % 2 == 0 ? palette.frame : wall;
         return palette.glazing;
     }
@@ -859,7 +878,7 @@ final class CityBuilding {
         if (s.entry && floor == 3) return palette.trim;
         if (!house && (rise == 0 ? y == s.roof - 1 : y == s.eave - 1)) return palette.trim;
         if (s.corner) return form == MEDITERRANEAN && (y & 1) == 0 ? palette.trim : form == GLASS ? palette.frame : wall;
-        if (house) return row == 0 || col == 0 || col == bay - 1 ? wall : palette.glazing;
+        if (house) return row == 0 || row == 1 && sill(floor) && y + 1 < s.eave || col == 0 || col == bay - 1 ? wall : palette.glazing;
         if (terrace && !s.edge) return col == 0 ? wall : row == 0 ? palette.trim : palette.glazing;
         boolean lobby = !upper;
         return switch (form) {

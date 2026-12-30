@@ -30,6 +30,8 @@ final class CityHome {
     private static final int MOST_STEPS = 4;
     /** How far outside its walls a home can place a block. */
     static final int REACH = MOST_STEPS + 1;
+    /** What a step in a lane counts for beside steps elsewhere: any other way in is better. */
+    private static final int IN_THE_LANE = 100;
     /** A yard of no more blocks than this, shut in all round, is no place for a front door. */
     private static final int YARD = 24;
     private static final Side[] SIDES = Side.values();
@@ -37,7 +39,7 @@ final class CityHome {
     private CityHome() {}
 
     /** Whether a front door is level with the ground outside, or has steps down from it, or a cut into higher ground and steps up. */
-    private enum Way { LEVEL, DOWN, UP }
+    enum Way { LEVEL, DOWN, UP }
 
     /**
      * What leads from the ground to a front door: the height of the highest block of each column, from the one just outside
@@ -50,6 +52,8 @@ final class CityHome {
         int z(int k) { return startZ + out.getStepZ() * k; }
         int y(int k) { return tops[k]; }
         boolean built() { return way != Way.LEVEL; }
+        /** Whether the first step stands where cars drive, right in front of the door. */
+        boolean inTheLane() { return built() && home.terrain().carriageway(startX, startZ); }
         BlockState block(int k) {
             // Right outside the door the ground stays flat: with a lintel over the door nobody can climb there.
             if (way == Way.UP && k == 0) return Blocks.STONE_BRICKS.defaultBlockState();
@@ -57,13 +61,25 @@ final class CityHome {
         }
     }
 
+    /** Whether something overhead leaves room to walk over a step, or over the ground at that height. The one rule for a way in, planned or built. */
+    static boolean clear(int step, int overhead) { return overhead > step + 3; }
+
+    /** The columns of a home and of a border round it. A home cannot change, so nor can they. */
+    record Columns(int x0, int z0, int wide, CityBuilding.Slice[] slices) {
+        @Nullable CityBuilding.Slice at(int x, int z) { return slices[(z - z0) * wide + x - x0]; }
+    }
+
     /** The heights of the finished ground about a home, each looked up once. */
     private static final class Footing {
         private final CityBuilding home;
+        /** Held here for as long as the home is being planned, as the building itself has only a weak hold on them. */
+        private Columns columns;
         private final int x0, z0, wide, deep;
         private final int[] known;
         /** Blocks that can't be part of a way in: the home itself and its neighbours. */
         private final boolean[] shut;
+        /** The lowest part of a building that hangs over a block, far up if there is none. */
+        private final int[] over;
         /** Blocks known to lead on, so that this is looked into once and not for every wall block. */
         private final boolean[] open;
 
@@ -76,10 +92,19 @@ final class CityHome {
             known = new int[wide * deep];
             shut = new boolean[known.length];
             open = new boolean[known.length];
+            over = new int[known.length];
+            java.util.Arrays.fill(over, Integer.MAX_VALUE);
             java.util.Arrays.fill(known, Integer.MAX_VALUE);
         }
 
         void shut(Lot other) { other.stand(x0, z0, wide, deep, shut); }
+        boolean reached(Lot other) { return other.reaches(x0, z0, wide, deep); }
+        void over(Lot other, int bottom) {
+            boolean[] under = new boolean[over.length];
+            other.stand(x0, z0, wide, deep, under);
+            for (int i = 0; i < over.length; i++) if (under[i]) over[i] = Math.min(over[i], bottom);
+        }
+        private boolean clear(int x, int z, int step) { return CityHome.clear(home.bottom + step, over[(z - z0) * wide + x - x0]); }
         void shut(int x, int z) { shut[(z - z0) * wide + x - x0] = true; }
 
         /** Counted from the home's floor block, or {@link CityPlan#NO_FOOTING}. */
@@ -136,13 +161,16 @@ final class CityHome {
                     case UP -> here >= level - 1 && here <= level + 1;
                 };
                 int next = at(cx + side.dx, cz + side.dz);
-                if (joins && next != CityPlan.NO_FOOTING && next <= here + 1 && next >= here - 1 && leadsOn(cx, cz))
+                if (joins && clear(cx, cz, here) && next != CityPlan.NO_FOOTING && next <= here + 1 && next >= here - 1 && leadsOn(cx, cz))
                     return new Porch(home, x, z, out, way, k == 0 ? new int[]{home.bottom + here} : java.util.Arrays.copyOf(tops, k));
                 // No steps far out on a street that cars use.
-                if (k == MOST_STEPS || k > 0 && home.terrain().carriageway(cx, cz)) return null;
+                boolean lane = home.terrain().carriageway(cx, cz);
+                if (k == MOST_STEPS || k > 0 && lane) return null;
                 if (way == Way.LEVEL) {
                     way = here > 0 || next > here + 1 ? Way.UP : Way.DOWN;
                     tops[0] = home.bottom;
+                    // Nor a hole in it, even right outside the door.
+                    if (way == Way.UP && lane) return null;
                     if (way == Way.DOWN) level = -1;
                 } else if (way == Way.DOWN) {
                     if (here > level) return null;
@@ -151,9 +179,10 @@ final class CityHome {
                     if (here < level) return null;
                     tops[k] = home.bottom + ++level;
                 }
+                if (!clear(cx, cz, tops[k] - home.bottom)) return null;
                 // Digging must not let water in from the side.
                 if (here > tops[k] - home.bottom) for (int turn = -1; turn <= 1; turn += 2)
-                    if (home.terrain().water(cx + side.dz * turn, cz + side.dx * turn) > tops[k]) return null;
+                    if (home.terrain().standingWater(cx + side.dz * turn, cz + side.dx * turn) > tops[k]) return null;
             }
             return null;
         }
@@ -234,13 +263,17 @@ final class CityHome {
         boolean terraced = false;
         for (Lot other : lots) {
             if (other.building.base() < 3) terraced |= other.stand(x0, z0, wide, deep, taken);
-            else if (other.reaches(x0, z0, wide, deep)) {
+            else {
+                if (!ground.reached(other)) continue;
                 // A part that starts higher up wins the blocks it covers, and would cut beds and doors in two.
                 int x = (int) Math.floor((other.west + other.east) / 2), z = (int) Math.floor((other.north + other.south) / 2);
                 int bottom = Math.max(home.terrain().land(x, z), home.terrain().water(x, z)) + other.building.base();
-                if (bottom > home.top) continue;
-                other.stand(x0, z0, wide, deep, bottom <= home.bottom + 3 ? taken : over);
-                if (bottom > home.bottom + 3) continue;
+                boolean overhead = clear(home.bottom, bottom);
+                if (bottom <= home.top) other.stand(x0, z0, wide, deep, overhead ? over : taken);
+                if (overhead) {
+                    ground.over(other, bottom);
+                    continue;
+                }
             }
             ground.shut(other);
         }
@@ -258,6 +291,8 @@ final class CityHome {
             taken[i] |= over[i] || column.roof() < home.terrain().land(x0 + x, z0 + z);
             if (!taken[i]) lid = Math.min(lid, Math.min(column.roof(), column.eave()));
         }
+        ground.columns = new Columns(x0, z0, wide, columns);
+        home.keep(ground.columns);
         for (int i = 0; i < columns.length; i++) if (columns[i] != null) ground.shut(x0 + i % wide, z0 + i / wide);
         int floors = Math.max(0, (lid - home.bottom) / home.storey);
         for (int i = 0; i < columns.length; i++) {
@@ -270,13 +305,14 @@ final class CityHome {
                 if (s.face() == street && !s.corner()) shape.street(x, z);
                 for (int f = 0; f < floors; f++) for (int h = 1; h <= 2; h++)
                     if (s.shell(home.bottom + f * home.storey + h).is(home.glazing())) shape.window(x, f, z);
+                for (int f = hidden(home, lots, columns, i, x0, z0, wide, floors) - 1; f >= 0; f--) shape.lined(x, f, z);
             }
         }
         int[] heights = new int[floors];
         java.util.Arrays.fill(heights, home.storey);
         return shape.floors(heights).ways((x, z, out) -> {
             Porch porch = ground.porch(x, z, out);
-            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() : 0;
+            return porch == null ? HomeShape.Ways.NONE : porch.built() ? porch.length() + (porch.inTheLane() ? IN_THE_LANE : 0) : 0;
         }).use(terraced ? HomeUse.TERRACED : HomeUse.DETACHED).build();
     }
 
@@ -287,6 +323,25 @@ final class CityHome {
     private static boolean enclosed(CityBuilding.Slice[] columns, boolean[] taken, int i, int wide) {
         for (int step : new int[]{-wide, -1, 1, wide}) if (columns[i + step] == null || taken[i + step]) return false;
         return true;
+    }
+
+    /** Up to which floor a wall block has the home itself or a home next door on every side, so that nobody outside sees it. */
+    private static int hidden(CityBuilding home, List<Lot> lots, CityBuilding.Slice[] columns, int i, int x0, int z0, int wide, int floors) {
+        for (int step : new int[]{-wide, -1, 1, wide}) {
+            int n = i + step;
+            if (columns[n] != null) continue;
+            double x = x0 + n % wide + .5, z = z0 + n / wide + .5;
+            int up = 0;
+            for (Lot other : lots) {
+                if (x < other.west || x > other.east || z < other.north || z > other.south || other.building.base() != 0 || other.building.height() >= CityMassing.MIN_HEIGHT) continue;
+                CityBuilding next = home.terrain().building(other.building, home.seed);
+                CityBuilding.Slice wall = next.home && next.bottom <= home.bottom + 1 ? next.column(x, z, 1) : null;
+                if (wall != null) up = Math.max(up, (wall.roof() + 1 - home.bottom) / home.storey);
+            }
+            floors = Math.min(floors, up);
+            if (floors <= 0) return 0;
+        }
+        return floors;
     }
 
     /** A building nearby and its bounds, which rule most questions out at once. */

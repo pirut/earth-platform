@@ -1,7 +1,8 @@
 package io.earthplatform.minecraft.cubic.earth;
 
-import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
@@ -13,54 +14,78 @@ import javax.annotation.Nullable;
  */
 final class RoomPlans {
     static final long LIMIT = 64L << 20;
+    /** How much of the limit can go to homes the server thread waits for, more than any cube has. */
+    static final long MOST_AWAITED = 16L << 20;
     /** How many homes wait between their front door and their rooms. Each takes some 20 KB for that long. */
     private static final int MOST_BEGUN = 128;
     /** How long rooms stay for the server thread to come back. */
     private static final long AWAITED = TimeUnit.SECONDS.toNanos(60);
 
-    private final long limit;
-    private final ArrayDeque<CityRooms> kept = new ArrayDeque<>();
+    private final long limit, mostAwaited;
+    /** The one used longest ago comes first. */
+    private final LinkedHashSet<CityRooms> free = new LinkedHashSet<>();
+    /** What the server thread has to come back for, and until when, the first to run out first. Never dropped to make room. */
+    private final LinkedHashMap<CityRooms, Long> awaited = new LinkedHashMap<>();
     private final Map<CityBuilding, CityHome.Start> begun = new LinkedHashMap<>();
-    private long bytes;
+    private long bytes, awaitedBytes;
 
-    RoomPlans(long limit) { this.limit = limit; }
+    RoomPlans(long limit) { this(limit, MOST_AWAITED); }
+
+    RoomPlans(long limit, long mostAwaited) {
+        this.limit = limit;
+        this.mostAwaited = mostAwaited;
+    }
 
     /** Keeps rooms a cube is using, past the ones no cube has used lately. */
     synchronized void use(CityRooms rooms) {
-        rooms.used = true;
-        if (rooms.kept) return;
-        rooms.kept = true;
-        kept.add(rooms);
-        bytes += rooms.bytes();
-        // Twice round at most: the first time lets go of the ones not used since the last time. The newest always stays.
-        for (int turns = 2 * kept.size(); bytes > limit && turns > 0; turns--) {
-            CityRooms oldest = kept.poll();
-            if (oldest == rooms || oldest.used || awaited(oldest)) {
-                oldest.used = false;
-                kept.add(oldest);
-            } else drop(oldest);
-        }
+        expire();
+        if (awaited.containsKey(rooms)) return;
+        add(rooms);
+        free.remove(rooms);
+        free.add(rooms);
+        trim(rooms);
     }
 
     /**
      * Keeps rooms for the server thread, which never waits but comes back later. They stay for a while however short memory is.
-     * Otherwise a cube with several homes could go on asking for one while another is dropped.
+     * Otherwise a cube with several homes could go on asking for one while another is dropped. Past their share the oldest are
+     * kept like any others, but never the last one asked for, or nothing would ever come of it.
      */
     synchronized void await(CityRooms rooms) {
-        rooms.awaitedUntil = System.nanoTime() + AWAITED | 1;
-        use(rooms);
+        expire();
+        add(rooms);
+        free.remove(rooms);
+        if (awaited.remove(rooms) == null) awaitedBytes += rooms.bytes();
+        awaited.put(rooms, System.nanoTime() + AWAITED);
+        while (awaitedBytes > mostAwaited && awaited.size() > 1) letGo(awaited.firstEntry().getKey());
+        trim(rooms);
     }
 
-    private static boolean awaited(CityRooms rooms) { return rooms.awaitedUntil != 0 && rooms.awaitedUntil - System.nanoTime() > 0; }
+    /** The cube that had to wait for these is made. They are kept like any others from now on. */
+    synchronized void release(List<CityRooms> made) {
+        for (CityRooms rooms : made) if (awaited.containsKey(rooms)) letGo(rooms);
+        trim(null);
+    }
 
-    /** Lets go of everything memory can be short of, but rooms the server thread still has to come back for. */
-    synchronized void shed() {
-        begun.clear();
-        for (int left = kept.size(); left > 0; left--) {
-            CityRooms next = kept.poll();
-            if (awaited(next)) kept.add(next);
-            else drop(next);
-        }
+    private void expire() {
+        while (!awaited.isEmpty() && awaited.firstEntry().getValue() - System.nanoTime() <= 0) letGo(awaited.firstEntry().getKey());
+    }
+
+    private void letGo(CityRooms rooms) {
+        awaited.remove(rooms);
+        awaitedBytes -= rooms.bytes();
+        free.add(rooms);
+    }
+
+    private void add(CityRooms rooms) {
+        if (rooms.kept) return;
+        rooms.kept = true;
+        bytes += rooms.bytes();
+    }
+
+    /** Drops the oldest until the rest is within the limit, but not the rooms in use. */
+    private void trim(@Nullable CityRooms inUse) {
+        while (bytes > limit && !free.isEmpty() && free.getFirst() != inUse) drop(free.removeFirst());
     }
 
     private void drop(CityRooms rooms) {
@@ -68,8 +93,17 @@ final class RoomPlans {
         bytes -= rooms.bytes();
     }
 
+    /** Lets go of everything memory can be short of, but the few rooms the server thread still has to come back for. */
+    synchronized void shed() {
+        begun.clear();
+        expire();
+        free.forEach(this::drop);
+        free.clear();
+    }
+
     synchronized long bytes() { return bytes; }
-    synchronized int size() { return kept.size(); }
+    synchronized long awaitedBytes() { return awaitedBytes; }
+    synchronized int size() { return free.size() + awaited.size(); }
 
     synchronized void begun(CityBuilding home, CityHome.Start start) {
         if (begun.size() >= MOST_BEGUN) begun.remove(begun.keySet().iterator().next());

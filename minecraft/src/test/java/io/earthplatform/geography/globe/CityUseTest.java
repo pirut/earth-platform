@@ -108,6 +108,64 @@ class CityUseTest {
         }
     }
 
+    @Test void tilesOfTwoMapEditionsStillShareABuilding() throws Exception {
+        byte[] west = CityFixture.building(30, box(4016, 100, 4160, 160)), east = CityFixture.building(30, box(-64, 100, 80, 160));
+        byte[] hospital = CityFixture.join(west, poi("hospital", 4020, 130));
+        for (boolean older : new boolean[]{true, false}) {
+            Path world = world(hospital, east);
+            CityFixture.write(world, older ? 8192 : 8191, 8192, older ? east : hospital, "20260401_000000_pt");
+            bothSides(CityUse.HEALTH, world, -40, 30, 75);
+            // One outline too, also when a world is opened again and the other side is asked first.
+            Set<String> outlines = new HashSet<>();
+            for (int[] order : new int[][]{{-40, 30}, {30, -40}}) {
+                CitySource source = source(world, true);
+                for (int x : order) {
+                    var found = source.query(x, 75, 4).buildings();
+                    assertEquals(1, found.size());
+                    outlines.add(found.getFirst().id() + Arrays.toString(found.getFirst().rings().getFirst()));
+                }
+            }
+            assertEquals(1, outlines.size(), outlines.toString());
+            // Saved worlds of older styles keep their two halves.
+            CitySource before = source(world, false);
+            assertNotEquals(before.query(-40, 75, 4).buildings().getFirst().id(), before.query(30, 75, 4).buildings().getFirst().id());
+        }
+    }
+
+    @Test void theArmsOfABuildingCutOffByATileEdgeAreNoBuildingsOfTheirOwn() throws Exception {
+        // A U open to the east. The next tile has only the ends of its arms, as two footprints; the smaller covers less than half.
+        int[] whole = {3990,100, 4110,100, 4110,112, 4010,112, 4010,130, 4110,130, 4110,160, 3990,160};
+        int[] thin = box(-64, 100, 14, 112), thick = box(-64, 130, 14, 160);
+        for (int height : new int[]{15, 30}) {
+            Path world = world(CityFixture.building(height, whole), CityFixture.join(CityFixture.building(height, thin), CityFixture.building(height, thick)));
+            Set<Long> ids = new HashSet<>();
+            for (int[] order : new int[][]{{-70, 1}, {1, -70}}) {
+                CitySource source = source(world, true);
+                for (int x : order) source.query(x, 55, 60).buildings().forEach(b -> ids.add(b.id()));
+                assertEquals(1, source.query(-70, 55, 90).buildings().size());
+            }
+            assertEquals(1, ids.size(), "height " + height);
+        }
+        // Two houses with a party wall, whose copies lap over each other where the cut was rounded, are still two.
+        Path row = world(CityFixture.join(CityFixture.building(9, box(4030, 100, 4110, 120)), CityFixture.building(9, box(4030, 120, 4094, 140))),
+                CityFixture.join(CityFixture.building(9, box(-64, 100, 14, 120)), CityFixture.building(9, box(-64, 119, -2, 140))));
+        for (int x : new int[]{-39, 1}) assertEquals(2, source(row, true).query(-39, 55, 50).buildings().size());
+        // Nor is a strip along the party wall, all that this tile has of the house next door, an arm of this one.
+        Path strip = world(CityFixture.building(9, box(4030, 100, 4110, 120)),
+                CityFixture.join(CityFixture.building(9, box(-64, 100, 14, 120)), CityFixture.building(9, box(-5, 118, 14, 120))));
+        assertEquals(2, source(strip, true).query(-39, 55, 50).buildings().size());
+    }
+
+    @Test void theBuildingsAloneAreTheSameAsWithTheRest() throws Exception {
+        byte[] west = CityFixture.join(CityFixture.building(9, box(4030, 100, 4110, 120)), CityFixture.road("", "residential", 3900, 90, 4160, 90));
+        Path world = world(west, CityFixture.join(CityFixture.building(9, box(-64, 100, 14, 120)), CityFixture.building(8, box(40, 100, 60, 130))));
+        for (int x = -60; x < 40; x += 9) {
+            CitySource source = source(world, true);
+            assertEquals(source.query(x, 50, 26).buildings().stream().map(CitySource.Building::id).toList(),
+                    source.buildings(x, 50, 26).stream().map(CitySource.Building::id).toList());
+        }
+    }
+
     @Test void identicalFootprintsShareEvidenceMappedOnOneSideOnly() throws Exception {
         // Small enough for both tiles to hold it whole, so joining changes nothing about its shape.
         byte[] west = CityFixture.building(30, box(4066, 100, 4126, 160)), east = CityFixture.building(30, box(-30, 100, 30, 160));

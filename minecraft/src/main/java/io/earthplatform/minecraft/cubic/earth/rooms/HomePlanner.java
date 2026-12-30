@@ -245,6 +245,9 @@ public final class HomePlanner {
             for (Furnisher furnisher : done) writeWalls(furnisher.layout, furnisher.stairs, furnisher.floor);
             writeStairs(done[0].stairs);
             for (Furnisher furnisher : done) furnisher.run();
+            for (int at = 0; at < site.size; at++) if (site.outerWall[at] && !passage[at])
+                for (int f = 0, lined = shape.lined(site.shapeIndex(at)) & ~site.windows[at]; f < floors; f++)
+                    if ((lined >> f & 1) != 0) for (int h = 1; h < shape.floorHeight(f); h++) put(f, h, at, HomeCell.WALL);
             return HomePlan.Reason.NONE;
         }
         return HomePlan.Reason.NO_ROOMS;

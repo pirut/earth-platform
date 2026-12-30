@@ -102,10 +102,13 @@ public final class CityFixture {
         return new Message().field(26,layer).toByteArray();
     }
 
-    public static void write(Path world, int x, int y, byte[] bytes) throws IOException {
+    public static void write(Path world, int x, int y, byte[] bytes) throws IOException { write(world, x, y, bytes, "20260101_000000_pt"); }
+
+    /** A tile saved from a given edition of the map. A world explored over months has several. */
+    public static void write(Path world, int x, int y, byte[] bytes, String edition) throws IOException {
         Path dir = Files.createDirectories(world.resolve("cities").resolve(CitySource.ID).resolve(Integer.toString(x)));
         try (var out = new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(dir.resolve(y + ".mvt.gz"))))) {
-            out.writeUTF("20260101_000000_pt");
+            out.writeUTF(edition);
             out.writeInt(bytes.length);
             out.write(bytes);
         }

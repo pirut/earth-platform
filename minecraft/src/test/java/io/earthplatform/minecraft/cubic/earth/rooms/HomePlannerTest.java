@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.earth.rooms;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -236,6 +237,235 @@ class HomePlannerTest {
             assertEquals(1, fronts[0], name);
         }
     }
+
+    @Test
+    void furnitureLeavesRoomToWalk() {
+        int rooms = 0, tight = 0;
+        for (HomeFixture home : planned()) {
+            HomePlan plan = plan(home);
+            HomeShape s = home.shape();
+            for (int f = 0; f < plan.floors(); f++) {
+                boolean[][] seen = new boolean[s.width][s.depth];
+                for (int z = 0; z < s.depth; z++) for (int x = 0; x < s.width; x++) {
+                    Room room = plan.room(s.minX + x, f, s.minZ + z);
+                    if (room == null || seen[x][z]) continue;
+                    ArrayDeque<int[]> queue = new ArrayDeque<>(List.of(new int[]{x, z}));
+                    seen[x][z] = true;
+                    int area = 0, full = 0, big = 0;
+                    Map<Furniture, Integer> has = new HashMap<>();
+                    while (!queue.isEmpty()) {
+                        int[] at = queue.remove();
+                        area++;
+                        int cell = plan.at(s.minX + at[0], f, 1, s.minZ + at[1]);
+                        if (HomeCell.element(cell) == Element.FURNITURE && HomeCell.furniture(cell) != Furniture.RUG && HomeCell.furniture(cell) != Furniture.BIG_RUG) {
+                            full++;
+                            has.merge(HomeCell.furniture(cell), 1, Integer::sum);
+                        }
+                        for (Side side : Side.values()) {
+                            int nx = at[0] + side.dx, nz = at[1] + side.dz;
+                            if (nx < 0 || nz < 0 || nx >= s.width || nz >= s.depth || seen[nx][nz] || plan.room(s.minX + nx, f, s.minZ + nz) != room) continue;
+                            seen[nx][nz] = true;
+                            queue.add(new int[]{nx, nz});
+                        }
+                    }
+                    rooms++;
+                    if (room.lounge()) assertFalse(has.containsKey(Furniture.BIG_TABLE), home.name() + " has a table that fills its living room");
+                    // What a room is no use without goes in all the same: a toilet, a sink and a stove, two chairs and a lamp's table.
+                    int must = has.getOrDefault(Furniture.TOILET, 0) + Math.min(1, has.getOrDefault(Furniture.SINK, 0)) + Math.min(1, has.getOrDefault(Furniture.STOVE, 0))
+                            + Math.min(2, has.getOrDefault(Furniture.CHAIR, 0)) + Math.min(1, has.getOrDefault(Furniture.SMALL_TABLE, 0)) + has.getOrDefault(Furniture.RAILING, 0)
+                            + (has.containsKey(Furniture.BED) ? 2 : 0);
+                    if (full * 2 > area) tight++;
+                    assertTrue(full * 2 <= area || full - must <= area / 2, home.name() + " floor " + f + ": a " + room + " of " + area + " blocks with furniture on " + full + " " + has);
+                }
+            }
+        }
+        System.out.println("Rooms more than half full: " + tight + " of " + rooms);
+        assertTrue(rooms > 5000 && tight * 25 < rooms, tight + " of " + rooms + " rooms are cramped");
+    }
+
+    /** From the front door one can walk to every flight of stairs and up to every piece, on a path one block wide. */
+    @Test
+    void everyPieceAndEveryFlightCanBeWalkedUpTo() {
+        int pieces = 0, flights = 0;
+        for (HomeFixture home : planned()) {
+            HomePlan plan = plan(home);
+            HomeShape s = home.shape();
+            HomeWalk walk = new HomeWalk(s, plan);
+            for (int f = 0; f < plan.floors(); f++) {
+                Map<List<Object>, Boolean> near = new HashMap<>();
+                for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                    int cell = plan.at(x, f, 1, z);
+                    if (HomeCell.element(cell) == Element.STAIR) {
+                        Side up = HomeCell.facing(cell);
+                        assertTrue(walk.reaches(x - up.dx, f, z - up.dz), home.name() + " has no way to the stairs on floor " + f);
+                        flights++;
+                    }
+                    if (HomeCell.element(cell) != Element.FURNITURE) continue;
+                    Furniture kind = HomeCell.furniture(cell);
+                    if (kind.walkable() || kind == Furniture.RAILING) continue;
+                    boolean beside = false;
+                    for (Side side : Side.values()) beside |= walk.reaches(x + side.dx, f, z + side.dz);
+                    int part = HomeCell.part(cell);
+                    Side facing = HomeCell.facing(cell);
+                    // One side of a double bed is enough.
+                    for (Side side : List.of(facing.left(), facing.right())) if (kind == Furniture.BED && plan.at(x + side.dx, f, 1, z + side.dz) == cell)
+                        for (Side next : Side.values()) beside |= walk.reaches(x + side.dx + next.dx, f, z + side.dz + next.dz);
+                    near.merge(List.of(kind, facing, x - kind.partX(facing, part), z - kind.partZ(facing, part)), beside, Boolean::logicalOr);
+                }
+                for (var piece : near.entrySet()) assertTrue(piece.getValue(), home.name() + " floor " + f + ": nobody gets to " + piece.getKey());
+                pieces += near.size();
+            }
+        }
+        System.out.println("Within reach of the front door: " + pieces + " pieces and " + flights + " flights of stairs");
+        assertTrue(pieces > 9000 && flights > 900);
+    }
+
+    @Test
+    void onlyTheStairsOpenAFloor() {
+        int[] n = new int[2];
+        for (List<HomeFixture> homes : List.of(HOMES, ENTRY_HOMES)) for (HomeFixture home : homes) {
+            HomePlan plan = (homes == HOMES ? PLANS : ENTRY_PLANS).get(home.index());
+            HomeShape s = home.shape();
+            each(s, plan, (x, f, h, z, cell) -> {
+                if (h != 0 || !s.inside(x, z)) return;
+                Element slab = HomeCell.element(cell);
+                // Empty means the floor block of the building.
+                if (slab == Element.EMPTY) {
+                    n[0]++;
+                    return;
+                }
+                boolean flight = false;
+                // Over the flight, and over the block in front of its first step.
+                for (int below = 1; f > 0 && below < plan.floorHeight(f - 1); below++) flight |= HomeCell.element(plan.at(x, f - 1, below, z)) == Element.STAIR;
+                for (Side side : Side.values()) if (f > 0) {
+                    int step = plan.at(x + side.dx, f - 1, 1, z + side.dz);
+                    flight |= HomeCell.element(step) == Element.STAIR && HomeCell.facing(step) == side;
+                }
+                if (slab == Element.OPENING) assertTrue(flight, home.name() + " has a hole in floor " + f + " at " + x + ", " + z);
+                else assertEquals(Element.STAIR, slab);
+                n[1]++;
+            });
+        }
+        assertTrue(n[0] > 100000 && n[1] > 5000, n[0] + " floor blocks, " + n[1] + " of stairs");
+    }
+
+    @Test
+    void kitchensHaveRoomInFrontOfTheCounter() {
+        int units = 0, kitchens = 0, narrow = 0;
+        Map<Room, Integer> tight = new EnumMap<>(Room.class);
+        Set<Furniture> worktop = EnumSet.of(Furniture.SINK, Furniture.STOVE, Furniture.COUNTER);
+        for (HomeFixture home : planned()) {
+            HomePlan plan = plan(home);
+            HomeShape s = home.shape();
+            HomeSurvey floor = new HomeSurvey(s, plan, 0);
+            for (int r = 0; r < floor.type.size(); r++) if (floor.type.get(r) == Room.KITCHEN) kitchens++;
+            for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                int cell = plan.at(x, 0, 1, z);
+                if (HomeCell.element(cell) != Element.FURNITURE || !worktop.contains(HomeCell.furniture(cell))) continue;
+                Side out = HomeCell.facing(cell);
+                units++;
+                for (int n = 1; n <= 2; n++) if (!HomeCell.passable(plan.at(x + out.dx * n, 0, 1, z + out.dz * n)) || plan.room(x + out.dx * n, 0, z + out.dz * n) == null) {
+                    assertEquals(2, n, home.name() + " has no floor before its worktop");
+                    narrow++;
+                    tight.merge(plan.room(x, 0, z), 1, Integer::sum);
+                }
+            }
+        }
+        System.out.println("Kitchens: " + kitchens + ", worktop blocks " + units + ", with a single block of floor in front " + narrow + " " + tight);
+        assertTrue(kitchens > 250 && units > 2000);
+        assertTrue(tight.getOrDefault(Room.KITCHEN, 0) <= .02 * units && narrow <= .04 * units, narrow + " of " + units + " " + tight);
+    }
+
+    @Test
+    void noBitOfWallStandsAboutForNothing() {
+        int walls = 0;
+        for (HomeFixture home : planned()) {
+            HomePlan plan = plan(home);
+            HomeShape s = home.shape();
+            for (int f = 0; f < plan.floors(); f++) {
+                HomeSurvey floor = new HomeSurvey(s, plan, f);
+                for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                    if (!s.inside(x, z) || HomeCell.element(plan.at(x, f, 1, z)) != Element.WALL) continue;
+                    walls++;
+                    Set<Integer> rooms = new HashSet<>();
+                    boolean held = false, touches = false;
+                    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+                        int px = x + dx, pz = z + dz, room = floor.at(px, pz);
+                        if (room >= 0) rooms.add(room);
+                        touches |= room >= 0 && (dx == 0 || dz == 0);
+                        // Beside a doorway or the stairs it has a purpose.
+                        held |= s.inside(px, pz) && room < 0 && HomeCell.passable(plan.at(px, f, 1, pz)) || HomeCell.element(plan.at(px, f, 1, pz)) == Element.DOOR
+                                || HomeCell.element(plan.at(px, f, 0, pz)) != Element.EMPTY || f + 1 < plan.floors() && HomeCell.element(plan.at(px, f + 1, 0, pz)) != Element.EMPTY;
+                    }
+                    assertTrue(held || !touches || rooms.size() > 1, home.name() + " floor " + f + " has a stray bit of wall at " + x + ", " + z);
+                }
+            }
+        }
+        assertTrue(walls > 10000, "only " + walls);
+    }
+
+    /** Every block beside the stair opening has a rail, unless people have to pass there. */
+    @Test
+    void theStairOpeningIsFencedOff() {
+        int fenced = 0, passed = 0;
+        for (HomeFixture home : planned()) {
+            HomePlan plan = plan(home);
+            HomeShape s = home.shape();
+            for (int f = 1; f < plan.floors(); f++) for (int z = s.minZ; z < s.minZ + s.depth; z++) for (int x = s.minX; x < s.minX + s.width; x++) {
+                if (plan.room(x, f, z) == null) continue;
+                boolean edge = false, needed = false;
+                for (Side side : Side.values()) {
+                    int px = x + side.dx, pz = z + side.dz, foot = plan.at(px, f, 1, pz), slab = plan.at(px, f, 0, pz);
+                    edge |= HomeCell.element(slab) == Element.OPENING;
+                    // The top of one flight, the foot of the next, both sides of a doorway, and in front of a wardrobe.
+                    needed |= HomeCell.element(foot) == Element.FURNITURE && HomeCell.facing(foot) == side.opposite() || HomeCell.element(slab) == Element.STAIR || HomeCell.element(foot) == Element.STAIR || HomeCell.element(foot) == Element.DOOR
+                            || s.inside(px, pz) && plan.room(px, f, pz) == null && HomeCell.passable(foot) && HomeCell.element(slab) == Element.EMPTY;
+                }
+                if (!edge) continue;
+                int cell = plan.at(x, f, 1, z);
+                if (HomeCell.element(cell) == Element.FURNITURE && !HomeCell.furniture(cell).walkable()) {
+                    fenced++;
+                    continue;
+                }
+                passed++;
+                assertTrue(needed || parts(s, plan, f, x, z), home.name() + " floor " + f + " has an open drop beside " + x + ", " + z + about(plan, f, x, z));
+            }
+        }
+        System.out.println("Beside stair openings: " + fenced + " blocks fenced off, " + passed + " left to walk on");
+        assertTrue(fenced > 500);
+    }
+
+    private static String about(HomePlan plan, int f, int x, int z) {
+        StringBuilder out = new StringBuilder();
+        for (int dz = -4; dz <= 4; dz++) {
+            out.append(" / ");
+            for (int dx = -4; dx <= 4; dx++) {
+                int foot = plan.at(x + dx, f, 1, z + dz), slab = plan.at(x + dx, f, 0, z + dz);
+                out.append(HomeCell.element(slab) == Element.OPENING ? "O" : HomeCell.element(slab) == Element.STAIR ? "T" : HomeCell.element(foot) == Element.FURNITURE
+                        ? HomeCell.furniture(foot).name().substring(0, 2) + HomeCell.facing(foot).name().charAt(0) : HomeCell.element(foot) == Element.AIR ? "." : HomeCell.element(foot).name().substring(0, 2)).append(' ');
+            }
+        }
+        return out.toString();
+    }
+
+    /** Whether the free floor of a room falls apart, or is gone, without one block. */
+    private static boolean parts(HomeShape s, HomePlan plan, int f, int x, int z) {
+        List<List<Integer>> next = new ArrayList<>();
+        for (Side side : Side.values()) if (free(plan, f, x + side.dx, z + side.dz)) next.add(List.of(x + side.dx, z + side.dz));
+        if (next.isEmpty()) return true;
+        Set<List<Integer>> seen = new HashSet<>(Set.of(next.getFirst()));
+        ArrayDeque<List<Integer>> queue = new ArrayDeque<>(seen);
+        while (!queue.isEmpty()) {
+            List<Integer> at = queue.remove();
+            for (Side side : Side.values()) {
+                List<Integer> to = List.of(at.get(0) + side.dx, at.get(1) + side.dz);
+                if (!to.equals(List.of(x, z)) && free(plan, f, to.get(0), to.get(1)) && seen.add(to)) queue.add(to);
+            }
+        }
+        return !seen.containsAll(next);
+    }
+
+    private static boolean free(HomePlan plan, int f, int x, int z) { return plan.room(x, f, z) != null && HomeCell.passable(plan.at(x, f, 1, z)); }
 
     @Test
     void homesHaveTheRoomsAndFurnitureOfHomes() {

@@ -8,6 +8,8 @@ final class Furnisher {
     private static final int FLUSH = 2;
     /** Prefers a window behind it. */
     private static final int VIEW = 4;
+    /** With {@link #FRONT}, leaves a second block free in front, to stand back from a worktop. */
+    private static final int DEEP = 8;
     private static final int TRIES = 6;
 
     final HomePlanner plan;
@@ -26,8 +28,15 @@ final class Furnisher {
     private int hung;
     private final int[] list, queue, seen;
     private int stamp, count, here;
+    /** Blocks of the room that furniture stands on. */
+    private int used;
+    /** The pieces in the room: corner block, facing, width and depth. */
+    private final int[] pieces = new int[256];
+    private int placed;
     private final int[] spots = new int[TRIES];
     private final float[] values = new float[TRIES];
+    /** Whether the piece being placed goes in however full the room is, and whether it is a rail, which nobody has to walk up to. */
+    private boolean needed, rail;
     /** Where the last piece went. */
     private int at;
     private Side facing;
@@ -65,7 +74,30 @@ final class Furnisher {
             if ((reached >> a & reached >> b & 1) != 0 && layout.from[a] != b && layout.from[b] != a && a > 0
                     && layout.type[a].open() && layout.type[b].open() && layout.contact(a, b) > 0 && dice.chance(.6f)) connect(a, b, false);
         for (int i : site.blocks) if (room[i] >= 0 && (reached >> room[i] & 1) == 0) room[i] = -1;
+        clearStubs();
         return true;
+    }
+
+    /** Gives bits of wall that part nothing, and hold no door, to the room they stand in. */
+    private void clearStubs() {
+        for (boolean more = true; more; ) {
+            more = false;
+            for (int i : site.blocks) {
+                if (room[i] >= 0 || layout.gap[i] || stairs.use[floor][i] != Stairs.NONE) continue;
+                int one = -1;
+                boolean needed = false;
+                for (int row = i - site.stride; row <= i + site.stride; row += site.stride) for (int c = row - 1; c <= row + 1; c++) {
+                    needed |= layout.gap[c] || stairs.use[floor][c] != Stairs.NONE || room[c] >= 0 && one >= 0 && room[c] != one;
+                    if (room[c] >= 0) one = room[c];
+                }
+                boolean touches = false;
+                for (int s : site.step) touches |= room[i + s] >= 0;
+                if (needed || !touches) continue;
+                room[i] = (byte) one;
+                layout.area[one]++;
+                more = true;
+            }
+        }
     }
 
     void run() {
@@ -75,9 +107,11 @@ final class Furnisher {
         for (int turn = 0; turn < 2; turn++) for (int k = 0; k < layout.reached; k++) {
             here = layout.order[k];
             if ((layout.type[here] == Room.KITCHEN || layout.type[here] == Room.DINING) != (turn == 0)) continue;
-            count = 0;
+            count = used = placed = 0;
             for (int i : site.blocks) if (room[i] == here) list[count++] = i;
-            if (here == 0) railings();
+            railings();
+            // They stand in nobody's way, so they don't count.
+            used = placed = 0;
             fill(layout.type[here]);
             lights();
         }
@@ -197,6 +231,10 @@ final class Furnisher {
             if (!free(c) || tall && byWindow(c)) return Float.NEGATIVE_INFINITY;
         }
         int clear = 0;
+        if ((flags & DEEP) != 0) for (int w = 0; w < width; w++) {
+            int back = cell + right * w + ahead * (depth + 1);
+            if (room[back - ahead] != here || room[back] != here || solid[back]) return Float.NEGATIVE_INFINITY;
+        }
         for (int w = 0; w < width; w++) {
             int back = cell + right * w - ahead, front = cell + right * w + ahead * depth;
             if (wall(back)) backed++;
@@ -212,13 +250,34 @@ final class Furnisher {
         return value;
     }
 
-    private boolean occupy(int cell, int f, int width, int depth, boolean tall, boolean front) {
+    /** Whether one can walk up to a piece from some side. */
+    private boolean within(int cell, int f, int width, int depth) {
         int ahead = site.step[f], right = site.step[f + 1 & 3];
+        for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) for (int s : site.step) {
+            int c = cell + right * w + ahead * d + s;
+            if (room[c] == here && !solid[c]) return true;
+        }
+        return false;
+    }
+
+    private boolean shutsOff() {
+        for (int k = 0; k < placed; k++) if (!within(pieces[k] >> 8, pieces[k] >> 6 & 3, pieces[k] >> 3 & 7, pieces[k] & 7)) return true;
+        return false;
+    }
+
+    /** Takes the blocks for a piece if the room can still be walked. Half of a small room stays free, so past that a piece is left out. */
+    private boolean occupy(int cell, int f, int width, int depth, boolean tall, boolean front) {
+        int ahead = site.step[f], right = site.step[f + 1 & 3], more = width * depth;
+        // A small living room is also the way through the house.
+        boolean narrow = count < 20 && layout.type[here].lounge();
+        if (used > 0 && !needed && (used + more) * (narrow ? 5 : 4) > count * 2) return false;
         for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) solid[cell + right * w + ahead * d] = true;
-        if (!whole()) {
+        if (!whole() || !rail && !within(cell, f, width, depth) || shutsOff()) {
             for (int w = 0; w < width; w++) for (int d = 0; d < depth; d++) solid[cell + right * w + ahead * d] = false;
             return false;
         }
+        used += more;
+        if (!rail && placed < pieces.length) pieces[placed++] = cell << 8 | f << 6 | width << 3 | depth;
         for (int w = 0; w < width; w++) {
             if (tall) for (int d = 0; d < depth; d++) high[cell + right * w + ahead * d] = true;
             if (front) keep[cell + right * w + ahead * depth] = true;
@@ -242,6 +301,14 @@ final class Furnisher {
         return true;
     }
 
+    /** For what a room is no use without, however small it is. */
+    private boolean must(Furniture kind, int flags) {
+        needed = true;
+        boolean placed = place(kind, flags);
+        needed = false;
+        return placed;
+    }
+
     /** Puts a one-block piece in a given block. */
     private boolean set(Furniture kind, int cell, Side side) {
         if (!free(cell) || kind.tall() && byWindow(cell) || !occupy(cell, side.ordinal(), 1, 1, kind.tall(), false)) return false;
@@ -260,7 +327,7 @@ final class Furnisher {
             case BEDROOM -> bedroom(area);
             case BATHROOM -> bathroom(area);
             case TOILET -> {
-                place(Furniture.TOILET, FRONT);
+                must(Furniture.TOILET, FRONT);
                 place(Furniture.BASIN, FRONT);
             }
             case KITCHEN -> {
@@ -316,14 +383,19 @@ final class Furnisher {
         for (int r = 0; r < layout.rooms; r++) if (layout.type[r].lounge()) layout.dining = r;
     }
 
-    /** Fences the stair opening off wherever a block behind the fence is left to walk on. */
+    /** Fences the stair opening off wherever that leaves the rest of the room to walk on. */
     private void railings() {
-        if (floor == 0) return;
-        for (int k = 0; k < count; k++) for (int s = 0; s < 4; s++) {
-            int c = list[k], behind = c - site.step[s];
-            if (site.inside[c + site.step[s]] && stairs.use[floor][c + site.step[s]] == Stairs.HOLE
-                    && room[behind] == here && !solid[behind] && set(Furniture.RAILING, c, Side.of(s))) break;
+        if (floor == 0 || here > 0) return;
+        needed = rail = true;
+        // Along a dead end only the last block can be fenced at first, then the one before it.
+        for (boolean more = true; more; ) {
+            more = false;
+            for (int k = 0; k < count; k++) for (int s = 0; s < 4; s++) {
+                int c = list[k];
+                more |= site.inside[c + site.step[s]] && stairs.use[floor][c + site.step[s]] == Stairs.HOLE && set(Furniture.RAILING, c, Side.of(s));
+            }
         }
+        needed = rail = false;
     }
 
     private void bed(boolean twin) {
@@ -356,12 +428,12 @@ final class Furnisher {
 
     private void bathroom(int area) {
         if (area >= 6) place(Furniture.BATH, FLUSH);
-        place(Furniture.TOILET, FRONT);
+        must(Furniture.TOILET, FRONT);
         place(Furniture.BASIN, FRONT);
         if (area >= 14) place(Furniture.PLANT, VIEW);
     }
 
-    /** Lays the units along the longest free wall, the sink under a window if there is one. */
+    /** Lays the units along the longest free wall with two blocks of floor in front, the sink under a window if there is one. */
     private void kitchen(int most) {
         int start = -1, way = 0, length = 0;
         float best = 0;
@@ -390,16 +462,17 @@ final class Furnisher {
             if (hot != wet) stove = unitAt(Furniture.STOVE, start + right * hot, side);
             if (length >= 4 && cold != wet) fridge = !byWindow(start + right * cold) && unitAt(Furniture.FRIDGE, start + right * cold, side);
             for (int n = 0; n < length; n++) unitAt(Furniture.COUNTER, start + right * n, side);
+            for (int n = 0; n < length; n++) if (solid[start + right * n]) keep[start + right * n + ahead * 2] = true;
         }
-        if (!sink) place(Furniture.SINK, FRONT | VIEW);
-        if (!stove) place(Furniture.STOVE, FRONT);
+        if (!sink && !must(Furniture.SINK, FRONT | DEEP | VIEW)) must(Furniture.SINK, FRONT | VIEW);
+        if (!stove && !must(Furniture.STOVE, FRONT | DEEP)) must(Furniture.STOVE, FRONT);
         if (!fridge) place(Furniture.FRIDGE, FRONT);
-        if (length < 4) place(Furniture.COUNTER, FRONT);
+        if (length < 4) place(Furniture.COUNTER, FRONT | DEEP);
     }
 
     private boolean unit(int cell, int f) {
-        int front = cell + site.step[f];
-        return free(cell) && wall(cell - site.step[f]) && room[front] == here && !solid[front];
+        int front = cell + site.step[f], back = front + site.step[f];
+        return free(cell) && wall(cell - site.step[f]) && room[front] == here && !solid[front] && room[back] == here && !solid[back];
     }
 
     private boolean unitAt(Furniture kind, int cell, Side side) {
@@ -435,7 +508,8 @@ final class Furnisher {
 
     private boolean table() {
         int area = layout.area[here];
-        return area >= 30 && dine(Furniture.BIG_TABLE) || area >= 10 && dine(Furniture.TABLE) || dine(Furniture.SMALL_TABLE);
+        // The big one would fill a living room, and only suits a dining room.
+        return area >= 30 && !layout.type[here].lounge() && dine(Furniture.BIG_TABLE) || area >= 10 && dine(Furniture.TABLE) || dine(Furniture.SMALL_TABLE);
     }
 
     /** Stands a table where the most chairs fit round it, with a chair at each free side. */
@@ -466,22 +540,32 @@ final class Furnisher {
         }
         if (spot < 0 || !occupy(spot, way, kind.width, kind.depth, false, false)) return false;
         Side side = Side.of(way);
-        int ahead = site.step[way], right = site.step[way + 1 & 3], chairs = 0;
+        int ahead = site.step[way], right = site.step[way + 1 & 3], chairs = 0, most = layout.type[here].lounge() ? 4 : 6;
         for (int d = 0; d < kind.depth; d++) {
-            if (set(Furniture.CHAIR, spot - right + ahead * d, side.right())) chairs++;
-            if (set(Furniture.CHAIR, spot + right * kind.width + ahead * d, side.left())) chairs++;
+            if (chair(spot - right + ahead * d, side.right(), chairs)) chairs++;
+            if (chair(spot + right * kind.width + ahead * d, side.left(), chairs)) chairs++;
         }
-        for (int w = 0; w < kind.width && chairs < 6; w++) {
-            if ((chairs < 2 || dice.chance(.5f)) && set(Furniture.CHAIR, spot + right * w - ahead, side)) chairs++;
-            if ((chairs < 2 || dice.chance(.5f)) && set(Furniture.CHAIR, spot + right * w + ahead * kind.depth, side.opposite())) chairs++;
+        for (int w = 0; w < kind.width && chairs < most; w++) {
+            if ((chairs < 2 || dice.chance(.5f)) && chair(spot + right * w - ahead, side, chairs)) chairs++;
+            if ((chairs < 2 || dice.chance(.5f)) && chair(spot + right * w + ahead * kind.depth, side.opposite(), chairs)) chairs++;
         }
         if (chairs == 0) {
             // A table nobody can sit at is no dining table.
             for (int w = 0; w < kind.width; w++) for (int d = 0; d < kind.depth; d++) solid[spot + right * w + ahead * d] = false;
+            used -= kind.width * kind.depth;
+            placed--;
             return false;
         }
         write(kind, spot, side);
         return true;
+    }
+
+    /** A table is no use with fewer than two chairs. */
+    private boolean chair(int cell, Side side, int others) {
+        needed = others < 2;
+        boolean placed = set(Furniture.CHAIR, cell, side);
+        needed = false;
+        return placed;
     }
 
     /** Lays a rug on open floor, as near the middle of the room as it goes. */

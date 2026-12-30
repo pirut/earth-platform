@@ -1,5 +1,6 @@
 package io.earthplatform.minecraft.cubic.earth;
 
+import io.earthplatform.minecraft.cubic.earth.rooms.Element;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomeCell;
 import io.earthplatform.minecraft.cubic.earth.rooms.HomePlan;
 import io.earthplatform.minecraft.cubic.earth.rooms.Mount;
@@ -61,9 +62,8 @@ class CityRooms {
     @Nullable final HomePlan plan;
     private final Block wall, bed, carpet, plant, seat, steps;
     private final Wood wood;
-    /** For {@link RoomPlans}, which guards them. */
-    boolean kept, used;
-    long awaitedUntil;
+    /** For {@link RoomPlans}, which guards it. */
+    boolean kept;
 
     CityRooms(CityBuilding building) { this(building, building.home ? building.takeStart().plan() : null); }
 
@@ -104,6 +104,8 @@ class CityRooms {
         // The outer wall has the front door already, for every view. Where nothing is planned, as another building's footprint
         // overlaps, and in what is left between the top ceiling and the roof, no dark space stays behind for monsters.
         if (floor >= plan.floors() || !plan.inside(s.x(), s.z())) {
+            // Nobody outside can see the wall between two homes.
+            if (shellWall && s.door() == 0 && HomeCell.element(plan.at(s.x(), floor, height, s.z())) == Element.WALL) return wall.defaultBlockState();
             BlockState shell = s.shell(y);
             return !shellWall && above > 0 && shell.isAir() ? wall.defaultBlockState() : shell;
         }
@@ -114,7 +116,7 @@ class CityRooms {
             case EMPTY -> (height == 0 ? building.floor() : AIR).defaultBlockState();
             case AIR, OPENING, PASSAGE -> AIR.defaultBlockState();
             case WALL -> this.wall.defaultBlockState();
-            case GLASS -> building.glazing().defaultBlockState();
+            case GLASS -> building.pane(height).defaultBlockState();
             case DOOR -> CityHome.doorState(wood.door, cell);
             case STAIR -> facing(steps, CityHome.compass(cell));
             case LIGHT -> HomeCell.mount(cell) == Mount.WALL ? facing(WALL_TORCH, CityHome.compass(cell))

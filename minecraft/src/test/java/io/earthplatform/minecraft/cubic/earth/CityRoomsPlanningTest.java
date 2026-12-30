@@ -266,6 +266,95 @@ class CityRoomsPlanningTest {
         assertEquals(homes, town.plans.get(), "each once");
     }
 
+    /** Three homes in one cube, on a worker's plan. */
+    private static CityPlan row(Town town) {
+        List<Building> street = new ArrayList<>();
+        for (int i = 0; i < 3; i++) street.add(new Building(i + 1, List.of(new double[]{i*4,0, i*4+4,0, i*4+4,12, i*4,12}), 9, 0, ""));
+        java.util.Map<Long, CityBuilding> made = new java.util.concurrent.ConcurrentHashMap<>();
+        return CompletableFuture.supplyAsync(() -> CityPlan.build(0, 0, 1, town, new CitySource.Features(street, List.of()),
+                b -> made.computeIfAbsent(b.id(), id -> new CityBuilding(b, 1234, town)))).join();
+    }
+
+    @Test void onlyACubeThatHasToComeBackKeepsRoomsWaiting() {
+        Town town = new Town();
+        town.arrived.countDown();
+        town.kept = new RoomPlans(RoomPlans.LIMIT);
+        CityPlan plan = row(town);
+        // Workers have made all rooms already, so the server's cube is made at once.
+        CompletableFuture.runAsync(() -> plan.rooms(64, 79)).join();
+        assertEquals(3, plan.rooms(64, 79).size());
+        assertEquals(0, town.kept.awaitedBytes(), "nobody waits for these");
+        town.kept.shed();
+        assertEquals(0, town.kept.size());
+
+        Town other = new Town();
+        other.arrived.countDown();
+        other.kept = new RoomPlans(RoomPlans.LIMIT);
+        CityPlan later = row(other);
+        assertThrowsExactly(MissingTerrainException.class, () -> later.rooms(64, 79));
+        other.work();
+        long waiting = other.kept.awaitedBytes();
+        assertTrue(waiting > 0);
+        other.kept.shed();
+        assertEquals(waiting, other.kept.bytes(), "they stay for the cube that comes back");
+        List<CityRooms> made = later.rooms(64, 79);
+        assertEquals(3, made.size());
+        other.kept.release(made);
+        assertEquals(0, other.kept.awaitedBytes());
+        assertEquals(3, other.kept.size(), "the next cube can use them");
+        other.kept.shed();
+        assertEquals(0, other.kept.bytes());
+        assertEquals(3, other.plans.get());
+    }
+
+    @Test void waitingRoomsHaveAShareAndTheLastOneAlwaysFits() {
+        Town town = new Town();
+        RoomPlans plans = new RoomPlans(1000, 400);
+        List<CityRooms> all = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            CityRooms next = sized(town, i, 100);
+            all.add(next);
+            plans.await(next);
+            assertTrue(plans.awaitedBytes() <= 400 && plans.bytes() <= 1000, plans.awaitedBytes() + " of " + plans.bytes());
+            assertTrue(next.kept);
+        }
+        plans.shed();
+        assertEquals(400, plans.bytes(), "all but what the server waits for");
+        for (int i = 36; i < 40; i++) assertTrue(all.get(i).kept);
+        CityRooms huge = sized(town, 99, 5000);
+        plans.await(huge);
+        plans.shed();
+        assertTrue(huge.kept, "or it would be planned over and over");
+        // Homes in use push out neither it nor each other's last.
+        CityRooms used = sized(town, 100, 200);
+        plans.use(used);
+        assertTrue(huge.kept && used.kept);
+        plans.release(List.of(huge));
+        plans.use(used);
+        assertFalse(huge.kept);
+        assertEquals(200, plans.bytes());
+    }
+
+    @Test void waitingRoomsCostTheOthersNoTime() {
+        Town town = new Town();
+        CityBuilding home = town.building(1);
+        // Past the limit with rooms that must not go: looking for one to drop has to be quick.
+        RoomPlans plans = new RoomPlans(1, Long.MAX_VALUE);
+        int[] asked = new int[1];
+        for (int i = 0; i < 4000; i++) plans.await(new CityRooms(home, null) {
+            @Override int bytes() { asked[0]++; return 100; }
+        });
+        asked[0] = 0;
+        for (int i = 0; i < 1000; i++) plans.use(new CityRooms(home, null) {
+            @Override int bytes() { return 100; }
+        });
+        assertEquals(4001, plans.size());
+        assertEquals(0, asked[0]);
+        long start = System.nanoTime();
+        for (int i = 0; i < 20000; i++) plans.use(new CityRooms(home, null));
+        assertTrue(System.nanoTime() - start < 2_000_000_000L, "every use walks the whole list");
+    }
+
     @Test void aWorkerHoldsTheRoomsItIsUsing() {
         Town town = new Town();
         town.arrived.countDown();
