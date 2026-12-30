@@ -6,6 +6,8 @@ import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.LongHeapPriorityQueue;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.util.Mth;
@@ -38,7 +40,7 @@ final class EarthTide {
         tiles.shed();
         squares.shed();
         joined.shed();
-        charts.shed();
+        synchronized (charts) { charts.clear(); }
     }
 
     private static long key(int row, int column) { return (long) row << 32 | column & 0xFFFFFFFFL; }
@@ -206,14 +208,16 @@ final class EarthTide {
     /** Follows the coarse map's shortest way to the unmapped sea first, over squares the finest pixels show to be all water. */
     private boolean search(int row, int column) {
         int chartRow = row / CHART, chartColumn = column / CHART, top = chartRow * CHART - AROUND, left = chartColumn * CHART - AROUND;
-        short[] chart = chart(chartRow, chartColumn);
+        byte[] chart = chart(chartRow, chartColumn);
         BitSet seen = new BitSet(chart.length);
         LongHeapPriorityQueue queue = new LongHeapPriorityQueue();
         int start = (row - top) * WIDE + column - left;
         seen.set(start);
-        if (chart[start] >= 0) queue.enqueue((long) chart[start] << 32 | start);
+        // Counted from the start, whose own way may be any length: what matters is which square is nearer.
+        if (chart[start] >= 0) queue.enqueue((long) FARTHEST << 32 | start);
         for (int read = 0; !queue.isEmpty() && read < SEARCH; read++) {
-            int k = (int) queue.dequeueLong(), i = k % WIDE, j = k / WIDE;
+            long first = queue.dequeueLong();
+            int k = (int) first, i = k % WIDE, j = k / WIDE;
             byte kind = square(top + j, Math.floorMod(left + i, 360 * PER / SQUARE));
             if (kind == UNMAPPED) return true;
             if (kind == LAND) continue;
@@ -221,17 +225,20 @@ final class EarthTide {
                 int a = i + (side == 0 ? 1 : side == 1 ? -1 : 0), b = j + (side == 2 ? 1 : side == 3 ? -1 : 0), next = b * WIDE + a;
                 if (a < 0 || b < 0 || a >= WIDE || b >= WIDE || chart[next] < 0 || seen.get(next)) continue;
                 seen.set(next);
-                queue.enqueue((long) chart[next] << 32 | next);
+                // Side by side ways differ by one square at most, so three remainders tell which is shorter.
+                queue.enqueue((first >>> 32) + Math.floorMod(chart[next] - chart[k] + 1, 3) - 1 << 32 | next);
             }
         }
         return false;
     }
 
     /** The overview with one pixel to a square; squares across a chart, as far as it looks round itself, and in all. */
-    private static final int OVERVIEW = 5, CHART = 128, AROUND = 512, WIDE = CHART + 2 * AROUND;
-    /** At most 21 MB; one serves some 38 km of coast. */
-    private final RotatingCache<Long, short[]> charts = new RotatingCache<>(8);
-    private final ConcurrentHashMap<Long, CompletableFuture<short[]>> chartsInFlight = new ConcurrentHashMap<>();
+    private static final int OVERVIEW = 5, CHART = 128, AROUND = 512, WIDE = CHART + 2 * AROUND, FARTHEST = WIDE * WIDE;
+    /** The charts used last, 1.3 MB each; one serves some 38 km of coast. A {@link RotatingCache} would keep at least 32. */
+    private final LinkedHashMap<Long, byte[]> charts = new LinkedHashMap<>(16, 0.75F, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Long, byte[]> eldest) { return size() > 8; }
+    };
+    private final ConcurrentHashMap<Long, CompletableFuture<byte[]>> chartsInFlight = new ConcurrentHashMap<>();
 
     private int coarse(int row, int column) {
         if (row < 0 || row >= 180 * PER / SQUARE) return WorldCoverSource.SNOW_AND_ICE;
@@ -246,24 +253,27 @@ final class EarthTide {
         return chart(chartRow, chartColumn)[(row - chartRow * CHART + AROUND) * WIDE + column - chartColumn * CHART + AROUND] >= 0;
     }
 
-    private short[] chart(int row, int column) {
-        short[] known = charts.get(key(row, column));
-        if (known != null) return known;
-        return RotatingCache.singleFlight(chartsInFlight, key(row, column), () -> {
-            short[] chart = charts.get(key(row, column));
-            if (chart == null) charts.putIfAbsent(key(row, column), chart = computeChart(row, column));
+    private byte[] chart(int row, int column) {
+        byte[] known;
+        synchronized (charts) { known = charts.get(key(row, column)); }
+        return known != null ? known : RotatingCache.singleFlight(chartsInFlight, key(row, column), () -> {
+            byte[] chart;
+            synchronized (charts) { chart = charts.get(key(row, column)); }
+            if (chart != null) return chart;
+            chart = computeChart(row, column);
+            synchronized (charts) { charts.put(key(row, column), chart); }
             return chart;
         });
     }
 
-    /** Squares from each square to the unmapped sea by the coarse map, or -1 where none joins it in the chart. */
-    private short[] computeChart(int row, int column) {
-        short[] chart = new short[WIDE * WIDE];
+    /** How many squares each square is from the unmapped sea by the coarse map, modulo 3, or -1 where it does not join it in the chart. */
+    private byte[] computeChart(int row, int column) {
+        byte[] chart = new byte[WIDE * WIDE];
         IntArrayFIFOQueue queue = new IntArrayFIFOQueue(4 * WIDE);
         for (int j = 0; j < WIDE; j++) for (int i = 0; i < WIDE; i++) {
             int code = coarse(row * CHART - AROUND + j, column * CHART - AROUND + i), k = j * WIDE + i;
             // -2 is water no way has been found for yet.
-            chart[k] = (short) (code == WorldCoverSource.NO_DATA ? 0 : code == WorldCoverSource.WATER ? -2 : -1);
+            chart[k] = (byte) (code == WorldCoverSource.NO_DATA ? 0 : code == WorldCoverSource.WATER ? -2 : -1);
             if (chart[k] == 0) queue.enqueue(k);
         }
         while (!queue.isEmpty()) {
@@ -272,7 +282,7 @@ final class EarthTide {
                 if (side == 0 && i == WIDE - 1 || side == 1 && i == 0) continue;
                 int next = k + (side == 0 ? 1 : side == 1 ? -1 : side == 2 ? WIDE : -WIDE);
                 if (next < 0 || next >= chart.length || chart[next] != -2) continue;
-                chart[next] = (short) Math.min(Short.MAX_VALUE, chart[k] + 1);
+                chart[next] = (byte) ((chart[k] + 1) % 3);
                 queue.enqueue(next);
             }
         }

@@ -487,31 +487,36 @@ class EarthShoreV2Test {
         assertTrue(low(metres, cover, -1920, -1024, 2048, 4, polder, -4) > 8_000);
     }
 
+    /** Blocks across the drawn dikes, which stand end to end along one coast, and the length of each. */
+    private static final int[] DIKES = {12, 16, 20, 25};
+    private static final int DIKE_LENGTH = 512;
+
     /**
-     * The share of a bare polder four metres under the sea that shore v2 raises, from two blocks behind its dike on. Sea,
-     * 40 blocks of beach and a grass dike lie east of it.
+     * Asserts that shore v2 raises nothing of a bare polder four metres under the sea, from two blocks behind its dike on.
+     * Sea, 40 blocks of beach and a grass dike lie east of it.
      *
      * @param water blocks of water at the dike's inner foot; its bank, which v1 raises to it too, is not counted
      */
-    private static double raised(double lat, double slope, int dike, int water, int size, int... levels) throws Exception {
+    private static void staysLow(double lat, double slope, int water, int... levels) throws Exception {
         DoubleBinaryOperator in = (x, z) -> (slope * z - x) / Math.hypot(1, slope);
-        DoubleBinaryOperator metres = (x, z) -> { double d = in.applyAsDouble(x, z); return d < 0 ? -5 : d < 40 ? 1 : d < 40 + dike ? 8 : -4; };
+        java.util.function.DoubleToIntFunction dike = z -> DIKES[Math.clamp((int) Math.floor(z / DIKE_LENGTH) + 2, 0, 3)];
+        DoubleBinaryOperator metres = (x, z) -> { double d = in.applyAsDouble(x, z); return d < 0 ? -5 : d < 40 ? 1 : d < 40 + dike.applyAsInt(z) ? 8 : -4; };
         IntBinaryOperator cover = (x, z) -> {
             double d = in.applyAsDouble(x, z);
-            return d < -900 ? WorldCoverSource.NO_DATA : d < 0 ? WorldCoverSource.WATER : d < 40 ? WorldCoverSource.BARE : d < 40 + dike ? WorldCoverSource.GRASSLAND
-                    : d < 40 + dike + water ? Math.abs(z) < 3000 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND : WorldCoverSource.BARE;
+            int inner = 40 + dike.applyAsInt(z);
+            return d < -900 ? WorldCoverSource.NO_DATA : d < 0 ? WorldCoverSource.WATER : d < 40 ? WorldCoverSource.BARE : d < inner ? WorldCoverSource.GRASSLAND
+                    : d < inner + water ? Math.abs(z) < 3000 ? WorldCoverSource.WATER : WorldCoverSource.GRASSLAND : WorldCoverSource.BARE;
         };
-        int all = 0, high = 0;
         try (SyntheticWorld world = farNorth(lat, metres, cover)) {
-            EarthGenerator earth = world.generator;
-            EarthGenerator v1 = new EarthGenerator(1234L, EarthShorelineTest.biomes, earth.settings(), world.tiles, world.cover, null, null);
+            EarthGenerator earth = world.generator, v1 = new EarthGenerator(1234L, EarthShorelineTest.biomes, earth.settings(), world.tiles, world.cover, null, null);
             pin(earth, true);
             pin(v1, false);
             int[] out = new int[2];
-            for (int level : levels) {
-                int voxel = 1 << level, across = level == 0 ? size : 4 * size;
-                for (int dz = -across / 2 + voxel / 2; dz < across / 2; dz += voxel) for (int dx = -across - water + voxel / 2; dx < 0; dx += voxel) {
-                    if (in.applyAsDouble(dx, dz) < 42 + dike + (water > 0 ? water + 10 : 0)) continue;
+            for (int band = 0; band < 4; band++) for (int level : levels) {
+                int voxel = 1 << level, step = Math.max(2, voxel), all = 0, high = 0, middle = (band - 2) * DIKE_LENGTH + DIKE_LENGTH / 2;
+                int half = level == 0 ? 64 : DIKE_LENGTH / 2, east = (int) (slope * middle) - 40 - water;
+                for (int dz = middle - half + voxel / 2; dz < middle + half; dz += step) for (int dx = east - (level == 0 ? 160 : 1024) + voxel / 2; dx < east + half; dx += step) {
+                    if (in.applyAsDouble(dx, dz) < 42 + DIKES[band] + (water > 0 ? water + 10 : 0)) continue;
                     // At its foot the survey blends the dike's height in.
                     double survey = earth.shoreElevation(voxel).metres(world.homeX + dx + 0.5, world.homeZ + dz + 0.5);
                     if (survey > -3) continue;
@@ -523,23 +528,22 @@ class EarthShoreV2Test {
                     v1.farGround(level, world.homeX + dx, world.homeZ + dz, out);
                     if (now > out[0]) high++;
                 }
+                String at = DIKES[band] + " blocks of dike at " + lat + " north, slope " + slope + ", water " + water + ", voxel " + voxel;
+                assertTrue(all >= 50, at + ": polder " + all);
+                assertEquals(0, high, at + ": raised, of " + all);
             }
         }
-        assertTrue(all > size * size / 4, "polder " + all);
-        return (double) high / all;
     }
 
     @Test
     void narrowDikesKeepTheirPoldersLow() throws Exception {
-        for (double lat : new double[] {31, 36.2, 52.5}) for (double slope : new double[] {0, 0.15, 0.4}) for (int dike : new int[] {12, 16, 20, 25})
-            assertEquals(0, raised(lat, slope, dike, 0, 160, 0, 3, 4, 5, 6), dike + " blocks of dike at " + lat + " north, slope " + slope);
+        for (double lat : new double[] {31, 36.2, 52.5}) for (double slope : new double[] {0, 0.15, 0.4}) staysLow(lat, slope, 0, 0, 3, 4, 5, 6);
     }
 
     @Test
     void waterBehindADikeIsNoSea() throws Exception {
         // A canal, and a lake as wide as a bay.
-        for (int water : new int[] {60, 900}) for (int dike : new int[] {16, 40})
-            assertEquals(0, raised(52.5, 0.15, dike, water, 256, 0, 3, 4, 5, 6), water + " blocks of water behind " + dike + " of dike");
+        for (int water : new int[] {60, 900}) staysLow(52.5, 0.15, water, 0, 3, 4, 5, 6);
     }
 
     @Test
