@@ -64,9 +64,36 @@ class EarthForestLooksTest {
                 int[] older = grit(field, field.generator(1, (cx, cz) -> 12), voxel), newer = grit(field, field.generator(2, (cx, cz) -> 12), voxel);
                 assertTrue(newer[0] > 500 && newer[0] < 2000, "grit " + newer[0] + " of 4096 at voxel " + voxel);
                 assertTrue(older[1] * 4 > older[0], "a grain to each column: " + older[1] + " of " + older[0]);
-                assertEquals(0, newer[1], "ones and twos at voxel " + voxel);
+                assertTrue(newer[1] * 10 <= newer[0], "ones and twos at voxel " + voxel + ": " + newer[1] + " of " + newer[0]);
             }
         }
+    }
+
+    /** Grit that each size of voxel rolled anew agreed near and far only by chance, and moved as detail loaded. */
+    @Test void gritLiesAtTheSamePlacesNearAndFar() throws Exception {
+        try (Forest field = new Forest(46.61, 12.30, 0, 8, 1400, ClimateSource.DFC, WorldCoverSource.MOSS_AND_LICHEN,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = field.generator(2, (cx, cz) -> 12);
+            for (int voxel = 2; voxel <= 8; voxel *= 2) {
+                int near = 0, far = 0, same = 0, places = 0;
+                for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
+                    int bx = field.x + x * 8, bz = field.z + z * 8;
+                    boolean fine = isGrit(earth, bx, bz, 1), coarse = isGrit(earth, bx, bz, voxel);
+                    near += fine ? 1 : 0;
+                    far += coarse ? 1 : 0;
+                    same += fine == coarse ? 1 : 0;
+                    places++;
+                }
+                String found = " near " + near + ", far " + far + ", same " + same + " of " + places;
+                assertTrue(near * 100 > places * 14 && near * 100 < places * 28, "about one column in five near by:" + found);
+                assertTrue(far * 100 > places * 12 && far * 100 < places * 28, "and about as many at voxel " + voxel + ":" + found);
+                assertTrue(same * 100 > places * 90, "at the same places at voxel " + voxel + ":" + found);
+            }
+        }
+    }
+
+    private static boolean isGrit(EarthGenerator earth, int x, int z, int voxel) {
+        return earth.surface(x, z, earth.surfaceY(x, z), Integer.MIN_VALUE, 0, voxel, null).top().is(Blocks.GRAVEL);
     }
 
     /** Gravel in 64 by 64 voxels, and how much of it lies in groups of one or two clear of the edge. */

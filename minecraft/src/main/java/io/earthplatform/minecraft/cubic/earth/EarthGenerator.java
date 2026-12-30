@@ -6470,10 +6470,15 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The rise per run over {@link #BROAD} blocks each way, in the units of a column's steepness. */
     double broadSteep(int x, int z) {
+        return steepOver(x, z, BROAD);
+    }
+
+    /** The rise per run over {@code reach} blocks each way, in the units of a column's steepness. */
+    private double steepOver(int x, int z, int reach) {
         GlobalElevation dem = elevation[zoom(1)];
-        double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
-        double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
-        return (Math.abs(dx) + Math.abs(dz)) / BROAD / 2.4;
+        double dx = dem.metres(x + 0.5 + reach, z + 0.5) - dem.metres(x + 0.5 - reach, z + 0.5);
+        double dz = dem.metres(x + 0.5, z + 0.5 + reach) - dem.metres(x + 0.5, z + 0.5 - reach);
+        return (Math.abs(dx) + Math.abs(dz)) / reach / 2.4;
     }
 
     /**
@@ -7262,10 +7267,12 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean cliff = steep > 1.25;
         // Rock breaks out of steep slopes in outcrops and ledges a few metres across, more of it the steeper they are,
         // rather than in single blocks speckled through the cover. Evaluated lazily only when steep > 0.8.
-        // In forest v2's open mountain ground they follow the slope over a few blocks: by each column's own step, stone
-        // and grass took turns along every terrace.
-        double ribs = forestV2 && voxel < BROAD && (code == WorldCoverSource.GRASSLAND || code == WorldCoverSource.MOSS_AND_LICHEN)
-                ? broadSteep(x, z) * OPEN_RIBS : steep;
+        // On forest v2's thin mountain turf and lichen they follow the slope over a few blocks: by each column's own step,
+        // stone and grass took turns along every terrace. Ground with hardly any step is left alone, and a quick stand-in
+        // reads no finer heights than its own level's.
+        double ribs = forestV2 && voxel < BROAD && steep > 0.4 && !quick()
+                && (code == WorldCoverSource.MOSS_AND_LICHEN || code == WorldCoverSource.GRASSLAND && thinTurf(local, y) > 0)
+                ? steepOver(x, z, RIB) * OPEN_RIBS : steep;
         double crag = ribs > 0.8 || steep > 0.8 ? patches.getValue(x / 11.0 + 3.3, z / 11.0 - 9.1) : 0.0;
         BlockState rocky = ribs > 0.8 && crag < (ribs - 0.8) * 1.6 - 0.2 ? STONE : null;
         // Patches tens of metres across: clearings, rock and scree that the 10 m map averages away.
@@ -7589,11 +7596,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (cliff || rocky != null && t < -2) return rock(x, z, y, voxel);
                 if (moor) return moor(code, x, z, local, patch, roll, rocky, voxel, modded);
                 BlockState top = rocky != null ? rocky : patch > 0.2 ? MOSS : roll < 30 ? GRAVEL : GRASS;
-                if (forestV2 && rocky == null) {
-                    // Grit in groups: a number to each patch of columns, not to each column.
-                    long at = patchOfColumns(x, z, voxel);
-                    top = Math.floorMod(mix((int) (at >> 32), 0x47524954L, (int) at), 100L) < 21 ? GRAVEL : patch > 0.2 ? MOSS : GRASS;
-                }
+                if (forestV2 && rocky == null) top = grit(x, z, voxel) ? GRAVEL : patch > 0.2 ? MOSS : GRASS;
                 // Arctic tundra lies under snow; high mountain lichen fields, warm for a few weeks each summer, mostly do not.
                 boolean snowy = coldSnowy(x, z, local);
                 return new Surface(snowy ? snowyPlains : modded.tundra, top, DIRT, 0, 0, 0, top == GRASS ? 200 : 0, top == GRASS ? 230 : 0, false);
@@ -7884,17 +7887,43 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /**
-     * The column that answers for a forest v2 patch of ground, as x in the high half and z in the low. A patch is three
-     * voxels by two, and each row of them is shifted by up to two, so that they make no grid. With an answer to each
-     * column, single stones lay among the grass like the squares of a chessboard.
+     * The column that answers for a forest v2 patch of ground, as x in the high half and z in the low: the nearest of
+     * one point thrown into each cell two and a half voxels wide, so that patches are ragged and lie in no rows. With an
+     * answer to each column, single stones lay among the grass like the squares of a chessboard.
      */
     private long patchOfColumns(int x, int z, int voxel) {
-        int row = Math.floorDiv(z, 2 * voxel), shift = (int) Math.floorMod(mix(row, 0x54555250L, 0), 3) * voxel;
-        int px = Math.floorDiv(x + shift, 3 * voxel) * 3 * voxel - shift + 3 * voxel / 2, pz = row * 2 * voxel + voxel;
-        return (long) px << 32 | pz & 0xFFFFFFFFL;
+        double cell = 2.5 * voxel;
+        int cx = (int) Math.floor(x / cell), cz = (int) Math.floor(z / cell);
+        double nearest = Double.MAX_VALUE, px = x, pz = z;
+        for (int i = cx - 1; i <= cx + 1; i++) for (int j = cz - 1; j <= cz + 1; j++) {
+            long h = mix(i, 0x54555250L, j);
+            double atX = (i + (h >>> 40) * 0x1.0p-24) * cell, atZ = (j + (h >>> 16 & 0xFFFFFF) * 0x1.0p-24) * cell;
+            double far = (atX - x) * (atX - x) + (atZ - z) * (atZ - z);
+            if (far < nearest) {
+                nearest = far;
+                px = atX;
+                pz = atZ;
+            }
+        }
+        return (long) Math.floor(px) << 32 | (long) Math.floor(pz) & 0xFFFFFFFFL;
     }
 
-    /** What the slope over a few blocks, gentler than the block steps it sums up, is raised by to leave forest v2 as much rock as before. */
+    /**
+     * Whether grit lies on a lichen field, from noise in world coordinates, so that near and far have it at the same places.
+     * Its fine part, which only roughens the edges, fades out where the voxels are too coarse to show it.
+     */
+    private boolean grit(int x, int z, int voxel) {
+        double fine = voxel <= 1 ? 0.35 : voxel == 2 ? 0.25 : 0;
+        double lies = patches.getValue(x / GRIT_WIDE - 27.3, z / GRIT_WIDE + 41.9);
+        if (fine > 0) lies += fine * patches.getValue(x / 5.0 + 63.1, z / 5.0 - 17.4);
+        return lies > GRIT_LIES;
+    }
+
+    /** The width in blocks of the noise grit follows, and the value it must pass for grit to lie, about one column in five. */
+    private static final double GRIT_WIDE = 26, GRIT_LIES = 0.42;
+
+    /** Blocks each way over which forest v2 takes the slope that lays rock ribs, and what it is raised by to show as much rock. */
+    private static final int RIB = 4;
     private static final double OPEN_RIBS = 1.18;
 
     /** Blocks between the points at which turf looks for rock round it. */
