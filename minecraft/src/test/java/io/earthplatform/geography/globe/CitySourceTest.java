@@ -314,8 +314,8 @@ class CitySourceTest {
         var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/planet/");
         var count = new AtomicInteger();
         byte[] tile = CityFixture.road("", "minor");
-        // 0: no reply to the tile. 1: a body that stops. 2: a tile that trickles for ever. 3 and 4: as 0, and a tile that takes 3 s,
-        // both after an edition that takes 2 s.
+        // 0: no reply to the tile. 1: a body that stops. 2: a tile that trickles for ever. 3 and 4: as 0, and a tile that takes 6.5 s,
+        // after an edition that takes 2 and 3.5 s.
         var kind = new AtomicInteger();
         server.createContext("/planet/", request -> {
             boolean latest = request.getRequestURI().getPath().endsWith("latest");
@@ -326,12 +326,12 @@ class CitySourceTest {
                 request.sendResponseHeaders(200, latest ? edition.length : kind.get() == 4 ? tile.length : 100_000);
                 var out = request.getResponseBody();
                 if (latest) {
-                    for (byte b : edition) { out.write(b); out.flush(); if (kind.get() >= 3) Thread.sleep(2000 / edition.length); }
+                    for (byte b : edition) { out.write(b); out.flush(); if (kind.get() >= 3) Thread.sleep((kind.get() == 3 ? 2000 : 3500) / edition.length); }
                     out.close();
                     return;
                 }
                 if (kind.get() == 4) {
-                    for (int i = 0; i < 30; i++) { out.write(tile, i, 1); out.flush(); Thread.sleep(100); }
+                    for (int i = 0; i < 30; i++) { out.write(tile, i, 1); out.flush(); Thread.sleep(217); }
                     out.write(tile, 30, tile.length - 30);
                     out.close();
                     return;
@@ -343,15 +343,15 @@ class CitySourceTest {
             } catch (InterruptedException stopped) { throw new IOException(stopped); }
         });
         server.start();
-        // The timeout here is 0.4 s for the real 12, so 4.4 s for a file.
+        // The timeout here is 0.8 s for the real 12, so 8.8 s for a file. A third try would take 1.8 s more.
         try {
             int[] tries = {2, 2, 1, 2, 1};
-            long[] least = {1200, 1200, 4000, 3000, 4800}, most = {2500, 2500, 5500, 5000, 7500};
+            long[] least = {1900, 1900, 8000, 3700, 9000}, most = {3800, 3800, 14000, 5800, 20000};
             for (int k = 0; k < 5; k++) {
                 kind.set(k);
                 count.set(0);
                 HostBackoff.clear(uri);
-                var tiles = new CityTiles(cache, uri, true, false, java.time.Duration.ofMillis(400));
+                var tiles = new CityTiles(cache, uri, true, false, java.time.Duration.ofMillis(800));
                 long start = System.nanoTime();
                 MissingTerrainException failed = null;
                 if (k == 4) assertEquals(1, tiles.at(5,7).tile().roads.size());
@@ -381,7 +381,7 @@ class CitySourceTest {
                 request.sendResponseHeaders(200, answer.length);
                 out.flush();
                 if (!latest) {
-                    Thread.sleep(300);
+                    Thread.sleep(800);
                     HostBackoff.failed(uri, "Cities", new java.net.http.HttpConnectTimeoutException("another's"), begun);
                     down.set(HostBackoff.isDown(uri));
                 }

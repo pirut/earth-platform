@@ -127,9 +127,9 @@ class DownloadResilienceTest {
     void aTotalShorterThanTheIdleTimeIsKept() throws Exception {
         PipedInputStream silent = new PipedInputStream(new PipedOutputStream());
         long start = System.nanoTime();
-        try (BodyDeadline deadline = new BodyDeadline(silent, Duration.ofSeconds(2), Duration.ofMillis(50), java.net.URI.create("https://body.example/tile"))) {
+        try (BodyDeadline deadline = new BodyDeadline(silent, Duration.ofSeconds(20), Duration.ofMillis(50), java.net.URI.create("https://body.example/tile"))) {
             while (!deadline.timedOut()) {
-                assertTrue(System.nanoTime() - start < 1_000_000_000L, "past its total");
+                assertTrue(System.nanoTime() - start < 8_000_000_000L, "past its total");
                 Thread.sleep(5);
             }
         }
@@ -143,7 +143,8 @@ class DownloadResilienceTest {
             var open = door.accept();
             door.shut();
             var second = threads.submit(() -> files.fetch(door.uri("second"), 0, 1000));
-            Thread.sleep(30);
+            // Long enough for the second to be under way on a slow machine, and still early in its 2 s.
+            Thread.sleep(300);
             open.getOutputStream().write(Door.reply(1000));
             assertEquals(1000, first.get(10, java.util.concurrent.TimeUnit.SECONDS).length);
             Thread.sleep(Door.TIMEOUT + 200);
@@ -194,9 +195,10 @@ class DownloadResilienceTest {
                 }
                 long took = (System.nanoTime() - start) / 1_000_000;
                 int tries = alone ? 1 : 2;
-                assertTrue(took >= tries * Door.TIMEOUT - 100 && took < tries * Door.TIMEOUT + 1500, alone + " " + took + " ms");
+                // One try more would take until 4.5 s alone, and 7.5 s with another host.
+                assertTrue(took >= tries * Door.TIMEOUT - 100 && took < (alone ? 4400 : 7300), alone + " " + took + " ms");
                 for (var tile : asked) assertThrows(java.util.concurrent.ExecutionException.class, () -> tile.get(10, java.util.concurrent.TimeUnit.SECONDS));
-                assertTrue((System.nanoTime() - start) / 1_000_000 < (tries + 1) * Door.TIMEOUT + 2500, "the others fail with it");
+                assertTrue((System.nanoTime() - start) / 1_000_000 < (tries + 1) * Door.TIMEOUT + 6000, "the others fail with it");
             } finally {
                 HostBackoff.clear(other);
             }

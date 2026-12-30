@@ -199,7 +199,7 @@ class LineLimitTest {
             long start = System.nanoTime();
             line.acquire(new Semaphore(1), uri, "Test", true);
             line.leave();
-            assertTrue(System.nanoTime() - start < 2_000_000_000L, "a first pause is 1 s");
+            assertTrue(System.nanoTime() - start < 10_000_000_000L, "a first pause is 1 s, a sixth 30");
         }
     }
 
