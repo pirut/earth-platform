@@ -96,6 +96,23 @@ class CityShoreTest {
         assertEquals(0,terrain.climates);
     }
 
+    /** High in the Alps a mapped area of grass lay as a straight-edged green sheet over rock. */
+    @Test void mappedGrassIsALawnButNotOnThinMountainTurf() {
+        for (int step : new int[] {1, 2}) {
+            var plain = new Terrain();
+            var alp = new Terrain() { @Override public boolean wildTurf(int x,int z,int y) { return x < 8 && y == land(x,z); } };
+            var features = features(map((x,z) -> GRASS),STREET);
+            var lawn = CityShore.plan(0,0,step,plain,features);
+            var turf = CityShore.plan(0,0,step,alp,features);
+            int laid = 0;
+            for (int i=0; i<256; i++) {
+                if ((i & 15)*step < 8) { assertNull(turf[i],"a lawn on thin turf"); if (lawn[i] != null) laid++; }
+                else assertEquals(lawn[i] == null,turf[i] == null);
+            }
+            assertTrue(laid > 40,"the fixture has a lawn there: " + laid);
+        }
+    }
+
     @Test void naturalShoreMappedSandAndInlandHeightsAreProtected() {
         var ocean = map((x,z) -> OCEAN);
         assertNull(CityShore.plan(0,0,1,new Terrain(),features(ocean)));

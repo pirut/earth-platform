@@ -1,7 +1,6 @@
 package io.earthplatform.geography.globe;
 
 import io.earthplatform.geography.MissingTerrainException;
-import io.earthplatform.geography.RefusedDataException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -131,7 +130,7 @@ public final class SurfaceWaterSource implements AutoCloseable {
                 block = block(square, index);
                 if (block == REFUSED_BLOCK) {
                     // Not remembered: the file may be there when the server is asked again.
-                    if (certain) throw new RefusedDataException("Surface water " + name(squareRow, squareColumn) + " was refused");
+                    if (certain) throw HostBackoff.refused(base.resolve(name(squareRow, squareColumn)), 0, 8, "Surface water");
                     return 0;
                 }
                 int next = (c + 1) & (Last.SLOTS - 1);
@@ -278,24 +277,35 @@ public final class SurfaceWaterSource implements AutoCloseable {
         if (!allowNetwork) throw new MissingTerrainException("Surface water " + name + " not cached and network access is disabled");
         URI uri = base.resolve(name);
         RangeFiles.FetchResult result = files.fetchOrMarkResult(uri, 0, 8, missing);
+        // The ground is made without a file that is not there, and without one that is refused.
+        if (!result.isOk()) files.without(uri, null);
         if (result.isForbidden()) {
             refusals.refused(square);
             return Index.REFUSED;
         }
         byte[] head = result.bytes();
         if (head == null) return Index.MISSING;
-        if (head.length < 8) throw new IOException("Short surface water header " + name);
+        if (head.length < 8) throw files.wrong(uri, 0, 8, "Short surface water header " + name);
         ByteOrder order = head[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
         ByteBuffer in = ByteBuffer.wrap(head).order(order);
-        if (in.getShort(2) != 42) throw new IOException("Not a classic TIFF: " + name);
+        if (in.getShort(2) != 42) throw files.wrong(uri, 0, 8, "Not a classic TIFF: " + name);
+        files.accepted(uri, 0, 8);
         long at = Integer.toUnsignedLong(in.getInt(4));
-        byte[] directory = files.fetch(uri, at, DIRECTORY_BYTES);
-        if (directory == null) throw new IOException("Surface water directory missing in " + name);
-        Index index = parse(directory, order, (offset, length) -> {
-            byte[] bytes = files.fetch(uri, offset, length);
-            if (bytes == null || bytes.length != length) throw new IOException("Short surface water block table in " + name);
-            return bytes;
-        });
+        RangeFiles.FetchResult directory = files.fetchResult(uri, at, DIRECTORY_BYTES);
+        if (!directory.isOk()) throw files.missing(uri, at, DIRECTORY_BYTES, directory, "Surface water directory missing in " + name);
+        Index index;
+        try {
+            index = parse(directory.bytes(), order, (offset, length) -> {
+                byte[] table = files.fetchNeeded(uri, offset, length, "Short surface water block table in " + name);
+                files.accepted(uri, offset, length);
+                return table;
+            });
+        } catch (MissingTerrainException missingTable) {
+            throw missingTable;
+        } catch (IOException | RuntimeException unsound) {
+            throw files.wrong(uri, at, DIRECTORY_BYTES, "Unreadable surface water directory in " + name + ": " + unsound);
+        }
+        files.accepted(uri, at, DIRECTORY_BYTES);
         if (cached != null) DiskCache.save(cached, save(index));
         return index;
     }
@@ -404,9 +414,9 @@ public final class SurfaceWaterSource implements AutoCloseable {
         if (offset == 0 || count == 0) return EMPTY;
         if (count > MAX_BLOCK_BYTES) throw new MissingTerrainException("Oversized surface water block in " + name);
         if (!allowNetwork) throw new MissingTerrainException("Surface water block of " + name + " not cached and network access is disabled");
-        byte[] raw = files.fetch(base.resolve(name), offset, (int) count);
-        if (raw == null || raw.length != count) throw new MissingTerrainException("Surface water block of " + name + " is missing");
-        byte[] decoded = decode(raw, header.compression);
+        String message = "Surface water block of " + name + " is missing";
+        byte[] raw = files.fetchNeeded(base.resolve(name), offset, (int) count, message);
+        byte[] decoded = files.accept(base.resolve(name), offset, count, message, raw, bytes -> decode(bytes, header.compression));
         if (cached != null) DiskCache.save(cached, raw);
         return decoded;
     }

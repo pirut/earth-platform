@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import io.earthplatform.geography.MissingTerrainException;
 import io.earthplatform.geography.RefusedDataException;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -111,6 +112,24 @@ class SurfaceWaterRefusalTest {
                 assertEquals(0, source.certainOccurrence(LATITUDE, longitude), "and is kept");
             }
         }
+    }
+
+    @Test
+    void whoWaitedForAFileThatIsThenRefusedWaitsNoLongerAndIsToldTheHost(@TempDir Path folder) throws Exception {
+        for (boolean asksAgain : new boolean[] {true, false}) try (Server server = new Server(); var source = server.source(folder.resolve("water" + asksAgain), asksAgain)) {
+            GroundWaits waits = GroundWaits.begin();
+            server.status = 500;
+            var failed = assertThrows(MissingTerrainException.class, () -> source.certainOccurrence(LATITUDE, river(0)));
+            assertFalse(failed instanceof RefusedDataException);
+            HostBackoff.clear(failed.trouble().uri());
+            waits.needed("cube", failed, () -> true);
+            assertEquals(HostBackoff.Why.ERROR, waits.lacking().getFirst().why());
+            server.status = 403;
+            var refused = assertThrows(RefusedDataException.class, () -> source.certainOccurrence(LATITUDE, river(0)));
+            assertEquals(403, refused.trouble().status());
+            assertEquals(failed.trouble().uri(), refused.trouble().uri());
+            assertEquals(0, waits.lacking().size(), "the ground is made without it");
+        } finally { GroundWaits.begin(); }
     }
 
     @Test

@@ -24,6 +24,7 @@ import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -154,7 +155,7 @@ class MountainGroundTest {
                     if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
                     for (int dy = 0; dy < 80; dy++) for (int dz = 0; dz < 40; dz++) {
                         Surface s = earth.surface(world.homeX + dy, world.homeZ + 5 * dz, EarthGenerator.SEA + 1800 + dy, EarthGenerator.DRY, 12, 1, null);
-                        if (s.top().is(Blocks.CALCITE)) calcite[pass]++;
+                        if (s.top().is(Blocks.CALCITE) && !s.under().is(Blocks.CALCITE)) calcite[pass]++;
                         if (pass == 1 && s.under().is(Blocks.STONE)) assertFalse(s.top().is(Blocks.CALCITE) || s.top().is(Blocks.DIORITE), () -> "capped by " + s.top());
                     }
                 }
@@ -240,24 +241,24 @@ class MountainGroundTest {
                     var slab = tops(world, y, slope, voxel);
                     assertTrue(slab.entrySet().stream().filter(e -> pale.contains(e.getKey())).mapToInt(java.util.Map.Entry::getValue).sum() > 2400, "slope " + slope + ", voxel " + voxel + ": " + slab);
                 }
-                // A sheer wall is one rock from top to foot, near and far: pale, quieter than the slopes, with a few grey streaks and ochre scars.
+                // A sheer wall is one rock from top to foot, near and far: pale enough to stay so where the game shades it, in broad stretches weathered grey, with a few darker streaks.
                 for (int slope : new int[] {MountainGround.SHEER, 7, 12}) {
-                    int diorite = 0, stone = 0, ochre = 0;
+                    int calcite = 0, diorite = 0, stone = 0;
                     for (int dz = 0; dz < 60; dz++) for (int dx = 0; dx < 60; dx++) {
                         Surface s = world.generator.surface(world.homeX + 3 * dx * voxel, world.homeZ + 3 * dz * voxel, y, EarthGenerator.DRY, slope, voxel, null);
                         assertEquals(s.top(), s.under(), "side at voxel " + voxel + ", slope " + slope);
                         assertTrue(s.under().is(Blocks.STONE) || world.generator.cliffRock(s.under()), "drawn to the foot: " + s.under());
-                        if (s.top().is(Blocks.DIORITE)) diorite++; else if (s.top().is(Blocks.STONE)) stone++; else if (s.top().is(Blocks.SANDSTONE)) ochre++;
+                        if (s.top().is(Blocks.CALCITE)) calcite++; else if (s.top().is(Blocks.DIORITE)) diorite++; else if (s.top().is(Blocks.STONE)) stone++;
                     }
-                    String seen = "voxel " + voxel + ", slope " + slope + ": diorite " + diorite + ", stone " + stone + ", ochre " + ochre;
-                    assertEquals(3600, diorite + stone + ochre, seen);
-                    assertTrue(diorite > 2500 && stone < 900 && ochre < 400, seen);
+                    String seen = "voxel " + voxel + ", slope " + slope + ": calcite " + calcite + ", diorite " + diorite + ", stone " + stone;
+                    assertEquals(3600, calcite + diorite + stone, seen);
+                    assertTrue(calcite > 1800 && calcite + diorite > 2700 && stone < 900, seen);
                     // A streak is about a voxel wide at four blocks, and there is none where it would only speckle.
                     if (voxel < 4) assertTrue(stone > 50, seen); else if (voxel >= 8) assertEquals(0, stone, seen);
                 }
                 for (int dx = 0; dx < 200; dx++) {
                     Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, 3, voxel, null);
-                    if (pale.contains(s.top().getBlock())) assertTrue(s.under().is(Blocks.DIORITE), "pale under its top");
+                    if (pale.contains(s.top().getBlock())) assertSame(s.top(), s.under(), "pale under its top");
                 }
             }
             world.generator.enableReliefV2();
@@ -279,7 +280,7 @@ class MountainGroundTest {
         assertTrue(basalt != null);
         for (boolean lime : new boolean[] {true, false}) {
             double[] at = lime ? new double[] {46.38, 12.05} : basalt;
-            Block own = lime ? Blocks.DIORITE : Blocks.SMOOTH_BASALT;
+            Block own = lime ? Blocks.CALCITE : Blocks.SMOOTH_BASALT;
             try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], (dx, dz) -> 3000 - 5 * dx, (dx, dz) -> WorldCoverSource.BARE)) {
                 EarthGenerator earth = world.generator;
                 earth.enableAlpineFaces();
@@ -474,16 +475,17 @@ class MountainGroundTest {
                 double near = 0;
                 StringBuilder seen = new StringBuilder("rise " + rise);
                 for (int level = 0; level <= 5; level++) {
-                    int side = Math.max(32, 256 >> level), dark = 0, turns = 0;
+                    // Every voxel size over the same 1024 blocks, in chunks spread evenly, for the rock differs from stream to stream.
+                    int chunks = Math.min(8, 64 >> level), apart = (64 >> level) / chunks, side = 16 * chunks, dark = 0, turns = 0;
                     boolean[] wall = new boolean[side * side];
                     for (int k = 0; k < (side / 16) * (side / 16); k++) {
                         FarColumn column = new FarColumn();
                         int cx = k % (side / 16), cz = k / (side / 16);
-                        earth.farColumnCompact(level, (world.homeX >> 4 + level) + cx, (world.homeZ >> 4 + level) + cz, column);
+                        earth.farColumnCompact(level, (world.homeX >> 4 + level) + cx * apart, (world.homeZ >> 4 + level) + cz * apart, column);
                         for (int cell = 0; cell < 256; cell++)
                             wall[(cz * 16 + (cell >> 4)) * side + cx * 16 + (cell & 15)] = column.packet.block(cell & 15, column.packet.top(cell, s -> !s.isAir()), cell >> 4).is(Blocks.SMOOTH_BASALT);
                     }
-                    for (int i = 0; i < wall.length; i++) { if (wall[i]) dark++; if (i % side > 0 && wall[i] != wall[i - 1]) turns++; }
+                    for (int i = 0; i < wall.length; i++) { if (wall[i]) dark++; if (i % 16 > 0 && wall[i] != wall[i - 1]) turns++; }
                     double share = dark / (double) wall.length;
                     seen.append(String.format(java.util.Locale.ROOT, ", voxel %d: %.1f%% dark, %.1f%% turns", 1 << level, 100 * share, 100.0 * turns / wall.length));
                     if (level == 0) near = share;
@@ -493,37 +495,318 @@ class MountainGroundTest {
             }
     }
 
-    /** Marks on walls: what a coarse voxel shows is there, in the same place, at every finer one, and nothing speckles far off. */
+    /** Marks on walls stay in place, streaks fade out where they would only speckle, and a limestone wall is weathered over as much of it from any distance. */
     @Test void marksOnWallsStayInPlaceAndFadeWithDistance() {
         MountainGround.Noise noise = noise();
         for (boolean lime : new boolean[] {true, false}) {
-            Block plain = lime ? Blocks.DIORITE : Blocks.SMOOTH_BASALT;
-            int[] streaks = new int[5], scars = new int[8];
+            int[] streaks = new int[8], scars = new int[8], moved = new int[8];
             for (int i = 0; i < 300; i++) for (int j = 0; j < 300; j++) {
-                int x = i * 8, z = j * 8;
-                Block near = wall(noise, lime, x, z, 1);
+                int x = i * 40, z = j * 40;
+                Block near = wall(noise, lime, x, z, 1), behind = lime ? MountainGround.limestoneWall(noise, x, z, Double.NEGATIVE_INFINITY, 1).getBlock() : Blocks.SMOOTH_BASALT;
                 for (int level = 0; level < 8; level++) {
                     Block here = wall(noise, lime, x, z, 1 << level);
-                    if (here != plain) assertSame(near, here, "a mark at voxel " + (1 << level) + " that is not there close by");
-                    if (here == Blocks.STONE) { assertTrue(level < 3, "a streak at voxel " + (1 << level)); streaks[level]++; }
-                    if (here == Blocks.SANDSTONE) scars[level]++;
+                    if (here == Blocks.STONE) { assertTrue(level < 3, "a streak at voxel " + (1 << level)); assertSame(near, here, "a streak that is not there close by"); streaks[level]++; }
+                    else if (here != behind) moved[level]++;
+                    if (here == Blocks.DIORITE) scars[level]++;
                 }
             }
-            System.out.println((lime ? "limestone" : "basalt") + " wall: streaks at voxels 1, 2, 4 " + streaks[0] + ", " + streaks[1] + ", " + streaks[2] + "; scars from 1 to 128 " + Arrays.toString(scars) + " of 90000");
+            System.out.println((lime ? "limestone" : "basalt") + " wall: streaks at voxels 1, 2, 4 " + streaks[0] + ", " + streaks[1] + ", " + streaks[2] + "; weathered from 1 to 128 " + Arrays.toString(scars) + ", elsewhere than near " + Arrays.toString(moved) + " of 90000");
             assertTrue(streaks[1] >= 0.95 * streaks[0] && streaks[2] > (lime ? 0.15 * streaks[0] : 0) && streaks[0] > 1000, Arrays.toString(streaks));
-            for (int voxel = 8; voxel <= 128; voxel *= 2) {
-                int turns = 0;
-                for (int i = 0; i < 300; i++) for (int j = 0; j < 300; j++)
-                    if (wall(noise, lime, i * voxel, j * voxel, voxel) != wall(noise, lime, (i + 1) * voxel, j * voxel, voxel)) turns++;
-                assertTrue(turns < 0.03 * 90000, "speckles at voxel " + voxel + ": " + turns);
+            for (int level = 0; level < 6; level++) assertTrue(moved[level] < 0.08 * 90000, "moved at voxel " + (1 << level) + ": " + moved[level]);
+            if (lime) for (int level = 0; level < 7; level++) assertEquals(0.24, scars[level] / 90000.0, 0.04, "weathered at voxel " + (1 << level));
+            for (int voxel = 8; voxel <= 64; voxel *= 2) {
+                int lone = 0;
+                for (int i = 0; i < 300; i++) for (int j = 0; j < 300; j++) {
+                    Block here = wall(noise, lime, i * voxel, j * voxel, voxel);
+                    if (here != wall(noise, lime, (i + 1) * voxel, j * voxel, voxel) && here != wall(noise, lime, (i - 1) * voxel, j * voxel, voxel)
+                            && here != wall(noise, lime, i * voxel, (j + 1) * voxel, voxel) && here != wall(noise, lime, i * voxel, (j - 1) * voxel, voxel)) lone++;
+                }
+                System.out.println((lime ? "limestone" : "basalt") + " wall at voxel " + voxel + ": voxels on their own " + lone);
+                assertTrue(lone < 0.005 * 90000, "speckles at voxel " + voxel + ": " + lone);
             }
-            if (lime) assertTrue(scars[0] > 500 && scars[0] < 3600 && scars[3] == scars[0] && scars[7] == 0, Arrays.toString(scars));
         }
     }
 
     private static Block wall(MountainGround.Noise noise, boolean lime, int x, int z, int voxel) {
         double streaks = MountainGround.wallStreak(noise, x - 431.7, z + 268.9, 60, 25, voxel);
         return (lime ? MountainGround.limestoneWall(noise, x, z, streaks, voxel) : MountainGround.basaltWall(noise, x, z, streaks, voxel)).getBlock();
+    }
+
+    /** Four kinds of lava rock in clumps a few blocks across came out as camouflage from afar. */
+    @Test void bareLavaLiesInLongStreamsDownTheSlope() {
+        MountainGround.Noise noise = noise();
+        for (boolean old : new boolean[] {true, false}) { Map<Block, Integer> close = new java.util.HashMap<>(); for (int voxel : new int[] {1, 2, 4, 8, 16, 32, 64}) {
+            int along = 0, across = 0, moved = 0, all = 0;
+            Map<Block, Integer> seen = new java.util.HashMap<>();
+            for (int i = 0; i < 300; i++) for (int j = 0; j < 300; j++, all++) {
+                int x = i * 40, z = j * 40;
+                Block here = lava(noise, x, z, old, voxel);
+                seen.merge(here, 1, Integer::sum);
+                if (here != lava(noise, x + 8, z, old, voxel)) along++;
+                if (here != lava(noise, x, z + 8, old, voxel)) across++;
+                if (here != lava(noise, x, z, old, 1)) moved++;
+            }
+            String said = (old ? "weathered" : "fresh") + " lava at voxel " + voxel + ": " + seen + ", turns in 8 blocks along the slope " + along + ", across it " + across + ", unlike near " + moved + " of " + all;
+            System.out.println(said);
+            assertTrue(Set.of(Blocks.SMOOTH_BASALT, Blocks.TUFF, Blocks.BLACKSTONE).containsAll(seen.keySet()), said);
+            assertTrue(seen.get(Blocks.SMOOTH_BASALT) > 0.3 * all && seen.get(old ? Blocks.TUFF : Blocks.BLACKSTONE) > 0.2 * all, said);
+            assertTrue(along < 0.08 * all && across < (old ? 0.2 : 0.3) * all && (voxel > 8 || across > 2.5 * along), said);
+            // Coarser voxels than that cannot show the streams, but the mountain keeps its colour: as much of each rock as close by.
+            if (voxel <= 16) assertTrue(moved < (voxel <= 4 ? 0.05 : voxel <= 8 ? 0.08 : old ? 0.12 : 0.35) * all, said);
+            if (voxel == 1) close.putAll(seen);
+            for (Block rock : close.keySet()) assertEquals(close.get(rock), seen.getOrDefault(rock, 0), 0.04 * all, said);
+            Block rare = old ? Blocks.BLACKSTONE : Blocks.TUFF;
+            assertTrue(seen.getOrDefault(rare, 0) > 0.6 * close.get(rare) && seen.getOrDefault(rare, 0) < 1.6 * close.get(rare), rare + ", " + said);
+        } }
+    }
+
+    /** Lava where the ground falls to the east. */
+    private static Block lava(MountainGround.Noise noise, int x, int z, boolean old, int voxel) { return MountainGround.lava(noise, x, z, 60, 0, 0.3, old, voxel).getBlock(); }
+
+    /** Where the ground has next to no fall its direction turns about: streams along it made stars and pinwheels on summits, saddles and lava fields. */
+    @Test void levelLavaHasFieldsAndNoPinwheels() {
+        MountainGround.Noise noise = noise();
+        for (int voxel : new int[] {1, 8}) for (boolean old : new boolean[] {true, false}) {
+            // On level ground the direction of the fall means nothing, a hair's breadth of it least of all.
+            for (int i = 0; i < 4000; i++) {
+                int x = i * 7919 % 20011, z = i * 104729 % 20021;
+                BlockState level = MountainGround.lava(noise, x, z, 0, 0, 0, old, voxel);
+                for (double turn = 0; turn < 6.2; turn += 0.7) assertSame(level, MountainGround.lava(noise, x, z, 1e-3 * Math.cos(turn), 1e-3 * Math.sin(turn), 0.02, old, voxel));
+            }
+            // A summit and a saddle: round a small circle about their middle the rock hardly turns, as it did about every ray of a star.
+            for (boolean saddle : new boolean[] {false, true}) {
+                int turns = 0, star = 0, streams = 0;
+                for (int k = 0; k < 40; k++) for (int radius : new int[] {20, 40, 600}) {
+                    Block last = null, ray = null;
+                    for (int a = 0; a <= 360; a += 3) {
+                        int dx = (int) Math.round(radius * Math.cos(Math.toRadians(a))), dz = (int) Math.round(radius * Math.sin(Math.toRadians(a)));
+                        // The height is 2000 -+ r^2 / 1600: a fall of 2.5 and 5 % on the small circles, 75 % on the wide one.
+                        double fx = -dx / 800.0, fz = (saddle ? 1 : -1) * dz / 800.0;
+                        Block here = MountainGround.lava(noise, k * 7001 + dx, k * 3001 + dz, 48 * fx, 48 * fz, Math.hypot(fx, fz), old, voxel).getBlock();
+                        if (last != null && here != last) { if (radius == 600) streams++; else turns++; }
+                        last = here;
+                    // What the direction alone would draw there.
+                    Block along = MountainGround.lava(noise, k * 7001 + dx, k * 3001 + dz, 48 * fx, 48 * fz, 1, old, voxel).getBlock();
+                    if (ray != null && along != ray && radius < 600) star++;
+                    ray = along;
+                    }
+                }
+                String said = (saddle ? "saddle" : "summit") + ", voxel " + voxel + (old ? ", weathered" : ", fresh") + ": turns on 80 small circles " + turns + " where streams would make " + star + ", on 40 wide ones " + streams;
+                System.out.println("level lava, " + said);
+                assertTrue(turns < 0.6 * star, said);
+                assertTrue(streams > 6 * 40, "streams show where it falls: " + said);
+            }
+        }
+    }
+
+    /** A real gentle lava field, Holuhraun's plain: broad stretches of one rock, not stripes to the east. */
+    @Test void aLevelLavaFieldHasNoStripes() throws Exception {
+        for (double slope : new double[] {0, 0.01, 0.04}) try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 64.87, -16.83, (dx, dz) -> 700 + slope * dz + 0.6 * Math.sin(dx / 70.0) * Math.sin(dz / 90.0), (dx, dz) -> WorldCoverSource.BARE)) {
+            EarthGenerator earth = world.generator;
+            earth.enableAlpineFaces();
+            earth.data(null, true, true);
+            earth.enableReliefV3();
+            int lava = 0, east = 0, south = 0;
+            for (int dx = -800; dx < 800; dx += 16) for (int dz = -800; dz < 800; dz += 16) {
+                Surface s = at(world, dx, dz, EarthGenerator.SEA + 700, 1), e = at(world, dx + 16, dz, EarthGenerator.SEA + 700, 1), z = at(world, dx, dz + 16, EarthGenerator.SEA + 700, 1);
+                if (!s.under().is(Blocks.SMOOTH_BASALT) || !e.under().is(Blocks.SMOOTH_BASALT) || !z.under().is(Blocks.SMOOTH_BASALT)) continue;
+                lava++;
+                if (s.top() != e.top()) east++;
+                if (s.top() != z.top()) south++;
+            }
+            String said = "slope " + slope + ": " + lava + " columns of lava, turns to the east " + east + ", to the south " + south;
+            System.out.println("lava field, " + said);
+            assertTrue(lava > 3000, said);
+            assertTrue(east < 0.12 * lava && south < 0.12 * lava, said);
+        }
+    }
+
+    /** The same on Etna itself, near and far; the pinned older rule keeps its clumps. */
+    @Test void etnaIsCalmerThanItWasAndOldWorldsKeepTheirs() throws Exception {
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 37.75, 14.99, (dx, dz) -> 500 + Math.max(0, 3200 - 0.35 * Math.hypot(dx, dz)), (dx, dz) -> WorldCoverSource.BARE)) {
+            EarthGenerator earth = world.generator;
+            earth.enableAlpineFaces();
+            earth.data(null, true, true);
+            for (int voxel : new int[] {1, 4, 8}) {
+                int[] turns = new int[2], pairs = new int[2];
+                int lava = 0;
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                    for (int i = 0; i < 100; i++) for (int j = 0; j < 100; j++) {
+                        int dx = 300 + 8 * i, dz = 8 * j - 400;
+                        Surface s = at(world, dx, dz, EarthGenerator.SEA + 3000, voxel);
+                        if (pass == 1 && s.under().is(Blocks.SMOOTH_BASALT) && Set.of(Blocks.SMOOTH_BASALT, Blocks.TUFF, Blocks.BLACKSTONE).contains(s.top().getBlock())) lava++;
+                        Surface next = at(world, dx + 8, dz, EarthGenerator.SEA + 3000, voxel);
+                        // A made-up climate, so grass grows on part of it: only lava is compared with lava.
+                        if (s.under().is(Blocks.SMOOTH_BASALT) && next.under().is(Blocks.SMOOTH_BASALT)) { pairs[pass]++; if (s.top() != next.top()) turns[pass]++; }
+                    }
+                }
+                System.out.println("Etna at voxel " + voxel + ": turns in 8 blocks, v2 " + turns[0] + ", v3 " + turns[1] + " of " + Arrays.toString(pairs) + ", lava " + lava);
+                assertTrue(lava > 7000 && pairs[1] <= lava, "lava " + lava);
+                assertTrue(turns[0] > 0.35 * pairs[0] && turns[1] < 0.2 * pairs[1], "voxel " + voxel + ": " + Arrays.toString(turns));
+            }
+        }
+    }
+
+    /** Turf over mapped grass beside bare rock, of a summer mean and a height. */
+    @Test void highTurfIsThinBrownAndBrokenAndLowTurfIsNot() throws Exception {
+        for (int summer : new int[] {2732 + 72, 2732 + 214, 2732 + 300}) for (int height : new int[] {2500, 700}) {
+            var chelsa = EarthForestPlacementTest.chelsa(summer - 70, summer, 15000, ClimateSource.ET);
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 45.97, 7.8, (dx, dz) -> height, (dx, dz) -> dx < 0 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND);
+                 var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(45.97, 7.8), world.tiles, world.cover, climate, null);
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                boolean high = summer < 2732 + 249 && height > 2000;
+                for (int voxel : new int[] {1, 2, 8}) {
+                    double[] green = new double[2], broken = new double[2], brown = new double[2];
+                    for (int pass = 0; pass < 2; pass++) {
+                        if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                        assertEquals(pass == 1 && high, earth.wildTurf(world.homeX + 200, world.homeZ, EarthGenerator.SEA + height), "a mapped lawn, pass " + pass);
+                        int all = 0;
+                        for (int dx = 100; dx < 700; dx += 5) for (int dz = -300; dz < 300; dz += 5, all++) {
+                            Surface s = earth.surface(world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + height, EarthGenerator.DRY, 0, voxel, null);
+                            if (s.top().is(Blocks.GRASS_BLOCK)) green[pass]++; else if (s.top().is(Blocks.PODZOL)) brown[pass]++; else if (!s.top().is(Blocks.MOSS_BLOCK)) broken[pass]++;
+                        }
+                        green[pass] /= all; brown[pass] /= all; broken[pass] /= all;
+                    }
+                    String seen = "summer " + (summer - 2732) / 10.0 + " C (" + earth.local(world.homeX + 200, world.homeZ, EarthGenerator.SEA + height).warmest() + " there) at " + height + " m, voxel " + voxel + ": green " + Arrays.toString(green) + ", brown " + Arrays.toString(brown) + ", rock " + Arrays.toString(broken);
+                    System.out.println("turf, " + seen);
+                    if (high) assertTrue(green[1] < 0.6 && brown[1] > 0.15 && broken[1] > 0.05 && broken[1] < 0.5, seen);
+                    else assertTrue(green[1] > 0.7 && broken[1] < 0.02, seen);
+                }
+            } finally { chelsa.stop(0); }
+        }
+    }
+
+    /** As cool as an alpine summer all year round, the paramo of the Andes is closed and green; and lawns of high towns stay lawns. */
+    @Test void tropicalHighlandsStayGreenAndHighTownsKeepTheirLawns() throws Exception {
+        for (boolean tropical : new boolean[] {true, false}) {
+            // 3,850 m: the warmest quarter there is about 7 degrees, and the year's mean a degree or eight below it.
+            int summer = 2732 + 320, mean = summer - (tropical ? 8 : 80);
+            var chelsa = EarthForestPlacementTest.chelsa(mean, summer, 15000, ClimateSource.ET);
+            double lat = tropical ? -0.68 : 45.97, lon = tropical ? -78.44 : 7.8;
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, lat, lon, (dx, dz) -> 3850, (dx, dz) -> dx < -1000 && Math.abs(dz) > 60 ? WorldCoverSource.BUILT_UP : WorldCoverSource.GRASSLAND);
+                 var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(lat, lon), world.tiles, world.cover, climate, null);
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                int y = EarthGenerator.SEA + 3850, bare = 0, was = 0, all = 0;
+                for (boolean v3 : new boolean[] {false, true}) {
+                    if (v3) earth.enableReliefV3(); else earth.enableReliefV2();
+                    for (int dx = 100; dx < 700; dx += 5) for (int dz = -300; dz < 300; dz += 5) {
+                        boolean open = !earth.surface(world.homeX + dx, world.homeZ + dz, y, EarthGenerator.DRY, 0, 1, null).under().is(Blocks.DIRT);
+                        if (v3) { all++; if (open) bare++; } else if (open) was++;
+                    }
+                }
+                var there = earth.local(world.homeX + 200, world.homeZ, y);
+                String said = (tropical ? "paramo" : "alp") + ", mean " + there.temperature() + ", warmest quarter " + there.warmest() + ": bare " + bare + " of " + all + ", in v2 " + was;
+                System.out.println("high turf, " + said);
+                // Some of the paramo is cinder from its volcanoes, as before.
+            if (tropical) assertEquals(was, bare, said); else assertTrue(bare > was + 300, said);
+                assertEquals(!tropical, earth.wildTurf(world.homeX + 200, world.homeZ, y), said);
+                assertFalse(earth.wildTurf(world.homeX - 1500, world.homeZ, y), "a park in a town, " + said);
+                assertFalse(earth.wildTurf(world.homeX + 200, world.homeZ, EarthGenerator.SEA + 899), "low ground");
+            } finally { chelsa.stop(0); }
+        }
+    }
+
+    /** The game's textures on average, red, green and blue from 0 to 255, for the grounds and paths below. */
+    private static int[] colour(net.minecraft.world.level.block.state.BlockState s) {
+        String name = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath();
+        return switch (name) {
+            case "stone" -> new int[] {125, 125, 125}; case "andesite" -> new int[] {136, 136, 137}; case "tuff" -> new int[] {108, 109, 103}; case "diorite" -> new int[] {189, 188, 189};
+            case "calcite" -> new int[] {223, 224, 221}; case "gravel" -> new int[] {132, 127, 127}; case "coarse_dirt" -> new int[] {119, 86, 59}; case "dirt_path" -> new int[] {148, 122, 65};
+            case "grass_block" -> new int[] {100, 129, 60}; case "podzol" -> new int[] {92, 63, 24}; case "snow_block" -> new int[] {249, 254, 254}; case "deepslate" -> new int[] {80, 80, 83};
+            case "dripstone_block" -> new int[] {134, 108, 93}; case "terracotta" -> new int[] {152, 94, 68}; case "light_gray_terracotta" -> new int[] {135, 107, 98};
+            case "red_terracotta" -> new int[] {143, 61, 47}; case "orange_terracotta" -> new int[] {162, 84, 38}; case "brown_terracotta" -> new int[] {77, 51, 36}; case "white_terracotta" -> new int[] {210, 178, 161};
+            case "yellow_terracotta" -> new int[] {186, 133, 35}; case "cyan_terracotta" -> new int[] {87, 91, 91}; case "sandstone" -> new int[] {224, 214, 170}; case "red_sandstone" -> new int[] {181, 98, 31}; case "granite" -> new int[] {149, 103, 86};
+            case "moss_block" -> new int[] {89, 110, 45}; case "sand" -> new int[] {219, 207, 163}; case "red_sand" -> new int[] {190, 103, 33}; case "dirt" -> new int[] {134, 96, 67};
+            case "smooth_basalt", "basalt" -> new int[] {73, 72, 78}; case "blackstone" -> new int[] {42, 36, 42};
+            default -> throw new AssertionError("no colour for " + s);
+        };
+    }
+
+    private static double bright(int[] c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+
+    /** A path up and along rough slopes is one long line: it goes over between rock and brown seldom, is seen beside its ground and is never loud, near and far. */
+    @Test void aPathOnRoughGroundIsLongPiecesOfOneQuietRock() throws Exception {
+        var wrong = new java.util.ArrayList<String>();
+        record Ground(String name, double lat, double lon, int mean, int summer, int rain, int koppen, java.util.function.IntBinaryOperator cover) {}
+        java.util.function.IntBinaryOperator mixed = (dx, dz) -> Math.floorMod(Math.floorDiv(dx, 30) * 7 + Math.floorDiv(dz, 30) * 13, 5) < 2 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND;
+        for (Ground g : List.of(new Ground("scree", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, (dx, dz) -> WorldCoverSource.BARE),
+                new Ground("limestone", 46.38, 12.05, 2712, 2782, 12000, ClimateSource.ET, (dx, dz) -> WorldCoverSource.BARE),
+                new Ground("mixed turf", 45.97, 7.80, 2712, 2782, 12000, ClimateSource.ET, mixed),
+                new Ground("canyon beds", 36.07, -112.13, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND),
+                // Lava in dry country is lava and no canyon: Teide.
+                new Ground("dry lava", 28.27, -16.64, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.BARE),
+                // Dry cliffs under scrub are drawn as grey rock, not in canyon beds. Only the steepest slope is one.
+                new Ground("dry scrub cliffs", 45.97, 7.80, 2872, 2992, 3000, ClimateSource.BSK, (dx, dz) -> WorldCoverSource.SHRUBLAND)))
+            for (double slope : new double[] {0.40, 0.50, 0.62, 1.1}) {
+                if (g.name.equals("dry scrub cliffs") && slope < 1) continue;
+                var chelsa = EarthForestPlacementTest.chelsa(g.mean, g.summer, g.rain, g.koppen);
+                int foot = g.name.startsWith("canyon") ? 1300 : 2500;
+                try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, g.lat, g.lon, (dx, dz) -> foot + slope * dx + 1.5 * Math.sin(dx / 6.0 + dz / 17.0) * Math.sin(dz / 8.0), g.cover);
+                     var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(g.lat, g.lon), world.tiles, world.cover, climate, null);
+                    earth.enableAlpineFaces();
+                    earth.data(null, true, true);
+                    earth.enableReliefV3();
+                    if (g.name.startsWith("canyon")) {
+                        var field = EarthGenerator.class.getDeclaredField("strata");
+                        field.setAccessible(true);
+                        field.set(earth, new io.earthplatform.minecraft.cubic.gen.Strata(1, new io.earthplatform.minecraft.cubic.gen.Strata.Globe() {
+                            @Override public double metres(double x, double z) { return Math.abs(z - world.homeZ) > 8000 ? 2200 : 800; }
+                            @Override public double metresPerBlock(double z) { return 1; }
+                            @Override public boolean arid(double x, double z) { return true; }
+                        }, EarthShorelineTest.biomes.getHolderOrThrow(net.minecraft.world.level.biome.Biomes.BADLANDS)));
+                    }
+                    var brown = Blocks.DIRT_PATH.defaultBlockState();
+                    int changes = 0, inRock = 0, beside = 0, quiet = 0, all = 600;
+                    double off = 0, apart = 0;
+                    int seen = 0;
+                    boolean canyon = g.name.startsWith("canyon"), loud = g.name.equals("limestone") || g.name.equals("dry lava");
+                    net.minecraft.world.level.block.state.BlockState last = null;
+                    var kinds = new java.util.TreeMap<String, Integer>();
+                    var grounds = new java.util.TreeMap<String, Integer>();
+                    int[] far = new int[9];
+                    for (int i = 0; i < all; i++) {
+                        int x = world.homeX + (int) Math.round(60 * Math.sin(i / 50.0)), z = world.homeZ + i - 300;
+                        var laid = earth.ledge(x, z, 1);
+                        var path = laid == null ? brown : laid;
+                        if (last != null && path != last) changes++;
+                        last = path;
+                        kinds.merge(path.getBlock().toString().replaceAll(".*:|}", ""), 1, Integer::sum);
+                        for (int voxel = 2; voxel <= 8; voxel *= 2) {
+                            var there = earth.ledge(Math.floorDiv(x, voxel) * voxel + voxel / 2, Math.floorDiv(z, voxel) * voxel + voxel / 2, voxel);
+                            if (there == null ? laid == null : laid != null && there == MountainGround.dressed(laid)) far[voxel]++;
+                        }
+                        if (laid == null) continue;
+                        inRock++;
+                        for (int side : new int[] {-3, 3}) {
+                            int bx = x + side, y = earth.surfaceY(bx, z);
+                            int steps = Math.abs(earth.surfaceY(bx + 1, z) - earth.surfaceY(bx - 1, z)) + Math.abs(earth.surfaceY(bx, z + 1) - earth.surfaceY(bx, z - 1));
+                            var ground = earth.surface(bx, z, y, EarthGenerator.DRY, steps, 1, null).top();
+                            grounds.merge(ground.getBlock().toString().replaceAll(".*:|}", ""), 1, Integer::sum);
+                            // Snow patches are brighter than any rock a path could be laid in.
+                            if (ground.is(Blocks.SNOW_BLOCK)) continue;
+                            int[] a = colour(path), b = colour(ground);
+                            double contrast = Math.abs(bright(a) - bright(b)), distance = Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+                            beside++;
+                            off += contrast;
+                            apart += distance;
+                            if (distance >= 25) seen++;
+                            if (contrast >= (canyon ? 0 : 10) && contrast <= (loud ? 90 : 60)) quiet++;
+                        }
+                    }
+                    String said = g.name + " at " + slope + ": in rock " + inRock + " of " + all + ", " + changes + " changes, off the ground by " + Math.round(off / Math.max(1, beside)) + ", in colour by " + Math.round(apart / Math.max(1, beside)) + " and by 25 or more on " + 100 * seen / Math.max(1, beside) + " %, quiet and seen "
+                            + 100 * quiet / Math.max(1, beside) + " %, as near at voxels 2, 4, 8: " + far[2] + " " + far[4] + " " + far[8] + ", " + kinds + " on " + grounds;
+                    System.out.println("path, " + said);
+                    // Limestone is brighter than any quiet rock. Canyon paths differ in colour more than in light, and one bed has the path's own tone. The bumps make a slope of 0.40 gentle enough for a brown path here and there.
+                    if (changes > 12 || far[2] < all * 0.97 || far[4] < all * 0.95 || far[8] < all * 0.93 || inRock > 0 && 100 * quiet < 80 * beside || off < (canyon ? 0 : 15) * beside || off > (loud ? 70 : 40) * beside || 100 * seen < 80 * beside || apart < 30 * beside || !g.name.startsWith("mixed") && inRock < 0.95 * all) wrong.add(said);
+                } finally { chelsa.stop(0); }
+            }
+        assertTrue(wrong.isEmpty(), String.join("\n", wrong));
     }
 
     /** Diorite, basalt and calcite lie under some tops of older worlds too, whose cliffs must stay stone. */

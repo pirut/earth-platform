@@ -95,6 +95,26 @@ class CityPlanTest {
         assertNotNull(plan(0,ice,List.of(),new Road(0,8.5,32,8.5,"path",true,true,false,1,0,0)).cells[128+12], "a footbridge");
     }
 
+    /** Across a rock face a footpath is rock, unbroken; tracks, streets for walkers and all that is paved keep their own surface. */
+    @Test void onlyUnpavedFootpathsAreLaidInRock() {
+        var ledge = Blocks.TUFF.defaultBlockState();
+        Plain face = new Plain() { @Override public net.minecraft.world.level.block.state.BlockState ledge(int x, int z, int step) { return x >= 8 ? ledge : null; } };
+        for (int step : new int[] {1, 2}) for (String kind : List.of("path","track","pedestrian","service")) for (boolean dirt : new boolean[] {true, false}) {
+            var road = new Road(0,8.5*step,16*step,8.5*step,kind,dirt,false,false,0,0,0);
+            var on = CityPlan.build(0,0,step,face,new Features(List.of(),List.of(road)),f -> new CityBuilding(f,1234,face));
+            var off = CityPlan.build(0,0,step,new Plain(),new Features(List.of(),List.of(road)),f -> new CityBuilding(f,1234,face));
+            for (int i=0; i<256; i++) {
+                assertEquals(off.cells[i] == null,on.cells[i] == null, kind);
+                if (on.cells[i] == null) continue;
+                var top = on.cells[i].state(on.cells[i].top(), step, CitySampling.NEAR);
+                if (kind.equals("path") && dirt && (i & 15)*step >= 8) {
+                    assertEquals(ledge,top);
+                    assertNull(on.cells[i].state(on.cells[i].top()-1, step, CitySampling.NEAR), "the ground under it stays");
+                } else assertEquals(off.cells[i].state(off.cells[i].top(), step, CitySampling.NEAR),top, kind + ", unpaved " + dirt);
+            }
+        }
+    }
+
     @Test void aDiagonalPathAsksForTheGroundItCoversOnly() {
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         Plain counting = new Plain() { @Override public boolean pathless(int x, int z, int step) { asked.incrementAndGet(); return false; } };

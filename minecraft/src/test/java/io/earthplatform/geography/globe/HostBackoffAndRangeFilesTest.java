@@ -520,6 +520,82 @@ class HostBackoffAndRangeFilesTest {
         }
     }
 
+    /** One early error, then its file came, then another host is out for good: the first is not blamed for that. */
+    @Test
+    void aHeaderReadEndsItsWait() throws Exception {
+        byte[] cog = syntheticFloatCog(42.5f);
+        AtomicInteger status = new AtomicInteger(500);
+        HttpServer server = LocalServers.create();
+        server.createContext("/", exchange -> {
+            if (status.get() == 206) { sendRange(exchange, cog); return; }
+            exchange.sendResponseHeaders(status.get(), -1);
+            exchange.close();
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var climate = HostBackoff.missing(URI.create("https://climate.test/a"), "Climate", 403, HostBackoff.clock(), "missing");
+        GroundWaits waits = GroundWaits.begin();
+        try (FloatCogs cogs = new FloatCogs("TestCOG", "test-cog-v1", "test-cog-io", base, id -> id + ".tif", -9999f, null, true, 4, 2, Duration.ofSeconds(5))) {
+            for (int then : new int[] {206, 404, 403}) {
+                status.set(500);
+                waits.needed("cube", assertThrows(MissingTerrainException.class, () -> cogs.grid(then, 0, 1005, 1995)), () -> true);
+                HostBackoff.clear(base);
+                assertEquals("TestCOG", waits.lacking().getFirst().what());
+                status.set(then);
+                assertEquals(then == 206, cogs.grid(then, 0, 1005, 1995) != null);
+                waits.needed("cube", climate, () -> true);
+                assertEquals(java.util.List.of("Climate"), waits.lacking().stream().map(GroundWaits.Lacking::what).toList());
+                assertEquals(then == 206, waits.back(base.getAuthority()) != Long.MIN_VALUE, "said to come again only if it came");
+                waits.done("cube");
+                waits = GroundWaits.begin();
+            }
+        } finally {
+            GroundWaits.begin();
+            HostBackoff.clear(base);
+            server.stop(0);
+        }
+    }
+
+    /** While a file rests after a failed part, readers of its other parts are told of the part that failed. */
+    @Test
+    void aFailurePassedOnNamesThePartThatFailed() throws Exception {
+        byte[] cog = syntheticWideCog(42.5f);
+        int first = cog.length - 2048;
+        AtomicBoolean refuseFirst = new AtomicBoolean(true);
+        HttpServer server = LocalServers.create();
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().set("ETag", "one");
+            if (refuseFirst.get() && exchange.getRequestHeaders().getFirst("Range").startsWith("bytes=" + first + "-")) {
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+            } else sendRange(exchange, cog);
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        GroundWaits waits = GroundWaits.begin();
+        try (FloatCogs cogs = new FloatCogs("TestCOG", "test-cog-v1", "test-cog-io", base, id -> id + ".tif", id -> "one", (id, header) -> true,
+                -9999f, -100, 9000, null, true, 4, 2, Duration.ofSeconds(5))) {
+            var grid = cogs.grid(1, 0, 1085, 1915);
+            var failed = assertThrows(MissingTerrainException.class, () -> cogs.metres(grid, 1085, 1915));
+            var passedOn = assertThrows(MissingTerrainException.class, () -> cogs.metres(grid, 1245, 1915));
+            assertEquals(first, failed.trouble().offset());
+            assertEquals(first, passedOn.trouble().offset());
+            waits.needed("first", failed, () -> true);
+            waits.needed("second", passedOn, () -> true);
+            cogs.forgetRefusals();
+            assertEquals(42.5, cogs.metres(grid, 1245, 1915), 1e-4);
+            waits.done("second");
+            assertEquals(1, waits.lacking().size(), "the first is still refused");
+            refuseFirst.set(false);
+            assertEquals(42.5, cogs.metres(grid, 1085, 1915), 1e-4);
+            assertEquals(java.util.List.of(), waits.lacking());
+        } finally {
+            GroundWaits.begin();
+            HostBackoff.clear(base);
+            server.stop(0);
+        }
+    }
+
     @Test
     void copernicusInstanceScoped403DiskCacheFirstVersionedNoneAndMidHeader403(@TempDir Path cache1, @TempDir Path cache2) throws Exception {
         byte[] dem = syntheticCopernicusDem(123.5f);
@@ -1017,6 +1093,54 @@ class HostBackoffAndRangeFilesTest {
         file.putInt(ifdOffset + 2 + tags.length * 12, 0);
         file.position(dataOffset);
         for (int i = 0; i < size * size; i++) file.putFloat(value);
+        return file.array();
+    }
+
+    /** As above, of two such blocks side by side. */
+    private static byte[] syntheticWideCog(float value) {
+        int size = 16;
+        int blockBytes = size * size * 4;
+        int ifdOffset = 8;
+        int entries = 12;
+        int arraysOffset = ifdOffset + 2 + entries * 12 + 4;
+        int scaleOffset = arraysOffset;
+        int tieOffset = scaleOffset + 24;
+        int offsetsOffset = tieOffset + 48, countsOffset = offsetsOffset + 8;
+        int dataOffset = countsOffset + 8;
+        ByteBuffer file = ByteBuffer.allocate(dataOffset + 2 * blockBytes).order(ByteOrder.LITTLE_ENDIAN);
+        file.put(new byte[] {'I', 'I', 42, 0});
+        file.putInt(4, ifdOffset);
+
+        file.putDouble(scaleOffset, 10.0).putDouble(scaleOffset + 8, 10.0).putDouble(scaleOffset + 16, 0.0);
+        double[] ties = {0, 0, 0, 1000, 2000, 0};
+        for (int i = 0; i < 6; i++) file.putDouble(tieOffset + 8 * i, ties[i]);
+
+        int[][] tags = {
+            {256, 3, 1, 2 * size},
+            {257, 3, 1, size},
+            {258, 3, 1, 32},
+            {259, 3, 1, 1},
+            {277, 3, 1, 1},
+            {322, 3, 1, size},
+            {323, 3, 1, size},
+            {324, 4, 2, offsetsOffset},
+            {325, 4, 2, countsOffset},
+            {339, 3, 1, 3},
+            {33550, 12, 3, scaleOffset},
+            {33922, 12, 6, tieOffset}
+        };
+        file.putShort(ifdOffset, (short) tags.length);
+        for (int e = 0; e < tags.length; e++) {
+            int at = ifdOffset + 2 + e * 12;
+            file.putShort(at, (short) tags[e][0]).putShort(at + 2, (short) tags[e][1]).putInt(at + 4, tags[e][2]);
+            if (tags[e][1] == 3 && tags[e][2] == 1) file.putShort(at + 8, (short) tags[e][3]);
+            else file.putInt(at + 8, tags[e][3]);
+        }
+        file.putInt(ifdOffset + 2 + tags.length * 12, 0);
+        file.putInt(offsetsOffset, dataOffset).putInt(offsetsOffset + 4, dataOffset + blockBytes);
+        file.putInt(countsOffset, blockBytes).putInt(countsOffset + 4, blockBytes);
+        file.position(dataOffset);
+        for (int i = 0; i < 2 * size * size; i++) file.putFloat(value);
         return file.array();
     }
 

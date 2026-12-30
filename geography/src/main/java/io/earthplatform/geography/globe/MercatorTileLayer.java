@@ -52,7 +52,7 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     private final LruMap<String, float[]> memory = new LruMap<>(32);
     private final int kept;
     /** When a tile that a source which {@link #alwaysAnswers} refused, or failed to send, may be asked for again. */
-    private final Map<String, Long> refusedUntil = new ConcurrentHashMap<>();
+    private final Map<String, Refusal> refusedUntil = new ConcurrentHashMap<>();
     /** How long that is; shorter in tests. */
     static volatile long refusedNanos = Duration.ofSeconds(30).toNanos();
 
@@ -248,26 +248,29 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
             }
         }
         if (!allowNetwork) throw new MissingTerrainException(what + " tile " + piece.file() + " not cached and network access is disabled");
-        Long until = refusedUntil.get(piece.file());
-        if (until != null && System.nanoTime() - until < 0) throw new MissingTerrainException(what + " failed to send " + piece.uri() + " a moment ago");
-        byte[] bytes;
+        Refusal lately = refusedUntil.get(piece.file());
+        if (lately != null && System.nanoTime() - lately.until < 0) throw new MissingTerrainException(what + " failed to send " + piece.uri() + " a moment ago", lately.why);
+        RangeFiles.FetchResult sent;
         try {
-            bytes = alwaysAnswers() ? files.fetch(piece.uri(), 0, MAX_BYTES) : files.fetchOrMark(piece.uri(), 0, MAX_BYTES, none);
+            sent = alwaysAnswers() ? files.fetchResult(piece.uri(), 0, MAX_BYTES) : files.fetchOrMarkResult(piece.uri(), 0, MAX_BYTES, none);
         } catch (MissingTerrainException failed) {
             // Such a service answers every tile at one path, so HostBackoff never counts enough of them to call it down.
-            if (alwaysAnswers()) pause(piece);
+            if (alwaysAnswers()) pause(piece, failed);
             throw failed;
         }
-        if (bytes == null && alwaysAnswers()) throw refused(piece, "a refusal");
+        byte[] bytes = sent.bytes();
+        if (bytes == null && alwaysAnswers()) throw refused(piece, sent.isForbidden() ? 403 : 404, "a refusal");
         float[] decoded;
         try {
             decoded = bytes == null ? null : decode(piece, bytes);
         } catch (IOException malformed) {
-            if (alwaysAnswers()) throw refused(piece, "something other than a tile: " + malformed.getMessage());
+            if (alwaysAnswers()) throw refused(piece, HostBackoff.WRONG_ANSWER, "something other than a tile: " + malformed.getMessage());
             // The server answered with something other than a tile: not a missing tile to try again
             // later, but a source that is not working, which leaves the tile to the composite.
+            files.without(piece.uri(), null);
             return BROKEN;
         }
+        if (bytes != null) files.accepted(piece.uri(), 0, MAX_BYTES); else files.without(piece.uri(), null);
         if (decoded != null) {
             boolean any = false;
             for (float v : decoded) if (!Float.isNaN(v)) { any = true; break; }
@@ -283,14 +286,18 @@ abstract class MercatorTileLayer implements ElevationLayer, AutoCloseable {
     }
 
     /** The tile is asked for again, but not before {@link #refusedNanos}, so a server answering wrongly is not flooded. */
-    private MissingTerrainException refused(Piece piece, String answer) {
-        pause(piece);
-        return new MissingTerrainException(what + " answered " + piece.uri() + " with " + answer);
+    private MissingTerrainException refused(Piece piece, int status, String answer) {
+        var refused = HostBackoff.missing(piece.uri(), 0, MAX_BYTES, what, status, HostBackoff.clock(), what + " answered " + piece.uri() + " with " + answer);
+        pause(piece, refused);
+        return refused;
     }
 
-    private void pause(Piece piece) {
+    /** Until when a tile is not asked for again, and why. */
+    private record Refusal(long until, HostBackoff.Trouble why) {}
+
+    private void pause(Piece piece, MissingTerrainException why) {
         if (refusedUntil.size() >= 4096) refusedUntil.clear();
-        refusedUntil.put(piece.file(), System.nanoTime() + refusedNanos);
+        refusedUntil.put(piece.file(), new Refusal(System.nanoTime() + refusedNanos, why.trouble()));
     }
 
     private static byte[] gzipped(byte[] bytes) throws IOException {

@@ -63,6 +63,7 @@ class GaLidarElevationTest {
     }
 
     @AfterEach void stop() {
+        GlobeForTests.settle();
         MercatorTileLayer.refusedNanos = refusedNanos;
         HostBackoff.clear(service);
         server.stop(0);

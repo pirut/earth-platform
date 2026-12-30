@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.play.client;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
 import io.earthplatform.minecraft.cubic.play.EarthConfig;
+import io.earthplatform.minecraft.cubic.play.EarthMissing;
 import io.earthplatform.minecraft.cubic.play.EarthStretch;
 import io.earthplatform.minecraft.cubic.play.EarthStatus;
 import io.earthplatform.minecraft.cubic.play.EarthWorlds;
@@ -37,10 +38,18 @@ public final class EarthPlayClient {
     /** The Earth world type's Customize button opens the place picker. */
     public static Screen presetEditor(Screen parent) { return new EarthSetupScreen(parent); }
 
+    /** What the server says the arrival waits on; {@link EarthMissing.Payload#NONE} for nothing in particular. */
+    private static volatile EarthMissing.Payload missing = EarthMissing.Payload.NONE;
+
+    public static void missing(EarthMissing.Payload payload) { missing = payload; }
+
+    static EarthMissing.Payload missing() { return missing; }
+
     /** A status from the server; opens or closes the arrival wait. */
     public static void status(EarthStatus.Payload payload) {
         status = payload;
         statusAt = Util.getMillis();
+        if (payload.phase() != EarthStatus.PREPARING) missing = EarthMissing.Payload.NONE;
         Minecraft minecraft = Minecraft.getInstance();
         minecraft.execute(() -> {
             if (payload.phase() == EarthStatus.PREPARING) {
@@ -52,7 +61,7 @@ public final class EarthPlayClient {
         });
     }
 
-    public static void loggedOut() { status = null; EarthSolarClient.loggedOut(); }
+    public static void loggedOut() { status = null; missing = EarthMissing.Payload.NONE; EarthSolarClient.loggedOut(); }
 
     /** Opens Create World on the Earth world type, unless the player is re-creating a world. */
     public static void createWorld(Screen opened) {
