@@ -208,7 +208,7 @@ final class CityTile {
         }
     }
 
-    private static void dictionary(Reader records, List<String> keys, List<Object> values) throws IOException {
+    static void dictionary(Reader records, List<String> keys, List<Object> values) throws IOException {
         while (records.more()) {
             int tag = records.integer();
             if (tag == 26) keys.add(records.string());
@@ -427,14 +427,14 @@ final class CityTile {
         return best;
     }
 
-    private static int coord(int a, long delta) throws IOException {
+    static int coord(int a, long delta) throws IOException {
         long b = a + delta;
         if (b < -EXTENT || b > 2 * EXTENT) throw new IOException("Invalid city coordinate");
         return (int) b;
     }
 
     /** Bounded view of one protobuf message. Lengths are checked before slicing or allocating. */
-    private static final class Reader {
+    static final class Reader {
         final byte[] bytes;
         final int end;
         int at;
