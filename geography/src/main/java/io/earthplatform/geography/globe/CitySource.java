@@ -166,14 +166,31 @@ public final class CitySource {
     private boolean read(int x, int z, int width, Map<Long, Building> buildings, Map<Road, Road> roads, List<CityWaterfront.TileSlice> waterfrontTiles) {
         if (width < 1 || width > 512) throw new IllegalArgumentException("City query size");
         Set<Long> seen = new HashSet<>();
+        boolean any = read(x, z, width, ROAD_MARGIN, seen, buildings, roads, waterfrontTiles);
+        // A building that only the edition next door has reaches in as far as that tile's overlap.
+        int overlap = uses ? overlap(x + width / 2, z + width / 2) : 0;
+        if (overlap > ROAD_MARGIN) read(x, z, width, overlap, seen, buildings, null, null);
+        return any;
+    }
+
+    /** How many blocks a tile's overlap is here, rounded well up. */
+    private int overlap(int x, int z) {
+        GeoPoint p = projection.tryGeographic(x + .5, z + .5);
+        if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) return 0;
+        double metres = 40075017 * Math.cos(Math.toRadians(p.latitude())) / SIDE / EXTENT * BUFFER;
+        return (int) Math.min(512, Math.ceil(metres / projection.groundMetresPerBlock(x + .5, z + .5) * 1.1));
+    }
+
+    private boolean read(int x, int z, int width, int margin, Set<Long> seen, Map<Long, Building> buildings, Map<Road, Road> roads,
+                         List<CityWaterfront.TileSlice> waterfrontTiles) {
         boolean anyWaterfront = false;
         // The grid also covers the two sides of a cut on the Dymaxion net. Never span the
         // rectangle between their geographic positions (which may be continents apart).
         // The tile's own overlap can be narrower than half a road near the poles.
-        int span = width + 2 * ROAD_MARGIN;
+        int span = width + 2 * margin;
         for (int j = 0; j < span + 64; j += 64) for (int i = 0; i < span + 64; i += 64) {
-            double bx = x - ROAD_MARGIN + Math.min(i, span - 1) + .5;
-            double bz = z - ROAD_MARGIN + Math.min(j, span - 1) + .5;
+            double bx = x - margin + Math.min(i, span - 1) + .5;
+            double bz = z - margin + Math.min(j, span - 1) + .5;
             GeoPoint p = projection.tryGeographic(bx, bz);
             if (p == null || Math.abs(p.latitude()) > MercatorGrid.MAX_LATITUDE) continue;
             int tx = projection instanceof MercatorGrid m ? (int) Math.floor(m.pixelX(bx, 14) / 256)
@@ -269,7 +286,10 @@ public final class CitySource {
     private static final class Copy {
         static final Comparator<Copy> ORDER = Comparator.<Copy>comparingInt(c -> c.ty).thenComparingInt(c -> c.tx)
                 .thenComparingInt(c -> c.west).thenComparingInt(c -> c.north).thenComparingInt(c -> c.east).thenComparingInt(c -> c.south)
-                .thenComparing(c -> c.lot.raw.rings().getFirst(), Arrays::compare);
+                .thenComparing(c -> c.lot.raw.rings().getFirst(), Arrays::compare)
+                // Parts that stand on each other can have one outline.
+                .thenComparingInt(c -> c.lot.raw.base()).thenComparingInt(c -> c.lot.raw.height())
+                .thenComparing(c -> c.lot.raw.colour(), Comparator.nullsFirst(Comparator.naturalOrder()));
         final int tx, ty, west, north, east, south;
         final Lot lot;
         final CityUses uses;
@@ -513,15 +533,15 @@ public final class CitySource {
         /**
          * Whether a footprint of the tile next door is the same building as a copy. In one edition of the map its height, base and
          * colour are the same in every tile. Between two editions they can have changed, so there the ground decides. Parts that
-         * stand on each other share it too: then each goes with the one most like it.
+         * stand on each other share it too, so those are paired off.
          */
         private boolean sameBuilding(Copy copy, CityTile.Building other, CityTiles.Snapshot neighbour, int dx, int dz) {
-            int change = change(copy.lot.raw, other);
-            if (change > 0 && copy.edition.equals(neighbour.edition()) || !sameGround(copy.lot.raw, other, dx, dz)) return false;
-            if (change == 0) return true;
-            for (var b : neighbour.tile().buildings) if (change(copy.lot.raw, b) < change && sameGround(copy.lot.raw, b, dx, dz)) return false;
-            for (var b : tiles.at(copy.tx, copy.ty).tile().buildings) if (change(b, other) < change && sameGround(b, other, dx, dz)) return false;
-            return true;
+            if (copy.edition.equals(neighbour.edition())) return change(copy.lot.raw, other) == 0 && sameGround(copy.lot.raw, other, dx, dz);
+            if (!sameGround(copy.lot.raw, other, dx, dz)) return false;
+            // Always from the northern or western tile, so that both sides get the same pairs.
+            var mine = tiles.at(copy.tx, copy.ty).tile().buildings;
+            var next = neighbour.tile().buildings;
+            return dx + dz > 0 ? paired(mine, next, copy.lot.raw, other, dx, dz) : paired(next, mine, other, copy.lot.raw, -dx, -dz);
         }
 
         /** Reads a building that no tile holds whole from its parts, always in the same order so the result is the same to the last bit. */
@@ -622,6 +642,70 @@ public final class CitySource {
         return a.height() == b.height() && a.base() == b.base() && Objects.equals(a.colour(), b.colour()) ? 0 : 1;
     }
 
+    /** Two buildings on the same ground in neighbouring tiles, by their place in each. */
+    private record Pair(int a, int b, int change, long apart, long bases) {
+        /** The most alike first, from the ground up. Any two pairs differ in the last two. */
+        static final Comparator<Pair> ORDER = Comparator.comparingInt(Pair::change).thenComparingLong(Pair::apart)
+                .thenComparingLong(Pair::bases).thenComparingInt(Pair::a).thenComparingInt(Pair::b);
+    }
+
+    /**
+     * Whether two buildings on the same ground go together, of all that share it in two tiles from different editions. The most
+     * alike are taken first. Of parts that stand on each other only one goes with a building next door, but both arms of a U do.
+     */
+    private static boolean paired(List<CityTile.Building> as, List<CityTile.Building> bs, CityTile.Building a, CityTile.Building b, int dx, int dz) {
+        List<Pair> pairs = new ArrayList<>();
+        BitSet seenA = new BitSet(), seenB = new BitSet();
+        ArrayDeque<Integer> open = new ArrayDeque<>();
+        int wantedA = place(as, a), wantedB = place(bs, b);
+        // A tile that was fetched anew since the copy was read.
+        if (wantedA < 0 || wantedB < 0) return change(a, b) == 0;
+        seenA.set(wantedA);
+        open.add(wantedA);
+        while (!open.isEmpty()) {
+            int i = open.remove();
+            for (int j = 0; j < bs.size(); j++) {
+                if (seenB.get(j) || !sameGround(as.get(i), bs.get(j), dx, dz)) continue;
+                seenB.set(j);
+                for (int k = 0; k < as.size(); k++) {
+                    var p = as.get(k);
+                    var q = bs.get(j);
+                    if (!sameGround(p, q, dx, dz)) continue;
+                    pairs.add(new Pair(k, j, change(p, q), Math.abs((long) p.base() - q.base()) + Math.abs((long) p.height() - q.height()),
+                            (long) p.base() + q.base()));
+                    if (!seenA.get(k)) { seenA.set(k); open.add(k); }
+                }
+            }
+        }
+        pairs.sort(Pair.ORDER);
+        List<Pair> taken = new ArrayList<>();
+        for (Pair p : pairs) {
+            if (taken.stream().anyMatch(t -> t.a == p.a && stacked(bs.get(t.b), bs.get(p.b)) || t.b == p.b && stacked(as.get(t.a), as.get(p.a)))) continue;
+            taken.add(p);
+            if (p.a == wantedA && p.b == wantedB) return true;
+        }
+        return false;
+    }
+
+    /** Where a building is in its tile, which may have been read again. */
+    private static int place(List<CityTile.Building> all, CityTile.Building b) {
+        for (int i = 0; i < all.size(); i++) {
+            var c = all.get(i);
+            if (c == b || change(c, b) == 0 && Arrays.deepEquals(c.rings().toArray(), b.rings().toArray())) return i;
+        }
+        return -1;
+    }
+
+    /** Whether two buildings of one tile stand on each other. Pieces that are alike and lap over are one, as within an edition. */
+    private static boolean stacked(CityTile.Building a, CityTile.Building b) {
+        if (change(a, b) == 0) return false;
+        Area shared = area(shifted(a, 0, 0));
+        shared.intersect(area(shifted(b, 0, 0)));
+        Rectangle2D box = shared.getBounds2D();
+        // More than the rounding of a wall.
+        return size(shared) > 2 * SLIVER * Math.hypot(box.getWidth(), box.getHeight());
+    }
+
     /** Anything thinner in a tile's grid, some 60 cm a unit, can be nothing but rounding. */
     private static final int SLIVER = 3;
 
@@ -638,10 +722,13 @@ public final class CitySource {
     /**
      * Whether two footprints from neighbouring tiles are the same building: where both tiles have the map, each has to cover
      * at least half of what the other does. Or one is an arm that the cut parted from the rest, which lies on the other's ground
-     * almost wholly. A house next door shares a wall, or a sliver where the cut was rounded.
+     * almost wholly. A house next door shares a wall, or a sliver where the cut was rounded. Both have to cross the edge, so that
+     * each finds the other, and nothing that ends inside its tile comes between them.
      */
     private static boolean sameGround(CityTile.Building a, CityTile.Building b, int dx, int dz) {
         int[] p = reach(a), q = reach(b);
+        if (dx > 0 ? p[2] <= EXTENT || q[0] >= 0 : dx < 0 ? p[0] >= 0 || q[2] <= EXTENT
+                : dz > 0 ? p[3] <= EXTENT || q[1] >= 0 : p[1] >= 0 || q[3] <= EXTENT) return false;
         int ox = dx * EXTENT, oz = dz * EXTENT;
         if (q[0] + ox >= p[2] || q[2] + ox <= p[0] || q[1] + oz >= p[3] || q[3] + oz <= p[1]) return false;
         double west = Math.max(0, dx) * EXTENT - BUFFER, east = Math.min(0, dx) * EXTENT + EXTENT + BUFFER;
@@ -655,10 +742,8 @@ public final class CitySource {
         first.intersect(second);
         double shared = size(first);
         if (larger > 0 && shared * 2 >= larger) return true;
-        // Both have to cross the edge, so that each finds the other.
-        boolean cut = dx > 0 ? q[0] < 0 : dx < 0 ? q[2] > EXTENT : dz > 0 ? q[1] < 0 : q[3] > EXTENT;
         // Sizes count double, so this is an average width.
-        return cut && shared >= .9 * smaller && smaller > 2 * SLIVER * Math.hypot(arm.getWidth(), arm.getHeight());
+        return shared >= .9 * smaller && smaller > 2 * SLIVER * Math.hypot(arm.getWidth(), arm.getHeight());
     }
 
     private static List<double[]> shifted(CityTile.Building b, int dx, int dz) {

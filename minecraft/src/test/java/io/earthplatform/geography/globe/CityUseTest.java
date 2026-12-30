@@ -204,6 +204,136 @@ class CityUseTest {
         }
     }
 
+    /** Parts on one outline, each from its base to its height. */
+    private static byte[] stack(int[] outline, int... parts) {
+        byte[][] layers = new byte[parts.length / 2][];
+        for (int i = 0; i < layers.length; i++) layers[i] = CityFixture.building(parts[2 * i + 1], parts[2 * i], new int[][]{outline});
+        return CityFixture.join(layers);
+    }
+
+    /** Tiles from two editions of the map. */
+    private Path mixed(byte[] west, byte[] east, int newer) throws IOException {
+        Path world = world(west, east);
+        CityFixture.write(world, newer, 8192, newer == 8191 ? west : east, "20260401_000000_pt");
+        return world;
+    }
+
+    /** Every place along the edge has the same buildings whichever chunk asks, in either order. Returns how many there are in all. */
+    private static int agreed(Path world, String what) { return agreed(world, what, false); }
+
+    /** {@code down}: along an edge between a northern and a southern tile. */
+    private static int agreed(Path world, String what, boolean down) {
+        Set<Long> all = new HashSet<>();
+        List<java.util.Map<Integer, Set<Long>>> ways = new ArrayList<>();
+        for (int way : new int[]{1, -1}) {
+            CitySource source = source(world, true);
+            var at = new java.util.TreeMap<Integer, Set<Long>>();
+            for (int k = -12; k <= 12; k++) {
+                int x = k * way * 8;
+                var found = source.query(down ? 64 : x, down ? x : 64, 16).buildings();
+                for (int px = x; px < x + 16; px += 2) {
+                    Set<Long> here = new HashSet<>();
+                    for (var b : found) if (contains(b.rings().getFirst(), down ? 72.5 : px + .5, down ? px + .5 : 72.5)) here.add(b.id());
+                    Set<Long> before = at.putIfAbsent(px, here);
+                    if (before != null) assertEquals(before, here, what + ": at " + px + " from the chunk at " + x);
+                    all.addAll(here);
+                }
+            }
+            ways.add(at);
+        }
+        for (int px : ways.getFirst().keySet()) if (ways.getLast().containsKey(px))
+            assertEquals(ways.getFirst().get(px), ways.getLast().get(px), what + ": at " + px + " in the other order");
+        return all.size();
+    }
+
+    private static boolean contains(double[] ring, double x, double z) {
+        boolean in = false;
+        for (int i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+            if (ring[i + 1] > z != ring[j + 1] > z && x < (ring[j] - ring[i]) * (z - ring[i + 1]) / (ring[j + 1] - ring[i + 1]) + ring[i]) in = !in;
+        return in;
+    }
+
+    @Test void stackedPartsThatChangedTogetherStayApart() throws Exception {
+        int[] west = box(4036, 100, 4158, 130), east = box(-60, 100, 62, 130);
+        int[] old = {0, 10, 10, 20, 20, 30};
+        for (int[] later : new int[][]{{0, 10, 10, 21, 21, 31}, {0, 11, 10, 21, 20, 31}, {20, 31, 10, 21, 0, 11}, {0, 13, 13, 26, 26, 39},
+                {0, 10, 10, 30}, {0, 11, 11, 31}, {0, 10, 10, 20, 20, 30, 30, 40}, {0, 11, 11, 21, 21, 31, 31, 41}, {0, 31}}) {
+            int parts = Math.max(3, later.length / 2);
+            for (int newer : new int[]{8191, 8192}) {
+                for (Path world : new Path[]{mixed(stack(west, old), stack(east, later), newer), mixed(stack(west, later), stack(east, old), newer)}) {
+                    String what = Arrays.toString(later) + ", newer " + newer;
+                    for (int[] order : new int[][]{{-48, -32, 16}, {16, -32, -48}}) {
+                        CitySource source = source(world, true);
+                        for (int x : order) assertEquals(parts, source.query(x, 64, 16).buildings().size(), what + " from " + x);
+                    }
+                    assertEquals(parts, agreed(world, what), what);
+                }
+            }
+        }
+        // With the middle part gone, the top still goes with the top.
+        Path gone = mixed(stack(box(4050, 100, 4160, 130), old), stack(box(-46, 100, 80, 130), 0, 10, 20, 31), 8192);
+        List<String> parts = source(gone, true).query(-8, 64, 16).buildings().stream().map(b -> b.base() + "-" + b.height()).sorted().toList();
+        assertEquals(List.of("0-10", "10-20", "20-31"), parts);
+    }
+
+    @Test void alikePiecesThatLapOverAreOneBuildingInTwoEditionsToo() throws Exception {
+        // One footprint in the west; the east has it as two of the same height, one partly on the other.
+        byte[] west = CityFixture.building(9, box(4030, 100, 4120, 160));
+        for (int height : new int[]{9, 10}) {
+            byte[] east = CityFixture.join(CityFixture.building(height, box(-66, 100, 24, 140)), CityFixture.building(height, box(-66, 120, 24, 160)));
+            if (height == 9) assertEquals(1, along(world(west, east), true).size());
+            for (int newer : new int[]{8191, 8192}) assertEquals(1, along(mixed(west, east, newer), true).size(), height + ", newer " + newer);
+        }
+    }
+
+    @Test void aPartThatEndsBeforeTheEdgeDoesNotComeBetweenTwoHalves() throws Exception {
+        int[] a = {4080, 100, 4150, 200}, b = {-16, 100, 54, 200};
+        for (int inner : new int[]{4095, 4096}) for (int newer : new int[]{8191, 8192}) {
+            byte[] west = CityFixture.join(CityFixture.building(10, box(a[0], a[1], a[2], a[3])), CityFixture.building(11, box(4082, 110, inner, 140)));
+            byte[] east = CityFixture.building(11, box(b[0], b[1], b[2], b[3]));
+            // The same with the tiles changed over.
+            byte[] mirroredWest = CityFixture.building(11, box(4096 - b[2], b[1], 4096 - b[0], b[3]));
+            byte[] mirroredEast = CityFixture.join(CityFixture.building(10, box(4096 - a[2], a[1], 4096 - a[0], a[3])), CityFixture.building(11, box(4096 - inner, 110, 14, 140)));
+            for (Path world : new Path[]{mixed(west, east, newer), mixed(mirroredWest, mirroredEast, newer)}) {
+                assertEquals(2, source(world, true).query(-15, 55, 50).buildings().size());
+                assertEquals(2, source(world, true).query(-35, 55, 50).buildings().size());
+                assertEquals(2, along(world, true).size(), "inner part up to " + inner + ", newer " + newer);
+            }
+        }
+    }
+
+    private static int[] span(int from, int to, boolean down) { return down ? box(100, from, 140, to) : box(from, 100, to, 140); }
+
+    @Test void anyStackOnATileEdgeIsTheSameFromEveryChunk() throws Exception {
+        var random = new java.util.Random(440);
+        for (int run = 0; run < 150; run++) {
+            boolean mixed = run % 3 != 0, down = run % 2 == 1;
+            List<byte[]> west = new ArrayList<>(), east = new ArrayList<>();
+            int from = 3990 + random.nextInt(90), to = 4106 + random.nextInt(90), base = 0, later = 0;
+            StringBuilder what = new StringBuilder("run " + run + (mixed ? " mixed" : "") + (down ? " down" : ""));
+            for (int part = 0, parts = 1 + random.nextInt(5); part < parts; part++) {
+                int top = base + 3 + random.nextInt(12), top2 = mixed && random.nextInt(3) > 0 ? later + 3 + random.nextInt(12) : later + top - base;
+                // Most parts share the outline; some cover a bit of it, over the edge or on one side.
+                int x0 = from, x1 = to;
+                if (random.nextInt(4) == 0) { x0 = from + random.nextInt(4085 - from); x1 = random.nextInt(3) == 0 ? 4090 : 4102 + random.nextInt(to - 4101); }
+                int base2 = mixed ? later : base;
+                if (!mixed) top2 = top;
+                boolean inWest = !mixed || random.nextInt(8) > 0, inEast = !mixed || !inWest || random.nextInt(8) > 0;
+                if (inWest) west.add(random.nextInt(west.size() + 1), CityFixture.building(top, base, new int[][]{span(x0, Math.min(4160, x1), down)}));
+                if (inEast && x1 > 4032) east.add(random.nextInt(east.size() + 1), CityFixture.building(top2, base2, new int[][]{span(Math.max(4032, x0) - 4096, x1 - 4096, down)}));
+                what.append(", ").append(x0).append("-").append(x1).append(inWest ? " west " + base + "/" + top : "").append(inEast ? " east " + base2 + "/" + top2 : "");
+                base = top;
+                later = top2;
+            }
+            byte[] w = CityFixture.join(west.toArray(byte[][]::new)), e = CityFixture.join(east.toArray(byte[][]::new));
+            Path world = down ? world(new byte[0], e) : world(w, e);
+            if (down) CityFixture.write(world, 8192, 8191, w);
+            if (mixed && down) CityFixture.write(world, 8192, 8191, w, "20260401_000000_pt");
+            else if (mixed) CityFixture.write(world, 8191, 8192, w, "20260401_000000_pt");
+            agreed(world, what.toString(), down);
+        }
+    }
+
     @Test void theBuildingsAloneAreTheSameAsWithTheRest() throws Exception {
         byte[] west = CityFixture.join(CityFixture.building(9, box(4030, 100, 4110, 120)), CityFixture.road("", "residential", 3900, 90, 4160, 90));
         Path world = world(west, CityFixture.join(CityFixture.building(9, box(-64, 100, 14, 120)), CityFixture.building(8, box(40, 100, 60, 130))));
