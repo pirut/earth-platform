@@ -19,7 +19,7 @@ final class MountainGround {
     @FunctionalInterface interface Noise { double at(double x, double z); }
 
     private static final BlockState SNOW = Blocks.SNOW_BLOCK.defaultBlockState(), PALE_ICE = Blocks.CALCITE.defaultBlockState(),
-            GREY_ICE = Blocks.DIORITE.defaultBlockState(), OCHRE = Blocks.SANDSTONE.defaultBlockState(),
+            GREY_ICE = Blocks.DIORITE.defaultBlockState(), BLACKSTONE = Blocks.BLACKSTONE.defaultBlockState(),
             GRAVEL = Blocks.GRAVEL.defaultBlockState(), ANDESITE = Blocks.ANDESITE.defaultBlockState(), TUFF = Blocks.TUFF.defaultBlockState(),
             BASALT = Blocks.SMOOTH_BASALT.defaultBlockState(), COARSE_DIRT = Blocks.COARSE_DIRT.defaultBlockState(),
             GRASS = Blocks.GRASS_BLOCK.defaultBlockState(), STONE = Blocks.STONE.defaultBlockState(),
@@ -154,16 +154,25 @@ final class MountainGround {
         return fade == Double.POSITIVE_INFINITY ? Double.NEGATIVE_INFINITY : streak(noise, x, z, fallX, fallZ, STREAK, 150, 1) - fade;
     }
 
-    /** A sheer wall of high limestone: pale grey, with darker streaks down it where water runs and here and there a broad ochre scar where rock has come away. */
+    /**
+     * A sheer wall of high limestone: pale, with darker streaks down it where water runs and broad stretches weathered grey. Its plain
+     * rock is the palest there is, for the game draws the sides of blocks at 60 to 80 % of their colour: a wall of diorite came out mid-grey.
+     */
     static BlockState limestoneWall(Noise noise, int x, int z, double streaks, int voxel) {
         double fade = fade(SCAR / 3, voxel);
+        boolean weathered = false;
         if (fade < 1) {
-            double scar = 0.72 * noise.at(x / SCAR - 88.2, z / SCAR + 31.9) - fade;
-            // Two finer layers break up its edge; most of a wall is nowhere near one.
-            if (scar > 0.34 && scar + 0.2 * noise.at(x / 70.0 + 12.4, z / 70.0 - 45.1) + 0.08 * noise.at(x / 24.0 - 6.7, z / 24.0 + 91.3) > 0.62) return OCHRE;
+            double grey = 0.72 * noise.at(x / SCAR - 88.2, z / SCAR + 31.9) - fade;
+            // Two finer layers break up its edge; most of a wall is nowhere near one. Where a voxel is too coarse for one it only takes away.
+            if (grey > -0.03 && grey + 0.2 * frayed(noise.at(x / 70.0 + 12.4, z / 70.0 - 45.1), 70, voxel) + 0.08 * frayed(noise.at(x / 24.0 - 6.7, z / 24.0 + 91.3), 24, voxel) > 0.25) weathered = true;
         }
         // Streaks gather below some stretches of the rim and leave others clean: evenly spread they read as a barcode.
-        return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : GREY_ICE;
+        return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : weathered ? GREY_ICE : PALE_ICE;
+    }
+
+    private static double frayed(double noise, double wide, int voxel) {
+        double kept = kept(wide, voxel);
+        return kept * noise - (1 - kept);
     }
 
     /** A wall of basalt: dark, with a few grey streaks. */
@@ -181,6 +190,43 @@ final class MountainGround {
         // One place at every level up to 16-block voxels; beyond, a patch of 48 blocks is too small to see, and wider ones keep the share.
         double wide = Math.max(STEEP_PATCH, 3.0 * voxel);
         return 0.5 + 0.5 * noise.at(x / wide + 71.6, z / wide - 12.9) < share;
+    }
+
+    /** How much of a mark so many blocks wide a voxel still shows: all of it at five voxels, nothing at two. */
+    private static double kept(double wide, int voxel) { return Mth.clamp((wide / voxel - 2) / 3, 0, 1); }
+
+    /**
+     * Bare lava country: long streams down the slope, black where they are young and grey where they have weathered, on smooth dark
+     * ash. Streams and nothing finer, so that near and far show the same.
+     *
+     * @param fallX  which way the ground falls or rises, with {@code fallZ}
+     * @param old    whether most of it has weathered, as on Etna and in Iceland, rather than lying fresh and black as on Hawaii
+     */
+    static BlockState lava(Noise noise, int x, int z, double fallX, double fallZ, boolean old, int voxel) {
+        // Streams gather on some flanks and leave others to the ash: evenly spread they read as stripes. Each keeps its width and place at
+        // every distance, and where a voxel is too coarse for it the flank it lies on takes over, with about as much of each rock.
+        double ragged = 0.12 * kept(15, voxel) * noise.at(x / 15.0 + 8.1, z / 15.0 - 27.4);
+        double thin = kept(46, voxel), flank = noise.at(x / mark(520, voxel) - 15.2, z / mark(520, voxel) + 44.6);
+        double young = (thin > 0 ? thin * streak(noise, x + 1377.1, z - 641.9, fallX, fallZ, 46, 900, 1) : 0) + (1.15 - 0.8 * thin) * flank + ragged;
+        if (young > (old ? 0.75 : 0.12)) return BLACKSTONE;
+        double broad = kept(80, voxel), side = noise.at(x / mark(640, voxel) + 52.8, z / mark(640, voxel) - 9.3);
+        double grey = (broad > 0 ? broad * streak(noise, x - 2291.3, z + 877.6, fallX, fallZ, 80, 1100, 1) : 0) + (1.2 - 0.6 * broad) * side + ragged;
+        return grey > (old ? 0.3 : 0.8) ? TUFF : BASALT;
+    }
+
+    /**
+     * Thin turf high in the mountains, or null where the rock under it lies bare.
+     *
+     * @param thin  0 for a closed meadow to 1 for the last turf below the snow
+     * @param edge  how much of the ground round it is rock, 0 to 1
+     * @param grain a value in [0, 1) fixed for the column
+     */
+    @Nullable static BlockState turf(Noise noise, int x, int z, double thin, double edge, double grain, int voxel) {
+        double wide = mark(30, voxel), clump = mark(7, voxel), jitter = voxel >= 8 ? 0 : (grain - 0.5) * 0.5;
+        double lies = 0.55 * noise.at(x / wide + 19.4, z / wide - 73.8) + 0.45 * noise.at(x / clump - 31.2, z / clump + 8.6) + jitter;
+        if (lies < thin * (0.8 + 0.9 * edge) - 1) return null;
+        // Peat and last year's grass. Coarse dirt would show orange among grey rock.
+        return noise.at(x / clump + 47.9, z / clump + 66.3) + jitter > 1 - thin ? PODZOL : GRASS;
     }
 
     /**

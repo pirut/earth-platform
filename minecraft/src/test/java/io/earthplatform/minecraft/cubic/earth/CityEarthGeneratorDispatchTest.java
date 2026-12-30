@@ -70,9 +70,9 @@ class CityEarthGeneratorDispatchTest {
         }
     }
 
-    /** A glacier's faces too steep for snow are ice low down and rock high up, and paths follow what is drawn. */
+    /** A glacier's faces too steep for snow are ice low down and rock high up, and paths follow what is drawn, up to the slope no path climbs. */
     @Test void pathsCrossTheRockOfSteepGlacierFacesButNotTheirIce() throws Exception {
-        for (int height : new int[] {500, 2600}) try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46, 8, (x,z) -> height + 1.7 * x,
+        for (int height : new int[] {500, 3000}) try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46, 8, (x,z) -> height + 1.02 * x,
                 (x,z) -> x < -20 ? WorldCoverSource.BARE : WorldCoverSource.SNOW_AND_ICE)) {
             CityEarthGenerator city = city(map, EarthSettings.at(46, 8), CityEarthGenerator.Style.HORIZON_V3, true);
             city.enableAlpineFaces();
@@ -89,7 +89,22 @@ class CityEarthGeneratorDispatchTest {
             String seen = height + " m: ice " + iced + ", rock " + rock + ", path wrong on " + wrong;
             System.out.println("steep glacier face, " + seen);
             assertEquals(0, wrong, seen);
-            assertTrue(height == 500 ? iced > 10000 : rock > 3000, seen);
+            assertTrue(height == 500 ? iced > 10000 : rock > 1000, seen);
+        }
+    }
+
+    /** The map draws climbing routes, and paths its survey has under a cliff, straight across a wall: they left a brown zigzag on it. */
+    @Test void noPathCrossesASheerFaceNearOrFarButSteepOnesStay() throws Exception {
+        // Slopes on the map's metres: 90 % is steeper than nearly every hiking path's hillside, 130 % and 300 % are faces.
+        for (double slope : new double[] {0, 0.5, 0.9, 1.3, 3}) try (var map = new EarthShorelineTest.SyntheticWorld(biomes, 46.38, 12.05,
+                (x,z) -> 2000 + slope * x, (x,z) -> WorldCoverSource.BARE)) {
+            CityEarthGenerator city = city(map, EarthSettings.at(46.38, 12.05), CityEarthGenerator.Style.HORIZON_V3, true);
+            city.enableAlpineFaces();
+            city.enableReliefV3();
+            for (int step : new int[] {1, 2, 4, 8}) for (int d = -160; d <= 160; d += 32)
+                assertEquals(slope > 1.1, city.pathless(map.homeX + d, map.homeZ - d, step), "slope " + slope + ", voxel " + step + ", at " + d);
+            city.enableReliefV2();
+            assertFalse(city.pathless(map.homeX, map.homeZ, 1), "older worlds keep theirs");
         }
     }
 

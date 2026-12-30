@@ -39,8 +39,10 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
-        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
+        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier or a sheer face. */
         default boolean pathless(int x, int z, int step) { return false; }
+        /** Whether a mapped area of grass is thin mountain turf at a column, which keeps its own ground, rather than a lawn. */
+        default boolean wildTurf(int x, int z) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
