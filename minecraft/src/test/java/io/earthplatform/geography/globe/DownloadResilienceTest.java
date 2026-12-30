@@ -100,6 +100,10 @@ class DownloadResilienceTest {
             HostBackoff.failed(busy, "Test", late, begun);
             assertFalse(HostBackoff.isDown(busy), "it answered during the try");
             begun = HostBackoff.clock();
+            HostBackoff.heard(other);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertFalse(HostBackoff.isDown(busy), "its first silent try, and others were heard");
+            begun = HostBackoff.clock();
             HostBackoff.failed(busy, "Test", late, begun);
             assertTrue(HostBackoff.isDown(busy), "no new waiting once the network is gone");
             HostBackoff.clear(busy);
