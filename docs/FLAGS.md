@@ -97,9 +97,9 @@ For example, `-Dearthplatform.earth.shore=false` disables shore detail for new w
 | `earthplatform.far.mostThreads` | workers + 24, up to 64 | Most far columns made at once; only `far.threads` of them use the processor, the rest wait on downloads | `FarServer.MOST_WORKERS` |
 | `earthplatform.far.sendPerTick` | 1024 | Most far columns the server sends a player in a tick | `FarServer` |
 | `earthplatform.far.meshThreads` | cores / 2, 2 to 8 | Client threads that mesh far columns | `FarRenderer` |
-| `earthplatform.far.decodeThreads` | cores / 4, 2 to 4 | Client threads that decode real far columns off the render thread | `FarRenderer` |
-| `earthplatform.far.decodeAhead` | 512 | Most far columns queued in flight on each async decode lane | `FarRenderer` |
-| `earthplatform.far.decodeMs` | 4 | Milliseconds per client tick spent installing decoded far columns and stand-ins | `FarRenderer` |
+| `earthplatform.far.decodeThreads` | cores / 4, 2 to 4 | Worker threads that unpack far column payloads from the network, and prepare singleplayer's far columns, off the client render thread | `FarRenderer` |
+| `earthplatform.far.decodeAhead` | 512 | Maximum number of queued or running decode jobs in each of the real and preview lanes, counting only columns that come over the network. Singleplayer's own columns, which need no decoding, are prepared on the same threads and are not counted | `FarRenderer` |
+| `earthplatform.far.decodeMs` | 8 | Render-thread milliseconds for putting received far columns in the world, for every 50 ms (a client tick) that pass. Each frame spends its own share: about 2.7 ms at 60 FPS, 1.1 at 144, 0.7 at 240, and the whole 8 at 20 FPS or less, so a second gets the same 160 ms at any frame rate from 20 up. After a long frame, at most twice the usual share a frame until caught up; frames long and short in turn still get the whole 160 ms. Each lane preserves arrival order. Previews get a reserved share | `FarRenderer`, `FarInstallBudget` |
 | `earthplatform.far.uploadKb` | 8192 | Kilobytes of far column meshes uploaded per frame after the first. Sustained frames of at least 48 ms with a half-full mesh queue get up to one eighth of the paced frame, capped at 31.25 ms | `FarRenderer` |
 | `earthplatform.far.appleArenaKb` | 4096 | Kilobytes per far mesh arena buffer on Apple OpenGL (with unsynchronized mapped writes and fence retirement) | `FarGpu` |
 | `earthplatform.cubes.threads` | cores / 2, 2 to 8 | Server workers that make cubes near players | `ServerCubeWorld` |
