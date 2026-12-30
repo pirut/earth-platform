@@ -2877,6 +2877,13 @@ public class EarthGenerator extends SurfaceGenerator {
             maxLat = Math.max(a.latitude(), b.latitude());
             minLon = Math.min(a.longitude(), b.longitude());
             maxLon = Math.max(a.longitude(), b.longitude());
+            // The cell the date line crosses runs from just under 180° on to just past it, not all the way round
+            // the world the other way, which no memory holds. Cover, ground and records take longitudes past 180°.
+            if (maxLon - minLon > 180) {
+                double east = minLon + 360;
+                minLon = maxLon;
+                maxLon = east;
+            }
         } else {
             minLat = Double.POSITIVE_INFINITY; maxLat = Double.NEGATIVE_INFINITY;
             minLon = Double.POSITIVE_INFINITY; maxLon = Double.NEGATIVE_INFINITY;
