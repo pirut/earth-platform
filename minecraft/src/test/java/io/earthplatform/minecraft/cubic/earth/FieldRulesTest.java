@@ -217,6 +217,58 @@ class FieldRulesTest {
         throw new AssertionError("no elevation put the ground at local height 14");
     }
 
+    @Test void veryFarGroundIsPatchesOfCropColoursReadFromNoData() {
+        AtomicInteger asked = new AtomicInteger();
+        FieldRules rules = new FieldRules((south, west, north, east) -> {
+            asked.incrementAndGet();
+            throw new AssertionError("read");
+        }, true, GRID);
+        var seen = new java.util.HashMap<Block, Integer>();
+        int same = 0;
+        for (int row = 0; row < 120; row++) for (int column = 0; column < 120; column++) {
+            BlockState top = crops(rules, column * 32, row * 32, 11, 700, 0, 32).top();
+            seen.merge(top.getBlock(), 1, Integer::sum);
+            if (crops(rules, column * 32 + 32, row * 32, 11, 700, 0, 32).top() == top) same++;
+            // The same at every level that draws patches, so the grain and colour do not jump.
+            assertEquals(top, crops(rules, column * 32, row * 32, 11, 700, 0, 512).top());
+        }
+        // Fields of many colours, and ploughed ones few: never a brown country from afar.
+        assertTrue(seen.size() >= 6, seen.toString());
+        for (int count : seen.values()) assertTrue(count < 14400 / 2, seen.toString());
+        assertTrue(seen.getOrDefault(Blocks.ROOTED_DIRT, 0) < 14400 / 10, seen.toString());
+        // Noise from voxel to voxel would leave about a fifth of neighbours alike.
+        assertTrue(same > 14400 * 7 / 10, "patches several voxels wide: " + same);
+        assertEquals(0, asked.get());
+    }
+
+    @Test void outsideFieldsInRiceCountryInTheColdAndOnSlopesTheGroundIsAsItWas() {
+        FieldRules none = new FieldRules((south, west, north, east) -> (lat, lon) -> FieldShapes.Hit.NONE, true, GRID);
+        assertNull(plot(none, 1));
+        FieldRules all = everywhere(NORMANDY, id(FieldRules.Crop.RIPE), 40);
+        assertNotNull(plot(all, 1));
+        assertNotNull(decided(all, 100, 200).plant());
+        assertNull(crops(all, 100, 200, 25, 2000, 0, 1), "rice country");
+        assertNull(crops(all, 100, 200, -5, 500, 0, 1), "snow");
+        assertNull(crops(all, 100, 200, 11, 700, FieldRules.STEEPEST + 1, 1), "slope");
+        // What grows nothing has nothing planted either.
+        assertEquals(FieldRules.Plot.NONE, all.decided(100, 200, () -> all.cropland(100, 200, 25, 2000, 0, false, 1, false, plains) == null
+                ? new Surface(plains, Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(), 0, 0, 0, 0, 0, false) : null).plot());
+    }
+
+    @Test void aFieldHasOneCropFromAnyThreadInAnyOrderAcrossItsSquares() throws Exception {
+        FieldRules rules = new FieldRules((south, west, north, east) -> (lat, lon) -> {
+            assertTrue(lat >= south && lat <= north && lon >= west && lon <= east, "asked outside its square");
+            return new FieldShapes.Hit(id(FieldRules.Crop.POTATOES), NORMANDY, 40);
+        }, true, GRID);
+        Surface first = plot(rules, 1);
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            var answers = java.util.stream.IntStream.range(0, 400)
+                    .mapToObj(i -> pool.submit(() -> crops(rules, (i * 7919 % 400 - 200) * 613, (i % 20 - 10) * 9001, 11, 700, 0, 1)))
+                    .toList();
+            for (var answer : answers) assertEquals(first, answer.get());
+        }
+    }
+
     @Test void plantsStandFullGrownOnTheirOwnGroundOnly() {
         for (FieldRules.Crop crop : new FieldRules.Crop[] {FieldRules.Crop.RIPE, FieldRules.Crop.BEET, FieldRules.Crop.POTATOES}) {
             LevelChunkSection section = section();
