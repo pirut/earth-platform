@@ -79,6 +79,7 @@ void main() {
     float farEdge = EarthEdge;
     float atmo = EarthAtmosphere;
     vec4 spriteBounds = EarthWaterSprite;
+    vec4 spriteMean = EarthWaterMean;
 #else
     vec4 sun = vec4(0.35, 0.88, 0.32, 0.85);
     float waveTime = 0.0;
@@ -88,13 +89,14 @@ void main() {
     float nearReach = 128.0;
     float atmo = 0.0;
     vec4 spriteBounds = vec4(0.0);
+    vec4 spriteMean = vec4(vec3(177.0 / 255.0), 180.0 / 255.0);
 #endif
 
     float dist = length(earthFrom);
     vec3 viewDir = dist > 0.001 ? (-earthFrom / dist) : vec3(0.0, 1.0, 0.0);
 
-    // World-space tiled water sprite near the player, normalized around 1.0 so vertexColor (already multiplied by
-    // the sprite average) matches vanilla near water seamlessly with zero step as texture detail fades out.
+    // World-space tiled water sprite near the player, divided by the sprite's mean so that vertexColor (already
+    // multiplied by that mean) comes to vanilla near water's colour, with no step as texture detail fades out.
     vec4 baseSample;
     if (spriteBounds.z > spriteBounds.x) {
         float texWeight = 1.0 - smoothstep(72.0, 220.0, dist);
@@ -102,7 +104,7 @@ void main() {
             vec2 tileUv = fract(worldXZ + vec2(waveTime * 0.06, waveTime * 0.04));
             vec2 uv = mix(spriteBounds.xy, spriteBounds.zw, tileUv);
             vec4 tiled = texture(Sampler0, uv);
-            vec3 detailMod = clamp(tiled.rgb * 1.12, vec3(0.72), vec3(1.18));
+            vec3 detailMod = clamp(tiled.rgb / max(spriteMean.rgb, vec3(0.05)), vec3(0.72), vec3(1.28));
             baseSample = vec4(mix(vec3(1.0), detailMod, texWeight), 1.0);
         } else {
             baseSample = vec4(1.0);
@@ -113,11 +115,12 @@ void main() {
 
     vec3 baseWater = baseSample.rgb * vertexColor.rgb * ColorModulator.rgb;
 
-    // Smoothly transition from vanilla near-chunk water at the RD edge to full Beer-Lambert depth + Fresnel + waves.
-    float farWater = smoothstep(max(96.0, nearReach * 0.75), max(260.0, nearReach + 128.0), dist);
+    // Far water is vanilla water where the game's blocks end, a circle around the player, and only takes on depth, sky
+    // reflection and glint further out. Height counts too: from far above no blocks' water lies under the player.
+    float farWater = smoothstep(nearReach, max(384.0, nearReach * 2.0), dist);
 
     // Beer-Lambert depth absorption decoded from the quantized vertex alpha (0..32 m water column depth).
-    // Shallow warm sandbars keep crisp turquoise contrast and >=0.72 opacity so 1-2 block shallows read as water, not dry sand.
+    // Far out, shallow warm sandbars keep crisp turquoise contrast and >=0.72 opacity so 1-2 block shallows read as water.
     float depthNorm = clamp((vertexColor.a - 0.69) / 0.30, 0.0, 1.0);
     float waterDepth = depthNorm * depthNorm * 32.0;
     vec3 transmittance = exp(-waterDepth * vec3(0.28, 0.10, 0.052));
@@ -125,9 +128,8 @@ void main() {
     vec3 deepTint = baseWater * vec3(0.40, 0.62, 0.90);
     vec3 depthBody = mix(deepTint, shallowTint, clamp(transmittance.g * 0.82 + 0.18, 0.0, 1.0));
     vec3 waterBody = mix(baseWater, depthBody, farWater);
-    float vanillaAlpha = clamp(vertexColor.a * 0.86, 0.72, 0.90) * ColorModulator.a;
+    float vanillaAlpha = spriteMean.a * ColorModulator.a;
     float depthAlpha = clamp(1.0 - transmittance.r * 0.28, 0.72, 0.985) * ColorModulator.a;
-    float baseAlpha = mix(vanillaAlpha, depthAlpha, farWater);
 
     // Distance-attenuated 2-octave procedural wave normals on horizontal water surfaces.
     vec3 N = normalize(length(earthNormal) > 0.1 ? earthNormal : vec3(0.0, 1.0, 0.0));
@@ -156,8 +158,9 @@ void main() {
     vec3 dayHorizon = mix(FogColor.rgb * 1.02, vec3(1.12, 0.66, 0.38), twilight * 0.70);
     vec3 horizonSky = mix(nightHorizon, dayHorizon, dayReflect);
     vec3 skyReflect = mix(zenithSky, horizonSky, pow(1.0 - ndv, 1.6));
-    vec3 waterRgb = mix(waterBody, skyReflect, fresnel * mix(0.14, 0.78, farWater));
-    float waterAlpha = clamp(mix(baseAlpha, 0.985, fresnel * mix(0.25, 0.85, farWater)), 0.55, 0.99);
+    vec3 waterRgb = mix(waterBody, skyReflect, fresnel * 0.78 * farWater);
+    // The limits are the far look's: near water's opacity is left as it is, however clear a resource pack makes it.
+    float waterAlpha = mix(vanillaAlpha, clamp(mix(depthAlpha, 0.985, fresnel * 0.85), 0.55, 0.99), farWater);
 
     // GGX sun / moon specular glint.
     vec3 L = sun.xyz;
@@ -173,7 +176,7 @@ void main() {
         float specVis = smoothstep(0.01, 0.16, L.y) * ndl;
         vec3 glintCol = mix(vec3(0.42, 0.52, 0.72),
                 mix(vec3(1.15, 1.08, 0.95), vec3(1.55, 0.78, 0.34), twilight), clamp(dayFactor + twilight * 0.75, 0.0, 1.0));
-        waterRgb += glintCol * min(ggx * 0.068 * specVis * mix(0.18, 1.0, dayFactor) * mix(0.25, 1.0, farWater), 1.35);
+        waterRgb += glintCol * min(ggx * 0.068 * specVis * mix(0.18, 1.0, dayFactor) * farWater, 1.35);
     }
 
     // Matching analytical Rayleigh + Mie aerial perspective synchronized with FarShaders.earth_scatter.
