@@ -134,6 +134,8 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: lan
 
 **What it gives Earth Platform:** The real outlines of farm fields, so that farm country is a patchwork of fields. Only in worlds set to `earth.farmland=fields-ftw2e-2024`; new worlds are not yet. These are a model's fields seen from space, not surveyed or legal parcels.
 
+**Thank you** to Taylor Geospatial and the Fields of The World contributors for mapping the world's fields and sharing them openly.
+
 **Attribution and license:**
 
 Fields of The World, Global Data 2nd Edition (2024 predictions), Taylor Geospatial and contributors. https://source.coop/ftw/global-data-2e
@@ -143,9 +145,23 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); derived from
 
 **What it gives Earth Platform:** How much of each region's farmland grows each crop, in worlds set to real fields.
 
+**Thank you** to Eurostat for publishing Europe's crop areas for anyone to reuse.
+
 **Attribution and license:**
 
 Source: Eurostat, [apro_cpshr](https://ec.europa.eu/eurostat/databrowser/view/apro_cpshr) (2023), reused under [Eurostat's copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice). Changes: the shares are Earth Platform's own adaptation of Eurostat data (regions added together, crops grouped and rounded). Eurostat is not responsible for this adaptation.
+
+## Building heights far away: WSF 3D (downloaded while you play)
+
+**What it gives Earth Platform:** How tall the buildings are in every city on Earth, on a grid of about 90 m, for the distant skyline of worlds with the `streets-v4` city style.
+
+**Thank you** to the German Aerospace Center (DLR) and the World Settlement Footprint team for measuring the height of the world's cities and sharing the map openly.
+
+**Attribution and license:**
+
+World Settlement Footprint (WSF) 3D Building Height © DLR, version V02.
+Esch, T., Brzoska, E., Dech, S., et al. (2022). World Settlement Footprint 3D - A first three-dimensional survey of the global building stock. *Remote Sensing of Environment* 270, 112877. https://doi.org/10.1016/j.rse.2021.112877
+License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: heights modified. Each cell's height is split into uneven lots with one taller building, leans on the cells around it and is merged for coarse distant terrain, so no roof is a measured one.
 
 ## Climate: CHELSA
 
@@ -251,6 +267,12 @@ ATKIS Digitales Geländemodell 5, ©GeoBasis-DE/LVermGeo SH/[CC BY 4.0](https://
 ## Estonia's surveyed rivers (bundled)
 
 Estonian Topographic Database (ETAK) watercourses, 2026-11-14, Republic of Estonia Land and Spatial Development Board. The [watercourse data](https://geoportaal.maaruum.ee/eng/Spatial-Data/Estonian-Topographic-Database/Download-Topographic-Data-p618.html) is distributed under the [Board's open data licence](https://geoportaal.maaruum.ee/opendata-licence). Earth Platform extracts the features surveyed as rivers, reprojects and simplifies their centre lines, and uses them to fill gaps in the satellite water map.
+
+## Iceland's rivers and waterfalls (bundled)
+
+"IS 50V Vatnafar" by Náttúrufræðistofnun (Natural Science Institute of Iceland), release 29 January 2025, changed by Earth Platform, is licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, dataset record https://gatt.natt.is/geonetwork/srv/api/records/83E61CBF-8498-4259-A40C-3B628EA34FB7.
+
+Earth Platform changes the data: it keeps rivers, streams, waterfalls and rapids, turns river areas into centre lines with a width, reprojects, rounds, simplifies and joins the lines. The file has no flow direction. The build also uses "IS 50V Strandlína" (coastline, release 23 November 2026, same institute, [CC BY 4.0](https://gatt.natt.is/geonetwork/srv/api/records/FE3E66F8-7749-409A-8795-02207CE27613)) to find where river areas open onto the sea; the coastline is not stored in the file. The bundled data file stays under CC BY 4.0, not under the mod's LGPL-3.0 licence. Nothing in the game uses it yet.
 
 ## Ecoregions: RESOLVE Ecoregions 2017 (bundled)
 

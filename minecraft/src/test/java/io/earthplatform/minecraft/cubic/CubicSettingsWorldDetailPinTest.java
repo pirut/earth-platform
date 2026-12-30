@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
+import io.earthplatform.geography.globe.BuildingHeightSource;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.RiverMap;
 import io.earthplatform.geography.globe.WorldCoverSource;
@@ -266,11 +267,11 @@ class CubicSettingsWorldDetailPinTest {
         assertTrue(switched.farFingerprint().contains("shore=v1"));
         var tokens = java.util.List.of(city.farFingerprint().split(","));
         for (String token : new String[]{"cityStyle=streets-v4", "shore=v2", "cityHeights=city-heights-3dep-v1",
-                "roadRules=v1", "countries=EPC3", "skyline=v1"})
+                "roadRules=v1", "countries=EPC3", "skyline=wsf3d-v02-1"})
             assertEquals(1, java.util.Collections.frequency(tokens, token), token);
         assertEquals(open(plain).farFingerprint().replace("cityStyle=horizon-v3", "cityStyle=streets-v4")
-                .replace("shore=v1", "shore=v2"), city.farFingerprint());
-        assertEquals(open(plain).credits(), city.credits());
+                .replace("shore=v1", "shore=v2").replace("skyline=v1", "skyline=wsf3d-v02-1"), city.farFingerprint());
+        assertEquals(open(plain).credits() + ". Distant building heights: " + BuildingHeightSource.ATTRIBUTION + " (heights modified)", city.credits());
         assertArrayEquals(saved, Files.readAllBytes(streets.resolve("generator.properties")));
 
         for (String invalid : new String[]{"", " ", "v4", "STREETS-V4", "waterfront-v2", "false", "streets-v5"}) {
@@ -288,6 +289,25 @@ class CubicSettingsWorldDetailPinTest {
             assertThrows(IllegalStateException.class, () -> open(world), bad[0] + "=" + bad[1]);
             assertArrayEquals(kept, Files.readAllBytes(world.resolve("generator.properties")));
         }
+    }
+
+    @Test
+    void onlyStreetsV4OpensTheBuildingHeightsAndAllItsWorldsShareThem() throws Exception {
+        Path cache = tempDir.resolve("cache");
+        for (String style : new String[]{"", "waterfront-v2", "horizon-v3", "streets-v4", "streets-v4"}) {
+            Path world = Files.createTempDirectory(tempDir, "world");
+            writeEarthProperties(world, Map.of("earth.cities", "openfreemap-v1", "earth.cityStyle", style));
+            open(world);
+            try (var folders = Files.exists(cache) ? Files.list(cache) : java.util.stream.Stream.<Path>empty()) {
+                assertEquals(style.equals("streets-v4"), folders.anyMatch(f -> f.getFileName().toString().startsWith(BuildingHeightSource.DATASET_ID)), style);
+            }
+        }
+        var shared = CubicSettings.buildingHeights();
+        assertSame(shared, CubicSettings.buildingHeights());
+        assertFalse(shared.cells(java.util.List.of(new double[]{40.75, -73.98}), 0, 5000).whole(), "offline with nothing saved");
+        assertEquals(0, shared.stats().requests(), "the offline switch holds");
+        CubicSettings.resetForTests();
+        assertNotSame(shared, CubicSettings.buildingHeights(), "a reset lets go of it");
     }
 
     @Test
