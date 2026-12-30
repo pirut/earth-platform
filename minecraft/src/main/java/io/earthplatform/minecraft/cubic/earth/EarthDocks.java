@@ -23,6 +23,10 @@ import net.minecraft.util.Mth;
  * {@link EarthGenerator#TIDAL} blocks over the sea is a river: it keeps its level but for its mouth, where it climbs from the
  * sea a block for each {@value #RAMP} blocks at first, and then for each {@value #STEP}.
  *
+ * <p>Water the sea does not reach has the sea's level too where it lies beside the sea and little over it, and past that its
+ * own, behind the same straight steps. In a town it climbs from the one to the other as a river's mouth does. It is never
+ * raised, for a polder's canals lie under the sea.
+ *
  * <p>Only towns have docks. A way starts within {@value #NEAR} blocks of the sea in a town, and ground outside one makes it
  * {@value #WILD} times as long, so natural coasts keep their creeks. The answer at a place depends on the maps alone.
  */
@@ -35,6 +39,8 @@ final class EarthDocks {
         boolean sea(int sx, int sz);
         /** Blocks a water column stands over the sea by the older rules, plus {@link #HELD} in a lake with one level. */
         int level(int x, int z);
+        /** Whether the sea lies near a block, water or land between. */
+        boolean beside(int x, int z);
         /** Throws, as for any missing data, if the land cover of a rectangle is unknown because its server refused it. */
         void known(int x0, int z0, int x1, int z1);
     }
@@ -45,12 +51,12 @@ final class EarthDocks {
     /** Blocks between points, points across a tile, blocks between the sea's samples, and points between them. */
     static final int STEP = 8, TILE = 128, SAMPLE = 64, EVERY = SAMPLE / STEP;
     /** Blocks by water from the sea within which a town's water is the sea's, and from there on the blocks at the sea's own level. */
-    static final int NEAR = 256, LEVEL = 448;
+    static final int NEAR = 256, LEVEL = 640;
     /** Blocks past those for each of the first {@value #GENTLE} blocks of height. */
     static final int RAMP = 16, GENTLE = 8;
     /** Most blocks from the sea's level that {@link #slack} ever speaks of, and farthest a way is followed, in steps. */
     static final int MOST = 24;
-    private static final int REACH = (LEVEL + GENTLE * RAMP) / STEP + MOST - GENTLE;
+    private static final int CLIMB = GENTLE * RAMP / STEP + MOST - GENTLE, REACH = LEVEL / STEP + CLIMB;
     private static final int WILD = 3;
     /** Highest lake, in blocks over or under the sea, whose level the water beside it is let stand at; it counts a block less each two points on. */
     private static final int LAKE = 12;
@@ -67,7 +73,8 @@ final class EarthDocks {
     private static final byte[] NONE = new byte[0];
 
     private final World world;
-    /** By tile, the steps from the sea at each point, {@link #FAR} on land and beyond reach; then how high a lake near lets it stand. */
+    /** By tile, the steps from the sea at each point, {@link #FAR} on land and beyond reach; then how high a lake near lets it
+     * stand; then the steps from water that has the sea's level only for lying beside it. */
     private final HydroCache<byte[]> tiles = new HydroCache<>(256);
     private final ConcurrentHashMap<Long, CompletableFuture<byte[]>> inFlight = new ConcurrentHashMap<>();
 
@@ -75,13 +82,16 @@ final class EarthDocks {
 
     void shed() { tiles.shed(); }
 
-    /** The most blocks a column's water may stand from the sea's level; {@link Integer#MAX_VALUE} where no dock is near. */
-    int slack(int x, int z) { return slack(x, z, 1, Double.POSITIVE_INFINITY); }
+    /**
+     * The most blocks a column's water may stand over the sea's level, or under it; {@link Integer#MAX_VALUE} where no dock
+     * is near.
+     */
+    int slack(int x, int z, boolean over) { return slack(x, z, 1, Double.POSITIVE_INFINITY, over); }
 
-    /** As {@link #slack}, for the water just beside a land column. */
-    int beside(int x, int z) { return slack(x, z, EDGE, 2.25 * STEP); }
+    /** As {@link #slack} under the sea's level, for the water just beside a land column. */
+    int beside(int x, int z) { return slack(x, z, EDGE, 2.25 * STEP, false); }
 
-    private int slack(int x, int z, int round, double within) {
+    private int slack(int x, int z, int round, double within, boolean over) {
         int px = Math.floorDiv(x, STEP), pz = Math.floorDiv(z, STEP), tx = Math.floorDiv(px, TILE), tz = Math.floorDiv(pz, TILE);
         byte[] steps = tile(tx, tz);
         if (steps == NONE) return Integer.MAX_VALUE;
@@ -89,10 +99,12 @@ final class EarthDocks {
         int lake = 0;
         for (int j = -round; j <= round; j++) for (int i = -round; i <= round; i++) {
             int k = (pz + j - tz * TILE + EDGE) * KEPT + px + i - tx * TILE + EDGE;
-            if (steps[k] < 0) continue;
+            int far = steps[k], beside = over ? steps[2 * KEPT * KEPT + k] : FAR;
+            if (far < 0 && beside < 0) continue;
             double off = Math.hypot((px + i + 0.5) * STEP - x - 0.5, (pz + j + 0.5) * STEP - z - 0.5);
             if (off > within) continue;
-            nearest = Math.min(nearest, steps[k] * STEP + off);
+            if (far >= 0) nearest = Math.min(nearest, far * STEP + off);
+            if (beside >= 0) nearest = Math.min(nearest, LEVEL + beside * STEP + off);
             lake = Math.max(lake, steps[KEPT * KEPT + k]);
         }
         return nearest == Double.POSITIVE_INFINITY ? Integer.MAX_VALUE : Math.max(lake, height(nearest));
@@ -165,11 +177,52 @@ final class EarthDocks {
             }
             if (!towns()) return NONE;
 
-            byte[] near = near(across), far = new byte[SPAN * SPAN], lake = new byte[SPAN * SPAN];
-            Arrays.fill(far, FAR);
-            IntArrayList[] at = lists(REACH), held = lists(LAKE + 1);
+            byte[] near = near(across), far = new byte[SPAN * SPAN], beside = new byte[SPAN * SPAN], lake = new byte[SPAN * SPAN];
+            IntArrayList[] at = lists(REACH), climbs = lists(CLIMB), held = lists(LAKE + 1);
             for (int k = 0; k < near.length; k++) if (near[k] != FAR && town(k)) at[0].add(k);
-            for (int d = 0; d < REACH; d++) for (int q = 0; q < at[d].size(); q++) {
+            follow(at, far, LEVEL / STEP + 1, held);
+            int from = MARGIN - EDGE - 2 * LAKE - CLIMB;
+            for (int j = from; j < SPAN - from; j++) for (int i = from; i < SPAN - from; i++) {
+                int k = j * SPAN + i;
+                if (town(k) && wet(k) && tidal(k) && level(k) >= 0 && world.beside(x(k), z(k))) climbs[0].add(k);
+            }
+            follow(climbs, beside, 1, held);
+            // From the lakes' shores the leave to stand as high as they do wears off, half a block to a point.
+            for (int height = LAKE; height > 0; height--) {
+                IntArrayList now = held[height];
+                for (int half = 0; half < 2; half++) {
+                    IntArrayList then = half == 0 ? new IntArrayList() : held[height - 1];
+                    for (int q = 0; q < now.size(); q++) {
+                        int k = now.getInt(q);
+                        if (lake[k] >= height && half == 0) continue;
+                        lake[k] = (byte) Math.max(lake[k], height);
+                        for (int n = 0; n < 4; n++) {
+                            int to = next(k, n);
+                            if (to >= 0 && (far[to] != FAR || beside[to] != FAR) && lake[to] < height) then.add(to);
+                        }
+                    }
+                    now = then;
+                }
+            }
+            byte[] kept = new byte[3 * KEPT * KEPT];
+            any = false;
+            for (int j = 0; j < KEPT; j++) for (int i = 0; i < KEPT; i++) {
+                int k = (j + MARGIN - EDGE) * SPAN + i + MARGIN - EDGE, to = j * KEPT + i;
+                kept[to] = far[k] != FAR ? far[k] : near[k] != FAR ? WILDS : FAR;
+                kept[KEPT * KEPT + to] = lake[k];
+                kept[2 * KEPT * KEPT + to] = beside[k];
+                any |= kept[to] != FAR || beside[k] != FAR;
+            }
+            return any ? kept : NONE;
+        }
+
+        /**
+         * Fills {@code far} with the steps by water from the points at 0, a list for each number of steps. A river's are at
+         * least {@code river}. Points beside a lake go to {@code held} by its height.
+         */
+        private void follow(IntArrayList[] at, byte[] far, int river, IntArrayList[] held) {
+            Arrays.fill(far, FAR);
+            for (int d = 0; d < at.length; d++) for (int q = 0; q < at[d].size(); q++) {
                 int k = at[d].getInt(q);
                 if (far[k] != FAR) continue;
                 far[k] = (byte) d;
@@ -181,37 +234,11 @@ final class EarthDocks {
                     if (level > HELD / 2) held[Math.min(LAKE, Math.abs(level - HELD))].add(k);
                     else {
                         // A river leaves the sea's level at once.
-                        int then = level > EarthGenerator.TIDAL ? Math.max(on, LEVEL / STEP + 1) : on;
-                        if (then < REACH) at[then].add(to);
+                        int then = level > EarthGenerator.TIDAL ? Math.max(on, river) : on;
+                        if (then < at.length) at[then].add(to);
                     }
                 }
             }
-            // From the lakes' shores the leave to stand as high as they do wears off, half a block to a point.
-            for (int height = LAKE; height > 0; height--) {
-                IntArrayList from = held[height];
-                for (int half = 0; half < 2; half++) {
-                    IntArrayList then = half == 0 ? new IntArrayList() : held[height - 1];
-                    for (int q = 0; q < from.size(); q++) {
-                        int k = from.getInt(q);
-                        if (lake[k] >= height && half == 0) continue;
-                        lake[k] = (byte) Math.max(lake[k], height);
-                        for (int n = 0; n < 4; n++) {
-                            int to = next(k, n);
-                            if (to >= 0 && far[to] != FAR && lake[to] < height) then.add(to);
-                        }
-                    }
-                    from = then;
-                }
-            }
-            byte[] kept = new byte[2 * KEPT * KEPT];
-            any = false;
-            for (int j = 0; j < KEPT; j++) for (int i = 0; i < KEPT; i++) {
-                int k = (j + MARGIN - EDGE) * SPAN + i + MARGIN - EDGE, to = j * KEPT + i;
-                kept[to] = far[k] != FAR ? far[k] : near[k] != FAR ? WILDS : FAR;
-                kept[KEPT * KEPT + to] = lake[k];
-                any |= kept[to] != FAR;
-            }
-            return any ? kept : NONE;
         }
 
         /** The points joined to one of the sea's samples by at most {@value #NEAR} blocks of water, no river's nor a lake's. */

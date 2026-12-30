@@ -71,6 +71,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     private final RotatingCache<Long, CitySource.Features> shoreContext = new RotatingCache<>(128);
     private final RotatingCache<Long, CityShore.WaterEvidence> shoreEvidence = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityShore.Town> towns = new RotatingCache<>(2048);
+    private final RotatingCache<Long, Boolean> strands = new RotatingCache<>(4096);
     private final RotatingCache<Long, Boolean> urbanMarkers = new RotatingCache<>(2048);
     private final RotatingCache<Long, CityPlan> plans = new RotatingCache<>(4096);
     private final RotatingCache<Long, Integer> districts = new RotatingCache<>(2048);
@@ -91,6 +92,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         shoreContext.shed();
         shoreEvidence.shed();
         towns.shed();
+        strands.shed();
         urbanMarkers.shed();
     });
     private final Set<Long> landingRequests = ConcurrentHashMap.newKeySet();
@@ -253,7 +255,19 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
 
     @Override public boolean harbours() { return shoreV2(); }
-    @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE; }
+    @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE && strand(x >> 4,z >> 4); }
+
+    /** Whether bare ground round a square of 16 blocks is as wide as a beach's: a pixel or two on a quay are a yard or a roof. */
+    private boolean strand(int i,int j) {
+        long key=((long)i << 32) ^ (j & 0xffffffffL);
+        Boolean cached=strands.get(key);
+        if (cached != null) return cached;
+        int bare=0;
+        for (int dz=-24; dz<=24; dz+=8) for (int dx=-24; dx<=24; dx+=8)
+            if (cover((i << 4)+8+dx,(j << 4)+8+dz,1) == WorldCoverSource.BARE) bare++;
+        strands.put(key,bare >= 10);
+        return bare >= 10;
+    }
 
     @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
         long key=((long)x << 32) ^ (z & 0xffffffffL);

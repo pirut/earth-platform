@@ -1275,7 +1275,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private int docked(int x, int z, int voxel, int surface) {
         EarthDocks docks = surface == SEA ? null : docks(voxel);
         if (docks == null) return surface;
-        int slack = docks.slack(x, z);
+        int slack = docks.slack(x, z, surface > SEA);
         return slack >= Math.abs(surface - SEA) ? surface : surface > SEA ? SEA + slack : SEA - slack;
     }
 
@@ -1295,6 +1295,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 int held = lakeLevel(coverMemo.get(), x, z, 1);
                 return held != DRY ? EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
             }
+            @Override public boolean beside(int x, int z) { return besideSea(x, z); }
             @Override public void known(int x0, int z0, int x1, int z1) {
                 for (int k = 0; k < 9; k++) {
                     GeoPoint point = grid.tryGeographic(x0 + (x1 - x0) * (k % 3) / 2.0, z0 + (z1 - z0) * (k / 3) / 2.0);
@@ -1305,7 +1306,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Whether one of the water samples, {@value #WATER_CELL} / {@value #WATER_SAMPLES} blocks apart, is the sea. */
-    boolean seaSample(int sx, int sz) {
+    private boolean seaSample(int sx, int sz) {
         int cx = Math.floorDiv(sx, WATER_SAMPLES), cz = Math.floorDiv(sz, WATER_SAMPLES), k = Math.floorMod(sz, WATER_SAMPLES) * WATER_SAMPLES + Math.floorMod(sx, WATER_SAMPLES);
         return open(cx, cz, k) || (seaOf(cx, cz)[k >> 6] >>> (k & 63) & 1) != 0;
     }
@@ -5334,7 +5335,7 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     /** Whether the sea lies within {@value #TIDAL_REACH} blocks of a column, by the water samples' survey. */
-    boolean besideSea(int x, int z) {
+    private boolean besideSea(int x, int z) {
         double spacing = (double) WATER_CELL / WATER_SAMPLES;
         for (int r = 0; r <= TIDAL_REACH; r += TIDAL_REACH / 2) for (int d = 0; d < 8; d++) {
             int sx = Mth.floor((x + RING_X[d] * r) / spacing), sz = Mth.floor((z + RING_Z[d] * r) / spacing);
