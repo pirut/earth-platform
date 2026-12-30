@@ -87,7 +87,7 @@ New worlds enable all three ground and forest detail modes without JVM arguments
   - In these countries and in the dwarf pine belt, only these trees grow: vanilla's birch among dark oaks and other mods' trees are left out.
 - **One colour near and far.** A regional tree grows only from a tree kind with its own leaves, everywhere, so far terrain shows the leaves that are really there. Warm deserts and dry-summer country mix the kinds instead, and palms away from the beach grow only among jungle trees.
 
-The clearings show up to 8-block voxels, as far as the canopy map is read. Coarser distant levels still show closed forest there.
+Far terrain shows the same clearings and thin woods at every level. Voxels of 16 blocks and more read the same canopy map at a coarser overview the further out they are, never waiting for a download: a column made before its reading has arrived is a guess (closed forest), is not kept, and is made again. Far crowns of 8 blocks and more cover less of the ground where the wood is conifers, about as the trees do near by.
 
 For example, `-Dearthplatform.earth.shore=false` disables shore detail for new worlds while keeping the relief and forest defaults. Each choice is saved when a world is made (`earth.relief`, `earth.shore`, `earth.forest`); disabled modes have no pin. Reopening a world uses its saved pins regardless of the current JVM flags. Existing worlds with missing or empty pins keep those modes off, saved relief `v1`, `v2` and `v3` keep their respective behavior, and unknown saved values still stop loading with an error. A saved value of `false` is not supported; the opt-out applies only to the JVM flag when creating a world.
 

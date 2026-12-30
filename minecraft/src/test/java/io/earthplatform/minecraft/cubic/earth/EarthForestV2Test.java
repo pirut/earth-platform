@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpServer;
 import io.earthplatform.geography.globe.BteDymaxionProjection;
+import io.earthplatform.geography.globe.CanopySource;
 import io.earthplatform.geography.globe.ClimateSource;
 import io.earthplatform.geography.globe.GlobeProjection;
 import io.earthplatform.geography.globe.MercatorGrid;
@@ -15,6 +16,7 @@ import io.earthplatform.minecraft.cubic.gen.FarColumn;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -51,6 +53,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** {@code earth.forest=v2}: clearings the canopy map shows inside mapped forest, and the tree line. */
 class EarthForestV2Test {
@@ -130,6 +133,47 @@ class EarthForestV2Test {
 
     private static Forest temperate() throws Exception { return new Forest(50.3, 9.3, 10, 18, 2200, ClimateSource.CFB); }
     private static Forest boreal() throws Exception { return new Forest(62, 9.3, -4, 14, 600, ClimateSource.DFC); }
+
+    @Test void farVoxelsOfSixteenBlocksAndMoreOpenTheSameClearing() throws Exception {
+        try (Forest at = temperate()) {
+            int[] y = new int[2];
+            EarthGenerator v1 = at.generator(1, at.hole(0)), v2 = at.generator(2, at.hole(0));
+            for (int voxel : new int[] {16, 32, 64, 128}) {
+                v2.ground(at.x, at.z, y);
+                assertEquals(0, v2.surface(at.x, at.z, y[0], y[1], 0, voxel, null).trees(), "clearing at " + voxel);
+                assertTrue(v2.surface(at.x + 100, at.z, y[0], y[1], 0, voxel, null).trees() > 0, "forest at " + voxel);
+                assertTrue(v1.surface(at.x, at.z, y[0], y[1], 0, voxel, null).trees() > 0, "older worlds keep it wooded at " + voxel);
+            }
+        }
+    }
+
+    @Test void aFarColumnMadeBeforeItsCanopyIsHereIsAGuess(@TempDir Path cache) throws Exception {
+        try (Forest at = temperate();
+             var canopy = new CanopySource(CanopySource.AWS_CANOPY, cache, false, 4, 1, Duration.ofSeconds(1))) {
+            EarthGenerator v2 = at.generator(2, null), v1 = at.generator(1, null);
+            v2.data(canopy, false, false);
+            v1.data(canopy, false, false);
+            int cx = Math.floorDiv(at.x, 256), cz = Math.floorDiv(at.z, 256);
+            FarColumn guess = new FarColumn(), older = new FarColumn();
+            v2.farColumn(4, cx, cz, guess);
+            v1.farColumn(4, cx, cz, older);
+            assertTrue(guess.provisional);
+            assertFalse(v2.farDataReady(4, cx, cz));
+            assertFalse(older.provisional, "older worlds read no canopy this far out");
+            assertTrue(v1.farDataReady(4, cx, cz));
+        }
+    }
+
+    @Test void farCrownsCoverLessWhereTheWoodIsConifers() {
+        Surface oak = new Surface(null, null, null, 80, 0, 0, 0, 0, false), spruce = new Surface(null, null, null, 80, 10, 0, 0, 0, false);
+        assertEquals(80, EarthForestV2.farCrowns(oak, 16).trees());
+        assertTrue(EarthForestV2.farCrowns(spruce, 16).trees() < 50);
+        // Standing crowns at 8 blocks cover three quarters of the attempts: as many thousandths as the flat ones do.
+        double flat = 1 - Math.exp(-80 * 9 / 320.0);
+        assertEquals(flat, EarthForestV2.farCrowns(oak, 8).trees() * 9 * 0.75 / 1000, 0.01);
+        Surface bare = new Surface(null, null, null, 0, 0, 0, 0, 0, false);
+        assertEquals(0, EarthForestV2.farCrowns(bare, 16).trees());
+    }
 
     @Test void aFortyBlockClearingInTallForestHasNoTrunksInItsMiddle() throws Exception {
         try (Forest at = temperate()) {

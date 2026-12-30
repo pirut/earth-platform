@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.zip.DataFormatException;
 
@@ -155,6 +156,98 @@ public final class CanopySource implements AutoCloseable {
         List<Runnable> loads = new ArrayList<>(points.size());
         for (double[] p : points) loads.add(() -> metres(p[0], p[1], overview));
         RangeFiles.all(loads);
+    }
+
+    // Reads that never download, for far terrain ----------------------------------------------------
+
+    /** {@link #loadedMetres}: the block with the reading is not here yet. */
+    public static final int NOT_LOADED = -2;
+    /** How long a block that could not be loaded is left alone before it is asked for again. */
+    private static final long RETRY_NANOS = 30_000_000_000L;
+    /** Blocks that can be read without the network: loaded once, or found in the disk cache. */
+    private final Set<Long> here = ConcurrentHashMap.newKeySet();
+    private final Set<Long> asked = ConcurrentHashMap.newKeySet();
+    private final Map<Long, Long> notBefore = new ConcurrentHashMap<>();
+    private volatile ExecutorService background;
+    private boolean closed;
+
+    /**
+     * As {@link #metres(double, double, int)}, but never from the network: {@link #NOT_LOADED} where the reading's block
+     * is in neither memory nor the disk cache, and then it is fetched in the background.
+     */
+    public int loadedMetres(double latitude, double longitude, int overview) {
+        if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
+        if (!(Math.abs(latitude) < MAX_LATITUDE) || !Double.isFinite(longitude)) return UNKNOWN;
+        double world = 1L << WORLD_BITS, fx = (wrap(longitude) + 180) / 360 * world;
+        double radians = Math.toRadians(latitude), fy = (1 - Math.log(Math.tan(radians) + 1 / Math.cos(radians)) / Math.PI) / 2 * world;
+        return loadedAtPixel(fx, fy, overview);
+    }
+
+    /** As {@link #loadedMetres(double, double, int)}, from continuous block coordinates, as {@link #metres(MercatorGrid, double, double, int)} reads them. */
+    public int loadedMetres(MercatorGrid grid, double blockX, double blockZ, int overview) {
+        if (overview < 0 || overview > MAX_OVERVIEW) throw new IllegalArgumentException("Unsupported canopy overview " + overview);
+        if (!Double.isFinite(blockX) || !grid.inBounds(blockZ)) return UNKNOWN;
+        double width = grid.worldWidthBlocks(), ux = blockX / width + 0.5, uy = blockZ / width + 0.5;
+        if (uy <= 0.0 || uy >= 1.0) return UNKNOWN;
+        double world = 1L << WORLD_BITS;
+        return loadedAtPixel((ux - Math.floor(ux)) * world, uy * world, overview);
+    }
+
+    private int loadedAtPixel(double fx, double fy, int overview) {
+        double world = 1L << WORLD_BITS;
+        int gx = (int) Math.min(world - 1, Math.max(0, fx)), gy = (int) Math.min(world - 1, Math.max(0, fy));
+        int tile = (gy >> TILE_BITS) << TILE_ZOOM | gx >> TILE_BITS;
+        int row = (gy & (1 << TILE_BITS) - 1) >> overview >> BLOCK_BITS, column = (gx & (1 << TILE_BITS) - 1) >> overview >> BLOCK_BITS;
+        long key = blockKey(tile, overview, row, column);
+        if (!here.contains(key) && !onDisk(tile, overview, row, column)) {
+            fetchLater(key, tile, overview, row, column);
+            return NOT_LOADED;
+        }
+        try {
+            return metresAtPixel(fx, fy, overview);
+        } catch (RuntimeException failure) {
+            here.remove(key);
+            return NOT_LOADED;
+        }
+    }
+
+    private boolean onDisk(int tile, int overview, int row, int column) {
+        if (cacheRoot == null) return false;
+        String name = name(tile);
+        if (RangeFiles.settledMissing(cacheRoot.resolve(name + ".none"), allowNetwork)) return true;
+        int index = row * Math.max(1, 1 << TILE_BITS - BLOCK_BITS - overview) + column;
+        if (!Files.isRegularFile(cacheRoot.resolve(name + ".header"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(cacheRoot.resolve(name.replace(".tif", "") + "/" + overview + "/" + index + ".z"), LinkOption.NOFOLLOW_LINKS))
+            return false;
+        here.add(blockKey(tile, overview, row, column));
+        return true;
+    }
+
+    private void fetchLater(long key, int tile, int overview, int row, int column) {
+        Long wait = notBefore.get(key);
+        if (wait != null && System.nanoTime() - wait < 0 || !asked.add(key)) return;
+        ExecutorService pool = background();
+        if (pool == null) {
+            asked.remove(key);
+            return;
+        }
+        pool.execute(() -> {
+            try {
+                block(tile, overview, row, column);
+                here.add(key);
+                notBefore.remove(key);
+            } catch (RuntimeException failure) {
+                notBefore.put(key, System.nanoTime() + RETRY_NANOS);
+            } finally {
+                asked.remove(key);
+            }
+        });
+    }
+
+    private synchronized ExecutorService background() {
+        if (closed) return null;
+        if (background == null) background = Executors.newFixedThreadPool(4, NamedThreads.daemon("earth-canopy-far"));
+        return background;
     }
 
     // Files and blocks -----------------------------------------------------------------------------
@@ -349,5 +442,11 @@ public final class CanopySource implements AutoCloseable {
 
     public record Stats(long downloads, long diskHits, long failures, int residentBlocks) {}
 
-    @Override public void close() { files.close(); }
+    @Override public void close() {
+        synchronized (this) {
+            closed = true;
+            if (background != null) background.shutdownNow();
+        }
+        files.close();
+    }
 }

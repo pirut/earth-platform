@@ -3,9 +3,16 @@ package io.earthplatform.geography.globe;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.zip.Deflater;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -28,5 +35,69 @@ class CanopySourceTest {
             assertThrows(RuntimeException.class, () -> canopy.metres(-4.6, -63.2, 1), "offline, and not in the cache");
             assertThrows(IllegalArgumentException.class, () -> canopy.metres(0, 0, 7));
         }
+    }
+
+    @Test void aReadThatMayNotWaitAsksAndAnswersLater(@TempDir Path cache) throws Exception {
+        byte[] file = oneFile();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String[] range = exchange.getRequestHeaders().getFirst("Range").substring(6).split("-");
+            int from = Integer.parseInt(range[0]), to = Math.min(file.length - 1, Integer.parseInt(range[1]));
+            exchange.sendResponseHeaders(206, to - from + 1);
+            try (var out = exchange.getResponseBody()) { out.write(file, from, to - from + 1); }
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        // Tile (64, 64) begins at the equator and the meridian.
+        double latitude = -0.01, longitude = 0.01;
+        try (CanopySource offline = new CanopySource(base, cache, false, 4, 1, Duration.ofSeconds(5))) {
+            assertEquals(CanopySource.NOT_LOADED, offline.loadedMetres(latitude, longitude, 1), "nothing cached: no wait and no failure");
+        }
+        try (CanopySource canopy = new CanopySource(base, cache, true, 4, 1, Duration.ofSeconds(5))) {
+            assertEquals(CanopySource.NOT_LOADED, canopy.loadedMetres(latitude, longitude, 1));
+            int metres = CanopySource.NOT_LOADED;
+            for (int i = 0; i < 500 && metres == CanopySource.NOT_LOADED; i++) {
+                Thread.sleep(10);
+                metres = canopy.loadedMetres(latitude, longitude, 1);
+            }
+            assertEquals(17, metres);
+        } finally {
+            server.stop(0);
+        }
+        try (CanopySource offline = new CanopySource(base, cache, false, 4, 1, Duration.ofSeconds(5))) {
+            assertEquals(17, offline.loadedMetres(latitude, longitude, 1), "kept on disk");
+        }
+    }
+
+    /** A canopy file with a full image and one overview, 17 m all over the overview's first block and empty elsewhere. */
+    private static byte[] oneFile() {
+        Deflater deflater = new Deflater();
+        byte[] block = new byte[512 * 512], packed = new byte[4096];
+        Arrays.fill(block, (byte) 17);
+        deflater.setInput(block);
+        deflater.finish();
+        int length = deflater.deflate(packed);
+        deflater.end();
+        int across0 = 64, across1 = 32, entries = 7, directory = 2 + entries * 12 + 4;
+        int first = 8, second = first + directory, arrays = second + directory;
+        int data = arrays + 2 * 4 * (across0 * across0 + across1 * across1);
+        ByteBuffer out = ByteBuffer.allocate(data + length).order(ByteOrder.LITTLE_ENDIAN);
+        out.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(first);
+        int at = arrays;
+        for (int level = 0; level < 2; level++) {
+            int across = level == 0 ? across0 : across1, blocks = across * across;
+            out.position(level == 0 ? first : second);
+            out.putShort((short) entries);
+            int[][] tags = {{256, 32768 >> level}, {257, 32768 >> level}, {259, 8}, {322, 512}, {323, 512}};
+            for (int[] tag : tags) out.putShort((short) tag[0]).putShort((short) 4).putInt(1).putInt(tag[1]);
+            out.putShort((short) 324).putShort((short) 4).putInt(blocks).putInt(at);
+            out.putShort((short) 325).putShort((short) 4).putInt(blocks).putInt(at + 4 * blocks);
+            out.putInt(level == 0 ? second : 0);
+            if (level == 1) out.putInt(at, data).putInt(at + 4 * blocks, length);
+            at += 8 * blocks;
+        }
+        out.position(data);
+        out.put(packed, 0, length);
+        return out.array();
     }
 }
