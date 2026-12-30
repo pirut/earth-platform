@@ -80,11 +80,13 @@ class GreenSlopesTest {
                 BakedQuad top = quads(was, Direction.UP, seed).getFirst();
                 for (Direction side : SIDES) {
                     List<BakedQuad> quads = quads(now, side, seed);
-                    assertEquals(1, quads.size(), "one face where vanilla's grass has two");
-                    assertSame(top.getSprite(), quads.getFirst().getSprite());
-                    assertEquals(top.getTintIndex(), quads.getFirst().getTintIndex(), "grass sides take the biome's green as the top does");
-                    assertEquals(side, quads.getFirst().getDirection());
-                    assertTrue(quads.getFirst().isShade(), "a step still shows, as a darker green");
+                    assertEquals(2, quads.size(), "as many as vanilla's grass has");
+                    assertSame(quads(was, side, seed).getFirst(), quads.getFirst(), "the old side stays below, for far terrain");
+                    BakedQuad shown = quads.getLast();
+                    assertSame(top.getSprite(), shown.getSprite());
+                    assertEquals(top.getTintIndex(), shown.getTintIndex(), "grass sides take the biome's green as the top does");
+                    assertEquals(side, shown.getDirection());
+                    assertTrue(shown.isShade(), "a step still shows, as a darker green");
                 }
                 // The same turn of the top at every place, and the same dirt below.
                 assertEquals(quads(was, Direction.UP, seed), quads(now, Direction.UP, seed));
@@ -93,7 +95,7 @@ class GreenSlopesTest {
             assertSame(was.getParticleIcon(), now.getParticleIcon());
             assertEquals(was.useAmbientOcclusion(), now.useAmbientOcclusion());
         }
-        assertEquals(0, quads(models.get(state(Blocks.GRASS_BLOCK, false)), Direction.NORTH, 1).getFirst().getTintIndex());
+        assertEquals(0, quads(models.get(state(Blocks.GRASS_BLOCK, false)), Direction.NORTH, 1).getLast().getTintIndex());
         assertSame(before.get(Blocks.DIRT.defaultBlockState()), models.get(Blocks.DIRT.defaultBlockState()));
     }
 
@@ -101,8 +103,8 @@ class GreenSlopesTest {
         wear(state -> true);
         for (Block block : GreenSlopes.BLOCKS) for (Direction side : SIDES) {
             BakedModel model = models.get(state(block, true));
-            assertEquals(List.of("block/snow"), names(model, side));
-            assertFalse(quads(model, side, 1).getFirst().isTinted(), "snow is not green");
+            assertEquals(List.of("block/grass_block_snow", "block/snow"), names(model, side));
+            assertFalse(quads(model, side, 1).getLast().isTinted(), "snow is not green");
             assertEquals(List.of("block/grass_block_top"), names(model, Direction.UP));
         }
     }
@@ -110,7 +112,7 @@ class GreenSlopesTest {
     @Test void theTextureLiesOnTheSideAsTheOldOneDid() {
         BakedQuad was = quads(models.get(state(Blocks.GRASS_BLOCK, false)), Direction.WEST, 5).getFirst();
         wear(state -> true);
-        BakedQuad now = quads(models.get(state(Blocks.GRASS_BLOCK, false)), Direction.WEST, 5).getFirst();
+        BakedQuad now = quads(models.get(state(Blocks.GRASS_BLOCK, false)), Direction.WEST, 5).getLast();
         TextureAtlasSprite from = was.getSprite(), to = now.getSprite();
         assertNotSame(from, to);
         for (int at = 0; at < 32; at++) {
@@ -138,12 +140,51 @@ class GreenSlopesTest {
         }
     }
 
-    /** Far terrain picks a side's sprite and its overlay from the same model, with these two. */
-    @Test void farTerrainTakesTheSameGreenSide() throws Exception {
+    /**
+     * Far terrain draws a tall riser's first block with the overlay, and below it only the lower half of the first
+     * texture: that one has to stay the side with its dirt, or steep ground is green from afar and dirt near by.
+     */
+    @Test void farTerrainHasTheTopOnTheFirstBlockAndTheOldSideBelow() throws Exception {
         assertEquals(List.of("block/grass_block_side", "block/grass_block_side_overlay"), farSide(models.get(state(Blocks.GRASS_BLOCK, false))));
         wear(state -> true);
-        assertEquals(List.of("block/grass_block_top"), farSide(models.get(state(Blocks.GRASS_BLOCK, false))));
-        assertEquals(List.of("block/snow"), farSide(models.get(state(Blocks.GRASS_BLOCK, true))));
+        assertEquals(List.of("block/grass_block_side", "block/grass_block_top"), farSide(models.get(state(Blocks.GRASS_BLOCK, false))));
+        assertEquals(List.of("block/podzol_side", "block/podzol_top"), farSide(models.get(state(Blocks.PODZOL, false))));
+        assertEquals(List.of("block/mycelium_side", "block/mycelium_top"), farSide(models.get(state(Blocks.MYCELIUM, false))));
+        assertEquals(List.of("block/grass_block_snow", "block/snow"), farSide(models.get(state(Blocks.GRASS_BLOCK, true))));
+    }
+
+    /**
+     * Switching the setting rewrites far looks in place but leaves their tints where they were until each column is
+     * meshed again: the green must sit on the overlay and never on the dirt, both ways.
+     */
+    @Test void farFacesAlreadyMadeKeepTheirColoursWhenTheSettingChanges() throws Exception {
+        BlockState grass = state(Blocks.GRASS_BLOCK, false);
+        BakedModel off = models.get(grass);
+        wear(state -> true);
+        BakedModel on = models.get(grass);
+        for (BakedModel[] change : new BakedModel[][] {{off, on}, {on, off}}) {
+            int[] after = switchedFarLook(grass, change[0], change[1]);
+            int[] afresh = switchedFarLook(grass, change[1], change[1]);
+            assertEquals(0xFFFFFF, after[5], "the dirt below is not tinted");
+            assertEquals(GREEN, after[9], "the green over it is");
+            assertArrayEquals(afresh, after, "the look rewritten in place is the one a new mesh would get");
+        }
+    }
+
+    @Test void aParentModelWithMoreOnItsSidesStays() {
+        for (Block block : List.of(Blocks.GRASS_BLOCK, Blocks.PODZOL)) for (boolean snowy : new boolean[] {false, true}) {
+            BlockState state = state(block, snowy);
+            BakedModel was = models.get(state), more = withOneMoreFace(was);
+            models.put(state, more);
+            assertFalse(wear(each -> true).containsKey(state), state + " has a face vanilla's lacks, which would be lost");
+            assertSame(more, models.get(state));
+        }
+    }
+
+    @Test void snowThatAPackTurnsAtRandomStillCoversTheSides() {
+        models.put(Blocks.SNOW_BLOCK.defaultBlockState(), turned("block/snow_block"));
+        assertEquals(6, wear(state -> true).size());
+        assertEquals(List.of("block/grass_block_snow", "block/snow"), names(models.get(state(Blocks.PODZOL, true)), Direction.EAST));
     }
 
     @Test void modelsOfAPackOrAModStay() {
@@ -154,7 +195,7 @@ class GreenSlopesTest {
         // A mod's own kind of model, and a table without snow.
         BakedModel strange = (BakedModel) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {BakedModel.class},
                 (proxy, method, args) -> { throw new AssertionError("asked a mod's model for " + method.getName()); });
-        assertNull(GreenSlopes.green(strange, null, GreenSlopesTest::choices));
+        assertNull(GreenSlopes.green(strange, null, 2, GreenSlopesTest::choices));
         models.put(Blocks.SNOW_BLOCK.defaultBlockState(), strange);
         assertDoesNotThrow(() -> wear(state -> true));
     }
@@ -203,6 +244,54 @@ class GreenSlopesTest {
         } catch (ReflectiveOperationException changed) {
             throw new AssertionError(changed);
         }
+    }
+
+    private static final int GREEN = 0x5A9A3C;
+
+    /** The model with the first face of its north side there once more, as a pack's changed parent would add one. */
+    private static BakedModel withOneMoreFace(BakedModel model) {
+        if (model instanceof WeightedBakedModel weighted)
+            return new WeightedBakedModel(choices(weighted).stream().map(each -> WeightedEntry.wrap(withOneMoreFace(each.data()), 1)).toList());
+        Map<Direction, List<BakedQuad>> faces = new java.util.EnumMap<>(Direction.class);
+        for (Direction side : Direction.values()) faces.put(side, new ArrayList<>(quads(model, side, 1)));
+        faces.get(Direction.NORTH).add(faces.get(Direction.NORTH).getFirst());
+        return new SimpleBakedModel(List.of(), faces, true, true, true, model.getParticleIcon(), model.getTransforms(), model.getOverrides());
+    }
+
+    /** The 12 ints of a far look made of the north side of {@code was}, after the models were loaded again as {@code now}. */
+    @SuppressWarnings("unchecked")
+    private static int[] switchedFarLook(BlockState state, BakedModel was, BakedModel now) throws Exception {
+        String client = "io.earthplatform.minecraft.cubic.client.";
+        Class<?> facesType = Class.forName(client + "FarFaces"), faceType = Class.forName(client + "FarFaces$Face"), looksType = Class.forName(client + "FarLooks");
+        Object faces = open(facesType.getDeclaredConstructor()).newInstance(), looks = open(looksType.getDeclaredConstructor()).newInstance();
+        var known = open(facesType.getDeclaredField("faces"));
+        Object face = farFace(faceType, was);
+        int base = tint(quads(was, Direction.NORTH, 42).getFirst()), overlay = tint(quads(was, Direction.NORTH, 42).getLast());
+        int id = (int) open(looksType.getDeclaredMethod("id", BlockState.class, Direction.class, faceType, int.class, int.class, boolean.class))
+                .invoke(looks, state, Direction.NORTH, face, base, overlay, true);
+        Object six = java.lang.reflect.Array.newInstance(faceType, 6);
+        for (int i = 0; i < 6; i++) java.lang.reflect.Array.set(six, i, farFace(faceType, now));
+        ((Map<BlockState, Object>) known.get(faces)).put(state, six);
+        open(looksType.getDeclaredMethod("reload", facesType)).invoke(looks, faces);
+        return (int[]) open(looksType.getDeclaredMethod("copy", int.class, int.class)).invoke(looks, id, id + 1);
+    }
+
+    /** The far face of a model's north side, which has two quads; a sprite's place in the atlas stands for its layer. */
+    private static Object farFace(Class<?> type, BakedModel model) throws Exception {
+        BakedQuad base = quads(model, Direction.NORTH, 42).getFirst(), over = quads(model, Direction.NORTH, 42).getLast();
+        var sprite = base.getSprite();
+        return open(type.getDeclaredConstructor(float.class, float.class, float.class, float.class, int.class, int.class, boolean.class,
+                int.class, int.class, int.class, int.class)).newInstance(sprite.getU0(), sprite.getV0(), sprite.getU1(), sprite.getV1(), 0xFF866043,
+                base.getTintIndex(), false, layer(base), layer(over), over.getTintIndex(), 0xFF909090);
+    }
+
+    private static int layer(BakedQuad quad) { return 1 + quad.getSprite().getX() / 16 + quad.getSprite().getY(); }
+
+    private static int tint(BakedQuad quad) { return quad.isTinted() ? GREEN : 0xFFFFFF; }
+
+    private static <T extends java.lang.reflect.AccessibleObject> T open(T member) {
+        member.setAccessible(true);
+        return member;
     }
 
     private static List<String> farSide(BakedModel model) throws Exception {

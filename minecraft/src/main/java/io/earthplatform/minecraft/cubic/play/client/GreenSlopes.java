@@ -38,10 +38,16 @@ import net.minecraft.world.level.block.state.BlockState;
  * <p>Near blocks (our mesher, vanilla's and Sodium's) and far terrain ({@code FarFaces}) all take a block's faces from the
  * game's one table of block models. So the few models are changed there as an Earth level opens, before anything of it is
  * meshed, and put back as it closes: near and far agree, other worlds never see them, and no frame or mesh does anything
- * more. A side is one face instead of vanilla's two (dirt, and the tinted overlay over it).
+ * more.
  *
- * <p>A block whose model or block state file comes from a resource pack or another mod is left to it. Packs that only
- * change textures keep the effect, with their own top texture.
+ * <p>A side is built as vanilla builds grass's: the old side texture, and over it, in the same place, the new one. Up close
+ * only the new one shows. Far terrain lays the second over the first block of a tall riser and goes on below it with the
+ * lower half of the first, which is dirt, as the ground there is near by. And with the biome's green on the second in both
+ * looks, far faces already made keep the right colours when the setting changes.
+ *
+ * <p>A block whose model or block state file comes from a resource pack or another mod is left to it, and so is one whose
+ * sides have more to them than vanilla's (from a pack that changes a parent model). Packs that only change textures keep
+ * the effect, with their own top texture.
  *
  * <p>Everything here runs on the render thread.
  */
@@ -111,13 +117,14 @@ public final class GreenSlopes {
      */
     static Map<BlockState, BakedModel> wear(Map<BlockState, BakedModel> models, Predicate<BlockState> ours,
                                             Function<WeightedBakedModel, List<WeightedEntry.Wrapper<BakedModel>>> choices) {
-        BakedQuad snow = face(models.get(Blocks.SNOW_BLOCK.defaultBlockState()), Direction.UP);
+        BakedQuad snow = top(models.get(Blocks.SNOW_BLOCK.defaultBlockState()), choices);
         Map<BlockState, BakedModel> green = new IdentityHashMap<>(), replaced = new IdentityHashMap<>();
         for (Block block : BLOCKS) for (BlockState state : block.getStateDefinition().getPossibleStates()) {
             boolean snowy = state.getValue(SnowyDirtBlock.SNOWY);
             BakedModel model = models.get(state);
             if (model == null || snowy && snow == null || !ours.test(state)) continue;
-            BakedModel made = green(model, snowy ? snow : null, choices);
+            // Grass has its green rim over the dirt; the others, and grass under snow, have one face a side.
+            BakedModel made = green(model, snowy ? snow : null, block == Blocks.GRASS_BLOCK && !snowy ? 2 : 1, choices);
             if (made == null) continue;
             green.put(state, made);
             replaced.put(state, model);
@@ -126,29 +133,32 @@ public final class GreenSlopes {
         return replaced;
     }
 
-    /** The model with its sides wearing {@code cover}'s texture, or its own top's; null for a model of a kind or shape we don't know. */
-    @Nullable static BakedModel green(BakedModel model, @Nullable BakedQuad cover, Function<WeightedBakedModel, List<WeightedEntry.Wrapper<BakedModel>>> choices) {
-        if (model.getClass() == SimpleBakedModel.class) return green((SimpleBakedModel) model, cover);
+    /**
+     * The model with its sides wearing {@code cover}'s texture, or its own top's; null for a model of a kind or shape we
+     * don't know, or with more than {@code most} faces on a side.
+     */
+    @Nullable static BakedModel green(BakedModel model, @Nullable BakedQuad cover, int most, Function<WeightedBakedModel, List<WeightedEntry.Wrapper<BakedModel>>> choices) {
+        if (model.getClass() == SimpleBakedModel.class) return green((SimpleBakedModel) model, cover, most);
         if (model.getClass() != WeightedBakedModel.class) return null;
         // The same weights in the same order, so every block keeps the turn it had.
         List<WeightedEntry.Wrapper<BakedModel>> made = new ArrayList<>();
         for (var choice : choices.apply((WeightedBakedModel) model)) {
-            BakedModel green = green(choice.data(), cover, choices);
+            BakedModel green = green(choice.data(), cover, most, choices);
             if (green == null) return null;
             made.add(WeightedEntry.wrap(green, choice.weight().asInt()));
         }
         return new WeightedBakedModel(made);
     }
 
-    @Nullable private static BakedModel green(SimpleBakedModel model, @Nullable BakedQuad cover) {
-        BakedQuad top = cover != null ? cover : face(model, Direction.UP);
+    @Nullable private static BakedModel green(SimpleBakedModel model, @Nullable BakedQuad cover, int most) {
+        BakedQuad top = cover != null ? cover : first(quads(model, Direction.UP));
         if (top == null || !quads(model, null).isEmpty()) return null;
         Map<Direction, List<BakedQuad>> faces = new EnumMap<>(Direction.class);
         for (Direction direction : Direction.values()) {
             List<BakedQuad> quads = quads(model, direction);
             if (direction.getAxis().isHorizontal()) {
-                if (quads.isEmpty() || quads.getFirst().getVertices().length != 4 * VERTEX) return null;
-                quads = List.of(dressed(quads.getFirst(), top));
+                if (quads.isEmpty() || quads.size() > most || quads.getFirst().getVertices().length != 4 * VERTEX) return null;
+                quads = List.of(quads.getFirst(), dressed(quads.getFirst(), top));
             }
             faces.put(direction, quads);
         }
@@ -167,11 +177,14 @@ public final class GreenSlopes {
         return new BakedQuad(vertices, cover.getTintIndex(), side.getDirection(), to, side.isShade());
     }
 
-    @Nullable private static BakedQuad face(@Nullable BakedModel model, Direction direction) {
+    /** What a block shows on top: the first choice of a model that turns at random, as a pack may turn snow. */
+    @Nullable private static BakedQuad top(@Nullable BakedModel model, Function<WeightedBakedModel, List<WeightedEntry.Wrapper<BakedModel>>> choices) {
+        if (model != null && model.getClass() == WeightedBakedModel.class) model = choices.apply((WeightedBakedModel) model).getFirst().data();
         // Another mod's kind of model may want to know where it stands before it says what it shows.
-        List<BakedQuad> quads = model == null || model.getClass() != SimpleBakedModel.class ? List.of() : quads(model, direction);
-        return quads.isEmpty() ? null : quads.getFirst();
+        return model == null || model.getClass() != SimpleBakedModel.class ? null : first(quads(model, Direction.UP));
     }
+
+    @Nullable private static BakedQuad first(List<BakedQuad> quads) { return quads.isEmpty() ? null : quads.getFirst(); }
 
     private static List<BakedQuad> quads(BakedModel model, @Nullable Direction direction) {
         return model.getQuads(null, direction, RandomSource.create(42L));
