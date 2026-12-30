@@ -174,6 +174,37 @@ public final class CubePayloads {
         @Override public Type<EarthScale> type() { return TYPE; }
     }
 
+
+    // Optional far-request payloads (on optional channels: a side without them is simply never sent any) ----------
+
+    /**
+     * Far columns, real and stand-in, the client asked for and no longer wants, by {@link Far} key, so the server
+     * neither makes nor sends them. One that is on its way already still comes.
+     */
+    public record FarForget(long[] keys) implements CustomPacketPayload {
+        public static final int MAX_KEYS = 512;
+        public static final Type<FarForget> TYPE = new Type<>(id("far_forget"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarForget> CODEC = StreamCodec.of(
+                (buf, p) -> buf.writeLongArray(p.keys), buf -> new FarForget(buf.readLongArray(null, MAX_KEYS)));
+        @Override public Type<FarForget> type() { return TYPE; }
+    }
+
+    /**
+     * Far columns the client asked for with {@link FarRequest}, and stand-ins it asked for with {@link
+     * FarPreviewRequest}, that the server will not send now, by {@link Far} key: the client need not wait for them,
+     * and may ask again. Refusing a stand-in says nothing of the real column. At most one of these a tick.
+     */
+    public record FarRefused(long[] keys, long[] standIns) implements CustomPacketPayload {
+        public static final int MAX_KEYS = 1024;
+        public static final Type<FarRefused> TYPE = new Type<>(id("far_refused"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, FarRefused> CODEC = StreamCodec.of(
+                (buf, p) -> { buf.writeLongArray(p.keys); buf.writeLongArray(p.standIns); },
+                buf -> new FarRefused(buf.readLongArray(null, MAX_KEYS), buf.readLongArray(null, MAX_KEYS)));
+        /** Rough size on the wire, for pacing. */
+        public int size() { return 16 + 8 * (keys.length + standIns.length); }
+        @Override public Type<FarRefused> type() { return TYPE; }
+    }
+
     // Optional zoom patch payloads (registered on optional channels; EarthScale and VERSION stay byte-identical) -----
 
     private static int varIntSize(int v) {
@@ -417,6 +448,11 @@ public final class CubePayloads {
         });
         registrar.optionalToServer(ZoomRetry.TYPE, ZoomRetry.CODEC, (p, player) -> {
             if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.zoom().handleRetry(player, p);
+        });
+        // Optional far-request channels: without them the client waits ten seconds for what does not come, as before.
+        registrar.optionalToClient(FarRefused.TYPE, FarRefused.CODEC, p -> { if (Loader.INSTANCE.isClient()) CubicClientReceiver.farRefused(p); });
+        registrar.optionalToServer(FarForget.TYPE, FarForget.CODEC, (p, player) -> {
+            if (CubicLevel.of(player.serverLevel()) instanceof ServerCubeWorld world) world.far().forget(player, p.keys());
         });
     }
 }

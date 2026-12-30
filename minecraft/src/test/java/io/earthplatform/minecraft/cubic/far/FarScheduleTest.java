@@ -76,8 +76,17 @@ class FarScheduleTest {
         var flags = new java.util.HashMap<Long, Boolean>();
         int cursor = 0;
         for (int step = 0; step < 100000; step++) {
-            int action = random.nextInt(12);
-            if (action == 0) {
+            int action = random.nextInt(14);
+            if (action >= 12) {
+                long key = random.nextInt(640);
+                int at = expected.indexOf(key);
+                assertEquals(at >= 0, queue.drop(key));
+                if (at >= 0) {
+                    expected.remove(at);
+                    flags.remove(key);
+                    if (at < cursor) cursor--;
+                }
+            } else if (action == 0) {
                 queue.again();
                 cursor = 0;
             } else if (action <= 3 && !expected.isEmpty()) {
@@ -101,5 +110,12 @@ class FarScheduleTest {
             assertEquals(expected.size(), queue.size());
         }
         assertEquals(expected, drain(queue));
+        for (long key = 0; key < 100; key++) queue.put(key, false);
+        queue.again();
+        assertEquals(100, queue.clear());
+        assertEquals(FarSchedule.NONE, queue.take());
+        queue.put(7, false);
+        queue.put(3, true);
+        assertEquals(List.of(7L, 3L), drain(queue));
     }
 }

@@ -21,4 +21,15 @@ public final class FarColumn {
      * or water height; from 0 up to one voxel.
      */
     public final short[] drops = new short[256];
+    /**
+     * Set by the generator where the terrain is real but one input was guessed, as its data could not be had. The
+     * column is sent as any other, is neither cached nor kept on disk, and is made again once
+     * {@link CubeGenerator#farDataReady} says so. Not a failure.
+     *
+     * <p>Earth sets it on finished columns of levels 4 to 8 with built-up land where a sheet of building heights was
+     * missing: not loaded yet, but also offline, or with a server that refuses or has replaced the file, so the data
+     * need not be on its way. Never on quick stand-ins, on levels 0 to 3, or on columns that use no heights because the
+     * world is too coarse or they lie off the map.
+     */
+    public boolean provisional;
 }

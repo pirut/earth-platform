@@ -3,6 +3,7 @@ package io.earthplatform.minecraft.cubic.net;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.BteDymaxionProjection;
@@ -61,5 +62,27 @@ class FarWireTest {
         assertEquals(0, buffer.readableBytes());
         assertTrue(Far.valid(keys[0]) && Far.level(keys[1]) == Far.MAX_LEVEL);
         assertFalse(Far.PREVIEW_LEVEL < Far.MIN_LEVEL);
+    }
+
+    @Test void whatIsLetGoAndRefusedCrossesWholeAndNoLongerThanAllowed() {
+        long[] keys = new long[CubePayloads.FarForget.MAX_KEYS], standIns = {Far.key(8, 0, 0), Far.key(7, -3, 9)};
+        for (int i = 0; i < keys.length; i++) keys[i] = Far.key(i % 9, i - 200, -7 * i);
+        var buffer = buffer();
+        CubePayloads.FarForget.CODEC.encode(buffer, new CubePayloads.FarForget(keys));
+        assertArrayEquals(keys, CubePayloads.FarForget.CODEC.decode(buffer).keys());
+        assertEquals(0, buffer.readableBytes());
+        CubePayloads.FarRefused.CODEC.encode(buffer, new CubePayloads.FarRefused(keys, standIns));
+        CubePayloads.FarRefused back = CubePayloads.FarRefused.CODEC.decode(buffer);
+        assertArrayEquals(keys, back.keys());
+        assertArrayEquals(standIns, back.standIns());
+        assertEquals(0, buffer.readableBytes());
+
+        var tooMany = buffer();
+        tooMany.writeLongArray(new long[CubePayloads.FarForget.MAX_KEYS + 1]);
+        assertThrows(io.netty.handler.codec.DecoderException.class, () -> CubePayloads.FarForget.CODEC.decode(tooMany));
+        // A length with nothing behind it is turned away before any memory is set aside for it.
+        var bluff = buffer();
+        bluff.writeVarInt(Integer.MAX_VALUE);
+        assertThrows(io.netty.handler.codec.DecoderException.class, () -> CubePayloads.FarForget.CODEC.decode(bluff));
     }
 }

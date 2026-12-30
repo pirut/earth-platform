@@ -75,6 +75,7 @@
     "CubicBiomeLocateMixin",
     "CubicStructureManagerMixin",
     "CubicLocateMixin",
+    "CubicStructureStateMixin",
     "EarthCompassReequipMixin",
     "CubicDaylightDetectorMixin",
     "CubicSunBurnMixin",
