@@ -16,10 +16,17 @@ public final class TripEarth {
         @Override void close();
     }
 
-    public static Made hills() throws Exception {
-        // The biomes the other packages' fixtures have, or what it makes could not be kept or sent there.
-        if (EarthShorelineTest.biomes == null) EarthShorelineTest.biomes = SurfacePacketFixtures.biomes();
-        var world = new EarthShorelineTest.SyntheticWorld(SurfacePacketFixtures.biomes(), 36.2, -75.8, (lat, lon) -> 300 + 250 * Math.sin(lat * 900) * Math.cos(lon * 700), (x, y) -> 10);
+    public static Made hills() throws Exception { return hills(false); }
+
+    /** @param ownBiomes whether the fixtures take over its biomes, for a server and clients that are made after it */
+    public static Made hills(boolean ownBiomes) throws Exception {
+        if (EarthShorelineTest.biomes == null) EarthShorelineTest.bootRegistries();
+        // Its own biomes too, or what it makes could not be sent or kept by the other packages' servers and clients.
+        if (ownBiomes) SurfacePacketFixtures.biomes(EarthShorelineTest.biomes);
+        // Nothing is on disk here: players at ten places would fetch the same tiles over and over.
+        if (ownBiomes) EarthShorelineTest.SyntheticWorld.tilesKept = 4096;
+        var world = new EarthShorelineTest.SyntheticWorld((lat, lon) -> 300 + 250 * Math.sin(lat * 900) * Math.cos(lon * 700), (x, y) -> 10);
+        EarthShorelineTest.SyntheticWorld.tilesKept = 128;
         world.generator.customTrees(true);
         return new Made() {
             @Override public CubeGenerator generator() { return world.generator; }

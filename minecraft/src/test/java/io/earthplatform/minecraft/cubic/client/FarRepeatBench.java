@@ -53,11 +53,12 @@ class FarRepeatBench {
     private void run(Path world, int players) throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue("1".equals(System.getenv("EARTH_FRAME_BENCH")));
         this.players = players;
+        var earth = TripEarth.hills(true);
         var game = FarRendererFixture.game(FarRendererFixture.emptyGame());
         var thread = FarRendererFixture.renderThread(Thread.currentThread());
         int zoomFinest = FarZoom.finest;
         FarTrip.finestLevel = FarZoom.finest = Far.FINEST_LEVEL;
-        try (var earth = TripEarth.hills(); var server = new FarTrip.Host(world.resolve("trip"), earth.generator(), 96L << 20, true)) {
+        try (earth; var server = new FarTrip.Host(world.resolve("trip"), earth.generator(), 96L << 20, true)) {
             host = server;
             CubeGenerator land = earth.generator();
             homeX = earth.homeX();
@@ -75,11 +76,15 @@ class FarRepeatBench {
                 };
                 trips.add(trip);
             }
-            for (int i = 0; i < players; i++) trips.get(i).go(homeX + i * APART, homeZ);
-            settle();
+            for (int i = 0; i < players; i++) {
+                trips.get(i).go(homeX + i * APART, homeZ);
+                settle();
+            }
+            System.out.println("REPEAT all views made");
             var view = FarTrip.view(homeX, homeZ);
             System.out.printf("REPEAT players=%d view=%d level 0=%d%n", players, view.size(), view.longStream().filter(key -> Far.level(key) == 0).count());
-            for (int i = 0; i < players; i++) trips.get(i).go(homeX + AWAY + i * APART, homeZ);
+            // All to one place: making ten views more would take as long as all the rest.
+            for (int i = 0; i < players; i++) trips.get(i).go(homeX + AWAY, homeZ);
             settle();
             ticks(2400);
             built = new long[players][Far.EDIT_LEVELS + 1];
@@ -183,7 +188,7 @@ class FarRepeatBench {
     private long workers() {
         var threads = ManagementFactory.getThreadMXBean();
         for (var info : threads.getThreadInfo(threads.getAllThreadIds())) {
-            if (info == null || !info.getThreadName().startsWith("Far terrain")) continue;
+            if (info == null || !info.getThreadName().startsWith("Earth far terrain")) continue;
             long now = threads.getThreadCpuTime(info.getThreadId());
             if (now > 0) cpu.put(info.getThreadId(), now);
         }

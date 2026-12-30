@@ -21,6 +21,9 @@ public final class SurfacePacketFixtures {
                 .forEach(h -> r.register(h.key(), h.value(), RegistrationInfo.BUILT_IN));
         return registry = r.freeze();
     }
+    /** Those of a generator with biomes of its own, from now on. */
+    public static synchronized void biomes(Registry<Biome> own) { registry = own; }
+
     public static class Country extends SurfaceGenerator {
         private final int mode;
         private final Strata strata = new Strata(1, new Strata.Globe() {
