@@ -100,7 +100,7 @@ For example, `-Dearthplatform.earth.shore=false` disables shore detail for new w
 | `earthplatform.far.decodeThreads` | cores / 4, 2 to 4 | Client threads that decode real far columns off the render thread | `FarRenderer` |
 | `earthplatform.far.decodeAhead` | 512 | Most far columns queued in flight on each async decode lane | `FarRenderer` |
 | `earthplatform.far.decodeMs` | 4 | Milliseconds per client tick spent installing decoded far columns and stand-ins | `FarRenderer` |
-| `earthplatform.far.uploadKb` | 8192 | Kilobytes of far column meshes uploaded per frame after the first | `FarRenderer` |
+| `earthplatform.far.uploadKb` | 8192 | Kilobytes of far column meshes uploaded per frame after the first. Sustained frames of at least 48 ms with a half-full mesh queue get up to one eighth of the paced frame, capped at 31.25 ms | `FarRenderer` |
 | `earthplatform.far.appleArenaKb` | 4096 | Kilobytes per far mesh arena buffer on Apple OpenGL (with unsynchronized mapped writes and fence retirement) | `FarGpu` |
 | `earthplatform.cubes.threads` | cores / 2, 2 to 8 | Server workers that make cubes near players | `ServerCubeWorld` |
 | `earthplatform.cubes.meshThreads` | cores / 2, 2 to 6 | Client threads that mesh cubes | `CubeRenderer` |

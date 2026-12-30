@@ -245,6 +245,33 @@ public final class CubeStorage {
         return found;
     }
 
+    /**
+     * Saved edits inside a fine LOD column's inclusive cube bounds. Reject whole vertical regions
+     * before opening them. A far column spans at most 16 by 16 cube columns horizontally.
+     */
+    public LongList editedIn(int minX, int maxX, int minY, int maxY, int minZ, int maxZ) throws IOException {
+        listRegions();
+        LongArrayList found = null;
+        for (int rz = minZ >> REGION_SHIFT; rz <= maxZ >> REGION_SHIFT; rz++) {
+            for (int rx = minX >> REGION_SHIFT; rx <= maxX >> REGION_SHIFT; rx++) {
+                Set<Long> regionsHere = knownByColumn.get(CubeKey.column(rx, rz));
+                if (regionsHere == null) continue;
+                for (long key : regionsHere) {
+                    int ry = CubeKey.y(key);
+                    if (ry < minY >> REGION_SHIFT || ry > maxY >> REGION_SHIFT) continue;
+                    Region r = region(CubeKey.pack(rx << REGION_SHIFT, ry << REGION_SHIFT, rz << REGION_SHIFT));
+                    for (long cube : r.editedKeys()) {
+                        int x = CubeKey.x(cube), y = CubeKey.y(cube), z = CubeKey.z(cube);
+                        if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) continue;
+                        if (found == null) found = new LongArrayList();
+                        found.add(cube);
+                    }
+                }
+            }
+        }
+        return found == null ? LongList.of() : found;
+    }
+
     private void collectSavedIn(long region, int minX, int maxX, int minZ, int maxZ, LongArrayList found) throws IOException {
         int rx = CubeKey.x(region), ry = CubeKey.y(region), rz = CubeKey.z(region);
         for (long key : region(CubeKey.pack(rx << REGION_SHIFT, ry << REGION_SHIFT, rz << REGION_SHIFT)).keys()) {
@@ -516,6 +543,8 @@ public final class CubeStorage {
         /** Held for the whole of a read, as a monitor was; nothing on the owner thread waits for it. */
         private final ReentrantLock lock = new ReentrantLock();
         private Map<Long, CompoundTag> cubes;
+        /** Immutable once published. The same lock guards this index and its source map. */
+        private long[] editedKeys;
         /** Edits made while the region was unread or in use: the owner thread never waits to make one. Taken in by the next user of the lock. */
         private final Map<Long, CompoundTag> early = new ConcurrentHashMap<>();
         /** Cubes taken in since the last write started, and cubes in a write that has not ended: for the count in a shutdown report. */
@@ -568,6 +597,7 @@ public final class CubeStorage {
                 long key = entry.getKey();
                 CompoundTag tag = entry.getValue();
                 all.put(key, tag);
+                editedKeys = null;
                 pending.add(key);
                 dirty = true;
                 // A newer edit of the same cube stays, and is taken in next time.
@@ -619,6 +649,22 @@ public final class CubeStorage {
             lock.lock();
             try { return open().get(key); }
             finally { lock.unlock(); }
+        }
+
+        long[] editedKeys() {
+            lock.lock();
+            try {
+                Map<Long, CompoundTag> all = open();
+                if (editedKeys == null) {
+                    LongArrayList keys = new LongArrayList();
+                    for (var entry : all.entrySet())
+                        if (!entry.getValue().getBoolean(CubeCodec.UNTOUCHED)) keys.add(entry.getKey().longValue());
+                    editedKeys = keys.toLongArray();
+                }
+                return editedKeys;
+            } finally {
+                lock.unlock();
+            }
         }
 
         long[] keys() {

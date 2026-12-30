@@ -57,6 +57,36 @@ class FarZoomRayOcclusionTest {
         };
     }
 
+    @Test void anIsolatedPillarGetsACompleteTransitionEvenAcrossRootBoundaries() {
+        FarZoom.nearBlocks = 0;
+        FarZoom.Held world = heightfield(0, 220, (x, z) ->
+                z >= 960 && z < 992 && x >= 0 && x < 32 ? 220.0 : Double.NEGATIVE_INFINITY);
+        FarZoom view = FarZoom.at(10, SPREAD, WIDE, false, 0, 0, 200, 0, 200, 0, 0, null);
+        for (int budget : new int[]{67, 12000}) {
+            LongOpenHashSet split = new LongOpenHashSet();
+            var asked = view.plan(null, 0, 200, 0, 0, 0, 0, 0, 2, world, k -> false,
+                    budget, split, null, FarZoom.Motion.STILL, TH_H, TH_V, null);
+            assertTrue(asked.size() <= budget);
+            assertEquals(4 * split.size(), asked.size());
+            LongOpenHashSet seen = new LongOpenHashSet();
+            for (long k : asked) {
+                assertTrue(seen.add(k));
+                if (Far.level(k) + 1 < Far.MAX_LEVEL)
+                    assertTrue(seen.contains(Far.key(Far.level(k) + 1, Far.x(k) >> 1, Far.z(k) >> 1)));
+            }
+            if (budget < 12000) continue;
+            assertTrue(split.contains(Far.key(1, 0, Far.column(976, 1))));
+            for (long key : split) {
+                int l = Far.level(key), x = Far.x(key), z = Far.z(key);
+                if (l == Far.MAX_LEVEL) continue;
+                for (int offset : new int[]{-1, 1}) {
+                    assertTrue(split.contains(Far.key(l + 1, (x + offset) >> 1, z >> 1)));
+                    assertTrue(split.contains(Far.key(l + 1, x >> 1, (z + offset) >> 1)));
+                }
+            }
+        }
+    }
+
     private static void addAncestorChain(LongOpenHashSet set, int startLevel, int cx, int cz) {
         for (int level = startLevel, x = cx, z = cz; level <= Far.MAX_LEVEL; level++, x >>= 1, z >>= 1) {
             set.add(Far.key(level, x, z));

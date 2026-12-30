@@ -116,6 +116,9 @@ class FarPlainDepthGlTest {
             float curve = EarthView.full(1);
             GL20C.glUniformMatrix4fv(GL20C.glGetUniformLocation(program, "ProjMat"), false, projection.get(new float[16]));
             GL20C.glUniform1f(GL20C.glGetUniformLocation(program, "EarthFlat"), (float) EarthView.FLAT);
+            // This standalone program skips the JSON defaults and FarRenderer's per-frame uniforms.
+            // Leaving the bounds at zero clips the entire ocean on some drivers.
+            GL20C.glUniform4fv(GL20C.glGetUniformLocation(program, "VerticalView"), ViewHeights.relative(null, 8000));
             int[] cracks = new int[2];
             for (int pass = 0; pass < 2; pass++) {
                 GL30C.glClearBufferfv(GL11C.GL_COLOR, 0, new float[] {1, .4f, 0, 1});

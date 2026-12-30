@@ -72,6 +72,20 @@ class FarSurfacePacketTest {
         }
     }
 
+    @Test void previewHandoffPreservesFinalShorelineBiomesAndRuns() throws Exception {
+        var ids = SurfacePacketFixtures.biomes().asHolderIdMap();
+        var generator = new SurfacePacketFixtures.Country(0);
+        for (int level = 5; level <= 8; level++) for (int x = -6; x <= 6; x++) {
+            int z = 3 * x - 2;
+            var original = generator.surfacePacket(level, x, z);
+            var preview = new FarColumn();
+            generator.farPreview(level, x, z, preview);
+            var promoted = generator.surfacePacket(level, x, z);
+            assertArrayEquals(original.encode(ids), promoted.encode(ids));
+            assertArrayEquals(original.encode(ids), generator.surfacePacket(level, x, z).encode(ids));
+        }
+    }
+
     @Test void tallCliffUsesOnlySurfaceTransitions() {
         var flat = new SurfacePacketFixtures.Country(5).column(0, -1, 3, true);
         var wallGenerator = new SurfacePacketFixtures.Country(6);

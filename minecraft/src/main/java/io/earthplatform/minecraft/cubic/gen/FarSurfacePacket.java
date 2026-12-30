@@ -169,7 +169,7 @@ public final class FarSurfacePacket {
     }
     /** Filled the first time a mesh needs sections, and never changed after. */
     private volatile List<LevelChunkSection> meshing;
-    /** The column as sections for the meshes that need them (masked or smooth ones); the same list each time, not to be changed. */
+    /** The column as sections for edit overlays and reference meshes; the same list each time, not to be changed. */
     public List<LevelChunkSection> materializeForMeshing() {
         List<LevelChunkSection> made = meshing;
         if (made == null) meshing = made = java.util.Collections.unmodifiableList(fillForMeshing());
@@ -216,6 +216,11 @@ public final class FarSurfacePacket {
             if (changed.size() > MAX_EDITS) throw new IllegalArgumentException("Use dense fallback for a large edit overlay");
         }
         return new FarSurfacePacket(this, nextRevision, changed);
+    }
+
+    /** Mutable sections to receive saved builds. Uniform rock already gets a one-state palette here. */
+    public List<LevelChunkSection> materializeForEdits(IdMap<Holder<Biome>> biomeIds) {
+        return materialize(biomeIds);
     }
 
     /** Existing section/palette and traversal order, including biome defaults and all block states. */
