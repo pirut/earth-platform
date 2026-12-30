@@ -67,6 +67,8 @@ class FarServerProvisionalTest {
         volatile boolean ready;
         /** What the ground is where it is guessed. */
         volatile Block guess = Blocks.STONE;
+        /** What the ground really is. */
+        volatile Block real = Blocks.GRASS_BLOCK;
         /** If set, the next column is held up while its print is taken, until {@link #print} is let go. */
         final AtomicReference<CountDownLatch> print = new AtomicReference<>();
         final CountDownLatch printing = new CountDownLatch(1);
@@ -93,7 +95,7 @@ class FarServerProvisionalTest {
             CountDownLatch held = print.getAndSet(null);
             LevelChunkSection section = held == null ? section() : slowToPrint(printing, held);
             for (int y = 0; y < 8; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++)
-                section.setBlockState(x, y, z, (out.provisional ? block : Blocks.GRASS_BLOCK).defaultBlockState(), false);
+                section.setBlockState(x, y, z, (out.provisional ? block : real).defaultBlockState(), false);
             section.recalcBlockCounts();
             out.sections.add(section);
         }
@@ -921,6 +923,53 @@ class FarServerProvisionalTest {
             world.save(Blocks.AIR);
             world.tick(3);
             assertFalse(hasGold(only(columns(player))));
+        }
+    }
+
+    /**
+     * The same, but the gold is asked for before the next tick, let go again, and built once more. All that is in memory
+     * then has gold, and the one remake of both comes out like it: the player, who has the ground without, must be sent it.
+     */
+    @Test void aRemakeFromBeforeAnEditLeavesItToThatEditsOwn(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer player = world.join();
+            assertFalse(hasGold(only(world.ask(player, KEY))));
+            var go = new CountDownLatch(1);
+            world.land.print.set(go);
+            world.save(Blocks.AIR);
+            world.server.tick(new ArrayList<>(world.players));
+            assertTrue(world.land.printing.await(60, TimeUnit.SECONDS), "the first remake has its ground");
+            world.build();
+            go.countDown();
+            FakeViewer.settle(world.server);
+            world.server.request(player, new long[] {KEY});
+            FakeViewer.settle(world.server);
+            world.server.forget(player, new long[] {KEY});
+            assertTrue(world.server.cache.containsKey(KEY), "precondition: the gold is in memory");
+            world.build();
+            world.tick(3);
+            assertTrue(hasGold(only(columns(player))));
+        }
+    }
+
+    /** An edit's remake is a guess, and the real column follows. An edit then makes the ground look as the guess did. */
+    @Test void aGuessMadeForAnEditIsNotTakenForWhatPlayersHave(@TempDir Path directory) throws Exception {
+        try (World world = new World(directory)) {
+            FakeViewer player = world.join();
+            only(world.ask(player, KEY));
+            world.land.data = Data.GUESSED;
+            world.save(Blocks.AIR);
+            world.tick(3);
+            assertTrue(has(only(columns(player)), Blocks.STONE));
+            world.land.data = Data.THERE;
+            world.land.ready = true;
+            world.tick(300);
+            assertTrue(has(only(columns(player)), Blocks.GRASS_BLOCK), "precondition: the real column came");
+            evict(world);
+            world.land.real = Blocks.STONE;
+            world.server.edited(0, 0);
+            world.tick(3);
+            assertTrue(has(only(columns(player)), Blocks.STONE));
         }
     }
 
