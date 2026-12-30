@@ -319,16 +319,16 @@ class CityStyleFixtureTest {
         }
     }
 
-    @Test void shoreV2StartsAsV1UnderItsOwnStamp() throws Exception {
+    /** {@link EarthShoreV2Test} has what shore v2 changes, and that it leaves inland ground alone; this town lies by the sea. */
+    @Test void shoreV2HasItsOwnStamp() throws Exception {
         writeTown(save);
         try (var map = land()) {
             for (var style : new CityEarthGenerator.Style[]{CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.STREETS_V4}) {
-                var v1 = digests(city(map, save, style));
                 CityEarthGenerator city = city(map, save, style);
+                String v1 = city.farFingerprint();
                 city.enableShoreV2();
-                var v2 = digests(city);
-                assertEquals(v1.remove("stamp").replace("shore=v1", "shore=v2"), v2.remove("stamp"));
-                assertEquals(v1, v2);
+                assertTrue(v1.contains("shore=v1"), v1);
+                assertEquals(v1.replace("shore=v1", "shore=v2.4"), city.farFingerprint());
             }
         }
     }
