@@ -183,6 +183,9 @@ public final class RegionalTrees {
         };
     }
 
+    /** Whether a southern beech is a grey-barked one: every other height, so a stand of any height has both. */
+    private static boolean silver(int variant) { return (variant & 1) == 1; }
+
     private static TreeShape grow(long seed, Species species, int variant, int height) {
         RegionalTrees tree = new RegionalTrees(seed);
         switch (species) {
@@ -199,7 +202,8 @@ public final class RegionalTrees {
             case MALLEE -> tree.mallee(height);
             case DWARF_PINE -> tree.dwarfPine();
             case SNOW_GUM -> tree.snowGum(height);
-            case SOUTHERN_BEECH -> tree.southernBeech(height, DARK_OAK_LOG, DARK_OAK_WOOD, DARK_OAK_LEAVES);
+            // Silver beech among the red and black: acacia's bark is the one smooth grey, all round so that no orange end shows.
+            case SOUTHERN_BEECH -> tree.southernBeech(height, silver(variant) ? ACACIA_WOOD : DARK_OAK_LOG, silver(variant) ? ACACIA_WOOD : DARK_OAK_WOOD, DARK_OAK_LEAVES);
             case LENGA -> tree.southernBeech(height, OAK_LOG, OAK_WOOD, OAK_LEAVES);
             case PODOCARP -> tree.podocarp(height);
         }

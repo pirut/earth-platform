@@ -265,6 +265,7 @@ public final class ModdedBiomes {
     private static final Set<String> TAIGA_PATHS = Set.of(
             "redwood_forest", "redwoods", "redwood_thicket", "coniferous_forest", "snowy_coniferous_forest",
             "fir_clearing", "moor", "pine_taiga", "frozen_pine_taiga", "boreal_taiga", "frosted_coniferous_forest");
+    private static final Set<String> OLD_GROWTH_PATHS = Set.of("redwood_forest", "redwoods", "redwood_thicket");
     private static final Set<String> FOREST_PATHS = Set.of(
             "woodland", "old_growth_woodland", "maple_woods", "seasonal_forest", "mediterranean_forest",
             "aspen_glade", "maple_forest", "autumnal_maple_forest", "old_growth_forest", "deciduous_forest",
@@ -317,6 +318,11 @@ public final class ModdedBiomes {
         return biome.is(Biomes.TAIGA) || biome.is(Biomes.SNOWY_TAIGA) || biome.is(Biomes.OLD_GROWTH_SPRUCE_TAIGA)
                 || biome.is(Biomes.OLD_GROWTH_PINE_TAIGA) || biome.is(BiomeTags.IS_TAIGA)
                 || hasModdedPath(biome, TAIGA_PATHS);
+    }
+
+    /** Whether a biome is old conifers' or redwoods' forest. */
+    public static boolean isOldGrowth(Holder<Biome> biome) {
+        return biome.is(Biomes.OLD_GROWTH_SPRUCE_TAIGA) || biome.is(Biomes.OLD_GROWTH_PINE_TAIGA) || hasModdedPath(biome, OLD_GROWTH_PATHS);
     }
 
     /** Whether a biome is temperate broadleaf or Mediterranean forest. */
