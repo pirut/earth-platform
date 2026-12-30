@@ -78,7 +78,7 @@ Shaders are optional. Players install Iris (1.8.14 or a later 1.8 release, LGPL-
 
 ## Earth data streamed at runtime (never bundled)
 
-CHELSA V2.1 climatologies 1981-2010 (streamed by `geography/.../globe/ClimateSource` from https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/): Karger, D.N. et al. (2017) Climatologies at high resolution for the earth's land surface areas. Scientific Data 4:170122; Karger, D.N. et al. (2021) EnviDat, https://doi.org/10.16904/envidat.228. CC0 1.0.
+CHELSA V2.1 climatologies 1981-2010 (streamed by `geography/.../globe/ClimateSource` from https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/): Karger, D.N. et al. (2017) Climatologies at high resolution for the earth's land surface areas. Scientific Data 4:170122; Karger, D.N. et al. (2021) EnviDat, https://doi.org/10.16904/envidat.228. CC0 1.0.
 
 ESA WorldCover 10 m 2021 v200 (streamed by `WorldCoverSource` from its public cloud-optimized GeoTIFFs): attribution as above, CC BY 4.0; classes are mapped to Minecraft biomes and blocks; built-up classes are replaced by surrounding land cover for terrain and used to infer distant city district silhouettes in horizon-v3.
 

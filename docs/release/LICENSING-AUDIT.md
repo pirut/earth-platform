@@ -81,7 +81,7 @@ Needs a decision or a code change (handed to the engine work, not changed here):
 - Done: all four credited in game, CREDITS.md and notices with the derived rasters noted. New worlds only, pinned as `earth.maps`.
 
 ### CHELSA V2.1 climatologies 1981-2010 (climate)
-- Code: `ClimateSource`, HTTP range reads from `https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/...`.
+- Code: `ClimateSource`, HTTP range reads from `https://zhc-c.s3.cloud.switch.ch/chelsav2/GLOBAL/...`.
 - Terms: [CC0 1.0](https://www.chelsa-climate.org/datasets/chelsa_climatologies) per the CHELSA site and EnviDat. No attribution required; citation requested, and we give it.
 - Courtesy, not license: every player reads ranges from an academic object store. Before a big launch, either tell the CHELSA team (chelsa-climate.org) or mirror the five files we read (kg2, bio1, bio10, bio12 and the DEM) to our own storage, which CC0 allows.
 
