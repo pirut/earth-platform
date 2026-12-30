@@ -35,8 +35,9 @@ then stored as known only where the heights bear it out:
    itself. The water is flooded up from the outlets over that surface.
 3. A piece is known only if the water falls by FALL metres (STREAM_FALL for a stream) from
    1.5 km above it to 1.5 km below it along the proposed direction, the piece itself does not
-   climb, the heights before cleaning do not rise there, and it is not a link between two channels that each fall on their own. Everything
-   else (flat water, hollows, rising readings, braid links) is stored as unknown.
+   climb more than AGAINST metres (STREAM_AGAINST for a stream), the heights before cleaning
+   do not rise there, and it is not a link between two channels that each fall on their own.
+   Everything else (flat water, hollows, rising readings, braid links) is stored as unknown.
 """
 import argparse
 import collections
@@ -166,9 +167,10 @@ NECK_WAYS = 8  # Ways tried between two pieces, shortest first, for one that sta
 GAP = 1000.0  # Ground metres of mapped line that is always taken as part of the channel between two areas.
 BRIDGE = 10_000.0  # Ground metres of mapped line that may join one river area to the next.
 TREND = 1500.0  # Ground metres each way along the net over which the fall of the water is read.
-AGAINST = 0.5  # Metres a piece itself may climb and still have a known direction.
+AGAINST = 0.5  # Metres a measured piece itself may climb and still have a known direction.
 FALL = 1.0  # Metres a measured channel must fall over that reach to have a known direction.
 STREAM_FALL = 2.0  # The same for a mapped stream, whose height is one reading of the surface model.
+STREAM_AGAINST = 2.0  # And what a stream piece may climb: that one reading is no better than this.
 FLAT_FALL = 0.5  # Metres: below this a reach is reported as flat.
 # Kilometres of measured line that may be stored as unknown. The build fails above it.
 CEILING = 2100.0
@@ -877,7 +879,7 @@ def judge(net, report):
                 and net.level[walk(net, b, into, 0, i)] - net.level[walk(net, a, out, 1, i)] >= need)
         # The same reach read again from the surface model as it is, without cleaning.
         raw = net.raw[high] - net.raw[low]
-        if fall <= -FLAT_FALL or net.level[b] - net.level[a] > AGAINST:
+        if fall <= -FLAT_FALL or net.level[b] - net.level[a] > (AGAINST if measured_ else STREAM_AGAINST):
             why = "the proposed direction runs uphill"
         elif fall < FLAT_FALL:
             why = f"flat, under {FLAT_FALL} m of fall in 3 km"

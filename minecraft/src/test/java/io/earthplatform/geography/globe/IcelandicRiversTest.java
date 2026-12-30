@@ -114,8 +114,8 @@ class IcelandicRiversTest {
     }
 
     @Test void theBundledDataLoadsWhole() {
-        assertEquals(183_870, IcelandicRivers.lineCount());
-        assertEquals(1_410_120, IcelandicRivers.vertexCount());
+        assertEquals(148_808, IcelandicRivers.lineCount());
+        assertEquals(1_361_977, IcelandicRivers.vertexCount());
         assertEquals(1_362, IcelandicRivers.waterfallCount());
     }
 
