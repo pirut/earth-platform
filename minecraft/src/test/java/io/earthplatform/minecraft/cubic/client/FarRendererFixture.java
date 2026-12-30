@@ -58,7 +58,7 @@ final class FarRendererFixture {
         return renderer;
     }
 
-    @SuppressWarnings("unchecked") private static <T> T hollow(Class<T> type) throws Exception {
+    @SuppressWarnings("unchecked") static <T> T hollow(Class<T> type) throws Exception {
         Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         field.setAccessible(true);
         return (T) ((sun.misc.Unsafe) field.get(null)).allocateInstance(type);

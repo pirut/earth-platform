@@ -1382,6 +1382,43 @@ class VanillaStructuresTest {
         return new RegistryAccess.ImmutableRegistryAccess(List.of(structures, sets)).freeze();
     }
 
+    /**
+     * On ground that lacks data the generator keeps no cube, so a layout has to hold what it reads: it makes each once,
+     * and a second time only one that was made ahead.
+     */
+    @Test void aLayoutOnLackingGroundMakesEachCubeOnce() {
+        TestStructure hall = new TestStructure(plains, GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.BEARD_THIN, 60);
+        RegistryAccess registries = singleStructureRegistries("test_lacking_hall", hall, 24, 8);
+        ChunkPos at = new RandomSpreadStructurePlacement(24, 8, RandomSpreadType.LINEAR, 12345).getPotentialStructureChunk(1L, 0, 0);
+        var biomes = SurfacePacketFixtures.biomes();
+        for (boolean ahead : new boolean[] {false, true}) {
+            var made = new java.util.concurrent.ConcurrentHashMap<Long, Integer>();
+            VanillaStructures.Host flat = hostOf((x, z) -> 100);
+            VanillaStructures.Host host = new VanillaStructures.Host() {
+                @Override public int ground(int x, int z) { return 100; }
+                @Override public int water(int x, int z) { return 62; }
+                @Override public Holder<Biome> biome(int x, int y, int z) { return plains; }
+                @Override public int floor(int x, int z) { return 100; }
+                @Nullable @Override public LevelChunkSection cube(int cx, int cy, int cz) {
+                    made.merge(net.minecraft.core.SectionPos.asLong(cx, cy, cz), 1, Integer::sum);
+                    return new LevelChunkSection(biomes);
+                }
+                @Override public void prepare(it.unimi.dsi.fastutil.longs.LongCollection cubes) {
+                    if (ahead) for (long key : cubes) cube(net.minecraft.core.SectionPos.x(key),
+                            net.minecraft.core.SectionPos.y(key), net.minecraft.core.SectionPos.z(key));
+                }
+                @Override public BlockState fill(int x, int y, int z, int depth) { return Blocks.STONE.defaultBlockState(); }
+                @Override public int seaLevel() { return 63; }
+                @Override public Stream<Holder<Biome>> possibleBiomes() { return flat.possibleBiomes(); }
+            };
+            var structures = new VanillaStructures(null, registries, randomState, true, host, 1L);
+            structures.place(new LevelChunkSection(biomes), at.x, 6, at.z, new java.util.ArrayList<>(), new java.util.ArrayList<>());
+            assertTrue(made.size() > 4, "the layout read " + made.size() + " cubes");
+            int most = java.util.Collections.max(made.values());
+            assertTrue(most <= (ahead ? 2 : 1), "a cube made " + most + " times");
+        }
+    }
+
     private static VanillaStructures.Host hostOf(IntBinaryOperator ground) {
         return new VanillaStructures.Host() {
             @Override public int ground(int x, int z) { return ground.applyAsInt(x, z); }

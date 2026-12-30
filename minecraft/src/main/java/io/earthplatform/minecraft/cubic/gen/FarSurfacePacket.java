@@ -158,6 +158,31 @@ public final class FarSurfacePacket {
     public int[] rawOffsets() { return offsets; }
     /** Read-only packed runs array (exclusive row end in high 32 bits, state registry id in low 32 bits); callers must not mutate. */
     public long[] rawRuns() { return runs; }
+    /** Carries on a 64-bit print with all this holds but its revision: two of the same content give the same, others another but for a chance of about one in 2^64. */
+    public long print(long print) {
+        print = mix(print ^ bottom);
+        print = mix(print ^ ((long) level << 32 | height));
+        for (int cell = 1; cell <= 256; cell++) print = mix(print ^ offsets[cell]);
+        for (int run = 0; run < runCount; run++) print = mix(print ^ runs[run]);
+        for (short drop : drops) print = mix(print ^ drop);
+        for (Holder<Biome> biome : biomes) print = mix(print ^ biome.unwrapKey().map(key -> key.location().hashCode()).orElse(0));
+        // In no order, as the map gives them in none.
+        long edited = 0;
+        for (var edit : edits.entrySet()) edited += mix((long) edit.getKey() << 32 | Block.getId(edit.getValue()));
+        return mix(print ^ edited);
+    }
+
+    /** SplitMix64's finalizer: a bijection, so prints that differ at one step stay different. */
+    public static long mix(long x) {
+        x += 0x9E3779B97F4A7C15L;
+        x = (x ^ x >>> 30) * 0xBF58476D1CE4E5B9L;
+        x = (x ^ x >>> 27) * 0x94D049BB133111EBL;
+        return x ^ x >>> 31;
+    }
+
+    /** About how much of Java's memory this takes. */
+    public int memoryBytes() { return 256 + 4 * offsets.length + 8 * runs.length + 2 * drops.length + 48 * edits.size(); }
+
     /** Exact height of the current immutable snapshot, including raised/removed sparse edits. */
     public int top(int cell, java.util.function.Predicate<BlockState> included) {
         Objects.checkIndex(cell,256);

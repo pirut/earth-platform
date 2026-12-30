@@ -6354,16 +6354,26 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** Draws the real fields on cropland, in a world pinned so before its first cube (#343). */
     public void enableFields(FieldShapes shapes, boolean online) {
-        enableFields((south, west, north, east) -> {
-            var area = shapes.area(south, west, north, east);
-            return new FieldRules.Lookup() {
-                @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
-                @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
-            };
+        enableFields(new FieldRules.Areas() {
+            @Override public FieldRules.Lookup area(double south, double west, double north, double east) {
+                var area = shapes.area(south, west, north, east);
+                return new FieldRules.Lookup() {
+                    @Override public FieldShapes.Hit at(double latitude, double longitude) { return area.at(latitude, longitude); }
+                    @Override public FieldShapes.Hit at(double latitude, double longitude, double reach) { return area.at(latitude, longitude, reach); }
+                };
+            }
+
+            @Override public long replies() { return shapes.replies(); }
         }, online);
     }
 
-    void enableFields(FieldRules.Areas areas, boolean online) { fields = new FieldRules(areas, online, grid); }
+    void enableFields(FieldRules.Areas areas, boolean online) {
+        // What the fields lack is noted with everything else a thread lacks.
+        fields = new FieldRules(areas, online, grid, new FieldRules.Noted() {
+            @Override public long mark() { return lackMark(); }
+            @Override public void lacks(java.util.function.BooleanSupplier good) { EarthGenerator.this.lacks(good); }
+        });
+    }
 
     /** Whether this world draws the real fields on its cropland. */
     public boolean fields() { return fields != null; }
@@ -6393,6 +6403,19 @@ public class EarthGenerator extends SurfaceGenerator {
         FieldRules rules = fields;
         if (rules == null) return super.woodedSurface(x, z, ground, water, kept);
         return rules.probing(() -> super.woodedSurface(x, z, ground, water, null));
+    }
+
+    /**
+     * With fields, what another thread is making for a column may wait up to {@link FieldRules#PATIENCE} for each square
+     * it loads, and the server thread must not wait with it: it is told to ask again, unless every square under the column
+     * and the columns beside it that it reads is in memory. Those that are not are set loading.
+     */
+    @Override protected void joining(int chunkX, int chunkZ) {
+        FieldRules rules = fields;
+        if (rules == null || !"Server thread".equals(Thread.currentThread().getName())) return;
+        if (!rules.ready((chunkX << 4) - 1, (chunkZ << 4) - 1, 18)) {
+            throw new MissingTerrainException("Field shapes here are not loaded yet");
+        }
     }
 
     @Override protected boolean farWithout(RuntimeException failure) {
@@ -6598,6 +6621,18 @@ public class EarthGenerator extends SurfaceGenerator {
         double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
         double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
         return (Math.abs(dx) + Math.abs(dz)) / BROAD / 2.4;
+    }
+
+    /**
+     * How the hillside round a column rises over two blocks, in blocks, along x and z summed, {@link #BROAD} blocks each
+     * way: what a real field's slope is judged by. From the zoom 12 tiles, which other rules read, at every level, so
+     * that near and far agree.
+     */
+    private double hillside(int x, int z) {
+        GlobalElevation dem = survey(WATER_ZOOM);
+        double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
+        double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
+        return (Math.abs(dx) + Math.abs(dz)) / BROAD;
     }
 
     /**
@@ -7542,12 +7577,13 @@ public class EarthGenerator extends SurfaceGenerator {
                 };
             }
             case WorldCoverSource.CROPLAND -> {
-                if (cliff) return rock(x, z, y, voxel);
+                // Before the cliff rule: a field goes by its hillside, and one steep step makes no hole in it.
                 FieldRules rules = fields;
                 if (rules != null) {
-                    Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains);
+                    Surface plot = rules.cropland(x, z, t, local.rain(), slope, rocky != null, voxel, quick(), plains, () -> hillside(x, z));
                     if (plot != null) return plot;
                 }
+                if (cliff) return rock(x, z, y, voxel);
                 // Farmland in a dry climate is watered, as along the Nile, the Indus and in the Imperial Valley: lush and green.
                 if (dry || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.HOT_STEPPE)
                     return new Surface(plains, rocky != null ? rocky : GRASS, DIRT, 2, 0, 0, 340, 360, false);
@@ -7577,7 +7613,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         : dry && top == GRASS && (patch > 0.35 || roll < 60) ? sagebrush(scrubGround(x, z), 0, modded)
                         : grassland(top, x, z, y, local, patch, moor, roll, rocky, voxel, modded);
                 FieldRules rules = fields;
-                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), slope, rocky != null, voxel, quick());
+                return rules == null ? made : rules.pasture(made, x, z, t, local.rain(), voxel, quick(), () -> hillside(x, z));
             }
             case WorldCoverSource.BARE -> {
                 // Bare ground low by the sea is beach and dune, as Whitehaven's silica sand, not rock: the beach rule

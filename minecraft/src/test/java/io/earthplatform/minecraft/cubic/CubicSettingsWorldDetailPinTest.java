@@ -68,27 +68,47 @@ class CubicSettingsWorldDetailPinTest {
     }
 
     @Test
-    void realFieldsAreSetByHandAndOtherWorldsStayAsTheyWere() throws Exception {
-        Path world = tempDir.resolve("new-world");
-        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
-        assertEquals("green", loadProps(world).getProperty("earth.farmland"), "new worlds keep green");
-        String green = open(world).farFingerprint();
-        assertFalse(open(world).fields());
-        assertFalse(green.contains("farmland"), "the far tiles of green worlds are still theirs");
+    void realFieldsAreOnExactlyWithCitiesAndRoadsInNewWorlds() throws Exception {
+        Path off = tempDir.resolve("cities-off"), on = tempDir.resolve("cities-on");
+        CubicSettings.pinEarth(off, EarthSettings.defaults(), "");
+        CubicSettings.pinEarth(on, EarthSettings.defaults(), "", true);
+        assertEquals("fields-ftw2e-2024", loadProps(off).getProperty("earth.farmland"), "the data's version, whatever the cities");
+        assertEquals("fields-ftw2e-2024", loadProps(on).getProperty("earth.farmland"));
+        EarthGenerator wild = open(off);
+        assertFalse(wild.fields());
+        assertTrue(wild.greenFarmland());
+        assertFalse(wild.farFingerprint().contains("farmland"), "drawn as green farmland is, so its far tiles match");
+        assertTrue(open(on).fields());
+        assertTrue(open(on).farFingerprint().contains("farmland=fields-ftw2e-2024"));
 
-        Path file = world.resolve("generator.properties");
+        // The choice is read from the save each time it is opened: fields go with it, each way.
+        Path file = off.resolve("generator.properties");
         String saved = Files.readString(file);
-        Files.writeString(file, saved.replace("earth.farmland=green", "earth.farmland=fields-ftw2e-2024"));
-        EarthGenerator fields = open(world);
-        assertTrue(fields.fields() && fields.greenFarmland());
-        assertEquals(green + ",farmland=fields-ftw2e-2024", fields.farFingerprint());
+        Files.writeString(file, saved + "earth.cities=openfreemap-v1\nearth.cityStyle=horizon-v3\n");
+        assertTrue(open(off).fields());
+        Files.writeString(file, saved);
+        assertFalse(open(off).fields());
+    }
 
-        Files.writeString(file, saved.replace("earth.farmland=green\n", "").replace("earth.farmland=green\r\n", ""));
-        assertNull(loadProps(world).getProperty("earth.farmland"));
-        assertFalse(open(world).fields());
-        assertFalse(open(world).greenFarmland(), "a world from before build 89 keeps its fallow patches");
-
-        Files.writeString(file, saved.replace("earth.farmland=green", "earth.farmland=fields-ftw9"));
+    @Test
+    void worldsWithoutTheFieldsPinNeverGetFieldsEvenWithCities() throws Exception {
+        // As every released build saved them: green farmland, or from before build 89 no farmland line at all.
+        for (boolean cities : new boolean[] {false, true}) {
+            for (String line : new String[] {"earth.farmland=green", ""}) {
+                Path world = tempDir.resolve("old-" + cities + "-" + line.length());
+                CubicSettings.pinEarth(world, EarthSettings.defaults(), "", cities);
+                Path file = world.resolve("generator.properties");
+                Files.writeString(file, Files.readString(file).replace("earth.farmland=fields-ftw2e-2024", line));
+                EarthGenerator old = open(world);
+                assertFalse(old.fields(), world.toString());
+                assertEquals(!line.isEmpty(), old.greenFarmland());
+                assertFalse(old.farFingerprint().contains("farmland"));
+            }
+        }
+        Path world = tempDir.resolve("unknown");
+        CubicSettings.pinEarth(world, EarthSettings.defaults(), "");
+        Path file = world.resolve("generator.properties");
+        Files.writeString(file, Files.readString(file).replace("earth.farmland=fields-ftw2e-2024", "earth.farmland=fields-ftw9"));
         IllegalStateException refused = assertThrows(IllegalStateException.class, () -> open(world));
         assertTrue(refused.getMessage().contains("earth.farmland"), refused.getMessage());
     }

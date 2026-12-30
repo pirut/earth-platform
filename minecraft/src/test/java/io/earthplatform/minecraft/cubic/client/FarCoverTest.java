@@ -29,7 +29,7 @@ class FarCoverTest {
     @BeforeAll static void tags() {
         SurfacePacketFixtures.biomes();
         var blocks = BuiltInRegistries.BLOCK;
-        previous = blocks.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previous = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var tags = new java.util.HashMap<>(previous);
         tags.put(BlockTags.LEAVES, blocks.stream().filter(b -> b instanceof LeavesBlock).map(blocks::wrapAsHolder).toList());
         tags.put(BlockTags.LOGS, List.of(blocks.wrapAsHolder(Blocks.OAK_LOG)));
@@ -51,7 +51,7 @@ class FarCoverTest {
         return java.util.Arrays.stream(blocks).map(BuiltInRegistries.BLOCK::wrapAsHolder).toList();
     }
 
-    @AfterAll static void restore() { BuiltInRegistries.BLOCK.bindTags(previous); }
+    @AfterAll static void restore() { io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, previous); }
 
     @Test void clearingKeepsItsGrassAmongLeavesOnStone() {
         LevelChunkSection section = new LevelChunkSection(SurfacePacketFixtures.biomes());

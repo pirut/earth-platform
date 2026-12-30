@@ -34,13 +34,13 @@ class FarWaterGridTest {
     @BeforeAll static void fluidTags() {
         SurfacePacketFixtures.biomes();
         var registry = BuiltInRegistries.FLUID;
-        previousFluidTags = registry.getTags().collect(Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        previousFluidTags = io.earthplatform.minecraft.cubic.TestTags.held(registry);
         var tags = new HashMap<>(previousFluidTags);
         tags.put(FluidTags.WATER, List.of(registry.wrapAsHolder(Fluids.WATER), registry.wrapAsHolder(Fluids.FLOWING_WATER)));
         registry.bindTags(tags);
     }
 
-    @AfterAll static void restoreTags() { BuiltInRegistries.FLUID.bindTags(previousFluidTags); }
+    @AfterAll static void restoreTags() { io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.FLUID, previousFluidTags); }
 
     @Test void wideWaterIsCutForTheCurveOnlyWhenTheJobSaysSo() throws Exception {
         int level = Far.MAX_LEVEL;

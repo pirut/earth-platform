@@ -22,13 +22,13 @@ class LackingDataTest {
     @BeforeAll static void boot() {
         SurfacePacketFixtures.biomes();
         var blocks = BuiltInRegistries.BLOCK;
-        tags = blocks.getTags().collect(java.util.stream.Collectors.toMap(p -> p.getFirst(), p -> p.getSecond().stream().toList()));
+        tags = io.earthplatform.minecraft.cubic.TestTags.held(blocks);
         var bound = new java.util.HashMap<>(tags);
         bound.put(BlockTags.DIRT, java.util.List.of(blocks.wrapAsHolder(Blocks.GRASS_BLOCK), blocks.wrapAsHolder(Blocks.DIRT)));
         blocks.bindTags(bound);
     }
 
-    @AfterAll static void unbind() { BuiltInRegistries.BLOCK.bindTags(tags); }
+    @AfterAll static void unbind() { io.earthplatform.minecraft.cubic.TestTags.restore(BuiltInRegistries.BLOCK, tags); }
 
     private static class Forest extends SurfaceGenerator {
         /** Near cover is made without data: counted up, and what was made so is used while {@link #stillGood}. */
