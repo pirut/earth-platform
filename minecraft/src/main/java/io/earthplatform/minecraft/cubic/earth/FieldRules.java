@@ -46,7 +46,7 @@ final class FieldRules {
     static final int LAST_FIELD_LEVEL = 4;
 
     /** Degrees to a side of the squares fields are asked for in: a few kilometres. */
-    private static final double CELL = 0.04;
+    static final double CELL = 0.04;
     /** Squares, and cube columns' plots, kept. */
     private static final int MOST_CELLS = 128, MOST_COLUMNS = 4096;
     /** The most a column's four neighbours may rise or fall, summed, for a crop to stand on it. */
@@ -57,6 +57,8 @@ final class FieldRules {
     private static final int NO_EDGES = 4;
     /** How far round a column a field's edge is looked for, in blocks: past the strip, and past where bales may lie. */
     private static final double EDGE_BLOCKS = 4;
+    /** The most ground between samples when asking whether a square of blocks has its fields, and squares round the Earth. */
+    private static final int SAMPLE_METRES = 1000, TURN = (int) Math.round(360 / CELL);
     /** How long a square that failed is left alone, doubling each time it fails again, up to the longest; milliseconds. */
     static final long FIRST_PAUSE = 5_000, LONGEST_PAUSE = 240_000;
 
@@ -279,20 +281,15 @@ final class FieldRules {
      * Makes a surface that is kept or shared, such as the one trees are placed by: it has its fields or it throws,
      * even while a far column is being made.
      */
-    <T> T exact(Supplier<T> make) { return as(false, make); }
-
-    /** Makes a surface to answer a question with: fields where they can be had, else the patches. */
-    <T> T asked(Supplier<T> make) { return as(true, make); }
-
-    private <T> T as(boolean far, Supplier<T> make) {
+    <T> T exact(Supplier<T> make) {
         Work now = work.get();
-        boolean reading = now.reading, wasFar = now.far, missed = now.missed;
+        boolean reading = now.reading, far = now.far, missed = now.missed;
         now.reading = true;
-        now.far = far;
+        now.far = false;
         try { return make.get(); }
         finally {
             now.reading = reading;
-            now.far = wasFar;
+            now.far = far;
             now.missed = missed;
         }
     }
@@ -671,19 +668,32 @@ final class FieldRules {
             finally { asked.remove(key); }
         });
     }
-
     /**
-     * Whether the fields at all of these points are in memory; those that are not are set loading. Never loads on the
-     * caller. Each point asks for its own square, so the date line and the seams of a folded world need no care.
+     * Whether the fields under a square of blocks are all in memory; those that are not are set loading. Never loads on
+     * the caller. The square is sampled no more than {@value #SAMPLE_METRES} m apart, its corners included, and each
+     * sample asks for every field square within that spacing of it, so none is missed however the grid lies; a few
+     * beyond the square may be asked for too.
      */
-    boolean ready(Iterable<GeoPoint> points) {
+    boolean ready(double west, double north, double size) {
+        double scale = grid.metresPerBlock(), step = Math.min(size, SAMPLE_METRES / scale), round = step * scale;
+        int steps = (int) Math.ceil(size / step);
         boolean ready = true;
-        for (GeoPoint point : points) {
-            int row = (int) Math.floor(point.latitude() / CELL), column = (int) Math.floor(point.longitude() / CELL);
-            long key = key(row, column);
-            if (cells.get(key) != null) continue;
-            later(key, row, column);
-            ready = false;
+        for (int j = 0; j <= steps; j++) for (int i = 0; i <= steps; i++) {
+            GeoPoint point = grid.tryGeographic(west + Math.min(i * step, size), north + Math.min(j * step, size));
+            if (point == null) continue;
+            double north0 = round / 111_000, east = north0 / Math.max(0.05, Math.cos(Math.toRadians(point.latitude())));
+            int lastRow = (int) Math.floor(Math.min(90, point.latitude() + north0) / CELL);
+            int lastColumn = (int) Math.floor((point.longitude() + east) / CELL);
+            for (int row = (int) Math.floor(Math.max(-90, point.latitude() - north0) / CELL); row <= lastRow; row++) {
+                for (int at = (int) Math.floor((point.longitude() - east) / CELL); at <= lastColumn; at++) {
+                    // Round the date line.
+                    int column = Math.floorMod(at + TURN / 2, TURN) - TURN / 2;
+                    long key = key(row, column);
+                    if (cells.get(key) != null) continue;
+                    later(key, row, column);
+                    ready = false;
+                }
+            }
         }
         return ready;
     }

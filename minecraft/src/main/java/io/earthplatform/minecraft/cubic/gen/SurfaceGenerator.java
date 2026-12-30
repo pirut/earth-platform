@@ -168,8 +168,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
      */
     protected boolean farWithout(RuntimeException failure) { return false; }
 
-    /** The cover of a column that no near column holds, asked about outside generation. */
-    protected Surface uncachedSurface(int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
+    /** The cover {@link #wooded} goes by; {@code kept} is the near column's, where one is in memory. */
+    protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
+        if (kept != null) return kept;
+        return surface(x, z, ground, water, Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1)));
+    }
 
     /** A near column's cover as a level 0 far column, which draws no plants, shows it. */
     protected Surface farCover(Surface near, int x, int z) { return near; }
@@ -511,8 +514,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         int ground = surfaceY(x, z), water = waterY(x, z);
         if (water >= ground) return false;
         Column cached = columns.get(columnKey(x >> 4, z >> 4));
-        Surface surface = cached != null ? cached.surface[(z & 15) * 16 + (x & 15)]
-                : uncachedSurface(x, z, ground, water, Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1)));
+        Surface surface = woodedSurface(x, z, ground, water, cached == null ? null : cached.surface[(z & 15) * 16 + (x & 15)]);
         return surface.trees() > 0 && (surface.top() == GRASS || surface.top() == MUD || surface.top().is(Blocks.PODZOL));
     }
 

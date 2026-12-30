@@ -607,6 +607,53 @@ class FieldRulesTest {
         }
     }
 
+    /** Loads what a square of blocks needs, then checks each of the columns given lies in a square that was loaded. */
+    private static int assertReady(io.earthplatform.geography.globe.GlobeProjection grid, double west, double north, int size,
+            Iterable<long[]> columns) throws InterruptedException {
+        java.util.Set<String> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        FieldRules rules = new FieldRules((south, westmost, northmost, east) -> {
+            loaded.add(Math.round(south / FieldRules.CELL) + " " + Math.round(westmost / FieldRules.CELL));
+            return (lat, lon) -> FieldShapes.Hit.NONE;
+        }, true, grid);
+        for (long end = System.nanoTime() + 60_000_000_000L; !rules.ready(west, north, size); Thread.sleep(1)) {
+            assertTrue(System.nanoTime() < end, "never ready");
+        }
+        for (long[] column : columns) {
+            var point = grid.tryGeographic(column[0] + 0.5, column[1] + 0.5);
+            if (point == null) continue;
+            String key = (long) Math.floor(point.latitude() / FieldRules.CELL) + " " + (long) Math.floor(point.longitude() / FieldRules.CELL);
+            assertTrue(loaded.contains(key), "square " + key + " under block " + column[0] + " " + column[1] + " of " + west + " " + north + " " + size);
+        }
+        return loaded.size();
+    }
+
+    @Test void readinessMissesNoSquareOfAFoldedWorld() throws Exception {
+        var grid = new io.earthplatform.geography.globe.BteDymaxionProjection(1.0);
+        // Where a corner of a square lying turned came in between samples 16 blocks apart: column, then block.
+        long[][] places = {{167024, -321653, 2672403, -5146464}, {201883, -338236, 3230149, -5411747}, {195289, -331638, 3124654, -5306185}};
+        for (long[] place : places) {
+            assertReady(grid, place[0] * 16 - 16, place[1] * 16 - 16, 48, java.util.List.of(new long[] {place[2], place[3]}));
+        }
+    }
+
+    @Test void readinessCoversEveryBlockOfTheSquare() throws Exception {
+        var random = new java.util.Random(447);
+        for (io.earthplatform.geography.globe.GlobeProjection grid : new io.earthplatform.geography.globe.GlobeProjection[] {
+                GRID, new io.earthplatform.geography.globe.BteDymaxionProjection(1.0), new MercatorGrid(30)}) {
+            for (int done = 0; done < 100;) {
+                double[] block = grid.toBlock(random.nextDouble() * 110 - 55, random.nextDouble() * 360 - 180);
+                int level = random.nextInt(FieldRules.LAST_FIELD_LEVEL + 1), size = (16 << level) + 32;
+                long x0 = (long) Math.floor(block[0] / 16) * 16, z0 = (long) Math.floor(block[1] / 16) * 16;
+                if (grid.tryGeographic(x0, z0) == null || grid.tryGeographic(x0 + size, z0 + size) == null) continue;
+                var columns = new java.util.ArrayList<long[]>(size * size);
+                for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) columns.add(new long[] {x0 + x, z0 + z});
+                int squares = assertReady(grid, x0, z0, size, columns);
+                if (grid.metresPerBlock() == 1) assertTrue(squares <= 25, "asked far too much: " + squares);
+                done++;
+            }
+        }
+    }
+
     @Test void whatAColumnIsMakingIsPutBackAndNeverTaken() {
         FieldRules rules = everywhere(NORMANDY, id(FieldRules.Crop.WHEAT), 40);
         // A far column that lacked fields leaves nothing on the thread, inside another or after it.
@@ -629,26 +676,39 @@ class FieldRulesTest {
         assertEquals(FieldRules.Plot.NONE, rules.known(101, 200), "nothing was decided for it");
     }
 
-    @Test void aWheatFieldHasNoTreesWhetherItsColumnIsKeptOrNot() throws Exception {
+    @Test void treesAreAnsweredForAsOnAGreenWorldAndNoFieldIsAskedFor() throws Exception {
         try (var world = cropland(49.1, -0.25); var green = cropland(49.1, -0.25)) {
+            AtomicInteger asked = new AtomicInteger();
+            world.generator.enableFields((south, west, north, east) -> {
+                asked.incrementAndGet();
+                return wheat().area(south, west, north, east);
+            }, true);
             world.generator.enableGreenFarmland();
             green.generator.enableGreenFarmland();
-            world.generator.enableFields(wheat(), true);
             int x0 = world.homeX & ~15, z0 = world.homeZ & ~15, wooded = 0;
-            boolean[] asked = new boolean[16 * 16], was = new boolean[16 * 16];
+            boolean[] was = new boolean[256];
             for (int i = 0; i < 256; i++) {
-                asked[i] = world.generator.wooded(x0 + (i & 15), z0 + (i >> 4));
                 was[i] = green.generator.wooded(x0 + (i & 15), z0 + (i >> 4));
                 if (was[i]) wooded++;
             }
-            world.generator.generate(x0 >> 4, 40 >> 4, z0 >> 4);
-            green.generator.generate(x0 >> 4, 40 >> 4, z0 >> 4);
-            for (int i = 0; i < 256; i++) {
-                assertFalse(asked[i], "no trees on a crop");
-                assertEquals(asked[i], world.generator.wooded(x0 + (i & 15), z0 + (i >> 4)));
-                assertEquals(was[i], green.generator.wooded(x0 + (i & 15), z0 + (i >> 4)));
-            }
             assertTrue(wooded > 0, "a green world's cropland has its few trees");
+            // Nothing in memory, on the server thread and off it.
+            for (String name : new String[] {"Server thread", "worker"}) {
+                Throwable[] thrown = new Throwable[1];
+                Thread thread = new Thread(() -> {
+                    try {
+                        for (int i = 0; i < 256; i++) assertEquals(was[i], world.generator.wooded(x0 + (i & 15), z0 + (i >> 4)));
+                    } catch (Throwable failure) { thrown[0] = failure; }
+                }, name);
+                thread.start();
+                thread.join();
+                assertNull(thrown[0], name);
+            }
+            assertEquals(0, asked.get(), "no field square asked for");
+            // With the column and its fields in memory.
+            world.generator.generate(x0 >> 4, 40 >> 4, z0 >> 4);
+            assertTrue(asked.get() > 0);
+            for (int i = 0; i < 256; i++) assertEquals(was[i], world.generator.wooded(x0 + (i & 15), z0 + (i >> 4)));
         }
     }
 

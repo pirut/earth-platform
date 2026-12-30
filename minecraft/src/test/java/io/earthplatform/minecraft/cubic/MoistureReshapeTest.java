@@ -60,4 +60,46 @@ class MoistureReshapeTest {
             storage.close();
         }
     }
+
+    /** A generated cube is copied and written by a worker; rain on it meanwhile must still reach the disk. */
+    @Test void aCubeWettedWhileItsCopyIsStoredIsStoredAgain() {
+        var biomes = SurfacePacketFixtures.biomes();
+        var states = new PalettedContainer<>(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(),
+                PalettedContainer.Strategy.SECTION_STATES);
+        var biome = new PalettedContainer<>(biomes.asHolderIdMap(), biomes.holders().findFirst().orElseThrow(),
+                PalettedContainer.Strategy.SECTION_BIOMES);
+        // Wetted before the worker ran, and after it had but before the write was made.
+        for (boolean encodedFirst : new boolean[] {false, true}) {
+            Cube cube = new Cube(2, 4, 3, new LevelChunkSection(states, biome));
+            var disk = new java.util.HashMap<Long, Integer>();
+            var workers = new java.util.ArrayDeque<Runnable>();
+            var server = new java.util.ArrayDeque<Runnable>();
+            var queue = new ServerCubeWorld.UntouchedStoreQueue<Integer>(() -> false, key -> cube, disk::put, entry -> true,
+                    (key, failure) -> { throw new AssertionError(failure); });
+            int[] live = {0};
+            CubeWorld.markChanged(cube, DRY, DRY);
+            Runnable store = () -> {
+                int copy = live[0];
+                queue.enqueue(cube, false, java.util.List.of(), () -> copy, workers::add, server::add);
+            };
+            store.run();
+            if (encodedFirst) workers.remove().run();
+            live[0] = 7;
+            CubeWorld.markChanged(cube, DRY, WET);
+            if (!encodedFirst) {
+                // The next save comes before the older copy is written: the newer copy takes its place.
+                store.run();
+            }
+            while (!workers.isEmpty()) workers.remove().run();
+            while (!server.isEmpty()) server.remove().run();
+            if (encodedFirst) {
+                assertTrue(cube.dirty, "the disk is behind, so it is still to be saved");
+                store.run();
+                while (!workers.isEmpty()) workers.remove().run();
+                while (!server.isEmpty()) server.remove().run();
+            }
+            assertEquals(7, disk.get(cube.key));
+            assertFalse(cube.dirty);
+        }
+    }
 }

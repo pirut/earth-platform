@@ -5918,10 +5918,10 @@ public class EarthGenerator extends SurfaceGenerator {
         return rules.near(x, z, () -> super.nearSurface(x, z, ground, water, slope));
     }
 
-    @Override protected Surface uncachedSurface(int x, int z, int ground, int water, int slope) {
-        FieldRules rules = fields;
-        if (rules == null) return super.uncachedSurface(x, z, ground, water, slope);
-        return rules.asked(() -> super.uncachedSurface(x, z, ground, water, slope));
+    // As on green farmland, whatever is loaded: the answer must not change or wait, so no field is asked for, and the
+    // near column's cover, which has the fields, is not used.
+    @Override protected Surface woodedSurface(int x, int z, int ground, int water, @Nullable Surface kept) {
+        return super.woodedSurface(x, z, ground, water, fields == null ? kept : null);
     }
 
     @Override protected boolean farWithout(RuntimeException failure) {
@@ -5975,16 +5975,8 @@ public class EarthGenerator extends SurfaceGenerator {
         FieldRules rules = fields;
         if (rules == null || level > FieldRules.LAST_FIELD_LEVEL) return true;
         int width = 16 << Math.max(0, level);
-        // What the column reads: itself and the trees rooted round it, a square at a time.
-        int west = columnX * width - TREE_REACH, north = columnZ * width - TREE_REACH, across = width + 2 * TREE_REACH - 1;
-        List<GeoPoint> points = new ArrayList<>();
-        for (int j = 0; j < across + 16; j += 16) {
-            for (int i = 0; i < across + 16; i += 16) {
-                GeoPoint point = grid.tryGeographic(west + Math.min(i, across) + 0.5, north + Math.min(j, across) + 0.5);
-                if (point != null) points.add(point);
-            }
-        }
-        return rules.ready(points);
+        // What the column reads: itself and the trees rooted round it.
+        return rules.ready(columnX * width - TREE_REACH, columnZ * width - TREE_REACH, width + 2 * TREE_REACH);
     }
 
     /** Farmland in an edited cube shows its field's crop colour from far off, as the generated ground does. */
