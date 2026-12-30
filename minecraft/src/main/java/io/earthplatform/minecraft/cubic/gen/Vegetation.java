@@ -182,13 +182,16 @@ final class Vegetation {
             int patch = (int) Math.floorMod(r >>> 32, 100);
             boolean jungle = ModdedBiomes.isJungle(biome);
             boolean taiga = ModdedBiomes.isTaiga(biome);
+            Undergrowth floor = gen.undergrowth(s, x, z);
             if (biome.is(Biomes.BAMBOO_JUNGLE) && roll < 300 && top != MYCELIUM) {
                 stalk = state(Blocks.BAMBOO);
                 stalkHeight = 5 + (int) Math.floorMod(r >>> 20, 10);
             } else if (top == GRASS && jungle && Math.floorMod(region, 10) == 1 && patch < 8) plant = state(Blocks.MELON);
             else if (taiga && Math.floorMod(region, 8) == 2 && patch < 8)
                 plant = state(Blocks.SWEET_BERRY_BUSH).setValue(SweetBerryBushBlock.AGE, 1 + (int) Math.floorMod(r >>> 40, 3));
-            else if (top == GRASS && !snowy && !jungle && Math.floorMod(region, 90) == 3 && patch < 6) plant = state(Blocks.PUMPKIN);
+            else if (floor == null && top == GRASS && !snowy && !jungle && Math.floorMod(region, 90) == 3 && patch < 6) plant = state(Blocks.PUMPKIN);
+            else if (floor != null && roll < s.flowers())
+                plant = roll < s.grass() ? floor.green(r) : floor.flower(r, gen.mix(x >> 3, 0x464C4F57L, z >> 3));
             else if (roll < s.grass()) {
                 boolean fern = s.ferns() && roll % 3 == 0, tall = Math.floorMod(r >>> 24, 6) == 0;
                 plant = fern ? state(tall ? Blocks.LARGE_FERN : Blocks.FERN) : state(tall ? Blocks.TALL_GRASS : Blocks.SHORT_GRASS);

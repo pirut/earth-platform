@@ -6,6 +6,7 @@ import io.earthplatform.minecraft.cubic.gen.RegionalTrees;
 import io.earthplatform.minecraft.cubic.gen.RegionalTrees.Species;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Surface;
 import io.earthplatform.minecraft.cubic.gen.SurfaceGenerator.Tree;
+import io.earthplatform.minecraft.cubic.gen.Undergrowth;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
 import net.minecraft.tags.BlockTags;
@@ -126,8 +127,9 @@ final class EarthRegionalWoods {
             case SNOW_GUM -> new Surface(modded.woodland, grass, dirt, 50, 0, 10, 280, 310, false, Tree.OAK);
             case DRY_GUM, MALLEE -> new Surface(gumBiome(country, rain, modded, savanna, plains), grass, dirt, (int) Math.round(Mth.clampedLerp(29, 44, (rain - 300) / 400)), 0, GUMS, 260, 270, false, Tree.ACACIA);
             case GUM_SAVANNA -> new Surface(gumBiome(country, rain, modded, savanna, plains), grass, dirt, 28, 0, GUMS, 400, 410, false, Tree.ACACIA);
-            case NEW_ZEALAND -> new Surface(modded.woodland, grass, dirt, 80, 3, 0, 180, 190, true, Tree.DARK_OAK);
-            case VALDIVIA -> new Surface(modded.woodland, grass, dirt, 82, 1, 0, 160, 175, true, Tree.DARK_OAK);
+            // Moss in patches, as in Gondwana's: under these trees it is never dry.
+            case NEW_ZEALAND -> new Surface(modded.woodland, patch > 0.4 && !far ? moss : grass, dirt, 80, 3, 0, 320, 325, true, Tree.DARK_OAK);
+            case VALDIVIA -> new Surface(modded.woodland, patch > 0.4 && !far ? moss : grass, dirt, 82, 1, 0, 300, 305, true, Tree.DARK_OAK);
             case PATAGONIA -> new Surface(modded.woodland, grass, dirt, 78, 0, 0, 140, 160, false, pick < 50 ? Tree.DARK_OAK : Tree.OAK);
             case NONE, MIOMBO -> null;
         };
@@ -193,6 +195,36 @@ final class EarthRegionalWoods {
      */
     static double matGround(double slope, double crest) {
         return Mth.clamp((MAT_FACE - slope) / (MAT_FACE - MAT_SLOPE), 0, 1) * (1 - 0.9 * Mth.clamp((crest - 0.05) / 0.09, 0, 1));
+    }
+
+    /** Tree cover, in percent, up to which trees are scattered over open ground, which keeps its meadow flowers. */
+    static final int SCATTERED = 12;
+
+    /**
+     * What grows under a forest's trees, or null where the biome's own plants do: neither roses nor lilacs nor tulips are a
+     * wild forest's.
+     *
+     * @param ecoBiome the ecoregion's RESOLVE biome
+     */
+    @Nullable static Undergrowth undergrowth(Country country, int ecoBiome, Holder<Biome> biome) {
+        if (ModdedBiomes.isWetland(biome)) return null;
+        return switch (country) {
+            case NEW_ZEALAND, VALDIVIA, GONDWANA -> Undergrowth.SOUTHERN_RAINFOREST;
+            case PATAGONIA -> Undergrowth.LENGA;
+            case SNOW_GUM -> Undergrowth.SNOW_GUM;
+            case WET_GUM -> Undergrowth.WET_GUM;
+            case DRY_GUM, MALLEE, GUM_SAVANNA -> Undergrowth.DRY_GUM;
+            case MIOMBO -> Undergrowth.DRY_TROPICAL;
+            case NONE -> {
+                boolean tropics = ecoBiome == Ecoregions.TROPICAL_DRY || ecoBiome == Ecoregions.TROPICAL_CONIFER || ecoBiome == Ecoregions.TROPICAL_GRASSLAND;
+                if (tropics || biome.is(Biomes.SPARSE_JUNGLE)) yield Undergrowth.DRY_TROPICAL;
+                if (ModdedBiomes.isJungle(biome) || ecoBiome == Ecoregions.TROPICAL_MOIST) yield Undergrowth.TROPICAL;
+                if (ecoBiome == Ecoregions.MEDITERRANEAN) yield Undergrowth.MEDITERRANEAN;
+                if (ModdedBiomes.isTaiga(biome)) yield ecoBiome == Ecoregions.TEMPERATE_CONIFER && ModdedBiomes.isOldGrowth(biome) ? Undergrowth.OLD_GROWTH : Undergrowth.BOREAL;
+                if (ecoBiome == Ecoregions.BOREAL || ecoBiome == Ecoregions.TUNDRA) yield Undergrowth.BOREAL;
+                yield ModdedBiomes.isForest(biome) ? Undergrowth.BROADLEAF : null;
+            }
+        };
     }
 
     /** Tenths of dry woodland's and savanna's trees that are eucalypts; the rest are wattles. */
