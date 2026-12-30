@@ -109,8 +109,17 @@ public final class FarLodIris {
         return matrix;
     }
 
-    static void unbindSampler(int unit) {
-        IrisRenderSystem.bindSamplerToUnit(unit, 0);
+    /** Whether the pack in use is Photon, told as {@link PhotonClouds} tells it: by its cloud scale option. */
+    static boolean photon() {
+        var pack = Iris.getCurrentPack();
+        return pack.isPresent() && pack.get().getShaderPackOptions().getOptionSet().getStringOptions().containsKey(PhotonClouds.SCALE);
+    }
+
+    static void unbindSampler(int unit) { bindSampler(unit, 0); }
+
+    /** Through Iris's record of sampler objects, so it keeps matching what is bound. */
+    static void bindSampler(int unit, int sampler) {
+        IrisRenderSystem.bindSamplerToUnit(unit, sampler);
     }
 
     /** The pack's tilt of the sun's path, in degrees. */

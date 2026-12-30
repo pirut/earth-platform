@@ -368,6 +368,8 @@ tasks.named('prepareGameTestServerCourierRun') { dependsOn stageBugCourier }
 // Iris and Sodium are compile-only for tests too; no optional upstream class is ever on a test classpath.
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
+    // The whole suite shares one process, and Gradle's 512 MB default ran out. A heap an init script set first stays (bench-heap.gradle).
+    maxHeapSize = maxHeapSize ?: '2g'
     dependsOn verifyOfficialShaderInputs
     systemProperty 'earthplatform.test.projectDirectory', layout.projectDirectory.asFile.absolutePath
     systemProperty 'earthplatform.test.minecraftJar', layout.buildDirectory.file("moddev/artifacts/neoforge-${neo_version}-merged.jar").get().asFile.absolutePath

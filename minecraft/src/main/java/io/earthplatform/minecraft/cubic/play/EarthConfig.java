@@ -283,7 +283,8 @@ public final class EarthConfig {
 
     /** Holds the sharpness that many choices below the one chosen, in effect at once; never saved. */
     public static void sharpnessSteps(int below) {
-        int now = Math.clamp(below, 0, mostSharpnessSteps());
+        // None held needs no look at the choice made, so it can be let go of before the config is read.
+        int now = below <= 0 ? 0 : Math.min(below, mostSharpnessSteps());
         if (now == steps) return;
         steps = now;
         applySharpness();

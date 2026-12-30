@@ -10,6 +10,7 @@ import io.earthplatform.minecraft.cubic.CubeKey;
 import io.earthplatform.minecraft.cubic.CubeStorage;
 import io.earthplatform.minecraft.cubic.gen.CubeGenerator;
 import io.earthplatform.minecraft.cubic.gen.FarColumn;
+import io.earthplatform.minecraft.cubic.gen.SurfacePacketFixtures;
 import io.earthplatform.minecraft.cubic.net.LocalPipe;
 import java.nio.file.Path;
 import net.minecraft.SharedConstants;
@@ -83,6 +84,35 @@ class FarServerEditsTest {
         var field = FarServer.class.getDeclaredField("summarizer");
         field.setAccessible(true);
         ((java.util.concurrent.ExecutorService) field.get(server)).submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test void undergroundEditsStayOutOfSurfaceWorkButHighBuildsSurvive(@TempDir Path world) throws Exception {
+        var registry = SurfacePacketFixtures.biomes();
+        var storage = new CubeStorage(world.resolve("cubes"));
+        var codec = new CubeCodec(registry);
+        var server = new FarServer(new SurfacePacketFixtures.Country(5), storage, codec, registry);
+        long key = Far.key(0, 0, 0);
+        try {
+            settle(server);
+            var cube = new LevelChunkSection(registry);
+            cube.setBlockState(2, 7, 4, Blocks.GOLD_BLOCK.defaultBlockState(), false);
+            var deep = codec.writeGenerated(0, -12000, 0, cube, java.util.List.of());
+            deep.remove(CubeCodec.UNTOUCHED);
+            storage.put(CubeKey.pack(0, -12000, 0), deep);
+            var ground = generate(server, key);
+            assertTrue(ground.packet() != null);
+            int y = ground.bottom() + Far.MAX_SECTIONS - 1;
+            var tower = codec.writeGenerated(0, y, 0, cube, java.util.List.of());
+            tower.remove(CubeCodec.UNTOUCHED);
+            storage.put(CubeKey.pack(0, y, 0), tower);
+            var built = generate(server, key);
+            assertEquals(Far.MAX_SECTIONS, built.sections().length);
+            assertTrue(built.sections()[Far.MAX_SECTIONS - 1].getBlockState(2, 7, 4).is(Blocks.GOLD_BLOCK));
+            assertTrue(built.sections()[0] != null && !built.sections()[0].hasOnlyAir());
+        } finally {
+            server.close();
+            storage.close();
+        }
     }
 
     /** A solid 16-cube at height 144: large enough to fill one coarse voxel's eighth-volume threshold. */
