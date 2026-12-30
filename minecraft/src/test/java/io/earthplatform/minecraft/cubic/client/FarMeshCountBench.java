@@ -20,7 +20,7 @@ class FarMeshCountBench {
         var before = FarRendererFixture.game(FarRendererFixture.emptyGame());
         final int DONE = 2;
         try {
-            var gen = SurfacePacketFixtures.overworld(12345L);
+            var gen = new SurfacePacketFixtures.Country(0);
             FarColumn[] samples = new FarColumn[Far.MAX_LEVEL + 1];
             LongArrayList keys = new LongArrayList();
             Far.around(3000, -2000, Far.MIN_LEVEL, Far.hole(), Far.outer(), keys::add);
@@ -29,8 +29,8 @@ class FarMeshCountBench {
                 gen.farColumnCompact(Far.level(key), Far.x(key), Far.z(key), column);
                 if (column.packet != null) samples[Far.level(key)] = column;
             }
-            keys.sort((a, b) -> Long.compare(FarRenderer.priority(a, 3000, -2000, 0, 1, Far.MIN_LEVEL, false, (level, x, z, bx, bz) -> false),
-                    FarRenderer.priority(b, 3000, -2000, 0, 1, Far.MIN_LEVEL, false, (level, x, z, bx, bz) -> false)));
+            keys.sort((a, b) -> Long.compare(FarRenderer.priority(a, 3000, -2000, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer(), (level, x, z, bx, bz) -> false),
+                    FarRenderer.priority(b, 3000, -2000, 0, 1, Far.MIN_LEVEL, Far.hole(), Far.outer(), (level, x, z, bx, bz) -> false)));
             for (int perTick : new int[] {50, 225, 1000}) {
                 FarRenderer renderer = FarRendererFixture.renderer();
                 Object pipe = LocalPipe.attach(FarRendererFixture.DIMENSION);

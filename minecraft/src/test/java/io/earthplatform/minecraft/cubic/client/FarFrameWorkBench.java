@@ -43,7 +43,7 @@ class FarFrameWorkBench {
     }
 
     private static void run() throws Throwable {
-        var gen = SurfacePacketFixtures.overworld(12345L);
+        var gen = new SurfacePacketFixtures.Country(0);
         FarSurfacePacket[][] packets = new FarSurfacePacket[Far.MAX_LEVEL + 1][SAMPLES];
         short[][][] drops = new short[Far.MAX_LEVEL + 1][SAMPLES][];
         LongArrayList keys = new LongArrayList();

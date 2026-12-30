@@ -254,7 +254,7 @@ public final class CubeStorage {
         LongArrayList found = null;
         for (int rz = minZ >> REGION_SHIFT; rz <= maxZ >> REGION_SHIFT; rz++) {
             for (int rx = minX >> REGION_SHIFT; rx <= maxX >> REGION_SHIFT; rx++) {
-                Set<Long> regionsHere = knownByColumn.get(CubeKey.column(rx, rz));
+                Set<Long> regionsHere = regionsByColumn.get(CubeKey.column(rx, rz));
                 if (regionsHere == null) continue;
                 for (long key : regionsHere) {
                     int ry = CubeKey.y(key);
