@@ -283,14 +283,27 @@ final class Trees {
         int cz0 = Math.floorDiv(z0 - REACH, 16), cz1 = Math.floorDiv(z1 + REACH, 16);
         TreeShape.Sink drySink = (x, y, z, state, kind) -> sink.put(x, y, z, state, kind, false);
         TreeShape.Sink wetSink = (x, y, z, state, kind) -> sink.put(x, y, z, state, kind, true);
-        if (!giantsOnly) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++)
-            for (Planted tree : chunk(cx, cz)) {
+        if (!giantsOnly) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {
+            Planted[] here;
+            try { here = chunk(cx, cz); }
+            catch (RuntimeException failure) {
+                if (!gen.farWithout(failure)) throw failure;
+                continue;
+            }
+            for (Planted tree : here) {
                 if (clear && gen.cleared(tree.x, tree.z) || !mats && RegionalTrees.mat(tree.shape)) continue;
                 tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
             }
+        }
         for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {
             if (!gen.giants((cx << 4) + 8, (cz << 4) + 8)) continue;
-            for (Planted tree : giants(cx, cz)) tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
+            Planted[] here;
+            try { here = giants(cx, cz); }
+            catch (RuntimeException failure) {
+                if (!gen.farWithout(failure)) throw failure;
+                continue;
+            }
+            for (Planted tree : here) tree.place(x0, y0, z0, x1, y1, z1, groundLookup, tree.aquatic ? wetSink : drySink);
         }
     }
 
