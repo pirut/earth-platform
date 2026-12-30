@@ -39,13 +39,18 @@ final class CityPlan {
         /** Interiors plug in at {@link CityRooms}; only tests replace this. */
         default CityRooms planRooms(CityBuilding building) { return new CityRooms(building); }
         default boolean warmCoast(int x, int z) { return false; }
-        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier or a sheer face. */
+        /** Whether a footpath or track leaves no mark on the ground drawn at a column, or far voxel, as on a glacier. */
         default boolean pathless(int x, int z, int step) { return false; }
-        /** Whether a mapped area of grass is thin mountain turf at a column, which keeps its own ground, rather than a lawn. */
-        default boolean wildTurf(int x, int z) { return false; }
+        /** What a footpath is worn into at a column, or far voxel, where the ground is drawn as steep bare rock; null where it is laid as mapped. */
+        @Nullable default Ledge ledge(int x, int z, int step) { return null; }
+        /** Whether a mapped area of grass at a height is thin mountain turf, which keeps its own ground, rather than a lawn. */
+        default boolean wildTurf(int x, int z, int y) { return false; }
         default int surveyedHeight(CitySource.Building feature) { return 0; }
         default CitySource.Features surroundings(int x0, int z0, int width) { return null; }
     }
+
+    /** A footpath in rock: what it is trodden on, and the rock under it. */
+    record Ledge(BlockState top, BlockState side) {}
 
     static final CityPlan EMPTY = new CityPlan();
     final Cell[] cells = new Cell[256];
@@ -293,6 +298,8 @@ final class CityPlan {
             int a = terrain.land(centreX-x, centreZ-z), b = terrain.land(centreX+x, centreZ+z);
             return Math.clamp(terrain.land(centreX, centreZ), Math.min(a,b), Math.max(a,b));
         }
+        /** An unpaved path for feet alone. Tracks and all that is paved keep their own surface on any ground. */
+        boolean footpath() { return rank == 1 && road.dirt() && !road.bridge() && !road.kind().equals("pedestrian"); }
         boolean verge() { return distance > radius; }
         boolean post() { return road.bridge() && verge() && distance >= radius + .4; }
         boolean light() {
@@ -328,6 +335,7 @@ final class CityPlan {
         private Street road, bridge;
         private CityBridges.Slice suspension;
         private CityShore.Column shore;
+        private Ledge ledge;
         private int ground, waterTop, roadY, roadBed, deck, bed, low, structureLow, top;
         private boolean junction, crossing, lamp, intersection, wet, parkEdge;
         private int nodeX, nodeZ;
@@ -434,6 +442,7 @@ final class CityPlan {
                 lamp = step == 1 && road.light() && !junction && bridge == null && parts == null
                         && (suspension == null || suspension.low > roadY+5);
                 top = roadY + (lamp ? 5 : 0);
+                ledge = road.footpath() && !wet ? t.ledge(x, z, step) : null;
             }
             if (bridge != null) {
                 int centre = Math.max(t.land(bridge.centreX, bridge.centreZ), t.water(bridge.centreX, bridge.centreZ));
@@ -496,6 +505,7 @@ final class CityPlan {
                         case 4 -> OCHRE_FROGLIGHT.defaultBlockState();
                         default -> IRON_BARS.defaultBlockState();
                     };
+                if (ledge != null && y <= roadY && y >= (shore == null ? low : roadBed)) return y == roadY ? ledge.top : ledge.side;
                 if (y == roadY) return crossing && !junction && voxel == 1 ? WHITE_CONCRETE.defaultBlockState()
                         : road.paving(junction || wet && road.design != null, voxel).defaultBlockState();
                 if (y < roadY && y >= (shore == null ? low : roadBed)) return STONE.defaultBlockState();

@@ -284,7 +284,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public boolean streetCities() { return CityEarthGenerator.this.streetCities(); }
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
-        @Override public boolean wildTurf(int x,int z) { return CityEarthGenerator.this.wildTurf(x,z); }
+        @Override public boolean wildTurf(int x,int z,int y) { return CityEarthGenerator.this.wildTurf(x,z,y); }
         @Override public CitySource.Features surroundings(int x,int z,int width) {
             return CityEarthGenerator.this.surroundings(x,z,width);
         }
@@ -297,8 +297,9 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         return p == null ? 0 : p.latitude();
     }
     @Override public double scale(int x, int z) { return grid().groundMetresPerBlock(x, z); }
-    @Override public boolean pathless(int x, int z, int step) { return super.pathless(x, z, step); }
-    @Override public boolean wildTurf(int x, int z) { return super.wildTurf(x, z); }
+    @Override public boolean pathless(int x, int z, int step) { return snowedUnder(x, z, step); }
+    @Override public CityPlan.Ledge ledge(int x, int z, int step) { return super.ledge(x, z, step); }
+    @Override public boolean wildTurf(int x, int z, int y) { return super.wildTurf(x, z, y); }
 
     @Override public int realm(int x, int z) {
         var p = grid().tryBlockCentre(x, z);

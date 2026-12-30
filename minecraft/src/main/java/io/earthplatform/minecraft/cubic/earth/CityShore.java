@@ -196,7 +196,7 @@ final class CityShore {
                     c = new Column(y,y-2,y,Integer.MIN_VALUE,Kind.LOT,false,STONE);
                 } else if ((f & PITCH) != 0) {
                     c = new Column(y,y-2,y,Integer.MIN_VALUE,Kind.PITCH,false,DIRT);
-                } else if ((f & GRASS) != 0 && !terrain.wildTurf(x,z)) {
+                } else if ((f & GRASS) != 0 && !terrain.wildTurf(x,z,y)) {
                     c = new Column(y,y-3,y,Integer.MIN_VALUE,Kind.LAWN,false,DIRT);
                 }
             }

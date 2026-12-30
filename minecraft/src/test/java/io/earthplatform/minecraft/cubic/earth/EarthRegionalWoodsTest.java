@@ -889,6 +889,29 @@ class EarthRegionalWoodsTest {
         }
     }
 
+    /** Relief v3's thin turf took the pines off mapped grass near by and left their mats painted afar. */
+    @Test void thinTurfLeavesTheBeltAloneNearAndFar() throws Exception {
+        try (Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.GRASSLAND, (dx, dz) -> 2060 + 0.2 * dx, EarthShorelineTest.biomes)) {
+            EarthGenerator plain = alps.generator(2, (cx, cz) -> 0), earth = alps.generator(2, (cx, cz) -> 0);
+            earth.enableReliefV3();
+            for (int voxel : new int[]{4, 8}) {
+                int belt = 0, lost = 0, dark = 0, stray = 0, brown = 0;
+                for (int dx = -300; dx < 300; dx += 5) for (int dz = -300; dz < 300; dz += 5) {
+                    int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                    boolean pines = mats(plain.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null));
+                    Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, null);
+                    boolean mat = earth.surface(x, z, y, Integer.MIN_VALUE, 0, voxel, null).top().is(Blocks.SPRUCE_LEAVES);
+                    if (pines) { belt++; if (!mats(near)) lost++; if (mat) dark++; } else { if (mat) stray++; if (near.top().is(Blocks.PODZOL)) brown++; }
+                }
+                System.out.println("Belt in thin turf, warmest quarter " + earth.local(alps.x, alps.z, earth.surfaceY(alps.x, alps.z)).warmest() + ", voxel " + voxel + ": " + belt + " columns, " + lost + " without pines near by, " + dark + " dark afar, " + stray + " dark outside it, " + brown + " of thin brown turf beside it");
+                assertTrue(belt > 300 && brown > 300, belt + ", " + brown);
+                assertTrue(dark > 0.1 * belt, dark + " of " + belt);
+                assertEquals(0, lost);
+                assertEquals(0, stray);
+            }
+        }
+    }
+
     /** A town's parkland on a mangrove coast has more trees than other parkland; the first look must not leave them out. */
     @Test void mangroveParklandIsTheSameWhicheverIsAskedFirst() throws Exception {
         assertEquals(Ecoregions.MANGROVE, Ecoregions.get().biome(Ecoregions.get().ecoregion(21.9, 89.2)));

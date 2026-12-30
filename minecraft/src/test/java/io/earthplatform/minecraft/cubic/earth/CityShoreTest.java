@@ -100,7 +100,7 @@ class CityShoreTest {
     @Test void mappedGrassIsALawnButNotOnThinMountainTurf() {
         for (int step : new int[] {1, 2}) {
             var plain = new Terrain();
-            var alp = new Terrain() { @Override public boolean wildTurf(int x,int z) { return x < 8; } };
+            var alp = new Terrain() { @Override public boolean wildTurf(int x,int z,int y) { return x < 8 && y == land(x,z); } };
             var features = features(map((x,z) -> GRASS),STREET);
             var lawn = CityShore.plan(0,0,step,plain,features);
             var turf = CityShore.plan(0,0,step,alp,features);

@@ -159,20 +159,18 @@ final class MountainGround {
      * rock is the palest there is, for the game draws the sides of blocks at 60 to 80 % of their colour: a wall of diorite came out mid-grey.
      */
     static BlockState limestoneWall(Noise noise, int x, int z, double streaks, int voxel) {
-        double fade = fade(SCAR / 3, voxel);
-        boolean weathered = false;
-        if (fade < 1) {
-            double grey = 0.72 * noise.at(x / SCAR - 88.2, z / SCAR + 31.9) - fade;
-            // Two finer layers break up its edge; most of a wall is nowhere near one. Where a voxel is too coarse for one it only takes away.
-            if (grey > -0.03 && grey + 0.2 * frayed(noise.at(x / 70.0 + 12.4, z / 70.0 - 45.1), 70, voxel) + 0.08 * frayed(noise.at(x / 24.0 - 6.7, z / 24.0 + 91.3), 24, voxel) > 0.25) weathered = true;
-        }
+                // Two finer layers break up the edge of a stretch, most of which is nowhere near one, and go where a voxel is too coarse for them.
+                // The stretches themselves stay at every distance: without them a wall would turn plain white from afar.
+                double wide = mark(SCAR, voxel), grey = 0.72 * noise.at(x / wide - 88.2, z / wide + 31.9);
+                boolean weathered = grey > -0.03 && grey + 0.2 * frayed(noise, x / 70.0 + 12.4, z / 70.0 - 45.1, 70, voxel)
+                        + 0.08 * frayed(noise, x / 24.0 - 6.7, z / 24.0 + 91.3, 24, voxel) > 0.25;
         // Streaks gather below some stretches of the rim and leave others clean: evenly spread they read as a barcode.
         return streaks > 0.72 - 0.5 * noise.at(x / CLUMP + 55.3, z / CLUMP - 17.6) ? STONE : weathered ? GREY_ICE : PALE_ICE;
     }
 
-    private static double frayed(double noise, double wide, int voxel) {
+    private static double frayed(Noise noise, double x, double z, double wide, int voxel) {
         double kept = kept(wide, voxel);
-        return kept * noise - (1 - kept);
+        return kept > 0 ? kept * noise.at(x, z) : 0;
     }
 
     /** A wall of basalt: dark, with a few grey streaks. */
@@ -200,18 +198,44 @@ final class MountainGround {
      * ash. Streams and nothing finer, so that near and far show the same.
      *
      * @param fallX  which way the ground falls or rises, with {@code fallZ}
+     * @param slope  rise per run: on level ground nothing says which way a stream ran, and broad fields take their place
      * @param old    whether most of it has weathered, as on Etna and in Iceland, rather than lying fresh and black as on Hawaii
      */
-    static BlockState lava(Noise noise, int x, int z, double fallX, double fallZ, boolean old, int voxel) {
+    static BlockState lava(Noise noise, int x, int z, double fallX, double fallZ, double slope, boolean old, int voxel) {
         // Streams gather on some flanks and leave others to the ash: evenly spread they read as stripes. Each keeps its width and place at
-        // every distance, and where a voxel is too coarse for it the flank it lies on takes over, with about as much of each rock.
+        // every distance, and where a voxel is too coarse for it, or the ground too level, the flank it lies on takes over. The two
+        // are weighed so that their sum swings as far as either: there is as much of each rock wherever one gives way to the other.
+        double runs = Mth.clamp((slope - 0.03) / 0.05, 0, 1);
         double ragged = 0.12 * kept(15, voxel) * noise.at(x / 15.0 + 8.1, z / 15.0 - 27.4);
-        double thin = kept(46, voxel), flank = noise.at(x / mark(520, voxel) - 15.2, z / mark(520, voxel) + 44.6);
-        double young = (thin > 0 ? thin * streak(noise, x + 1377.1, z - 641.9, fallX, fallZ, 46, 900, 1) : 0) + (1.15 - 0.8 * thin) * flank + ragged;
+        double thin = runs * kept(46, voxel), flank = noise.at(x / mark(520, voxel) - 15.2, z / mark(520, voxel) + 44.6);
+        double young = (thin > 0 ? thin * streak(noise, x + 1377.1, z - 641.9, fallX, fallZ, 46, 900, 1) : 0) + Math.sqrt(1.3225 - 1.2 * thin * thin) * flank + ragged;
         if (young > (old ? 0.75 : 0.12)) return BLACKSTONE;
-        double broad = kept(80, voxel), side = noise.at(x / mark(640, voxel) + 52.8, z / mark(640, voxel) - 9.3);
-        double grey = (broad > 0 ? broad * streak(noise, x - 2291.3, z + 877.6, fallX, fallZ, 80, 1100, 1) : 0) + (1.2 - 0.6 * broad) * side + ragged;
+        double broad = runs * kept(80, voxel), side = noise.at(x / mark(640, voxel) + 52.8, z / mark(640, voxel) - 9.3);
+        double grey = (broad > 0 ? broad * streak(noise, x - 2291.3, z + 877.6, fallX, fallZ, 80, 1100, 1) : 0) + Math.sqrt(1.44 - 1.08 * broad * broad) * side + ragged;
         return grey > (old ? 0.3 : 0.8) ? TUFF : BASALT;
+    }
+
+    /** Rise per run from which bare rock is steep enough for a footpath to be laid in rock, and from which it lies a shade off the rock itself. */
+    static final double LEDGE = 0.35, FACE = 0.6;
+
+    /**
+     * What a footpath across steep bare rock is laid in, or null where the ground is not drawn as rock. It goes by the block drawn there:
+     * one quiet shade off it on a face, and on gentler grey rock a grey between that and the brown of a path, so that one goes over into the other.
+     */
+    @Nullable static BlockState ledge(BlockState ground, double slope) {
+        if (slope < LEDGE) return null;
+        boolean face = slope >= FACE;
+        net.minecraft.world.level.block.Block rock = ground.getBlock();
+        if (rock == Blocks.CALCITE) return face ? GREY_ICE : ANDESITE;
+        if (rock == Blocks.DIORITE || rock == Blocks.GRAVEL) return ANDESITE;
+        // Grey walls are stone and andesite mixed: each a shade off the other, a path that swapped them would be lost.
+        if (rock == Blocks.STONE || rock == Blocks.ANDESITE) return face ? TUFF : GRAVEL;
+        if (rock == Blocks.TUFF) return face ? STONE : GRAVEL;
+        if (rock == Blocks.SMOOTH_BASALT || rock == Blocks.BLACKSTONE || rock == Blocks.DEEPSLATE) return TUFF;
+        if (rock == Blocks.SANDSTONE) return Blocks.CUT_SANDSTONE.defaultBlockState();
+        if (rock == Blocks.GRANITE) return Blocks.TERRACOTTA.defaultBlockState();
+        if (rock == Blocks.RED_SANDSTONE || ground.is(net.minecraft.tags.BlockTags.TERRACOTTA)) return Blocks.GRANITE.defaultBlockState();
+        return null;
     }
 
     /**
