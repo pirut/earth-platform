@@ -89,14 +89,177 @@ class MountainGroundTest {
         }
     }
 
-    @Test void blueIsForCrevassesOnSteepIceNearBy() throws Exception {
+    /** Blue cracks a block or two wide were bright flecks along every steep glacier edge. */
+    @Test void crevassesOnSteepIceAreGreyAtEveryVoxel() throws Exception {
         try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 46, 8, (dx, dz) -> 2600 - 0.5 * dx, (dx, dz) -> WorldCoverSource.SNOW_AND_ICE)) {
             world.generator.enableAlpineFaces();
             world.generator.enableReliefV3();
-            double near = share(world, 700, 200, BLUE);
-            assertTrue(near > 0.01 && near < 0.15, "blue in an icefall " + near);
-            for (int voxel : new int[] {8, 32}) for (int dx = -40; dx < 40; dx++) for (int dz = -40; dz < 40; dz++)
-                assertFalse(BLUE.contains(at(world, dx * voxel, dz * voxel, 700, voxel).top().getBlock()), "a far voxel is no crevasse");
+            int cracks = 0, all = 0;
+            for (int dz = -200; dz < 200; dz += 5) for (int dx = -500; dx < 500; dx += 7, all++) {
+                var top = MountainGround.cracksAndSnow(noise(), world.homeX + dx, world.homeZ + dz, 1, 0, 0.5, 1, 1);
+                if (top == null) continue;
+                assertTrue(top.is(Blocks.DIORITE) || top.is(Blocks.SNOW_BLOCK), () -> "a crack of " + top);
+                if (top.is(Blocks.DIORITE)) cracks++;
+            }
+            assertTrue(cracks > 0.01 * all && cracks < 0.15 * all, "crevasses in an icefall " + cracks + " of " + all);
+            for (int voxel : new int[] {1, 2, 4, 8, 32}) for (int dx = -40; dx < 40; dx++) for (int dz = -40; dz < 40; dz++)
+                assertFalse(BLUE.contains(at(world, dx * voxel, dz * voxel, 700, voxel).top().getBlock()), "blue at voxel " + voxel);
+        }
+    }
+
+    /** Rock faces falling to the east at a slope, on ground the map shows as bare. */
+    private static EarthShorelineTest.SyntheticWorld bareFace(double latitude, double longitude) throws Exception {
+        var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, latitude, longitude, (dx, dz) -> 2600 - 1.5 * dx, (dx, dz) -> WorldCoverSource.BARE);
+        world.generator.enableAlpineFaces();
+        world.generator.data(null, true, true);
+        world.generator.enableReliefV3();
+        return world;
+    }
+
+    /** The rock map gives one class to a whole river basin, plains and valley floors too. */
+    @Test void levelLimestoneGroundStaysAsItWas() throws Exception {
+        for (double[] place : new double[][] {{33.75, 89.75, 5000}, {37.25, 32.25, 2000}, {72.25, -89.75, 200}}) {
+            assertEquals(EarthMaps.CARBONATE, EarthMaps.get().rock(place[0], place[1]));
+            for (double slope : new double[] {0, 0.15}) try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, place[0], place[1],
+                    (dx, dz) -> place[2] - slope * dx, (dx, dz) -> WorldCoverSource.BARE)) {
+                world.generator.enableAlpineFaces();
+                world.generator.data(null, true, true);
+                int y = EarthGenerator.SEA + (int) place[2];
+                for (int voxel : new int[] {1, 4, 16}) {
+                    var seen = new java.util.ArrayList<java.util.List<Surface>>();
+                    for (boolean v3 : new boolean[] {false, true}) {
+                        if (v3) world.generator.enableReliefV3(); else world.generator.enableReliefV2();
+                        var ground = new java.util.ArrayList<Surface>();
+                        for (int dz = 0; dz < 50; dz++) for (int dx = 0; dx < 50; dx++)
+                            ground.add(world.generator.surface(world.homeX + dx * 3 * voxel, world.homeZ + dz * 3 * voxel, y, EarthGenerator.DRY, 0, voxel, null));
+                        seen.add(ground);
+                    }
+                    assertEquals(seen.get(0), seen.get(1), place[0] + " at slope " + slope + ", voxel " + voxel);
+                }
+            }
+        }
+    }
+
+    /** Dry limestone is capped with calcite in level beds, which on a sheer face are the plainest stripes of all. */
+    @Test void sheerDryLimestoneWearsNoCalciteCaps() throws Exception {
+        for (int mean : new int[] {2751, 2851}) {
+            var chelsa = EarthForestPlacementTest.chelsa(mean, mean + 100, 3000, ClimateSource.ET);
+            try (var world = bareFace(37.75, 43.25);
+                 var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(37.75, 43.25), world.tiles, world.cover, climate, null);
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                int[] calcite = new int[2];
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 0) earth.enableReliefV2(); else earth.enableReliefV3();
+                    for (int dy = 0; dy < 80; dy++) for (int dz = 0; dz < 40; dz++) {
+                        Surface s = earth.surface(world.homeX + dy, world.homeZ + 5 * dz, EarthGenerator.SEA + 1800 + dy, EarthGenerator.DRY, 12, 1, null);
+                        if (s.top().is(Blocks.CALCITE)) calcite[pass]++;
+                        if (pass == 1 && s.under().is(Blocks.STONE)) assertFalse(s.top().is(Blocks.CALCITE) || s.top().is(Blocks.DIORITE), () -> "capped by " + s.top());
+                    }
+                }
+                assertTrue(calcite[0] > 50, "v2 has the caps, or this proves nothing: " + calcite[0]);
+                assertEquals(0, calcite[1]);
+            } finally { chelsa.stop(0); }
+        }
+    }
+
+    /** Of every rock class: a face is the rock its top shows, or stone under stone. */
+    @Test void sheerDryWallsAreOneRockFromTopToFoot() throws Exception {
+        for (int rock : new int[] {EarthMaps.SILICICLASTIC, EarthMaps.MIXED_SEDIMENTARY, EarthMaps.BASIC_PLUTONIC}) {
+            double[] at = null;
+            for (double lat = 30.25; at == null && lat < 60; lat += 0.5) for (double lon = 60.25; at == null && lon < 120; lon += 0.5)
+                if (EarthMaps.get().rock(lat, lon) == rock) at = new double[] {lat, lon};
+            assertTrue(at != null, "no place of class " + rock);
+            var chelsa = EarthForestPlacementTest.chelsa(2751, 2851, 3000, ClimateSource.ET);
+            try (var world = bareFace(at[0], at[1]);
+                 var climate = new ClimateSource(java.net.URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, java.time.Duration.ofSeconds(10))) {
+                EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(at[0], at[1]), world.tiles, world.cover, climate, null);
+                earth.enableAlpineFaces();
+                earth.data(null, true, true);
+                for (int voxel : new int[] {1, 8}) {
+                    int capped = 0, own = 0;
+                    for (boolean v3 : new boolean[] {false, true}) {
+                        if (v3) earth.enableReliefV3(); else earth.enableReliefV2();
+                        for (int dy = 0; dy < 80; dy++) for (int dz = 0; dz < 40; dz++) {
+                            Surface s = earth.surface(world.homeX + dy, world.homeZ + 5 * voxel * dz, EarthGenerator.SEA + 1800 + dy, EarthGenerator.DRY, 12, voxel, null);
+                            boolean cap = s.under().is(Blocks.STONE) && (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA) || s.top().is(Blocks.SMOOTH_BASALT));
+                            if (!v3) { if (cap) capped++; continue; }
+                            assertFalse(cap, () -> "class " + rock + ": " + s.top() + " over " + s.under());
+                            if (s.top().is(Blocks.SANDSTONE) || s.top().is(Blocks.TERRACOTTA)) { own++; assertEquals(s.top(), s.under()); }
+                        }
+                    }
+                    System.out.println("sheer dry wall, class " + rock + ", voxel " + voxel + ": v2 capped " + capped + ", v3 capped 0, sandstone and terracotta to the foot " + own);
+                    assertTrue(capped > 200, "v2 has the caps, or this proves nothing: class " + rock + ", " + capped);
+                    assertTrue(rock == EarthMaps.BASIC_PLUTONIC || own > 200, "class " + rock + " keeps its own rock: " + own);
+                }
+            } finally { chelsa.stop(0); }
+        }
+    }
+
+    /** Snow, pale ice and crevasses over packed ice showed it bright blue down every step. */
+    @Test void noBlueShowsDownTheStepsOfAGlacier() throws Exception {
+        try (var world = world(46, 8)) {
+            for (int y : new int[] {bare(world), EarthGenerator.SEA + 4500}) for (int steps : new int[] {1, 2, 4, 8}) for (int voxel : new int[] {1, 2, 4})
+                for (int dx = -300; dx < 300; dx += 7) for (int dz = -200; dz < 200; dz += 9) {
+                    Surface s = world.generator.surface(world.homeX + dx, world.homeZ + dz, y, EarthGenerator.DRY, steps, voxel, null);
+                    assertFalse(BLUE.contains(s.top().getBlock()) || BLUE.contains(s.under().getBlock()), () -> "blue under " + s.top());
+                }
+        }
+    }
+
+    private static java.util.Map<Block, Integer> tops(EarthShorelineTest.SyntheticWorld world, int y, int slope, int voxel) {
+        java.util.Map<Block, Integer> tops = new java.util.HashMap<>();
+        for (int dz = 0; dz < 60; dz++) for (int dx = 0; dx < 60; dx++)
+            tops.merge(world.generator.surface(world.homeX + dx * 3 * voxel, world.homeZ + dz * 3 * voxel, y, EarthGenerator.DRY, slope, voxel, null).top().getBlock(), 1, Integer::sum);
+        return tops;
+    }
+
+    @Test void aSheerFaceWearsNoCapOfPaleOrDarkRock() throws Exception {
+        try (var world = bareFace(37.7459, -119.5332)) {
+            int y = EarthGenerator.SEA + 2500;
+            for (int voxel : new int[] {1, 2, 4, 8}) {
+                var sheer = tops(world, y, 12, voxel);
+                for (Block pale : Set.of(Blocks.DIORITE, Blocks.TUFF)) assertFalse(sheer.containsKey(pale), "sheer at voxel " + voxel + ": " + sheer);
+                assertTrue(sheer.getOrDefault(Blocks.STONE, 0) > 1000, "sheer at voxel " + voxel + ": " + sheer);
+                var slab = tops(world, y, 3, voxel);
+                assertTrue(slab.getOrDefault(Blocks.DIORITE, 0) > 300, "a granite slab stays pale: " + slab);
+            }
+            world.generator.enableReliefV2();
+            assertTrue(tops(world, y, 12, 1).getOrDefault(Blocks.DIORITE, 0) > 300, "the pinned old rule keeps its caps");
+        }
+    }
+
+    @Test void highLimestoneIsPaleNearAndFarAndInV3Alone() throws Exception {
+        try (var world = bareFace(46.38, 12.05)) {
+            assertEquals(EarthMaps.CARBONATE, EarthMaps.get().rock(46.38, 12.05));
+            Set<Block> pale = Set.of(Blocks.DIORITE, Blocks.CALCITE);
+            int y = EarthGenerator.SEA + 2500;
+            for (int voxel : new int[] {1, 4, 8}) {
+                for (int slope : new int[] {1, 3}) {
+                    var slab = tops(world, y, slope, voxel);
+                    assertTrue(slab.entrySet().stream().filter(e -> pale.contains(e.getKey())).mapToInt(java.util.Map.Entry::getValue).sum() > 2400, "slope " + slope + ", voxel " + voxel + ": " + slab);
+                }
+                var wall = tops(world, y, 12, voxel);
+                for (int slope : new int[] {MountainGround.SHEER, 7, 12}) for (int dx = 0; dx < 300; dx++) {
+                    Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, slope, voxel, null);
+                    // Near, four blocks of a side are the top and what lies under it; far, all but the top is stone: both the same rock.
+                    assertTrue(s.under().is(Blocks.STONE) && !pale.contains(s.top().getBlock()), "side at voxel " + voxel + ", slope " + slope + ": " + s.top() + " over " + s.under());
+                }
+                assertFalse(wall.containsKey(Blocks.CALCITE), "pale caps on a sheer wall at voxel " + voxel + ": " + wall);
+                for (int dx = 0; dx < 200; dx++) {
+                    Surface s = world.generator.surface(world.homeX + dx * voxel, world.homeZ, y, EarthGenerator.DRY, 3, voxel, null);
+                    if (pale.contains(s.top().getBlock())) assertTrue(s.under().is(Blocks.DIORITE), "pale under its top");
+                }
+            }
+            world.generator.enableReliefV2();
+            var old = tops(world, y, 3, 1);
+            assertFalse(old.containsKey(Blocks.CALCITE), "v2 " + old);
+        }
+        // The same rule on the class the map gives other rock leaves it alone.
+        try (var world = bareFace(46.61, 12.30)) {
+            var other = tops(world, EarthGenerator.SEA + 2500, 3, 1);
+            assertFalse(other.containsKey(Blocks.CALCITE), "metamorphic " + other);
         }
     }
 
