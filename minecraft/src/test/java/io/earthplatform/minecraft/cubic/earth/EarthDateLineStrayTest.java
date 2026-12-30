@@ -11,6 +11,7 @@ import java.util.function.DoubleBinaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A water cell the date line crosses has its corners at both ends of the world. Its stray water was looked for
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class EarthDateLineStrayTest {
     private static final int PPD = WorldCoverSource.PIXELS_PER_DEGREE;
     private static final long ROUND = 360L * PPD;
-    private static final double LATITUDE = 66.0;
+    private static final double LATITUDE = 67.0;
     private static final long ROW = (long) Math.floor((90 - LATITUDE) * PPD);
 
     /** Mapped water from column {@code from} to {@code to} of the rows {@code row} and the next, in bare rock. */
@@ -98,6 +99,7 @@ class EarthDateLineStrayTest {
         long west = (long) Math.floor((grid.longitude(cx * (double) EarthGenerator.WATER_CELL) + 180) * PPD);
         long east = (long) Math.floor((grid.longitude((cx + 1) * (double) EarthGenerator.WATER_CELL) + 180) * PPD);
         long home = (long) Math.floor((longitude + 180) * PPD);
+        assertTrue(east > 40 && west > home - 400 && west + 40 < home, "the line is well inside the cell, the home column past the reach of its edges");
         Patch[] patches = {
                 new Patch(ROW - 20, west + 12, west + 27),
                 new Patch(ROW + 20, east - 27, east - 12),

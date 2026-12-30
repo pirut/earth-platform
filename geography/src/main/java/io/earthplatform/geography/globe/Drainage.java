@@ -218,6 +218,7 @@ public final class Drainage {
     }
 
     void metres(double[] latitudes, double[] longitudes, float[] out, java.util.BitSet wanted, GlobalElevation.Inputs inputs) {
+        if (Thread.currentThread().isInterrupted()) throw new MissingTerrainException("Interrupted while reading drainage elevation");
         int across = longitudes.length;
         long size = (long) TILE << FINE_ZOOM;
         long[] ix = new long[across];
@@ -227,7 +228,7 @@ public final class Drainage {
             ix[i] = (long) Math.floor(fx);
             tx[i] = fx - ix[i];
         }
-        Map<Long, float[]> read = new java.util.HashMap<>();
+        Map<Long, float[]> read = fineTiles(inputs, fineKeys(latitudes, ix, wanted));
         long[] key = {-1, -1};
         float[][] last = new float[2][];
         for (int j = 0; j < latitudes.length; j++) {
@@ -241,21 +242,74 @@ public final class Drainage {
                     k = wanted == null ? k + 1 : wanted.nextSetBit(k + 1)) {
                 int i = k - base;
                 long x0 = Math.floorMod(ix[i], size), x1 = Math.floorMod(ix[i] + 1, size);
-                float a = fine(inputs, read, key, last, x0, y0), b = fine(inputs, read, key, last, x1, y0);
-                float c = fine(inputs, read, key, last, x0, y1), d = fine(inputs, read, key, last, x1, y1);
+                float a = fine(read, key, last, x0, y0), b = fine(read, key, last, x1, y0);
+                float c = fine(read, key, last, x0, y1), d = fine(read, key, last, x1, y1);
                 out[k] = (float) ((a * (1 - tx[i]) + b * tx[i]) * (1 - ty) + (c * (1 - tx[i]) + d * tx[i]) * ty);
             }
         }
     }
 
+    /** The {@value #FINE_ZOOM}-zoom tiles a grid read's pixels lie on, in the order it comes to them; {@code ix} as in {@link #metres}. */
+    private static java.util.Set<Long> fineKeys(double[] latitudes, long[] ix, java.util.BitSet wanted) {
+        int across = ix.length;
+        long size = (long) TILE << FINE_ZOOM;
+        java.util.Set<Long> keys = new java.util.LinkedHashSet<>();
+        for (int j = 0; j < latitudes.length; j++) {
+            long iy = (long) Math.floor(pixelY(latitudes[j], FINE_ZOOM) - 0.5);
+            long top = Math.max(0, Math.min(size - 1, iy)) / TILE, bottom = Math.max(0, Math.min(size - 1, iy + 1)) / TILE;
+            long left = -1, right = -1;
+            int base = j * across;
+            for (int k = wanted == null ? base : wanted.nextSetBit(base); k >= 0 && k < base + across;
+                    k = wanted == null ? k + 1 : wanted.nextSetBit(k + 1)) {
+                long x0 = Math.floorMod(ix[k - base], size) / TILE, x1 = Math.floorMod(ix[k - base] + 1, size) / TILE;
+                if (x0 == left && x1 == right) continue;
+                left = x0;
+                right = x1;
+                keys.add(x0 << 32 | top);
+                keys.add(x1 << 32 | top);
+                keys.add(x0 << 32 | bottom);
+                keys.add(x1 << 32 | bottom);
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * Those tiles' values, read together: one after another, as the pixels came to them, a place's rivers waited on
+     * up to eight downloads in a row, and were the last of a landing's data to come in.
+     */
+    private Map<Long, float[]> fineTiles(GlobalElevation.Inputs inputs, java.util.Set<Long> keys) {
+        Map<Long, float[]> read = new ConcurrentHashMap<>();
+        List<Runnable> loads = new ArrayList<>(keys.size());
+        java.util.concurrent.atomic.AtomicReference<Error> broke = new java.util.concurrent.atomic.AtomicReference<>();
+        for (long key : keys) loads.add(() -> {
+            try { read.put(key, inputs.read(tiles, FINE_ZOOM, (int) (key >> 32), (int) key)); }
+            catch (Error error) {
+                broke.compareAndSet(null, error);
+                throw error;
+            }
+        });
+        // A lone tile needs no thread of its own.
+        if (loads.size() == 1) loads.get(0).run();
+        else if (!loads.isEmpty()) {
+            try { RangeFiles.all(loads); }
+            catch (RuntimeException failure) {
+                // Told there as terrain that is missing, which is asked for again; out of memory, say, is not that.
+                if (broke.get() != null) throw broke.get();
+                throw failure;
+            }
+        }
+        return read;
+    }
+
     /** A fine pixel through a grid read's own tiles, its last two kept at hand. */
-    private float fine(GlobalElevation.Inputs inputs, Map<Long, float[]> read, long[] key, float[][] last, long x, long y) {
+    private static float fine(Map<Long, float[]> read, long[] key, float[][] last, long x, long y) {
         long k = (x / TILE) << 32 | y / TILE;
         float[] pixels;
         if (key[0] == k) pixels = last[0];
         else if (key[1] == k) pixels = last[1];
         else {
-            pixels = read.computeIfAbsent(k, ignored -> inputs.read(tiles, FINE_ZOOM, (int) (x / TILE), (int) (y / TILE)));
+            pixels = read.get(k);
             key[1] = key[0]; last[1] = last[0];
             key[0] = k; last[0] = pixels;
         }
