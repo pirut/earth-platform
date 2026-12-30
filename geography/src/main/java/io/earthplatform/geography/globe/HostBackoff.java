@@ -66,9 +66,15 @@ public final class HostBackoff {
         final Set<String> triedProbePaths = ConcurrentHashMap.newKeySet();
         volatile ProbeCandidate lastHealthy;
         volatile long downUntil, downFor, downSince;
+        /** When a reply of the host's last began, and when one last came whole; {@link #NEVER} before the first. */
+        volatile long heard = NEVER, answered = NEVER;
         boolean checking; // guarded by synchronized (this)
         volatile String what;
     }
+
+    private static final long NEVER = Long.MIN_VALUE, EPOCH = System.nanoTime();
+    /** When a reply of any host last began: whether the line itself still carries anything. */
+    private static volatile long lineHeard = NEVER;
 
     private static final Map<String, Health> HEALTH = new ConcurrentHashMap<>();
     static final Duration DEFAULT_CHECK_TIMEOUT = Duration.ofSeconds(20);
@@ -242,6 +248,16 @@ public final class HostBackoff {
         }
     }
 
+    /** The time {@link #failed(URI, String, Object, long)} takes a try to have begun at. */
+    static long clock() { return System.nanoTime() - EPOCH; }
+
+    /** A reply's headers are in, whatever they say and whether or not its body will follow. */
+    static void heard(URI uri) {
+        long now = clock();
+        HEALTH.computeIfAbsent(hostKey(uri), h -> new Health()).heard = now;
+        lineHeard = now;
+    }
+
     /** The host answered (any non-5xx HTTP status): it is up. */
     static void answered(URI uri) {
         Health health = HEALTH.computeIfAbsent(hostKey(uri), h -> new Health());
@@ -249,6 +265,7 @@ public final class HostBackoff {
         health.lastHealthy = new ProbeCandidate(path, uri);
         rememberProbeCandidate(health, path, uri);
         health.recentBadPaths.remove(path);
+        health.answered = clock();
         health.failedTransport.set(0);
         health.streakTransportStart.set(0);
         health.failed5xx.set(0);
@@ -269,6 +286,23 @@ public final class HostBackoff {
             System.getLogger("earthplatform").log(System.Logger.Level.INFO, "{0} host {1} is reachable again after {2} s; downloads resume",
                     what, uri.getHost(), downSeconds);
         }
+    }
+
+    /**
+     * A try begun at {@code begun} (see {@link #clock}) failed without an answer. One that failed while the host was
+     * answering others says that the line is full, not that the host is down: a landing on a slow line opens some
+     * hundred connections at once, a few of which may not get through in time, and taking the host for down then
+     * failed all the others with it. Such a try is only tried again. With nothing heard from any host for the later
+     * half of the try, the line itself may be gone, and it counts as ever.
+     */
+    static void failed(URI uri, String what, IOException why, long begun) {
+        Health health = HEALTH.get(hostKey(uri));
+        if (health != null) {
+            // A host that begins replies and never ends one is not answering, so only for a connection is a beginning enough.
+            long last = why instanceof java.net.http.HttpConnectTimeoutException ? health.heard : health.answered;
+            if (last > begun && lineHeard > begun + (clock() - begun) / 2) return;
+        }
+        failed(uri, what, why);
     }
 
     /** A try failed without an answer (refused, timed out, broken off) or with a server error. */

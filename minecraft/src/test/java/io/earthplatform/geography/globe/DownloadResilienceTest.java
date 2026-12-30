@@ -24,6 +24,47 @@ import org.junit.jupiter.api.io.TempDir;
 /** Downloads that stall, arrive cut short, are refused, or cannot be saved must not wedge or poison the cache. */
 class DownloadResilienceTest {
 
+    /**
+     * On a full line some of a landing's many connections do not open in time while the host answers the rest. One such
+     * took the host for down, and every other piece from it failed at once.
+     */
+    @Test
+    void aConnectionThatDoesNotOpenIsNoOutageWhileTheHostAnswersOthers() throws Exception {
+        java.net.URI busy = java.net.URI.create("https://busy.example/tile"), other = java.net.URI.create("https://other.example/tile");
+        IOException late = new java.net.http.HttpConnectTimeoutException("HTTP connect timed out");
+        try {
+            long begun = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.heard(busy);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertFalse(HostBackoff.isDown(busy), "it answered another meanwhile: the line is full");
+
+            // Replies that begin and never end are no answers.
+            IOException stalled = new java.net.http.HttpTimeoutException("Body read stalled");
+            for (int i = 0; i < 3; i++) HostBackoff.failed(busy, "Test", stalled, begun);
+            assertTrue(HostBackoff.isDown(busy), "nothing whole came from it");
+            HostBackoff.clear(busy);
+
+            // Another host's answers say nothing about this one.
+            begun = HostBackoff.clock();
+            Thread.sleep(20);
+            HostBackoff.heard(other);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertTrue(HostBackoff.isDown(busy), "silent all through the try: down at once, as without a network");
+            HostBackoff.clear(busy);
+
+            // Heard from early in the try and nothing since, from anyone: the network went away.
+            begun = HostBackoff.clock();
+            HostBackoff.heard(busy);
+            Thread.sleep(200);
+            HostBackoff.failed(busy, "Test", late, begun);
+            assertTrue(HostBackoff.isDown(busy), "no new waiting once the network is gone");
+        } finally {
+            HostBackoff.clear(busy);
+            HostBackoff.clear(other);
+        }
+    }
+
     @Test
     void idleDeadlineLetsASlowButSteadyBodyFinish() throws Exception {
         PipedOutputStream feed = new PipedOutputStream();

@@ -702,6 +702,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             HostBackoff.await(uri);
             HostBackoff.reachable(uri, "Elevation tiles");
             transfers.acquire();
+            long begun = HostBackoff.clock();
             try {
                 // Asked again: a host can go down while this transfer waited its turn.
                 HostBackoff.reachable(uri, "Elevation tiles");
@@ -709,6 +710,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 // Read as a stream under an idle deadline: the request timeout ends at the headers, and a body
                 // that stalled after them would otherwise hold this thread, its transfer slot and every waiter.
                 HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                HostBackoff.heard(uri);
                 int status = response.statusCode();
                 byte[] body;
                 InputStream rawBody = response.body();
@@ -744,7 +746,7 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
                 throw interrupted;
             } catch (IOException failure) {
                 last = failure;
-                HostBackoff.failed(uri, "Elevation tiles", failure);
+                HostBackoff.failed(uri, "Elevation tiles", failure, begun);
             } finally {
                 transfers.release();
             }
