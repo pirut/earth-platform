@@ -132,7 +132,7 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: lan
 
 ## Field boundaries: Fields of The World
 
-**What it gives Earth Platform:** The real outlines of farm fields, so that farm country is a patchwork of fields. Only in worlds set to `earth.farmland=fields-ftw2e-2024`; new worlds are not yet. These are a model's fields seen from space, not surveyed or legal parcels.
+**What it gives Earth Platform:** The real outlines of farm fields, so that farm country is a patchwork of fields. Only in new worlds made with Cities & Roads on (`earth.farmland=fields-ftw2e-2024` with `earth.cities`). These are a model's fields seen from space, not surveyed or legal parcels.
 
 **Thank you** to Taylor Geospatial and the Fields of The World contributors for mapping the world's fields and sharing them openly.
 
@@ -143,7 +143,7 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); derived from
 
 ## Crop shares: Eurostat
 
-**What it gives Earth Platform:** How much of each region's farmland grows each crop, in worlds set to real fields.
+**What it gives Earth Platform:** How much of each region's farmland grows each crop, in worlds with real fields.
 
 **Thank you** to Eurostat for publishing Europe's crop areas for anyone to reuse.
 
