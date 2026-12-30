@@ -37,10 +37,10 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  * satellite square the name starts with lies in. So one field has one crop wherever it is asked from, across every
  * border. Which columns get fields at all also follows the column's own climate and slope.
  *
- * <p>Where the field data cannot be had, a near column is not made yet ({@link MissingTerrainException}), as with
- * canopy heights and city maps: a cube made green instead would be saved green beside cubes with fields. A far column
- * is made anyway, in patches of crop colours, and marked to be made again. Offline, ground whose fields were never
- * downloaded stays green.
+ * <p>Fields never hold up the land. Where a square's fields cannot be had (offline and never downloaded, a host that
+ * refuses or does not answer, a broken file) its ground is green farmland, near and far, and a far column is marked to
+ * be made again. The square is asked for again, less and less often; cubes saved green in the meantime stay green.
+ * Only the server thread, which never loads, is told to wait for a square that is still on its way.
  */
 final class FieldRules {
     /** The value of {@code earth.farmland} for real fields. */
@@ -250,7 +250,7 @@ final class FieldRules {
     private record Failure(long until, long pause, String why) {}
 
     /** What a thread is making: what each of the calls below sets for its own length and then puts back. */
-    record Scope(boolean reading, boolean far, boolean missed, Plot plot, long wanted, long onGrass) {}
+    record Scope(boolean reading, boolean far, boolean column, boolean missed, Plot plot, long wanted, long onGrass) {}
 
     /** What a thread is making, and its last answers. */
     private static final class Work {
@@ -258,6 +258,8 @@ final class FieldRules {
         boolean reading;
         /** Whether a column that lacks fields is drawn without them, as a far column is; otherwise it throws. */
         boolean far;
+        /** Whether a far column is being made, whatever surface of it is. */
+        boolean column;
         /** Whether fields were wanted and could not be had. */
         boolean missed;
         /** The column whose plot is wanted, and that plot. Decisions for other columns leave it alone. */
@@ -272,11 +274,12 @@ final class FieldRules {
         long chunk;
         @Nullable Plot[] chunkPlots;
 
-        Scope enter() { return new Scope(reading, far, missed, plot, wanted, onGrass); }
+        Scope enter() { return new Scope(reading, far, column, missed, plot, wanted, onGrass); }
 
         void leave(Scope was) {
             reading = was.reading;
             far = was.far;
+            column = was.column;
             missed = was.missed;
             plot = was.plot;
             wanted = was.wanted;
@@ -423,6 +426,7 @@ final class FieldRules {
         Work now = work.get();
         Scope was = now.enter();
         now.far = true;
+        now.column = true;
         now.missed = false;
         return was;
     }
@@ -475,7 +479,8 @@ final class FieldRules {
         } catch (MissingTerrainException missing) {
             now.missed = true;
             if (!now.far) throw missing;
-            return hillside.getAsDouble() > STEEPEST ? null : patches(x, z, plains);
+            // Green, as the near ground is made without them.
+            return null;
         }
         if (!hit.inField() || hillside.getAsDouble() > STEEPEST) return null;
         Region region = region(hit.name());
@@ -761,7 +766,12 @@ final class FieldRules {
         try {
             lookup = last != null && last.key == key ? last.lookup : cell(key, row, column);
         } catch (MissingTerrainException missing) {
-            throw new Missing(missing.getMessage());
+            // Still on its way, which only the server thread is told. A far column is never held up, and what it makes
+            // for near ground is not to be kept without fields: it goes on without them itself.
+            if (!failures.containsKey(key) || now.column) throw new Missing(missing.getMessage());
+            // It could not be had: no field for now, and nothing kept, so that the answer comes when the square does.
+            now.missed = true;
+            return FieldShapes.Hit.NONE;
         }
         if (last == null || last.lookup != lookup) recent.set(new Recent(key, lookup));
         double reach = edged ? Math.min(FieldShapes.REACH, EDGE_BLOCKS * grid.groundMetresPerBlock(x + 0.5, z + 0.5)) : 0;

@@ -535,13 +535,14 @@ class FieldRulesTest {
         FieldRules online = new FieldRules(down, true, GRID);
         long[] now = {1_000_000};
         online.clock = () -> now[0];
-        assertThrows(MissingTerrainException.class, () -> plot(online, 1));
-        assertThrows(MissingTerrainException.class, () -> plot(online, 1));
+        // Refused, the ground is left green at once rather than waited for.
+        assertNull(plot(online, 1));
+        assertNull(plot(online, 1));
         assertEquals(1, asked.get(), "not asked again at once");
         now[0] += FieldRules.FIRST_PAUSE;
-        assertThrows(MissingTerrainException.class, () -> plot(online, 1));
+        assertNull(plot(online, 1));
         now[0] += FieldRules.FIRST_PAUSE;
-        assertThrows(MissingTerrainException.class, () -> plot(online, 1));
+        assertNull(plot(online, 1));
         assertEquals(2, asked.get(), "the second pause is twice the first");
         up.set(true);
         now[0] += FieldRules.LONGEST_PAUSE;
@@ -701,8 +702,9 @@ class FieldRulesTest {
                 assertEquals(0, count(column, Blocks.FARMLAND), "level " + level);
                 assertFalse(world.generator.farDataReady(level, x, z), "level " + level);
             }
-            // Near cubes go on waiting for the real data.
-            assertThrows(MissingTerrainException.class, () -> world.generator.generate(world.homeX >> 4, 40 >> 4, world.homeZ >> 4));
+            // Near cubes are not held up: they are made as green farmland is.
+            var near = world.generator.generate(world.homeX >> 4, 40 >> 4, world.homeZ >> 4);
+            for (int i = 0; i < 256; i++) for (int y = 0; y < 16; y++) assertFalse(near.getBlockState(i & 15, y, i >> 4).is(Blocks.FARMLAND));
         }
     }
 

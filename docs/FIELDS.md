@@ -1,6 +1,10 @@
 # Real fields: crops and colours
 
-Worlds with `earth.farmland=fields-ftw2e-2024` draw each mapped field with one look (`FieldRules`).
+New worlds made with **Cities & Roads** on draw each mapped farm field with one look (`FieldRules`); with it off, farmland is green. The one switch is Cities & Roads: the Customize screen, or `cities` in the server config. It is chosen when the world is made.
+
+The save records two things. `earth.farmland=fields-ftw2e-2024` names the data the fields are drawn from, and every new world has it. `earth.cities` says whether the world has cities, and so fields. Worlds made by releases before this have `earth.farmland=green`, or no line, and stay exactly as they were, with cities too.
+
+Fields never hold up the land. Where they cannot be had (offline and never downloaded, a host that refuses or does not answer), the ground is green farmland. The host is asked again, less and less often. Cubes saved green in the meantime stay green.
 
 ## Which crops
 
