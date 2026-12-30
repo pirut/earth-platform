@@ -1181,6 +1181,50 @@ class EarthForestV2Test {
         assertTrue(seen.keySet().stream().noneMatch(k -> k.contains("beach") && k.endsWith("cleared")), "a beach is no clearing");
     }
 
+    @Test void aShoreV2BeachBesideForestIsNoClearing() throws Exception {
+        // Sea in the west, 60 blocks of beach along a winding coast, and forest behind it that reads bare in places.
+        DoubleBinaryOperator inland = (dx, dz) -> dx + 25 * Math.sin(dz / 60);
+        DoubleBinaryOperator height = (dx, dz) -> inland.applyAsDouble(dx, dz) < 0 ? -4 : 1.5 + Math.min(6, inland.applyAsDouble(dx, dz) * 0.03);
+        IntBinaryOperator cover = (dx, dz) -> {
+            double in = inland.applyAsDouble(dx, dz);
+            return dx < -1500 ? WorldCoverSource.NO_DATA : in < 0 ? WorldCoverSource.WATER : in < 60 ? WorldCoverSource.BARE : WorldCoverSource.TREE_COVER;
+        };
+        HttpServer chelsa = EarthForestPlacementTest.chelsa(KELVIN + 260, KELVIN + 270, 22000, ClimateSource.AF);
+        try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 5, 9.3, height, cover);
+             var climate = new ClimateSource(URI.create("http://127.0.0.1:" + chelsa.getAddress().getPort() + "/"), null, true, 64, 2, Duration.ofSeconds(10))) {
+            EarthGenerator[] made = new EarthGenerator[3];
+            for (int forest = 1; forest <= 2; forest++) {
+                EarthGenerator earth = made[forest] = new EarthGenerator(1234L, EarthShorelineTest.biomes, EarthSettings.at(5, 9.3), world.tiles, world.cover, climate, null);
+                earth.setCanopyReadings((cx, cz) -> Math.floorMod(cx, 3) == 0 && Math.floorMod(cz, 3) == 0 ? 20 : 0);
+                earth.enableHydrologyV2();
+                earth.enableShoreV2();
+                if (forest == 1) earth.enableForestV1();
+                else earth.enableForestV2();
+            }
+            EarthGenerator earth = made[2];
+            int cleared = 0, woods = 0, wooded = 0, palms = 0;
+            for (int dx = -60; dx < 140; dx += 2) for (int dz = -200; dz < 200; dz += 5) {
+                int x = world.homeX + dx, z = world.homeZ + dz, y = earth.surfaceY(x, z), water = earth.waterY(x, z);
+                if (water > y) continue;
+                int slope = Math.abs(earth.surfaceY(x + 1, z) - earth.surfaceY(x - 1, z)) + Math.abs(earth.surfaceY(x, z + 1) - earth.surfaceY(x, z - 1));
+                Surface old = made[1].surface(x, z, y, water, slope, 1, null), now = earth.surface(x, z, y, water, slope, 1, null);
+                String at = dx + ", " + dz + ": " + old + " / " + now;
+                boolean clearing = now.trees() == 0 && !now.equals(old);
+                assertEquals(clearing, earth.canopy(x, z) == 0, at);
+                if (now.top().is(Blocks.SAND)) {
+                    assertEquals(old, now, at);
+                    if (earth.cover(x, z, 1) == WorldCoverSource.TREE_COVER) wooded++;
+                    if (now.trees() > 0) palms++;
+                } else if (clearing) cleared++;
+                else if (now.trees() > 0) woods++;
+            }
+            String seen = cleared + " cleared, " + woods + " wooded, " + palms + " under palms, " + wooded + " of sand mapped as forest";
+            assertTrue(cleared > 100 && woods > 100 && palms > 100 && wooded > 20, seen);
+        } finally {
+            chelsa.stop(0);
+        }
+    }
+
     /** Recorded on the commit before v2, with 2 m of canopy everywhere, which v2 would clear. */
     @Test void olderAndUnpinnedWorldsKeepTheirExactBlocks() throws Exception {
         try (Forest at = temperate(); Forest north = boreal()) {
