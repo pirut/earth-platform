@@ -253,6 +253,7 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
     }
 
     @Override public boolean harbours() { return shoreV2(); }
+    @Override public boolean bare(int x,int z) { return cover(x,z,1) == WorldCoverSource.BARE; }
 
     @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
         long key=((long)x << 32) ^ (z & 0xffffffffL);
@@ -310,6 +311,8 @@ public final class CityEarthGenerator extends EarthGenerator implements CityPlan
         @Override public boolean warmCoast(int x,int z) { return CityEarthGenerator.this.warmCoast(x,z); }
         @Override public boolean builtUp(int x,int z) { return CityEarthGenerator.this.builtUp(x,z); }
         @Override public boolean harbours() { return shoreV2(); }
+        @Override public boolean harbour(int x,int z) { return CityEarthGenerator.this.harbour(x,z); }
+        @Override public boolean bare(int x,int z) { return CityEarthGenerator.this.bare(x,z); }
         @Override public CityShore.Town town(int x,int z,CitySource.Features central) {
             return CityEarthGenerator.this.town(x,z,central);
         }

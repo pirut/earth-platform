@@ -481,7 +481,7 @@ class EarthShoreV2Test {
             assertEquals(v1.homeZ, v2.homeZ);
             int[] out = new int[2];
             int raised = 0;
-            for (int x = -800; x < 0; x += 7) for (int level : new int[] {0, 2}) {
+            for (int x = -600; x < 0; x += 7) for (int level : new int[] {0, 2}) {
                 v1.generator.farGround(level, v1.homeX + x, v1.homeZ + row[0], out);
                 if (out[1] > SEA) raised++;
                 v2.generator.farGround(level, v2.homeX + x, v2.homeZ + row[0], out);

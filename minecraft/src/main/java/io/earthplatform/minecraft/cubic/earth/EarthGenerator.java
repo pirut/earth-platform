@@ -717,7 +717,7 @@ public class EarthGenerator extends SurfaceGenerator {
     public void enableShoreV2() {
         shoreV1 = true;
         shoreV2 = new EarthShoreV2(this);
-        docks = landCover() == null ? null : new EarthDocks(EarthDocks.of(this));
+        docks = landCover() == null ? null : new EarthDocks(dockWorld());
     }
     public boolean shoreV2() { return shoreV2 != null; }
 
@@ -1136,7 +1136,14 @@ public class EarthGenerator extends SurfaceGenerator {
                 out[1] = SEA;
                 return;
             }
-            if (!shadow) surface = docked(x, z, voxel, surface);
+            if (!shadow && surface != SEA) {
+                surface = docked(x, z, voxel, surface);
+                if (surface == SEA) {
+                    out[0] = lagoonBed(x, z, metres, voxel);
+                    out[1] = SEA;
+                    return;
+                }
+            }
             // Large mountain-shadow optical water masks span both cliffs and moderate talus aprons with no flat surface.
             // Strip unbacked sloping water inside a detected mountain-shadow reach in hydrology v2.
             if (!shadow) shadow = slopeShadow(dem, memo, x, z, x, z, voxel, river, lakeFlags, surface, metres, sample);
@@ -1177,6 +1184,12 @@ public class EarthGenerator extends SurfaceGenerator {
         // inland basins stay below.
         if (sample[2] > 0.02 && y < SEA) y = SEA;
         else if (cover != null && y < SEA && (y >= SEA - 2 || dem.zoom() <= GlobalElevation.BATHYMETRY_ZOOM) && besideSea(x, z)) y = SEA;
+        // So does the ground right beside a dock, whose water stands at the harbour's level.
+        EarthDocks harbour = y < SEA && cover != null ? docks(voxel) : null;
+        if (harbour != null) {
+            int slack = harbour.beside(x, z);
+            if (slack < SEA - y) y = SEA - slack;
+        }
         // Land under a reservoir newer than the survey, which its water closes round, is the reservoir's bed; and
         // its shore, a few metres under the water's level in the old valley's slopes, rises to it. Below its dam
         // the valley keeps its drop. Beside a lake with one level that level stands, not the old valley's.
@@ -1249,18 +1262,46 @@ public class EarthGenerator extends SurfaceGenerator {
                 || surface <= SEA + TIDAL && townHarbour(x, z) && joinsOpenSea(x, z)
                 || Math.abs(surface - SEA) <= TIDAL && besideSea(x, z)
                 || surface <= SEA + 2 * TIDAL && seaWater(x, z, voxel)
-                || surface > SEA + TIDAL && besideSea(x, z) && seaBeside(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel)
-                || surface != SEA && docked(x, z, voxel, surface) == SEA;
+                || surface > SEA + TIDAL && besideSea(x, z) && seaBeside(x, z, voxel) && seaGround(dem, x, z, metres, steep, voxel);
     }
+
+    /** Shore v2's docks where they apply to a voxel, else null: they lie by rivers' maps, which wider voxels never read. */
+    @Nullable private EarthDocks docks(int voxel) { return voxel <= RIVER_VOXEL && shoreV2(voxel) != null ? docks : null; }
 
     /**
      * The level of a column's water, in shore v2 no farther from the sea's than the way by water into a town's docks
      * allows ({@link EarthDocks#slack}). A lake with a level of its own is never asked.
      */
     private int docked(int x, int z, int voxel, int surface) {
-        if (docks == null || surface == SEA || Math.abs(surface - SEA) > EarthDocks.MOST || shoreV2(voxel) == null) return surface;
+        EarthDocks docks = surface == SEA ? null : docks(voxel);
+        if (docks == null) return surface;
         int slack = docks.slack(x, z);
-        return slack >= EarthDocks.MOST ? surface : Mth.clamp(surface, SEA - slack, SEA + slack);
+        return slack >= Math.abs(surface - SEA) ? surface : surface > SEA ? SEA + slack : SEA - slack;
+    }
+
+    /** Whether shallow water at the sea's level is a harbour's: joined by water to the sea ({@link EarthDocks#joined}). */
+    public boolean harbour(int x, int z) {
+        EarthDocks docks = docks(1);
+        return docks != null && docks.joined(x, z);
+    }
+
+    /** What {@link EarthDocks} needs of this world. */
+    EarthDocks.World dockWorld() {
+        return new EarthDocks.World() {
+            @Override public int cover(int x, int z) { return EarthGenerator.this.cover(x, z, 1); }
+            @Override public boolean sea(int sx, int sz) { return seaSample(sx, sz); }
+            @Override public int level(int x, int z) {
+                if (EarthGenerator.this.cover(x, z, 1) == WorldCoverSource.NO_DATA || seaWater(x, z, 1)) return 0;
+                int held = lakeLevel(coverMemo.get(), x, z, 1);
+                return held != DRY ? EarthDocks.HELD + held - SEA : waterSurface(elevation(zoom(1), 1), x, z, 1) - SEA;
+            }
+            @Override public void known(int x0, int z0, int x1, int z1) {
+                for (int k = 0; k < 9; k++) {
+                    GeoPoint point = grid.tryGeographic(x0 + (x1 - x0) * (k % 3) / 2.0, z0 + (z1 - z0) * (k / 3) / 2.0);
+                    if (point != null) cover.certainCode(point.latitude(), point.longitude(), 0);
+                }
+            }
+        };
     }
 
     /** Whether one of the water samples, {@value #WATER_CELL} / {@value #WATER_SAMPLES} blocks apart, is the sea. */
@@ -1411,7 +1452,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (isCoastalSea(dem, sx, sz, metres, sample[2], steep, voxel, surface)) {
             return classifySea ? SEA : DRY;
         }
-        surface = docked(sx, sz, voxel, surface);
+        if (surface != SEA && (surface = docked(sx, sz, voxel, surface)) == SEA) return classifySea ? SEA : DRY;
         if (slopeShadow(dem, memo, sx, sz, px, pz, voxel, river, lakeFlags, surface, metres, sample)) return DRY;
         return surface;
     }

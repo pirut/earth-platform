@@ -31,6 +31,9 @@ class CityShoreTest {
         final java.util.Set<Long> climateGroups=new java.util.HashSet<>();
         boolean detailed = true, warm, harbours;
         @Override public boolean harbours() { return harbours; }
+        IntBinaryOperator joined = (x,z) -> 1, bare = (x,z) -> 0;
+        @Override public boolean harbour(int x,int z) { return harbours && joined.applyAsInt(x,z) != 0; }
+        @Override public boolean bare(int x,int z) { return bare.applyAsInt(x,z) != 0; }
         IntBinaryOperator height = (x,z) -> SEA+3;
         IntBinaryOperator water = (x,z) -> -100;
         CitySource.Features surroundings;
@@ -166,6 +169,51 @@ class CityShoreTest {
         var shelf = CityShore.plan(0,0,1,terrain,beach);
         assertTrue(shelf[5*16].state(SEA-2,1).is(Blocks.SAND),"a beach keeps its sandy shallows");
         assertNull(shelf[5*16].state(SEA-6,1),"nothing is dug there");
+    }
+
+    /** A park's lake and the shadows among towers are no harbours, whatever mapped water lies near. */
+    @Test void waterTheSeaDoesNotReachIsNoHarbour() {
+        for (int mapped : new int[] {OCEAN, LAKE}) {
+            var terrain = new Terrain();
+            terrain.harbours = true;
+            terrain.joined = (x,z) -> 0;
+            terrain.height = (x,z) -> x >= 4 ? SEA-2 : SEA+1;
+            terrain.water = (x,z) -> x >= 4 ? SEA : -100;
+            var town = new CitySource.Features(sheds(),List.of(),map((x,z) -> x >= 12 ? mapped : 0));
+            terrain.surroundings = town;
+            var plan = CityShore.plan(0,0,1,terrain,town);
+            for (int i=0; plan != null && i<256; i++) if ((i & 15) < 8) assertNull(plan[i],"at " + (i & 15));
+        }
+    }
+
+    /** Pebbles are no sand on the city's map, and a beach of them is no quay. */
+    @Test void aBeachOfPebblesHasNoQuay() {
+        for (boolean pebbles : new boolean[] {false, true}) {
+            var terrain = new Terrain();
+            terrain.harbours = true;
+            if (pebbles) terrain.bare = (x,z) -> x < 8 ? 1 : 0;
+            terrain.height = (x,z) -> x >= 8 ? SEA-2 : SEA+1;
+            terrain.water = (x,z) -> x >= 8 ? SEA : -100;
+            for (int edge : new int[] {8, 12}) {
+                var town = new CitySource.Features(sheds(),List.of(STREET),map((x,z) -> x >= edge ? OCEAN : 0));
+                terrain.surroundings = town;
+                var plan = CityShore.plan(0,0,1,terrain,town);
+                var land = plan == null ? null : plan[7+5*16];
+                assertEquals(!pebbles,land != null && land.quayEdge(),"edge " + edge);
+                var water = plan == null ? null : plan[8+5*16];
+                assertEquals(!pebbles,water != null && water.state(SEA-6,1) != null,"edge " + edge);
+            }
+        }
+    }
+
+    /** Most of a city lies far from water, and its ground is not read to learn that. */
+    @Test void dryTownsAreNotSearchedForHarbours() {
+        var terrain = new Terrain();
+        terrain.harbours = true;
+        var town = new CitySource.Features(sheds(),List.of(),map((x,z) -> 0));
+        terrain.surroundings = town;
+        assertNull(CityShore.plan(0,0,1,terrain,town));
+        assertEquals(0,terrain.heights);
     }
 
     @Test void townIsTheSameSeenFromAnySquare() {

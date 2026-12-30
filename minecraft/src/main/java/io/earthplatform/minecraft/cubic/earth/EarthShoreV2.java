@@ -433,14 +433,16 @@ final class EarthShoreV2 {
         return y <= EarthGenerator.SEA + 4 && width >= 1 && d < width * (1 + 0.35 * wander) + 1.2 * fine && !quayside(x, z, voxel) ? Kind.BEACH : Kind.NONE;
     }
 
-    /** Whether a town stands by a column: its shore is a quay or an embankment, and has sand only where the map shows some. */
+    /** Whether a town stands by a column, and no bare ground: its shore is a quay or an embankment rather than a beach's narrow end. */
     private boolean quayside(int x, int z, int voxel) {
         int built = 0;
         for (int k = 0; k < 16; k++) {
             double angle = Math.PI * k / 8, reach = (k & 1) == 0 ? 40 : 96;
-            if (earth.cover(Mth.floor(x + Math.cos(angle) * reach), Mth.floor(z + Math.sin(angle) * reach), voxel) == WorldCoverSource.BUILT_UP && ++built == 3) return true;
+            int code = earth.cover(Mth.floor(x + Math.cos(angle) * reach), Mth.floor(z + Math.sin(angle) * reach), voxel);
+            if (code == WorldCoverSource.BARE) return false;
+            if (code == WorldCoverSource.BUILT_UP) built++;
         }
-        return false;
+        return built >= 3;
     }
 
     /** The cover that stands in for a column's own: bare ground just behind the beach is the dunes' grass, not rock. */

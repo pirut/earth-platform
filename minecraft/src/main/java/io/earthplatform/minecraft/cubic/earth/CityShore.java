@@ -30,6 +30,10 @@ final class CityShore {
         boolean builtUp(int x,int z);
         /** Whether harbours have stone quays and one even depth: worlds pinned to shore v2. */
         default boolean harbours() { return false; }
+        /** In such worlds, whether water is joined by water to the sea. */
+        default boolean harbour(int x,int z) { return harbours(); }
+        /** In such worlds, whether the land cover has bare ground: at the water's edge a beach, of sand or of pebbles. */
+        default boolean bare(int x,int z) { return false; }
         /** {@link Town} for a square of 128 blocks, kept by whoever makes many chunks. */
         default Town town(int x,int z,CitySource.Features central) { return new Town(x,z,central); }
     }
@@ -125,18 +129,22 @@ final class CityShore {
             any = true;
             waterCandidate |= (f & OCEAN) != 0 && (f & SAND) == 0;
         }
-        boolean[] basin = harbours ? basins(x0,z0,step,terrain,map,flags) : null;
-        any |= basin != null;
-        if (!any) return null;
+        if (!any && !harbours) return null;
         int anchorX = x0 & ~127, anchorZ = z0 & ~127;
         CitySource.Features context = terrain.surroundings(anchorX-192,anchorZ-192,512);
         if (context == null) context = features;
         Town town = null;
-        if (basin != null) {
+        boolean[] basin = null;
+        if (harbours) {
+            // Buildings near and mapped water near are known at once for many chunks; most have one of them missing, and
+            // only the rest look at their ground.
             town = ((Urban) terrain).town(anchorX,anchorZ,context);
-            if (town.none()) basin = null;
-            else for (int i = 0; i < 256; i++) candidate[i] |= basin[cell(i)] || beside(basin,i);
+            CityWaterfront near = context.waterfront().isEmpty() ? map : context.waterfront();
+            if (!town.none() && near.mayHaveNear(x0+8*step,z0+8*step,MAPPED+9*step,OCEAN | LAKE))
+                basin = basins(x0,z0,step,terrain,(Urban) terrain,map,flags);
+            if (basin != null) for (int i = 0; i < 256; i++) candidate[i] |= basin[cell(i)] || beside(basin,i);
         }
+        if (!any && basin == null) return null;
         Development developed = new Development(context);
         WaterEvidence waterEvidence = !waterCandidate ? null : city == null
                 ? new WaterEvidence(terrain,anchorX,anchorZ,context) : city.shoreEvidence(anchorX,anchorZ,context);
@@ -147,17 +155,17 @@ final class CityShore {
     }
 
     /**
-     * Water the terrain has at the sea's level, shallow enough to dig, which the city's map does not have as the ocean: for
+     * Water the terrain has at the sea's level, shallow enough to dig and joined by water to the sea, which the city's map does not have as the ocean: for
      * the 16 by 16 cells and one more all round, whose water edges this square's quays. Null where there is none.
      */
-    private static boolean[] basins(int x0,int z0,int step,CityPlan.Terrain terrain,CityWaterfront map,int[] flags) {
+    private static boolean[] basins(int x0,int z0,int step,CityPlan.Terrain terrain,Urban urban,CityWaterfront map,int[] flags) {
         boolean[] found = null;
         for (int j = -1; j <= 16; j++) for (int i = -1; i <= 16; i++) {
             int x = x0 + i*step + (step >> 1), z = z0 + j*step + (step >> 1);
             int f = (i & 15) == i && (j & 15) == j ? flags[j*16+i] : map.flags(x,z);
             if ((f & (OCEAN | SAND | POOL)) != 0) continue;
             int y = terrain.land(x,z);
-            if (y >= SEA || y < SEA-12 || terrain.water(x,z) != SEA) continue;
+            if (y >= SEA || y < SEA-12 || terrain.water(x,z) != SEA || !urban.harbour(x,z)) continue;
             if (found == null) found = new boolean[18*18];
             found[(j+1)*18+i+1] = true;
         }
@@ -202,13 +210,13 @@ final class CityShore {
             // Wet piers and adjacent water use one bed profile, even when an entire
             // voxel is covered by the deck. Posts never excavate their own channel.
             boolean shelf = (f & (OCEAN | SAND)) == OCEAN && influence > 0 && y >= SEA-12 && y <= SEA+6;
-            int sand = shelf ? beachDistance(rootMap,x,z) : 49;
+            int sand = shelf ? beachDistance(input,x,z) : 49;
             int depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
             int bed = shelf ? (int)Math.round(y+Math.min(0,SEA-depth-y)*influence) : y;
             Block sediment = sand <= 48 || (f & SAND) != 0 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
             Column c = null;
             if (dock > 0) {
-                sand = beachDistance(rootMap,x,z);
+                sand = beachDistance(input,x,z);
                 depth = sand <= 48 ? ShoreRules.lakeDepth(sand-1,0,7,7) : 7;
                 bed = (int)Math.round(y+Math.min(0,SEA-depth-y)*dock);
                 sediment = sand <= 48 ? net.minecraft.world.level.block.Blocks.SAND : COARSE_DIRT;
@@ -249,10 +257,11 @@ final class CityShore {
             } else {
                 int coast = distance(map,x,z,OCEAN,6);
                 boolean quay = coast <= 3 && y >= SEA-1 && y <= SEA+6
-                        && distance(map,x,z,SAND,4) > 4 && developed.near(x,z,96,false);
+                        && distance(map,x,z,SAND,4) > 4 && developed.near(x,z,96,false)
+                        && (!input.harbours || !pebbles((Urban) terrain,x,z));
                 // Where the water's edge lies elsewhere than on the map, or the map has no sea, the quay follows the water.
                 if (!quay && (f & (LAKE | POOL)) == 0 && input.basin != null && beside(input.basin,i) && y >= SEA && y <= SEA+6 && terrain.water(x,z) <= y
-                        && beachDistance(rootMap,x,z) > 48 && input.town.at(x,z)*mapped(rootMap,x,z) >= .5) {
+                        && beachDistance(rootMap,x,z) > 48 && !pebbles((Urban) terrain,x,z) && input.town.at(x,z)*mapped(rootMap,x,z) >= .5) {
                     quay = true;
                     coast = 1;
                 }
@@ -353,12 +362,18 @@ final class CityShore {
      * 1 for water within 64 blocks of water on the city's map, falling to 0 at 128. The land cover has water where new
      * land has been built since, and beside quays its pixels cut across; but also in the shadows among towers.
      */
+    private static final int MAPPED = 128;
+
     private static double mapped(CityWaterfront map,int x,int z) {
-        if (!map.mayHaveNear(x,z,128,OCEAN | LAKE)) return 0;
+        if (!map.mayHaveNear(x,z,MAPPED,OCEAN | LAKE)) return 0;
         if (map.has(x,z,OCEAN | LAKE)) return 1;
-        for (int d=4; d<128; d+=4)
-            if (map.has(x-d,z,OCEAN | LAKE) || map.has(x+d,z,OCEAN | LAKE) || map.has(x,z-d,OCEAN | LAKE) || map.has(x,z+d,OCEAN | LAKE))
-                return Math.min(1,(128-d)/64.0);
+        // Slanting ways as well as straight ones, or a slanting shore's reach ends in straight cuts.
+        for (int d=4; d<MAPPED; d+=4) {
+            int e=(int)Math.round(d*Math.sqrt(.5));
+            if (map.has(x-d,z,OCEAN | LAKE) || map.has(x+d,z,OCEAN | LAKE) || map.has(x,z-d,OCEAN | LAKE) || map.has(x,z+d,OCEAN | LAKE)
+                    || map.has(x-e,z-e,OCEAN | LAKE) || map.has(x+e,z-e,OCEAN | LAKE) || map.has(x-e,z+e,OCEAN | LAKE) || map.has(x+e,z+e,OCEAN | LAKE))
+                return Math.min(1,(MAPPED-d)/64.0);
+        }
         return 0;
     }
 
@@ -396,6 +411,22 @@ final class CityShore {
         }
         return 49;
     }
+
+    /** As above, or in worlds with {@link Urban#harbours} to bare ground, which is a beach the city's map does not have. */
+    private static int beachDistance(Input input,int x,int z) {
+        int sand = beachDistance(input.rootMap,x,z);
+        if (!input.harbours) return sand;
+        Urban urban = (Urban) input.terrain;
+        for (int d=4; d<=48 && d<sand; d+=4) if (bareAt(urban,x,z,d)) return d;
+        return sand;
+    }
+
+    private static boolean bareAt(Urban urban,int x,int z,int d) {
+        return urban.bare(x-d,z) || urban.bare(x+d,z) || urban.bare(x,z-d) || urban.bare(x,z+d);
+    }
+
+    /** Whether ground by the water is a beach on the land cover: bare here or a few blocks off. */
+    private static boolean pebbles(Urban urban,int x,int z) { return urban.bare(x,z) || bareAt(urban,x,z,6) || bareAt(urban,x,z,12); }
 
     private static boolean sandAt(CityWaterfront map,int x,int z,int d) {
         return map.has(x-d,z,SAND) || map.has(x+d,z,SAND) || map.has(x,z-d,SAND) || map.has(x,z+d,SAND);
