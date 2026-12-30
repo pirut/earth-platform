@@ -47,7 +47,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 class CityStreetsBench {
     record Place(String name, double latitude, double longitude) {}
     static final List<Place> PLACES = List.of(new Place("Sydney", -33.8690, 151.2060), new Place("Rothenburg", 49.3775, 10.1790),
-            new Place("Edam", 52.5125, 5.0490), new Place("Viaducts", -33.8737, 151.2027));
+            new Place("Edam", 52.5125, 5.0490), new Place("Viaducts", -33.8737, 151.2027),
+            new Place("New York", 40.6720, -73.9775));
     private static final int SIDE = 320;
     private static final Path ROOT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_BENCH", "."));
     private static final Path OUT = Path.of(System.getenv().getOrDefault("EARTH_STREETS_OUT", "."));
@@ -108,6 +109,7 @@ class CityStreetsBench {
 
         Town(World world, Place place, CityEarthGenerator.Style style) throws Exception {
             city = world.city(place, style);
+            if ("1".equals(System.getenv("EARTH_STREETS_WITHOUT"))) CityStyleFixtureTest.withoutStreets(city);
             double[] at = city.grid().toBlock(place.latitude, place.longitude);
             x0 = ((int) Math.floor(at[0]) & ~15) - SIDE / 2;
             z0 = ((int) Math.floor(at[1]) & ~15) - SIDE / 2;
@@ -338,6 +340,66 @@ class CityStreetsBench {
                 all.columns, mix, all.rough / (double) Math.max(1, all.fronts), reach, flush, buried, doors);
     }
 
+    /** Whether every home can be left by its front door and reached from a street, and whether anything stands in its rooms that isn't its own. */
+    private static void homes(Town town, String name) throws Exception {
+        int homes = 0, furnished = 0, without = 0, level = 0, down = 0, up = 0, reached = 0, cells = 0, foreign = 0;
+        for (CityBuilding home : CityStyleFixtureTest.buildings(town.city)) {
+            if (!home.home || home.minX < town.x0 + 1 || home.minZ < town.z0 + 1 || home.maxX > town.x0 + SIDE - 2 || home.maxZ > town.z0 + SIDE - 2) continue;
+            homes++;
+            var plan = home.rooms() == null ? null : home.rooms().plan;
+            if (plan != null && plan.furnished()) {
+                furnished++;
+                for (int f = 0; f < plan.floors(); f++) for (int z = (int) home.minZ; z <= home.maxZ; z++) for (int x = (int) home.minX; x <= home.maxX; x++) {
+                    if (plan.room(x, f, z) == null) continue;
+                    var own = home.sample(x + .5, z + .5, 1);
+                    for (int h = 1; h < home.storey; h++) {
+                        int y = home.bottom + f * home.storey + h;
+                        BlockState now = town.block(x - town.x0, y, z - town.z0);
+                        cells++;
+                        if (own != null && own.state(y, 1, CitySampling.NEAR) == now) continue;
+                        foreign++;
+                        if ("1".equals(System.getenv("EARTH_STREETS_VERBOSE"))) System.out.println("in a room at " + x + " " + y + " " + z + ": " + now);
+                    }
+                }
+            }
+            CityHome.Porch porch = home.porch();
+            if (!home.door().any()) { without++; continue; }
+            switch (porch.way()) { case LEVEL -> level++; case DOWN -> down++; case UP -> up++; }
+            if (walks(town, porch.x(0) - town.x0, home.bottom + 1, porch.z(0) - town.z0)) reached++;
+            else System.out.println("no way from the door at " + porch.x(0) + " " + (home.bottom + 1) + " " + porch.z(0) + ", " + porch.way() + " " + porch.length());
+        }
+        System.out.printf(Locale.ROOT, "| %s %s homes | %d, %d furnished, %d without a front door | doors: %d level, %d with steps down, %d with steps up out of a cut, %d reach a street | %d blocks of rooms, %d not the home's own |%n",
+                name, TAG, homes, furnished, without, level, down, up, reached, cells, foreign);
+    }
+
+    /** Whether people can walk from a block to a street or its pavement, or out of the square, a block up or down at a time. */
+    private static boolean walks(Town town, int x0, int y0, int z0) {
+        record At(int x, int y, int z) {}
+        var seen = new java.util.HashSet<At>();
+        var queue = new java.util.ArrayDeque<At>();
+        for (int y = y0 - 1; y <= y0 + 1; y++) if (stands(town, x0, y, z0) && seen.add(new At(x0, y, z0))) queue.add(new At(x0, y, z0));
+        while (!queue.isEmpty()) {
+            At at = queue.remove();
+            if (at.x < 1 || at.z < 1 || at.x > SIDE - 2 || at.z > SIDE - 2 || town.city.carriageway(town.x0 + at.x, town.z0 + at.z)) return true;
+            for (int side = 0; side < 4; side++) for (int y = at.y - 1; y <= at.y + 1; y++) {
+                At next = new At(at.x + (side == 0 ? 1 : side == 1 ? -1 : 0), y, at.z + (side == 2 ? 1 : side == 3 ? -1 : 0));
+                if (Math.abs(next.x - x0) > 60 || Math.abs(next.z - z0) > 60 || !stands(town, next.x, y, next.z)
+                        || y > at.y && !free(town, at.x, at.y + 2, at.z) || y < at.y && !free(town, next.x, y + 2, next.z)) continue;
+                if (seen.add(next)) queue.add(next);
+            }
+        }
+        // What stops them: a wall all round, or only steps too high. Those are counted by the height they lack.
+        int steep = 0;
+        for (At at : seen) for (int side = 0; side < 4; side++) {
+            int x = at.x + (side == 0 ? 1 : side == 1 ? -1 : 0), z = at.z + (side == 2 ? 1 : side == 3 ? -1 : 0);
+            if (!town.built[z * SIDE + x] && Math.abs((town.walk[z * SIDE + x] + 1 >> 1) - at.y) > 1) steep++;
+        }
+        System.out.println("shut in on " + seen.size() + " blocks, " + steep + " open sides too steep to climb");
+        return false;
+    }
+
+    private static boolean stands(Town town, int x, int y, int z) { return free(town, x, y, z) && free(town, x, y + 1, z) && !free(town, x, y - 1, z); }
+
     private static boolean free(Town town, int x, int y, int z) {
         return town.block(x, y, z).getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
     }
@@ -491,20 +553,20 @@ class CityStreetsBench {
                 if (!place.name.startsWith(only)) continue;
                 Town town = new Town(world, place, STYLE);
                 measure(town, place.name);
-                if (!place.name.equals("Viaducts")) javax.imageio.ImageIO.write(draw(town, 112, 112, 96), "png", OUT.resolve(place.name + "-" + TAG + ".png").toFile());
+                homes(town, place.name);
+                if (!place.name.equals("Viaducts") && !place.name.equals("New York")) javax.imageio.ImageIO.write(draw(town, 112, 112, 96), "png", OUT.resolve(place.name + "-" + TAG + ".png").toFile());
             }
         }
     }
 
     /** CPU time of the cubes at street level, and of the finest far columns, with and without the streets in turn, from cold plans but warm data. */
     @Test @EnabledIfEnvironmentVariable(named = "EARTH_STREETS_TIME", matches = "1") void time() throws Exception {
-        var styles = new CityEarthGenerator.Style[] {CityEarthGenerator.Style.HORIZON_V3, CityEarthGenerator.Style.STREETS_V4};
         try (World world = new World()) {
             for (Place place : PLACES) {
                 double[][] cube = new double[2][9], far = new double[2][9];
                 for (int pass = -2; pass < 9; pass++) for (int k = 0; k < 2; k++) {
                     int style = pass + k & 1;
-                    double[] took = time(world, place, styles[style]);
+                    double[] took = time(world, place, style == 1);
                     if (pass < 0) continue;
                     cube[style][pass] = took[0];
                     far[style][pass] = took[1];
@@ -517,9 +579,10 @@ class CityStreetsBench {
         }
     }
 
-    private static double[] time(World world, Place place, CityEarthGenerator.Style style) throws Exception {
+    private static double[] time(World world, Place place, boolean streets) throws Exception {
         var cpu = ManagementFactory.getThreadMXBean();
-        CityEarthGenerator city = world.city(place, style);
+        CityEarthGenerator city = world.city(place, CityEarthGenerator.Style.STREETS_V4);
+        if (!streets) CityStyleFixtureTest.withoutStreets(city);
         double[] at = city.grid().toBlock(place.latitude, place.longitude), took = new double[2];
         int cx = (int) at[0] >> 4, cz = (int) at[1] >> 4, cy = city.surfaceY((int) at[0], (int) at[1]) >> 4, made = 0;
         patiently(() -> city.generate(cx + 40, cy, cz + 40));
@@ -529,7 +592,8 @@ class CityStreetsBench {
             patiently(() -> city.generate(x, level, z));
         }
         took[0] = (cpu.getCurrentThreadCpuTime() - began) / 1e6 / made;
-        CityEarthGenerator fresh = world.city(place, style);
+        CityEarthGenerator fresh = world.city(place, CityEarthGenerator.Style.STREETS_V4);
+        if (!streets) CityStyleFixtureTest.withoutStreets(fresh);
         patiently(() -> { fresh.farColumnCompact(1, (cx >> 1) + 30, (cz >> 1) + 30, new FarColumn()); return 0; });
         began = cpu.getCurrentThreadCpuTime();
         made = 0;

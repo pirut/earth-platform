@@ -823,6 +823,24 @@ class CityHomeTest {
         assertTrue(steps > 0 && dug > 0, steps + " steps, " + dug + " over ground dug away");
     }
 
+    @Test void aSlabRightOutsideADoorIsNoReasonToDig() {
+        Town town = new Town() {
+            // A lane along the front wall, half a block over the floor.
+            @Override public int land(int x, int z) { return 64; }
+            @Override public int footing(int x, int z) { return z < 0 ? 129 : 128; }
+            @Override public boolean carriageway(int x, int z) { return z < 0 && z > -7; }
+        };
+        CityBuilding home = town.add(1, 7, box(0, 0, 12, 11));
+        town.add(2, 7, box(-12, 0, 12, 24));
+        town.add(3, 7, box(12, 0, 12, 24));
+        town.add(4, 7, box(0, 11, 12, 11));
+        town.road(-40, -4, 60, -4, "residential");
+        assertEquals(64, home.bottom);
+        assertTrue(home.door().any(), "no front door");
+        assertEquals(CityHome.Way.LEVEL, home.porch().way());
+        assertEquals(64, home.porch().y(0));
+    }
+
     @Test void noHoleIsDugInALaneAndStepsOnlyWhereNothingElseWillDo() {
         for (boolean closed : new boolean[]{false, true}) for (int street : new int[]{65, 62}) {
             Town town = new Town() {
