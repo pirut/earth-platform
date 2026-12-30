@@ -389,6 +389,10 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean shaded;
         /** Whether forest v2 took the trees off the surface made last, and the near column last asked, with its own answer. */
         boolean cleared, nearCleared;
+        /** The same for whether the surface is the dwarf pine belt. */
+        boolean dwarfPines, nearDwarfPines;
+        /** The patch noise the belt was made with, for its mats afar. */
+        double dwarfPatch;
         /** Whether relief v3 lays a floe on the surface made last. */
         boolean floe;
         int nearX = Integer.MIN_VALUE, nearZ = Integer.MIN_VALUE, nearY, nearWater, nearSlope;
@@ -5950,14 +5954,25 @@ public class EarthGenerator extends SurfaceGenerator {
      * Whether forest v2 took the trees off a column, so that other mods' stay out too: what {@link #columnSurface} itself
      * found when it made the column's surface, remembered from the last one or made again.
      */
-    private boolean cleared(int x, int z) {
-        if (!forestV2 || cover == null || quick()) return false;
+    private boolean cleared(int x, int z) { return forestV2 && cover != null && !quick() && near(x, z).nearCleared; }
+
+    /** Whether forest v2 grows dwarf pine on a column, by the same surface as {@link #cleared}. */
+    private boolean dwarfPines(int x, int z) { return forestV2 && cover != null && !quick() && surfaceY(x, z) > SEA + EarthForestV2.DWARF_HEIGHT && near(x, z).nearDwarfPines; }
+
+    /** The land whose own trees forest v2 grows on a column, by its ecoregion and rain. */
+    private EarthRegionalWoods.Country country(int x, int z, Local local) { return EarthRegionalWoods.country(ecoregion(x, z), local.rain()); }
+
+    /** An even roll of a column's own for which of two tree kinds it holds, 0 to 99; the same at every level that samples it. */
+    private int kindRoll(int x, int z) { return (int) Math.floorMod(mix(x, 0x4B494E44L, z) >>> 20, 100); }
+
+    /** This thread's memo, holding what forest v2 found on the column. */
+    private ColumnMemo near(int x, int z) {
         int y = surfaceY(x, z), water = waterY(x, z);
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
         ColumnMemo memo = columnMemo.get();
         if (memo.nearX != x || memo.nearZ != z || memo.nearY != y || memo.nearWater != water || memo.nearSlope != slope)
             columnSurface(x, z, y, water, slope, 1, null);
-        return memo.nearCleared;
+        return memo;
     }
 
     /** A surface forest v2 takes the trees off, noted for {@link #cleared}. */
@@ -6015,7 +6030,7 @@ public class EarthGenerator extends SurfaceGenerator {
     private Surface columnSurface(int x, int z, int y, int water, int slope, int voxel, @Nullable ImageryGround imageryGround) {
         if (!forestV2) return mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         ColumnMemo memo = columnMemo.get();
-        memo.cleared = false;
+        memo.cleared = memo.dwarfPines = false;
         Surface made = mappedSurface(x, z, y, water, slope, voxel, imageryGround);
         if (voxel == 1 && !quick()) {
             memo.nearX = x;
@@ -6024,6 +6039,7 @@ public class EarthGenerator extends SurfaceGenerator {
             memo.nearWater = water;
             memo.nearSlope = slope;
             memo.nearCleared = memo.cleared;
+            memo.nearDwarfPines = memo.dwarfPines;
         }
         return made;
     }
@@ -6085,8 +6101,9 @@ public class EarthGenerator extends SurfaceGenerator {
                         + .32 * patches.getValue(x / 10.0, z / 10.0);
                 if (green > (local.rain() < 300 ? .25 : -.08)) {
                     Surface garden = forest(local, green, x, z, y, voxel, modded);
-                    return new Surface(plains, GRASS, DIRT, Math.min(10, garden.trees()), garden.spruce(),
+                    Surface planted = new Surface(plains, GRASS, DIRT, Math.min(10, garden.trees()), garden.spruce(),
                             garden.birch(), 70, 110, false, garden.broadleaf());
+                    return forestV2 ? ownKinds(planted, true, TOWN_TREES, x, z, local) : planted;
                 }
                 BlockState pavement = (roll < 12 ? Blocks.ANDESITE : Blocks.SMOOTH_STONE).defaultBlockState();
                 return new Surface(plains, pavement, STONE, 0, 0, 0, 0, 0, false);
@@ -6118,6 +6135,11 @@ public class EarthGenerator extends SurfaceGenerator {
             // Layered country already shows its own beds, so relief rock stays off it.
             Strata.Layers rock = quick() ? null : cachedStrata(x, z);
             if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
+            // Before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
+            if (forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick())) {
+                ColumnMemo memo = columnMemo.get();
+                if (memo.dwarfPines) covered = flatMats(covered, x, z, memo.dwarfPatch);
+            }
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
@@ -6448,6 +6470,87 @@ public class EarthGenerator extends SurfaceGenerator {
     }
 
     @Nullable private Surface covered(int code, int x, int z, int y, Local local, double steep, int roll, int slope, int voxel, ModdedBiomes modded) {
+        ColumnMemo memo = forestV2 ? columnMemo.get() : null;
+        if (memo != null) memo.dwarfPines = false;
+        Surface s = groundCovered(code, x, z, y, local, steep, roll, slope, voxel, modded);
+        if (memo == null || s == null || memo.dwarfPines) return s;
+        // The maps mostly call dwarf pine grass or bare ground, so over the last trees it follows warmth, slope and soil instead.
+        if (dwarfPinePatch(code, x, z, y, local, steep, s)) return dwarfPineBelt(patches.getValue(x / 31.0 + 9.4, z / 31.0 - 3.7), voxel, modded);
+        // Dry gum country is one biome under its woods and between them, or rain would stop at every glade.
+        if (s.biome() == savanna || s.biome() == windsweptSavanna) {
+            Holder<Biome> own = EarthRegionalWoods.gumBiome(country(x, z, local), local.rain(), modded, savanna, plains);
+            if (own != null) s = new Surface(own, s.top(), s.under(), s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub());
+        }
+        s = withoutBrownRash(s, code, x, z, y, local);
+        return ownKinds(s, code == WorldCoverSource.TREE_COVER || code == PARKLAND, treeRolls(code, y), x, z, local);
+    }
+
+    /**
+     * Podzol is conifers' litter: none lies on a mountain's open meadow, nor on open grass in the evergreen countries, whose
+     * woods have it in few patches tens of metres wide rather than column by column through the grass. Only soil is touched:
+     * dust over stone and cinder over lava are bare on purpose, as dry country and the Patagonian steppe are.
+     */
+    private Surface withoutBrownRash(Surface s, int code, int x, int z, int y, Local local) {
+        boolean wooded = code == WorldCoverSource.TREE_COVER && s.trees() > 0, brownTop = s.top() == PODZOL || s.top() == COARSE_DIRT;
+        if (!wooded && !brownTop || !brownTop && s.top() != GRASS
+                || code != WorldCoverSource.TREE_COVER && code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.MOSS_AND_LICHEN) return s;
+        ClimateZone zone = local.zone();
+        if (!s.under().is(Blocks.DIRT) || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.COLD_STEPPE) return s;
+        int eco = ecoregion(x, z);
+        if (eco == EarthRegionalWoods.PATAGONIAN_STEPPE) return s;
+        boolean evergreen = EarthRegionalWoods.evergreenGround(EarthRegionalWoods.country(eco, local.rain()));
+        if (!evergreen && (wooded || y - SEA <= EarthForestV2.DWARF_HEIGHT || local.temperature() <= EarthForestV2.DWARF_MEAN || !EarthForestV2.cold(zone))) return s;
+        BlockState top = wooded && patches.getValue(x / 95.0 - 61.3, z / 95.0 + 19.7) + 0.12 * patches.getValue(x / 17.0 + 3.1, z / 17.0 - 8.9) > BROWN_GROUND ? PODZOL : GRASS;
+        return top == s.top() ? s : new Surface(s.biome(), top, DIRT, s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), false);
+    }
+
+    /** Whether a thicket of dwarf pine stands on open ground, by {@link EarthRegionalWoods#dwarfPineStrength} and patches some tens of metres wide. */
+    private boolean dwarfPinePatch(int code, int x, int z, int y, Local local, double steep, Surface s) {
+        if (s.trees() > 0 && code == WorldCoverSource.TREE_COVER || bareRock(s.top()) || !customTrees()) return false;
+        double strength = EarthRegionalWoods.dwarfPineStrength(code, y - SEA, local, steep);
+        if (strength <= 0 || !EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return false;
+        double thicket = patches.getValue(x / 43.0 + 71.9, z / 43.0 - 20.3) + 0.35 * patches.getValue(x / 11.0 - 6.1, z / 11.0 + 44.7);
+        return thicket > 0.65 - 0.75 * strength;
+    }
+
+    /** The rock a steep mountain face shows, by {@link #faceRock}. */
+    private static boolean bareRock(BlockState top) { return top == STONE || top == ANDESITE || top == DIORITE || top == TUFF; }
+
+    /** The dwarf pine belt, noted for {@link #dwarfPines}: its mats, or from afar the grass {@link #flatMats} lays them on. */
+    private Surface dwarfPineBelt(double patch, int voxel, ModdedBiomes modded) {
+        ColumnMemo memo = columnMemo.get();
+        boolean flat = voxel >= EarthRegionalWoods.FLAT_MATS || quick();
+        memo.cleared = flat;
+        memo.dwarfPines = true;
+        memo.dwarfPatch = patch;
+        return flat ? EarthForestV2.dwarfBelt(modded, GRASS, DIRT) : EarthRegionalWoods.dwarfPineBelt(patch, modded.firClearing, GRASS, DIRT);
+    }
+
+    /**
+     * Dwarf pine as a wide voxel can show it. Knee-high mats fill too little of a voxel of 4 blocks or more to be drawn as trees:
+     * there the ground itself is dark, voxel by voxel, over as much of the belt as the mats cover, and nothing stands on it.
+     * Laid on what the relief left as grass, for near by no mat grows on its rock.
+     */
+    private Surface flatMats(Surface s, int x, int z, double patch) {
+        if (s.top() != GRASS || Math.floorMod(mix(x, 0x4D415453L, z) >>> 20, 100) >= EarthRegionalWoods.matShare(patch)) return s;
+        return new Surface(s.biome(), Blocks.SPRUCE_LEAVES.defaultBlockState(), DIRT, 0, 0, 0, 0, 0, false);
+    }
+
+    /** Patch noise over which the forest floor of evergreen countries is podzol. */
+    private static final double BROWN_GROUND = 0.62;
+
+    /** A forest v2 surface with the tree kinds whose leaves its regional species have; whatever takes its kinds from {@link #forest} needs it. */
+    private Surface ownKinds(Surface s, boolean woods, int most, int x, int z, Local local) {
+        if (s.trees() <= 0) return s;
+        // The birch tenths are gums only while gums may grow: without them they would be birch forest.
+        if (!customTrees()) return s.birch() > 0 && country(x, z, local).ownWoods()
+                ? new Surface(s.biome(), s.top(), s.under(), s.trees(), s.spruce(), 0, s.grass(), s.flowers(), s.ferns(), s.broadleaf(), s.scrub()) : s;
+        int eco = ecoregion(x, z);
+        return EarthRegionalWoods.mixed(s, EarthRegionalWoods.country(eco, local.rain()), local, eco == 0 ? Ecoregions.NONE : Ecoregions.get().biome(eco),
+                woods, kindRoll(x, z), most);
+    }
+
+    @Nullable private Surface groundCovered(int code, int x, int z, int y, Local local, double steep, int roll, int slope, int voxel, ModdedBiomes modded) {
         double t = local.temperature();
         ClimateZone zone = local.zone();
         boolean cliff = steep > 1.25;
@@ -6513,7 +6616,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (eco != 0 && ground && !cliff && level(steep, 0.4, x, z, voxel) && t >= 10) {
             int biome = Ecoregions.get().biome(eco);
             // Mangroves are left alone: dwarf mangrove a metre or two tall, as in Florida Bay, is the real forest there.
-            if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return covered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
+            if (biome == Ecoregions.MANGROVE && y <= SEA + 4) return groundCovered(WorldCoverSource.MANGROVES, x, z, y, local, steep, roll, slope, voxel, modded);
             if (biome == Ecoregions.FLOODED_GRASSLAND) {
                 // A frost-free marsh coast, as the Everglades' Florida Bay and Ten Thousand Islands: mangrove islands among the creeks.
                 if (mangroveClimate(local) && y <= SEA + 1 && patch > 0.4 && !horizonPreview() && lagoon(x, z, waterY(x, z), 1))
@@ -6537,9 +6640,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 // in the Carolinas' low country and on the Paraná delta.
                 // Not on a barrier island or the low strip behind a beach: open-sea coast stays coastal woods, not mud.
                 if (y < SEA + 40 && steep < 0.25 && patch > -0.2 && !seaWithin(x, z, BEACH_REACH, voxel) && floodplain(x, z))
-                    return stocked(new Surface(modded.bayou, patch > 0.5 ? MUD : GRASS, DIRT, 45, 0, 0, 260, 280, false), stand, reading);
+                    return stocked(new Surface(modded.bayou, patch > 0.5 ? MUD : GRASS, DIRT, 45, 0, forestV2 && country(x, z, local).gum() ? 9 : 0, 260, 280, false), stand, reading);
                 // Warm temperate savanna woods: tall pines standing apart over grass, as in the South's longleaf flatwoods.
-                if (biome == Ecoregions.TEMPERATE_GRASSLAND) return stocked(new Surface(plains, GRASS, DIRT, 30, 10, 0, 300, 320, false), stand, reading);
+                if (biome == Ecoregions.TEMPERATE_GRASSLAND && !(forestV2 && country(x, z, local).ownWoods())) return stocked(new Surface(plains, GRASS, DIRT, 30, 10, 0, 300, 320, false), stand, reading);
             }
         }
         // Boreal peatland, as the Hudson Bay Lowlands and the West Siberian mires: dark moss, peat and pools, a few small spruces.
@@ -6563,6 +6666,9 @@ public class EarthGenerator extends SurfaceGenerator {
                             s, local, steep, patch, carbon, openNeighbors, evergreen, modded,
                             GRASS, DIRT, PODZOL);
                     if (!forestV2) return wood;
+                    // Neither the edges' birches nor the slopes' spruces, nor autumn maples, belong among a country's own trees.
+                    boolean own = country(x, z, local).ownWoods();
+                    if (own) wood = new Surface(s.biome(), wood.top(), wood.under(), wood.trees(), s.spruce(), s.birch(), wood.grass(), wood.flowers(), wood.ferns(), s.broadleaf(), wood.scrub());
                     // Old growth's own trees are giants, too tall for a low stand; its ground stays. The stand may be
                     // measured beside a column with no reading of its own; where nothing is known, old growth stays.
                     double tall = wood.biome() == oldTaiga ? standHeight(x, z, voxel) : -1;
@@ -6570,7 +6676,7 @@ public class EarthGenerator extends SurfaceGenerator {
                         wood = new Surface(taiga, wood.top(), wood.under(), wood.trees(), wood.spruce(), wood.birch(), wood.grass(), wood.flowers(), wood.ferns(), wood.broadleaf(), wood.scrub());
                     if (reading < 0 || reading >= EarthForestV2.FULL) return wood;
                     // Low subpolar birch was made sparse by its height already.
-                    boolean sparse = (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && standHeight(x, z, voxel) <= 6;
+                    boolean sparse = !own && (zone == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) && standHeight(x, z, voxel) <= 6;
                     return sparse ? wood : EarthForestV2.thinned(wood, EarthForestV2.density(reading));
                 }
                 // Duff in patches, grass between, so from afar the slope stays green rather than speckled brown.
@@ -6662,7 +6768,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 boolean arid = hot || dry;
                 // Bare ground in wet lowlands is cleared land (quarries, airfields, building sites): it goes back to grass.
                 if (!arid && !cliff && steep < 0.7 && local.rain() > 700 && y < SEA + 300 && t > 0)
-                    return covered(WorldCoverSource.GRASSLAND, x, z, y, local, steep, roll, slope, voxel, modded);
+                    return groundCovered(WorldCoverSource.GRASSLAND, x, z, y, local, steep, roll, slope, voxel, modded);
                 if (arid && (cliff || steep > 0.9)) return new Surface(badlands, band(y), TERRACOTTA, 0, 0, 0, 0, 0, false);
                 // The Colorado Plateau's red rock: slickrock and red sand on the flats, as in Monument Valley.
                 if (arid && redRock(x, z)) {
@@ -6728,7 +6834,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // A snowfield's edge is ragged, melting back into the rock around it in tongues and patches rather than
                 // following the map's 10 m pixels.
                 double ragged = reliefV3 ? raggedness(x, z, voxel) : 1;
-                if (ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16))) return covered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
+                if (ragged > 0 && (patch < 0.1 - 1.35 * (1 - ragged) && snowEdge(x, z, voxel, 6) || patch < -0.3 - 0.95 * (1 - ragged) && snowEdge(x, z, voxel, 16))) return groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
                 // Below the snowline summer melts the winter's snow off a glacier's tongue, baring its ice: pale blue, with
                 // deep blue where it is cleanest and patches of old snow, as Perito Moreno's and Greenland's
                 // edges are, where all snow stood as one flat white. The line frays over the patches rather than
@@ -6763,7 +6869,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 // Mangroves grow only on tidal coasts; inland swamps mapped as mangrove, as in the Okavango, are freshwater marsh.
                 // Nor north or south of the mangroves' range, as on the Mississippi delta, unless the ecoregion is mangrove.
                 if (y > SEA + 12 || !mangroveClimate(local) && !mangroveEcoregion(x, z))
-                    return covered(WorldCoverSource.WETLAND, x, z, y, local, steep, roll, slope, voxel, modded);
+                    return groundCovered(WorldCoverSource.WETLAND, x, z, y, local, steep, roll, slope, voxel, modded);
                 return new Surface(mangroveSwamp, MUD, MUD, 45, 0, 0, 0, 0, false, Tree.MANGROVE);
             }
             case WorldCoverSource.MOSS_AND_LICHEN -> {
@@ -7082,7 +7188,10 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean snowy = above ? coldSnowy(x, z, local)
                 : local.temperature() < 0 && forest(local, patch, x, z, y, voxel, modded).biome().value().getBaseTemperature() < 0.15f;
         if (snowy) return opened(new Surface(snowyPlains, borealGround(GRASS, patch, x, z, voxel), DIRT, 0, 0, 0, 160, 170, false));
-        if (dwarf) return opened(EarthForestV2.dwarfBelt(modded, GRASS, DIRT));
+        if (dwarf) {
+            if (customTrees() && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return dwarfPineBelt(patch, voxel, modded);
+            return opened(EarthForestV2.dwarfBelt(modded, GRASS, DIRT));
+        }
         return opened(grassland(GRASS, x, z, y, above ? local : woodClimate(local), patch, moor, roll, null, true, voxel, modded));
     }
 
@@ -7832,9 +7941,19 @@ public class EarthGenerator extends SurfaceGenerator {
         if (cover == null) return -1;
         int code = groundCover(x, z, 1);
         if (code == WorldCoverSource.BUILT_UP || (code == WorldCoverSource.BARE && inTown(x, z, 1))) {
-            if (cities()) return 738; // The same upper bound as parkland.
+            if (cities()) return TOWN_TREES;
             code = townWild(x, z, 1);
         }
+        // Dwarf pine stands on ground the map calls open, with more attempts than any forest.
+        if (forestV2 && ground > SEA + EarthForestV2.DWARF_HEIGHT && EarthRegionalWoods.dwarfPines(ecoregion(x, z))) return -1;
+        return treeRolls(code, ground);
+    }
+
+    /** The most a town garden's trees may roll, the same upper bound as parkland. */
+    private static final int TOWN_TREES = 738;
+
+    /** The most a land cover's trees may roll, in 65536ths a column; -1 where it has no bound of its own. */
+    private int treeRolls(int code, int ground) {
         return switch (code) {
             case WorldCoverSource.SNOW_AND_ICE, WorldCoverSource.BARE ->
                     ground >= SEA + 300 ? 0 : ground > SEA + 4 ? 308 : 1383;
@@ -7844,7 +7963,8 @@ public class EarthGenerator extends SurfaceGenerator {
             case WorldCoverSource.WETLAND -> ground > SEA + 4 ? 70 : 1383;
             case WorldCoverSource.SHRUBLAND -> ground > SEA + 4 ? 922 : 1383;
             case WorldCoverSource.MANGROVES -> 1383;
-            case PARKLAND -> 738;
+            // On a mangrove coast parkland is mangrove too. Older worlds keep the bound their trees were planted by.
+            case PARKLAND -> forestV2 && ground <= SEA + 4 ? 1383 : TOWN_TREES;
             default -> -1;
         };
     }
@@ -7950,17 +8070,31 @@ public class EarthGenerator extends SurfaceGenerator {
         if (forestV1) {
             double steep = quick() ? 0.0 : broadSteep(x, z);
             int openNeighbors = forestEdgeOpen(x, z, 1);
-            RegionalTrees.Species species = EarthForestRules.chooseRegionalTreeV1(
+            if (forestV2) {
+                if (EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z)) return RegionalTrees.Species.DWARF_PINE;
+                var site = new EarthRegionalWoods.Site(local == null ? EarthRegionalWoods.Country.NONE : country(x, z, local), eco, ecoBiome, realm, local,
+                        coastal, sandy, lowland, steep, openNeighbors, surface.biome());
+                return EarthRegionalWoods.species(site, kind, chance, modulatedCanopy(x, z, 1));
+            }
+            return EarthForestRules.chooseRegionalTreeV1(
                     local == null ? null : local.zone(),
                     local == null ? Double.NaN : local.temperature(),
                     local == null ? Double.NaN : local.warmest(),
                     local == null ? Double.NaN : local.rain(),
                     local == null ? ClimateSource.NO_DATA : local.koppen(),
                     ecoBiome, realm, coastal, sandy, lowland, steep, openNeighbors, surface.biome(), kind, chance);
-            return forestV2 && species != null && EarthForestV2.tooTall(species, modulatedCanopy(x, z, 1)) ? null : species;
         }
         return chooseRegionalTree(local == null ? null : local.zone(), local == null ? Double.NaN : local.temperature(),
                 ecoBiome, realm, coastal, sandy, lowland, surface.biome(), kind, chance);
+    }
+
+    @Override protected boolean regionalLeavesByKind() { return forestV2; }
+
+    @Override protected boolean onlyNamedTrees(int x, int z) {
+        if (!forestV2 || cover == null || quick()) return false;
+        // Asked for every tree planted: rain only tells two countries apart, so the ecoregion alone answers nearly everywhere.
+        int eco = ecoregion(x, z);
+        return EarthRegionalWoods.country(eco, 0) != EarthRegionalWoods.Country.NONE || EarthRegionalWoods.dwarfPines(eco) && dwarfPines(x, z);
     }
 
     /**
@@ -8077,7 +8211,9 @@ public class EarthGenerator extends SurfaceGenerator {
     /** How tall the trees round a column stand, in metres; -1 where there is no map or it has no reading. */
     @Override protected int canopy(int x, int z) {
         // The tallest reading near a clearing is its neighbours' trees; no mod's tree grows in it for them.
-        return cleared(x, z) ? 0 : modulatedCanopy(x, z, 1);
+        if (cleared(x, z)) return 0;
+        // The canopy map reads nothing where dwarf pine stands, which is no reason to thin it.
+        return dwarfPines(x, z) ? Math.max(1, modulatedCanopy(x, z, 1)) : modulatedCanopy(x, z, 1);
     }
 
     @Override protected int farCanopy(int x, int z, int voxel) {
@@ -8236,6 +8372,15 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         if (oldGrowth(x, z, voxel) && local.zone() != ClimateZone.RAINFOREST && local.zone() != ClimateZone.TROPICAL_DRY)
             return new Surface(modded.oldGrowthConifer, patch > 0.3 ? PODZOL : GRASS, DIRT, 80, 8, 0, 110, 120, true);
+        if (forestV2) {
+            EarthRegionalWoods.Country country = country(x, z, local);
+            if (country.ownWoods()) {
+                // Pine plantations, as at Kaingaroa, stay what the forest type map says they are.
+                Surface planted = typed(local, patch, x, z, modded);
+                return planted != null && planted.spruce() >= 9 ? EarthRegionalWoods.plantation(planted)
+                        : EarthRegionalWoods.forest(country, local, patch, kindRoll(x, z), voxel >= 8 || quick(), modded, savanna, plains, GRASS, DIRT, PODZOL, MOSS);
+            }
+        }
         // Subpolar oceanic dwarf birch/scrub with measured low canopy (0..6 m) stays sparse/treeless even when forest types mark broadleaf.
         if (local.zone() == ClimateZone.SUBPOLAR_OCEANIC || subpolarOpen(local)) {
             double height = standHeight(x, z, voxel);

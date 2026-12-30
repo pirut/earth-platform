@@ -108,9 +108,9 @@ final class Vegetation {
     /** Drops cached tree chunks and ceilings when memory runs short. */
     void shedCaches() { trees.shedCaches(); }
 
-    /** Writes the trees in a box, for far terrain. */
-    void trees(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, TreeShape.Sink sink) {
-        trees.place(x0, y0, z0, x1, y1, z1, giantsOnly, sink);
+    /** Writes the trees in a box, for far terrain; {@code mats} is whether dwarf pine is drawn as a tree. */
+    void trees(int x0, int y0, int z0, int x1, int y1, int z1, boolean giantsOnly, boolean mats, TreeShape.Sink sink) {
+        trees.place(x0, y0, z0, x1, y1, z1, giantsOnly, mats, sink);
     }
 
     /**

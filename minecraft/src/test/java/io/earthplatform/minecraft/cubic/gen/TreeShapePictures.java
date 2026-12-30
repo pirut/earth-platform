@@ -60,6 +60,7 @@ class TreeShapePictures {
 
     private static Color colour(Block block) {
         if (block == Blocks.OAK_LEAVES) return new Color(0x6B8E2F);
+        if (block == Blocks.BIRCH_LEAVES) return new Color(0x6E9049);
         if (block == Blocks.SPRUCE_LEAVES) return new Color(0x45684A);
         if (block == Blocks.STRIPPED_BIRCH_LOG || block == Blocks.STRIPPED_BIRCH_WOOD) return new Color(0xD3C08A);
         if (block == Blocks.ACACIA_LOG || block == Blocks.ACACIA_WOOD) return new Color(0x6A645C);
