@@ -67,4 +67,10 @@ public interface ElevationLayer {
      * @param plan gives what {@link #plan} read for the tile, waiting for it if it is still on its way, or null
      */
     default boolean replaces(java.util.function.Supplier<Object> plan) { return false; }
+
+    /**
+     * Whether this layer {@link #replaces} most of the tiles it covers. What the layers before it would {@link #prefetch}
+     * then waits until its plan shows they are needed, rather than being downloaded for a tile that never uses it.
+     */
+    default boolean replacesMost() { return false; }
 }
