@@ -517,6 +517,7 @@ class CubicSettingsWorldDetailPinTest {
         if (!relief.isEmpty()) stamp = "relief=" + relief;
         if (!shore.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "shore=" + shore;
         if (!forest.isEmpty()) stamp += (stamp.isEmpty() ? "" : ",") + "forest=" + forest;
+        if (earth.levelLakes()) stamp += (stamp.isEmpty() ? "" : ",") + "hydrology=v4";
         earth.customTrees(true);
         assertEquals(stamp, earth.farFingerprint());
         earth.customTrees(false);
