@@ -6470,10 +6470,15 @@ public class EarthGenerator extends SurfaceGenerator {
 
     /** The rise per run over {@link #BROAD} blocks each way, in the units of a column's steepness. */
     double broadSteep(int x, int z) {
+        return steepOver(x, z, BROAD);
+    }
+
+    /** The rise per run over {@code reach} blocks each way, in the units of a column's steepness. */
+    private double steepOver(int x, int z, int reach) {
         GlobalElevation dem = elevation[zoom(1)];
-        double dx = dem.metres(x + 0.5 + BROAD, z + 0.5) - dem.metres(x + 0.5 - BROAD, z + 0.5);
-        double dz = dem.metres(x + 0.5, z + 0.5 + BROAD) - dem.metres(x + 0.5, z + 0.5 - BROAD);
-        return (Math.abs(dx) + Math.abs(dz)) / BROAD / 2.4;
+        double dx = dem.metres(x + 0.5 + reach, z + 0.5) - dem.metres(x + 0.5 - reach, z + 0.5);
+        double dz = dem.metres(x + 0.5, z + 0.5 + reach) - dem.metres(x + 0.5, z + 0.5 - reach);
+        return (Math.abs(dx) + Math.abs(dz)) / reach / 2.4;
     }
 
     /**
@@ -7262,8 +7267,14 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean cliff = steep > 1.25;
         // Rock breaks out of steep slopes in outcrops and ledges a few metres across, more of it the steeper they are,
         // rather than in single blocks speckled through the cover. Evaluated lazily only when steep > 0.8.
-        double crag = steep > 0.8 ? patches.getValue(x / 11.0 + 3.3, z / 11.0 - 9.1) : 0.0;
-        BlockState rocky = steep > 0.8 && crag < (steep - 0.8) * 1.6 - 0.2 ? STONE : null;
+        // On forest v2's thin mountain turf and lichen they follow the slope over a few blocks: by each column's own step,
+        // stone and grass took turns along every terrace. Ground with hardly any step is left alone, and a quick stand-in
+        // reads no finer heights than its own level's.
+        double ribs = forestV2 && voxel < BROAD && steep > 0.4 && !quick()
+                && (code == WorldCoverSource.MOSS_AND_LICHEN || code == WorldCoverSource.GRASSLAND && thinTurf(local, y) > 0)
+                ? steepOver(x, z, RIB) * OPEN_RIBS : steep;
+        double crag = ribs > 0.8 || steep > 0.8 ? patches.getValue(x / 11.0 + 3.3, z / 11.0 - 9.1) : 0.0;
+        BlockState rocky = ribs > 0.8 && crag < (ribs - 0.8) * 1.6 - 0.2 ? STONE : null;
         // Patches tens of metres across: clearings, rock and scree that the 10 m map averages away.
         // Warped, with a finer layer and a grain-by-grain jitter, so the patches are ragged and their edges break up,
         // rather than one smooth noise whose contours read as a maze of hard-edged blobs from above.
@@ -7585,6 +7596,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (cliff || rocky != null && t < -2) return rock(x, z, y, voxel);
                 if (moor) return moor(code, x, z, local, patch, roll, rocky, voxel, modded);
                 BlockState top = rocky != null ? rocky : patch > 0.2 ? MOSS : roll < 30 ? GRAVEL : GRASS;
+                if (forestV2 && rocky == null) top = grit(x, z, voxel) ? GRAVEL : patch > 0.2 ? MOSS : GRASS;
                 // Arctic tundra lies under snow; high mountain lichen fields, warm for a few weeks each summer, mostly do not.
                 boolean snowy = coldSnowy(x, z, local);
                 return new Surface(snowy ? snowyPlains : modded.tundra, top, DIRT, 0, 0, 0, top == GRASS ? 200 : 0, top == GRASS ? 230 : 0, false);
@@ -7854,14 +7866,17 @@ public class EarthGenerator extends SurfaceGenerator {
         // How much of the ground a pixel or three of the map away is something else, read on a lattice so that neighbours share it.
         CoverMemo memo = coverMemo.get();
         double metres = iceMetres(x, z);
+        // Forest v2 asks once for a whole patch of columns, so that rock comes through in groups and not as single stones.
+        long at = forestV2 ? patchOfColumns(x, z, voxel) : (long) x << 32 | z & 0xFFFFFFFFL;
+        int px = (int) (at >> 32), pz = (int) at;
         int other = 0;
         for (int k = 0; k < 8; k++) {
             double reach = Math.max((k & 1) == 0 ? 12 / metres : 30 / metres, voxel);
-            int beside = cover(memo, Math.floorDiv(x + (int) Math.round(RING_X[k] * reach), TURF_CELL) * TURF_CELL + TURF_CELL / 2,
-                    Math.floorDiv(z + (int) Math.round(RING_Z[k] * reach), TURF_CELL) * TURF_CELL + TURF_CELL / 2, voxel);
+            int beside = cover(memo, Math.floorDiv(px + (int) Math.round(RING_X[k] * reach), TURF_CELL) * TURF_CELL + TURF_CELL / 2,
+                    Math.floorDiv(pz + (int) Math.round(RING_Z[k] * reach), TURF_CELL) * TURF_CELL + TURF_CELL / 2, voxel);
             if (beside == WorldCoverSource.BARE || beside == WorldCoverSource.SNOW_AND_ICE) other++;
         }
-        BlockState top = MountainGround.turf(patches::getValue, x, z, thin, other / 8.0, (mix(x, 0x54555246L, z) >>> 11) * 0x1.0p-53, voxel);
+        BlockState top = MountainGround.turf(patches::getValue, px, pz, thin, other / 8.0, (mix(px, 0x54555246L, pz) >>> 11) * 0x1.0p-53, voxel);
         if (top == null) {
             Surface bare = groundCovered(WorldCoverSource.BARE, x, z, y, local, steep, roll, slope, voxel, modded);
             return bare == null ? s : bare;
@@ -7870,6 +7885,49 @@ public class EarthGenerator extends SurfaceGenerator {
         int left = thin > 0.5 ? 0 : s.trees();
         return new Surface(s.biome(), top, DIRT, left, s.spruce(), s.birch(), top == GRASS ? s.grass() / 2 : 0, top == GRASS ? s.flowers() / 2 : 0, false, s.broadleaf());
     }
+
+    /**
+     * The column that answers for a forest v2 patch of ground, as x in the high half and z in the low: the nearest of
+     * one point thrown into each cell two and a half voxels wide, so that patches are ragged and lie in no rows. With an
+     * answer to each column, single stones lay among the grass like the squares of a chessboard.
+     * The 3 by 3 search can miss the nearest point in about one column in 100,000, always the same way.
+     */
+    private long patchOfColumns(int x, int z, int voxel) {
+        double cell = 2.5 * voxel;
+        int cx = (int) Math.floor(x / cell), cz = (int) Math.floor(z / cell);
+        double nearest = Double.MAX_VALUE, px = x, pz = z;
+        for (int i = cx - 1; i <= cx + 1; i++) for (int j = cz - 1; j <= cz + 1; j++) {
+            long h = mix(i, 0x54555250L, j);
+            double atX = (i + (h >>> 40) * 0x1.0p-24) * cell, atZ = (j + (h >>> 16 & 0xFFFFFF) * 0x1.0p-24) * cell;
+            double far = (atX - x) * (atX - x) + (atZ - z) * (atZ - z);
+            if (far < nearest) {
+                nearest = far;
+                px = atX;
+                pz = atZ;
+            }
+        }
+        return (long) Math.floor(px) << 32 | (long) Math.floor(pz) & 0xFFFFFFFFL;
+    }
+
+    /**
+     * Whether grit lies on a lichen field, from noise in world coordinates, so that near and far have it at the same places.
+     * Its fine part, which only roughens the edges, fades out where the voxels are too coarse to show it, and from voxels
+     * of 8 blocks out its patches widen with them, as turf's marks do, or they would be single voxels.
+     */
+    private boolean grit(int x, int z, int voxel) {
+        double fine = voxel <= 1 ? 0.35 : voxel == 2 ? 0.25 : 0;
+        double wide = MountainGround.mark(GRIT_WIDE, voxel);
+        double lies = patches.getValue(x / wide - 27.3, z / wide + 41.9);
+        if (fine > 0) lies += fine * patches.getValue(x / 5.0 + 63.1, z / 5.0 - 17.4);
+        return lies > GRIT_LIES;
+    }
+
+    /** The width in blocks of the noise grit follows, and the value it must pass for grit to lie, about one column in five. */
+    private static final double GRIT_WIDE = 26, GRIT_LIES = 0.42;
+
+    /** Blocks each way over which forest v2 takes the slope that lays rock ribs, and what it is raised by to show as much rock. */
+    private static final int RIB = 4;
+    private static final double OPEN_RIBS = 1.18;
 
     /** Blocks between the points at which turf looks for rock round it. */
     private static final int TURF_CELL = 8;

@@ -56,6 +56,75 @@ class EarthForestLooksTest {
         }
     }
 
+    /** A grain to each column set single stones among the grass of a mountain's lichen fields, like a chessboard. */
+    @Test void gritOnLichenFieldsLiesInGroups() throws Exception {
+        try (Forest field = new Forest(46.61, 12.30, 0, 8, 1400, ClimateSource.DFC, WorldCoverSource.MOSS_AND_LICHEN,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            for (int voxel = 1; voxel <= 32; voxel *= 2) {
+                int[] older = grit(field, field.generator(1, (cx, cz) -> 12), voxel), newer = grit(field, field.generator(2, (cx, cz) -> 12), voxel);
+                assertTrue(newer[0] > 500 && newer[0] < 2000, "grit " + newer[0] + " of 4096 at voxel " + voxel);
+                assertTrue(older[1] * 4 > older[0], "a grain to each column: " + older[1] + " of " + older[0]);
+                assertTrue(newer[1] * 100 <= newer[0] * 12, "ones and twos at voxel " + voxel + ": " + newer[1] + " of " + newer[0]);
+            }
+        }
+    }
+
+    /** Grit that each size of voxel rolled anew agreed near and far only by chance, and moved as detail loaded. */
+    @Test void gritLiesAtTheSamePlacesNearAndFar() throws Exception {
+        try (Forest field = new Forest(46.61, 12.30, 0, 8, 1400, ClimateSource.DFC, WorldCoverSource.MOSS_AND_LICHEN,
+                (dx, dz) -> EarthForestPlacementTest.HEIGHT, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = field.generator(2, (cx, cz) -> 12);
+            for (int voxel = 2; voxel <= 4; voxel *= 2) {
+                int near = 0, far = 0, same = 0, places = 0;
+                for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
+                    int bx = field.x + x * 8, bz = field.z + z * 8;
+                    boolean fine = isGrit(earth, bx, bz, 1), coarse = isGrit(earth, bx, bz, voxel);
+                    near += fine ? 1 : 0;
+                    far += coarse ? 1 : 0;
+                    same += fine == coarse ? 1 : 0;
+                    places++;
+                }
+                String found = " near " + near + ", far " + far + ", same " + same + " of " + places;
+                assertTrue(near * 100 > places * 14 && near * 100 < places * 28, "about one column in five near by:" + found);
+                assertTrue(far * 100 > places * 12 && far * 100 < places * 28, "and about as many at voxel " + voxel + ":" + found);
+                assertTrue(same * 100 > places * 90, "at the same places at voxel " + voxel + ":" + found);
+            }
+        }
+    }
+
+    private static boolean isGrit(EarthGenerator earth, int x, int z, int voxel) {
+        return earth.surface(x, z, earth.surfaceY(x, z), Integer.MIN_VALUE, 0, voxel, null).top().is(Blocks.GRAVEL);
+    }
+
+    /** Gravel in 64 by 64 voxels, and how much of it lies in groups of one or two clear of the edge. */
+    private static int[] grit(Forest at, EarthGenerator earth, int voxel) {
+        boolean[] grit = new boolean[64 * 64], seen = new boolean[64 * 64];
+        for (int z = 0; z < 64; z++) for (int x = 0; x < 64; x++) {
+            int bx = at.x + x * voxel, bz = at.z + z * voxel;
+            grit[z * 64 + x] = earth.surface(bx, bz, earth.surfaceY(bx, bz), Integer.MIN_VALUE, 0, voxel, null).top().is(Blocks.GRAVEL);
+        }
+        int all = 0, few = 0;
+        for (int start = 0; start < grit.length; start++) {
+            if (!grit[start] || seen[start]) continue;
+            var group = new java.util.ArrayList<>(java.util.List.of(start));
+            seen[start] = true;
+            boolean edge = false;
+            for (int k = 0; k < group.size(); k++) {
+                int x = group.get(k) % 64, z = group.get(k) / 64;
+                edge |= x == 0 || z == 0 || x == 63 || z == 63;
+                for (int[] d : new int[][] {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                    int nx = x + d[0], nz = z + d[1], to = nz * 64 + nx;
+                    if (nx < 0 || nz < 0 || nx >= 64 || nz >= 64 || seen[to] || !grit[to]) continue;
+                    seen[to] = true;
+                    group.add(to);
+                }
+            }
+            all += group.size();
+            if (group.size() < 3 && !edge) few += group.size();
+        }
+        return new int[] {all, few};
+    }
+
     /** Trees near the tundra line have snow under them exactly where the grass beside them has, with either forest and without. */
     @Test void nearTundraWoodsHaveSnowWhereTheOpenGroundHas() throws Exception {
         // Latitude, yearly mean, warmest quarter, and whether that ground is white.
