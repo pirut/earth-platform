@@ -357,8 +357,10 @@ final class CityStreets {
         double at(Road road, double x, double z, double here) {
             int i = 0;
             while (i < pieces.length - 1 && !same(pieces[i], road)) i++;
-            double along = Math.hypot(x - road.x(), z - road.z()), piece = Math.hypot(road.endX() - road.x(), road.endZ() - road.z());
-            double s = from[i] + (turned[i] ? piece - along : along);
+            double dx = road.endX() - road.x(), dz = road.endZ() - road.z(), piece = Math.hypot(dx, dz);
+            // Round a joint a piece reaches past its end, where the deck goes on climbing.
+            double along = ((x - road.x()) * dx + (z - road.z()) * dz) / piece;
+            double s = Math.clamp(from[i] + (turned[i] ? piece - along : along), 0, length);
             double run = Math.min(Double.isNaN(banks[0]) ? 100 : s, Double.isNaN(banks[1]) ? 100 : length - s);
             double base = Double.isNaN(banks[0]) || Double.isNaN(banks[1]) ? here
                     : Math.max(here, banks[0] + Math.clamp(s / length, 0, 1) * (banks[1] - banks[0]));
@@ -386,9 +388,9 @@ final class CityStreets {
 
     /**
      * The height of a bridge's deck. It runs from bank to bank, rises one block in five to the height of its layer, and is
-     * clear of the streets below it over all of their carriageways.
+     * clear of the streets below it over all of their carriageways. {@code px} and {@code pz} are the nearest point of its middle.
      */
-    double deck(Field field, Road road, double x, double z) { return deck(road).at(road, x, z, field.at(x, z)); }
+    double deck(Field field, Road road, double x, double z, double px, double pz) { return deck(road).at(road, x, z, field.at(px, pz)); }
 
     private Deck deck(Road road) {
         Deck known = decks.get(road);

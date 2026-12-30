@@ -221,7 +221,8 @@ final class CityPlan {
                 if (pads != null && pads[i] != null) plan.cell(i & 15, i >> 4).pad = pads[i];
                 Cell c = plan.cells[i];
                 if (c == null) continue;
-                if (c.bridge != null) c.deckLevel = streets.deck(field, c.bridge.road, c.bridge.px, c.bridge.pz);
+                if (c.bridge != null) c.deckLevel = streets.deck(field, c.bridge.road, x0 + (i & 15)*step + half, z0 + (i >> 4)*step + half,
+                        c.bridge.px, c.bridge.pz);
                 if (c.grade == null) continue;
                 if (entrances != null && entrances[i] != null)
                     c.grade.door(2*entrances[i][0] - 1 - entrances[i][1], 2*entrances[i][0] + entrances[i][1]);

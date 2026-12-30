@@ -492,6 +492,46 @@ class CityStreetsTest {
         assertTrue(lawns > 20, "graded lawns to compare: " + lawns);
     }
 
+    @Test void slabsCountForTheHighestBlockOfAChunk() {
+        var town = new Town(FLAT, "Italy", new Features(List.of(), List.of(road(-60, 8, 220, 8, "minor", false, true, "Italy"))));
+        int slabs = 0;
+        for (int cx = 0; cx < 8; cx++) {
+            var plan = town.plan(cx, 0, 0);
+            int most = Integer.MIN_VALUE;
+            for (var cell : plan.cells) if (cell != null) most = Math.max(most, highest(cell, 64));
+            assertEquals(most, plan.highest, "chunk " + cx);
+            if (most == 65) slabs++;
+        }
+        assertTrue(slabs > 0, "a chunk whose highest block is a kerb");
+    }
+
+    @Test void kerbComesDownBeforeTheFronts() {
+        List<Building> rows = new ArrayList<>();
+        for (int i = -4; i < 6; i++) for (int side = -1; side <= 1; side += 2) for (int back = 0; back < 3; back++)
+            rows.add(house(rows.size() + 1, side * (30 + back * 46) - 20, i * 40, 40, 40, 18));
+        var cells = new Town(FLAT, "Australia", new Features(rows, List.of(road(0, -200, 0, 300, "minor", false, true, "Australia")))).area(0, 0, 10, 52);
+        int kerbs = 0;
+        for (int z = 0; z < 52; z++) {
+            assertEquals(128, halves(cells[9][z]), "at the front, " + z);
+            if (halves(cells[6][z]) == 129) kerbs++;
+        }
+        assertTrue(kerbs > 20, "kerbs to come down from: " + kerbs);
+    }
+
+    @Test void bridgeClimbsBetweenItsLayers() {
+        List<Road> roads = new ArrayList<>(List.of(road(-100, 32, 0, 32, "primary", false, true, "Italy"), road(180, 32, 280, 32, "primary", false, true, "Italy")));
+        for (double[] part : new double[][] {{0, 60, 1}, {60, 120, 2}, {120, 180, 1}})
+            roads.add(new Road(part[0], 32, part[1], 32, "primary", false, true, false, (int) part[2], part[0], 180 - part[1], info("Italy", true)));
+        var cells = new Town(FLAT, "Italy", new Features(List.of(), roads)).area(-16, 16, 208, 32);
+        int most = 0;
+        for (int x = 1; x < 208; x++) {
+            int here = halves(cells[x][16]), last = halves(cells[x - 1][16]);
+            assertTrue(Math.abs(here - last) <= 2, "step at " + (x - 16) + ": " + last + " to " + here);
+            most = Math.max(most, here);
+        }
+        assertTrue(most >= 2 * 73, "" + most);
+    }
+
     @Test void pathThroughAParkIsOnlyAPath() {
         int[] flags = new int[160 * 160];
         for (int z = 60; z < 97; z++) for (int x = 60; x < 97; x++) flags[z * 160 + x] = CityWaterfront.GRASS;
