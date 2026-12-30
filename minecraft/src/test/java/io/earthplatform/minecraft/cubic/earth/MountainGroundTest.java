@@ -324,11 +324,12 @@ class MountainGroundTest {
      * A lone summit 3000 m over its foot in mapped rock of each kind, round or on an oval ridge. The map calls Etna mixed sediment and
      * Taranaki loose sediment; Elbrus stands in gneiss and Orizaba in limestone, but so do the Dachstein and Athos, which are not round.
      */
-    @Test void aConeIsLavaUnlessItsRockIsHardAndItsRingUneven() throws Exception {
+    @Test void aConeIsLavaWhereAVolcanoIsListed() throws Exception {
         record Case(String like, double lat, double lon, Set<Integer> rock, double oval, boolean lava) {}
         Set<Integer> hard = Set.of(EarthMaps.CARBONATE, EarthMaps.METAMORPHIC);
         for (Case c : List.of(new Case("Etna", 37.75, 14.99, Set.of(EarthMaps.MIXED_SEDIMENTARY), 0.36, true), new Case("Taranaki", -39.30, 174.06, Set.of(EarthMaps.SEDIMENT), 0.36, true),
-                new Case("Dachstein", 47.475, 13.606, hard, 0.36, false), new Case("Elbrus", 43.35, 42.44, hard, 0.05, true)))
+                new Case("Dachstein", 47.475, 13.606, hard, 0.05, false), new Case("Elbrus", 43.353, 42.439, hard, 0.36, true),
+                new Case("Kinabalu", 6.075, 116.558, Set.of(EarthMaps.MIXED_SEDIMENTARY), 0.05, false)))
             try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, c.lat, c.lon, (dx, dz) -> {
                 double r = Math.max(1, Math.hypot(dx, dz));
                 return 500 + Math.max(0, 3200 - 0.35 * r * (1 + c.oval * (dx * dx - dz * dz) / (r * r)));
@@ -359,28 +360,88 @@ class MountainGroundTest {
             }
     }
 
-    /** Orizaba stands in mapped limestone: faces too steep for its ice are lava, not pale rock. */
+    /** One mountain gets one answer: whole, with no straight edge where the old search's cells met, from every home and in both kinds of map. */
+    @Test void aConeGetsOneAnswerInEveryWorld() throws Exception {
+        for (double[] at : new double[][] {{19.030, -97.268}, {-16.817, -179.967}})
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, at[0], at[1], (dx, dz) -> {
+                double r = Math.max(1, Math.hypot(dx, dz));
+                return 500 + Math.max(0, 3200 - 0.35 * r * (1 + 0.36 * (dx * dx - dz * dz) / (r * r)));
+            }, (dx, dz) -> WorldCoverSource.BARE)) {
+                for (EarthSettings home : List.of(EarthSettings.at(at[0], at[1]), EarthSettings.at(0, 0), EarthSettings.at(37.7, -122.4), EarthSettings.at(51, 0),
+                        EarthSettings.at(at[0], at[1], io.earthplatform.geography.globe.BteDymaxionProjection.PROJECTION_ID))) {
+                    EarthGenerator earth = new EarthGenerator(1234L, EarthShorelineTest.biomes, home, world.tiles, world.cover, null, null), again = new EarthGenerator(1234L, EarthShorelineTest.biomes, home, world.tiles, world.cover, null, null);
+                    for (EarthGenerator e : List.of(earth, again)) { e.enableAlpineFaces(); e.data(null, true, true); e.enableReliefV3(); }
+                    int[] top = earth.block(at[0], at[1]);
+                    int x0 = top[0], z0 = top[1];
+                    int[] north = earth.block(at[0] + 0.01, at[1]);
+                    double metres = 0.01 * Volcanoes.DEGREE / Math.hypot(north[0] - x0, north[1] - z0);
+                    int inside = 0, lava = 0, outside = 0, strays = 0, border = 0, borderTurns = 0;
+                    int step = Math.max(1, (int) (130 / metres)), reach = (int) (8000 / metres);
+                    List<int[]> asked = new ArrayList<>();
+                    for (int x = -reach; x <= reach; x += step) for (int z = -reach; z <= reach; z += step) asked.add(new int[] {x0 + x, z0 + z});
+                    boolean[] first = new boolean[asked.size()];
+                    for (int i = 0; i < first.length; i++) {
+                        int[] p = asked.get(i);
+                        first[i] = earth.cone(p[0], p[1]);
+                        double r = Math.hypot(p[0] - x0, p[1] - z0) * metres;
+                        if (r < 3400) { inside++; if (first[i]) lava++; }
+                        if (r > 6200) { outside++; if (first[i]) strays++; }
+                    }
+                    // The other way round and on many threads.
+                    boolean[] second = new boolean[first.length];
+                    IntStream.range(0, first.length).parallel().forEach(i -> { int[] p = asked.get(first.length - 1 - i); second[first.length - 1 - i] = again.cone(p[0], p[1]); });
+                    assertArrayEquals(first, second);
+                    int cell = Math.floorDiv(x0, 1024) * 1024;
+                    for (int x = cell - 2048; x <= cell + 3072; x += 1024) for (int d = -reach; d < reach; d += 3) {
+                        if (Math.hypot(x - x0, d) * metres > 3800) continue;
+                        border++;
+                        if (earth.cone(x - 1, z0 + d) != earth.cone(x, z0 + d)) borderTurns++;
+                    }
+                    String seen = Arrays.toString(at) + " from home " + home.latitude() + ", " + metres + " m a block: lava " + lava + " of " + inside + ", outside " + strays + " of " + outside + ", at cell borders " + borderTurns + " of " + border;
+                    System.out.println("one cone, " + seen);
+                    assertTrue(inside > 1000 && lava == inside && strays == 0 && border > 100 && borderTurns == 0, seen);
+                }
+            }
+    }
+
+    /** Orizaba stands in mapped limestone: ground too steep for its ice is lava, with real slopes and at every level, not speckled with pale rock. */
     @Test void facesThroughAConesIceAreLavaToo() throws Exception {
         assertEquals(EarthMaps.CARBONATE, EarthMaps.get().rock(19.03, -97.27));
-        for (boolean round : new boolean[] {true, false})
-            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 19.03, -97.27, (dx, dz) -> {
-                double r = Math.max(1, Math.hypot(dx, dz));
-                return 1500 + Math.max(0, 4000 - 0.42 * r * (1 + (round ? 0 : 0.36) * (dx * dx - dz * dz) / (r * r))) + 45 * Math.sin(dx / 25);
+        List<String> wrong = new ArrayList<>();
+        for (int degrees : new int[] {42, 46, 50, 54, 58, 62})
+            try (var world = new EarthShorelineTest.SyntheticWorld(EarthShorelineTest.biomes, 19.03, -97.268, (dx, dz) -> {
+                double steep = Math.tan(Math.toRadians(degrees));
+                return Math.max(500, 5600 - steep * Math.hypot(dx, dz) + 3 * Math.sin(dz / 9.0) * Math.sin(dx / 11.0));
             }, (dx, dz) -> WorldCoverSource.SNOW_AND_ICE)) {
                 EarthGenerator earth = world.generator;
                 earth.enableAlpineFaces();
                 earth.data(null, true, true);
                 earth.enableReliefV3();
-                int pale = 0, dark = 0;
-                for (int dx = -1000; dx < 1000; dx += 11) for (int dz = -1000; dz < 1000; dz += 97) {
-                    Surface s = earth.surface(world.homeX + dx, world.homeZ + dz, EarthGenerator.SEA + 5000, EarthGenerator.DRY, 9, 1, null);
-                    if (s.under().is(Blocks.SMOOTH_BASALT)) dark++; else if (s.under().is(Blocks.DIORITE)) pale++;
+                for (int level = 0; level <= 3; level++) {
+                    int dark = 0, streak = 0, pale = 0, ice = 0, turns = 0, pairs = 0;
+                    Map<String, Integer> tops = new java.util.TreeMap<>();
+                    for (int cx = 0; cx < Math.max(2, 16 >> level); cx++) for (int cz = 0; cz < Math.max(1, 4 >> level); cz++) {
+                        FarColumn column = new FarColumn();
+                        earth.farColumnCompact(level, (world.homeX + 600 >> 4 + level) + cx, (world.homeZ + 100 >> 4 + level) + cz, column);
+                        int[] kind = new int[256];
+                        for (int cell = 0; cell < 256; cell++) {
+                            Block top = column.packet.block(cell & 15, column.packet.top(cell, s -> !s.isAir()), cell >> 4).getBlock();
+                            tops.merge(top.toString(), 1, Integer::sum);
+                            if (top == Blocks.SMOOTH_BASALT || top == Blocks.BASALT) { dark++; kind[cell] = 1; }
+                            else if (top == Blocks.STONE || top == Blocks.ANDESITE || top == Blocks.TUFF) { streak++; kind[cell] = 2; }
+                            else if (top == Blocks.DIORITE || top == Blocks.CALCITE) { pale++; kind[cell] = 3; }
+                            else ice++;
+                            if ((cell & 15) > 0 && kind[cell] > 0 && kind[cell - 1] > 0) { pairs++; if (kind[cell] != kind[cell - 1]) turns++; }
+                        }
+                    }
+                    // The glacier's own pale ice and debris are calcite and diorite too: a few flecks of them, and none where no ice is left.
+                    int rock = dark + streak;
+                    String seen = degrees + " degrees, voxel " + (1 << level) + ": rock " + rock + ", ice " + ice + ", dark " + dark + ", grey " + streak + ", pale " + pale + ", turns " + turns + " of " + pairs + " " + tops;
+                    System.out.println("faces through ice, " + seen);
+                    if (degrees >= 50 && (rock == 0 || dark < 0.9 * rock) || pale > (ice == 0 ? 0 : 0.01 * (rock + ice)) || turns > 0.4 * pairs || degrees >= 50 && turns > 0.1 * pairs) wrong.add(seen);
                 }
-                String seen = (round ? "round" : "uneven") + ": lava " + dark + ", pale " + pale;
-                System.out.println("faces through ice, " + seen);
-                // A block or two of grey ice is left on the glacier itself.
-                assertTrue(round ? dark > 300 && pale < 0.01 * dark : pale > 300 && dark == 0, seen);
             }
+        assertEquals(List.of(), wrong);
     }
 
     /** Basalt of 40 to 50 degrees: as much of it is dark far off as close by. */
@@ -399,8 +460,8 @@ class MountainGroundTest {
                 earth.enableReliefV3();
                 double near = 0;
                 StringBuilder seen = new StringBuilder("rise " + rise);
-                for (int level = 0; level <= 3; level++) {
-                    int side = 256 >> level, dark = 0, turns = 0;
+                for (int level = 0; level <= 5; level++) {
+                    int side = Math.max(32, 256 >> level), dark = 0, turns = 0;
                     boolean[] wall = new boolean[side * side];
                     for (int k = 0; k < (side / 16) * (side / 16); k++) {
                         FarColumn column = new FarColumn();

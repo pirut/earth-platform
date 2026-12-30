@@ -178,7 +178,9 @@ final class MountainGround {
     static boolean steepBasalt(Noise noise, int x, int z, double slope, int voxel) {
         double share = (slope - 0.84) / 0.36;
         if (share <= 0 || share >= 1) return share >= 1;
-        return 0.5 + (voxel > 8 ? 0 : 0.5 * noise.at(x / STEEP_PATCH + 71.6, z / STEEP_PATCH - 12.9)) < share;
+        // One place at every level up to 16-block voxels; beyond, a patch of 48 blocks is too small to see, and wider ones keep the share.
+        double wide = Math.max(STEEP_PATCH, 3.0 * voxel);
+        return 0.5 + 0.5 * noise.at(x / wide + 71.6, z / wide - 12.9) < share;
     }
 
     /**

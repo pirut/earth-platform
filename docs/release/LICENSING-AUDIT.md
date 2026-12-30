@@ -20,6 +20,7 @@ First checked on 2026-10-13 against the cubic engine branch (PR #2) and the feat
 | RESOLVE Ecoregions 2017 (PR #14) | OK | CC BY 4.0; credited with the citation, and the derived raster noted |
 | Meta/WRI canopy height maps v2 (build 70) | OK | CC BY 4.0, on the Registry of Open Data on AWS; credited, changes noted. New runtime host `dataforgood-fb-data.s3.amazonaws.com` |
 | Rock map from GLiM via HydroATLAS (build 70) | OK | HydroATLAS CC BY 4.0, gridded GLiM CC BY 3.0; both credited, derived raster noted. The full-detail GLiM polygons state no license and are not used |
+| Volcano list from Wikidata (PR #460) | OK | CC0 1.0; credited, what is left out is noted. Coordinates only, bundled; nothing is fetched while the game runs |
 | Red ground map from NASA Blue Marble (build 70) | OK | Public domain; credited, no-endorsement line |
 | Soil carbon map from ISRIC SoilGrids 2.0 (build 70) | OK | CC BY 4.0; credited, derived raster noted |
 | Copernicus GLO-30 elevation fill (PR #22) | OK | Same license as the bundled crop; credited with the liability and no-endorsement lines |

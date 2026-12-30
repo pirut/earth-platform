@@ -785,6 +785,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 + (cover == null ? "" : ". " + Ecoregions.ATTRIBUTION)
                 + (canopy == null ? "" : ". " + CanopySource.ATTRIBUTION)
                 + (maps == null ? "" : ". " + EarthMaps.ATTRIBUTION)
+                + (reliefV3 ? ". " + Volcanoes.ATTRIBUTION : "")
                 + (forestTypes == null ? "" : ". " + ForestTypes.ATTRIBUTION)
                 + (rivers == null ? "" : ". Rivers: " + io.earthplatform.geography.globe.SurfaceWaterSource.ATTRIBUTION)
                 + (surveyedRivers ? ". " + EstonianRivers.ATTRIBUTION : "");
@@ -7103,10 +7104,13 @@ public class EarthGenerator extends SurfaceGenerator {
         boolean rock = top == STONE || top == ANDESITE || top == DIORITE || top == TUFF || top == CALCITE || top == BASALT;
         // Where the ground falls at this column: read once, by whichever wall asks first.
         Fall fall = null;
+        boolean asked = false, onCone = false;
         if (steps >= 1 && (rock || lava || sheer && top == GRAVEL)) {
             int kind = maps == null ? EarthMaps.NO_ROCK : rock(x, z);
             // A cone is lava whatever the map calls its rock, on faces that break through its ice too.
-            if (lava || kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC || sheer && cone(x, z)) {
+            boolean basalt = lava || kind == EarthMaps.BASIC_VOLCANIC || kind == EarthMaps.BASIC_PLUTONIC;
+            if (!basalt) { asked = true; onCone = cone(x, z); }
+            if (basalt || onCone) {
                 if (top == MOSS) return s;
                 fall = fall(x, z, voxel);
                 if (sheer || MountainGround.steepBasalt(patches::getValue, x, z, fall.slope(), voxel))
@@ -7115,7 +7119,7 @@ public class EarthGenerator extends SurfaceGenerator {
         }
         if (sheer && (top == SANDSTONE || top == TERRACOTTA)) return wall(s, top);
         if (lava || !rock && top != GRAVEL) return s;
-        if (coolLimestone(local, x, z, voxel)) {
+        if (coolLimestone(local, x, z, voxel) && !(asked ? onCone : cone(x, z))) {
             if (fall == null) fall = fall(x, z, voxel);
             if (MountainGround.mountainside(patches::getValue, x, z, fall.slope(), voxel)) {
                 if (sheer) return wall(s, MountainGround.limestoneWall(patches::getValue, x, z, wallStreaks(fall, x, z, voxel), voxel));
@@ -7152,7 +7156,7 @@ public class EarthGenerator extends SurfaceGenerator {
         if (local.temperature() >= 9 || maps == null || rock(x, z) != EarthMaps.CARBONATE) return false;
         // Lower down and in warm country limestone weathers grey: the change is patchy over a few degrees of the yearly mean.
         double wide = MountainGround.mark(90, voxel);
-        return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5 && !cone(x, z);
+        return local.temperature() + 2.5 * patches.getValue(x / wide - 14.8, z / wide + 83.6) < 6.5;
     }
 
     /**
@@ -7654,26 +7658,22 @@ public class EarthGenerator extends SurfaceGenerator {
         return !memo.frayValid ? 0 : maps.rock(memo.frayLat, memo.frayLon);
     }
 
-    /** Summits of volcanic cones, by 1024-block cell: x, z, the mean height of the ring round them and how uneven that ring is, or none. */
+    /** Summits of volcanic cones, by 1024-block cell: x, z and the mean height of the ring round them, or none. */
     private final HydroCache<double[]> cones = new HydroCache<>(1 << 16);
     private static final double[] NO_CONE = {};
-    /**
-     * How uneven the ring round a cone may be, as a share of the summit's height over it, where the map shows limestone or gneiss: Elbrus,
-     * Orizaba, Lanín and Karisimbi have places under 0.2, while no lone limestone summit measured, such as Hermon, Athos or the Dachstein, is under 0.219.
-     */
-    private static final double ROUND = 0.21;
 
     /**
      * Whether a column is on the upper slopes of a volcanic cone, such as Fuji, Kilimanjaro, Rainier, Etna, Ararat or
      * Popocatépetl: a lone summit standing well over a kilometre above the land five kilometres round it on every side,
      * with no other high ground in that ring, falling on to its foot ten kilometres out. Peaks in ranges, such as
      * the Matterhorn, Everest and Mont Blanc, have high neighbours and ridges that rise again, and fail the test.
-     * Some lone limestone and gneiss summits, such as the Dachstein, pass it: where the map shows such rock, relief v3
-     * asks for a rounder cone. Any other class may hide a volcano: Etna is mapped as mixed sediment, Taranaki as loose.
+     * Some lone summits of limestone, gneiss and granite, such as the Dachstein, Athos and Kinabalu, pass it, and each cell of
+     * the search judges for itself, so relief v3 asks a list of real volcanoes instead: see {@link #listedCone}.
      */
-    private boolean cone(int x, int z) {
+    boolean cone(int x, int z) {
         // Quick stand-in previews stay lightweight and skip the 41-sample volcanic cone elevation scan.
         if (quick()) return false;
+        if (reliefV3) return listedCone(x, z);
         // Each cell finds its own summit, so a cone is looked for from the cells round about too: its edge then follows its
         // own ring and height, not the cells' square borders. The ring wanders a little, so it is no perfect circle either.
         double wx = x + warpX.getValue(x / 700.0, z / 700.0) * 600, wz = z + warpZ.getValue(x / 700.0, z / 700.0) * 600;
@@ -7682,19 +7682,51 @@ public class EarthGenerator extends SurfaceGenerator {
             double[] c = coneOf((x >> 10) + i, (z >> 10) + j, dem, cones);
             if (c.length == 0) continue;
             double dx = wx - c[0], dz = wz - c[1];
-            if (dx * dx + dz * dz < 5000.0 * 5000.0 && dem.metres(x, z) > c[2] && (c[3] < ROUND || !hardRock(x, z))) return true;
+            if (dx * dx + dz * dz < 5000.0 * 5000.0 && dem.metres(x, z) > c[2]) return true;
         }
         return false;
     }
 
-    /** Whether relief v3 takes the rock map's word that a column is no lava, unless its cone is as round as a volcano's. */
-    private boolean hardRock(int x, int z) {
-        if (!reliefV3 || maps == null) return false;
-        int kind = rock(x, z);
-        return kind == EarthMaps.CARBONATE || kind == EarthMaps.METAMORPHIC;
+    /** How far a volcano's lava reaches from its listed place, and how high it must stand over the ring that far out, both in metres. */
+    private static final double CONE_RADIUS = 5000, CONE_RISE = 1000;
+    /** The mean height of the ring round each listed volcano this world has asked for: 0 before, infinite if it stands too low over it. Every thread works out the same. */
+    private volatile float[] coneFeet;
+
+    /**
+     * Relief v3's cones: ground within five kilometres of a listed volcano and above the mean height of the ring that far
+     * round it, if the summit stands a kilometre over that ring. All of it is measured in ground metres round the listed
+     * place, so a mountain gets one answer, in every world. The edge wanders as those of the maps do.
+     */
+    private boolean listedCone(int x, int z) {
+        Volcanoes list = Volcanoes.get();
+        if (list == null) return false;
+        ColumnMemo memo = frayedMemo(x, z);
+        return memo.frayValid && list.near(memo.frayLat, memo.frayLon, CONE_RADIUS, i -> plain[FAR_ZOOM].metres(x, z) > coneFoot(list, i));
     }
 
-    /** The volcanic cone a 1024-block cell's search finds: its summit's x and z, the mean height of the ring round it and that ring's unevenness, or none. */
+    private double coneFoot(Volcanoes list, int i) {
+        float[] feet = coneFeet;
+        if (feet == null) synchronized (cones) {
+            if (coneFeet == null) coneFeet = new float[list.size()];
+            feet = coneFeet;
+        }
+        if (feet[i] != 0) return feet[i];
+        double top = -1e9, sum = 0;
+        for (int j = -2; j <= 2; j++) for (int k = -2; k <= 2; k++) top = Math.max(top, heightBy(list, i, k * 600, j * 600));
+        for (int k = 0; k < 16; k++) sum += heightBy(list, i, CONE_RADIUS * Math.cos(k * Math.PI / 8), CONE_RADIUS * Math.sin(k * Math.PI / 8));
+        float foot = top - sum / 16 < CONE_RISE ? Float.POSITIVE_INFINITY : sum == 0 ? Float.MIN_VALUE : (float) (sum / 16);
+        feet[i] = foot;
+        return foot;
+    }
+
+    /** The survey's height so many ground metres east and north of a listed volcano. */
+    private double heightBy(Volcanoes list, int i, double east, double north) {
+        double lat = Mth.clamp(list.latitude(i) + north / Volcanoes.DEGREE, -85, 85);
+        double[] at = grid.toBlock(lat, GeoPoint.wrapLongitude(list.longitude(i) + east / Volcanoes.DEGREE / Math.cos(Math.toRadians(list.latitude(i)))));
+        return plain[FAR_ZOOM].metres(at[0], at[1]);
+    }
+
+    /** The volcanic cone a 1024-block cell's search finds: its summit's x and z and the mean height of the ring round it, or none. */
     private double[] coneOf(int gx, int gz, GlobalElevation dem, HydroCache<double[]> cones) {
         long key = it.unimi.dsi.fastutil.HashCommon.mix((long) gx << 32 | gz & 0xFFFFFFFFL);
         double[] c = cones.get(key);
@@ -7713,7 +7745,7 @@ public class EarthGenerator extends SurfaceGenerator {
                 if (dem.metres(px + RING_X[k] * 10000, pz + RING_Z[k] * 10000) < m) down++;
             }
             double mean = sum / 8, spread = Math.sqrt(Math.max(0, sq / 8 - mean * mean)), drop = top - mean;
-            c = drop > 1000 && spread < 0.3 * drop && high < top - 600 && down == 8 ? new double[] {px, pz, mean, spread / drop} : NO_CONE;
+            c = drop > 1000 && spread < 0.3 * drop && high < top - 600 && down == 8 ? new double[] {px, pz, mean} : NO_CONE;
             cones.put(key, c);
         }
         return c;
@@ -8762,7 +8794,7 @@ public class EarthGenerator extends SurfaceGenerator {
             zooms.merge(TOWER_ZOOM, NEAR_REACH, Math::max);
             // Volcanic cones are told by these tiles kilometres off, and the rock layers look for dry country by the
             // climate at their heights, as far as the climate below.
-            plainZooms.put(FAR_ZOOM, Math.max(LANDING_REACH + CONE_REACH, climate == null ? 0 : dryReach(x, z)));
+            plainZooms.put(FAR_ZOOM, Math.max(LANDING_REACH + (reliefV3 ? Math.max(CONE_REACH, (2 * CONE_RADIUS + 1000) / grid.groundMetresPerBlock(x, z)) : CONE_REACH), climate == null ? 0 : dryReach(x, z)));
             // Mires are told by the ground itself.
             zooms.merge(FAR_ZOOM, LANDING_REACH + MIRE_REACH, Math::max);
         }

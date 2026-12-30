@@ -298,6 +298,14 @@ License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: hei
 Rock: Global Lithological Map (GLiM), Hartmann, J. and Moosdorf, N. (2012), The new global lithological map database GLiM, Geochemistry, Geophysics, Geosystems 13, Q12004, doi:10.1029/2012GC004370 (gridded version doi:10.1594/PANGAEA.788537, CC BY 3.0), as carried per sub-basin by HydroATLAS v1.0, Linke, S. et al. (2019), Scientific Data 6:283, doi:10.1038/s41597-019-0300-6 (CC BY 4.0).
 Licenses: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (HydroATLAS) and [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) (gridded GLiM). Changes: the rock class that covers most of each HydroATLAS level 12 sub-basin is drawn to a 0.05 degree grid (`earthplatform/rock.png`); islands HydroATLAS leaves out take the class of GLiM's half-degree grid. Made by `minecraft/scripts/earthmaps.py`.
 
+## Volcanoes: Wikidata (bundled)
+
+**What it gives Earth Platform:** where the world's volcanoes stand, so that a volcano such as Etna, Elbrus or Orizaba is dark lava whatever the rock map calls its ground, and a lone limestone or granite peak is not.
+
+**Thank you** to everyone who adds to Wikidata.
+
+**Attribution and license:** Volcanoes: [Wikidata](https://www.wikidata.org/), read on 2026-12-30. License: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Changes: only the coordinates of some 3,800 volcanoes are kept, to three decimals of a degree; mud volcanoes, submarine ones, small vents and volcanoes dated only to before the Pliocene are left out. `minecraft/scripts/Volcanoes.java` makes the list.
+
 ## Red ground: NASA Blue Marble (bundled)
 
 **What it gives Earth Platform:** Where the bare ground is red, as in Australia's center, the Namib and Monument Valley.
