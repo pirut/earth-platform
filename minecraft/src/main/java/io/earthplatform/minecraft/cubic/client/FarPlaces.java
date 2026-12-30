@@ -14,8 +14,8 @@ import javax.annotation.Nullable;
  * without a hash lookup each: a level's columns go in a 256 by 256 table by the low bits of their
  * coordinates, which the columns held around a player never fill twice. Where two held columns of
  * a level share a place (far apart, as after a long trip, until the old ones go) the place is
- * marked crowded and the map answers for it. Flying, a sixth of the render thread went on hash
- * lookups, most of them for columns not held.
+ * marked crowded and the map answers for it, until all but one of them have gone. Flying, a sixth
+ * of the render thread went on hash lookups, most of them for columns not held.
  *
  * <p>Beside each place a tag says whether a held column there is meshed, with the rest of its
  * coordinates to tell it from another place's column, so whether far terrain can be drawn at a
@@ -26,13 +26,13 @@ import javax.annotation.Nullable;
  */
 final class FarPlaces<T> {
     private static final int BITS = 8, MASK = (1 << BITS) - 1;
-    private static final Object CROWDED = new Object();
     /**
      * A tag: the coordinates above the place's bits (22 each, all a key holds), whether a column is
      * held there and meshed, or that the place is crowded.
      */
     private static final long WHERE = (1L << 44) - 1, MESHED = 1L << 44, HELD = 1L << 45, CROWDED_TAG = 1L << 46;
 
+    /** By place, the column held there, or for a crowded place a {@code long[]} of the keys of the columns that share it. */
     private final Object[][] places = new Object[Far.MAX_LEVEL + 1][];
     private final long[][] tags = new long[Far.MAX_LEVEL + 1][];
     /** By place, the tick the column held there was last wanted; for a crowded place its columns keep their own. */
@@ -42,8 +42,6 @@ final class FarPlaces<T> {
     private final Predicate<T> meshedOf;
     private final ToIntFunction<T> wantedOf;
     private final ObjIntConsumer<T> wantedTo;
-    /** Whether a column left a crowded place, which may have room again (see {@link #crowdedLeft}). */
-    private boolean left;
 
     /**
      * Places for columns whose keys {@code keyOf} gives, looking crowded places up in {@code map},
@@ -156,52 +154,62 @@ final class FarPlaces<T> {
         }
         int x = Far.x(key), z = Far.z(key), index = place(x, z);
         Object there = at[index];
-        if (there == null || there != CROWDED && keyOf.applyAsLong((T) there) == key) {
-            at[index] = column;
-            tags[level][index] = where(x, z) | (meshedOf.test(column) ? MESHED : 0);
-            wanted[level][index] = wantedOf.applyAsInt(column);
+        if (there instanceof long[] keys) {
+            // One sent again is among them already.
+            for (long held : keys) if (held == key) return;
+            keys = Arrays.copyOf(keys, keys.length + 1);
+            keys[keys.length - 1] = key;
+            at[index] = keys;
+        } else if (there == null || keyOf.applyAsLong((T) there) == key) {
+            put(level, index, x, z, column);
         } else {
             // The column that had the place keeps its own tick from now on, as the map answers for both.
-            if (there != CROWDED) wantedTo.accept((T) there, wanted[level][index]);
-            at[index] = CROWDED;
+            wantedTo.accept((T) there, wanted[level][index]);
+            at[index] = new long[] {keyOf.applyAsLong((T) there), key};
             tags[level][index] = CROWDED_TAG;
         }
     }
 
-    /** Lets go of a column just taken out of the map. */
+    /** Gives a place to one column, looked up directly from then on. */
+    private void put(int level, int index, int x, int z, T column) {
+        places[level][index] = column;
+        tags[level][index] = where(x, z) | (meshedOf.test(column) ? MESHED : 0);
+        wanted[level][index] = wantedOf.applyAsInt(column);
+    }
+
+    /**
+     * Lets go of a column just taken out of the map. The last but one to leave a crowded place gives it to the last:
+     * placing all columns afresh after the old ones had gone took 3 to 10 ms in one frame.
+     */
     void remove(T column) {
         long key = keyOf.applyAsLong(column);
-        Object[] at = places[Far.level(key)];
+        int level = Far.level(key);
+        Object[] at = places[level];
         if (at == null) return;
         int index = place(Far.x(key), Far.z(key));
         if (at[index] == column) {
             at[index] = null;
-            tags[Far.level(key)][index] = 0;
-        } else if (at[index] == CROWDED) left = true;
-    }
-
-    /** Whether a column has left a crowded place since the last {@link #placeAll}, which may now be looked up directly again. */
-    boolean crowdedLeft() { return left; }
-
-    /** Places every held column afresh. */
-    @SuppressWarnings("unchecked")
-    void placeAll(Iterable<T> columns) {
-        // The ticks kept here go back to their columns first, to be taken in again as they are placed.
-        for (int level = 0; level < places.length; level++) {
-            Object[] at = places[level];
-            if (at == null) continue;
-            for (int index = 0; index < at.length; index++) {
-                Object there = at[index];
-                if (there != null && there != CROWDED) wantedTo.accept((T) there, wanted[level][index]);
+            tags[level][index] = 0;
+        } else if (at[index] instanceof long[] keys) {
+            int gone = 0;
+            while (gone < keys.length && keys[gone] != key) gone++;
+            if (gone == keys.length) return;
+            if (keys.length == 2) {
+                long last = keys[1 - gone];
+                put(level, index, Far.x(last), Far.z(last), map.apply(last));
+                return;
             }
+            long[] rest = Arrays.copyOf(keys, keys.length - 1);
+            if (gone < rest.length) rest[gone] = keys[keys.length - 1];
+            at[index] = rest;
         }
-        clear();
-        for (T column : columns) add(column);
     }
+
+    /** Whether the place of a level's column x, z is crowded. */
+    boolean crowded(int level, int x, int z) { return tags[level] != null && tags[level][place(x, z)] == CROWDED_TAG; }
 
     void clear() {
         for (Object[] at : places) if (at != null) Arrays.fill(at, null);
         for (long[] at : tags) if (at != null) Arrays.fill(at, 0);
-        left = false;
     }
 }

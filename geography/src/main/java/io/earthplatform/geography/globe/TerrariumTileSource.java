@@ -411,6 +411,17 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
         return read;
     }
 
+    /**
+     * {@link #cleaned}, for a layer whose own tiles must not be made from one mended without a neighbour: that one is
+     * missing, as a tile not had yet is, until the neighbour can be read.
+     */
+    public float[] mended(int zoom, int x, int y) {
+        if (parent != null) return parent.mended(zoom, x, y);
+        var read = cleanedReading(zoom, x, y);
+        if (!read.clean()) throw new MissingTerrainException("Elevation tile " + zoom + "/" + x + "/" + y + " lacks a neighbour");
+        return read.values();
+    }
+
     private static float[] use(GlobalElevation.Reading read, boolean[] clean) {
         if (!read.clean()) clean[0] = false;
         return read.values();
@@ -508,28 +519,34 @@ public final class TerrariumTileSource implements AutoCloseable, GlobalElevation
             }
         }
         int totalLayers = layers.size() + (extraLayer != null ? 1 : 0);
-        java.util.List<CompletableFuture<Object>> plans = new java.util.ArrayList<>(totalLayers);
-        for (int i = 0; i < totalLayers; i++) {
+        java.util.List<CompletableFuture<Object>> plans = new java.util.ArrayList<>(java.util.Collections.nCopies(totalLayers, null));
+        // The last layer that may leave those before it out, and what tells whether it does.
+        ElevationLayer over = null;
+        CompletableFuture<Object> overPlan = null;
+        // Only spawn virtual threads for layers whose coverage actually intersects (zoom, x, y).
+        for (int i = totalLayers - 1; i >= 0; i--) {
             ElevationLayer layer = i < layers.size() ? layers.get(i) : extraLayer;
-            // Only spawn virtual threads for layers whose coverage actually intersects (zoom, x, y).
-            if (!layer.covers(zoom, x, y)) {
-                plans.add(null);
-                continue;
-            }
+            if (!layer.covers(zoom, x, y)) continue;
             if (layer.usesPrefetch()) {
+                ElevationLayer after = over;
+                CompletableFuture<Object> afterPlan = overPlan;
                 Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
-                    try { layer.prefetch(zoom, x, y); } catch (RuntimeException missing) { /* refine() reports it */ }
+                    try {
+                        if (after == null || !after.replaces(() -> ahead(afterPlan))) layer.prefetch(zoom, x, y);
+                    } catch (RuntimeException missing) { /* refine() reports it */ }
                 }));
             }
             if (layer.usesPlan()) {
                 CompletableFuture<Object> plan = new CompletableFuture<>();
-                plans.add(plan);
+                plans.set(i, plan);
                 Thread.ofVirtual().start(MemoryPressure.wrapChild(() -> {
                     // A failure here is refine()'s to meet and report: it reads for itself when handed no plan.
                     try { plan.complete(layer.plan(zoom, x, y)); } catch (Throwable missing) { plan.complete(null); }
                 }));
-            } else {
-                plans.add(null);
+                if (over == null && !EVERY_LAYER && layer.replacesMost()) {
+                    over = layer;
+                    overPlan = plan;
+                }
             }
         }
         earlyNeighbours(zoom, x, y);
