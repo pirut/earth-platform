@@ -90,6 +90,8 @@ final class FarColumnMesh {
     /** Water's own walls, north, south, west, east: water faces the next column's water hides, drawn when that column is not. */
     final ByteBufferBuilder[] wallMemory = new ByteBufferBuilder[4];
     final BufferBuilder[] waterWalls = new BufferBuilder[4];
+    /** The lowest a face reaches under the column's base, in 1/{@link FarMesher#UNIT} blocks; 0 when none does. */
+    private int foot;
     /** Water shows its texture only near by: drawn face by face, textured oceans would cost far more faces than merged flat ones. */
     final boolean texturedWater;
     /** Under shader packs, levels 0..TEXTURED_WATER_LEVELS emit textured per-voxel water faces; plain mode merges all levels. */
@@ -577,7 +579,10 @@ final class FarColumnMesh {
         } else if (height > 0) {
             buildVoxelSlices();
         }
-        if (!smoothMode) emitBottomCap();
+        if (!smoothMode) {
+            emitSidesBelow();
+            emitBottomCap();
+        }
         IntArrayList[] groups = scratch.groups;
         for (int g = 0; g < GROUPS; g++) groups[g].clear();
         int[] grid = null, colours = null;
@@ -610,7 +615,7 @@ final class FarColumnMesh {
         Part waterPart = part(water, waterMemory);
         Part[] wallParts = new Part[4];
         for (int wall = 0; wall < 4; wall++) wallParts[wall] = part(waterWalls[wall], wallMemory[wall]);
-        return new Built(job.key(), job.version(), quads, counts, grid, colours, waterPart, wallParts);
+        return new Built(job.key(), job.version(), quads, counts, grid, colours, waterPart, wallParts, foot / (float) UNIT);
     }
 
     /**
@@ -1339,6 +1344,68 @@ final class FarColumnMesh {
         MeshData mesh = builder.build();
         if (mesh == null) { memory.close(); return null; }
         return new Part(mesh, memory);
+    }
+
+    /**
+     * Closes the sides of the ground under the column's lowest row (see {@link #emitBottomCap}) where
+     * the next column's ground stops lower still. On a sheer face the next column's ground can end
+     * below this column's lowest section; its rows hold no side there and the sky showed through.
+     */
+    private void emitSidesBelow() {
+        Side[] sides = job.sides();
+        if (height == 0 || sides == null) return;
+        char[] drops = job.drops();
+        FarSurfacePacket packet = job.packet();
+        for (int wall = 0; wall < 4; wall++) {
+            Side next = sides[wall];
+            if (next == null || next.sections() == null && next.packet() == null) continue;
+            int shift = (job.bottom() - next.bottom()) * 16;
+            Direction direction = DIRECTIONS[wall + 2];
+            for (int along = 0; along < 16; along++) {
+                int x = wall == 2 ? 0 : wall == 3 ? 15 : along, z = wall == 0 ? 0 : wall == 1 ? 15 : along;
+                int nx = x + direction.getStepX(), nz = z + direction.getStepZ();
+                int sx = nx & 15, sz = nz & 15, cell = z << 4 | x, drop = drops[cell], nDrop = next.drops()[sz << 4 | sx];
+                // This column's ground without rows of its own ends at the bottom of its lowest one.
+                int under = -drop;
+                for (int row = scratch.sideSolidFloor[wall][along]; row * voxel - nDrop < under; row++) {
+                    int from = row * voxel - nDrop, to = Math.min(under, from + voxel), nRow = row + shift;
+                    BlockState state = at(job, x, 0, z);
+                    if (state.isAir() || seeThrough(state)) state = GROUND;
+                    BlockState neighbour = nRow < 0 ? GROUND : nRow >= next.height() ? AIR
+                            : next.packet() != null ? next.packet().block(sx, nRow, sz) : at(next.sections(), nRow, sx, sz);
+                    // Cubes drawn up close may be air there and draw nothing on this side: what far data has
+                    // behind them hides nothing (as in emitSideSlice). The row is this column's, the piece
+                    // lies where the next column's drop puts it, as drawn(nx, ...) takes it.
+                    if (!(hasDrawn && drawn(nx, row, nz)) && hides(state, neighbour, direction)) continue;
+                    Holder<Biome> biome = packet != null ? packet.biome(x, z)
+                            : job.sections()[0] == null ? null : job.sections()[0].getBiomes().get(x >> 2, 0, z >> 2);
+                    // This column's cubes drawn up close show their own side. The piece lies at the next
+                    // column's drop, so the cubes it crosses are asked for by height, not by row.
+                    int open = from;
+                    if (hasDrawn) {
+                        long base = job.bottom() * (16L << job.level());
+                        int last = Math.toIntExact(Math.floorDiv(base + Math.floorDiv(to - 1, UNIT), 16L));
+                        for (int cy = Math.toIntExact(Math.floorDiv(base + Math.floorDiv(from, UNIT), 16L)); cy <= last; cy++) {
+                            if (!cubeDrawn(x, cy, z)) continue;
+                            int low = Math.toIntExact((cy * 16L - base) * UNIT);
+                            if (open < low) sideBelow(wall, cell, nx, nz, open, low, state, biome, direction);
+                            open = low + 16 * UNIT;
+                        }
+                    }
+                    if (open < to) sideBelow(wall, cell, nx, nz, open, to, state, biome, direction);
+                }
+            }
+        }
+    }
+
+    /** One piece of a side below the column's lowest row (see {@link #emitSidesBelow}). */
+    private void sideBelow(int wall, int cell, int nx, int nz, int from, int to, BlockState state,
+            @Nullable Holder<Biome> biome, Direction direction) {
+        float surf = surface[cell];
+        int drop = job.drops()[cell];
+        int light = sideFaceLight(state, false, surf < 0.0F && drop <= voxel, surf, -1, drop, to, nx, nz, 1.0F / UNIT);
+        sidePieces.add(wall, cell, from, to, look(state, biome, direction, light, sideAo(wall, nx, nz, from, to), cell), wall + 2);
+        foot = Math.min(foot, from);
     }
 
     /**
