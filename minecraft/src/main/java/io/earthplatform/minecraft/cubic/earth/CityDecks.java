@@ -340,15 +340,16 @@ final class CityDecks {
                 for (Road low : query.at((int) Math.floor(x1), (int) Math.floor(z1), size).roads()) {
                     double run = length(low);
                     if (low.bridge() && low.layer() >= span.road.layer() || run < SAME || members.contains(low) || !seen.add(low)) continue;
-                    // A street that starts at the bank isn't under the bridge.
-                    if (!ring && !low.bridge() && (distance(spans[0].x, spans[0].z, low) < .5
-                            || distance(spans[spans.length - 1].endX, spans[spans.length - 1].endZ, low) < .5)) continue;
+                    double half = streets.radius(low) + 1;
+                    // A bridge that starts in the middle of a street, or at its end, doesn't cross it.
+                    if (!ring && !low.bridge() && Math.min(distance(spans[0].x, spans[0].z, low),
+                            distance(spans[spans.length - 1].endX, spans[spans.length - 1].endZ, low)) < Math.max(CLOSE, half / 2)) continue;
                     double lx = (low.endX() - low.x()) / run, lz = (low.endZ() - low.z()) / run;
                     double cos = dx * lx + dz * lz, sin = dx * lz - dz * lx;
                     double u = (low.x() - span.x) * dx + (low.z() - span.z) * dz, v = (low.z() - span.z) * dx - (low.x() - span.x) * dz;
-                    double half = streets.radius(low) + 1, pad = half * Math.abs(sin);
+                    double pad = half * Math.abs(sin);
                     // One that runs along a bridge is only under it where its middle is.
-                    double side = Math.abs(sin) > .5 ? wide + half * Math.abs(cos) : wide + 1, t1 = 0, t2 = run;
+                    double side = wide + Math.max(1, half * Math.abs(cos) * Math.clamp(5 * Math.abs(sin) - .5, 0, 1)), t1 = 0, t2 = run;
                     if (Math.abs(sin) < 1e-9) {
                         if (Math.abs(v) > side) continue;
                     } else {
@@ -366,6 +367,8 @@ final class CityDecks {
                     for (int k = 0; k <= steps; k++) {
                         double t = steps == 0 ? t1 : t1 + k * (t2 - t1) / steps, x = low.x() + t * lx, z = low.z() + t * lz;
                         double s = from[i] + u + t * cos, reach = pad + Math.abs(cos);
+                        // Nor is the middle of a street under the deck where it only gets to the bank.
+                        if (!ring && (s < CLOSE || s > length - CLOSE)) continue;
                         if (low.bridge()) found.below.add(new Below(low, s, reach, x, z));
                         else clear(found.clear, s, reach, over(streets.smooth(x, z)));
                     }

@@ -651,6 +651,13 @@ class CityStreetsTest {
         assertTrue(heights[4] >= heights[1] + 4.5);
     }
 
+    @Test void footbridgeThatStartsOnAStreetIsLevelWithIt() {
+        var roads = List.of(road(17, 8, 100, 8, "minor", false, true, "Netherlands"), road(4, -60, 17, 8, "minor", false, true, "Netherlands"), road(20, 8.6, 20, 30, "path", true, true, "Netherlands"));
+        var town = new Town(FLAT, "Netherlands", new Features(List.of(), roads));
+        assertEquals(64, town.streets.bridge(roads.get(2)).at(roads.get(2), 20, 9), .5);
+        for (int x = 18; x < 30; x++) assertTrue(town.cell(x, 8).top() <= 65, "nothing in the way at " + x);
+    }
+
     @Test void pierNeverStandsAboveItsDeck() {
         var town = new Town((x, z) -> x > 16 && x < 34 ? 90 : 64, "Italy", new Features(List.of(), List.of(road(0, 8.5, 60, 8.5, "minor", true, true, "Italy"))));
         for (int x = 18; x < 32; x++) for (int z = 6; z < 11; z++) {
