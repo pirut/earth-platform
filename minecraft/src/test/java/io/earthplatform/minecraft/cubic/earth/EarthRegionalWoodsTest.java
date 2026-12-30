@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.earthplatform.geography.globe.ClimateSource;
+import io.earthplatform.geography.globe.ImagerySource;
 import io.earthplatform.geography.globe.WorldCoverSource;
 import io.earthplatform.minecraft.cubic.earth.EarthForestV2Test.Forest;
 import io.earthplatform.minecraft.cubic.earth.EarthRegionalWoods.Country;
@@ -663,13 +664,16 @@ class EarthRegionalWoodsTest {
         var high = new EarthGenerator.Local(ClimateZone.TUNDRA, 3, 7, 400, ClimateSource.ET);
         var volcano = new EarthGenerator.Local(ClimateZone.OCEANIC, 7, 12, 2500, ClimateSource.CFB);
         var alpine = new EarthGenerator.Local(ClimateZone.SUBARCTIC, 3, 11.5, 1400, ClimateSource.DFC);
-        assertEquals(578, Ecoregions.get().ecoregion(-47.0, -70.0));
+        var cold = new EarthGenerator.Local(ClimateZone.TUNDRA, 1.9, 7.7, 600, ClimateSource.ET);
+        for (double[] p : new double[][]{{-47.0, -70.0}, {-47.15, -71.50}}) assertEquals(578, Ecoregions.get().ecoregion(p[0], p[1]));
         assertEquals(Ecoregions.MONTANE_GRASSLAND, Ecoregions.get().biome(Ecoregions.get().ecoregion(-19.0, -67.0)), "the puna");
         assertEquals(Ecoregions.MONTANE_GRASSLAND, Ecoregions.get().biome(Ecoregions.get().ecoregion(33.0, 88.0)), "Tibet");
         Map<String, Integer> wrong = new LinkedHashMap<>();
         record Place(String name, double latitude, double longitude, int code, int metres, EarthGenerator.Local local, boolean meadow) {}
         for (Place p : List.of(new Place("Patagonian steppe", -47.0, -70.0, WorldCoverSource.SHRUBLAND, 400, steppe, false),
                 new Place("wetter Patagonian steppe", -47.0, -70.0, WorldCoverSource.SHRUBLAND, 400, wetter, false),
+                new Place("high Patagonian steppe, scrub", -47.15, -71.50, WorldCoverSource.SHRUBLAND, 1200, cold, false),
+                new Place("high Patagonian steppe, tundra climate", -47.15, -71.50, WorldCoverSource.SHRUBLAND, 1400, cold, false),
                 new Place("puna", -19.0, -67.0, WorldCoverSource.GRASSLAND, 3900, high, false),
                 new Place("Tibet", 33.0, 88.0, WorldCoverSource.GRASSLAND, 4800, high, false),
                 new Place("cinder over lava by Puyehue", -40.70, -72.20, WorldCoverSource.MOSS_AND_LICHEN, 1200, volcano, false),
@@ -777,6 +781,45 @@ class EarthRegionalWoodsTest {
             }
         }
         return found;
+    }
+
+    /** Imagery turns dry-looking grass into soil and leaves the trees: near by the pines stand on it, so afar the mats stay too. */
+    @Test void dryLookingImageryKeepsTheMatsAfar() throws Exception {
+        var colour = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var paint = colour.createGraphics();
+        paint.setColor(new java.awt.Color(170, 130, 95));
+        paint.fillRect(0, 0, 256, 256);
+        paint.dispose();
+        var jpg = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(colour, "jpg", jpg);
+        byte[] tile = jpg.toByteArray();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, tile.length);
+            try (var out = exchange.getResponseBody()) { out.write(tile); }
+        });
+        server.start();
+        try (var source = new ImagerySource(java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), null, true, 64, 4, java.time.Duration.ofSeconds(5));
+             Forest alps = new Forest(46.61, 12.30, 12, 20.5, 1400, ClimateSource.DFC, WorldCoverSource.GRASSLAND, (dx, dz) -> 1800, EarthShorelineTest.biomes)) {
+            EarthGenerator earth = alps.generator(2, (cx, cz) -> 0);
+            ImageryGround imagery = earth.imageryGround(source);
+            int pines = 0, mats = 0, plain = 0;
+            for (int dx = -160; dx < 160; dx += 4) for (int dz = -160; dz < 160; dz += 4) {
+                int x = alps.x + dx, z = alps.z + dz, y = earth.surfaceY(x, z);
+                Surface near = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 1, imagery);
+                if (near.trees() < 60 || near.top().is(Blocks.GRASS_BLOCK)) continue;
+                pines++;
+                boolean mat = earth.surface(x, z, y, Integer.MIN_VALUE, 0, 4, imagery).top().is(Blocks.SPRUCE_LEAVES);
+                if (mat) mats++;
+                if (earth.surface(x, z, y, Integer.MIN_VALUE, 0, 4, null).top().is(Blocks.SPRUCE_LEAVES)) plain++;
+            }
+            System.out.println("Belt columns imagery dries near by: " + pines + ", mats afar there: " + mats + ", without imagery " + plain);
+            assertTrue(pines > 300, "the fixture is dry: " + pines);
+            assertTrue(plain > pines * 0.3, plain + " of " + pines);
+            assertEquals(plain, mats);
+        } finally {
+            server.stop(0);
+        }
     }
 
     /** Wherever the ground lies in its voxel, a mat is flat ground from 4-block voxels on, with no pine standing in it. */

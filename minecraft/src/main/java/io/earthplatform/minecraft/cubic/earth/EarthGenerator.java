@@ -6016,7 +6016,6 @@ public class EarthGenerator extends SurfaceGenerator {
         ColumnMemo memo = columnMemo.get();
         memo.cleared = memo.dwarfPines = false;
         Surface made = mappedSurface(x, z, y, water, slope, voxel, imageryGround);
-        if (memo.dwarfPines && (voxel >= EarthRegionalWoods.FLAT_MATS || quick())) made = flatMats(made, x, z, memo.dwarfPatch);
         if (voxel == 1 && !quick()) {
             memo.nearX = x;
             memo.nearZ = z;
@@ -6114,6 +6113,11 @@ public class EarthGenerator extends SurfaceGenerator {
             // Layered country already shows its own beds, so relief rock stays off it.
             Strata.Layers rock = quick() ? null : cachedStrata(x, z);
             if ((reliefV1 || reliefV2) && rock == null && !built) covered = relieved(covered, mapped, local, x, z, y, voxel);
+            // Before the imagery, which turns dry-looking grass to soil but leaves the pines near by standing on it.
+            if (forestV2 && covered != null && (voxel >= EarthRegionalWoods.FLAT_MATS || quick())) {
+                ColumnMemo memo = columnMemo.get();
+                if (memo.dwarfPines) covered = flatMats(covered, x, z, memo.dwarfPatch);
+            }
             // Imagery has the last word on bare ground and how thick plants grow, except where towns and
             // roads were taken out: there it shows buildings and asphalt, not the wild land put in their place.
             Surface ground = imageryGround == null || built ? covered
@@ -6446,7 +6450,9 @@ public class EarthGenerator extends SurfaceGenerator {
                 || code != WorldCoverSource.TREE_COVER && code != WorldCoverSource.GRASSLAND && code != WorldCoverSource.SHRUBLAND && code != WorldCoverSource.MOSS_AND_LICHEN) return s;
         ClimateZone zone = local.zone();
         if (!s.under().is(Blocks.DIRT) || zone == ClimateZone.HOT_DESERT || zone == ClimateZone.COLD_DESERT || zone == ClimateZone.HOT_STEPPE || zone == ClimateZone.COLD_STEPPE) return s;
-        boolean evergreen = EarthRegionalWoods.evergreenGround(ecoregion(x, z), local.rain());
+        int eco = ecoregion(x, z);
+        if (eco == EarthRegionalWoods.PATAGONIAN_STEPPE) return s;
+        boolean evergreen = EarthRegionalWoods.evergreenGround(EarthRegionalWoods.country(eco, local.rain()));
         if (!evergreen && (wooded || y - SEA <= EarthForestV2.DWARF_HEIGHT || local.temperature() <= EarthForestV2.DWARF_MEAN || !EarthForestV2.cold(zone))) return s;
         BlockState top = wooded && patches.getValue(x / 95.0 - 61.3, z / 95.0 + 19.7) + 0.12 * patches.getValue(x / 17.0 + 3.1, z / 17.0 - 8.9) > BROWN_GROUND ? PODZOL : GRASS;
         return top == s.top() ? s : new Surface(s.biome(), top, DIRT, s.trees(), s.spruce(), s.birch(), s.grass(), s.flowers(), s.ferns(), s.broadleaf(), false);
@@ -6477,7 +6483,7 @@ public class EarthGenerator extends SurfaceGenerator {
     /**
      * Dwarf pine as a wide voxel can show it. Knee-high mats fill too little of a voxel of 4 blocks or more to be drawn as trees:
      * there the ground itself is dark, voxel by voxel, over as much of the belt as the mats cover, and nothing stands on it.
-     * Laid last, on what the relief and the imagery left as grass, for near by no mat grows on their rock.
+     * Laid on what the relief left as grass, for near by no mat grows on its rock.
      */
     private Surface flatMats(Surface s, int x, int z, double patch) {
         if (s.top() != GRASS || Math.floorMod(mix(x, 0x4D415453L, z) >>> 20, 100) >= EarthRegionalWoods.matShare(patch)) return s;

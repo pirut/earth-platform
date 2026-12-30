@@ -64,8 +64,8 @@ final class EarthRegionalWoods {
     private static final int KIMBERLEY = 186, VICTORIA_PLAINS = 189;
     /** The Great Western Woodlands: tall salmon gum and gimlet, with mallee where they stand low. */
     private static final int COOLGARDIE = 197;
-    /** Dry steppe with southern beech along its western edge. */
-    private static final int PATAGONIAN_STEPPE = 578;
+    /** Dry steppe with southern beech along its western edge: its bare soil is meant, at any height. */
+    static final int PATAGONIAN_STEPPE = 578;
 
     static Country country(int ecoregion, double rain) {
         return switch (ecoregion) {
@@ -131,9 +131,8 @@ final class EarthRegionalWoods {
     }
 
     /** Whether a country is green the year round, where the odd bare or brown column among the grass reads as a rash. */
-    static boolean evergreenGround(int ecoregion, double rain) {
-        if (ecoregion == PATAGONIAN_STEPPE) return false;
-        return switch (country(ecoregion, rain)) {
+    static boolean evergreenGround(Country country) {
+        return switch (country) {
             case WET_GUM, GONDWANA, SNOW_GUM, NEW_ZEALAND, VALDIVIA, PATAGONIA -> true;
             default -> false;
         };

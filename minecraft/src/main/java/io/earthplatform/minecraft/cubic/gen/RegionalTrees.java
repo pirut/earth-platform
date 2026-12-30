@@ -48,9 +48,10 @@ public final class RegionalTrees {
     /** Voxel width in blocks from which {@link Species#DWARF_PINE} is flat dark ground and no longer a tree. */
     public static final int FLAT_MATS = 4;
 
-    /** Whether a shape is one of {@link Species#DWARF_PINE}'s. */
+    /** Whether a shape is one of {@link Species#DWARF_PINE}'s; none is before they are first grown, so worlds without them never grow them. */
     static boolean mat(TreeShape shape) {
-        for (TreeShape mat : shapes(Species.DWARF_PINE)) if (mat == shape) return true;
+        TreeShape[] mats = CACHE.get(Species.DWARF_PINE.ordinal());
+        if (mats != null) for (TreeShape mat : mats) if (mat == shape) return true;
         return false;
     }
 
