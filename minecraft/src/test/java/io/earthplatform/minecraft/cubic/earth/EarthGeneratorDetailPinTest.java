@@ -83,6 +83,31 @@ class EarthGeneratorDetailPinTest {
         return earth;
     }
 
+    /** Glacier, rock and grass of worlds pinned to earlier relief, taken from the generator before relief v3 was added. */
+    @Test
+    void savedReliefPinsKeepTheirGlaciersAndGround() throws Exception {
+        String[] expected = {"33b914e36b211abc", "bd43eb3e9b6be260", "c61c3b9d914ca93c"};
+        String[] digests = new String[3];
+        for (int pin = 0; pin < 3; pin++) {
+            try (var world = new EarthShorelineTest.SyntheticWorld(biomes, 46, 8,
+                    (dx, dz) -> 2600 - 0.5 * dx + 0.8 * Math.max(0, Math.abs(dz) - 400),
+                    (dx, dz) -> Math.abs(dz) < 400 ? WorldCoverSource.SNOW_AND_ICE : dz < 0 ? WorldCoverSource.BARE : WorldCoverSource.GRASSLAND)) {
+                EarthGenerator earth = world.generator;
+                earth.enableAlpineFaces();
+                if (pin == 1) earth.enableReliefV1();
+                if (pin == 2) earth.enableReliefV2();
+                var digest = java.security.MessageDigest.getInstance("SHA-256");
+                for (int voxel : new int[]{1, 4, 16}) for (int y = 300; y < 4300; y += 500)
+                    for (int dz = -600; dz < 600; dz += 24) for (int dx = -600; dx < 600; dx += 24) {
+                        Surface s = earth.surface(world.homeX + dx, world.homeZ + dz, y, EarthGenerator.DRY, dx & 3, voxel, null);
+                        digest.update((s.biome().unwrapKey().orElseThrow().location() + " " + s.top() + " " + s.under() + " " + s.trees()).getBytes(StandardCharsets.UTF_8));
+                    }
+                digests[pin] = java.util.HexFormat.of().formatHex(digest.digest()).substring(0, 16);
+            }
+        }
+        org.junit.jupiter.api.Assertions.assertArrayEquals(expected, digests, String.join(" ", digests));
+    }
+
     @Test
     void cityTowerSpansNormalZoomAndBothFarFormats(@TempDir Path save) throws Exception {
         CityFixture.write(save, 8192, 8192, CityFixture.building(165,

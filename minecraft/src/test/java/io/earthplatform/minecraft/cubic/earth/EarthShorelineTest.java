@@ -309,9 +309,13 @@ class EarthShorelineTest {
         }
 
         SyntheticWorld(Registry<Biome> biomeRegistry, double lat, double lon, DoubleBinaryOperator elevationAt, IntBinaryOperator coverAt) throws IOException {
+            this(biomeRegistry, EarthSettings.at(lat, lon), elevationAt, coverAt);
+        }
+
+        SyntheticWorld(Registry<Biome> biomeRegistry, EarthSettings settings, DoubleBinaryOperator elevationAt, IntBinaryOperator coverAt) throws IOException {
+            double lat = settings.latitude(), lon = settings.longitude();
             this.elevationAt = elevationAt;
             this.coverAt = coverAt;
-            EarthSettings settings = EarthSettings.at(lat, lon);
             this.grid = new MercatorGrid(settings.metresPerBlock());
             GeoPoint home = new GeoPoint(lat, lon);
             this.homeX = (int) Math.floor(grid.blockX(home));
